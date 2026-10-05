@@ -123,9 +123,7 @@ pub(crate) fn placement() -> Placement {
         #[serde(default)]
         labels: Vec<String>,
     }
-    let read = db::pool::with_pooled_or_open(|conn| {
-        db::config_store::get_local(conn, "backup", "placement")
-    });
+    let read = super::owned_config_row("backup", "placement");
     match read {
         Ok(Some(row)) => match serde_json::from_str::<PlacementRow>(&row.json) {
             Ok(p) => Placement {
@@ -191,6 +189,17 @@ pub fn deregister_target(kind: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_reads_only_this_hosts_row() {
+        use super::super::test_db::{seed_replica, set_own, with_db};
+        with_db(|| {
+            seed_replica("backup", "placement", r#"{"labels":["replica"]}"#);
+            assert!(placement().labels.is_empty(), "a replica never applies");
+            set_own("backup", "placement", r#"{"labels":["mine"]}"#);
+            assert_eq!(placement().labels, vec!["mine".to_string()]);
+        });
+    }
 
     struct FakeTarget {
         kind: String,

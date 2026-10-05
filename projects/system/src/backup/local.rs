@@ -58,7 +58,13 @@ impl BackupTargetProvider for LocalTarget {
                         .with_context(|| format!("create local backup target dir {path}"))?;
                     Ok(BackupStore::new(path))
                 }
-                None => BackupStore::default_store(),
+                None => {
+                    let store = BackupStore::default_store()?;
+                    std::fs::create_dir_all(store.root()).with_context(|| {
+                        format!("create default backup store {}", store.root().display())
+                    })?;
+                    Ok(store)
+                }
             }
         })
     }
@@ -105,9 +111,7 @@ fn local_backing_key() -> String {
 /// unavailable — it degrades to the default store.
 fn load_config(name: &str) -> LocalTargetConfig {
     let row_name = LocalTarget::row_name(name);
-    let read = db::pool::with_pooled_or_open(|conn| {
-        db::config_store::get_local(conn, "backup", &row_name)
-    });
+    let read = super::owned_config_row("backup", &row_name);
     match read {
         Ok(Some(row)) => serde_json::from_str::<LocalTargetConfig>(&row.json).unwrap_or_else(|e| {
             tracing::warn!("[backup:local] bad backup/{row_name} config, using default store: {e}");
@@ -126,6 +130,21 @@ fn load_config(name: &str) -> LocalTargetConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_config_reads_only_this_hosts_row() {
+        use super::super::test_db::{seed_replica, set_own, with_db};
+        with_db(|| {
+            let row = LocalTarget::row_name("default");
+            seed_replica("backup", &row, r#"{"path":"/replica"}"#);
+            assert!(
+                load_config("default").path.is_none(),
+                "a replica never applies"
+            );
+            set_own("backup", &row, r#"{"path":"/mine"}"#);
+            assert_eq!(load_config("default").path.as_deref(), Some("/mine"));
+        });
+    }
 
     #[test]
     fn kind_and_title() {

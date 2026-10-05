@@ -11,9 +11,9 @@
 //! `<collection…>` is the provider-declared labeled layout (e.g.
 //! `hosts/thor`). The store treats it as an opaque relative path, so it
 //! organizes backups identically beneath any target root. `id` is a sortable
-//! compact UTC stamp (`YYYYMMDD-HHMMSS`), suffixed with the writer's hostname on
-//! a shared store (`YYYYMMDD-HHMMSS-<host>`) so hosts sharing one pool never
-//! mint the same id; either form sorts chronologically. A backup's identity
+//! compact UTC stamp (`YYYYMMDD-HHMMSS`), suffixed on a shared store with the
+//! writer's id tag (`YYYYMMDD-HHMMSS-<tag>`, see [`BackupWriter::id_tag`]) so
+//! hosts sharing one pool never mint the same id. A backup's identity
 //! (`kind`+`instance`) lives in its manifest; listing and selection filter on
 //! that manifest identity, so a provider may file backups under any layout. The
 //! store owns dating, listing, selection, and retention pruning
@@ -26,15 +26,21 @@
 //! manifest may come from another host or be crafted, and prune deletes the
 //! slot. Entries named `.orca-*` belong to the store or the target plugin (lock,
 //! staging, trash) and are never walked.
+//!
+//! Listing tolerates manifests it cannot use (warned and skipped). Selection is
+//! strict: [`BackupStore::resolve`] and [`BackupStore::index`] refuse to pick
+//! when a skipped manifest could be the one being picked.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
-use contract::backup::{BackupRecord, BackupSelector, BackupWriter, Retention, STAGE_LOCK_FILE};
+use contract::backup::{
+    BackupRecord, BackupSelector, BackupWriter, Retention, STAGE_LOCK_FILE, STAGE_LOCK_TIMEOUT,
+};
 use utils::time::Timestamp;
 
 /// One backup a prune selected for removal but could not remove.
@@ -82,8 +88,12 @@ const PAYLOAD: &str = "payload";
 /// Entries with this prefix are store/plugin bookkeeping, never backups.
 const RESERVED_PREFIX: &str = ".orca-";
 const MANIFEST_TMP: &str = ".orca-manifest.json.tmp";
-/// Matches the target plugins' acquisition limit on the same lock.
-const LOCK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Prefix of a slot staged for deletion by [`remove_slot`].
+const REMOVING_PREFIX: &str = ".orca-removing-";
+/// Matches the smb target's manifest cap.
+const MAX_MANIFEST_BYTES: u64 = 1 << 20;
+/// An in-progress slot untouched this long is abandoned, not being written.
+const ABANDONED_SLOT_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const LOCK_POLL: Duration = Duration::from_millis(250);
 
 /// A filesystem-backed store of dated backups.
@@ -99,10 +109,66 @@ struct Located {
     slot: PathBuf,
 }
 
+/// A manifest or directory the walk could not use.
+#[derive(Debug, Clone)]
+pub struct Skipped {
+    pub path: PathBuf,
+    /// The `(kind, instance)` the manifest claimed, when it parsed that far.
+    pub identity: Option<(String, String)>,
+    pub error: String,
+}
+
+impl Skipped {
+    /// Whether this skip could be a backup of `kind` (and `instance`, if given).
+    fn may_hide(&self, kind: &str, instance: Option<&str>) -> bool {
+        self.identity
+            .as_ref()
+            .is_none_or(|(k, i)| k == kind && instance.is_none_or(|want| want == i))
+    }
+}
+
+/// Everything one walk of the tree found.
+struct Walk {
+    located: Vec<Located>,
+    skipped: Vec<Skipped>,
+}
+
+/// One kind's backups in a store, by instance, from a single walk.
+#[derive(Debug)]
+pub struct KindIndex {
+    kind: String,
+    /// Newest first within each instance.
+    by_instance: BTreeMap<String, Vec<BackupRecord>>,
+    skipped: Vec<Skipped>,
+}
+
+impl KindIndex {
+    /// Every instance with at least one backup.
+    pub fn instances(&self) -> impl Iterator<Item = &String> {
+        self.by_instance.keys()
+    }
+
+    /// `instance`'s backups, newest first. Errors when a manifest the walk
+    /// skipped could belong to it, since the newest might be the one missing.
+    pub fn records(&self, instance: &str) -> Result<&[BackupRecord]> {
+        refuse_hidden(&self.skipped, &self.kind, Some(instance))?;
+        Ok(self
+            .by_instance
+            .get(instance)
+            .map(Vec::as_slice)
+            .unwrap_or_default())
+    }
+}
+
 /// An exclusive hold on a store's [`STAGE_LOCK_FILE`]; released on drop.
 #[derive(Debug)]
 pub struct StageLock {
     _file: fs::File,
+}
+
+enum LockFailure {
+    TimedOut,
+    Io(std::io::Error),
 }
 
 impl BackupStore {
@@ -115,10 +181,15 @@ impl BackupStore {
     }
 
     /// Mark the store as a pool several hosts write: new slot ids carry this
-    /// host's name so concurrent writers never collide on an id.
+    /// host's id tag so concurrent writers never collide on an id.
     pub fn shared(mut self, shared: bool) -> Self {
         self.shared = shared;
         self
+    }
+
+    /// Whether several hosts write this store.
+    pub fn is_shared(&self) -> bool {
+        self.shared
     }
 
     /// The default store: `<orca state dir>/backups` (`~/.orca/backups`).
@@ -134,11 +205,11 @@ impl BackupStore {
         &self.root
     }
 
-    /// Take the exclusive stage lock, waiting up to ten minutes. Hold it for the
-    /// whole of any mutation of the tree: a target plugin reconciling the same
-    /// root with its remote takes it too.
+    /// Take the exclusive stage lock, waiting up to [`STAGE_LOCK_TIMEOUT`].
+    /// Hold it for the whole of any mutation of the tree: a target plugin
+    /// reconciling the same root with its remote takes it too.
     pub fn lock(&self) -> Result<StageLock> {
-        self.lock_within(LOCK_TIMEOUT)
+        self.lock_within(STAGE_LOCK_TIMEOUT)
     }
 
     /// [`lock`](Self::lock) off the async runtime's worker threads.
@@ -149,45 +220,76 @@ impl BackupStore {
             .map_err(|e| anyhow!("stage lock task panicked: {e}"))?
     }
 
+    /// The stage lock for a read such as a restore. A missing root is not
+    /// created, and a store that cannot be locked (read-only, no permission, no
+    /// lock support) is read unlocked: `None` in both cases.
+    pub fn lock_for_read(&self) -> Result<Option<StageLock>> {
+        self.read_lock_within(STAGE_LOCK_TIMEOUT)
+    }
+
+    /// [`lock_for_read`](Self::lock_for_read) off the async worker threads.
+    pub async fn lock_for_read_async(&self) -> Result<Option<StageLock>> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.lock_for_read())
+            .await
+            .map_err(|e| anyhow!("stage lock task panicked: {e}"))?
+    }
+
     fn lock_within(&self, timeout: Duration) -> Result<StageLock> {
-        fs::create_dir_all(&self.root)
-            .with_context(|| format!("create backup store root {}", self.root.display()))?;
+        self.ensure_root()?;
         let path = self.root.join(STAGE_LOCK_FILE);
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .with_context(|| format!("open stage lock {}", path.display()))?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(StageLock { _file: file }),
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(LOCK_POLL);
-                }
-                Err(fs::TryLockError::WouldBlock) => bail!(
-                    "timed out after {}s waiting for stage lock {}",
-                    timeout.as_secs(),
+        acquire(&path, timeout).map_err(|f| lock_error(f, &path, timeout))
+    }
+
+    fn read_lock_within(&self, timeout: Duration) -> Result<Option<StageLock>> {
+        if !self.root.is_dir() {
+            return Ok(None);
+        }
+        let path = self.root.join(STAGE_LOCK_FILE);
+        match acquire(&path, timeout) {
+            Ok(lock) => Ok(Some(lock)),
+            Err(LockFailure::Io(e)) if lock_unavailable(&e) => {
+                tracing::warn!(
+                    "[backup] cannot lock {} ({e}); reading unlocked",
                     path.display()
-                ),
-                Err(fs::TryLockError::Error(e)) => {
-                    return Err(e).with_context(|| format!("lock {}", path.display()));
-                }
+                );
+                Ok(None)
+            }
+            Err(f) => Err(lock_error(f, &path, timeout)),
+        }
+    }
+
+    /// Create the root itself, never its parents: a missing parent is usually
+    /// an unmounted share, and creating it would put backups on the local disk
+    /// beneath the mountpoint.
+    fn ensure_root(&self) -> Result<()> {
+        match fs::create_dir(&self.root) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
+                "backup store root {} has no parent directory; is its mount up?",
+                self.root.display()
+            ),
+            Err(e) => {
+                Err(e).with_context(|| format!("create backup store root {}", self.root.display()))
             }
         }
     }
 
     /// The directory a backup's slots live under: the target root joined with the
     /// provider-declared `collection` layout segments (e.g. `hosts/thor`).
-    /// Each segment is sanitized so a provider can't escape the root.
-    fn collection_dir(&self, collection: &[String]) -> PathBuf {
+    /// Each segment is sanitized so a provider can't escape the root, and a
+    /// segment that would name store bookkeeping or a payload is refused.
+    fn collection_dir(&self, collection: &[String]) -> Result<PathBuf> {
         let mut dir = self.root.clone();
         for seg in collection {
-            dir.push(sanitize_segment(seg));
+            let seg = sanitize_segment(seg);
+            if seg.starts_with(RESERVED_PREFIX) || seg == PAYLOAD {
+                bail!("layout segment `{seg}` is reserved by the backup store");
+            }
+            dir.push(seg);
         }
-        dir
+        Ok(dir)
     }
 
     /// Allocate a fresh, empty slot for a new backup written under `collection`
@@ -199,7 +301,7 @@ impl BackupStore {
     /// Creates `<root>/<collection…>/<id>/payload/`; the provider writes its files
     /// under [`BackupSlot::payload_dir`], then calls [`BackupSlot::commit`] (or
     /// [`BackupSlot::abort`] on failure). The `id` is the current UTC compact
-    /// stamp (plus this host's name on a shared store), disambiguated with a
+    /// stamp (plus this host's id tag on a shared store), disambiguated with a
     /// `-N` suffix if that slot already exists so ids stay unique and sortable.
     pub fn new_slot(
         &self,
@@ -211,11 +313,12 @@ impl BackupStore {
         let created_ms = now.unix_millis();
         let writer = local_writer();
         let base = if self.shared {
-            format!("{}-{}", now.compact(), id_host_segment(&writer.host))
+            format!("{}-{}", now.compact(), writer.id_tag())
         } else {
             now.compact()
         };
-        let coll_dir = self.collection_dir(collection);
+        let coll_dir = self.collection_dir(collection)?;
+        self.ensure_root()?;
 
         // Disambiguate collisions within the same second.
         let mut id = base.clone();
@@ -238,6 +341,7 @@ impl BackupStore {
             payload,
             created_ms,
             writer,
+            shared: self.shared,
         })
     }
 
@@ -256,22 +360,36 @@ impl BackupStore {
 
     /// Matching complete backups with their slot dirs, newest first.
     fn located(&self, domain: Option<&str>, instance: Option<&str>) -> Result<Vec<Located>> {
-        let mut out = self.all_located()?;
-        out.retain(|l| {
-            domain.is_none_or(|k| l.rec.kind == k) && instance.is_none_or(|i| l.rec.instance == i)
-        });
-        // The id stamp sorts chronologically, across writers too.
-        out.sort_by(|a, b| b.rec.id.cmp(&a.rec.id));
-        Ok(out)
+        Ok(matching(self.walk()?.located, domain, instance))
+    }
+
+    /// Every backup of `kind`, indexed by instance, from one walk of the tree.
+    pub fn index(&self, kind: &str) -> Result<KindIndex> {
+        let walk = self.walk()?;
+        let mut by_instance: BTreeMap<String, Vec<BackupRecord>> = BTreeMap::new();
+        for l in matching(walk.located, Some(kind), None) {
+            by_instance
+                .entry(l.rec.instance.clone())
+                .or_default()
+                .push(l.rec);
+        }
+        Ok(KindIndex {
+            kind: kind.to_string(),
+            by_instance,
+            skipped: walk.skipped,
+        })
     }
 
     /// Every complete backup in the store, in arbitrary order, walking the whole
     /// tree for `manifest.json` files so any provider layout is matched. A dir
     /// holding a manifest is a slot and is not descended further. An unreadable
     /// root is an error; any other unreadable entry or invalid manifest is
-    /// skipped with a warning so one bad slot cannot hide the rest.
-    fn all_located(&self) -> Result<Vec<Located>> {
-        let mut out = Vec::new();
+    /// skipped with a warning and reported in [`Walk::skipped`].
+    fn walk(&self) -> Result<Walk> {
+        let mut out = Walk {
+            located: Vec::new(),
+            skipped: Vec::new(),
+        };
         let mut stack = vec![self.root.clone()];
         while let Some(dir) = stack.pop() {
             let rd = match fs::read_dir(&dir) {
@@ -282,6 +400,11 @@ impl BackupStore {
                 }
                 Err(e) => {
                     tracing::warn!("[backup] skipping unreadable {}: {e}", dir.display());
+                    out.skipped.push(Skipped {
+                        path: dir.clone(),
+                        identity: None,
+                        error: e.to_string(),
+                    });
                     continue;
                 }
             };
@@ -292,6 +415,11 @@ impl BackupStore {
                     Ok(e) => e,
                     Err(e) => {
                         tracing::warn!("[backup] skipping entry in {}: {e}", dir.display());
+                        out.skipped.push(Skipped {
+                            path: dir.clone(),
+                            identity: None,
+                            error: e.to_string(),
+                        });
                         continue;
                     }
                 };
@@ -313,9 +441,16 @@ impl BackupStore {
                 }
             }
             match manifest {
-                Some(path) if dir != self.root => match load_manifest(&path) {
-                    Ok(l) => out.push(l),
-                    Err(e) => tracing::warn!("[backup] skipping {}: {e:#}", path.display()),
+                Some(path) if dir != self.root => match load_manifest(&path, self.shared) {
+                    Ok(l) => out.located.push(l),
+                    Err((identity, e)) => {
+                        tracing::warn!("[backup] skipping {}: {e:#}", path.display());
+                        out.skipped.push(Skipped {
+                            path,
+                            identity,
+                            error: format!("{e:#}"),
+                        });
+                    }
                 },
                 // A manifest at the root would make the root itself a slot.
                 Some(path) => {
@@ -332,22 +467,31 @@ impl BackupStore {
     }
 
     /// Resolve a selector to a concrete record for `(domain, instance)`.
+    /// Refuses when a manifest the walk skipped could be the selected backup.
     pub fn resolve(
         &self,
         domain: &str,
         instance: &str,
         sel: &BackupSelector,
     ) -> Result<BackupRecord> {
-        let records = self.list(Some(domain), Some(instance))?;
+        let walk = self.walk()?;
+        let mut records = matching(walk.located, Some(domain), Some(instance))
+            .into_iter()
+            .map(|l| l.rec);
         match sel {
-            BackupSelector::Latest => records
-                .into_iter()
-                .next()
-                .ok_or_else(|| anyhow!("no backups exist for {domain}/{instance}")),
-            BackupSelector::Id(id) => records
-                .into_iter()
-                .find(|r| &r.id == id)
-                .ok_or_else(|| anyhow!("no backup `{id}` for {domain}/{instance}")),
+            BackupSelector::Latest => {
+                refuse_hidden(&walk.skipped, domain, Some(instance))?;
+                records
+                    .next()
+                    .ok_or_else(|| anyhow!("no backups exist for {domain}/{instance}"))
+            }
+            BackupSelector::Id(id) => match records.find(|r| &r.id == id) {
+                Some(r) => Ok(r),
+                None => {
+                    refuse_hidden(&walk.skipped, domain, Some(instance))?;
+                    Err(anyhow!("no backup `{id}` for {domain}/{instance}"))
+                }
+            },
         }
     }
 
@@ -362,6 +506,71 @@ impl BackupStore {
             Some(l) => remove_slot(&l.slot, &l.rec.id),
             None => Ok(()),
         }
+    }
+
+    /// Remove what interrupted store operations left behind: `.orca-removing-*`
+    /// dirs from a prune whose delete failed, and in-progress slots (a payload
+    /// with no manifest, perhaps a manifest temp file) untouched for a day.
+    /// Hold the stage lock while calling it. Returns how many were removed.
+    pub fn sweep(&self) -> Result<usize> {
+        let mut removed = 0;
+        let mut stack = vec![self.root.clone()];
+        while let Some(dir) = stack.pop() {
+            let rd = match fs::read_dir(&dir) {
+                Ok(rd) => rd,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    tracing::warn!("[backup] sweep: cannot read {}: {e}", dir.display());
+                    continue;
+                }
+            };
+            let mut subdirs = Vec::new();
+            let (mut has_manifest, mut has_payload) = (false, false);
+            for entry in rd.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_dir() && name.starts_with(REMOVING_PREFIX) {
+                    match fs::remove_dir_all(entry.path()) {
+                        Ok(()) => removed += 1,
+                        Err(e) => {
+                            tracing::warn!("[backup] sweep: remove {}: {e}", entry.path().display())
+                        }
+                    }
+                } else if name.starts_with(RESERVED_PREFIX) {
+                    continue;
+                } else if ft.is_dir() && name == PAYLOAD {
+                    has_payload = true;
+                } else if ft.is_dir() {
+                    subdirs.push(entry.path());
+                } else if ft.is_file() && name == MANIFEST {
+                    has_manifest = true;
+                }
+            }
+            if dir == self.root || has_manifest {
+                if dir == self.root {
+                    stack.extend(subdirs);
+                }
+                continue;
+            }
+            if has_payload && subdirs.is_empty() {
+                if is_older_than(&dir, ABANDONED_SLOT_AGE) {
+                    let id = dir
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    match remove_slot(&dir, &id) {
+                        Ok(()) => removed += 1,
+                        Err(e) => tracing::warn!("[backup] sweep: {e:#}"),
+                    }
+                }
+                continue;
+            }
+            stack.extend(subdirs);
+        }
+        Ok(removed)
     }
 
     /// Can this store actually delete from `dir`?
@@ -415,6 +624,9 @@ impl BackupStore {
     /// (`keep_hourly`/`daily`/`weekly`/`monthly`/`yearly`) keeps the newest one
     /// backup in each of its most-recent N periods. An unbounded policy (no axis
     /// set) prunes nothing.
+    ///
+    /// On a shared store the policy covers every writer's backups of the
+    /// instance, so the pool has one policy: the strictest any writer applies.
     pub fn prune(
         &self,
         domain: &str,
@@ -449,9 +661,8 @@ impl BackupStore {
                 });
                 continue;
             }
-            // Attempt EVERY selected record. Bailing on the first failure used
-            // to leave the rest untried, so one unwritable snapshot hid however
-            // many would have succeeded (#610).
+            // Attempt every selected record, so one slot that cannot be
+            // removed does not hide how many others could be.
             match remove_slot(&l.slot, &l.rec.id) {
                 Ok(()) => report.removed.push(l.rec.clone()),
                 Err(e) => report.failures.push(PruneFailure {
@@ -465,20 +676,106 @@ impl BackupStore {
     }
 }
 
-/// Remove one slot dir.
+/// `located` narrowed to a kind/instance, newest first.
+fn matching(
+    mut located: Vec<Located>,
+    domain: Option<&str>,
+    instance: Option<&str>,
+) -> Vec<Located> {
+    located.retain(|l| {
+        domain.is_none_or(|k| l.rec.kind == k) && instance.is_none_or(|i| l.rec.instance == i)
+    });
+    // Ids order by their writer's clock. Across writers on a shared pool that
+    // is only as good as the clocks agree, so sync tracks the last foreign id
+    // it saw instead of trusting this order alone.
+    located.sort_by(|a, b| b.rec.id.cmp(&a.rec.id));
+    located
+}
+
+/// Err when any of `skipped` could be a backup of `kind`/`instance`.
+fn refuse_hidden(skipped: &[Skipped], kind: &str, instance: Option<&str>) -> Result<()> {
+    let hidden: Vec<String> = skipped
+        .iter()
+        .filter(|s| s.may_hide(kind, instance))
+        .map(|s| format!("{}: {}", s.path.display(), s.error))
+        .collect();
+    if hidden.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{} unreadable backup manifest(s) could be {kind}/{}; refusing to choose \
+         without them: {}",
+        hidden.len(),
+        instance.unwrap_or("*"),
+        hidden.join("; ")
+    )
+}
+
+fn acquire(path: &Path, timeout: Duration) -> Result<StageLock, LockFailure> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(LockFailure::Io)?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(StageLock { _file: file }),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL);
+            }
+            Err(fs::TryLockError::WouldBlock) => return Err(LockFailure::TimedOut),
+            Err(fs::TryLockError::Error(e)) => return Err(LockFailure::Io(e)),
+        }
+    }
+}
+
+fn lock_error(f: LockFailure, path: &Path, timeout: Duration) -> anyhow::Error {
+    match f {
+        LockFailure::TimedOut => anyhow!(
+            "timed out after {}s waiting for stage lock {}",
+            timeout.as_secs(),
+            path.display()
+        ),
+        LockFailure::Io(e) => anyhow!("lock {}: {e}", path.display()),
+    }
+}
+
+/// A lock failure that means this store cannot be locked at all, as opposed to
+/// someone else holding it.
+fn lock_unavailable(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        e.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem | ErrorKind::Unsupported
+    ) || e.raw_os_error() == Some(libc::ENOLCK)
+}
+
+fn is_older_than(dir: &Path, age: Duration) -> bool {
+    let newest = [dir.to_path_buf(), dir.join(PAYLOAD)]
+        .iter()
+        .filter_map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+        .max();
+    newest
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .is_some_and(|d| d >= age)
+}
+
+/// Remove one slot dir: rename it out of the store, then delete it.
 ///
-/// Takes the slot out of the store with a RENAME first, then deletes it.
-/// `remove_dir_all` walks top-down: on a store whose parent directory refuses
-/// the unlink it happily deletes the manifest and payload and only then fails to
-/// remove the slot itself. The backup is destroyed, yet the prune reports it as
-/// not removed — the inverse of #610's lie, and the one that loses data. A
-/// rename needs exactly the same parent-directory write permission as the final
-/// unlink, so a store we cannot prune fails here having changed nothing at all.
+/// `remove_dir_all` deletes top-down, so where the parent dir refuses the final
+/// unlink it would destroy the manifest and payload and only then fail, leaving
+/// a lost backup reported as not removed. The rename needs the same parent-dir
+/// permission, so a store that cannot be pruned fails here untouched. A delete
+/// that fails after the rename leaves a `.orca-removing-*` dir for
+/// [`BackupStore::sweep`].
 fn remove_slot(dir: &Path, id: &str) -> Result<()> {
     if !dir.exists() {
         return Ok(());
     }
-    let staged = dir.with_file_name(format!("{RESERVED_PREFIX}removing-{id}"));
+    let staged = dir.with_file_name(format!("{REMOVING_PREFIX}{id}"));
     fs::rename(dir, &staged)
         .with_context(|| format!("stage backup {} for removal", dir.display()))?;
     fs::remove_dir_all(&staged)
@@ -488,31 +785,10 @@ fn remove_slot(dir: &Path, id: &str) -> Result<()> {
 
 /// The writer identity stamped on every backup this host commits.
 pub(crate) fn local_writer() -> BackupWriter {
-    BackupWriter {
-        host: crate::host_identity::hostname().to_string(),
-        machine_id: crate::host_identity::try_machine_id()
-            .unwrap_or_default()
-            .to_string(),
-    }
-}
-
-/// A hostname reduced to an id-safe segment: lowercase ASCII alphanumerics,
-/// anything else collapsed to `-`.
-fn id_host_segment(host: &str) -> String {
-    let mut out = String::new();
-    for c in host.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "host".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    BackupWriter::new(
+        crate::host_identity::hostname(),
+        crate::host_identity::try_machine_id().unwrap_or_default(),
+    )
 }
 
 /// A slot id must be one plain path component that cannot name a reserved or
@@ -523,6 +799,22 @@ fn validate_id(id: &str) -> Result<()> {
     }
     if id.starts_with('.') || id.chars().any(|c| std::path::is_separator(c) || c == '\0') {
         bail!("invalid backup id `{id}`");
+    }
+    Ok(())
+}
+
+/// A manifest's `kind`/`instance` reach providers (a restore target, a layout
+/// segment), so one from another host must be a plain, printable name.
+fn validate_name(field: &str, value: &str) -> Result<()> {
+    if value.is_empty() || value.len() > 255 {
+        bail!("invalid backup {field} length");
+    }
+    if value.starts_with('.')
+        || value
+            .chars()
+            .any(|c| std::path::is_separator(c) || c.is_control())
+    {
+        bail!("invalid backup {field} `{}`", value.escape_debug());
     }
     Ok(())
 }
@@ -558,6 +850,7 @@ pub struct BackupSlot {
     payload: PathBuf,
     created_ms: i64,
     writer: BackupWriter,
+    shared: bool,
 }
 
 impl BackupSlot {
@@ -570,13 +863,21 @@ impl BackupSlot {
     /// return the record. `checksum`/`note` are provider-supplied metadata.
     pub fn commit(self, checksum: Option<String>, note: Option<String>) -> Result<BackupRecord> {
         let (size_bytes, file_count) = dir_size(&self.payload)?;
+        let absolute = self.payload.to_string_lossy().into_owned();
         let mut rec = BackupRecord {
             system: String::new(),
             id: self.id,
             kind: self.domain,
             instance: self.instance,
             created_ms: self.created_ms,
-            path: PAYLOAD.to_string(),
+            // A pool's absolute path differs per host, so it stores the
+            // relative one; other stores keep the absolute path older readers
+            // use.
+            path: if self.shared {
+                PAYLOAD.to_string()
+            } else {
+                absolute.clone()
+            },
             size_bytes,
             file_count,
             checksum,
@@ -585,7 +886,7 @@ impl BackupSlot {
         };
         let json = serde_json::to_string_pretty(&rec).context("serialize backup manifest")?;
         write_atomic(&self.dir, &json)?;
-        rec.path = self.payload.to_string_lossy().into_owned();
+        rec.path = absolute;
         Ok(rec)
     }
 
@@ -722,26 +1023,56 @@ fn keep_per_bucket(
 }
 
 /// Load a manifest found at `path`. The slot is the manifest's dir and the
-/// payload dir is derived from it; the record's own `path` is discarded.
-fn load_manifest(path: &Path) -> Result<Located> {
+/// payload dir is derived from it; the record's own `path` is discarded. On a
+/// `shared` store a manifest without a writer gets the one its id names. An
+/// error carries the `(kind, instance)` the manifest claimed, when it parsed.
+fn load_manifest(
+    path: &Path,
+    shared: bool,
+) -> Result<Located, (Option<(String, String)>, anyhow::Error)> {
     let slot = path
         .parent()
-        .ok_or_else(|| anyhow!("manifest has no parent dir"))?
+        .ok_or_else(|| (None, anyhow!("manifest has no parent dir")))?
         .to_path_buf();
-    let slot_name = slot
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow!("slot dir name is not UTF-8"))?;
-    let raw = fs::read_to_string(path).context("read manifest")?;
-    let mut rec: BackupRecord = serde_json::from_str(&raw).context("parse manifest")?;
-    validate_id(&rec.id)?;
-    if rec.id != slot_name {
-        bail!(
-            "manifest id `{}` does not match its slot `{slot_name}`",
-            rec.id
-        );
+    let len = fs::metadata(path)
+        .map_err(|e| (None, anyhow!("stat manifest: {e}")))?
+        .len();
+    if len > MAX_MANIFEST_BYTES {
+        return Err((
+            None,
+            anyhow!("manifest is {len} bytes, over the {MAX_MANIFEST_BYTES}-byte cap"),
+        ));
     }
+    let raw = fs::read_to_string(path).map_err(|e| (None, anyhow!("read manifest: {e}")))?;
+    let mut rec: BackupRecord =
+        serde_json::from_str(&raw).map_err(|e| (None, anyhow!("parse manifest: {e}")))?;
+    let identity = Some((rec.kind.clone(), rec.instance.clone()));
+    let check = || -> Result<()> {
+        let slot_name = slot
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| anyhow!("slot dir name is not UTF-8"))?;
+        validate_id(&rec.id)?;
+        validate_name("kind", &rec.kind)?;
+        validate_name("instance", &rec.instance)?;
+        if rec.id != slot_name {
+            bail!(
+                "manifest id `{}` does not match its slot `{slot_name}`",
+                rec.id
+            );
+        }
+        let payload = fs::symlink_metadata(slot.join(PAYLOAD))
+            .with_context(|| format!("slot `{slot_name}` has no payload"))?;
+        if !payload.is_dir() {
+            bail!("slot `{slot_name}` payload is not a directory");
+        }
+        Ok(())
+    };
+    check().map_err(|e| (identity, e))?;
     rec.path = slot.join(PAYLOAD).to_string_lossy().into_owned();
+    if shared && rec.writer.is_none() {
+        rec.writer = BackupWriter::from_slot_id(&rec.id);
+    }
     Ok(Located { rec, slot })
 }
 
@@ -948,34 +1279,60 @@ mod tests {
         assert!(store.list(None, None).unwrap().is_empty());
     }
 
-    #[test]
-    fn commit_is_atomic_relative_and_stamps_the_writer() {
-        let (_tmp, store) = store();
-        let rec = write_backup(&store, "host", "default", "x");
-        let dir = store.root().join("host/default").join(&rec.id);
-        let on_disk: BackupRecord =
-            serde_json::from_str(&fs::read_to_string(dir.join(MANIFEST)).unwrap()).unwrap();
-        assert_eq!(on_disk.path, PAYLOAD, "the manifest stores a relative path");
+    fn on_disk(store: &BackupStore, rec: &BackupRecord) -> BackupRecord {
+        let dir = store
+            .root()
+            .join(&rec.kind)
+            .join(&rec.instance)
+            .join(&rec.id);
         assert!(
             !dir.join(MANIFEST_TMP).exists(),
             "no temp file is left behind"
         );
+        serde_json::from_str(&fs::read_to_string(dir.join(MANIFEST)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn commit_is_atomic_and_stamps_the_writer() {
+        let (_tmp, store) = store();
+        let rec = write_backup(&store, "host", "default", "x");
+        let stored = on_disk(&store, &rec);
+        assert_eq!(
+            stored.path, rec.path,
+            "a non-shared manifest keeps the absolute path older readers use"
+        );
         let writer = rec.writer.expect("writer stamped");
         assert_eq!(writer.host, crate::host_identity::hostname());
-        assert_eq!(on_disk.writer, Some(writer));
+        assert_eq!(stored.writer, Some(writer));
+        assert!(Path::new(&rec.path).is_absolute());
+
+        let (_tmp, pool) = self::store();
+        let pool = pool.shared(true);
+        let rec = write_backup(&pool, "game-saves", "elden", "x");
+        assert_eq!(
+            on_disk(&pool, &rec).path,
+            PAYLOAD,
+            "a pool stores it relative"
+        );
         assert!(Path::new(&rec.path).is_absolute());
     }
 
     #[test]
-    fn shared_ids_carry_the_host_and_sort_chronologically() {
+    fn shared_ids_carry_the_writer_tag_and_sort_chronologically() {
         let (_tmp, store) = store();
         let store = store.shared(true);
         let rec = write_backup(&store, "game-saves", "elden", "x");
-        let host = id_host_segment(crate::host_identity::hostname());
+        let tag = local_writer().id_tag();
         assert!(
-            rec.id.ends_with(&format!("-{host}")),
-            "id {} carries {host}",
+            rec.id.ends_with(&format!("-{tag}")),
+            "id {} carries {tag}",
             rec.id
+        );
+        assert!(
+            BackupWriter::from_slot_id(&rec.id)
+                .unwrap()
+                .same_host(&local_writer()),
+            "the tag parses back to this writer"
         );
         assert_eq!(rec.date().len(), 10, "the date still derives from the id");
 
@@ -994,9 +1351,240 @@ mod tests {
             ],
             "the stamp prefix orders writers chronologically"
         );
-        assert_eq!(id_host_segment("Bragi.local"), "bragi-local");
-        assert_eq!(id_host_segment("///"), "host");
         assert!(validate_id(&rec.id).is_ok());
+    }
+
+    #[test]
+    fn a_shared_manifest_without_a_writer_gets_the_one_its_id_names() {
+        let (_tmp, store) = store();
+        let json = |id: &str| {
+            format!(r#"{{"id":"{id}","kind":"game-saves","instance":"elden","createdMs":1}}"#)
+        };
+        plant(
+            &store,
+            "game-saves/elden/20260101-000000-4f2a9c1d",
+            &json("20260101-000000-4f2a9c1d"),
+        );
+        let plain = store.list(None, None).unwrap();
+        assert!(
+            plain[0].writer.is_none(),
+            "a non-shared store infers nothing"
+        );
+
+        let pool = store.clone().shared(true);
+        let listed = pool.list(None, None).unwrap();
+        let w = listed[0].writer.as_ref().expect("writer inferred");
+        assert!(w.same_host(&BackupWriter::new("bragi", "4f2a9c1d-0000")));
+        assert!(!w.same_host(&BackupWriter::new("hemlock", "0000")));
+    }
+
+    #[test]
+    fn foreign_manifests_with_unsafe_names_or_payloads_are_skipped() {
+        let (_tmp, store) = store();
+        let named = |id: &str, instance: &str| {
+            format!(r#"{{"id":"{id}","kind":"host","instance":"{instance}","createdMs":1}}"#)
+        };
+        plant(
+            &store,
+            "a/20260101-000001",
+            &named("20260101-000001", "../etc"),
+        );
+        plant(
+            &store,
+            "a/20260101-000002",
+            &named("20260101-000002", ".hidden"),
+        );
+        plant(
+            &store,
+            "a/20260101-000003",
+            &named("20260101-000003", "ok\\u0007"),
+        );
+        plant(&store, "a/20260101-000004", &named("20260101-000004", ""));
+
+        // A payload that is a symlink, not a directory.
+        let slot = store.root().join("a/20260101-000005");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join(MANIFEST), named("20260101-000005", "ok")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/", slot.join(PAYLOAD)).unwrap();
+
+        // An oversized manifest.
+        let big = store.root().join("a/20260101-000006");
+        fs::create_dir_all(big.join(PAYLOAD)).unwrap();
+        let mut body = named("20260101-000006", "ok");
+        body.insert_str(
+            1,
+            &format!(r#""pad":"{}","#, "x".repeat(MAX_MANIFEST_BYTES as usize)),
+        );
+        fs::write(big.join(MANIFEST), body).unwrap();
+
+        plant(&store, "a/20260101-000007", &named("20260101-000007", "ok"));
+        let listed = store.list(None, None).unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].id, "20260101-000007");
+    }
+
+    #[test]
+    fn selection_refuses_when_a_skipped_manifest_could_be_the_pick() {
+        let (_tmp, store) = store();
+        plant(
+            &store,
+            "host/default/20260101-000000",
+            &manifest_json("20260101-000000", ""),
+        );
+        // Unparsable: its identity is unknown, so it could be any instance.
+        plant(&store, "host/default/20260102-000000", "{not json");
+        assert_eq!(
+            store.list(None, None).unwrap().len(),
+            1,
+            "list tolerates it"
+        );
+        let err = store
+            .resolve("host", "default", &BackupSelector::Latest)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("refusing"), "{err:#}");
+        assert!(
+            store
+                .resolve(
+                    "host",
+                    "default",
+                    &BackupSelector::Id("20260101-000000".into())
+                )
+                .is_ok(),
+            "a backup named by id is found regardless"
+        );
+        let index = store.index("host").unwrap();
+        assert!(index.records("default").is_err());
+
+        // A skip that parsed and names another instance does not block this one.
+        fs::remove_dir_all(store.root().join("host/default/20260102-000000")).unwrap();
+        plant(
+            &store,
+            "host/other/20260103-000000",
+            &r#"{"id":"mismatch","kind":"host","instance":"other","createdMs":1}"#.to_string(),
+        );
+        assert_eq!(
+            store
+                .resolve("host", "default", &BackupSelector::Latest)
+                .unwrap()
+                .id,
+            "20260101-000000"
+        );
+        let index = store.index("host").unwrap();
+        assert_eq!(index.records("default").unwrap().len(), 1);
+        assert!(index.records("other").is_err());
+        assert_eq!(index.instances().collect::<Vec<_>>(), vec!["default"]);
+    }
+
+    #[test]
+    fn reserved_layout_segments_are_refused() {
+        let (_tmp, store) = store();
+        for bad in [".orca-trash", "payload"] {
+            let err = store
+                .new_slot(&["host".into(), bad.into()], "host", "default")
+                .unwrap_err();
+            assert!(format!("{err:#}").contains("reserved"), "{bad}: {err:#}");
+        }
+    }
+
+    #[test]
+    fn sweep_removes_leftovers_but_never_backups_or_fresh_slots() {
+        let (_tmp, store) = store();
+        let kept = write_backup(&store, "host", "default", "x");
+        let cdir = store.root().join("host/default");
+        fs::create_dir_all(cdir.join(".orca-removing-20250101-000000/payload")).unwrap();
+        fs::create_dir_all(store.root().join(".orca-trash/x")).unwrap();
+        let fresh = store
+            .new_slot(&coll("host", "default"), "host", "default")
+            .unwrap();
+        let fresh_dir = cdir.join(&fresh.id);
+        let old = cdir.join("20200101-000000");
+        fs::create_dir_all(old.join(PAYLOAD)).unwrap();
+        fs::write(old.join(MANIFEST_TMP), "{").unwrap();
+        let past = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+        for d in [old.clone(), old.join(PAYLOAD)] {
+            fs::File::open(&d).unwrap().set_modified(past).unwrap();
+        }
+
+        let _lock = store.lock().unwrap();
+        assert_eq!(store.sweep().unwrap(), 2);
+        assert!(!cdir.join(".orca-removing-20250101-000000").exists());
+        assert!(!old.exists(), "an abandoned slot is removed");
+        assert!(
+            fresh_dir.exists(),
+            "a recent in-progress slot is left alone"
+        );
+        assert!(
+            store.root().join(".orca-trash/x").exists(),
+            "plugin bookkeeping is untouched"
+        );
+        assert_eq!(store.list(None, None).unwrap()[0].id, kept.id);
+        assert!(store.root().join(STAGE_LOCK_FILE).exists());
+    }
+
+    #[test]
+    fn the_lock_is_never_created_under_a_missing_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = BackupStore::new(tmp.path().join("unmounted/backups"));
+        let err = store.lock_within(Duration::from_millis(50)).unwrap_err();
+        assert!(format!("{err:#}").contains("mount"), "{err:#}");
+        assert!(!tmp.path().join("unmounted").exists());
+        assert!(store.new_slot(&["a".into()], "host", "default").is_err());
+        assert!(!tmp.path().join("unmounted").exists());
+        assert!(
+            store.lock_for_read().unwrap().is_none(),
+            "a read of a missing root takes no lock and creates nothing"
+        );
+        assert!(!tmp.path().join("unmounted").exists());
+    }
+
+    #[test]
+    fn a_read_lock_waits_for_a_writer_then_holds() {
+        let (_tmp, store) = store();
+        let held = store.lock().unwrap();
+        let err = store
+            .read_lock_within(Duration::from_millis(300))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("timed out"), "{err:#}");
+        drop(held);
+        let read = store.read_lock_within(Duration::from_millis(300)).unwrap();
+        assert!(read.is_some());
+        assert!(store.lock_within(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_locked_is_read_unlocked() {
+        if !denial_is_enforceable() {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let (_tmp, store) = store();
+            write_backup(&store, "host", "default", "x");
+            fs::remove_file(store.root().join(STAGE_LOCK_FILE)).ok();
+            let mut p = fs::metadata(store.root()).unwrap().permissions();
+            p.set_mode(0o500);
+            fs::set_permissions(store.root(), p.clone()).unwrap();
+            let got = store.lock_for_read();
+            let write = store.lock_within(Duration::from_millis(50));
+            p.set_mode(0o700);
+            fs::set_permissions(store.root(), p).unwrap();
+            assert!(got.unwrap().is_none(), "read proceeds unlocked");
+            assert!(write.is_err(), "a writer still refuses");
+        }
+    }
+
+    #[test]
+    fn lock_unavailable_matches_only_cannot_lock_errors() {
+        use std::io::{Error, ErrorKind};
+        assert!(lock_unavailable(&Error::from(ErrorKind::PermissionDenied)));
+        assert!(lock_unavailable(&Error::from(
+            ErrorKind::ReadOnlyFilesystem
+        )));
+        assert!(lock_unavailable(&Error::from_raw_os_error(libc::ENOLCK)));
+        assert!(!lock_unavailable(&Error::from(ErrorKind::NotFound)));
+        assert!(!lock_unavailable(&Error::from(ErrorKind::Interrupted)));
     }
 
     #[test]

@@ -1508,9 +1508,7 @@ fn configured_target_refs() -> Vec<BackupTargetRef> {
         #[serde(default)]
         targets: Vec<BackupTargetRef>,
     }
-    let read = db::pool::with_pooled_or_open(|conn| {
-        db::config_store::get_local(conn, "backup", "targets")
-    });
+    let read = super::owned_config_row("backup", "targets");
     let refs = match read {
         Ok(Some(row)) => serde_json::from_str::<TargetsRow>(&row.json)
             .map(|r| r.targets)

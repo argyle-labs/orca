@@ -386,10 +386,11 @@ pub struct BackupRecord {
     pub created_ms: i64,
     /// Absolute path to this backup's payload directory on the host that holds it.
     ///
-    /// Derived by the store from WHERE the manifest was found, never read back
-    /// from the manifest: a manifest on a shared pool may be written by another
-    /// host or crafted, and this path is what prune deletes. On disk it is the
-    /// slot-relative `payload`.
+    /// The store derives it from where the manifest was found and ignores the
+    /// value stored in the manifest, because a manifest on a shared pool may be
+    /// written by another host or crafted, and prune deletes this path. A shared
+    /// store writes the slot-relative `payload`; other stores write the absolute
+    /// path so older readers still find the payload.
     #[serde(default)]
     pub path: String,
     /// Total payload size in bytes.
@@ -413,7 +414,8 @@ pub struct BackupRecord {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub system: String,
     /// The host that wrote this backup. Absent on backups written before writer
-    /// identity was recorded.
+    /// identity was recorded. On a shared store a missing writer is inferred from
+    /// the slot id's tag (see [`BackupWriter::from_slot_id`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writer: Option<BackupWriter>,
 }
@@ -430,16 +432,86 @@ pub struct BackupWriter {
     pub machine_id: String,
 }
 
+/// Length of the machine-id prefix minted into shared slot ids.
+const ID_TAG_MACHINE_LEN: usize = 8;
+/// Longest hostname-derived id tag, used when the machine id is unknown.
+const ID_TAG_HOST_MAX: usize = 32;
+/// `YYYYMMDD-HHMMSS`, the stamp every slot id starts with.
+const ID_STAMP_LEN: usize = 15;
+
 impl BackupWriter {
-    /// Whether two writers are the same host: by machine id when both carry
-    /// one, else by hostname.
-    pub fn same_host(&self, other: &BackupWriter) -> bool {
-        if !self.machine_id.is_empty() && !other.machine_id.is_empty() {
-            self.machine_id == other.machine_id
-        } else {
-            self.host == other.host
+    pub fn new(host: impl Into<String>, machine_id: impl Into<String>) -> Self {
+        Self {
+            host: host.into(),
+            machine_id: machine_id.into(),
         }
     }
+
+    /// Whether two writers are the same host: by machine id when both carry
+    /// one, else by hostname, else by the id tag a writer inferred from a slot
+    /// id carries as its `host`.
+    pub fn same_host(&self, other: &BackupWriter) -> bool {
+        if !self.machine_id.is_empty() && !other.machine_id.is_empty() {
+            return self.machine_id == other.machine_id;
+        }
+        self.host == other.host || self.has_id_tag(&other.host) || other.has_id_tag(&self.host)
+    }
+
+    /// The tag a shared store appends to slot ids (`<stamp>-<tag>`): the first
+    /// eight alphanumerics of the machine id, or the hostname's alphanumerics
+    /// when the machine id is unknown. Never contains `-`, so it parses back
+    /// unambiguously ahead of a `-N` same-second suffix.
+    pub fn id_tag(&self) -> String {
+        let mid = machine_id_tag(&self.machine_id);
+        if !mid.is_empty() {
+            return mid;
+        }
+        let host = host_tag(&self.host);
+        if host.is_empty() {
+            "host".to_string()
+        } else {
+            host
+        }
+    }
+
+    /// Whether `tag` (parsed from a shared slot id) names this writer, by either
+    /// of the tags it could have minted.
+    pub fn has_id_tag(&self, tag: &str) -> bool {
+        !tag.is_empty() && (machine_id_tag(&self.machine_id) == tag || host_tag(&self.host) == tag)
+    }
+
+    /// The writer a shared slot id names, for a manifest that lost its `writer`.
+    /// It carries only the id's tag, as `host`; [`same_host`](Self::same_host)
+    /// matches it against a full writer.
+    pub fn from_slot_id(id: &str) -> Option<Self> {
+        let stamp = id.get(..ID_STAMP_LEN)?;
+        let stamp_ok =
+            stamp
+                .char_indices()
+                .all(|(i, c)| if i == 8 { c == '-' } else { c.is_ascii_digit() });
+        if !stamp_ok {
+            return None;
+        }
+        let tag = id[ID_STAMP_LEN..].strip_prefix('-')?.split('-').next()?;
+        (!tag.is_empty()).then(|| Self::new(tag, ""))
+    }
+}
+
+fn machine_id_tag(machine_id: &str) -> String {
+    machine_id
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(ID_TAG_MACHINE_LEN)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn host_tag(host: &str) -> String {
+    host.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(ID_TAG_HOST_MAX)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 impl BackupRecord {
@@ -545,9 +617,30 @@ impl BackupTargetRef {
         }
     }
 
+    /// Bind the target to exactly `kinds`.
+    pub fn with_kinds<I, S>(mut self, kinds: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Mark the target as a pool several hosts share.
+    pub fn with_shared(mut self, shared: bool) -> Self {
+        self.shared = shared;
+        self
+    }
+
     /// True if this is the built-in local file-path target.
     pub fn is_local(&self) -> bool {
         self.kind == "local"
+    }
+
+    /// A target that receives every kind no other target claims.
+    pub fn is_catch_all(&self) -> bool {
+        self.kinds.is_none() && !self.shared
     }
 
     /// Whether this target, configured alongside `all`, receives backups of
@@ -680,6 +773,15 @@ pub struct BackupOutcome {
 }
 
 impl BackupOutcome {
+    /// The outcome of a backup that captured state into the payload.
+    pub fn new(checksum: Option<String>, note: Option<String>) -> Self {
+        Self {
+            checksum,
+            note,
+            unchanged: false,
+        }
+    }
+
     /// The outcome of a backup that found nothing new to capture.
     pub fn unchanged(note: Option<String>) -> Self {
         Self {
@@ -692,9 +794,20 @@ impl BackupOutcome {
 
 /// Lock file at a target's store root. Whoever mutates the tree beneath the
 /// root holds an exclusive `flock(2)` on it for the whole mutation: the store
-/// around backup→prune and restore, a target plugin around reconciling a local
-/// stage with its remote. Created if absent, never deleted.
+/// around one instance's backup→prune and around a restore, a target plugin
+/// around reconciling a local stage with its remote. Created if absent, never
+/// deleted.
 pub const STAGE_LOCK_FILE: &str = ".orca-stage.lock";
+
+/// The longest any holder may keep [`STAGE_LOCK_FILE`]: a target plugin's
+/// reconcile is bounded by this.
+pub const STAGE_LOCK_MAX_HOLD: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+
+/// How long a waiter blocks on [`STAGE_LOCK_FILE`] before giving up. Longer
+/// than [`STAGE_LOCK_MAX_HOLD`], so a backup queued behind a full-length
+/// reconcile still runs instead of failing.
+pub const STAGE_LOCK_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(2 * 60 * 60 + 10 * 60);
 
 /// A concrete storage location a target kind exposes for selection — the "point
 /// a target" surface. A storage plugin (smb/nfs) enumerates the mounts/shares it
@@ -761,6 +874,12 @@ pub mod wire {
     /// KIND capability opting into `backup.sync` (restore the pool's latest,
     /// then back up). Advertised in the backend def's `capabilities`; absent
     /// means the kind is never synced.
+    ///
+    /// Contract: the kind's `restore` MUST NOT discard local state that is not
+    /// yet in a backup. Sync restores another host's newer backup before it
+    /// backs up here, so a restore that overwrites unsaved local progress loses
+    /// it for good. A kind keeps such state (e.g. merges, or refuses with an
+    /// error) rather than replacing it.
     pub const CAP_SYNCABLE: &str = "syncable";
 
     /// Args for the `layout` op — the instance whose layout segments are wanted.
@@ -1056,6 +1175,65 @@ mod tests {
         assert!(!w("a", "1").same_host(&w("a", "2")));
         assert!(w("a", "").same_host(&w("a", "2")));
         assert!(!w("a", "").same_host(&w("b", "")));
+    }
+
+    #[test]
+    fn writer_id_tags_prefer_the_machine_id_and_parse_back() {
+        let w = BackupWriter::new("Bragi.local", "4F2A-9c1d-77e0-1234");
+        assert_eq!(w.id_tag(), "4f2a9c1d");
+        assert_eq!(BackupWriter::new("Bragi.local", "").id_tag(), "bragilocal");
+        assert_eq!(BackupWriter::new("///", "").id_tag(), "host");
+
+        let parsed = BackupWriter::from_slot_id("20260101-120000-4f2a9c1d").unwrap();
+        assert_eq!(parsed.host, "4f2a9c1d");
+        assert!(
+            parsed.same_host(&w),
+            "an inferred writer matches the full one"
+        );
+        assert!(w.same_host(&parsed));
+        let other = BackupWriter::new("hemlock", "0000aaaa-bbbb");
+        assert!(!parsed.same_host(&other));
+
+        let suffixed = BackupWriter::from_slot_id("20260101-120000-4f2a9c1d-2").unwrap();
+        assert_eq!(
+            suffixed.host, "4f2a9c1d",
+            "a same-second suffix is not the tag"
+        );
+        let by_host = BackupWriter::from_slot_id("20260101-120000-bragilocal").unwrap();
+        assert!(by_host.same_host(&BackupWriter::new("Bragi.local", "")));
+
+        assert!(BackupWriter::from_slot_id("20260101-120000").is_none());
+        assert!(BackupWriter::from_slot_id("20260101-120000-").is_none());
+        assert!(BackupWriter::from_slot_id("not-a-stamp-at-all-x").is_none());
+    }
+
+    #[test]
+    fn target_ref_builders_and_catch_all() {
+        let r = BackupTargetRef::new("smb", "saves")
+            .with_kinds(["game-saves"])
+            .with_shared(true);
+        assert_eq!(r.kinds.as_deref(), Some(&["game-saves".to_string()][..]));
+        assert!(r.shared);
+        assert!(!r.is_catch_all());
+        assert!(BackupTargetRef::local().is_catch_all());
+        assert!(
+            !BackupTargetRef::new("smb", "pool")
+                .with_shared(true)
+                .is_catch_all()
+        );
+        assert!(!BackupTargetRef::local().with_kinds(["host"]).is_catch_all());
+    }
+
+    #[test]
+    fn outcome_new_is_a_captured_backup() {
+        let o = BackupOutcome::new(Some("c".into()), Some("n".into()));
+        assert!(!o.unchanged);
+        assert_eq!(o.checksum.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn the_lock_timeout_outlasts_the_longest_hold() {
+        assert!(STAGE_LOCK_TIMEOUT > STAGE_LOCK_MAX_HOLD);
     }
 
     #[test]

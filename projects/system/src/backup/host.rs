@@ -147,7 +147,7 @@ impl BackupProvider for HostBackupProvider {
 /// Load the `backup`/`host` config row, falling back to defaults on any DB or
 /// parse error so a host backup never fails just because config is unavailable.
 fn load_config() -> HostBackupConfig {
-    let read = db::pool::with_pooled_or_open(|conn| db::config_store::get_local(conn, NOUN, NAME));
+    let read = super::owned_config_row(NOUN, NAME);
     match read {
         Ok(Some(row)) => match serde_json::from_str::<HostBackupConfig>(&row.json) {
             Ok(cfg) => cfg,
@@ -184,11 +184,10 @@ fn do_backup(
         copy_path(src, &dest, excludes)?;
         captured.push(src.to_string_lossy().into_owned());
     }
-    Ok(BackupOutcome {
-        checksum: None,
-        note: Some(format!("host paths: {}", captured.join(", "))),
-        unchanged: false,
-    })
+    Ok(BackupOutcome::new(
+        None,
+        Some(format!("host paths: {}", captured.join(", "))),
+    ))
 }
 
 /// Restore: walk the payload mirror and copy each file back to `/` + its path
@@ -269,6 +268,17 @@ fn copy_path(src: &Path, dest: &Path, excludes: &[PathBuf]) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn load_config_reads_only_this_hosts_row() {
+        use super::super::test_db::{seed_replica, set_own, with_db};
+        with_db(|| {
+            seed_replica(NOUN, NAME, r#"{"include":["/replica"]}"#);
+            assert!(load_config().include.is_empty(), "a replica never applies");
+            set_own(NOUN, NAME, r#"{"include":["/mine"]}"#);
+            assert_eq!(load_config().include, vec!["/mine".to_string()]);
+        });
+    }
 
     #[test]
     fn backup_mirrors_absolute_paths_and_honors_excludes() {

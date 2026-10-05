@@ -40,6 +40,10 @@ pub struct Destination {
     /// [`BackupTargetRef::shared`](contract::backup::BackupTargetRef::shared)).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
+    /// The kind advertises `syncable`: hosts sharing a pool for it write the
+    /// same instance folder on purpose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub syncable: bool,
 }
 
 /// A destination tagged with the host that owns/writes it.
@@ -130,9 +134,9 @@ fn overlap(a: &str, b: &str) -> Option<bool> {
 /// destination entries sharing a `backing_key` whose sub-paths overlap. Distinct
 /// entries with the same identity (e.g. one workload configured to write the same
 /// place twice) still collide — writing a folder twice is itself the bug. The
-/// exception is a shared pool: two destinations of the same kind that are both
-/// on `shared` targets write the same folder by design (their slot ids carry the
-/// writer), so they never collide.
+/// exception is a sync pool: two DIFFERENT hosts writing the same `syncable`
+/// kind to `shared` targets share the folder by design (their slot ids carry
+/// the writer), so they never collide.
 pub fn detect_collisions(dests: &[OwnedDestination]) -> Vec<Collision> {
     let mut out = Vec::new();
     for i in 0..dests.len() {
@@ -146,7 +150,13 @@ pub fn detect_collisions(dests: &[OwnedDestination]) -> Vec<Collision> {
             if a.identity() == b.identity() && a.dest.subpath == b.dest.subpath {
                 continue;
             }
-            if a.dest.shared && b.dest.shared && a.dest.kind == b.dest.kind {
+            if a.owner != b.owner
+                && a.dest.kind == b.dest.kind
+                && a.dest.shared
+                && b.dest.shared
+                && a.dest.syncable
+                && b.dest.syncable
+            {
                 continue;
             }
             if let Some(nested) = overlap(&a.dest.subpath, &b.dest.subpath) {
@@ -178,12 +188,14 @@ mod tests {
                 subpath: subpath.to_string(),
                 target: format!("{kind}/default"),
                 shared: false,
+                syncable: false,
             },
         }
     }
 
     fn shared(mut d: OwnedDestination) -> OwnedDestination {
         d.dest.shared = true;
+        d.dest.syncable = true;
         d
     }
 
@@ -217,6 +229,18 @@ mod tests {
             "games/elden",
         );
         assert_eq!(detect_collisions(&[shared(host), shared(saves)]).len(), 1);
+
+        // A kind that does not sync still collides on a shared pool.
+        let mut plain_a = shared(a.clone());
+        plain_a.dest.syncable = false;
+        let mut plain_b = shared(b.clone());
+        plain_b.dest.syncable = false;
+        assert_eq!(detect_collisions(&[plain_a, plain_b]).len(), 1);
+
+        // One host writing the same folder twice is still the bug.
+        let mut twice = shared(a.clone());
+        twice.dest.instance = "other".into();
+        assert_eq!(detect_collisions(&[shared(a), twice]).len(), 1);
     }
 
     #[test]
