@@ -2455,8 +2455,10 @@ mod registry_tests {
              CREATE TABLE schema_migrations (
                  version INTEGER PRIMARY KEY, slug TEXT NOT NULL, applied_at INTEGER NOT NULL
              );
-             INSERT INTO pod_peers (peer_id, peer_hostname) VALUES ('id-thor', 'thor');
-             INSERT INTO pod_peers (peer_id, peer_hostname) VALUES ('id-loki', 'loki');
+             INSERT INTO pod_peers (peer_id, peer_hostname)
+                 VALUES ('019f9f7b-1111-7e40-9e30-4987d8d12dcb', 'thor');
+             INSERT INTO pod_peers (peer_id, peer_hostname)
+                 VALUES ('019f9f7b-2222-7e40-9e30-4987d8d12dcb', 'loki');
              INSERT INTO pod_self (pod_id) VALUES ('mesh-1');",
         )
         .expect("legacy schema");
@@ -2533,6 +2535,66 @@ mod registry_tests {
             )
             .unwrap();
         assert!(applied, "a no-op rename must still be recorded as applied");
+    }
+
+    #[test]
+    fn mesh_peers_without_a_uuid_id_are_purged() {
+        const PURGE: i64 = 20261005000000;
+        let conn = Connection::open_in_memory().expect("open");
+        register_sql_functions(&conn).expect("fns");
+        apply_schema(&conn).expect("apply_schema");
+        migrate(&conn, MigrateDirection::Up, usize::MAX).expect("migrate");
+        conn.execute("DELETE FROM schema_migrations WHERE version = ?1", [PURGE])
+            .expect("unstamp");
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")
+            .expect("fk off");
+
+        let kept = [
+            "019f9f7b-1176-7e40-9e30-4987d8d12dcb",
+            "019F9F7B-2222-7E40-9E30-4987D8D12DCB",
+            "dd7a73cda6222ddfaae8fbff692f27f6",
+        ];
+        let purged = [
+            "mint",
+            "peer.c56ccc7c2039",
+            "DD7A73CDA6222DDFAAE8FBFF692F27F6",
+            "{019f9f7b-1176-7e40-9e30-4987d8d12dcb}",
+        ];
+        for id in kept.iter().chain(&purged) {
+            conn.execute(
+                "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
+                 VALUES (?1, 'h', '', 0, 0)",
+                [id],
+            )
+            .expect("peer");
+            conn.execute(
+                "INSERT INTO mesh_trust (peer_id, set_at) VALUES (?1, 0)",
+                [id],
+            )
+            .expect("trust");
+            conn.execute(
+                "INSERT INTO mesh_peer_addresses (peer_id, kind, value, source, last_seen_at)
+                 VALUES (?1, 'lan_v4', '10.0.0.5', 'mdns', 0)",
+                [id],
+            )
+            .expect("address");
+        }
+
+        migrate(&conn, MigrateDirection::Up, usize::MAX).expect("purge");
+
+        for table in ["mesh_peers", "mesh_trust", "mesh_peer_addresses"] {
+            let mut st = conn
+                .prepare(&format!("SELECT peer_id FROM {table} ORDER BY peer_id"))
+                .unwrap();
+            let ids: Vec<String> = st
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            let mut want: Vec<String> = kept.iter().map(|s| s.to_string()).collect();
+            want.sort();
+            assert_eq!(ids, want, "{table}");
+        }
     }
 
     #[test]

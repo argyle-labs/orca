@@ -344,9 +344,9 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         .chain(std::iter::once(quote! { routes: row.routes.clone(), }))
         .collect();
 
-    // A field named `id` is the resource's canonical uuidv7 identity, so its
-    // CRUD args parse as a UUID (rejecting names) while the row keeps the
-    // stored `String`.
+    // A field named `id` is the resource's UUID identity, so its CRUD args
+    // parse as an `Id` (hyphenated, or legacy lowercase bare 32-hex; names are
+    // rejected) while the row keeps the stored `String`.
     let is_uuid_id = |f: &EndpointField| f.name == "id";
     let arg_ty = |f: &EndpointField| -> TokenStream2 {
         if is_uuid_id(f) {

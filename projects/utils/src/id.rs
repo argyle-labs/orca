@@ -45,9 +45,12 @@ pub fn is_uuidv7(s: &str) -> bool {
 /// An externally-supplied identifier that is known to be a UUID — the type for
 /// every id-named tool argument. Parsing rejects anything else (a hostname, a
 /// display name, an address), so a name can never be silently resolved where an
-/// id was asked for. The accepted text is kept verbatim (trimmed) rather than
-/// re-rendered, because stored ids are compared as text and a superseded
-/// bare-32-hex id must still match its own row.
+/// id was asked for.
+///
+/// Stored ids are compared as text, so only the forms orca writes are
+/// accepted: hyphenated (any case, stored lowercase) and lowercase bare 32-hex,
+/// the legacy machine-id form, kept verbatim so it still matches its own row.
+/// Braced, urn and uppercase bare forms are rejected.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 #[serde(transparent)]
 pub struct Id(String);
@@ -80,10 +83,13 @@ impl std::str::FromStr for Id {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let trimmed = s.trim();
-        if is_valid(trimmed) {
-            Ok(Self(trimmed.to_string()))
-        } else {
-            Err(InvalidId(s.to_string()))
+        let parsed = uuid::Uuid::try_parse(trimmed).ok();
+        match (parsed, trimmed.len()) {
+            (Some(u), 36) => Ok(Self(u.hyphenated().to_string())),
+            (Some(_), 32) if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) => {
+                Ok(Self(trimmed.to_string()))
+            }
+            _ => Err(InvalidId(s.to_string())),
         }
     }
 }
@@ -204,6 +210,26 @@ mod tests {
         // A bare 32-hex id stays bare so it still matches its stored row.
         let bare = "dd7a73cda6222ddfaae8fbff692f27f6";
         assert_eq!(bare.parse::<Id>().unwrap().as_str(), bare);
+    }
+
+    #[test]
+    fn id_lowercases_hyphenated_input() {
+        let upper = "019F9F7B-1176-7E40-9E30-4987D8D12DCB";
+        assert_eq!(
+            upper.parse::<Id>().unwrap().as_str(),
+            "019f9f7b-1176-7e40-9e30-4987d8d12dcb"
+        );
+    }
+
+    #[test]
+    fn id_rejects_braced_urn_and_uppercase_bare_forms() {
+        for bad in [
+            "{019f9f7b-1176-7e40-9e30-4987d8d12dcb}",
+            "urn:uuid:019f9f7b-1176-7e40-9e30-4987d8d12dcb",
+            "DD7A73CDA6222DDFAAE8FBFF692F27F6",
+        ] {
+            assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_string()));
+        }
     }
 
     #[test]

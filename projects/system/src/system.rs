@@ -214,6 +214,7 @@ pub struct SystemDetailArgs {
     /// The system is the RESOURCE, never a host selector: this names the thing
     /// being asked about and orca resolves it to a route internally, the same
     /// way `system.health --id` does. A caller never says *where* to run (#647).
+    #[serde(default, deserialize_with = "crate::system_id::deserialize_optional")]
     #[arg(long)]
     pub id: Option<SystemId>,
 }
@@ -326,6 +327,7 @@ async fn system_detail(
 pub struct SystemHealthArgs {
     /// Report on ONE system, by its id (the stable `machineId` UUID). Omit to
     /// report on EVERY system in the mesh.
+    #[serde(default, deserialize_with = "crate::system_id::deserialize_optional")]
     #[arg(long)]
     pub id: Option<SystemId>,
 }
@@ -409,12 +411,7 @@ async fn system_health(
             let probes = targets.iter().filter(|t| !t.is_local).map(|t| async move {
                 match t.peer_id.parse::<utils::id::Id>() {
                     Ok(id) => probe_system(&id.into(), &t.host, ctx).await,
-                    Err(e) => MeshHealthRow {
-                        host: t.host.clone(),
-                        id: t.peer_id.clone(),
-                        health: None,
-                        error: Some(e.to_string()),
-                    },
+                    Err(_) => legacy_row(&t.host, &t.peer_id),
                 }
             });
             let mut systems = vec![MeshHealthRow {
@@ -436,6 +433,19 @@ async fn system_health(
                 systems,
             })))
         }
+    }
+}
+
+/// A roster row from before ids were UUIDs. It cannot be addressed by id, so
+/// it is reported rather than probed.
+fn legacy_row(host: &str, id: &str) -> MeshHealthRow {
+    MeshHealthRow {
+        host: host.to_string(),
+        id: id.to_string(),
+        health: None,
+        error: Some(format!(
+            "not probed: roster row `{id}` predates UUID ids and cannot be addressed"
+        )),
     }
 }
 

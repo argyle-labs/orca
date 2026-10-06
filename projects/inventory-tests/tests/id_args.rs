@@ -182,6 +182,16 @@ fn uuid_id_props() -> Vec<(String, String)> {
 /// gate included — on the same dispatch path REST and MCP take.
 #[tokio::test]
 async fn a_hostname_sent_as_an_id_is_refused() {
+    // A refused id looks up the mesh roster for a hint, and Config::load reads
+    // the home dir: both must hit a throwaway home, never the operator's.
+    let home = tempfile::tempdir().expect("tempdir");
+    // SAFETY: set before any thread of this test reads the env; no other test
+    // in this binary touches it.
+    unsafe {
+        std::env::set_var("ORCA_HOME", home.path());
+        std::env::set_var("HOME", home.path());
+        std::env::set_var("ORCA_DB_PATH", home.path().join("orca.db"));
+    }
     let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
     let ctx = contract::ToolCtx::new(cfg);
 

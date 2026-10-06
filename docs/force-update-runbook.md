@@ -6,8 +6,10 @@ invasive than the last; stop as soon as the host reports the target version and
 `pending_restart == null`. The default path is always the **encrypted mesh
 mesh** — SSH is the last resort (see [Mesh-first policy](#mesh-first-policy)).
 
-Throughout, target the host by its **`machine_id` (peer_id)** when it resolves;
-fall back to **hostname** if identity convergence hasn't completed (see Level 4).
+Throughout, target the host by its **system id** — a UUID; `orca system list`
+shows each system's `id`. Id arguments (`--id`, `--peer-id`) accept only UUIDs.
+If identity convergence hasn't completed, the `--peer` selector can fall back to
+the hostname (see Level 4).
 
 ## Level 0 — Diagnose before you touch anything
 

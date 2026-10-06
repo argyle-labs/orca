@@ -785,6 +785,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dry_run_with_invalid_args_is_refused_not_planned() {
+        let err = gated()
+            .run_json(serde_json::json!({ "target": 7 }), &ctx())
+            .await
+            .expect_err("a plan for args the verb would refuse must be an error");
+        let msg = err.to_string();
+        assert!(msg.contains("invalid args for test.gated"), "got: {msg}");
+    }
+
+    #[tokio::test]
     async fn gated_tool_without_opt_in_does_not_run_and_returns_a_plan() {
         let target = "no-opt-in-target";
         let ctx = ctx();
