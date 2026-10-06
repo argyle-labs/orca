@@ -16,14 +16,17 @@ leave, and the security model.
 | See incoming pairing offers on this host | `orca system list --pending` |
 | Accept an offer | `orca system join --action accept <6-char-code>` |
 | List mesh members | `orca system list` |
-| Promote a peer to mutually-trusted | `orca system mesh update --action trust --peer-id <peer-id> on` |
+| Promote a peer to mutually-trusted | `orca system mesh update --action trust --peer-id <system-id> on` |
 | Enable secrets storage on this host | `orca system mesh update --action settings --self-secure true` |
-| Verify a peer end-to-end | `orca system health --id <host>` |
+| Verify a peer end-to-end | `orca system health --id <system-id>` |
 | Show cert expiry / rotation status | `orca system certs list` |
 | Rotate the mesh CA (with overlap) | `orca system mesh update --action recover [--overlap-days 14]` |
 | Leave the mesh (keep local data) | `orca system mesh delete --action leave` |
 | Leave + wipe stored secrets | `orca system mesh delete --action leave --wipe-secrets` |
 | Leave + factory-reset (everything but binary + bootstrap identity) | `orca system mesh delete --action leave --wipe-all` |
+
+A `<system-id>` is the system's UUID, never its hostname or address. Look one
+up in the `id` column of `orca system list`.
 
 ## What the mesh is
 
@@ -66,7 +69,8 @@ The fast path is fully automatic on a shared LAN.
 
 After this:
 
-* `orca system health --id <inviter>` should succeed both directions.
+* `orca system health --id <inviter-id>` should succeed both directions
+  (`orca system list` shows the inviter's `id`).
 * `orca system list` on both hosts shows the other.
 * Secrets storage on the joiner is **off** until the user opts in with
   `orca system mesh update --action settings --self-secure true`.
@@ -96,11 +100,11 @@ CA-replication and the ability to invite further hosts, both sides must
 flag each other secure:
 
 ```
-# On hotel:
-orca system mesh update --action trust --peer-id peer.foxtrot on
+# On hotel (foxtrot's id from `orca system list`):
+orca system mesh update --action trust --peer-id 019f9f7b-2222-7e40-9e30-4987d8d12dcb on
 
-# On foxtrot:
-orca system mesh update --action trust --peer-id peer.hotel on
+# On foxtrot (hotel's id):
+orca system mesh update --action trust --peer-id 019f9f7b-1176-7e40-9e30-4987d8d12dcb on
 ```
 
 The moment both bits are true, the host that already has the mesh CA

@@ -320,7 +320,11 @@ pub struct SystemUpdateArgs {
     /// Host-only args (hostname/fqdn/addressing/daemon/action/channel/
     /// dev-source/release-source/…) configure THIS system and are rejected on a
     /// fleet-wide update rather than silently ignored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::system_id::deserialize_optional"
+    )]
     #[arg(long)]
     pub id: Option<crate::system_id::SystemId>,
 
