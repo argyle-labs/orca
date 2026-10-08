@@ -486,6 +486,24 @@ pub enum HttpStreamChunk {
     },
 }
 
+/// An orca tool call a plugin asks core to make for it — the payload of the
+/// `tool.call` capability. Core runs it as the caller of the plugin tool that
+/// is currently executing, through the same role and execute gates as a direct
+/// call; the plugin never names or holds an identity of its own. The reply is
+/// the tool's JSON output.
+///
+/// `args_json` is the tool's arguments as one JSON object string, keeping this
+/// crate free of `serde_json`. Dry run stays the default: a gated tool applies
+/// only when `args_json` carries `"execute": true`.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+pub struct ToolCall {
+    /// Fully-qualified tool name, e.g. `container.create`.
+    pub tool: String,
+    /// Arguments as a JSON object string. Empty means `{}`.
+    #[serde(default)]
+    pub args_json: String,
+}
+
 /// The composition a subprocess plugin pushes into core's `agents` domain over
 /// the `agents.register` capability. A plugin builds its agents/hooks/skills/
 /// commands/prompt-fragments as the `agents` crate's registry defs, serializes

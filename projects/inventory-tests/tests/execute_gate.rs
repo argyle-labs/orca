@@ -249,3 +249,67 @@ fn the_plugin_manifest_carries_each_tools_policy() {
         assert_eq!(e.data_mutation, Some(mutations.contains(&name)), "{name}");
     }
 }
+
+/// Records what a peer-dispatched call put on the wire, then fails so no output
+/// has to be faked.
+struct WireSpy(std::sync::Mutex<Vec<serde_json::Value>>);
+
+#[async_trait::async_trait]
+impl contract::RemoteExec for WireSpy {
+    async fn exec(
+        &self,
+        _peer: &str,
+        _tool: &str,
+        args: serde_json::Value,
+        _caller: Option<contract::CallerIdentity>,
+        _correlation_id: Option<String>,
+    ) -> anyhow::Result<serde_json::Value> {
+        self.0.lock().unwrap().push(args);
+        anyhow::bail!("wire spy")
+    }
+}
+
+fn peer_ctx(spy: &std::sync::Arc<WireSpy>) -> contract::ToolCtx {
+    let cfg = std::sync::Arc::new(contract::config::Config::load().expect("config"));
+    let mut ctx = contract::ToolCtx::new(cfg);
+    let svc: std::sync::Arc<dyn contract::RemoteExec> = spy.clone();
+    ctx.register_service(svc);
+    ctx.set_peer(Some("peer-under-test".into()));
+    ctx
+}
+
+/// The gate strips `execute` before the verb runs, so the peer-dispatch stanza
+/// must put it back: without it the peer plans instead of applying, and the
+/// caller fails to decode that plan as the verb's output (`missing field
+/// 'stdout'` from `container.create` over the mesh).
+#[tokio::test]
+async fn an_opted_in_gated_verb_forwards_the_opt_in_to_its_peer() {
+    let spy = std::sync::Arc::new(WireSpy(Default::default()));
+    let ctx = peer_ctx(&spy);
+    let err = dispatch::dispatch(
+        "config.delete",
+        serde_json::json!({ "noun": "orca-gate-probe", "name": "no-such-row", "execute": true }),
+        &ctx,
+    )
+    .await
+    .expect_err("the spy refuses every call");
+    assert!(err.to_string().contains("wire spy"), "{err}");
+    let sent = spy.0.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["execute"], serde_json::json!(true), "{}", sent[0]);
+}
+
+#[tokio::test]
+async fn a_gated_verb_without_the_opt_in_plans_locally_and_never_reaches_its_peer() {
+    let spy = std::sync::Arc::new(WireSpy(Default::default()));
+    let ctx = peer_ctx(&spy);
+    let out = dispatch::dispatch(
+        "config.delete",
+        serde_json::json!({ "noun": "orca-gate-probe", "name": "no-such-row" }),
+        &ctx,
+    )
+    .await
+    .expect("a plan");
+    assert_eq!(out["dryRun"], serde_json::json!(true), "{out}");
+    assert!(spy.0.lock().unwrap().is_empty());
+}

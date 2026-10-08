@@ -1215,6 +1215,11 @@ pub struct ContainerCreateArgs {
     /// Optional data fed to the command's standard input.
     #[arg(long)]
     pub stdin: Option<String>,
+    /// The system this container lives on, by id. Optional: omitted, the
+    /// command runs on this system. Naming the system addresses the container
+    /// precisely; it is not a choice of where to run (#647).
+    #[arg(long)]
+    pub system: Option<String>,
 }
 
 /// [MUTATES STATE] Run a one-shot command inside a container/CT and return its captured output
@@ -1224,7 +1229,7 @@ pub struct ContainerCreateArgs {
 #[derive::orca_tool(domain = "container", verb = "create", crate = ::macro_runtime)]
 async fn container_create(
     args: ContainerCreateArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainerExecOutput> {
     let Some(ContainerCreateAction::Exec) = args.action else {
         anyhow::bail!("container.create requires action=exec");
@@ -1234,8 +1239,51 @@ async fn container_create(
             "container.create action=exec requires at least one --cmd element (the program)"
         );
     }
+    if let Some(sel) = args
+        .system
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let owner::Answers::Owner(peer) = owner::resolve_system(sel, ctx).await?
+    {
+        let remote = ContainerCreateArgs {
+            system: None,
+            ..args
+        };
+        return exec_create_at(&peer, remote, ctx).await;
+    }
     let adapter = adapter_for(args.runtime.as_deref())?;
     Ok(adapter.exec(&args.id, &args.cmd, args.stdin).await?)
+}
+
+/// Run `container.create` on one system over the mesh. Reaching this body means
+/// the execute gate already passed here, so the opt-in rides along for the
+/// owner's own gate.
+async fn exec_create_at(
+    peer: &str,
+    args: ContainerCreateArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<ContainerExecOutput> {
+    let svc = ctx.service::<Arc<dyn contract::RemoteExec>>()?;
+    #[allow(clippy::disallowed_types)]
+    let mut payload = serde_json::to_value(&args)?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            contract::plan::EXECUTE_FIELD.to_string(),
+            serde_json::Value::Bool(true),
+        );
+    }
+    let value = svc
+        .exec(
+            peer,
+            <ContainerCreate as contract::OrcaToolDef>::NAME,
+            payload,
+            ctx.caller(),
+            ctx.correlation_id().map(str::to_string),
+        )
+        .await?;
+    #[allow(clippy::disallowed_types)]
+    Ok(serde_json::from_value(value)?)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -1679,7 +1727,7 @@ mod tests {
             &self,
             peer: &str,
             tool: &str,
-            _args: serde_json::Value,
+            args: serde_json::Value,
             _caller: Option<contract::CallerIdentity>,
             _correlation_id: Option<String>,
         ) -> anyhow::Result<serde_json::Value> {
@@ -1700,6 +1748,12 @@ mod tests {
                     id: "routed".into(),
                     runtime: "docker".into(),
                     logs: format!("logs-from-{peer}"),
+                })?),
+                // Echo the forwarded args so a test can see what crossed the wire.
+                "container.create" => Ok(serde_json::to_value(ContainerExecOutput {
+                    exit_code: Some(0),
+                    stdout: args.to_string(),
+                    stderr: String::new(),
                 })?),
                 other => anyhow::bail!("spy has no script for `{other}`"),
             }
@@ -2205,6 +2259,7 @@ mod tests {
                 cmd: Vec::new(),
                 runtime: None,
                 stdin: None,
+                system: None,
             },
             &tool_ctx(),
         )
@@ -2220,6 +2275,7 @@ mod tests {
                 cmd: vec!["echo".into(), "hi".into()],
                 runtime: Some("docker".into()),
                 stdin: None,
+                system: None,
             },
             &tool_ctx(),
         )
@@ -2227,6 +2283,66 @@ mod tests {
         .unwrap();
         assert_eq!(out.stdout, "docker:abc:echo hi");
         assert_eq!(out.exit_code, Some(0));
+        reset_registry();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn container_create_on_a_named_system_runs_there_with_the_opt_in() {
+        reset_registry();
+        register_adapter(Arc::new(EchoAdapter {
+            kind: RuntimeKind::Docker,
+        }));
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = SpyMesh {
+            peers: vec![peer("", "here", true), peer("sys-freyr", "freyr", false)],
+            holdings: [("sys-freyr".to_string(), Vec::new())].into(),
+            calls: calls.clone(),
+        }
+        .ctx();
+        let out = container_create(
+            ContainerCreateArgs {
+                action: Some(ContainerCreateAction::Exec),
+                id: "mylar3".into(),
+                cmd: vec!["true".into()],
+                system: Some("sys-freyr".into()),
+                ..Default::default()
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![("sys-freyr".to_string(), "container.create".to_string())]
+        );
+        let sent: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(sent["execute"], serde_json::json!(true), "{sent}");
+        assert_eq!(sent["id"], serde_json::json!("mylar3"));
+        assert!(sent["system"].is_null(), "the hop must terminate: {sent}");
+
+        // This system named explicitly runs locally.
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = SpyMesh {
+            peers: vec![peer("sys-here", "here", true)],
+            calls: calls.clone(),
+            ..Default::default()
+        }
+        .ctx();
+        let out = container_create(
+            ContainerCreateArgs {
+                action: Some(ContainerCreateAction::Exec),
+                id: "abc".into(),
+                cmd: vec!["echo".into()],
+                system: Some("here".into()),
+                ..Default::default()
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.stdout, "docker:abc:echo");
+        assert!(calls.lock().unwrap().is_empty());
         reset_registry();
     }
 }

@@ -116,7 +116,7 @@ pub fn invoke_on<S: Read + Write>(
             id,
             tool: tool.to_string(),
             args,
-            caller,
+            caller: caller.clone(),
         },
     )
     .with_context(|| format!("sending Invoke for '{tool}'"))?;
@@ -194,7 +194,7 @@ pub fn invoke_on<S: Read + Write>(
                 cap,
                 args,
             } => {
-                let reply = match capability::handle_cap(&cap, args, principal) {
+                let reply = match capability::handle_cap(&cap, args, principal, caller.as_ref()) {
                     Ok(value) => Frame::CapResult {
                         id: cap_id,
                         ok: true,

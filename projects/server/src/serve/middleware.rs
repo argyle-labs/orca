@@ -675,25 +675,12 @@ pub(crate) fn check_tool_role(
     let Some(tool) = tool_name_from_path(path) else {
         return ToolRoleCheck::Pass;
     };
-    let required = dispatch::tool_roles::required_role(tool);
-    if required == "any" {
-        return ToolRoleCheck::Pass;
-    }
-    // `authorize` combines the role hierarchy with the `can_mutate` opt-in:
-    // a non-admin identity holding it may invoke DATA_MUTATION tools that
-    // require admin, but never control-plane admin tools.
-    let is_data_mutation = dispatch::tool_roles::is_data_mutation(tool);
-    if dispatch::tool_roles::authorize(
-        caller_role.unwrap_or(""),
-        can_mutate,
-        required,
-        is_data_mutation,
-    ) {
-        return ToolRoleCheck::Pass;
-    }
-    ToolRoleCheck::Forbidden {
-        tool: tool.to_string(),
-        required,
+    match dispatch::tool_roles::may_invoke(tool, caller_role, can_mutate) {
+        Ok(()) => ToolRoleCheck::Pass,
+        Err(required) => ToolRoleCheck::Forbidden {
+            tool: tool.to_string(),
+            required,
+        },
     }
 }
 

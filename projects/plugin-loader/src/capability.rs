@@ -32,6 +32,7 @@ pub const CAPABILITIES: &[&str] = &[
     "http.request",
     "http.stream",
     "agents.register",
+    "tool.call",
 ];
 
 /// Whether `cap` is a STREAMING capability — one the supervisor drives through
@@ -121,7 +122,14 @@ fn secret_name_owned(name: &str, principal: &str) -> bool {
 /// the op payload the plugin sent (a serialized [`DbOp`] / [`SecretOp`] /
 /// [`HttpRequest`]); the returned `Value` is the reply the supervisor wraps into
 /// a `CapResult`. `db.op` / `secret.op` are confined to `principal`'s namespace.
-pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
+/// `caller` is the verified identity of the invocation in progress, the only
+/// identity `tool.call` may act as.
+pub fn handle_cap(
+    cap: &str,
+    args: Value,
+    principal: &str,
+    caller: Option<&plugin_proto::VerifiedCaller>,
+) -> Result<Value> {
     match cap {
         "db.op" => {
             let op: DbOp =
@@ -163,6 +171,7 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
             );
             Ok(Value::Null)
         }
+        "tool.call" => crate::tool_call::handle(principal, args, caller),
         other => Err(anyhow!("unknown capability '{other}'")),
     }
 }
@@ -276,7 +285,7 @@ mod tests {
 
     #[test]
     fn unknown_capability_errors() {
-        let err = handle_cap("bogus.cap", json!({}), "p")
+        let err = handle_cap("bogus.cap", json!({}), "p", None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown capability"), "got: {err}");
@@ -286,7 +295,7 @@ mod tests {
     fn http_request_rejects_malformed_payload() {
         // Missing required `url`/`method` fails at deserialization — pure
         // routing/validation, no network.
-        let err = handle_cap("http.request", json!({"method": "GET"}), "p")
+        let err = handle_cap("http.request", json!({"method": "GET"}), "p", None)
             .unwrap_err()
             .to_string();
         assert!(
@@ -299,7 +308,7 @@ mod tests {
     fn malformed_op_payload_errors_before_execution() {
         // A db.op whose payload isn't a valid DbOp fails at deserialization —
         // no db needed, so this is a pure routing/validation check.
-        let err = handle_cap("db.op", json!({"not": "a valid op"}), "p")
+        let err = handle_cap("db.op", json!({"not": "a valid op"}), "p", None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("db.op: bad op payload"), "got: {err}");
@@ -345,7 +354,7 @@ mod tests {
     fn secret_op_rejects_malformed_payload() {
         // A secret.op whose payload isn't a valid SecretOp fails at
         // deserialization before any secret store is touched — pure routing.
-        let err = handle_cap("secret.op", json!({"not": "a valid op"}), "p")
+        let err = handle_cap("secret.op", json!({"not": "a valid op"}), "p", None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("secret.op: bad op payload"), "got: {err}");
@@ -355,7 +364,7 @@ mod tests {
     fn agents_register_rejects_malformed_payload() {
         // A wrongly-typed field fails at deserialization before anything is
         // registered — pure routing/validation.
-        let err = handle_cap("agents.register", json!({"name": 123}), "p")
+        let err = handle_cap("agents.register", json!({"name": 123}), "p", None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("agents.register: bad payload"), "got: {err}");
@@ -399,8 +408,13 @@ mod tests {
     fn http_request_relays_status_headers_and_body() {
         let url =
             oneshot_http(b"HTTP/1.1 201 Created\r\nContent-Length: 5\r\nX-Test: yes\r\n\r\nhello");
-        let reply = handle_cap("http.request", json!({"method": "GET", "url": url}), "p")
-            .expect("request succeeds");
+        let reply = handle_cap(
+            "http.request",
+            json!({"method": "GET", "url": url}),
+            "p",
+            None,
+        )
+        .expect("request succeeds");
         let resp: HttpResponse = serde_json::from_value(reply).expect("decode HttpResponse");
         assert_eq!(resp.status, 201);
         assert_eq!(resp.body, b"hello");
@@ -418,8 +432,13 @@ mod tests {
         // A 4xx is returned as a normal response, not an Err — a delegating
         // plugin sees the status verbatim.
         let url = oneshot_http(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
-        let reply = handle_cap("http.request", json!({"method": "GET", "url": url}), "p")
-            .expect("request succeeds even for 4xx");
+        let reply = handle_cap(
+            "http.request",
+            json!({"method": "GET", "url": url}),
+            "p",
+            None,
+        )
+        .expect("request succeeds even for 4xx");
         let resp: HttpResponse = serde_json::from_value(reply).expect("decode HttpResponse");
         assert_eq!(resp.status, 404);
     }
@@ -432,6 +451,7 @@ mod tests {
             "http.request",
             json!({"method": "GET", "url": "not a valid url"}),
             "p",
+            None,
         )
         .unwrap_err()
         .to_string();
@@ -445,6 +465,7 @@ mod tests {
             "http.request",
             json!({"method": "GET", "url": "http://127.0.0.1:1/", "timeout_ms": 2000}),
             "p",
+            None,
         )
         .unwrap_err()
         .to_string();
