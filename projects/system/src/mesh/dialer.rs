@@ -172,6 +172,17 @@ where
                 }
                 return Ok(r);
             }
+            // The peer answered and classified the failure: the route is fine
+            // and another address would get the same answer.
+            Err(e)
+                if e.chain()
+                    .any(|c| c.downcast_ref::<contract::OrcaError>().is_some()) =>
+            {
+                if let Some(pid) = peer_id {
+                    crate::mesh::route_health::record_success(pid, t);
+                }
+                return Err(e);
+            }
             Err(e) => {
                 if let Some(pid) = peer_id {
                     crate::mesh::route_health::record_failure(pid, t);

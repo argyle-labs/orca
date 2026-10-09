@@ -700,10 +700,13 @@ async fn run(
 }
 
 fn parse_id(args: &Value) -> Result<UnitId> {
+    let invalid = |msg: String| {
+        anyhow::Error::from(contract::OrcaError::invalid(msg).with_code("args.invalid"))
+    };
     let id = args
         .get("id")
-        .ok_or_else(|| anyhow::anyhow!("missing required \"id\" (a UnitId)"))?;
-    serde_json::from_value(id.clone()).map_err(|e| anyhow::anyhow!("invalid id: {e}"))
+        .ok_or_else(|| invalid("id: missing required \"id\" (a UnitId)".into()))?;
+    serde_json::from_value(id.clone()).map_err(|e| invalid(format!("id: invalid UnitId: {e}")))
 }
 
 #[cfg(test)]
@@ -715,6 +718,18 @@ mod tests {
         UnitProvider, VerbDecl, VerbOutcome, register_provider,
     };
     use std::sync::Arc;
+
+    #[test]
+    fn a_missing_or_blank_unit_id_is_invalid() {
+        for args in [serde_json::json!({}), serde_json::json!({ "id": "" })] {
+            let err = parse_id(&args).unwrap_err();
+            let oe = err
+                .downcast_ref::<contract::OrcaError>()
+                .expect("OrcaError");
+            assert_eq!(oe.kind, contract::ErrorKind::Invalid, "{args}");
+            assert!(oe.message.starts_with("id: "), "{oe}");
+        }
+    }
 
     // Each test uses a UNIQUE (provider name, kind) pair so the process-global
     // registry doesn't cross-contaminate parallel tests.

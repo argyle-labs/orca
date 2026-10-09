@@ -2557,6 +2557,31 @@ pub(crate) async fn connect_mesh_tls(
 /// connect → write one request → read one response → return. No pooling yet;
 /// adopters call this directly per peer. Keeping the connection short-lived
 /// matches how `mesh/ping` worked previously and avoids leaking sockets.
+/// A peer's JSON-RPC error. One carrying an `OrcaError` kind is re-raised as
+/// that error, so a remote 400 stays a 400 on this host's surface.
+fn peer_error(err: utils::jsonrpc::ErrorObject) -> anyhow::Error {
+    let kind = err
+        .data
+        .as_ref()
+        .and_then(|d| d.get("kind"))
+        .and_then(|k| serde_json::from_value::<contract::ErrorKind>(k.clone()).ok());
+    match kind {
+        Some(kind) => {
+            let mut oe = contract::OrcaError::new(kind, err.message);
+            if let Some(code) = err
+                .data
+                .as_ref()
+                .and_then(|d| d.get("code"))
+                .and_then(|c| c.as_str())
+            {
+                oe = oe.with_code(code);
+            }
+            oe.into()
+        }
+        None => anyhow::anyhow!("peer returned error: {}", err.message),
+    }
+}
+
 async fn call_typed<P, R>(
     host: &str,
     method: &str,
@@ -2592,7 +2617,7 @@ where
         }
     };
     if let Some(err) = resp.error {
-        anyhow::bail!("peer returned error: {}", err.message);
+        return Err(peer_error(err));
     }
     let result = resp.result.context("peer response had no result")?;
     serde_json::from_value(result).with_context(|| format!("parse {method} result"))

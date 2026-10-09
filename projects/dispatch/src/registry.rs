@@ -446,7 +446,10 @@ async fn http_dispatch(
     };
     let ctx_ref: &ToolCtx = ctx_owned.as_ref().unwrap_or(&state.ctx);
     dispatch(&name, args, ctx_ref).await.map(Json).map_err(|e| {
-        if let Some(oe) = e.downcast_ref::<contract::OrcaError>() {
+        if let Some(oe) = e
+            .chain()
+            .find_map(|c| c.downcast_ref::<contract::OrcaError>())
+        {
             let kind = oe.kind;
             let body = serde_json::to_value(oe)
                 .unwrap_or_else(|_| json!({ "kind": "internal", "message": "serialize failure" }));
