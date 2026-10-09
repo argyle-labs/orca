@@ -53,6 +53,12 @@ pub fn init(app_dir: &Path) -> Result<()> {
 
     let machine_id = load_or_generate_machine_id(app_dir).context("load or generate machine_id")?;
     MACHINE_ID.set(machine_id).ok();
+    if let Some(id) = MACHINE_ID.get() {
+        db::system_ids::set_local_identity(db::system_ids::LocalIdentity {
+            id: id.clone(),
+            hostname: hostname().to_string(),
+        });
+    }
     Ok(())
 }
 

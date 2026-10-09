@@ -60,6 +60,21 @@ impl Id {
         &self.0
     }
 
+    /// The canonical id for a STORED value written in any unambiguous UUID
+    /// spelling (uppercase bare hex, braced, `urn:uuid:`). For repairing rows
+    /// already on disk only: an argument still has to parse strictly, so a
+    /// caller learns the one accepted form instead of having it guessed.
+    /// Bare 32-hex stays bare (lowercased) to match the form `FromStr` keeps.
+    pub fn recover(s: &str) -> Option<Self> {
+        let trimmed = s.trim();
+        if trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(Self(trimmed.to_ascii_lowercase()));
+        }
+        uuid::Uuid::try_parse(trimmed)
+            .ok()
+            .map(|u| Self(u.hyphenated().to_string()))
+    }
+
     pub fn into_string(self) -> String {
         self.0
     }
@@ -229,6 +244,29 @@ mod tests {
             "DD7A73CDA6222DDFAAE8FBFF692F27F6",
         ] {
             assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_string()));
+        }
+    }
+
+    #[test]
+    fn recover_canonicalizes_every_uuid_spelling() {
+        let hyphenated = "019f9f7b-1176-7e40-9e30-4987d8d12dcb";
+        for stored in [
+            "019F9F7B-1176-7E40-9E30-4987D8D12DCB",
+            "{019f9f7b-1176-7e40-9e30-4987d8d12dcb}",
+            "urn:uuid:019f9f7b-1176-7e40-9e30-4987d8d12dcb",
+            " 019f9f7b-1176-7e40-9e30-4987d8d12dcb ",
+        ] {
+            assert_eq!(
+                Id::recover(stored).unwrap().as_str(),
+                hyphenated,
+                "{stored}"
+            );
+        }
+        let bare = Id::recover("DD7A73CDA6222DDFAAE8FBFF692F27F6").unwrap();
+        assert_eq!(bare.as_str(), "dd7a73cda6222ddfaae8fbff692f27f6");
+        assert_eq!(bare.as_str().parse::<Id>().unwrap(), bare);
+        for bad in ["mint", "", "peer.c56ccc7c2039", "10.0.0.5"] {
+            assert!(Id::recover(bad).is_none(), "{bad}");
         }
     }
 
