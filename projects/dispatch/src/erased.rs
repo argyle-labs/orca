@@ -19,6 +19,17 @@ use std::marker::PhantomData;
 
 use contract::{OrcaTool, ToolCtx};
 
+/// A tool's typed args from its JSON. Refusals are the caller's error (`Invalid`,
+/// HTTP 400) and name the offending argument, so e.g. a blank or non-UUID id is
+/// reported against its field rather than as a server fault.
+fn parse_args<T: OrcaTool>(args: Value) -> Result<T::Args> {
+    serde_path_to_error::deserialize(args).map_err(|e| {
+        contract::OrcaError::invalid(format!("invalid args for {}: {e}", T::NAME))
+            .with_code("args.invalid")
+            .into()
+    })
+}
+
 /// Object-safe version of OrcaTool. Implemented automatically for any OrcaTool via ToolWrapper.
 pub trait ErasedTool: Send + Sync {
     fn name(&self) -> &'static str;
@@ -109,8 +120,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
                     // A plan for inputs the verb would refuse is a false
                     // promise, so they are rejected here exactly as an apply
                     // would reject them.
-                    serde_json::from_value::<T::Args>(args.clone())
-                        .map_err(|e| anyhow::anyhow!("invalid args for {}: {e}", T::NAME))?;
+                    parse_args::<T>(args.clone())?;
                     let plan = contract::plan::ExecutionPlan::generic(T::NAME, args.into());
                     return serde_json::to_value(&plan).map_err(|e| {
                         anyhow::anyhow!("failed to serialize plan for {}: {e}", T::NAME)
@@ -149,8 +159,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
             } else {
                 args
             };
-            let parsed: T::Args = serde_json::from_value(args)
-                .map_err(|e| anyhow::anyhow!("invalid args for {}: {e}", T::NAME))?;
+            let parsed = parse_args::<T>(args)?;
             let out = T::run(parsed, ctx).await?;
             serde_json::to_value(&out)
                 .map_err(|e| anyhow::anyhow!("failed to serialize output of {}: {e}", T::NAME))
