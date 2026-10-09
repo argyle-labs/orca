@@ -6,10 +6,10 @@ invasive than the last; stop as soon as the host reports the target version and
 `pending_restart == null`. The default path is always the **encrypted mesh
 mesh** — SSH is the last resort (see [Mesh-first policy](#mesh-first-policy)).
 
-Throughout, target the host by its **system id** — a UUID; `orca system list`
-shows each system's `id`. Id arguments (`--id`, `--peer-id`) accept only UUIDs.
-If identity convergence hasn't completed, the `--peer` selector can fall back to
-the hostname (see Level 4).
+Throughout, target the host by its **system id**, a UUID shown in the `id`
+column of `orca system list`. Id arguments (`--id`, `--peer-id`, `peer_id`)
+accept only UUIDs and refuse a hostname. The one exception is the `--peer`
+dispatch selector, which also matches a hostname or address (see Level 4).
 
 ## Level 0 — Diagnose before you touch anything
 
@@ -51,7 +51,7 @@ token-less host is served the asset automatically by a token-holding peer via
 `system_serve_release`.)
 
 > Real example: a host was stuck on `0.1.1-rc.17-dev+gb012fb7.dirty` (a
-> manually-scp'd binary). `system_update(peer=<host>, version=0.1.1-rc.18)`
+> manually-scp'd binary). `system_update(peer=<id>, version=0.1.1-rc.18)`
 > returned `applied: 0.1.1-rc.18`, notes `["pin cleared", "applied ..."]`, and
 > the supervisor auto-restarted onto the release. No SSH needed.
 
@@ -67,12 +67,14 @@ This cycles the supervised daemon onto the staged binary. Re-probe to confirm.
 
 ## Level 4 — Targeting fallback (identity not converged)
 
-If a host won't resolve by `machine_id` ("no active paired peer matches
-'<id>'") but resolves by hostname, its `mesh_peers` identity on the caller is
-stale — usually because `converge_peer_identity` has been failing (look for
-`database is locked` in the caller's log; fixed by the busy_timeout change in
-rc.18+). **Target by hostname** to get the update through; once the caller runs
-the fix and convergence completes, `machine_id` targeting works again.
+If `--peer <id>` fails with "no active paired peer matches '<id>'", the
+caller's roster holds the host under a stale identity, usually because
+`converge_peer_identity` has been failing (look for `database is locked` in the
+caller's log; fixed by the busy_timeout change in rc.18+). Dispatch with
+`--peer <hostname>` to get the update through: the selector matches hostnames
+and addresses, and the mTLS handshake still verifies the host's live cert. Once
+convergence completes, `orca system list` shows the host's current id and
+`--peer <id>` works again.
 
 ## Level 5 — SSH force-reinstall (LAST RESORT)
 

@@ -45,10 +45,10 @@ pub struct TelemetrySnapshots(pub Vec<TelemetrySnapshotRow>);
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SystemTelemetryListArgs {
-    /// Peer whose snapshots to read. `local` (default) reads this host's own
-    /// rows; target another host with the top-level `--peer` flag, which
-    /// dispatches this verb to that host.
-    #[serde(default, deserialize_with = "crate::system_id::deserialize_optional")]
+    /// This system's id, echoed as each row's `peerId`. Rows are always the
+    /// answering system's own; read another system's by dispatching there with
+    /// the top-level `--peer` flag. Another system's id here is refused. Omitted,
+    /// rows carry this system's id.
     #[arg(long)]
     pub peer_id: Option<crate::system_id::SystemId>,
     /// Return only rows with `snapshot_at_unix > since_unix`. Omit for the
@@ -90,9 +90,15 @@ async fn system_telemetry_list(
     args: SystemTelemetryListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TelemetrySnapshots> {
-    let peer_id = args
-        .peer_id
-        .map_or_else(|| "local".to_string(), String::from);
+    let this_system = crate::host_identity::try_machine_id();
+    let peer_id = match (args.peer_id, this_system) {
+        (Some(id), Some(me)) if id.as_str() != me => anyhow::bail!(
+            "peer_id {id} is not this system ({me}); read its telemetry with `--peer {id}`"
+        ),
+        (Some(id), _) => String::from(id),
+        (None, Some(me)) => me.to_string(),
+        (None, None) => "local".to_string(),
+    };
     let limit = args.limit.unwrap_or(256) as usize;
     let rows = db::metrics::with_conn(|conn| {
         hosts::host_status::rows_since(conn, args.since_unix, limit)
