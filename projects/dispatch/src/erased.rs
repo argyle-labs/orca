@@ -23,8 +23,16 @@ use contract::{OrcaTool, ToolCtx};
 /// HTTP 400) and name the offending argument, so e.g. a blank or non-UUID id is
 /// reported against its field rather than as a server fault.
 fn parse_args<T: OrcaTool>(args: Value) -> Result<T::Args> {
+    parse_named_args(T::NAME, args)
+}
+
+/// [`parse_args`] for a surface whose tools are not `OrcaTool`s.
+pub(crate) fn parse_named_args<A: serde::de::DeserializeOwned>(
+    tool: &str,
+    args: Value,
+) -> Result<A> {
     serde_path_to_error::deserialize(args).map_err(|e| {
-        contract::OrcaError::invalid(format!("invalid args for {}: {e}", T::NAME))
+        contract::OrcaError::invalid(format!("invalid args for {tool}: {e}"))
             .with_code("args.invalid")
             .into()
     })

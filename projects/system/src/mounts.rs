@@ -100,11 +100,16 @@ fn replicate_export_mounts(
     plugin_toolkit::replicate_table::export_table(conn, TABLE, REPLICATED_COLS, "id")
 }
 
+/// A peer on an older release may still send a placement whose `host` is a
+/// hostname or legacy id. Merged as-is it would match nothing on `(host, name)`,
+/// delete the repaired row by its `id`, and write the hostname back; so the host
+/// is resolved first, and a row whose host names no system is refused.
 #[allow(clippy::disallowed_types)]
 fn replicate_merge_mounts(
     conn: &plugin_toolkit::rusqlite::Connection,
     rows: plugin_toolkit::serde_json::Value,
 ) -> plugin_toolkit::anyhow::Result<usize> {
+    let rows = canonical_host_rows(conn, rows)?;
     plugin_toolkit::replicate_table::merge_table_natural(
         conn,
         TABLE,
@@ -115,6 +120,42 @@ fn replicate_merge_mounts(
         LOCAL_ONLY_COLS,
         rows,
     )
+}
+
+#[allow(clippy::disallowed_types)]
+fn canonical_host_rows(
+    conn: &plugin_toolkit::rusqlite::Connection,
+    rows: plugin_toolkit::serde_json::Value,
+) -> plugin_toolkit::anyhow::Result<plugin_toolkit::serde_json::Value> {
+    use plugin_toolkit::serde_json::Value;
+    let Value::Array(rows) = rows else {
+        return Ok(rows);
+    };
+    let mut kept = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        let host = row.get("host").and_then(Value::as_str).map(str::to_string);
+        let resolved = match host.as_deref() {
+            Some(h) => db::system_ids::resolve_host(conn, h)?,
+            None => None,
+        };
+        match resolved {
+            Some(id) => {
+                if host.as_deref() != Some(id.as_str())
+                    && let Some(obj) = row.as_object_mut()
+                {
+                    obj.insert("host".into(), Value::String(id));
+                }
+                kept.push(row);
+            }
+            None => tracing::warn!(
+                table = TABLE,
+                id = ?row.get("id"),
+                host = ?host,
+                "refused replicated row: its host names no system"
+            ),
+        }
+    }
+    Ok(Value::Array(kept))
 }
 
 plugin_toolkit::inventory::submit! {
@@ -323,5 +364,56 @@ pub mod endpoint_db {
             key: id.to_string(),
         })?;
         Ok(reply.affected > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FREYR: &str = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
+
+    #[allow(clippy::disallowed_types)]
+    fn row(host: &str, target: &str, updated_at: i64) -> plugin_toolkit::serde_json::Value {
+        plugin_toolkit::serde_json::json!([{
+            "id": "m1", "name": "data", "share_id": "s", "host": host, "target": target,
+            "guest": null, "remount_policy": null, "enabled": 1,
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": updated_at,
+        }])
+    }
+
+    fn placements(conn: &plugin_toolkit::rusqlite::Connection) -> Vec<String> {
+        let mut st = conn
+            .prepare("SELECT id || ' ' || host || ' ' || target FROM mounts ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_hostname_from_an_older_peer_never_overwrites_a_repaired_host() {
+        let conn = db::testing::test_conn();
+        conn.execute_batch(CREATE_TABLE_SQL).unwrap();
+        conn.execute(
+            "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
+             VALUES (?1, 'freyr', '', 0, 0)",
+            [FREYR],
+        )
+        .unwrap();
+        replicate_merge_mounts(&conn, row(FREYR, "/mnt/a", 5)).unwrap();
+
+        // Same clock, legacy host: resolves onto the repaired row and loses LWW.
+        replicate_merge_mounts(&conn, row("freyr", "/mnt/a", 5)).unwrap();
+        assert_eq!(placements(&conn), [format!("m1 {FREYR} /mnt/a")]);
+
+        // A newer edit from the older peer lands, under the system id.
+        replicate_merge_mounts(&conn, row("freyr", "/mnt/b", 9)).unwrap();
+        assert_eq!(placements(&conn), [format!("m1 {FREYR} /mnt/b")]);
+
+        // A host that names no system is refused outright.
+        replicate_merge_mounts(&conn, row("nowhere", "/mnt/c", 20)).unwrap();
+        assert_eq!(placements(&conn), [format!("m1 {FREYR} /mnt/b")]);
     }
 }

@@ -175,6 +175,10 @@ pub fn reconcile_ownership(conn: &Connection, local_id: &str) -> Result<usize> {
         // A row already held under this id is authoritative, so a stray gives way.
         if get_owned(conn, local_id, &row.noun, &row.name)?.is_some() {
             conn.execute("DELETE FROM config_rows WHERE id = ?1", params![row.id])?;
+            tracing::warn!(
+                id = %row.id, noun = %row.noun, name = %row.name, host_owner = %row.host_owner,
+                "dropped config row: superseded by the row this system owns"
+            );
         } else {
             conn.execute(
                 "UPDATE config_rows SET host_owner = ?2 WHERE id = ?1",
@@ -184,12 +188,24 @@ pub fn reconcile_ownership(conn: &Connection, local_id: &str) -> Result<usize> {
         changed += 1;
     }
 
-    changed += conn.execute(
-        "DELETE FROM config_rows
+    let mut stmt = conn.prepare(
+        "SELECT id, host_owner, noun, name, json, is_replica, updated_at, updated_by
+         FROM config_rows
           WHERE is_replica = 1 AND host_owner <> ?1
             AND host_owner NOT IN (SELECT peer_id FROM mesh_peers)",
-        params![local_id],
     )?;
+    let orphans: Vec<ConfigRow> = stmt
+        .query_map(params![local_id], row_from)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for row in orphans {
+        conn.execute("DELETE FROM config_rows WHERE id = ?1", params![row.id])?;
+        tracing::warn!(
+            id = %row.id, noun = %row.noun, name = %row.name, host_owner = %row.host_owner,
+            "dropped config replica: its owner is not in the mesh roster"
+        );
+        changed += 1;
+    }
 
     if changed > 0 {
         crate::replicate::notify_write("config_rows");

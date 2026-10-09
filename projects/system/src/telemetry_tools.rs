@@ -45,12 +45,12 @@ pub struct TelemetrySnapshots(pub Vec<TelemetrySnapshotRow>);
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SystemTelemetryListArgs {
-    /// This system's id, echoed as each row's `peerId`. Rows are always the
-    /// answering system's own; read another system's by dispatching there with
-    /// the top-level `--peer` flag. Another system's id here is refused. Omitted,
-    /// rows carry this system's id.
+    /// The system whose telemetry to read, by id. Omit for this system. Each
+    /// system stores only its own snapshots, so orca routes the read there.
+    /// `peerId` is accepted from callers that predate the rename.
+    #[serde(alias = "peerId")]
     #[arg(long)]
-    pub peer_id: Option<crate::system_id::SystemId>,
+    pub id: Option<crate::system_id::SystemId>,
     /// Return only rows with `snapshot_at_unix > since_unix`. Omit for the
     /// full retained history (capped in storage).
     #[arg(long)]
@@ -62,8 +62,8 @@ pub struct SystemTelemetryListArgs {
 }
 
 /// Storage no longer carries `peer_id` / `source` (rows are always this host's
-/// own local telemetry), so they're stamped from the request: the requested
-/// `peer_id` and the constant `"local"` source.
+/// own local telemetry), so they're stamped at read time: this system's id and
+/// the constant `"local"` source.
 fn rows_to_dtos(
     rows: Vec<hosts::host_status::HostStatusRow>,
     peer_id: &str,
@@ -88,27 +88,80 @@ fn rows_to_dtos(
 #[orca_tool(domain = "system.telemetry", verb = "list")]
 async fn system_telemetry_list(
     args: SystemTelemetryListArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TelemetrySnapshots> {
-    let this_system = crate::host_identity::try_machine_id();
-    let peer_id = match (args.peer_id, this_system) {
-        (Some(id), Some(me)) if id.as_str() != me => anyhow::bail!(
-            "peer_id {id} is not this system ({me}); read its telemetry with `--peer {id}`"
-        ),
-        (Some(id), _) => String::from(id),
-        (None, Some(me)) => me.to_string(),
-        (None, None) => "local".to_string(),
-    };
+    let me = crate::host_identity::try_machine_id().ok_or_else(|| {
+        contract::OrcaError::unavailable("this system has no id yet; its daemon has not started")
+    })?;
+    if let Some(id) = args.id.clone()
+        && id.as_str() != me
+    {
+        return dispatch::cli::exec_remote::<SystemTelemetryList>(&id, args, ctx).await;
+    }
     let limit = args.limit.unwrap_or(256) as usize;
     let rows = db::metrics::with_conn(|conn| {
         hosts::host_status::rows_since(conn, args.since_unix, limit)
     })?;
-    Ok(TelemetrySnapshots(rows_to_dtos(rows, &peer_id)))
+    Ok(TelemetrySnapshots(rows_to_dtos(rows, me)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct SpyMesh(std::sync::Mutex<Vec<(String, String)>>);
+
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for SpyMesh {
+        #[allow(clippy::disallowed_types)]
+        async fn exec(
+            &self,
+            peer: &str,
+            tool: &str,
+            _args: serde_json::Value,
+            _caller: Option<contract::CallerIdentity>,
+            _correlation_id: Option<String>,
+        ) -> anyhow::Result<serde_json::Value> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((peer.to_string(), tool.to_string()));
+            Ok(serde_json::json!([]))
+        }
+
+        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
+            Ok(Vec::new())
+        }
+
+        async fn refresh_peer_runtime(&self, _peer: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn another_systems_id_is_routed_to_that_system() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: set before this test reads the env; nextest runs it in its
+        // own process.
+        unsafe {
+            std::env::set_var("ORCA_HOME", home.path());
+            std::env::set_var("HOME", home.path());
+        }
+        crate::host_identity::init(home.path()).unwrap();
+        let spy = std::sync::Arc::new(SpyMesh(Default::default()));
+        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
+            contract::config::Config::load().unwrap(),
+        ));
+        ctx.register_service(spy.clone() as std::sync::Arc<dyn contract::RemoteExec>);
+        let other = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
+        let args: SystemTelemetryListArgs =
+            serde_json::from_value(serde_json::json!({ "id": other })).unwrap();
+        system_telemetry_list(args, &ctx).await.unwrap();
+        assert_eq!(
+            *spy.0.lock().unwrap(),
+            [(other.to_string(), "system.telemetry.list".to_string())]
+        );
+    }
 
     #[test]
     fn a_host_status_row_persisted_in_snake_case_still_decodes() {

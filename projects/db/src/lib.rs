@@ -78,6 +78,7 @@ pub mod settings;
 /// does not link a TOML parser.
 #[cfg(feature = "config")]
 pub mod startup;
+pub mod system_ids;
 pub mod tool_mappings;
 
 use anyhow::{Context, Result};
@@ -249,6 +250,21 @@ fn register_sql_functions(conn: &Connection) -> Result<()> {
         },
     )
     .context("failed to register orca_id() SQL function")?;
+    // `orca_id_recover(x)`: `x` recovered from any unambiguous UUID spelling
+    // (`Id::recover`), or NULL. For repairing stored ids only.
+    conn.create_scalar_function(
+        "orca_id_recover",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(ctx
+                .get::<Option<String>>(0)?
+                .and_then(|s| utils::id::Id::recover(&s))
+                .map(utils::id::Id::into_string))
+        },
+    )
+    .context("failed to register orca_id_recover() SQL function")?;
     // `orca_log_id_repair(table, column, old, new)`: logs one id rewrite, or a
     // dropped id (row purged or reference cleared) when `new` is NULL. Returns 1
     // so `count()` drives it per row: `execute_batch` steps a SELECT only once.
@@ -733,6 +749,7 @@ pub fn applied_count(conn: &Connection) -> Result<u32> {
 /// Run pending up-migrations automatically after `apply_schema`. Idempotent.
 fn run_pending_migrations(conn: &Connection) -> Result<()> {
     migrate(conn, MigrateDirection::Up, usize::MAX)?;
+    system_ids::repair_mount_hosts(conn)?;
     Ok(())
 }
 
@@ -793,6 +810,16 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
             for m in pending {
                 if let Err(e) = conn.execute_batch(&m.up) {
                     let msg = e.to_string().to_lowercase();
+                    // A failure inside the migration's own transaction undid
+                    // everything it did, so nothing here counts as applied.
+                    if !conn.is_autocommit() {
+                        conn.execute_batch("ROLLBACK")?;
+                        return Err(anyhow::anyhow!(
+                            "migration {} ({}) failed and was rolled back: {e}",
+                            m.version,
+                            m.slug
+                        ));
+                    }
                     if msg.contains("duplicate column") || msg.contains("already exists") {
                         // Column/table already present — idempotent, mark as done.
                     } else if tolerates_missing_table(&m.up) && msg.contains("no such table") {
@@ -2525,7 +2552,9 @@ mod registry_tests {
         // apply_schema now creates EMPTY mesh_* shells alongside the real
         // pod_* data — the exact situation the migration has to survive.
         apply_schema(&conn).expect("apply_schema");
-        migrate(&conn, MigrateDirection::Up, usize::MAX).expect("migrate");
+        // Only the rename: the fixture's pod_* tables carry just the columns
+        // the rename touches, not the full shape later migrations read.
+        migrate(&conn, MigrateDirection::Up, 1).expect("migrate");
 
         assert!(table_exists(&conn, "mesh_peers"));
         assert!(
@@ -2571,10 +2600,10 @@ mod registry_tests {
         assert!(applied, "a no-op rename must still be recorded as applied");
     }
 
-    const ID_REPAIR: [i64; 3] = [20261007000000, 20261007000001, 20261007000002];
+    const ID_REPAIR: i64 = 20261007000000;
 
-    /// A fully migrated in-memory DB with the id-repair migrations unstamped, so
-    /// a test can seed legacy rows and run them.
+    /// A fully migrated in-memory DB with the id-repair migration unstamped, so
+    /// a test can seed legacy rows and run it.
     fn conn_before_id_repair() -> Connection {
         let conn = Connection::open_in_memory().expect("open");
         conn.execute_batch("PRAGMA foreign_keys = ON;")
@@ -2582,11 +2611,16 @@ mod registry_tests {
         register_sql_functions(&conn).expect("fns");
         apply_schema(&conn).expect("apply_schema");
         migrate(&conn, MigrateDirection::Up, usize::MAX).expect("migrate");
-        for v in ID_REPAIR {
-            conn.execute("DELETE FROM schema_migrations WHERE version = ?1", [v])
-                .expect("unstamp");
-        }
+        unstamp_id_repair(&conn);
         conn
+    }
+
+    fn unstamp_id_repair(conn: &Connection) {
+        conn.execute(
+            "DELETE FROM schema_migrations WHERE version = ?1",
+            [ID_REPAIR],
+        )
+        .expect("unstamp");
     }
 
     fn peer_ids(conn: &Connection, sql: &str) -> Vec<String> {
@@ -2617,64 +2651,77 @@ mod registry_tests {
         .expect("address");
     }
 
-    #[test]
-    fn system_ids_are_repaired_or_purged() {
-        const LIVE: &str = "019f9f7b-1176-7e40-9e30-4987d8d12dcb";
-        const UPPER: &str = "019F9F7B-2222-7E40-9E30-4987D8D12DCB";
-        const UPPER_FIXED: &str = "019f9f7b-2222-7e40-9e30-4987d8d12dcb";
-        const ROSTERED: &str = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
-        const BARE: &str = "dd7a73cda6222ddfaae8fbff692f27f6";
-        let conn = conn_before_id_repair();
+    const LIVE: &str = "019f9f7b-1176-7e40-9e30-4987d8d12dcb";
+    const UPPER: &str = "019F9F7B-2222-7E40-9E30-4987D8D12DCB";
+    const UPPER_FIXED: &str = "019f9f7b-2222-7e40-9e30-4987d8d12dcb";
+    const ROSTERED: &str = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
+    const BARE: &str = "dd7a73cda6222ddfaae8fbff692f27f6";
+    const UPPER_BARE: &str = "AB7A73CDA6222DDFAAE8FBFF692F27F6";
+    const UPPER_BARE_FIXED: &str = "ab7a73cda6222ddfaae8fbff692f27f6";
+    const BRACED: &str = "{019f9f7b-6666-7e40-9e30-4987d8d12dcb}";
+    const BRACED_FIXED: &str = "019f9f7b-6666-7e40-9e30-4987d8d12dcb";
+    const CLONE_A: &str = "019f9f7b-7777-7e40-9e30-4987d8d12dcb";
+    const CLONE_B: &str = "019f9f7b-8888-7e40-9e30-4987d8d12dcb";
 
-        seed_peer(&conn, LIVE, "thor", "fp-thor", 9);
-        seed_peer(&conn, UPPER, "loki", "fp-loki", 2);
-        seed_peer(&conn, BARE, "odin", "fp-odin", 3);
-        // Same peer key as LIVE: the legacy row folds into the live identity.
-        seed_peer(&conn, "peer.c56ccc7c2039", "thor", "fp-thor", 4);
-        // Peer key known to the discovery roster under a valid id.
-        seed_peer(&conn, "freyr", "freyr", "fp-freyr", 5);
-        // No recoverable id: purged.
-        seed_peer(&conn, "mint", "mint", "fp-mint", 6);
-        seed_peer(&conn, "", "blank", "", 7);
-        seed_peer(
-            &conn,
-            "DD7A73CDA6222DDFAAE8FBFF692F27F6",
-            "upper-bare",
-            "fp-ub",
-            8,
-        );
+    fn seed_legacy_ids(conn: &Connection) {
+        seed_peer(conn, LIVE, "thor", "fp-thor", 9);
+        seed_peer(conn, UPPER, "loki", "fp-loki", 2);
+        seed_peer(conn, BARE, "odin", "fp-odin", 3);
+        seed_peer(conn, UPPER_BARE, "baldur", "fp-baldur", 8);
+        seed_peer(conn, BRACED, "tyr", "fp-tyr", 10);
+        // Same pinned peer key as LIVE: the legacy row folds into it.
+        seed_peer(conn, "peer.c56ccc7c2039", "thor", "fp-thor", 4);
+        // Only mDNS discovery knows this key's id: unauthenticated, so purged.
+        seed_peer(conn, "freyr", "freyr", "fp-freyr", 5);
+        seed_peer(conn, "mint", "mint", "fp-mint", 6);
+        seed_peer(conn, "", "blank", "", 7);
+        // A cloned template: one key, two systems, so it names neither.
+        seed_peer(conn, CLONE_A, "clone", "fp-clone", 11);
+        seed_peer(conn, CLONE_B, "clone", "fp-clone", 12);
+        seed_peer(conn, "clone-legacy", "clone", "fp-clone", 13);
         conn.execute_batch(&format!(
-            "INSERT INTO mesh_discovery (pubkey_fp, peer_id, hostname, addr, port, state, first_seen_at, last_seen_at)
+            "INSERT INTO mesh_peers (peer_id, peer_hostname, pubkey_fp, ca_cert_pem, first_seen_at, last_seen_at)
+                 VALUES (NULL, 'thor', 'fp-thor', '', 0, 1);
+             INSERT INTO mesh_discovery (pubkey_fp, peer_id, hostname, addr, port, state, first_seen_at, last_seen_at)
                  VALUES ('fp-freyr', '{ROSTERED}', 'freyr', '10.0.0.5', 12002, 'paired', 0, 0),
                         ('fp-loki', '{UPPER}', 'loki', '10.0.0.6', 12002, 'paired', 0, 0),
+                        ('fp-odin', 'odin-legacy', 'odin', '10.0.0.3', 12002, 'paired', 0, 0),
                         ('fp-gone', 'gone', 'gone', '10.0.0.7', 12002, 'seen', 0, 0);
+             INSERT INTO mesh_pending_offers (offer_id, direction, peer_pubkey_fp, peer_hostname,
+                                              peer_addr, peer_port, code_hash, inviter_peer_id,
+                                              expires_at, created_at)
+                 VALUES ('in-1', 'in', 'fp-loki', 'loki', '10.0.0.6', 12002, 'h', 'loki-legacy', 0, 0),
+                        ('out-1', 'out', 'fp-loki', 'loki', '10.0.0.6', 12002, 'h', 'loki-legacy', 0, 0);
              INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms)
                  VALUES ('op-1', 'mesh_peers', 'peer_id', '{UPPER}', 'delete', '', 1),
                         ('op-2', 'mesh_peers', 'peer_id', 'mint', 'delete', '', 1);
-             CREATE TABLE mounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, share_id TEXT NOT NULL,
-                                  host TEXT NOT NULL, target TEXT NOT NULL, UNIQUE(host, name));
-             INSERT INTO mounts (id, name, share_id, host, target)
-                 VALUES ('m1', 'data', 's', '{UPPER}', '/mnt/a'),
-                        ('m2', 'data', 's', 'freyr', '/mnt/b'),
-                        ('m3', 'logs', 's', 'loki', '/mnt/c'),
-                        ('m4', 'data', 's', 'nowhere', '/mnt/d'),
-                        ('m5', 'data', 's', 'loki', '/mnt/e');"
+             INSERT INTO config_rows (id, host_owner, noun, name, json, is_replica)
+                 VALUES ('c1', '{UPPER}', 'schedule', 'nightly', '{{}}', 1),
+                        ('c2', 'thor', 'schedule', 'nightly', '{{}}', 1);"
         ))
         .expect("seed");
+    }
 
-        migrate(&conn, MigrateDirection::Up, usize::MAX).expect("repair");
-
-        let mut want = vec![BARE, LIVE, UPPER_FIXED, ROSTERED];
+    fn assert_repaired(conn: &Connection) {
+        let mut want = vec![
+            LIVE,
+            UPPER_FIXED,
+            BARE,
+            UPPER_BARE_FIXED,
+            BRACED_FIXED,
+            CLONE_A,
+            CLONE_B,
+        ];
         want.sort();
         for table in ["mesh_peers", "mesh_trust"] {
             let ids = peer_ids(
-                &conn,
+                conn,
                 &format!("SELECT peer_id FROM {table} ORDER BY peer_id"),
             );
             assert_eq!(ids, want, "{table}");
         }
         let addrs = peer_ids(
-            &conn,
+            conn,
             "SELECT peer_id || ' ' || value FROM mesh_peer_addresses ORDER BY peer_id, value",
         );
         let mut want_addrs = vec![
@@ -2682,67 +2729,105 @@ mod registry_tests {
             format!("{LIVE} 10.0.0.4"),
             format!("{LIVE} 10.0.0.9"),
             format!("{UPPER_FIXED} 10.0.0.2"),
-            format!("{ROSTERED} 10.0.0.5"),
+            format!("{UPPER_BARE_FIXED} 10.0.0.8"),
+            format!("{BRACED_FIXED} 10.0.0.10"),
+            format!("{CLONE_A} 10.0.0.11"),
+            format!("{CLONE_B} 10.0.0.12"),
         ];
         want_addrs.sort();
         assert_eq!(addrs, want_addrs);
         assert_eq!(
             peer_ids(
-                &conn,
-                "SELECT peer_hostname FROM mesh_peers WHERE peer_id = '019f9f7b-1176-7e40-9e30-4987d8d12dcb'"
+                conn,
+                &format!("SELECT peer_hostname FROM mesh_peers WHERE peer_id = '{LIVE}'")
             ),
             ["thor"]
         );
         assert_eq!(
             peer_ids(
-                &conn,
+                conn,
                 "SELECT pubkey_fp || '=' || coalesce(peer_id, 'NULL') FROM mesh_discovery ORDER BY pubkey_fp"
             ),
             [
                 format!("fp-freyr={ROSTERED}"),
                 "fp-gone=NULL".to_string(),
                 format!("fp-loki={UPPER_FIXED}"),
+                format!("fp-odin={BARE}"),
             ]
         );
         assert_eq!(
             peer_ids(
-                &conn,
-                "SELECT key_val FROM replication_ops WHERE entity = 'mesh_peers'"
+                conn,
+                "SELECT offer_id || '=' || inviter_peer_id FROM mesh_pending_offers"
             ),
-            [UPPER_FIXED]
+            [format!("in-1={UPPER_FIXED}")]
         );
         assert_eq!(
-            peer_ids(&conn, "SELECT id || ' ' || host FROM mounts ORDER BY id"),
-            [
-                format!("m1 {UPPER_FIXED}"),
-                format!("m2 {ROSTERED}"),
-                format!("m3 {UPPER_FIXED}"),
-            ]
+            peer_ids(
+                conn,
+                "SELECT key_val FROM replication_ops
+                  WHERE entity = 'mesh_peers' AND op = 'delete' ORDER BY key_val"
+            ),
+            [UPPER_FIXED, "clone-legacy", "freyr", "mint"]
         );
-        let map: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE name = 'legacy_system_id_map'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(map, 0, "the rewrite map is dropped once used");
+        assert_eq!(
+            peer_ids(
+                conn,
+                "SELECT id || ' ' || host_owner FROM config_rows WHERE id IN ('c1','c2') ORDER BY id"
+            ),
+            [format!("c1 {UPPER_FIXED}"), "c2 thor".to_string()]
+        );
+        assert_eq!(
+            peer_ids(
+                conn,
+                "SELECT old || '=' || coalesce(new, 'NULL') FROM system_id_aliases
+                  WHERE old IN ('mint', 'peer.c56ccc7c2039') ORDER BY old"
+            ),
+            ["mint=NULL".to_string(), format!("peer.c56ccc7c2039={LIVE}")]
+        );
     }
 
     #[test]
-    fn system_id_repair_runs_without_a_mounts_table() {
+    fn system_ids_are_repaired_or_purged() {
         let conn = conn_before_id_repair();
-        seed_peer(
-            &conn,
-            "019F9F7B-2222-7E40-9E30-4987D8D12DCB",
-            "loki",
-            "fp",
-            1,
-        );
+        seed_legacy_ids(&conn);
         migrate(&conn, MigrateDirection::Up, usize::MAX).expect("repair");
+        assert_repaired(&conn);
+
+        // A run that committed but was never recorded repeats harmlessly.
+        unstamp_id_repair(&conn);
+        migrate(&conn, MigrateDirection::Up, usize::MAX).expect("repeat");
+        assert_repaired(&conn);
+    }
+
+    #[test]
+    fn an_interrupted_id_repair_leaves_nothing_applied() {
+        let conn = conn_before_id_repair();
+        seed_peer(&conn, UPPER, "loki", "fp-loki", 2);
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_repair BEFORE INSERT ON system_id_aliases
+             BEGIN SELECT RAISE(ABORT, 'simulated crash'); END;",
+        )
+        .expect("trigger");
+        let err = migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap_err();
+        assert!(err.to_string().contains("rolled back"), "{err}");
+        assert!(conn.is_autocommit(), "no transaction left open");
+        assert_eq!(peer_ids(&conn, "SELECT peer_id FROM mesh_peers"), [UPPER]);
+        let stamped: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM schema_migrations WHERE version = ?1",
+                [ID_REPAIR],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stamped, 0, "a rolled-back migration is not recorded");
+
+        conn.execute_batch("DROP TRIGGER temp.fail_repair;")
+            .unwrap();
+        migrate(&conn, MigrateDirection::Up, usize::MAX).expect("retry");
         assert_eq!(
             peer_ids(&conn, "SELECT peer_id FROM mesh_peers"),
-            ["019f9f7b-2222-7e40-9e30-4987d8d12dcb"]
+            [UPPER_FIXED]
         );
     }
 

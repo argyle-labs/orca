@@ -7,21 +7,20 @@ invasive than the last; stop as soon as the host reports the target version and
 mesh** — SSH is the last resort (see [Mesh-first policy](#mesh-first-policy)).
 
 Throughout, target the host by its **system id**, a UUID shown in the `id`
-column of `orca system list`. Id arguments (`--id`, `--peer-id`, `peer_id`)
-accept only UUIDs and refuse a hostname. The one exception is the `--peer`
-dispatch selector, which also matches a hostname or address (see Level 4).
+column of `orca system list`. Pass it as `--id`; orca routes the call to that
+system itself. Id arguments accept only UUIDs and refuse a hostname.
 
 ## Level 0 — Diagnose before you touch anything
 
-Read-only probes (all peer-dispatchable):
+Read-only probes:
 
-- `system_update(peer=<id>)` — omit all other args. Reports `current_version`,
+- `system_update(id=<id>)` — omit all other args. Reports `current_version`,
   `channel`, `pinned_to`, `update_available`, `pending_restart`. A
   `-dev+<hash>.dirty` version means a hand-built binary, not a release.
-- `system.certs.list` (`--peer <id>`) — leaf/CA cert days-remaining + `self_secure`. A leaf
+- `system.certs.list` — leaf/CA cert days-remaining + `self_secure` for the system it runs on. A leaf
   at `0` days is the cert-expiry deadlock (mesh handshakes fail; see
   [self-heal](#appendix-cert-expiry-deadlock)).
-- `system.list` / `system.health` (target with `--peer <id>`) — reachability,
+- `system.list` / `system.health --id <id>` — reachability,
   `local_secure`/`peer_secure`.
 - Log scan on the host: `database is locked` (identity convergence failing),
   `certificate expired`, `TLS accept failed`.
@@ -29,7 +28,7 @@ Read-only probes (all peer-dispatchable):
 ## Level 1 — Normal mesh self-update
 
 ```
-system_update(peer=<id>, channel=beta)   # applies the channel's latest release
+system_update(id=<id>, channel=beta)     # applies the channel's latest release
 ```
 
 The host downloads its own target-triple asset over the mesh, sha256-verifies,
@@ -42,7 +41,7 @@ Symptom: host is on a `…-dev+…dirty` build, is pinned, or `update_available`
 `false` while running the wrong version.
 
 ```
-system_update(peer=<id>, version=<tag>)  # e.g. 0.1.1-rc.18
+system_update(id=<id>, version=<tag>)   # e.g. 0.1.1-rc.18
 ```
 
 Passing an explicit `version` **clears any pin and applies that exact release** —
@@ -51,7 +50,7 @@ token-less host is served the asset automatically by a token-holding peer via
 `system_serve_release`.)
 
 > Real example: a host was stuck on `0.1.1-rc.17-dev+gb012fb7.dirty` (a
-> manually-scp'd binary). `system_update(peer=<id>, version=0.1.1-rc.18)`
+> manually-scp'd binary). `system_update(id=<id>, version=0.1.1-rc.18)`
 > returned `applied: 0.1.1-rc.18`, notes `["pin cleared", "applied ..."]`, and
 > the supervisor auto-restarted onto the release. No SSH needed.
 
@@ -60,21 +59,19 @@ token-less host is served the asset automatically by a token-holding peer via
 If `pending_restart` persists (new binary staged but old one still running):
 
 ```
-system_update(peer=<id>, daemon=reclaim)   # or "stop" / "park"
+system_update(id=<id>, daemon=reclaim)    # or "stop" / "park"
 ```
 
 This cycles the supervised daemon onto the staged binary. Re-probe to confirm.
 
 ## Level 4 — Targeting fallback (identity not converged)
 
-If `--peer <id>` fails with "no active paired peer matches '<id>'", the
-caller's roster holds the host under a stale identity, usually because
+If `--id <id>` fails with "no active paired peer matches '<id>'", the caller's
+roster holds the host under a stale identity, usually because
 `converge_peer_identity` has been failing (look for `database is locked` in the
-caller's log; fixed by the busy_timeout change in rc.18+). Dispatch with
-`--peer <hostname>` to get the update through: the selector matches hostnames
-and addresses, and the mTLS handshake still verifies the host's live cert. Once
-convergence completes, `orca system list` shows the host's current id and
-`--peer <id>` works again.
+caller's log; fixed by the busy_timeout change in rc.18+). Re-converge identity
+first: fix the caller, let convergence complete (or re-pair the host), then read
+the host's current id from `orca system list` and retry with `--id <id>`.
 
 ## Level 5 — SSH force-reinstall (LAST RESORT)
 

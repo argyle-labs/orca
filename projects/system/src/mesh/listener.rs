@@ -163,7 +163,7 @@ async fn dispatch(request: Request, peer_cn: &str, peer_addr: std::net::SocketAd
         },
         MESH_EXEC_METHOD => match handle_exec(request, peer_cn).await {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, ErrorObject::internal(&format!("{e:#}"))),
+            Err(e) => Response::err(id, exec_error_object(&e)),
         },
         MESH_REPLICATE_EXPORT_METHOD => match handle_replicate_export() {
             Ok(env) => value_response(id, &env),
@@ -516,6 +516,27 @@ fn role_satisfies(role: &str, required: &str) -> bool {
 /// allowlist guards which tools are reachable, and role-gated tools require a
 /// verified caller token bound to a replicated user (zero-trust, no asserted
 /// role). Dispatch is direct in-process through the shared registry.
+/// A relayed tool's failure as a JSON-RPC error. A classified `OrcaError`
+/// keeps its kind in `data`, so the caller re-raises it as the same 4xx rather
+/// than a generic internal error.
+fn exec_error_object(e: &anyhow::Error) -> ErrorObject {
+    let Some(oe) = e
+        .chain()
+        .find_map(|c| c.downcast_ref::<contract::OrcaError>())
+    else {
+        return ErrorObject::internal(&format!("{e:#}"));
+    };
+    ErrorObject {
+        code: if oe.kind == contract::ErrorKind::Invalid {
+            -32602
+        } else {
+            -32603
+        },
+        message: oe.message.clone(),
+        data: Some(serde_json::json!({ "kind": oe.kind, "code": oe.code })),
+    }
+}
+
 async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> {
     let params: MeshExecParams = match request.params {
         Some(v) => serde_json::from_value(v).context("parse mesh/exec params")?,
@@ -733,6 +754,28 @@ fn build_addressing_snapshot() -> Option<HostAddressingSnapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relayed_invalid_args_error_stays_invalid_across_the_mesh() {
+        let e = anyhow::Error::from(contract::OrcaError::invalid("invalid args for t: id: bad"))
+            .context("dispatch mesh-relayed tool 't'");
+        let obj = exec_error_object(&e);
+        assert_eq!(obj.code, -32602);
+        let back = crate::mesh::peer_error(obj);
+        let oe = back
+            .downcast_ref::<contract::OrcaError>()
+            .expect("re-raised as an OrcaError");
+        assert_eq!(oe.kind, contract::ErrorKind::Invalid);
+        assert_eq!(oe.message, "invalid args for t: id: bad");
+
+        let plain = exec_error_object(&anyhow::anyhow!("boom"));
+        assert_eq!(plain.code, -32603);
+        assert!(
+            crate::mesh::peer_error(plain)
+                .downcast_ref::<contract::OrcaError>()
+                .is_none()
+        );
+    }
 
     #[test]
     fn remote_ok_gate_refuses_local_only() {

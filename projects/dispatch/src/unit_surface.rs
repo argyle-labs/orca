@@ -700,10 +700,13 @@ async fn run(
 }
 
 fn parse_id(args: &Value) -> Result<UnitId> {
+    let invalid = |msg: String| {
+        anyhow::Error::from(contract::OrcaError::invalid(msg).with_code("args.invalid"))
+    };
     let id = args
         .get("id")
-        .ok_or_else(|| anyhow::anyhow!("missing required \"id\" (a UnitId)"))?;
-    serde_json::from_value(id.clone()).map_err(|e| anyhow::anyhow!("invalid id: {e}"))
+        .ok_or_else(|| invalid("id: missing required \"id\" (a UnitId)".into()))?;
+    serde_json::from_value(id.clone()).map_err(|e| invalid(format!("id: invalid UnitId: {e}")))
 }
 
 #[cfg(test)]

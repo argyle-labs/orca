@@ -439,7 +439,16 @@ pub async fn handle_jsonrpc(
                 // Strip them and fold onto a per-call ctx clone (base ctx
                 // stays immutable across concurrent calls) so the universal
                 // macro peer-dispatch stanza fires for every remote_ok tool.
-                let (clean_args, peer, correlation_id) = dispatch::take_ambient(args.clone());
+                let (clean_args, peer, correlation_id) = match dispatch::take_ambient(args.clone())
+                {
+                    Ok(ambient) => ambient,
+                    Err(e) => {
+                        return Some(reply(
+                            id,
+                            json!({ "content": [{ "type": "text", "text": format!("Error: {e}") }], "isError": true }),
+                        ));
+                    }
+                };
                 let ctx_owned = if peer.is_some() || correlation_id.is_some() {
                     let mut ctx = tool_ctx.clone();
                     ctx.set_peer(peer);
