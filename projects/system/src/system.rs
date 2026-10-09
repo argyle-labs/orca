@@ -214,7 +214,6 @@ pub struct SystemDetailArgs {
     /// The system is the RESOURCE, never a host selector: this names the thing
     /// being asked about and orca resolves it to a route internally, the same
     /// way `system.health --id` does. A caller never says *where* to run (#647).
-    #[serde(default, deserialize_with = "crate::system_id::deserialize_optional")]
     #[arg(long)]
     pub id: Option<SystemId>,
 }
@@ -327,7 +326,6 @@ async fn system_detail(
 pub struct SystemHealthArgs {
     /// Report on ONE system, by its id (the stable `machineId` UUID). Omit to
     /// report on EVERY system in the mesh.
-    #[serde(default, deserialize_with = "crate::system_id::deserialize_optional")]
     #[arg(long)]
     pub id: Option<SystemId>,
 }
@@ -436,8 +434,8 @@ async fn system_health(
     }
 }
 
-/// A roster row from before ids were UUIDs. It cannot be addressed by id, so
-/// it is reported rather than probed.
+/// A roster row whose id is not a UUID. It cannot be addressed by id, so it is
+/// reported rather than probed.
 fn legacy_row(host: &str, id: &str) -> MeshHealthRow {
     MeshHealthRow {
         host: host.to_string(),
@@ -449,7 +447,6 @@ fn legacy_row(host: &str, id: &str) -> MeshHealthRow {
     }
 }
 
-/// Does this id name the system we are running on?
 fn is_self(id: &str, local: &HealthReport) -> bool {
     id.eq_ignore_ascii_case(&local.machine_id)
 }

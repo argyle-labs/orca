@@ -71,7 +71,6 @@ async fn system_health_by_id_returns_one_bare_report() {
         utils::id::new(),
     )
     .expect("seed machine_id");
-    // Resolve this system's own id from the sweep, then ask for it by id.
     let (_, sweep) = oneshot_json(
         env.router(),
         "POST",
@@ -118,11 +117,47 @@ async fn system_health_by_id_returns_one_bare_report() {
         Some(serde_json::json!({ "id": display_name })),
     )
     .await;
-    assert_ne!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     assert!(
         body.to_string().contains("expected a system id (UUID)"),
         "body: {body}"
     );
+}
+
+/// A blank id is an invalid id, never "absent": on a read it would widen to a
+/// sweep, on a mutation to "this system" or "no filter".
+#[tokio::test]
+async fn blank_id_is_rejected_naming_the_argument() {
+    let env = with_isolated_env();
+    let token = mint_admin_token(&env);
+    for (tool, args) in [
+        ("system.health", serde_json::json!({ "id": "" })),
+        ("system.health", serde_json::json!({ "id": "   " })),
+        (
+            "storage.mount.update",
+            serde_json::json!({ "id": "", "enabled": false }),
+        ),
+        (
+            "storage.mount.update",
+            serde_json::json!({ "id": "   ", "enabled": false }),
+        ),
+    ] {
+        let (status, body) = oneshot_json(
+            env.router(),
+            "POST",
+            &format!("/api/v1/{tool}"),
+            Some(&token),
+            Some(args.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{tool} {args}: {body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(&format!("invalid args for {tool}: id:"))),
+            "{tool} {args}: {body}"
+        );
+    }
 }
 
 #[tokio::test]

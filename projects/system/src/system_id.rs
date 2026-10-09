@@ -228,18 +228,6 @@ impl<'de> serde::Deserialize<'de> for SystemId {
     }
 }
 
-/// `deserialize_with` for an optional system id: a blank string is `None`,
-/// since MCP clients send `""` for a field they leave empty.
-pub fn deserialize_optional<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<SystemId>, D::Error> {
-    use serde::Deserialize;
-    match Option::<String>::deserialize(d)? {
-        Some(s) if !s.trim().is_empty() => s.parse().map(Some).map_err(serde::de::Error::custom),
-        _ => Ok(None),
-    }
-}
-
 impl schemars::JsonSchema for SystemId {
     fn inline_schema() -> bool {
         true
@@ -357,18 +345,28 @@ mod tests {
 
     #[derive(serde::Deserialize, Debug)]
     struct Args {
-        #[serde(default, deserialize_with = "deserialize_optional")]
         id: Option<SystemId>,
     }
 
     #[test]
-    fn blank_optional_id_is_none() {
-        for json in [r#"{}"#, r#"{"id":null}"#, r#"{"id":""}"#, r#"{"id":"  "}"#] {
+    fn omitted_optional_id_is_none() {
+        for json in [r#"{}"#, r#"{"id":null}"#] {
             let args: Args = serde_json::from_str(json).unwrap();
             assert!(args.id.is_none(), "{json}");
         }
         let args: Args = serde_json::from_str(&format!(r#"{{"id":"{MINT}"}}"#)).unwrap();
         assert_eq!(args.id.unwrap().as_str(), MINT);
+    }
+
+    #[test]
+    fn blank_optional_id_is_rejected() {
+        for json in [r#"{"id":""}"#, r#"{"id":"   "}"#] {
+            let err = serde_json::from_str::<Args>(json).unwrap_err();
+            assert!(
+                err.to_string().contains("expected a system id"),
+                "{json}: {err}"
+            );
+        }
     }
 
     #[test]

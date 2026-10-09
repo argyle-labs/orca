@@ -1029,7 +1029,6 @@ pub struct MeshDeleteArgs {
     #[arg(long, default_value = "kick")]
     pub action: MeshDeleteAction,
     /// (kick/forget) Peer to remove.
-    #[serde(default, deserialize_with = "crate::system_id::deserialize_optional")]
     #[arg(long)]
     pub peer_id: Option<crate::system_id::SystemId>,
 }
@@ -1157,7 +1156,6 @@ pub struct MeshUpdateArgs {
     #[arg(long)]
     pub self_secure: Option<bool>,
     /// (trust/recover) Target peer.
-    #[serde(default, deserialize_with = "crate::system_id::deserialize_optional")]
     #[arg(long)]
     pub peer_id: Option<crate::system_id::SystemId>,
     /// (trust) New trust value.

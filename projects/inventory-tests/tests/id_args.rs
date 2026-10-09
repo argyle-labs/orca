@@ -177,11 +177,12 @@ fn uuid_id_props() -> Vec<(String, String)> {
     out
 }
 
-/// The schema is only a promise; this proves the parse behind it. A hostname
-/// sent as an id must be refused by every tool before its body runs — dry-run
-/// gate included — on the same dispatch path REST and MCP take.
+/// The schema is only a promise; this proves the parse behind it. A hostname,
+/// or a blank that could pass for "omitted", sent as an id must be refused by
+/// every tool before its body runs — dry-run gate included — on the same
+/// dispatch path REST and MCP take, with the error naming the argument.
 #[tokio::test]
-async fn a_hostname_sent_as_an_id_is_refused() {
+async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
     // A refused id looks up the mesh roster for a hint, and Config::load reads
     // the home dir: both must hit a throwaway home, never the operator's.
     let home = tempfile::tempdir().expect("tempdir");
@@ -202,15 +203,21 @@ async fn a_hostname_sent_as_an_id_is_refused() {
     );
     let mut accepted = Vec::new();
     for (tool, prop) in &props {
-        let mut args = serde_json::Map::new();
-        args.insert(prop.clone(), Value::String("orca-id-probe-host".into()));
-        match dispatch::dispatch(tool, Value::Object(args), &ctx).await {
-            Err(e) if format!("{e:#}").contains("UUID") => {}
-            other => accepted.push(format!("{tool}.{prop}: {other:?}")),
+        for bad in ["orca-id-probe-host", "", "   "] {
+            let mut args = serde_json::Map::new();
+            args.insert(prop.clone(), Value::String(bad.into()));
+            match dispatch::dispatch(tool, Value::Object(args), &ctx).await {
+                Err(e)
+                    if {
+                        let msg = format!("{e:#}");
+                        msg.contains("UUID") && msg.contains(&format!("{prop}: "))
+                    } => {}
+                other => accepted.push(format!("{tool}.{prop}={bad:?}: {other:?}")),
+            }
         }
     }
     assert!(
         accepted.is_empty(),
-        "these tools did not refuse a hostname as an id: {accepted:#?}"
+        "these tools did not refuse a non-id, naming the argument: {accepted:#?}"
     );
 }

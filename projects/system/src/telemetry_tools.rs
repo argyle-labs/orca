@@ -48,7 +48,6 @@ pub struct SystemTelemetryListArgs {
     /// Peer whose snapshots to read. `local` (default) reads this host's own
     /// rows; target another host with the top-level `--peer` flag, which
     /// dispatches this verb to that host.
-    #[serde(default, deserialize_with = "crate::system_id::deserialize_optional")]
     #[arg(long)]
     pub peer_id: Option<crate::system_id::SystemId>,
     /// Return only rows with `snapshot_at_unix > since_unix`. Omit for the
