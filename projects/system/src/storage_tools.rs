@@ -1588,7 +1588,7 @@ pub struct StorageMountUpdateArgs {
     /// New `shares.id` this placement mounts.
     #[arg(long)]
     pub share_id: Option<Id>,
-    /// New target host (peer id) for this placement.
+    /// New target host (system id) for this placement.
     #[arg(long)]
     pub host: Option<SystemId>,
     /// New absolute mountpoint on `host`; also the `action=unmount` target.
@@ -1866,7 +1866,7 @@ async fn storage_mount_update(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageMountListArgs {
-    /// Restrict to placements targeting a single host (peer id). Empty = all.
+    /// Restrict to placements targeting a single host (system id). Omit for all.
     #[arg(long)]
     pub host: Option<SystemId>,
 }
@@ -1974,7 +1974,7 @@ pub struct StorageMountDetailArgs {
     /// Placement uuidv7 `id`. Preferred; unambiguous.
     #[arg(long)]
     pub id: Option<Id>,
-    /// Host (peer id) — with `--name`, resolves the per-host-unique placement.
+    /// Host (system id) — with `--name`, resolves the per-host-unique placement.
     #[arg(long)]
     pub host: Option<SystemId>,
     /// Per-host `name` label — with `--host`, resolves the placement.
@@ -2034,7 +2034,7 @@ pub struct StorageMountCreateArgs {
     /// The `shares.id` this placement mounts.
     #[arg(long)]
     pub share_id: Id,
-    /// Target host (peer id) — the host whose convergence loop materializes it.
+    /// Target host (system id) — the host whose convergence loop materializes it.
     #[arg(long)]
     pub host: SystemId,
     /// Absolute mountpoint on `host`.
