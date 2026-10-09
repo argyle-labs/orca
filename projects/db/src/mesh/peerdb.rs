@@ -453,9 +453,12 @@ pub fn upsert_peer(
     // HARD RULE: every peer identity is a canonical uuidv7. Reject anything else
     // at the write boundary so no prefixed / truncated / legacy id is ever
     // persisted (the `peer.<id>`/`unclaimed.` machinery is retired).
-    if !utils::id::is_uuidv7(peer_id) {
+    let canonical = peer_id
+        .parse::<utils::id::Id>()
+        .is_ok_and(|id| id.as_str() == peer_id);
+    if !utils::id::is_uuidv7(peer_id) || !canonical {
         anyhow::bail!(
-            "refusing to persist peer identity {peer_id:?}: not a canonical uuidv7 (all ids must be uuidv7)"
+            "refusing to persist peer identity {peer_id:?}: not a canonical lowercase uuidv7 (all ids must be uuidv7)"
         );
     }
     let now = now_secs();
@@ -2260,7 +2263,13 @@ mod tests {
     #[test]
     fn upsert_peer_rejects_non_uuidv7() {
         let (_d, c) = test_conn();
-        for bad in ["peer.abc", "unknown", "not-a-uuid", ""] {
+        for bad in [
+            "peer.abc",
+            "unknown",
+            "not-a-uuid",
+            "",
+            "019F9F7B-1176-7E40-9E30-4987D8D12DCB",
+        ] {
             let err = upsert_peer(&c, bad, "h", "10.0.0.1", 12002, Some("fp"), "ca").unwrap_err();
             assert!(
                 err.to_string().contains("uuidv7"),
