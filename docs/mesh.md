@@ -112,7 +112,7 @@ private key pushes it to the peer via `mesh/push-ca-key` over the existing
 mTLS channel. From that point, the newly-trusted host can extend its own
 offers (`can_invite=1` in its mDNS advertisement).
 
-`orca system mesh update --action trust --peer-id <peer-id> off` reverses the local flag and notifies the
+`orca system mesh update --action trust --peer-id <system-id> off` reverses the local flag and notifies the
 peer; mutual-trust falls back to false on both sides.
 
 ## self-secure (secrets gate)
