@@ -1290,9 +1290,11 @@ impl contract::RemoteExec for MeshRemoteExec {
         // a second enumeration here could disagree with the one a fleet roll
         // uses, and a domain searching a different set than the roller walks
         // is how a container goes missing on a host that is plainly joined.
-        let local_id = crate::host_identity::try_machine_id().ok_or_else(|| {
-            anyhow::anyhow!("this system has no id: host identity was not initialized")
-        })?;
+        // A missing or malformed local id must not hide the remotes: the local
+        // entry is kept with a blank id (unaddressable by id, still by flag).
+        let local_id = crate::host_identity::try_machine_id()
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil()))
+            .unwrap_or_default();
         Ok(peer_refs(
             crate::mesh::fleet_update::fleet_targets()?,
             local_id,
@@ -1311,12 +1313,15 @@ impl contract::RemoteExec for MeshRemoteExec {
 /// Project fleet targets to `PeerRef`s, giving the local entry this system's
 /// real id: `Target` leaves it blank (fleet-update rows use a blank id to mean
 /// "not remote"), but a caller addressing this system by its own id must match.
+/// A non-local row carrying `local_id` is a stale self-row and is dropped so
+/// the id resolves to the local entry.
 fn peer_refs(
     targets: Vec<crate::mesh::fleet_update::Target>,
     local_id: &str,
 ) -> Vec<contract::PeerRef> {
     targets
         .into_iter()
+        .filter(|t| t.is_local || local_id.is_empty() || !t.peer_id.eq_ignore_ascii_case(local_id))
         .map(|t| contract::PeerRef {
             id: if t.is_local {
                 local_id.to_string()
@@ -1678,12 +1683,13 @@ async fn mesh_delete(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn the_local_peer_ref_carries_this_systems_id() {
         use crate::mesh::fleet_update::Target;
         let me = "019f9f7b-1111-7e40-9e30-4987d8d12dcb";
         let thor = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
-        let refs = super::peer_refs(
+        let refs = peer_refs(
             vec![
                 Target {
                     host: "thor".into(),
@@ -1706,7 +1712,42 @@ mod tests {
         assert!(refs[1].is_local);
     }
 
-    use super::*;
+    fn target(host: &str, id: &str, is_local: bool) -> crate::mesh::fleet_update::Target {
+        crate::mesh::fleet_update::Target {
+            host: host.into(),
+            peer_id: id.into(),
+            peer_ref: if is_local { "local".into() } else { id.into() },
+            is_local,
+        }
+    }
+
+    #[test]
+    fn missing_local_identity_keeps_the_remotes() {
+        let thor = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
+        let refs = peer_refs(
+            vec![target("thor", thor, false), target("mint", "", true)],
+            "",
+        );
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].id, thor);
+        assert!(refs[1].is_local);
+        assert!(refs[1].id.is_empty());
+    }
+
+    #[test]
+    fn a_stale_self_row_is_dropped_so_the_id_resolves_locally() {
+        let me = "019f9f7b-1111-7e40-9e30-4987d8d12dcb";
+        let refs = peer_refs(
+            vec![
+                target("hemlock", &me.to_uppercase(), false),
+                target("hemlock", "", true),
+            ],
+            me,
+        );
+        assert_eq!(refs.len(), 1);
+        assert!(refs[0].is_local);
+        assert_eq!(refs[0].id, me);
+    }
 
     #[test]
     fn learned_route_carries_source_and_stamped_label() {
