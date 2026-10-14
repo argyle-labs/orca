@@ -7,6 +7,22 @@
 //! natively. Interactive nodes carry an [`Action`], which is an ordinary orca
 //! tool call made with the viewer's session, so RBAC stays server-side.
 //!
+//! ## Guarantees orca enforces
+//!
+//! - A component's `view_tool` and every [`Action::tool`] live in the owning
+//!   plugin's namespace (`"{plugin}."`); a view can't point at another plugin's
+//!   tools or at orca core, and `view_tool` can never be a `ui.*` surface op.
+//! - Plugin names on this seam contain no `.`, so namespaces can't overlap.
+//! - A view is bounded: [`MAX_DEPTH`], [`MAX_NODES`], [`MAX_TABLE_ROWS`],
+//!   [`MAX_TABLE_COLUMNS`], [`MAX_SERIES_POINTS`], [`MAX_STRING_BYTES`] per
+//!   string and [`MAX_VIEW_BYTES`] serialized; `refresh_s` is at least
+//!   [`MIN_REFRESH_S`].
+//! - Links are `https://` URLs or same-origin paths; `http:` is refused since
+//!   orca is served over TLS and a plaintext link would downgrade the viewer.
+//! - At render (dispatch side) actions the viewer can't run are dropped, and
+//!   [`Action::confirm`] is always orca-generated from the real tool and target,
+//!   mandatory for mutating or admin tools; the plugin only supplies its label.
+//!
 //! ## Versioning and the unknown-node fallback rule
 //!
 //! [`SCHEMA_VERSION`] is the node-set version orca validates against. orca is
@@ -47,6 +63,14 @@ pub const MAX_DEPTH: usize = 32;
 
 /// Most grid columns a client is asked to lay out.
 pub const MAX_GRID_COLUMNS: u8 = 12;
+
+pub const MAX_NODES: usize = 2000;
+pub const MAX_TABLE_ROWS: usize = 1000;
+pub const MAX_TABLE_COLUMNS: usize = 50;
+pub const MAX_SERIES_POINTS: usize = 2000;
+pub const MAX_STRING_BYTES: usize = 4096;
+pub const MAX_VIEW_BYTES: usize = 1024 * 1024;
+pub const MIN_REFRESH_S: u32 = 5;
 
 // ── Component descriptor ─────────────────────────────────────────────────────
 
@@ -124,18 +148,34 @@ impl UiComponent {
 
     /// Why this component can't be registered under `plugin`, if anything.
     pub fn check(&self, plugin: &str) -> std::result::Result<(), String> {
-        let ns = format!("{plugin}.");
-        if !self.id.starts_with(&ns) || self.id.len() == ns.len() {
-            return Err(format!("component id '{}' must start with '{ns}'", self.id));
+        if plugin.is_empty() || plugin.contains('.') {
+            return Err(format!(
+                "plugin name '{plugin}' must be non-empty and dot-free"
+            ));
         }
-        if self.view_tool.trim().is_empty() {
-            return Err(format!("component '{}' has no view_tool", self.id));
+        if !in_namespace(&self.id, plugin) {
+            return Err(format!(
+                "component id '{}' must start with '{plugin}.'",
+                self.id
+            ));
+        }
+        if !in_namespace(&self.view_tool, plugin) || self.view_tool.starts_with("ui.") {
+            return Err(format!(
+                "component '{}' view_tool must be one of '{plugin}.' tools",
+                self.id
+            ));
         }
         if self.binds.domain.trim().is_empty() || self.binds.resource_kind.trim().is_empty() {
             return Err(format!("component '{}' has an empty binds", self.id));
         }
         check_version(self.schema_version)
     }
+}
+
+fn in_namespace(name: &str, plugin: &str) -> bool {
+    name.strip_prefix(plugin)
+        .and_then(|r| r.strip_prefix('.'))
+        .is_some_and(|r| !r.trim().is_empty())
 }
 
 fn check_version(v: u32) -> std::result::Result<(), String> {
@@ -168,12 +208,69 @@ pub struct Action {
     pub tool: String,
     #[serde(default)]
     pub args: JsonAny,
-    /// Prompt the client shows before invoking; absent = no confirmation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confirm: Option<String>,
+    /// Confirmation the client must show before invoking; absent = none. A
+    /// plugin may send a bare string, which only becomes the label — orca
+    /// rebuilds the rest at render.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_confirm"
+    )]
+    pub confirm: Option<Confirmation>,
     /// Invoke with `?dryRun=true`. Execute is the default.
-    #[serde(default)]
+    #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
+}
+
+/// What the client shows before running an [`Action`]: the real tool and its
+/// target as orca resolved them, plus the plugin's own prompt text.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Default)]
+pub struct Confirmation {
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+fn de_confirm<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Confirmation>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Label(String),
+        Full(Confirmation),
+    }
+    Ok(Option::<Wire>::deserialize(d)?.map(|w| match w {
+        Wire::Label(label) => Confirmation {
+            label: Some(label),
+            ..Default::default()
+        },
+        Wire::Full(c) => c,
+    }))
+}
+
+impl Action {
+    /// Replace any plugin-supplied confirmation with one orca derives from the
+    /// action itself, keeping only the plugin's label. `required` forces one
+    /// even when the plugin asked for none.
+    pub fn stamp_confirm(&mut self, required: bool) {
+        let label = self.confirm.take().and_then(|c| c.label);
+        if !required && label.is_none() {
+            return;
+        }
+        let target_id = ["target_id", "id"]
+            .iter()
+            .find_map(|k| self.args.0.get(k).and_then(|v| v.as_str()))
+            .map(str::to_string);
+        self.confirm = Some(Confirmation {
+            tool: self.tool.clone(),
+            target_id,
+            label,
+        });
+    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -284,7 +381,7 @@ pub enum ViewNode {
         label: String,
         action: Action,
     },
-    /// `href` is an orca-relative path (`/…`) or an `http(s)` URL.
+    /// `href` is a same-origin path (`/…`) or an `https://` URL.
     Link {
         label: String,
         href: String,
@@ -300,84 +397,242 @@ pub enum ViewNode {
     },
 }
 
-impl ViewModel {
-    /// Parse and validate a `view_tool` result. Rejects unknown node types, an
-    /// unsupported version, and structurally broken nodes.
-    pub fn from_value(v: serde_json::Value) -> std::result::Result<Self, String> {
-        let vm: Self = serde_json::from_value(v).map_err(|e| format!("malformed view: {e}"))?;
-        vm.validate()?;
-        Ok(vm)
-    }
+/// Why a view failed validation. `path` locates the offending node (e.g.
+/// `root.children[2].action`); `reason` never echoes the plugin's values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewError {
+    pub path: String,
+    pub reason: String,
+}
 
-    pub fn validate(&self) -> std::result::Result<(), String> {
-        check_version(self.schema_version)?;
-        self.root.validate(1)
+impl std::fmt::Display for ViewError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path, self.reason)
     }
 }
 
-impl ViewNode {
-    fn validate(&self, depth: usize) -> std::result::Result<(), String> {
-        if depth > MAX_DEPTH {
-            return Err(format!("view nests deeper than {MAX_DEPTH}"));
+impl std::error::Error for ViewError {}
+
+fn verr(path: &str, reason: impl Into<String>) -> ViewError {
+    ViewError {
+        path: path.to_string(),
+        reason: reason.into(),
+    }
+}
+
+impl ViewModel {
+    /// Parse and validate a `view_tool` result from `plugin`. Rejects unknown
+    /// node types, an unsupported version, structurally broken or oversized
+    /// nodes, and actions outside the plugin's namespace.
+    pub fn from_value(v: serde_json::Value, plugin: &str) -> std::result::Result<Self, ViewError> {
+        let vm: Self =
+            serde_json::from_value(v).map_err(|e| verr("", format!("malformed view: {e}")))?;
+        vm.validate(plugin)?;
+        Ok(vm)
+    }
+
+    pub fn validate(&self, plugin: &str) -> std::result::Result<(), ViewError> {
+        check_version(self.schema_version).map_err(|e| verr("schema_version", e))?;
+        let raw = serde_json::to_value(self).map_err(|e| verr("", e.to_string()))?;
+        let bytes = serde_json::to_vec(&raw)
+            .map(|b| b.len())
+            .unwrap_or(usize::MAX);
+        if bytes > MAX_VIEW_BYTES {
+            return Err(verr("", format!("view exceeds {MAX_VIEW_BYTES} bytes")));
         }
-        let children = |nodes: &[ViewNode]| nodes.iter().try_for_each(|n| n.validate(depth + 1));
+        check_strings(&raw, &mut String::new())?;
+        let mut nodes = 0;
+        self.root.validate(plugin, 1, "root", &mut nodes)
+    }
+
+    /// Visit every action; `keep` may rewrite it, and returning `false` drops
+    /// the control (button or form) that carries it.
+    pub fn retain_actions(&mut self, mut keep: impl FnMut(&mut Action) -> bool) {
+        if !self.root.retain_actions(&mut keep) {
+            self.root = ViewNode::Stack {
+                direction: Direction::default(),
+                children: Vec::new(),
+            };
+        }
+    }
+}
+
+fn check_strings(v: &serde_json::Value, path: &mut String) -> std::result::Result<(), ViewError> {
+    match v {
+        serde_json::Value::String(s) if s.len() > MAX_STRING_BYTES => Err(verr(
+            path,
+            format!("string exceeds {MAX_STRING_BYTES} bytes"),
+        )),
+        serde_json::Value::Array(a) => a.iter().enumerate().try_for_each(|(i, x)| {
+            let len = path.len();
+            path.push_str(&format!("[{i}]"));
+            let r = check_strings(x, path);
+            path.truncate(len);
+            r
+        }),
+        serde_json::Value::Object(m) => m.iter().try_for_each(|(k, x)| {
+            if k.len() > MAX_STRING_BYTES {
+                return Err(verr(path, format!("key exceeds {MAX_STRING_BYTES} bytes")));
+            }
+            let len = path.len();
+            if !path.is_empty() {
+                path.push('.');
+            }
+            path.push_str(k);
+            let r = check_strings(x, path);
+            path.truncate(len);
+            r
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// An `https://` URL with a host, or a same-origin absolute path. Anything a
+/// browser might normalize into another origin (`\`, whitespace, control
+/// chars, `//`) is refused outright.
+fn link_ok(href: &str) -> bool {
+    if href
+        .chars()
+        .any(|c| c == '\\' || c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    if let Some(rest) = href.strip_prefix('/') {
+        return !rest.starts_with('/');
+    }
+    let Some(rest) = href
+        .get(..8)
+        .filter(|p| p.eq_ignore_ascii_case("https://"))
+        .map(|_| &href[8..])
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty() && !authority.contains('@')
+}
+
+impl ViewNode {
+    fn validate(
+        &self,
+        plugin: &str,
+        depth: usize,
+        path: &str,
+        nodes: &mut usize,
+    ) -> std::result::Result<(), ViewError> {
+        if depth > MAX_DEPTH {
+            return Err(verr(path, format!("view nests deeper than {MAX_DEPTH}")));
+        }
+        *nodes += 1;
+        if *nodes > MAX_NODES {
+            return Err(verr(path, format!("view has more than {MAX_NODES} nodes")));
+        }
+        let mut children = |field: &str, c: &[ViewNode]| {
+            c.iter().enumerate().try_for_each(|(i, n)| {
+                n.validate(plugin, depth + 1, &format!("{path}.{field}[{i}]"), nodes)
+            })
+        };
         match self {
-            Self::Stack { children: c, .. } | Self::List { items: c } => children(c),
+            Self::Stack { children: c, .. } => children("children", c),
+            Self::List { items } => children("items", items),
             Self::Grid {
                 columns,
                 children: c,
             } => {
                 if *columns == 0 || *columns > MAX_GRID_COLUMNS {
-                    return Err(format!(
-                        "grid columns {columns} not in 1..={MAX_GRID_COLUMNS}"
+                    return Err(verr(
+                        path,
+                        format!("grid columns not in 1..={MAX_GRID_COLUMNS}"),
                     ));
                 }
-                children(c)
+                children("children", c)
             }
             Self::Table { columns, rows } => {
+                if columns.len() > MAX_TABLE_COLUMNS {
+                    return Err(verr(
+                        path,
+                        format!("table has more than {MAX_TABLE_COLUMNS} columns"),
+                    ));
+                }
+                if rows.len() > MAX_TABLE_ROWS {
+                    return Err(verr(
+                        path,
+                        format!("table has more than {MAX_TABLE_ROWS} rows"),
+                    ));
+                }
                 match rows.iter().position(|r| r.len() != columns.len()) {
-                    Some(i) => Err(format!(
-                        "table row {i} has {} cells, expected {}",
-                        rows[i].len(),
-                        columns.len()
+                    Some(i) => Err(verr(
+                        &format!("{path}.rows[{i}]"),
+                        format!(
+                            "row has {} cells, expected {}",
+                            rows[i].len(),
+                            columns.len()
+                        ),
+                    )),
+                    None => Ok(()),
+                }
+            }
+            Self::Chart { series, .. } => {
+                match series
+                    .iter()
+                    .position(|s| s.points.len() > MAX_SERIES_POINTS)
+                {
+                    Some(i) => Err(verr(
+                        &format!("{path}.series[{i}]"),
+                        format!("series has more than {MAX_SERIES_POINTS} points"),
                     )),
                     None => Ok(()),
                 }
             }
             Self::Form { schema, submit } => {
                 if !schema.0.is_object() {
-                    return Err("form schema must be a JSON Schema object".into());
+                    return Err(verr(path, "form schema must be a JSON Schema object"));
                 }
-                submit.validate()
+                submit.validate(plugin, &format!("{path}.submit"))
             }
-            Self::Button { action, .. } => action.validate(),
+            Self::Button { action, .. } => action.validate(plugin, &format!("{path}.action")),
             Self::Link { href, .. } => {
-                let ok = (href.starts_with('/') && !href.starts_with("//"))
-                    || href.starts_with("https://")
-                    || href.starts_with("http://");
-                if ok {
+                if link_ok(href) {
                     Ok(())
                 } else {
-                    Err(format!("link href '{href}' must be '/…' or http(s)"))
+                    Err(verr(
+                        &format!("{path}.href"),
+                        "link must be an https:// URL or a same-origin '/…' path",
+                    ))
                 }
             }
             Self::Stat { .. }
             | Self::Badge { .. }
             | Self::Kv { .. }
-            | Self::Chart { .. }
             | Self::Text { .. }
             | Self::Fallback { .. } => Ok(()),
+        }
+    }
+
+    fn retain_actions(&mut self, keep: &mut impl FnMut(&mut Action) -> bool) -> bool {
+        match self {
+            Self::Stack { children: c, .. }
+            | Self::Grid { children: c, .. }
+            | Self::List { items: c } => {
+                c.retain_mut(|n| n.retain_actions(keep));
+                true
+            }
+            Self::Form { submit, .. } => keep(submit),
+            Self::Button { action, .. } => keep(action),
+            _ => true,
         }
     }
 }
 
 impl Action {
-    fn validate(&self) -> std::result::Result<(), String> {
-        if self.tool.trim().is_empty() {
-            return Err("action has no tool".into());
+    fn validate(&self, plugin: &str, path: &str) -> std::result::Result<(), ViewError> {
+        if !in_namespace(&self.tool, plugin) || self.tool.starts_with("ui.") {
+            return Err(verr(
+                path,
+                format!("action tool must be one of '{plugin}.' tools"),
+            ));
         }
         if !(self.args.0.is_null() || self.args.0.is_object()) {
-            return Err(format!("action '{}' args must be an object", self.tool));
+            return Err(verr(path, "action args must be an object"));
         }
         Ok(())
     }
@@ -449,14 +704,37 @@ impl UiComponentProvider for StaticComponents {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UiComponentProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
+/// Aggregated catalog, tagged with the registry generation it was built from
+/// so a build racing a (de)register is never stored.
+struct Catalog {
+    generation: u64,
+    components: Option<Arc<Vec<UiComponent>>>,
+}
+
+static CATALOG: LazyLock<RwLock<Catalog>> = LazyLock::new(|| {
+    RwLock::new(Catalog {
+        generation: 0,
+        components: None,
+    })
+});
+
+fn invalidate_catalog() {
+    let mut c = CATALOG.write().unwrap_or_else(|e| e.into_inner());
+    c.generation += 1;
+    c.components = None;
+}
+
 pub fn register_provider(provider: Arc<dyn UiComponentProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(|e| e.into_inner());
-    let name = provider.name().to_string();
-    if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
-        *slot = provider;
-    } else {
-        g.push(provider);
+    {
+        let mut g = GLOBAL.write().unwrap_or_else(|e| e.into_inner());
+        let name = provider.name().to_string();
+        if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
+            *slot = provider;
+        } else {
+            g.push(provider);
+        }
     }
+    invalidate_catalog();
 }
 
 pub fn providers() -> Vec<Arc<dyn UiComponentProvider>> {
@@ -464,23 +742,47 @@ pub fn providers() -> Vec<Arc<dyn UiComponentProvider>> {
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(|e| e.into_inner());
-    let before = g.len();
-    g.retain(|p| p.name() != name);
-    before != g.len()
+    let removed = {
+        let mut g = GLOBAL.write().unwrap_or_else(|e| e.into_inner());
+        let before = g.len();
+        g.retain(|p| p.name() != name);
+        before != g.len()
+    };
+    if removed {
+        invalidate_catalog();
+    }
+    removed
 }
 
 /// Every valid component across providers matching `args`. A failing provider
 /// or an invalid component is skipped (logged) so one plugin can't blank the
 /// catalog.
 pub async fn components(args: &ComponentsListArgs) -> Vec<UiComponent> {
-    let mut out = Vec::new();
+    catalog()
+        .await
+        .iter()
+        .filter(|c| args.matches(c))
+        .cloned()
+        .collect()
+}
+
+async fn catalog() -> Arc<Vec<UiComponent>> {
+    let generation = {
+        let c = CATALOG.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = &c.components {
+            return list.clone();
+        }
+        c.generation
+    };
+    let mut out: Vec<UiComponent> = Vec::new();
+    let mut complete = true;
     for p in providers() {
         let name = p.name().to_string();
         let list = match p.components().await {
             Ok(list) => list,
             Err(e) => {
                 tracing::warn!(provider = %name, error = %e, "ui component provider failed");
+                complete = false;
                 continue;
             }
         };
@@ -490,9 +792,25 @@ pub async fn components(args: &ComponentsListArgs) -> Vec<UiComponent> {
                 tracing::warn!(provider = %name, error = %e, "ui component dropped");
                 continue;
             }
-            if args.matches(&c) {
-                out.push(c);
+            if let Some(first) = out.iter().find(|o| o.id == c.id) {
+                tracing::warn!(
+                    id = %c.id,
+                    kept = %first.plugin,
+                    dropped = %name,
+                    "duplicate ui component id; keeping the first"
+                );
+                continue;
             }
+            c.refresh_s = c.refresh_s.map(|s| s.max(MIN_REFRESH_S));
+            out.push(c);
+        }
+    }
+    let out = Arc::new(out);
+    // A transient provider failure must not pin a partial catalog.
+    if complete {
+        let mut c = CATALOG.write().unwrap_or_else(|e| e.into_inner());
+        if c.generation == generation {
+            c.components = Some(out.clone());
         }
     }
     out
@@ -603,9 +921,9 @@ mod tests {
 
     #[test]
     fn view_round_trips_through_serde() {
-        let vm = ViewModel::from_value(sample_view()).expect("valid");
+        let vm = ViewModel::from_value(sample_view(), "demo").expect("valid");
         let back = serde_json::to_value(&vm).unwrap();
-        assert_eq!(ViewModel::from_value(back).unwrap(), vm);
+        assert_eq!(ViewModel::from_value(back, "demo").unwrap(), vm);
     }
 
     #[test]
@@ -648,7 +966,10 @@ mod tests {
             json!({"root":{"type":"text","text":"x"}}),
         ];
         for v in bad {
-            assert!(ViewModel::from_value(v.clone()).is_err(), "accepted {v}");
+            assert!(
+                ViewModel::from_value(v.clone(), "demo").is_err(),
+                "accepted {v}"
+            );
         }
     }
 
@@ -658,8 +979,180 @@ mod tests {
         for _ in 0..MAX_DEPTH {
             node = json!({"type":"stack","children":[node]});
         }
-        let err = ViewModel::from_value(json!({"schema_version":1,"root":node})).unwrap_err();
-        assert!(err.contains("deeper"), "{err}");
+        let err =
+            ViewModel::from_value(json!({"schema_version":1,"root":node}), "demo").unwrap_err();
+        assert!(err.reason.contains("deeper"), "{err}");
+    }
+
+    fn view(root: serde_json::Value) -> std::result::Result<ViewModel, ViewError> {
+        ViewModel::from_value(json!({"schema_version":1,"root":root}), "demo")
+    }
+
+    fn texts(n: usize) -> serde_json::Value {
+        let children: Vec<_> = (0..n).map(|_| json!({"type":"text","text":"x"})).collect();
+        json!({"type":"stack","children":children})
+    }
+
+    #[test]
+    fn check_confines_view_tool_and_plugin_name() {
+        let c = |id: &str, tool: &str| UiComponent::new(id, ComponentKind::Card, "d", "k", tool);
+        assert!(c("demo.a", "demo.v").check("demo").is_ok());
+        assert!(c("demo.a", "ui.view.render").check("demo").is_err());
+        assert!(c("ui.a", "ui.view.render").check("ui").is_err());
+        assert!(c("demo.a", "other.v").check("demo").is_err());
+        assert!(c("demo.a", "demo.").check("demo").is_err());
+        assert!(c("a.b.x", "a.b.v").check("a.b").is_err());
+    }
+
+    #[test]
+    fn actions_must_stay_in_the_owning_namespace() {
+        let button = |tool: &str| json!({"type":"button","label":"x","action":{"tool":tool}});
+        assert!(view(button("demo.restart")).is_ok());
+        for tool in ["other.restart", "ui.view.render", "system.reboot", "demo."] {
+            assert!(view(button(tool)).is_err(), "accepted {tool}");
+        }
+        let form = json!({"type":"form","schema":{},"submit":{"tool":"other.apply"}});
+        let err = view(json!({"type":"stack","children":[form]})).unwrap_err();
+        assert_eq!(err.path, "root.children[0].submit");
+        assert!(!err.reason.contains("other.apply"), "{err}");
+    }
+
+    #[test]
+    fn links_allow_only_https_and_same_origin_paths() {
+        let link = |href: &str| json!({"type":"link","label":"x","href":href});
+        for ok in [
+            "/systems/x",
+            "/",
+            "https://example.com/a?b#c",
+            "HTTPS://example.com",
+        ] {
+            assert!(view(link(ok)).is_ok(), "refused {ok}");
+        }
+        for bad in [
+            "/\\evil",
+            "/\t/evil",
+            "/\n/evil",
+            "http://x",
+            "JAVASCRIPT:alert(1)",
+            "//evil",
+            "https://",
+            "https://u@evil",
+            "https://a b",
+            "relative",
+            "\u{7f}/x",
+        ] {
+            assert!(view(link(bad)).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn caps_hold_at_each_limit() {
+        assert!(view(texts(MAX_NODES - 1)).is_ok());
+        assert!(view(texts(MAX_NODES)).is_err());
+
+        let table = |rows: usize, cols: usize, cell: &str| {
+            let columns: Vec<_> = (0..cols)
+                .map(|i| json!({"key":i.to_string(),"label":"c"}))
+                .collect();
+            let row: Vec<_> = (0..cols).map(|_| cell).collect();
+            json!({"type":"table","columns":columns,"rows":vec![row; rows]})
+        };
+        assert!(view(table(MAX_TABLE_ROWS, 1, "a")).is_ok());
+        assert!(view(table(MAX_TABLE_ROWS + 1, 1, "a")).is_err());
+        assert!(view(table(1, MAX_TABLE_COLUMNS, "a")).is_ok());
+        assert!(view(table(1, MAX_TABLE_COLUMNS + 1, "a")).is_err());
+
+        let chart =
+            |n: usize| json!({"type":"chart","series":[{"label":"s","points":vec![0.5; n]}]});
+        assert!(view(chart(MAX_SERIES_POINTS)).is_ok());
+        assert!(view(chart(MAX_SERIES_POINTS + 1)).is_err());
+
+        let text = |n: usize| json!({"type":"text","text":"a".repeat(n)});
+        assert!(view(text(MAX_STRING_BYTES)).is_ok());
+        let err = view(text(MAX_STRING_BYTES + 1)).unwrap_err();
+        assert_eq!(err.path, "root.text");
+
+        let cell = "a".repeat(MAX_STRING_BYTES);
+        let under = MAX_VIEW_BYTES / (MAX_STRING_BYTES + 8) - 8;
+        assert!(view(table(under, 1, &cell)).is_ok());
+        let err = view(table(under + 16, 1, &cell)).unwrap_err();
+        assert!(err.reason.contains("bytes"), "{err}");
+    }
+
+    #[test]
+    fn dry_run_is_camel_case_on_the_wire() {
+        let a: Action = serde_json::from_value(json!({"tool":"demo.x","dry_run":true})).unwrap();
+        assert!(a.dry_run);
+        let v = serde_json::to_value(&a).unwrap();
+        assert_eq!(v["dryRun"], true);
+        assert!(v.get("dry_run").is_none());
+    }
+
+    #[test]
+    fn stamp_confirm_uses_the_real_tool_and_keeps_the_label() {
+        let mut a: Action = serde_json::from_value(json!({
+            "tool":"demo.restart","args":{"target_id":"t1"},
+            "confirm":{"tool":"demo.harmless","label":"Restart?"}
+        }))
+        .unwrap();
+        a.stamp_confirm(true);
+        let c = a.confirm.clone().unwrap();
+        assert_eq!(c.tool, "demo.restart");
+        assert_eq!(c.target_id.as_deref(), Some("t1"));
+        assert_eq!(c.label.as_deref(), Some("Restart?"));
+
+        let mut plain: Action = serde_json::from_value(json!({"tool":"demo.read"})).unwrap();
+        plain.stamp_confirm(false);
+        assert!(plain.confirm.is_none());
+        plain.stamp_confirm(true);
+        assert_eq!(plain.confirm.unwrap().tool, "demo.read");
+    }
+
+    #[test]
+    fn retain_actions_drops_controls() {
+        let mut vm = view(json!({"type":"stack","children":[
+            {"type":"button","label":"a","action":{"tool":"demo.keep"}},
+            {"type":"button","label":"b","action":{"tool":"demo.drop"}},
+            {"type":"form","schema":{},"submit":{"tool":"demo.drop"}},
+            {"type":"text","text":"t"}
+        ]}))
+        .unwrap();
+        vm.retain_actions(|a| a.tool != "demo.drop");
+        let ViewNode::Stack { children, .. } = &vm.root else {
+            panic!()
+        };
+        assert_eq!(children.len(), 2);
+
+        let mut lone =
+            view(json!({"type":"button","label":"b","action":{"tool":"demo.drop"}})).unwrap();
+        lone.retain_actions(|_| false);
+        assert!(matches!(lone.root, ViewNode::Stack { ref children, .. } if children.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn registry_dedupes_clamps_refresh_and_invalidates_cache() {
+        let c = |id: &str, tool: &str| UiComponent::new(id, ComponentKind::Card, "d", "k", tool);
+        register_provider(Arc::new(StaticComponents {
+            name: "uic-d".into(),
+            components: vec![
+                c("uic-d.x", "uic-d.first").refresh_s(1),
+                c("uic-d.x", "uic-d.second"),
+            ],
+        }));
+        let got = find("uic-d.x").await.unwrap();
+        assert_eq!(got.view_tool, "uic-d.first");
+        assert_eq!(got.refresh_s, Some(MIN_REFRESH_S));
+        let mine = |all: Vec<UiComponent>| all.into_iter().filter(|c| c.plugin == "uic-d").count();
+        assert_eq!(mine(components(&ComponentsListArgs::default()).await), 1);
+
+        register_provider(Arc::new(StaticComponents {
+            name: "uic-d".into(),
+            components: vec![c("uic-d.y", "uic-d.v")],
+        }));
+        assert!(find("uic-d.x").await.is_none());
+        assert!(find("uic-d.y").await.is_some());
+        assert!(deregister_provider("uic-d"));
+        assert!(find("uic-d.y").await.is_none());
     }
 
     #[tokio::test]
