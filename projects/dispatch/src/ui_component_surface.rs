@@ -203,7 +203,8 @@ mod tests {
                     card("uisurf.recursive", "ui.view.render"),
                     card("uisurf.foreign", "other.view"),
                 ],
-            }));
+            }))
+            .unwrap();
         });
     }
 

@@ -19,6 +19,11 @@
 //!   [`MIN_REFRESH_S`].
 //! - Links are `https://` URLs or same-origin paths; `http:` is refused since
 //!   orca is served over TLS and a plaintext link would downgrade the viewer.
+//!   A same-origin path must be a client UI route: never under `/api/`, never
+//!   a dot segment, and never another plugin's web mount.
+//! - A form's schema can't declare a `target_id` / `id` field (it would
+//!   override `submit.args` after the confirm was built), and every `$ref`
+//!   is local (`#/…`).
 //! - At render (dispatch side) actions the viewer can't run are dropped, and
 //!   [`Action::confirm`] is always orca-generated from the real tool and target,
 //!   mandatory for mutating or admin tools; the plugin only supplies its label.
@@ -71,6 +76,29 @@ pub const MAX_SERIES_POINTS: usize = 2000;
 pub const MAX_STRING_BYTES: usize = 4096;
 pub const MAX_VIEW_BYTES: usize = 1024 * 1024;
 pub const MIN_REFRESH_S: u32 = 5;
+
+/// Provider names refused on this seam: a component provider named for a core
+/// namespace would own that namespace's tools. The plugin loader refuses these
+/// ids first; this is the seam's own guard.
+pub const RESERVED_PLUGIN_IDS: &[&str] = &[
+    "orca",
+    "core",
+    "system",
+    "auth",
+    "secret",
+    "secrets",
+    "mesh",
+    "model",
+    "notify",
+    "plugin",
+    "db",
+    "github",
+    "github_token",
+    "anthropic",
+    "anthropic_api_key",
+    "release_source_api",
+    "ui",
+];
 
 // ── Component descriptor ─────────────────────────────────────────────────────
 
@@ -224,6 +252,11 @@ pub struct Action {
 
 /// What the client shows before running an [`Action`]: the real tool and its
 /// target as orca resolved them, plus the plugin's own prompt text.
+///
+/// Clients show `tool` prominently and `label` as secondary text — the label
+/// is plugin-authored and may not describe what actually runs. `target_id`
+/// reflects `args` at render; a client that sends different args (a form
+/// submit) must rebuild the confirm from the args it actually sends.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Default)]
 pub struct Confirmation {
     #[serde(default)]
@@ -511,6 +544,55 @@ fn link_ok(href: &str) -> bool {
     !authority.is_empty() && !authority.contains('@')
 }
 
+/// A same-origin path the client UI routes itself: not the API, not another
+/// plugin's web mount, and free of dot segments (which a browser resolves,
+/// e.g. `/x/../api`). Mount matching is case-insensitive to stay conservative.
+fn client_route_ok(href: &str, plugin: &str, mounts: &[(String, String)]) -> bool {
+    let path = href.split(['?', '#']).next().unwrap_or("");
+    if path.split('/').any(|seg| {
+        let s = seg.to_ascii_lowercase().replace("%2e", ".");
+        s == "." || s == ".."
+    }) {
+        return false;
+    }
+    let under = |mount: &str| {
+        let m = mount.trim_end_matches('/');
+        path.eq_ignore_ascii_case(m)
+            || path
+                .get(..m.len() + 1)
+                .is_some_and(|h| h.eq_ignore_ascii_case(&format!("{m}/")))
+    };
+    if under("/api") {
+        return false;
+    }
+    !mounts
+        .iter()
+        .any(|(owner, mount)| owner != plugin && mount != "/" && under(mount))
+}
+
+/// `(provider, path)` for every registered web mount.
+fn web_mounts() -> Vec<(String, String)> {
+    crate::web::providers()
+        .iter()
+        .map(|p| (p.name().to_string(), p.route().prefix.clone()))
+        .collect()
+}
+
+/// Every `$ref` in a schema is a string local pointer (`#/…`).
+fn refs_local(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Object(m) => m.iter().all(|(k, x)| {
+            if k == "$ref" {
+                x.as_str().is_some_and(|r| r.starts_with("#/"))
+            } else {
+                refs_local(x)
+            }
+        }),
+        serde_json::Value::Array(a) => a.iter().all(refs_local),
+        _ => true,
+    }
+}
+
 impl ViewNode {
     fn validate(
         &self,
@@ -587,17 +669,36 @@ impl ViewNode {
                 if !schema.0.is_object() {
                     return Err(verr(path, "form schema must be a JSON Schema object"));
                 }
+                if let Some(props) = schema.0.get("properties").and_then(|p| p.as_object())
+                    && ["target_id", "id"].iter().any(|k| props.contains_key(*k))
+                {
+                    return Err(verr(
+                        &format!("{path}.schema.properties"),
+                        "form fields can't override target_id or id",
+                    ));
+                }
+                if !refs_local(&schema.0) {
+                    return Err(verr(
+                        &format!("{path}.schema"),
+                        "schema $ref must be a local '#/…' pointer",
+                    ));
+                }
                 submit.validate(plugin, &format!("{path}.submit"))
             }
             Self::Button { action, .. } => action.validate(plugin, &format!("{path}.action")),
             Self::Link { href, .. } => {
-                if link_ok(href) {
-                    Ok(())
-                } else {
+                if !link_ok(href) {
                     Err(verr(
                         &format!("{path}.href"),
                         "link must be an https:// URL or a same-origin '/…' path",
                     ))
+                } else if href.starts_with('/') && !client_route_ok(href, plugin, &web_mounts()) {
+                    Err(verr(
+                        &format!("{path}.href"),
+                        "same-origin link must be a client UI route",
+                    ))
+                } else {
+                    Ok(())
                 }
             }
             Self::Stat { .. }
@@ -724,7 +825,13 @@ fn invalidate_catalog() {
     c.components = None;
 }
 
-pub fn register_provider(provider: Arc<dyn UiComponentProvider>) {
+pub fn register_provider(provider: Arc<dyn UiComponentProvider>) -> Result<()> {
+    if RESERVED_PLUGIN_IDS.contains(&provider.name()) {
+        anyhow::bail!(
+            "ui_component provider name '{}' is reserved",
+            provider.name()
+        );
+    }
     {
         let mut g = GLOBAL.write().unwrap_or_else(|e| e.into_inner());
         let name = provider.name().to_string();
@@ -735,6 +842,7 @@ pub fn register_provider(provider: Arc<dyn UiComponentProvider>) {
         }
     }
     invalidate_catalog();
+    Ok(())
 }
 
 pub fn providers() -> Vec<Arc<dyn UiComponentProvider>> {
@@ -856,8 +964,7 @@ pub type InvokeThunk = Arc<
 
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(UiComponentProxy { name, invoke }));
-    Ok(())
+    register_provider(Arc::new(UiComponentProxy { name, invoke }))
 }
 
 #[cfg(feature = "in-process")]
@@ -1046,6 +1153,73 @@ mod tests {
     }
 
     #[test]
+    fn same_origin_links_stay_on_client_routes() {
+        let mounts = vec![
+            ("peacock".to_string(), "/".to_string()),
+            ("gitea".to_string(), "/gitea".to_string()),
+            ("demo".to_string(), "/demo/".to_string()),
+        ];
+        let ok = |h: &str| client_route_ok(h, "demo", &mounts);
+        for good in [
+            "/systems/x",
+            "/",
+            "/demo",
+            "/demo/page",
+            "/apis",
+            "/gitea-ish",
+        ] {
+            assert!(ok(good), "refused {good}");
+        }
+        for bad in [
+            "/api",
+            "/api/",
+            "/api/plugins?x=1",
+            "/API/x",
+            "/gitea",
+            "/gitea/",
+            "/Gitea/repo#a",
+            "/x/../api/y",
+            "/x/%2e%2e/api",
+            "/./api",
+        ] {
+            assert!(!ok(bad), "accepted {bad:?}");
+        }
+        let err = view(json!({"type":"link","label":"x","href":"/api/secrets"})).unwrap_err();
+        assert_eq!(err.path, "root.href");
+    }
+
+    #[test]
+    fn form_schema_cant_override_target_or_use_remote_refs() {
+        let form = |schema: serde_json::Value| json!({"type":"form","schema":schema,"submit":{"tool":"demo.apply","args":{"target_id":"t1"}}});
+        assert!(view(form(json!({"properties":{"name":{"$ref":"#/$defs/n"}}}))).is_ok());
+        for key in ["target_id", "id"] {
+            let err = view(form(json!({"properties":{key:{"type":"string"}}}))).unwrap_err();
+            assert_eq!(err.path, "root.schema.properties");
+        }
+        for r in [
+            json!("https://evil/s.json"),
+            json!("s.json#/a"),
+            json!("#a"),
+            json!(1),
+        ] {
+            let s = json!({"properties":{"a":{"items":[{"$ref":r}]}}});
+            assert!(view(form(s)).is_err(), "accepted $ref {r}");
+        }
+    }
+
+    #[test]
+    fn reserved_provider_names_are_refused() {
+        for name in ["orca", "secrets", "ui"] {
+            let p = Arc::new(StaticComponents {
+                name: name.into(),
+                components: vec![],
+            });
+            assert!(register_provider(p).is_err(), "registered {name}");
+            assert!(!providers().iter().any(|p| p.name() == name));
+        }
+    }
+
+    #[test]
     fn caps_hold_at_each_limit() {
         assert!(view(texts(MAX_NODES - 1)).is_ok());
         assert!(view(texts(MAX_NODES)).is_err());
@@ -1138,7 +1312,8 @@ mod tests {
                 c("uic-d.x", "uic-d.first").refresh_s(1),
                 c("uic-d.x", "uic-d.second"),
             ],
-        }));
+        }))
+        .unwrap();
         let got = find("uic-d.x").await.unwrap();
         assert_eq!(got.view_tool, "uic-d.first");
         assert_eq!(got.refresh_s, Some(MIN_REFRESH_S));
@@ -1148,7 +1323,8 @@ mod tests {
         register_provider(Arc::new(StaticComponents {
             name: "uic-d".into(),
             components: vec![c("uic-d.y", "uic-d.v")],
-        }));
+        }))
+        .unwrap();
         assert!(find("uic-d.x").await.is_none());
         assert!(find("uic-d.y").await.is_some());
         assert!(deregister_provider("uic-d"));
@@ -1183,7 +1359,8 @@ mod tests {
                     "uic-a.v3",
                 ),
             ],
-        }));
+        }))
+        .unwrap();
         let mut spoof = UiComponent::new(
             "uic-b.guest",
             ComponentKind::View,
@@ -1195,7 +1372,8 @@ mod tests {
         register_provider(Arc::new(StaticComponents {
             name: "uic-b".into(),
             components: vec![spoof],
-        }));
+        }))
+        .unwrap();
 
         let mine = |all: Vec<UiComponent>| {
             all.into_iter()
