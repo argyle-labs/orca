@@ -95,6 +95,8 @@ pub use permissions::{PermCandidate, PermInfo, PermissionsProvider};
 pub mod ups;
 pub use ups::{UpsConfig, UpsConfigOutcome, UpsProvider, UpsState};
 
+pub mod ui_component;
+
 pub mod web;
 pub use web::{WebProvider, WebRequest, WebResponse, WebRoute};
 

@@ -366,6 +366,7 @@ pub fn mcp_definitions() -> Vec<Value> {
     defs.extend(crate::diagnostics_surface::diagnostics_mcp_defs());
     // The three fixed UPS ops (ups.state / .config / .configure).
     defs.extend(crate::ups_surface::ups_mcp_defs());
+    defs.extend(crate::ui_component_surface::ui_component_mcp_defs());
     defs
 }
 
@@ -416,16 +417,23 @@ pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
                     Some(result) => result,
                     None => match crate::ups_surface::ups_dispatch(name, &args).await {
                         Some(result) => result,
-                        // Unknown on THIS host — but if the caller named an
-                        // explicit peer, the tool almost certainly lives there
-                        // (a plugin loaded only on that peer, e.g. proxmox on a
-                        // PVE host). Forward the raw call over the mesh instead
-                        // of 404ing, so a host's surface can reach any tool
-                        // anywhere in the mesh, not just its locally-loaded set.
-                        // Same transport the macro peer-dispatch stanza uses,
-                        // lifted to the router so it covers tools this host
-                        // never registered. (mesh-tool-surface-must-expose-peer-tools)
-                        None => forward_unknown_to_peer(name, args, ctx).await,
+                        None => match crate::ui_component_surface::ui_component_dispatch(
+                            name, &args, ctx,
+                        )
+                        .await
+                        {
+                            Some(result) => result,
+                            // Unknown on THIS host — but if the caller named an
+                            // explicit peer, the tool almost certainly lives there
+                            // (a plugin loaded only on that peer, e.g. proxmox on a
+                            // PVE host). Forward the raw call over the mesh instead
+                            // of 404ing, so a host's surface can reach any tool
+                            // anywhere in the mesh, not just its locally-loaded set.
+                            // Same transport the macro peer-dispatch stanza uses,
+                            // lifted to the router so it covers tools this host
+                            // never registered. (mesh-tool-surface-must-expose-peer-tools)
+                            None => forward_unknown_to_peer(name, args, ctx).await,
+                        },
                     },
                 },
             },
@@ -551,6 +559,7 @@ async fn http_dispatch(
         && !crate::unit_surface::unit_owns(&name)
         && !crate::diagnostics_surface::diagnostics_owns(&name)
         && !crate::ups_surface::ups_owns(&name)
+        && !crate::ui_component_surface::ui_component_owns(&name)
     {
         let oe = contract::OrcaError::not_found(format!("unknown tool: {name}"))
             .with_code("tool.unknown");

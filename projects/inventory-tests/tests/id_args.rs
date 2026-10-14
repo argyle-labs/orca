@@ -91,6 +91,11 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
         "id",
         "storage backend locator (`s3://bucket/prefix`, …)",
     ),
+    (
+        "ui.view.render",
+        "component_id",
+        "plugin-declared component slug `<plugin>.<name>`",
+    ),
     ("ups.config", "id", "UPS provider's device name"),
     ("ups.configure", "id", "UPS provider's device name"),
     ("ups.state", "id", "UPS provider's device name"),

@@ -122,7 +122,10 @@ pub fn known_role(tool: &str) -> Option<&'static str> {
 }
 
 fn fixed_surface_role(tool: &str) -> Option<&'static str> {
-    use crate::{diagnostics_surface as diag, ups_surface as ups};
+    use crate::{diagnostics_surface as diag, ui_component_surface as ui, ups_surface as ups};
+    if ui::ui_component_owns(tool) {
+        return Some("any");
+    }
     let pairs = if diag::diagnostics_owns(tool) {
         diag::diagnostics_role_pairs()
     } else if ups::ups_owns(tool) {

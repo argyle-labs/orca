@@ -189,6 +189,7 @@ fn domain_register(domain: &str) -> Option<DomainRegister> {
         "container_runtime" => Some(register_container_runtime_backend),
         "unit" => Some(register_unit_backend),
         "web" => Some(register_web_backend),
+        "ui_component" => Some(register_ui_component_backend),
         "subprocess_env" => Some(register_subprocess_env_backend),
         "replication" => Some(register_replication_backend),
         // Fall through to domains injected by downstream crates (backup KIND /
@@ -284,6 +285,15 @@ fn register_web_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// UI-component-domain entry: register a plugin-backed
+/// [`contract::ui_component::UiComponentProvider`] whose `components` op routes
+/// back through `invoke`. `def.name` is the owning plugin; component ids must be
+/// namespaced under it.
+fn register_ui_component_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+    contract::ui_component::register_from_def(def.name.clone(), invoke)
+        .map_err(|e| anyhow!("register ui_component backend '{}': {e}", def.name))
 }
 
 /// Container-runtime-domain entry: register a plugin-backed
@@ -630,6 +640,9 @@ fn domain_deregister(domain: &str, name: &str) {
         }
         "web" => {
             contract::web::deregister_provider(name);
+        }
+        "ui_component" => {
+            contract::ui_component::deregister_provider(name);
         }
         "subprocess_env" => {
             contract::subprocess_env::deregister_provider(name);
@@ -1205,6 +1218,7 @@ mod loader_tests {
         "container_runtime",
         "unit",
         "web",
+        "ui_component",
         "subprocess_env",
         "guest_mount",
         "replication",

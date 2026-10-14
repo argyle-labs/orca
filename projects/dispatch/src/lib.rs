@@ -46,6 +46,7 @@ pub mod openapi;
 mod registry;
 pub mod remote_ok;
 pub mod tool_roles;
+pub mod ui_component_surface;
 pub mod unit_surface;
 pub mod ups_surface;
 

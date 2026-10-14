@@ -377,6 +377,43 @@ impl Plugin {
         self
     }
 
+    /// Declare the UI components this plugin exposes on the `ui_component`
+    /// seam. Ids must be `"{plugin}."`-prefixed; orca drops any that aren't.
+    ///
+    /// ```rust,ignore
+    /// use plugin_toolkit::contract::ui_component::{ComponentKind, UiComponent};
+    /// Plugin::named("proxmox").ui_components([
+    ///     UiComponent::new("proxmox.node_status", ComponentKind::Card, "compute", "node",
+    ///         "proxmox.ui.node_status").refresh_s(30),
+    /// ])
+    /// ```
+    #[must_use]
+    pub fn ui_components<I>(mut self, components: I) -> Self
+    where
+        I: IntoIterator<Item = crate::contract::ui_component::UiComponent>,
+    {
+        use crate::contract::ui_component::{StaticComponents, dispatch_op};
+        let provider = StaticComponents {
+            name: self.name.clone(),
+            components: components.into_iter().collect(),
+        };
+        let prefix = format!("ui_component.__backend.{}", self.name);
+        self.defs.push(BackendDef {
+            domain: "ui_component".to_string(),
+            name: self.name.clone(),
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        });
+        self.dispatchers
+            .push(Box::new(move |tool: &str, _args: Value| {
+                let op = tool
+                    .strip_prefix(&prefix)
+                    .and_then(|r| r.strip_prefix('.'))?;
+                Some(crate::reactor::block_on(dispatch_op(&provider, op)))
+            }));
+        self
+    }
+
     /// Register a **diagnostics** facet: this plugin diagnoses/repairs an
     /// external subsystem. Implements the typed
     /// [`DiagnosticsProvider`](crate::contract::diagnostics::DiagnosticsProvider).
@@ -725,5 +762,32 @@ mod tests {
         assert_eq!(out["primary"], "http://abs:13378");
         // An unrelated tool falls through (None → #[orca_tool] dispatch).
         assert!(dispatch("audiobookshelf.some_tool", serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn ui_components_advertise_and_answer_the_components_op() {
+        use crate::contract::ui_component::{ComponentKind, UiComponent};
+        let spec = Plugin::named("demo")
+            .ui_components([UiComponent::new(
+                "demo.node",
+                ComponentKind::Card,
+                "compute",
+                "node",
+                "demo.node_view",
+            )
+            .refresh_s(30)])
+            .into_spec();
+        let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        assert_eq!(defs[0].domain, "ui_component");
+        assert_eq!(defs[0].name, "demo");
+        let dispatch = spec.backend_dispatch.expect("has a dispatcher");
+        let out = dispatch(
+            &format!("{}.components", defs[0].invoke_prefix),
+            serde_json::json!(null),
+        )
+        .expect("facet matched")
+        .expect("op ok");
+        assert_eq!(out[0]["id"], "demo.node");
+        assert_eq!(out[0]["refresh_s"], 30);
     }
 }
