@@ -272,23 +272,82 @@ fn save_signature(dir: &Path, software: &str, minisig: Option<&str>) -> Result<(
     std::fs::rename(&tmp, &dest).with_context(|| format!("install {}", dest.display()))
 }
 
-/// Record the just-installed `software` in the daemon user's trust store once
-/// its saved release signature re-verifies against the binary on disk.
 #[cfg(unix)]
-fn record_trust(dir: &Path, software: &str, keys: &[&str]) -> Result<crate::plugin_apply::Trusted> {
-    use crate::plugin_apply::{self, Signing, TrustStore};
-    let home = dir
-        .parent()
-        .context("plugin install dir has no orca home")?;
+fn trust_store() -> Option<crate::plugin_apply::TrustStore> {
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
-    plugin_apply::trust(
-        home,
-        &TrustStore::for_home(home, uid),
+    files::ops::orca_home().map(|h| crate::plugin_apply::TrustStore::for_home(&h, uid))
+}
+
+/// Replace the trust record for the just-installed `software`: any previous
+/// record is dropped, and a signed install is recorded once its saved
+/// signature re-verifies. The release signature was already verified at fetch,
+/// so a store that cannot be written leaves the plugin installed but untrusted.
+#[cfg(unix)]
+fn settle_trust(
+    software: &str,
+    signed: bool,
+    keys: &[&str],
+) -> Option<crate::plugin_apply::Trusted> {
+    use crate::plugin_apply::{self, Signing};
+    let Some(store) = trust_store() else {
+        tracing::warn!(plugin = %software, "no orca home; plugin left untrusted");
+        return None;
+    };
+    let rec = store.record_path(software);
+    if let Err(e) = std::fs::remove_file(&rec)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %rec.display(), error = %e, "could not remove plugin trust record");
+    }
+    if !signed {
+        return None;
+    }
+    let home = store.anchor.clone();
+    match plugin_apply::trust(
+        &home,
+        &store,
         software,
-        uid,
+        store.owner_uid,
         Signing::Required(keys),
-    )
+    ) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            tracing::warn!(plugin = %software, error = %format!("{e:#}"), "signed plugin installed but its trust record could not be written; it stays untrusted");
+            None
+        }
+    }
+}
+
+/// Save the release signature and settle trust for a candidate that passed its
+/// handshake, then drop the superseded binary. A signature that cannot be
+/// saved rejects the candidate and restores `incumbent`.
+#[cfg(unix)]
+fn commit_install(
+    dir: &Path,
+    dest: &Path,
+    software: &str,
+    incumbent: Option<&Path>,
+    minisig: Option<&str>,
+    keys: &[&str],
+) -> Result<Option<crate::plugin_apply::Trusted>> {
+    if let Err(e) = save_signature(dir, software, minisig) {
+        plugin_loader::unload_plugin(software);
+        if let Err(rm) = std::fs::remove_file(dest) {
+            tracing::warn!(path = %dest.display(), error = %rm, "could not remove rejected plugin artifact");
+        }
+        let restored = restore_incumbent(incumbent, dest, software);
+        return Err(e.context(format!(
+            "could not save the release signature; not installed ({restored})"
+        )));
+    }
+    let trusted = settle_trust(software, minisig.is_some(), keys);
+    if let Some(prev) = incumbent
+        && let Err(rm) = std::fs::remove_file(prev)
+    {
+        tracing::warn!(path = %prev.display(), error = %rm, "could not remove superseded plugin artifact");
+    }
+    Ok(trusted)
 }
 
 // ── Startup scan ──────────────────────────────────────────────────────────────
@@ -1086,6 +1145,11 @@ pub(crate) async fn install_from_catalog(
         ".{}.previous",
         install_filename(&entry.target_software)
     ));
+    if let Err(e) = std::fs::remove_file(&backup)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %backup.display(), error = %e, "could not remove stale plugin backup");
+    }
     let incumbent = if dest.exists() {
         match std::fs::rename(&dest, &backup) {
             Ok(()) => Some(backup.clone()),
@@ -1147,30 +1211,15 @@ pub(crate) async fn install_from_catalog(
                 )));
             }
         };
-        save_signature(&dir, &entry.target_software, fetched.minisig.as_deref())?;
-        if fetched.minisig.is_some()
-            && let Err(e) = record_trust(
-                &dir,
-                &entry.target_software,
-                crate::plugin_sig::trusted_keys(),
-            )
-        {
-            plugin_loader::unload_plugin(&entry.target_software);
-            if let Err(rm) = std::fs::remove_file(&dest) {
-                tracing::warn!(path = %dest.display(), error = %rm, "could not remove untrusted plugin artifact");
-            }
-            let restored = restore_incumbent(incumbent.as_deref(), &dest, &entry.target_software);
-            return Err(e.context(format!(
-                "downloaded {} but could not record it as trusted; not installed ({})",
-                fetched.asset, restored
-            )));
-        }
-        // Candidate is live — the incumbent is no longer needed.
-        if let Some(prev) = incumbent.as_deref()
-            && let Err(rm) = std::fs::remove_file(prev)
-        {
-            tracing::warn!(path = %prev.display(), error = %rm, "could not remove superseded plugin artifact");
-        }
+        commit_install(
+            &dir,
+            &dest,
+            &entry.target_software,
+            incumbent.as_deref(),
+            fetched.minisig.as_deref(),
+            crate::plugin_sig::trusted_keys(),
+        )
+        .with_context(|| format!("downloaded {}", fetched.asset))?;
         apply_plugin_schema(&report);
 
         tracing::info!(
@@ -1672,8 +1721,9 @@ async fn plugin_uninstall(
             {
                 tracing::warn!(path = %sig.display(), error = %e, "could not remove plugin signature");
             }
-            if let Some(home) = dir.parent() {
-                let rec = crate::plugin_apply::TrustStore::for_home(home, 0).record_path(software);
+            #[cfg(unix)]
+            if let Some(store) = trust_store() {
+                let rec = store.record_path(software);
                 if let Err(e) = std::fs::remove_file(&rec)
                     && e.kind() != std::io::ErrorKind::NotFound
                 {
@@ -1863,47 +1913,144 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn signed_install(sig: &str) -> (tempfile::TempDir, String) {
-        let fixture = |f: &str| {
-            std::fs::read_to_string(format!(
-                "{}/tests/fixtures/plugin_sig/{f}",
-                env!("CARGO_MANIFEST_DIR")
-            ))
-            .unwrap()
-        };
+    fn fixture(f: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/plugin_sig/{f}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn signed_install(sig: &str) -> (tempfile::TempDir, String, String) {
         let home = tempfile::TempDir::new().unwrap();
         let dir = home.path().join("plugins");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("demo"), fixture("demo")).unwrap();
-        save_signature(&dir, "demo", Some(&fixture(sig))).unwrap();
         let key = fixture("test.pub").lines().nth(1).unwrap().to_string();
-        (home, key)
+        (home, key, fixture(sig))
+    }
+
+    #[cfg(unix)]
+    fn home_env(home: &Path) -> crate::test_env::EnvSnapshot {
+        let env = crate::test_env::snapshot();
+        unsafe {
+            std::env::set_var("ORCA_HOME", home);
+        }
+        env
+    }
+
+    #[cfg(unix)]
+    fn commit_signed(
+        home: &Path,
+        sig: Option<&str>,
+        key: &str,
+    ) -> Result<Option<crate::plugin_apply::Trusted>> {
+        let dir = home.join("plugins");
+        commit_install(&dir, &dir.join("demo"), "demo", None, sig, &[key])
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_signed_install_records_hash_and_version_in_the_daemon_store() {
-        use crate::plugin_apply::TrustStore;
-        let (home, key) = signed_install("demo.minisig");
-        let got = record_trust(&home.path().join("plugins"), "demo", &[&key]).unwrap();
-        let uid = unsafe { libc::geteuid() };
-        let store = TrustStore::for_home(home.path(), uid);
-        assert_eq!(store.expected("demo").unwrap(), got);
+    #[serial_test::serial(env)]
+    fn a_signed_install_records_in_the_orca_home_store() {
+        let (home, key, sig) = signed_install("demo.minisig");
+        let _env = home_env(home.path());
+        let got = commit_signed(home.path(), Some(&sig), &key)
+            .unwrap()
+            .unwrap();
         assert_eq!(got.version.as_deref(), Some("1.2.3"));
+        let store = trust_store().unwrap();
         assert!(store.record_path("demo").starts_with(home.path()));
+        assert_eq!(store.expected("demo").unwrap(), got);
+        let uid = unsafe { libc::geteuid() };
         crate::plugin_apply::verified_binary(home.path(), &store, "demo", uid).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
-    fn an_install_whose_signature_fails_is_not_trusted() {
-        use crate::plugin_apply::TrustStore;
-        let (home, key) = signed_install("demo.wrong-sha.minisig");
-        assert!(record_trust(&home.path().join("plugins"), "demo", &[&key]).is_err());
-        let uid = unsafe { libc::geteuid() };
-        let store = TrustStore::for_home(home.path(), uid);
+    #[serial_test::serial(env)]
+    fn an_unsigned_update_clears_the_trust_record() {
+        let (home, key, sig) = signed_install("demo.minisig");
+        let _env = home_env(home.path());
+        commit_signed(home.path(), Some(&sig), &key)
+            .unwrap()
+            .unwrap();
+        assert!(commit_signed(home.path(), None, &key).unwrap().is_none());
+        let store = trust_store().unwrap();
         assert!(!store.record_path("demo").exists());
-        assert!(store.expected("demo").is_err());
+        assert!(!home.path().join("plugins/demo.minisig").exists());
+        assert!(home.path().join("plugins/demo").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial(env)]
+    fn a_signature_that_no_longer_verifies_leaves_the_install_untrusted() {
+        let (home, key, sig) = signed_install("demo.minisig");
+        let _env = home_env(home.path());
+        commit_signed(home.path(), Some(&sig), &key)
+            .unwrap()
+            .unwrap();
+        let other = fixture("other.pub").lines().nth(1).unwrap().to_string();
+        assert!(
+            commit_signed(home.path(), Some(&sig), &other)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!trust_store().unwrap().record_path("demo").exists());
+        assert!(home.path().join("plugins/demo").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial(env)]
+    fn a_group_writable_home_installs_but_stays_untrusted() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, key, sig) = signed_install("demo.minisig");
+        let _env = home_env(home.path());
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(
+            commit_signed(home.path(), Some(&sig), &key)
+                .unwrap()
+                .is_none()
+        );
+        assert!(home.path().join("plugins/demo").exists());
+        assert!(home.path().join("plugins/demo.minisig").exists());
+        assert!(trust_store().unwrap().expected("demo").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial(env)]
+    fn a_failed_signature_save_rolls_back_to_the_incumbent() {
+        let (home, key, sig) = signed_install("demo.minisig");
+        let _env = home_env(home.path());
+        let dir = home.path().join("plugins");
+        let dest = dir.join("demo");
+        let prev = dir.join(".demo.previous");
+        std::fs::write(&prev, b"incumbent").unwrap();
+        std::fs::create_dir(dir.join("demo.minisig")).unwrap();
+        std::fs::write(dir.join("demo.minisig/x"), b"").unwrap();
+        let err =
+            commit_install(&dir, &dest, "demo", Some(&prev), Some(&sig), &[&key]).unwrap_err();
+        assert!(format!("{err:#}").contains("not installed"), "{err:#}");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"incumbent");
+        assert!(!prev.exists());
+        assert!(!trust_store().unwrap().record_path("demo").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial(env)]
+    fn a_failed_signature_save_with_no_incumbent_removes_the_candidate() {
+        let (home, key, sig) = signed_install("demo.minisig");
+        let _env = home_env(home.path());
+        let dir = home.path().join("plugins");
+        std::fs::create_dir(dir.join("demo.minisig")).unwrap();
+        std::fs::write(dir.join("demo.minisig/x"), b"").unwrap();
+        assert!(commit_signed(home.path(), Some(&sig), &key).is_err());
+        assert!(!dir.join("demo").exists());
     }
 
     #[test]
