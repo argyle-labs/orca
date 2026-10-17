@@ -154,17 +154,29 @@ shared orca-owned reactor (`plugin_toolkit::reactor`).
 A plugin runs as the unprivileged service user. For root work on its own host
 it calls `plugin_toolkit::privileged::apply(plugin, op, payload)`, which runs
 `sudo -n $ORCA_BIN admin plugin-apply` with `{plugin, op, payload}` on stdin.
-As root, orca:
+The request also carries a signed approval grant. As root, orca:
 
-1. resolves `plugin` only as a bare name in `<orca home>/plugins/` (the orca
-   home of the user who ran sudo, from passwd);
-2. checks the binary's sha256 against `.<plugin>.sha256`, which the installer
-   writes beside it on every install, and stages the verified bytes into a
-   root-only temp dir;
+1. checks the grant: an Ed25519 signature by an approver key enrolled in the
+   root-owned `/etc/orca/approver-keys/<name>.pub`, with claims naming this
+   plugin, op, sha256 of the raw payload bytes, the expected binary sha256, and
+   this host's `/etc/machine-id`; at most 300 s long (`once`, one use) or 900 s
+   (`window`, up to 50 uses). Uses are counted per nonce in the root-owned
+   `/var/lib/orca/plugin-grants`. An optional `<name>.scope` beside the key
+   lists, one per line, the plugins that approver may grant; without it the
+   approver may grant any plugin. Every check is audit-logged;
+2. resolves `plugin` only as a bare name in `<orca home>/plugins/` (the orca
+   home of the user who ran sudo, from passwd), reads the binary and its
+   `<plugin>.minisig` through `O_NOFOLLOW` fds, verifies the signature against
+   the compiled-in release keys (it must name this plugin), requires its sha256
+   to equal the grant's, and stages the verified bytes in a sealed memfd or a
+   root-only dir;
 3. runs the staged copy as `<plugin> --privileged-op` with `{op, payload}` on
-   stdin, a cleared environment, a fixed `PATH` and a 30-minute timeout;
+   stdin (the payload forwarded byte for byte), a cleared environment, a fixed
+   `PATH` and a 30-minute timeout;
 4. relays its stdout and exit status, and audits plugin, op and caller uid
    (never the payload).
+
+A request without a valid grant is refused.
 
 The plugin's `main` serves that mode with
 `privileged::PrivilegedOps::new().op(name, handler)….serve_stdin()`: a closed

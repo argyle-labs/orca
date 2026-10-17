@@ -33,7 +33,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 pub use plugin_toolkit::privileged::CALLER_UID_ENV;
 
@@ -60,7 +59,7 @@ pub struct PluginApplyRequest {
     pub plugin: String,
     pub op: String,
     #[serde(default)]
-    pub payload: Option<Value>,
+    pub payload: Option<Box<serde_json::value::RawValue>>,
     #[serde(default)]
     pub grant: Option<crate::plugin_grant::SignedGrant>,
 }
@@ -70,7 +69,7 @@ pub struct PluginApplyRequest {
 struct PluginOp<'a> {
     op: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    payload: Option<&'a Value>,
+    payload: Option<&'a serde_json::value::RawValue>,
 }
 
 /// The reply shape the seam prints when it refuses before running a plugin.
@@ -436,11 +435,11 @@ pub fn verified_binary(
     name: &str,
     owner_uid: u32,
     release_keys: &[&str],
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, crate::plugin_sig::SignedPlugin)> {
     let bytes = read_installed(orca_home, name, owner_uid)?;
     let sig = read_signature(orca_home, name, owner_uid)?;
-    crate::plugin_sig::verify(&bytes, &sig, name, release_keys)?;
-    Ok(bytes)
+    let signed = crate::plugin_sig::verify(&bytes, &sig, name, release_keys)?;
+    Ok((bytes, signed))
 }
 
 #[derive(Debug, Clone)]
@@ -533,11 +532,12 @@ async fn apply_staged_in(
 ) -> Result<ApplyOutcome> {
     validate_plugin_name(&req.plugin)?;
     validate_op_name(&req.op)?;
-    gate.grants
+    let claims = gate
+        .grants
         .check_audited(req, caller_uid, crate::plugin_grant::now_secs())?;
     let input = serde_json::to_vec(&PluginOp {
         op: &req.op,
-        payload: req.payload.as_ref(),
+        payload: req.payload.as_deref(),
     })?;
     let (home, keys, stage_dir, name) = (
         orca_home.to_path_buf(),
@@ -548,7 +548,14 @@ async fn apply_staged_in(
     let run = async move {
         let stage = tokio::task::spawn_blocking(move || {
             let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-            let bytes = verified_binary(&home, &name, caller_uid, &keys)?;
+            let (bytes, signed) = verified_binary(&home, &name, caller_uid, &keys)?;
+            ensure!(
+                signed.sha256.eq_ignore_ascii_case(&claims.binary_sha256),
+                "grant is for binary {}, not the installed {} {}",
+                claims.binary_sha256,
+                name,
+                signed.version
+            );
             Stage::new(&stage_dir, &name, &bytes)
         })
         .await
@@ -907,14 +914,21 @@ esac
         }
     }
 
-    fn granted(r: &PluginApplyRequest) -> PluginApplyRequest {
+    fn granted(home: &Path, r: &PluginApplyRequest) -> PluginApplyRequest {
+        let bin = std::fs::read(home.join("plugins").join(&r.plugin))
+            .map(|b| utils::hash::sha256_hex(&b))
+            .unwrap_or_else(|_| "0".repeat(64));
+        granted_for(r, &bin)
+    }
+
+    fn granted_for(r: &PluginApplyRequest, bin: &str) -> PluginApplyRequest {
         use crate::plugin_grant::Approver;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let nonce = format!("nonce-{:016}", NEXT.fetch_add(1, Ordering::Relaxed));
         let a = approver();
         let mut r = r.clone();
-        r.grant = Some(a.approve(&a.claims(&r, "test-host", &nonce)).unwrap());
+        r.grant = Some(a.approve(&a.claims(&r, "test-host", &nonce, bin)).unwrap());
         r
     }
 
@@ -936,7 +950,7 @@ esac
     }
 
     async fn apply_in(home: &Path, r: &PluginApplyRequest, t: Duration) -> Result<ApplyOutcome> {
-        apply_raw(home, &granted(r), t).await
+        apply_raw(home, &granted(home, r), t).await
     }
 
     fn req(plugin: &str, op: &str) -> PluginApplyRequest {
@@ -979,7 +993,7 @@ esac
             r#"{"op":"set_autostart","payload":{"name":"pbs","on":true},"plugin":"unraid"}"#,
         )
         .unwrap();
-        assert_eq!(r.payload.unwrap()["name"], "pbs");
+        assert_eq!(r.payload.unwrap().get(), r#"{"name":"pbs","on":true}"#);
         assert!(parse_request(r#"{"plugin":"unraid","op":"ping","path":"/x"}"#).is_err());
     }
 
@@ -1060,7 +1074,10 @@ esac
     async fn a_plugin_exiting_without_reading_its_op_reports_its_exit() {
         let home = orca_home_with("deaf", "#!/bin/sh\nexit 3\n");
         let mut r = req("deaf", "ping");
-        r.payload = Some(serde_json::Value::String("x".repeat(1 << 20)));
+        r.payload = Some(
+            serde_json::value::RawValue::from_string(format!("\"{}\"", "x".repeat(1 << 20)))
+                .unwrap(),
+        );
         let out = apply_in(home.path(), &r, Duration::from_secs(10))
             .await
             .unwrap();
@@ -1139,7 +1156,7 @@ esac
     #[tokio::test]
     async fn a_grant_for_another_op_is_refused() {
         let home = orca_home_with("fakeplug", FAKE_PLUGIN);
-        let mut r = granted(&req("fakeplug", "ping"));
+        let mut r = granted(home.path(), &req("fakeplug", "ping"));
         r.op = "sleep".into();
         let err = apply_raw(home.path(), &r, Duration::from_secs(5))
             .await
@@ -1150,7 +1167,7 @@ esac
     #[tokio::test]
     async fn a_granted_request_cannot_be_replayed() {
         let home = orca_home_with("fakeplug", FAKE_PLUGIN);
-        let r = granted(&req("fakeplug", "ping"));
+        let r = granted(home.path(), &req("fakeplug", "ping"));
         apply_raw(home.path(), &r, Duration::from_secs(20))
             .await
             .unwrap();
@@ -1158,6 +1175,43 @@ esac
             .await
             .unwrap_err();
         assert!(err.to_string().contains("already been used"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn a_downgrade_to_an_older_signed_release_is_refused() {
+        let home = orca_home_with("fakeplug", FAKE_PLUGIN);
+        let v1 = utils::hash::sha256_hex(FAKE_PLUGIN.as_bytes());
+        let v2_script = format!("{FAKE_PLUGIN}\n# v2\n");
+        let v2 = utils::hash::sha256_hex(v2_script.as_bytes());
+        let r = granted_for(&req("fakeplug", "ping"), &v2);
+        let err = apply_raw(home.path(), &r, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("grant is for binary"), "{err:#}");
+        install(home.path(), "fakeplug", &v2_script);
+        let r = granted_for(&req("fakeplug", "ping"), &v1);
+        assert!(
+            apply_raw(home.path(), &r, Duration::from_secs(5))
+                .await
+                .is_err()
+        );
+        let r = granted_for(&req("fakeplug", "ping"), &v2);
+        apply_raw(home.path(), &r, Duration::from_secs(20))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_payload_reaches_the_plugin_byte_for_byte() {
+        let home = orca_home_with("fakeplug", FAKE_PLUGIN);
+        let text = r#"{"zeta":1,"alpha":{"b":2,"a":1}}"#;
+        let mut r = req("fakeplug", "ping");
+        r.payload = Some(serde_json::value::RawValue::from_string(text.into()).unwrap());
+        let out = apply_in(home.path(), &r, Duration::from_secs(20))
+            .await
+            .unwrap();
+        let line = String::from_utf8_lossy(&out.stderr);
+        assert!(line.contains(&format!("\"payload\":{text}")), "{line}");
     }
 
     #[tokio::test]
