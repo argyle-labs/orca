@@ -1964,7 +1964,7 @@ mod tests {
         assert!(store.record_path("demo").starts_with(home.path()));
         assert_eq!(store.expected("demo").unwrap(), got);
         let uid = unsafe { libc::geteuid() };
-        crate::plugin_apply::verified_binary(home.path(), &store, "demo", uid).unwrap();
+        crate::plugin_apply::verified_binary(home.path(), "demo", uid, &[&key]).unwrap();
     }
 
     #[cfg(unix)]

@@ -312,8 +312,8 @@ enum AdminAction {
     CronApply,
     /// Generic privileged seam for plugins: reads `{plugin, op, payload}` JSON
     /// from stdin, resolves `plugin` only in the installed-plugin dir, checks
-    /// its binary (owned by the invoking user) against the sha256 in the
-    /// invoking user's trust store, recorded when the plugin was installed, and runs it as
+    /// that it carries an approval grant for exactly this request and that its
+    /// binary (owned by the invoking user) carries a valid release signature, and runs it as
     /// root as `<plugin> --privileged-op` with `{op, payload}` on stdin, a clean
     /// env, its own process group and a timeout. Relays the plugin's JSON reply
     /// and exit status. Invoked via `sudo -n`; never exposed over REST/MCP/peer.
@@ -1189,9 +1189,7 @@ async fn cmd_admin_plugin_apply() -> Result<()> {
         let home = plugin_apply::invoking_orca_home()
             .context("cannot resolve the invoking user's orca home")?;
         let uid = plugin_apply::invoking_uid()?;
-        let store = plugin_apply::TrustStore::for_home(&home, uid);
-        let out =
-            plugin_apply::apply(&home, &store, &req, uid, plugin_apply::PLUGIN_APPLY_TIMEOUT).await;
+        let out = plugin_apply::apply(&home, &req, uid, plugin_apply::PLUGIN_APPLY_TIMEOUT).await;
         Ok::<_, anyhow::Error>((req, out?))
     };
     match run.await {

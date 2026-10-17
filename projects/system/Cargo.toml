@@ -56,6 +56,7 @@ sysinfo = { workspace = true }
 if-addrs = { workspace = true }
 sha2 = { workspace = true }
 minisign-verify = { workspace = true }
+ed25519-dalek = { workspace = true }
 md-5 = { workspace = true }
 colored      = { workspace = true }
 regex        = { workspace = true }
@@ -83,6 +84,7 @@ serial_test = { workspace = true }
 wiremock = { workspace = true }
 rcgen = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
+blake2 = { workspace = true }
 # A hook test drives libc fork/dup2/waitpid directly.
 libc = { workspace = true }
 

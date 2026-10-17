@@ -7,9 +7,11 @@
 //!
 //! 1. `plugin` is a bare name resolved only inside the installed-plugin dir;
 //!    anything path-shaped is refused before touching the filesystem.
-//! 2. The binary's sha256 must equal the hash in the invoking user's
-//!    [`TrustStore`], recorded at install once the release signature verified.
-//!    The binary, owned by the invoking user, is
+//! 2. The request must carry an approval grant for exactly this request
+//!    (see [`crate::plugin_grant`]), and the binary must carry a release
+//!    signature naming this plugin that verifies against the compiled-in
+//!    release keys. Nothing the invoking user writes is trusted by root. The
+//!    binary, owned by the invoking user, is
 //!    read through one `O_NOFOLLOW` fd and those verified bytes are staged in
 //!    a sealed memfd (or a fixed root-only directory where memfd is
 //!    unavailable) and run, so the file cannot change between check and exec.
@@ -59,6 +61,8 @@ pub struct PluginApplyRequest {
     pub op: String,
     #[serde(default)]
     pub payload: Option<Value>,
+    #[serde(default)]
+    pub grant: Option<crate::plugin_grant::SignedGrant>,
 }
 
 /// What the plugin receives on stdin: the request minus `plugin`.
@@ -212,14 +216,14 @@ impl TrustStore {
         self.dir.join(format!("{name}.json"))
     }
 
-    fn check_owner(&self, path: &Path, uid: u32, mode: u32) -> Result<()> {
+    pub(crate) fn check_owner(&self, path: &Path, uid: u32, mode: u32) -> Result<()> {
         check_owner(path, uid, mode, self.owner_uid)
     }
 
     /// Checks the chain and returns `dir` with the anchor resolved. Only the
     /// anchor is canonicalized (macOS `/etc` is a symlink to `/private/etc`);
     /// every component below it must be a real directory.
-    fn check_dirs(&self) -> Result<PathBuf> {
+    pub(crate) fn check_dirs(&self) -> Result<PathBuf> {
         use std::os::unix::fs::MetadataExt;
         let rel = self.dir.strip_prefix(&self.anchor).with_context(|| {
             format!(
@@ -343,7 +347,7 @@ fn check_private(path: &Path, uid: u32, mode: u32, owner_uid: u32, allowed: &[u3
     Ok(())
 }
 
-fn open_nofollow(path: &Path, extra_flags: i32) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_nofollow(path: &Path, extra_flags: i32) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
@@ -425,22 +429,36 @@ fn read_owned(
     Ok(bytes)
 }
 
-/// Read the installed binary for `name`, owned by `owner_uid`, and check it
-/// against the hash in `store`. Returns the verified bytes.
+/// Read the installed binary for `name`, owned by `owner_uid`, and verify its
+/// saved release signature against `release_keys`. Returns the verified bytes.
 pub fn verified_binary(
     orca_home: &Path,
-    store: &TrustStore,
     name: &str,
     owner_uid: u32,
+    release_keys: &[&str],
 ) -> Result<Vec<u8>> {
-    let expected = store.expected_hash(name)?;
     let bytes = read_installed(orca_home, name, owner_uid)?;
-    ensure!(
-        utils::hash::sha256_hex(&bytes) == expected,
-        "plugin '{name}' binary does not match its trusted hash; reinstall it from a \
-         signed release with `orca plugin update`"
-    );
+    let sig = read_signature(orca_home, name, owner_uid)?;
+    crate::plugin_sig::verify(&bytes, &sig, name, release_keys)?;
     Ok(bytes)
+}
+
+#[derive(Debug, Clone)]
+pub struct Gate {
+    pub release_keys: Vec<String>,
+    pub grants: crate::plugin_grant::GrantGate,
+}
+
+impl Gate {
+    pub fn system() -> Result<Self> {
+        Ok(Self {
+            release_keys: crate::plugin_sig::trusted_keys()
+                .iter()
+                .map(|k| k.to_string())
+                .collect(),
+            grants: crate::plugin_grant::GrantGate::system()?,
+        })
+    }
 }
 
 /// How [`trust`] decides a binary may be recorded.
@@ -449,8 +467,6 @@ pub enum Signing<'a> {
     /// The `<name>.minisig` beside the binary must verify against one of these
     /// keys (see [`crate::plugin_sig`]).
     Required(&'a [&'a str]),
-    #[cfg(test)]
-    Unsigned,
 }
 
 /// What [`trust`] recorded.
@@ -481,11 +497,6 @@ pub fn trust(
                 version: Some(signed.version),
             }
         }
-        #[cfg(test)]
-        Signing::Unsigned => Trusted {
-            sha256: utils::hash::sha256_hex(&bytes),
-            version: None,
-        },
     };
     store.record(name, &trusted)?;
     Ok(trusted)
@@ -497,14 +508,13 @@ pub fn trust(
 /// reading the binary.
 pub async fn apply(
     orca_home: &Path,
-    store: &TrustStore,
     req: &PluginApplyRequest,
     caller_uid: u32,
     timeout: Duration,
 ) -> Result<ApplyOutcome> {
     apply_staged_in(
         orca_home,
-        store,
+        &Gate::system()?,
         &TrustStore::staging(),
         req,
         caller_uid,
@@ -515,7 +525,7 @@ pub async fn apply(
 
 async fn apply_staged_in(
     orca_home: &Path,
-    store: &TrustStore,
+    gate: &Gate,
     stage_dir: &TrustStore,
     req: &PluginApplyRequest,
     caller_uid: u32,
@@ -523,19 +533,22 @@ async fn apply_staged_in(
 ) -> Result<ApplyOutcome> {
     validate_plugin_name(&req.plugin)?;
     validate_op_name(&req.op)?;
+    gate.grants
+        .check_audited(req, caller_uid, crate::plugin_grant::now_secs())?;
     let input = serde_json::to_vec(&PluginOp {
         op: &req.op,
         payload: req.payload.as_ref(),
     })?;
-    let (home, store, stage_dir, name) = (
+    let (home, keys, stage_dir, name) = (
         orca_home.to_path_buf(),
-        store.clone(),
+        gate.release_keys.clone(),
         stage_dir.clone(),
         req.plugin.clone(),
     );
     let run = async move {
         let stage = tokio::task::spawn_blocking(move || {
-            let bytes = verified_binary(&home, &store, &name, caller_uid)?;
+            let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let bytes = verified_binary(&home, &name, caller_uid, &keys)?;
             Stage::new(&stage_dir, &name, &bytes)
         })
         .await
@@ -815,23 +828,98 @@ esac
         TrustStore::for_home(home, me())
     }
 
-    fn orca_home_with(name: &str, script: &str) -> tempfile::TempDir {
+    const KEY_ID: [u8; 8] = *b"testkey1";
+
+    fn release_key() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+    }
+
+    fn release_pub() -> String {
+        use base64::Engine;
+        let mut raw = b"Ed".to_vec();
+        raw.extend(KEY_ID);
+        raw.extend(release_key().verifying_key().to_bytes());
+        base64::engine::general_purpose::STANDARD.encode(raw)
+    }
+
+    fn minisign(bytes: &[u8], name: &str) -> String {
+        use base64::Engine;
+        use blake2::Digest;
+        use ed25519_dalek::Signer;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let key = release_key();
+        let comment = format!(
+            "plugin={name} version=0.0.1 sha256={}",
+            utils::hash::sha256_hex(bytes)
+        );
+        let sig = key.sign(&blake2::Blake2b512::digest(bytes)).to_bytes();
+        let mut global = sig.to_vec();
+        global.extend(comment.as_bytes());
+        let mut raw = b"ED".to_vec();
+        raw.extend(KEY_ID);
+        raw.extend(sig);
+        format!(
+            "untrusted comment: test\n{}\ntrusted comment: {comment}\n{}\n",
+            b64(&raw),
+            b64(&key.sign(&global).to_bytes())
+        )
+    }
+
+    fn install(home: &Path, name: &str, script: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("plugins");
+        let dir = home.join("plugins");
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join(name);
         std::fs::write(&bin, script).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        trust(
-            home.path(),
-            &store_in(home.path()),
-            name,
-            me(),
-            Signing::Unsigned,
+        std::fs::write(
+            dir.join(format!("{name}.minisig")),
+            minisign(script.as_bytes(), name),
         )
         .unwrap();
+    }
+
+    fn orca_home_with(name: &str, script: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        install(home.path(), name, script);
         home
+    }
+
+    fn approver() -> crate::plugin_grant::test_approver::TestApprover {
+        crate::plugin_grant::test_approver::TestApprover::new("passkey", 9)
+    }
+
+    fn gate_in(home: &Path) -> Gate {
+        let store = |d: &str| TrustStore {
+            dir: home.join(d),
+            anchor: home.to_path_buf(),
+            owner_uid: me(),
+        };
+        let grants = crate::plugin_grant::GrantGate {
+            approvers: store("approvers"),
+            nonces: store("nonces"),
+            host: "test-host".into(),
+        };
+        approver().enroll(&grants.approvers);
+        Gate {
+            release_keys: vec![release_pub()],
+            grants,
+        }
+    }
+
+    fn granted(r: &PluginApplyRequest) -> PluginApplyRequest {
+        use crate::plugin_grant::Approver;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let nonce = format!("nonce-{:016}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let a = approver();
+        let mut r = r.clone();
+        r.grant = Some(a.approve(&a.claims(&r, "test-host", &nonce)).unwrap());
+        r
+    }
+
+    async fn apply_raw(home: &Path, r: &PluginApplyRequest, t: Duration) -> Result<ApplyOutcome> {
+        apply_staged_in(home, &gate_in(home), &stage_in(home), r, me(), t).await
     }
 
     fn me() -> u32 {
@@ -848,7 +936,7 @@ esac
     }
 
     async fn apply_in(home: &Path, r: &PluginApplyRequest, t: Duration) -> Result<ApplyOutcome> {
-        apply_staged_in(home, &store_in(home), &stage_in(home), r, me(), t).await
+        apply_raw(home, &granted(r), t).await
     }
 
     fn req(plugin: &str, op: &str) -> PluginApplyRequest {
@@ -856,6 +944,7 @@ esac
             plugin: plugin.into(),
             op: op.into(),
             payload: None,
+            grant: None,
         }
     }
 
@@ -947,22 +1036,7 @@ esac
             "#!/bin/sh\nsleep 60 >/dev/null 2>&1 &\necho $! > {}\nexit 0\n",
             pidfile.display()
         );
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = home.path().join("plugins");
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("leaver"), &script).unwrap();
-            std::fs::set_permissions(dir.join("leaver"), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-            trust(
-                home.path(),
-                &store_in(home.path()),
-                "leaver",
-                me(),
-                Signing::Unsigned,
-            )
-            .unwrap();
-        }
+        install(home.path(), "leaver", &script);
         let out = apply_in(home.path(), &req("leaver", "ping"), Duration::from_secs(10))
             .await
             .unwrap();
@@ -1046,7 +1120,44 @@ esac
         let err = apply_in(home.path(), &req("nosuch", "ping"), Duration::from_secs(5))
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("not trusted"), "{err:#}");
+        assert!(err.to_string().contains("not installed"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn an_ungranted_request_is_refused_before_the_binary_is_read() {
+        let home = orca_home_with("fakeplug", FAKE_PLUGIN);
+        let err = apply_raw(
+            home.path(),
+            &req("fakeplug", "ping"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("no approval grant"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn a_grant_for_another_op_is_refused() {
+        let home = orca_home_with("fakeplug", FAKE_PLUGIN);
+        let mut r = granted(&req("fakeplug", "ping"));
+        r.op = "sleep".into();
+        let err = apply_raw(home.path(), &r, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("grant is for"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn a_granted_request_cannot_be_replayed() {
+        let home = orca_home_with("fakeplug", FAKE_PLUGIN);
+        let r = granted(&req("fakeplug", "ping"));
+        apply_raw(home.path(), &r, Duration::from_secs(20))
+            .await
+            .unwrap();
+        let err = apply_raw(home.path(), &r, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("already been used"), "{err:#}");
     }
 
     #[tokio::test]
@@ -1061,24 +1172,45 @@ esac
         )
         .await
         .unwrap_err();
-        assert!(
-            err.to_string().contains("does not match its trusted hash"),
-            "{err:#}"
-        );
+        assert!(err.to_string().contains("does not verify"), "{err:#}");
     }
 
     #[tokio::test]
-    async fn a_binary_with_no_trust_record_is_refused() {
+    async fn a_forged_trust_record_does_not_admit_an_unsigned_binary() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(dir.join("evil"), FAKE_PLUGIN).unwrap();
+            std::fs::set_permissions(dir.join("evil"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        store_in(home.path())
+            .record(
+                "evil",
+                &Trusted {
+                    sha256: utils::hash::sha256_hex(FAKE_PLUGIN.as_bytes()),
+                    version: Some("9.9.9".into()),
+                },
+            )
+            .unwrap();
+        let err = apply_in(home.path(), &req("evil", "ping"), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no release signature"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn another_plugins_valid_signature_is_refused() {
         let home = orca_home_with("fakeplug", FAKE_PLUGIN);
-        std::fs::remove_file(store_in(home.path()).record_path("fakeplug")).unwrap();
-        let err = apply_in(
-            home.path(),
-            &req("fakeplug", "ping"),
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap_err();
-        assert!(err.to_string().contains("not trusted"), "{err:#}");
+        install(home.path(), "other", FAKE_PLUGIN);
+        let dir = home.path().join("plugins");
+        std::fs::copy(dir.join("fakeplug.minisig"), dir.join("other.minisig")).unwrap();
+        let err = apply_in(home.path(), &req("other", "ping"), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("not 'other'"), "{err:#}");
     }
 
     #[tokio::test]
@@ -1086,8 +1218,6 @@ esac
         let home = orca_home_with("fakeplug", FAKE_PLUGIN);
         let dir = home.path().join("plugins");
         std::os::unix::fs::symlink(dir.join("fakeplug"), dir.join("linked")).unwrap();
-        let store = store_in(home.path());
-        std::fs::copy(store.record_path("fakeplug"), store.record_path("linked")).unwrap();
         let err = apply_in(home.path(), &req("linked", "ping"), Duration::from_secs(5))
             .await
             .unwrap_err();
@@ -1109,28 +1239,28 @@ esac
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
-    #[tokio::test]
-    async fn a_hash_sidecar_beside_the_binary_is_not_trusted() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("plugins");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("evil"), FAKE_PLUGIN).unwrap();
-        let hex = utils::hash::sha256_hex(FAKE_PLUGIN.as_bytes());
-        std::fs::write(dir.join(".evil.sha256"), format!("{hex}\n")).unwrap();
-        let err = apply_in(home.path(), &req("evil", "ping"), Duration::from_secs(5))
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("not trusted"), "{err:#}");
+    fn recorded(name: &str) -> tempfile::TempDir {
+        let home = orca_home_with(name, FAKE_PLUGIN);
+        let key = release_pub();
+        trust(
+            home.path(),
+            &store_in(home.path()),
+            name,
+            me(),
+            Signing::Required(&[&key]),
+        )
+        .unwrap();
+        home
     }
 
     #[test]
     fn a_store_owned_by_someone_else_is_not_trusted() {
-        let home = orca_home_with("fakeplug", FAKE_PLUGIN);
+        let home = recorded("fakeplug");
         let store = TrustStore {
-            owner_uid: store_in(home.path()).owner_uid.wrapping_add(1),
+            owner_uid: me().wrapping_add(1),
             ..store_in(home.path())
         };
-        let err = verified_binary(home.path(), &store, "fakeplug", me()).unwrap_err();
+        let err = store.expected_hash("fakeplug").unwrap_err();
         assert!(err.to_string().contains("refusing to trust"), "{err:#}");
     }
 
@@ -1138,36 +1268,32 @@ esac
     fn a_writable_store_dir_or_record_is_not_trusted() {
         use std::os::unix::fs::PermissionsExt;
         let set = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
-        let home = orca_home_with("fakeplug", FAKE_PLUGIN);
+        let home = recorded("fakeplug");
         let store = store_in(home.path());
-        for target in [
-            store.dir.clone(),
-            store.dir.parent().unwrap().to_path_buf(),
-            home.path().to_path_buf(),
-        ] {
+        for target in [store.dir.clone(), home.path().to_path_buf()] {
             let mode = if target == home.path() { 0o700 } else { 0o755 };
             set(&target, 0o777).unwrap();
-            let err = verified_binary(home.path(), &store, "fakeplug", me()).unwrap_err();
+            let err = store.expected_hash("fakeplug").unwrap_err();
             assert!(err.to_string().contains("group/world-writable"), "{err:#}");
             set(&target, mode).unwrap();
         }
         let record = store.record_path("fakeplug");
         set(&record, 0o666).unwrap();
-        let err = verified_binary(home.path(), &store, "fakeplug", me()).unwrap_err();
+        let err = store.expected_hash("fakeplug").unwrap_err();
         assert!(err.to_string().contains("group/world-writable"), "{err:#}");
         set(&record, 0o644).unwrap();
-        verified_binary(home.path(), &store, "fakeplug", me()).unwrap();
+        store.expected_hash("fakeplug").unwrap();
     }
 
     #[test]
     fn a_symlinked_trust_record_is_refused() {
-        let home = orca_home_with("fakeplug", FAKE_PLUGIN);
+        let home = recorded("fakeplug");
         let store = store_in(home.path());
         let record = store.record_path("fakeplug");
         let elsewhere = home.path().join("planted.json");
         std::fs::rename(&record, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
-        assert!(verified_binary(home.path(), &store, "fakeplug", me()).is_err());
+        assert!(store.expected_hash("fakeplug").is_err());
     }
 
     fn sig_fixture(file: &str) -> String {
@@ -1281,13 +1407,20 @@ esac
     #[test]
     fn a_retrust_replaces_the_record_and_new_files_are_0644() {
         use std::os::unix::fs::PermissionsExt;
-        let home = orca_home_with("fakeplug", FAKE_PLUGIN);
+        let home = recorded("fakeplug");
         let store = store_in(home.path());
-        let bin = home.path().join("plugins/fakeplug");
-        std::fs::write(&bin, format!("{FAKE_PLUGIN}\n# v2\n")).unwrap();
-        assert!(verified_binary(home.path(), &store, "fakeplug", me()).is_err());
-        trust(home.path(), &store, "fakeplug", me(), Signing::Unsigned).unwrap();
-        verified_binary(home.path(), &store, "fakeplug", me()).unwrap();
+        let v1 = store.expected_hash("fakeplug").unwrap();
+        install(home.path(), "fakeplug", &format!("{FAKE_PLUGIN}\n# v2\n"));
+        let key = release_pub();
+        trust(
+            home.path(),
+            &store,
+            "fakeplug",
+            me(),
+            Signing::Required(&[&key]),
+        )
+        .unwrap();
+        assert_ne!(store.expected_hash("fakeplug").unwrap(), v1);
         let mode = std::fs::metadata(store.record_path("fakeplug"))
             .unwrap()
             .permissions()
@@ -1331,17 +1464,8 @@ esac
         let fifo = home.path().join("plugins/fifoplug");
         let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
-        let store = store_in(home.path());
-        store
-            .record(
-                "fifoplug",
-                &Trusted {
-                    sha256: "0".repeat(64),
-                    version: None,
-                },
-            )
-            .unwrap();
-        let err = verified_binary(home.path(), &store, "fifoplug", me()).unwrap_err();
+        let key = release_pub();
+        let err = verified_binary(home.path(), "fifoplug", me(), &[&key]).unwrap_err();
         assert!(err.to_string().contains("not a regular file"), "{err:#}");
     }
 
@@ -1349,13 +1473,13 @@ esac
     fn a_binary_owned_by_another_user_or_group_writable_is_refused() {
         use std::os::unix::fs::PermissionsExt;
         let home = orca_home_with("fakeplug", FAKE_PLUGIN);
-        let store = store_in(home.path());
+        let key = release_pub();
         let err =
-            verified_binary(home.path(), &store, "fakeplug", me().wrapping_add(1)).unwrap_err();
+            verified_binary(home.path(), "fakeplug", me().wrapping_add(1), &[&key]).unwrap_err();
         assert!(err.to_string().contains("refusing to trust"), "{err:#}");
         let bin = home.path().join("plugins/fakeplug");
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o775)).unwrap();
-        let err = verified_binary(home.path(), &store, "fakeplug", me()).unwrap_err();
+        let err = verified_binary(home.path(), "fakeplug", me(), &[&key]).unwrap_err();
         assert!(err.to_string().contains("group/world-writable"), "{err:#}");
     }
 
@@ -1368,23 +1492,7 @@ esac
             "#!/bin/sh\nsleep 60 &\necho $! > {0}.tmp\nmv {0}.tmp {0}\nwait\n",
             pidfile.display()
         );
-        let home = {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = home.path().join("plugins");
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("forker"), &script).unwrap();
-            std::fs::set_permissions(dir.join("forker"), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-            trust(
-                home.path(),
-                &store_in(home.path()),
-                "forker",
-                me(),
-                Signing::Unsigned,
-            )
-            .unwrap();
-            home
-        };
+        install(home.path(), "forker", &script);
         // Under load the timeout can fire before the script forks and writes the
         // pidfile; rerun with a longer budget until the child exists to be checked.
         for secs in [2, 4, 8, 16] {

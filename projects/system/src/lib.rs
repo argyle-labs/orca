@@ -121,6 +121,8 @@ pub mod logs_tui;
 #[cfg(unix)]
 pub mod plugin_apply;
 pub mod plugin_fetch;
+#[cfg(unix)]
+pub mod plugin_grant;
 pub mod plugin_manager;
 /// Minisign verification of plugin release binaries (orca#872).
 pub mod plugin_sig;
