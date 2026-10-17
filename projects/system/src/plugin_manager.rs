@@ -272,38 +272,23 @@ fn save_signature(dir: &Path, software: &str, minisig: Option<&str>) -> Result<(
     std::fs::rename(&tmp, &dest).with_context(|| format!("install {}", dest.display()))
 }
 
-/// Record the just-installed `software` as trusted for `plugin-apply` through
-/// `sudo -n <self> admin plugin-trust-signed`, which re-verifies the saved
-/// signature as root. Installing is the trust decision, so no admin step.
+/// Record the just-installed `software` in the daemon user's trust store once
+/// its saved release signature re-verifies against the binary on disk.
 #[cfg(unix)]
-async fn request_trust(software: &str) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let exe = utils::path::privileged_exe().context("resolve the privileged orca binary")?;
-    let mut child = tokio::process::Command::new("sudo")
-        .arg("-n")
-        .arg(&exe)
-        .args(["admin", "plugin-trust-signed"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("spawn sudo plugin-trust-signed")?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(software.as_bytes()).await?;
-        stdin.shutdown().await?;
-    }
-    let out = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
-        .await
-        .context("plugin-trust-signed timed out")??;
-    if !out.status.success() {
-        bail!(
-            "plugin-trust-signed exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(())
+fn record_trust(dir: &Path, software: &str, keys: &[&str]) -> Result<crate::plugin_apply::Trusted> {
+    use crate::plugin_apply::{self, Signing, TrustStore};
+    let home = dir
+        .parent()
+        .context("plugin install dir has no orca home")?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    plugin_apply::trust(
+        home,
+        &TrustStore::for_home(home, uid),
+        software,
+        uid,
+        Signing::Required(keys),
+    )
 }
 
 // ── Startup scan ──────────────────────────────────────────────────────────────
@@ -1162,13 +1147,23 @@ pub(crate) async fn install_from_catalog(
                 )));
             }
         };
-        // The signature must sit beside the binary it signs, so it is written
-        // only once the candidate is live; root's `plugin-trust` reads it.
         save_signature(&dir, &entry.target_software, fetched.minisig.as_deref())?;
         if fetched.minisig.is_some()
-            && let Err(e) = request_trust(&entry.target_software).await
+            && let Err(e) = record_trust(
+                &dir,
+                &entry.target_software,
+                crate::plugin_sig::trusted_keys(),
+            )
         {
-            tracing::warn!(plugin = %entry.target_software, error = %e, "plugin installed but not recorded as trusted for privileged ops");
+            plugin_loader::unload_plugin(&entry.target_software);
+            if let Err(rm) = std::fs::remove_file(&dest) {
+                tracing::warn!(path = %dest.display(), error = %rm, "could not remove untrusted plugin artifact");
+            }
+            let restored = restore_incumbent(incumbent.as_deref(), &dest, &entry.target_software);
+            return Err(e.context(format!(
+                "downloaded {} but could not record it as trusted; not installed ({})",
+                fetched.asset, restored
+            )));
         }
         // Candidate is live — the incumbent is no longer needed.
         if let Some(prev) = incumbent.as_deref()
@@ -1677,6 +1672,14 @@ async fn plugin_uninstall(
             {
                 tracing::warn!(path = %sig.display(), error = %e, "could not remove plugin signature");
             }
+            if let Some(home) = dir.parent() {
+                let rec = crate::plugin_apply::TrustStore::for_home(home, 0).record_path(software);
+                if let Err(e) = std::fs::remove_file(&rec)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(path = %rec.display(), error = %e, "could not remove plugin trust record");
+                }
+            }
         }
         true
     } else {
@@ -1857,6 +1860,50 @@ mod tests {
         save_signature(dir.path(), "demo", None).unwrap();
         assert!(!dir.path().join("demo.minisig").exists());
         save_signature(dir.path(), "demo", None).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn signed_install(sig: &str) -> (tempfile::TempDir, String) {
+        let fixture = |f: &str| {
+            std::fs::read_to_string(format!(
+                "{}/tests/fixtures/plugin_sig/{f}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        let home = tempfile::TempDir::new().unwrap();
+        let dir = home.path().join("plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("demo"), fixture("demo")).unwrap();
+        save_signature(&dir, "demo", Some(&fixture(sig))).unwrap();
+        let key = fixture("test.pub").lines().nth(1).unwrap().to_string();
+        (home, key)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signed_install_records_hash_and_version_in_the_daemon_store() {
+        use crate::plugin_apply::TrustStore;
+        let (home, key) = signed_install("demo.minisig");
+        let got = record_trust(&home.path().join("plugins"), "demo", &[&key]).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let store = TrustStore::for_home(home.path(), uid);
+        assert_eq!(store.expected("demo").unwrap(), got);
+        assert_eq!(got.version.as_deref(), Some("1.2.3"));
+        assert!(store.record_path("demo").starts_with(home.path()));
+        crate::plugin_apply::verified_binary(home.path(), &store, "demo", uid).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_install_whose_signature_fails_is_not_trusted() {
+        use crate::plugin_apply::TrustStore;
+        let (home, key) = signed_install("demo.wrong-sha.minisig");
+        assert!(record_trust(&home.path().join("plugins"), "demo", &[&key]).is_err());
+        let uid = unsafe { libc::geteuid() };
+        let store = TrustStore::for_home(home.path(), uid);
+        assert!(!store.record_path("demo").exists());
+        assert!(store.expected("demo").is_err());
     }
 
     #[test]

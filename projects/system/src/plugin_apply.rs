@@ -7,10 +7,9 @@
 //!
 //! 1. `plugin` is a bare name resolved only inside the installed-plugin dir;
 //!    anything path-shaped is refused before touching the filesystem.
-//! 2. The binary's sha256 must equal the hash recorded in the root-owned
-//!    [`TrustStore`] by `orca admin plugin-trust`, a root step the daemon's
-//!    sudoers grant does not cover, so the caller can neither supply nor
-//!    influence the expected hash. The binary, owned by the invoking user, is
+//! 2. The binary's sha256 must equal the hash in the invoking user's
+//!    [`TrustStore`], recorded at install once the release signature verified.
+//!    The binary, owned by the invoking user, is
 //!    read through one `O_NOFOLLOW` fd and those verified bytes are staged in
 //!    a sealed memfd (or a fixed root-only directory where memfd is
 //!    unavailable) and run, so the file cannot change between check and exec.
@@ -169,9 +168,6 @@ pub fn invoking_uid() -> Result<u32> {
     }
 }
 
-/// Root-owned directory of expected plugin hashes, one `<name>.sha256` each.
-pub const PLUGIN_TRUST_DIR: &str = "/etc/orca/plugin-trust";
-
 /// Fallback staging root when a sealed memfd is unavailable. Fixed, never
 /// taken from the environment.
 #[cfg(target_os = "linux")]
@@ -196,11 +192,11 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
-    pub fn system() -> Self {
+    pub fn for_home(orca_home: &Path, owner_uid: u32) -> Self {
         Self {
-            dir: PathBuf::from(PLUGIN_TRUST_DIR),
-            anchor: PathBuf::from("/etc"),
-            owner_uid: 0,
+            dir: orca_home.join("plugin-trust"),
+            anchor: orca_home.to_path_buf(),
+            owner_uid,
         }
     }
 
@@ -212,9 +208,8 @@ impl TrustStore {
         }
     }
 
-    #[cfg(test)]
-    fn record_path(&self, name: &str) -> PathBuf {
-        self.dir.join(format!("{name}.sha256"))
+    pub fn record_path(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.json"))
     }
 
     fn check_owner(&self, path: &Path, uid: u32, mode: u32) -> Result<()> {
@@ -254,43 +249,49 @@ impl TrustStore {
         Ok(real)
     }
 
-    /// The recorded sha256 for `name`, read through one fd whose owner and mode
-    /// are checked.
     pub fn expected_hash(&self, name: &str) -> Result<String> {
+        Ok(self.expected(name)?.sha256)
+    }
+
+    /// The trust record for `name`, read through one fd whose owner and mode
+    /// are checked.
+    pub fn expected(&self, name: &str) -> Result<Trusted> {
         use std::io::Read;
         use std::os::unix::fs::MetadataExt;
         validate_plugin_name(name)?;
         let untrusted = || {
             format!(
-                "plugin '{name}' is not trusted on this host; an administrator must run \
-                 `sudo orca admin plugin-trust {name}`"
+                "plugin '{name}' is not trusted on this host; reinstall it from a signed \
+                 release with `orca plugin update`"
             )
         };
         if !self.dir.exists() {
             bail!(untrusted());
         }
         let dir = self.check_dirs()?;
-        let path = dir.join(format!("{name}.sha256"));
+        let path = dir.join(format!("{name}.json"));
         let file = open_nofollow(&path, 0).with_context(untrusted)?;
         let meta = file.metadata().context("fstat trust record")?;
         ensure!(meta.is_file(), "{} is not a regular file", path.display());
         self.check_owner(&path, meta.uid(), meta.mode())?;
         let mut text = String::new();
-        file.take(256)
+        file.take(1024)
             .read_to_string(&mut text)
             .with_context(|| format!("read {}", path.display()))?;
-        let hex = text.trim().to_ascii_lowercase();
+        let mut rec: Trusted = serde_json::from_str(&text)
+            .with_context(|| format!("{} is not a trust record", path.display()))?;
+        rec.sha256.make_ascii_lowercase();
         ensure!(
-            hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()),
+            rec.sha256.len() == 64 && rec.sha256.chars().all(|c| c.is_ascii_hexdigit()),
             "{} is not a sha256",
             path.display()
         );
-        Ok(hex)
+        Ok(rec)
     }
 
-    /// Record `hex` as the expected hash for `name`, replacing any previous
-    /// record atomically. Creates the store dir if missing.
-    pub fn record(&self, name: &str, hex: &str) -> Result<()> {
+    /// Record `rec` for `name`, replacing any previous record atomically.
+    /// Creates the store dir if missing.
+    pub fn record(&self, name: &str, rec: &Trusted) -> Result<()> {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         validate_plugin_name(name)?;
@@ -300,8 +301,8 @@ impl TrustStore {
             .create(&self.dir)
             .with_context(|| format!("create {}", self.dir.display()))?;
         let dir = self.check_dirs()?;
-        let dest = dir.join(format!("{name}.sha256"));
-        let tmp = dir.join(format!(".{name}.sha256.incoming"));
+        let dest = dir.join(format!("{name}.json"));
+        let tmp = dir.join(format!(".{name}.json.incoming"));
         _ = std::fs::remove_file(&tmp);
         let mut f = std::fs::OpenOptions::new()
             .write(true)
@@ -309,7 +310,7 @@ impl TrustStore {
             .mode(0o644)
             .open(&tmp)
             .with_context(|| format!("create {}", tmp.display()))?;
-        f.write_all(format!("{hex}\n").as_bytes())
+        f.write_all(&serde_json::to_vec(rec)?)
             .and_then(|()| f.sync_all())
             .with_context(|| format!("write {}", tmp.display()))?;
         std::fs::rename(&tmp, &dest).with_context(|| format!("install {}", dest.display()))?;
@@ -436,15 +437,10 @@ pub fn verified_binary(
     let bytes = read_installed(orca_home, name, owner_uid)?;
     ensure!(
         utils::hash::sha256_hex(&bytes) == expected,
-        "plugin '{name}' binary does not match its trusted hash; an administrator must \
-         re-run `sudo orca admin plugin-trust {name}` after reviewing the update"
+        "plugin '{name}' binary does not match its trusted hash; reinstall it from a \
+         signed release with `orca plugin update`"
     );
     Ok(bytes)
-}
-
-pub fn is_root() -> bool {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() == 0 }
 }
 
 /// How [`trust`] decides a binary may be recorded.
@@ -453,12 +449,13 @@ pub enum Signing<'a> {
     /// The `<name>.minisig` beside the binary must verify against one of these
     /// keys (see [`crate::plugin_sig`]).
     Required(&'a [&'a str]),
-    /// Development override: record the binary without a signature.
+    #[cfg(test)]
     Unsigned,
 }
 
 /// What [`trust`] recorded.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Trusted {
     pub sha256: String,
     /// The signed release version; `None` for an unsigned record.
@@ -466,8 +463,7 @@ pub struct Trusted {
 }
 
 /// Record the currently installed binary for `name`, owned by `owner_uid`, as
-/// trusted once `signing` accepts it. Nothing is recorded on any failure. Only
-/// a root caller can write the system store.
+/// trusted once `signing` accepts it. Nothing is recorded on any failure.
 pub fn trust(
     orca_home: &Path,
     store: &TrustStore,
@@ -485,12 +481,13 @@ pub fn trust(
                 version: Some(signed.version),
             }
         }
+        #[cfg(test)]
         Signing::Unsigned => Trusted {
             sha256: utils::hash::sha256_hex(&bytes),
             version: None,
         },
     };
-    store.record(name, &trusted.sha256)?;
+    store.record(name, &trusted)?;
     Ok(trusted)
 }
 
@@ -814,13 +811,8 @@ case "$line" in
 esac
 "#;
 
-    /// A trust store owned by the test user stands in for the root-owned one.
     fn store_in(home: &Path) -> TrustStore {
-        TrustStore {
-            dir: home.join("etc/orca/plugin-trust"),
-            anchor: home.to_path_buf(),
-            owner_uid: unsafe { libc::geteuid() },
-        }
+        TrustStore::for_home(home, me())
     }
 
     fn orca_home_with(name: &str, script: &str) -> tempfile::TempDir {
@@ -1172,7 +1164,7 @@ esac
         let home = orca_home_with("fakeplug", FAKE_PLUGIN);
         let store = store_in(home.path());
         let record = store.record_path("fakeplug");
-        let elsewhere = home.path().join("planted.sha256");
+        let elsewhere = home.path().join("planted.json");
         std::fs::rename(&record, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
         assert!(verified_binary(home.path(), &store, "fakeplug", me()).is_err());
@@ -1213,7 +1205,7 @@ esac
         )
         .unwrap();
         assert_eq!(got.version.as_deref(), Some("1.2.3"));
-        assert_eq!(store.expected_hash("demo").unwrap(), got.sha256);
+        assert_eq!(store.expected("demo").unwrap(), got);
     }
 
     #[test]
@@ -1340,7 +1332,15 @@ esac
         let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
         let store = store_in(home.path());
-        store.record("fifoplug", &"0".repeat(64)).unwrap();
+        store
+            .record(
+                "fifoplug",
+                &Trusted {
+                    sha256: "0".repeat(64),
+                    version: None,
+                },
+            )
+            .unwrap();
         let err = verified_binary(home.path(), &store, "fifoplug", me()).unwrap_err();
         assert!(err.to_string().contains("not a regular file"), "{err:#}");
     }
