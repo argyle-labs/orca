@@ -107,9 +107,10 @@ pub struct GrantGate {
     pub host: String,
 }
 
-struct ApproverKey {
+struct EnrolledKey {
     name: String,
-    key: ed25519_dalek::VerifyingKey,
+    kind: crate::approver_keys::KeyKind,
+    key: Vec<u8>,
     plugins: Option<Vec<String>>,
 }
 
@@ -181,14 +182,25 @@ impl GrantGate {
             .into_iter()
             .find(|a| a.name == claims.approver)
             .context("grant approver is not enrolled")?;
+        ensure!(
+            approver.kind == crate::approver_keys::KeyKind::Ed25519,
+            "approver '{}' is a {} key; webauthn assertions are not accepted yet",
+            approver.name,
+            approver.kind.as_str()
+        );
+        let bytes: [u8; 32] = approver
+            .key
+            .as_slice()
+            .try_into()
+            .context("approver key is not an ed25519 key")?;
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&bytes)
+            .context("approver key is not an ed25519 key")?;
         let raw = base64::engine::general_purpose::STANDARD
             .decode(grant.signature.trim())
             .context("grant signature is not base64")?;
         let sig =
             ed25519_dalek::Signature::from_slice(&raw).context("malformed grant signature")?;
-        approver
-            .key
-            .verify_strict(grant.claims.as_bytes(), &sig)
+        key.verify_strict(grant.claims.as_bytes(), &sig)
             .context("grant signature does not verify")?;
 
         if let Some(plugins) = &approver.plugins {
@@ -242,7 +254,7 @@ impl GrantGate {
         Ok(claims)
     }
 
-    fn approver_keys(&self) -> Result<Vec<ApproverKey>> {
+    fn approver_keys(&self) -> Result<Vec<EnrolledKey>> {
         ensure!(
             self.approvers.dir.exists(),
             "no approver keys are enrolled at {}",
@@ -261,14 +273,8 @@ impl GrantGate {
             let text = self
                 .read_private(&dir.join(format!("{name}.pub")))?
                 .context("approver key vanished")?;
-            let raw = base64::engine::general_purpose::STANDARD
-                .decode(text.trim())
-                .with_context(|| format!("approver key '{name}' is not base64"))?;
-            let bytes: [u8; 32] = raw
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("approver key '{name}' is not an ed25519 key"))?;
-            let key = ed25519_dalek::VerifyingKey::from_bytes(&bytes)
-                .with_context(|| format!("approver key '{name}' is not an ed25519 key"))?;
+            let parsed = crate::approver_keys::ApproverKey::parse(&text)
+                .with_context(|| format!("approver key '{name}'"))?;
             let plugins = self
                 .read_private(&dir.join(format!("{name}.scope")))?
                 .map(|t| {
@@ -278,9 +284,10 @@ impl GrantGate {
                         .map(String::from)
                         .collect()
                 });
-            keys.push(ApproverKey {
+            keys.push(EnrolledKey {
                 name: name.to_string(),
-                key,
+                kind: parsed.kind,
+                key: parsed.key,
                 plugins,
             });
         }
@@ -402,7 +409,7 @@ pub(crate) mod test_approver {
             let path = store.dir.join(format!("{}.pub", self.name));
             let b64 = base64::engine::general_purpose::STANDARD
                 .encode(self.key.verifying_key().to_bytes());
-            std::fs::write(&path, b64).unwrap();
+            std::fs::write(&path, format!("ed25519 {b64}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
 
@@ -589,6 +596,20 @@ mod tests {
         refused(&g, &signed(&forger, &req(None), |_| {}), "does not verify");
         let stranger = TestApprover::new("stranger", 3);
         refused(&g, &signed(&stranger, &req(None), |_| {}), "not enrolled");
+    }
+
+    #[test]
+    fn a_webauthn_approver_is_refused_until_assertions_are_supported() {
+        let (_h, g, a) = setup();
+        let id = base64::engine::general_purpose::STANDARD.encode(b"cred");
+        let key =
+            base64::engine::general_purpose::STANDARD.encode(a.key.verifying_key().to_bytes());
+        std::fs::write(
+            g.approvers.dir.join("passkey.pub"),
+            format!("webauthn-ed25519 {key} {id}\n"),
+        )
+        .unwrap();
+        refused(&g, &signed(&a, &req(None), |_| {}), "webauthn assertions");
     }
 
     #[test]

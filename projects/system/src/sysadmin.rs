@@ -625,6 +625,8 @@ const UNRAID_PRIVILEGED_COPY: &str = "/boot/config/plugins/orca/bin/orca";
 #[cfg(target_os = "linux")]
 const UNRAID_GO: &str = "/boot/config/go";
 #[cfg(any(target_os = "linux", test))]
+const UNRAID_APPROVER_COPY: &str = "/boot/config/plugins/orca/approver-keys";
+#[cfg(any(target_os = "linux", test))]
 const GO_BLOCK_BEGIN: &str =
     "# >>> orca sudoers: managed by orca; delete through the end marker to remove >>>";
 #[cfg(any(target_os = "linux", test))]
@@ -711,6 +713,35 @@ fn persist_sudoers_on_unraid(contents: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn persist_approver_keys_on_unraid(dir: &std::path::Path) -> Result<()> {
+    let copy = std::path::Path::new(UNRAID_APPROVER_COPY);
+    std::fs::create_dir_all(copy).with_context(|| format!("create {}", copy.display()))?;
+    for entry in std::fs::read_dir(copy)? {
+        let path = entry?.path();
+        if !dir.join(path.file_name().unwrap_or_default()).exists() {
+            std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+        }
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if let Some(name) = path.file_name() {
+            write_atomic(&copy.join(name), std::fs::read(&path)?, 0o644)?;
+        }
+    }
+    let go_path = std::path::Path::new(UNRAID_GO);
+    let go = std::fs::read_to_string(go_path).unwrap_or_default();
+    if let Some(updated) = with_go_block(&go) {
+        write_atomic(go_path, &updated, 0o755)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn sudoers_contents_for_test(user: &str, binary: &str) -> String {
+    sudoers_contents(user, binary, true, true)
+}
+
+#[cfg(target_os = "linux")]
 fn persist_privileged_on_unraid(bytes: &[u8]) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let copy = std::path::Path::new(UNRAID_PRIVILEGED_COPY);
@@ -761,8 +792,16 @@ fn go_block() -> String {
          if [ -f {UNRAID_SUDOERS_COPY} ] && visudo -cf {UNRAID_SUDOERS_COPY} >/dev/null 2>&1; then\n\
          \x20 install -m 0440 -o root -g root {UNRAID_SUDOERS_COPY} {SUDOERS_DROP_IN}\n\
          fi\n\
+         if [ -d {UNRAID_APPROVER_COPY} ]; then\n\
+         \x20 rm -rf {APPROVER_KEY_DIR}\n\
+         \x20 install -d -m 0755 -o root -g root /etc/orca {APPROVER_KEY_DIR}\n\
+         \x20 for f in {UNRAID_APPROVER_COPY}/*.pub {UNRAID_APPROVER_COPY}/*.scope; do\n\
+         \x20   [ -f \"$f\" ] && install -m 0644 -o root -g root \"$f\" {APPROVER_KEY_DIR}/\n\
+         \x20 done\n\
+         fi\n\
          {GO_BLOCK_END}\n",
-        PRIVILEGED_BIN = utils::path::PRIVILEGED_BIN
+        PRIVILEGED_BIN = utils::path::PRIVILEGED_BIN,
+        APPROVER_KEY_DIR = crate::plugin_grant::APPROVER_KEY_DIR
     )
 }
 
@@ -1252,6 +1291,18 @@ mod sudoers_tests {
         // The .plg remove script deletes the block by these markers.
         assert!(GO_BLOCK_BEGIN.starts_with("# >>> orca sudoers:"));
         assert_eq!(GO_BLOCK_END, "# <<< orca sudoers <<<");
+    }
+
+    #[test]
+    fn the_go_block_restores_approver_keys_root_owned_from_flash() {
+        let b = go_block();
+        let dir = crate::plugin_grant::APPROVER_KEY_DIR;
+        assert!(b.contains(&format!("rm -rf {dir}\n")));
+        assert!(b.contains(&format!(
+            "install -d -m 0755 -o root -g root /etc/orca {dir}"
+        )));
+        assert!(b.contains(&format!("install -m 0644 -o root -g root \"$f\" {dir}/")));
+        assert!(b.contains(UNRAID_APPROVER_COPY));
     }
 
     #[test]

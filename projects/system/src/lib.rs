@@ -109,6 +109,8 @@ pub mod mount_diagnostics;
 /// inherit from the host and nothing owned it, so thor ran 3h off while healthy.
 pub mod timezone_converge;
 
+#[cfg(unix)]
+pub mod approver_keys;
 pub mod certs_tools;
 pub mod db_admin;
 pub mod history_tools;

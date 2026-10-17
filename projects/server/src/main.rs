@@ -318,6 +318,13 @@ enum AdminAction {
     /// env, its own process group and a timeout. Relays the plugin's JSON reply
     /// and exit status. Invoked via `sudo -n`; never exposed over REST/MCP/peer.
     PluginApply,
+    /// Enroll, remove or list the approver public keys `plugin-apply` trusts
+    /// to sign grants, in the root-owned `/etc/orca/approver-keys`. Root only;
+    /// the orca user's sudoers grant does not cover it.
+    Approver {
+        #[command(subcommand)]
+        action: system::approver_keys::ApproverAction,
+    },
     /// List all users (id, username, role, updated_at). Local-only; requires
     /// shell + DB access. Used to diagnose replicated user-id divergence.
     ListUsers,
@@ -1015,6 +1022,7 @@ async fn cmd_admin(action: AdminAction) -> Result<()> {
         AdminAction::LxcExec => cmd_admin_lxc_exec().await,
         AdminAction::LxcPush => cmd_admin_lxc_push().await,
         AdminAction::CronApply => cmd_admin_cron_apply().await,
+        AdminAction::Approver { action } => system::approver_keys::run(action),
         AdminAction::PluginApply => cmd_admin_plugin_apply().await,
         AdminAction::ListUsers => cmd_admin_list_users(),
         AdminAction::PruneUser { id, force } => cmd_admin_prune_user(&id, force),
