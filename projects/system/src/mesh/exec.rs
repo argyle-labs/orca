@@ -598,52 +598,49 @@ pub fn unpin(peer_id: &str) -> Result<crate::mesh::MeshUnpinOutput> {
     })
 }
 
-/// Mesh-wide forget: hard-delete a stale/orphan peer_id locally AND tell every
-/// live member to drop it too. Unlike `kick` (targets one live peer) or
-/// `recover` (purely local), forget fans a one-way `mesh/peer-forget` notice to
-/// each reachable member so an orphaned identity (machine_id churn,
-/// decommissioned host) disappears from the whole mesh, not just here.
+/// Forget a peer_id on THIS host: hard-delete its rows and write the
+/// replicated forget-tombstone. Members refuse a `mesh/peer-forget` naming a
+/// third party, so forgetting another peer across the mesh needs a signed
+/// operation (#946).
 pub async fn forget(peer_id: &str) -> Result<crate::mesh::MeshForgetOutput> {
-    // Build dial targets for every recipient while the DB handle is live, then
-    // release it before awaiting (Connection is not Sync — can't cross `.await`).
-    let plans: Vec<(String, u16, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
-        let members = pdb::list_peers(conn)?;
-        Ok(members
-            .iter()
-            // Skip the target itself and any already-departed members.
-            .filter(|m| m.peer_id != peer_id && m.departed_at.is_none())
-            .map(|m| (m.peer_id.clone(), m.peer_port, dial_targets(conn, m)))
-            .collect())
-    })?;
-
-    let mut notified = Vec::new();
-    for (member_id, port, targets) in &plans {
-        let result = match notify_targets(
-            member_id,
-            targets,
-            *port,
-            "mesh/peer-forget",
-            serde_json::json!({ "peer_id": peer_id }),
-        )
-        .await
-        {
-            Ok(_) => "notified".to_string(),
-            Err(e) => format!("warn: {e:#}"),
-        };
-        notified.push(crate::mesh::MeshForgetNotice {
-            peer_id: member_id.clone(),
-            result,
-        });
-    }
-
     let rows_removed = db::pool::with_pooled_or_open(|conn| pdb::forget_peer(conn, peer_id))?;
     crate::mesh::peer_info::remove(peer_id);
 
     Ok(crate::mesh::MeshForgetOutput {
         peer_id: peer_id.to_string(),
         rows_removed,
-        notified,
     })
+}
+
+/// Ask every live member to forget `old_id`, an identity this host shed.
+/// Members accept it because the row they hold for `old_id` pins the same
+/// bootstrap key as this host. Returns how many members acknowledged.
+async fn announce_retired_identity(old_id: &str) -> Result<usize> {
+    let plans: Vec<(String, u16, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
+        let members = pdb::list_peers(conn)?;
+        Ok(members
+            .iter()
+            .filter(|m| m.peer_id != old_id && m.departed_at.is_none())
+            .map(|m| (m.peer_id.clone(), m.peer_port, dial_targets(conn, m)))
+            .collect())
+    })?;
+
+    let mut acked = 0;
+    for (member_id, port, targets) in &plans {
+        match notify_targets(
+            member_id,
+            targets,
+            *port,
+            "mesh/peer-forget",
+            serde_json::json!({ "peer_id": old_id }),
+        )
+        .await
+        {
+            Ok(_) => acked += 1,
+            Err(e) => tracing::warn!("[mesh] retire {old_id} on {member_id}: {e:#}"),
+        }
+    }
+    Ok(acked)
 }
 
 /// One-shot boot pass: fan a best-effort mesh-wide `system.mesh.delete` for every
@@ -664,12 +661,18 @@ pub async fn retire_superseded_identities() {
         old_ids.len()
     );
     for old in old_ids {
+        let acked = match announce_retired_identity(&old).await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!("[mesh] retire fan-out for {old} failed: {e:#}");
+                0
+            }
+        };
         match forget(&old).await {
             Ok(out) => {
                 tracing::info!(
-                    "[mesh] retired superseded identity {old}: {} local row(s) removed, {} peer(s) notified",
-                    out.rows_removed,
-                    out.notified.len()
+                    "[mesh] retired superseded identity {old}: {} local row(s) removed, {acked} peer(s) notified",
+                    out.rows_removed
                 );
                 crate::host_identity::mark_identity_retired(&old);
             }
@@ -1774,11 +1777,9 @@ mod tests {
     async fn forget_unknown_peer_removes_zero_rows_and_notifies_none() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // No members registered → nothing to fan out to, nothing to delete.
             let out = forget("ghost").await.unwrap();
             assert_eq!(out.peer_id, "ghost");
             assert_eq!(out.rows_removed, 0);
-            assert!(out.notified.is_empty());
         })
         .await;
     }
@@ -1829,7 +1830,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forget_with_live_member_fans_out_then_removes_target() {
+    async fn forget_removes_target_locally_and_keeps_members() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let target = utils::id::new();
@@ -1841,14 +1842,6 @@ mod tests {
 
             let out = forget(&target).await.unwrap();
             assert_eq!(out.peer_id, target);
-            // The one other member is a fan-out recipient (dial refused → warn).
-            assert_eq!(out.notified.len(), 1);
-            assert_eq!(out.notified[0].peer_id, member);
-            assert!(
-                out.notified[0].result.starts_with("warn:"),
-                "got: {}",
-                out.notified[0].result
-            );
             // The target identity is hard-deleted; the member remains.
             assert!(out.rows_removed >= 1);
             let conn = db::open_default().unwrap();
@@ -1963,22 +1956,15 @@ mod tests {
     }
 
     #[test]
-    fn forget_output_carries_per_member_notices() {
+    fn forget_output_round_trips() {
         let out = crate::mesh::MeshForgetOutput {
             peer_id: "ghost".into(),
             rows_removed: 3,
-            notified: vec![crate::mesh::MeshForgetNotice {
-                peer_id: "member-1".into(),
-                result: "notified".into(),
-            }],
         };
         let s = serde_json::to_string(&out).unwrap();
-        assert!(s.contains(r#""peerId":"ghost""#), "{s}");
-        assert!(s.contains(r#""rowsRemoved":3"#), "{s}");
-        assert!(s.contains(r#""result":"notified""#), "{s}");
+        assert_eq!(s, r#"{"peerId":"ghost","rowsRemoved":3}"#);
         let back: crate::mesh::MeshForgetOutput = serde_json::from_str(&s).unwrap();
-        assert_eq!(back.notified.len(), 1);
-        assert_eq!(back.notified[0].peer_id, "member-1");
+        assert_eq!(back.rows_removed, 3);
     }
 
     #[test]
@@ -2312,27 +2298,24 @@ mod tests {
         assert!(msg.contains("distinct addresses"), "got: {msg}");
     }
 
-    // ── forget: departed members are excluded from the fan-out ────────────────
+    // ── retire announce: departed members are excluded from the fan-out ──────
 
     #[tokio::test]
-    async fn forget_skips_departed_members_in_fanout() {
+    async fn announce_retired_identity_skips_departed_members() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            let target = utils::id::new();
+            let old = utils::id::new();
             let live = utils::id::new();
             let departed = utils::id::new();
             let conn = db::open_default().unwrap();
-            seed_peer(&conn, &target);
+            seed_peer(&conn, &old);
             seed_peer(&conn, &live);
             seed_peer(&conn, &departed);
             pdb::mark_peer_departed(&conn, &departed).unwrap();
             drop(conn);
 
-            let out = forget(&target).await.unwrap();
-            // Only the LIVE member is a fan-out recipient; the departed one and
-            // the target itself are excluded.
-            assert_eq!(out.notified.len(), 1, "only the live member is notified");
-            assert_eq!(out.notified[0].peer_id, live);
+            // The live member's dial is refused, so nothing acknowledges.
+            assert_eq!(announce_retired_identity(&old).await.unwrap(), 0);
         })
         .await;
     }

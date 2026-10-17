@@ -129,7 +129,7 @@ fn only_rows_of(id: &str, out: TelemetrySnapshots) -> anyhow::Result<TelemetrySn
 /// Per-host snapshot timeseries, newest-first. Latest snapshot is already on
 /// `system.list` (each member row enriches its `system` field from the same
 /// `host_status` table), so this verb is the timeseries tail behind it.
-#[orca_tool(domain = "system.telemetry", verb = "list")]
+#[orca_tool(domain = "system.telemetry", verb = "list", role = "read")]
 async fn system_telemetry_list(
     args: SystemTelemetryListArgs,
     ctx: &contract::ToolCtx,

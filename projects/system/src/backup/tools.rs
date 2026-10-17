@@ -151,7 +151,7 @@ pub enum BackupDetailOutput {
 /// with this daemon and the instances each advertises (empty before any provider
 /// registers); `view=targets` lists every registered target kind, which fit the
 /// current placement, and the targets backups currently fan out to.
-#[orca_tool(domain = "backup", verb = "detail")]
+#[orca_tool(domain = "backup", verb = "detail", role = "read")]
 async fn backup_detail(
     args: BackupDetailArgs,
     ctx: &ToolCtx,
@@ -404,7 +404,7 @@ pub struct BackupListOutput {
 
 /// List available backups, newest first — the set a restore selects from.
 /// Aggregates across every configured target (refreshing each first).
-#[orca_tool(domain = "backup", verb = "list")]
+#[orca_tool(domain = "backup", verb = "list", role = "read")]
 async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<BackupListOutput> {
     let local = list_locally(&args, ctx).await;
     if args.local_only {

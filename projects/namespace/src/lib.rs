@@ -236,7 +236,7 @@ async fn namespace_access_delete(
 }
 
 /// List the access grants on a namespace (owner only).
-#[orca_tool(domain = "namespace.access", verb = "list")]
+#[orca_tool(domain = "namespace.access", verb = "list", role = "read")]
 async fn namespace_access_list(
     args: NamespaceAccessListArgs,
     ctx: &contract::ToolCtx,

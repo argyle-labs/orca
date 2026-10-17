@@ -167,7 +167,7 @@ mod native_support {
 // ── Tools ────────────────────────────────────────────────────────────────────
 
 /// List schedule rows with their next firing time.
-#[orca_tool(domain = "schedule", verb = "list")]
+#[orca_tool(domain = "schedule", verb = "list", role = "read")]
 async fn schedule_list(
     args: ScheduleListArgs,
     _ctx: &contract::ToolCtx,
@@ -202,7 +202,7 @@ async fn schedule_list(
 
 /// Show per-job last-run status from the scheduler_runs history.
 /// `view=status` (the default and only view) reports the run history.
-#[orca_tool(domain = "schedule", verb = "detail")]
+#[orca_tool(domain = "schedule", verb = "detail", role = "read")]
 async fn schedule_status(
     args: ScheduleStatusArgs,
     _ctx: &contract::ToolCtx,

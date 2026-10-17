@@ -1085,7 +1085,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             }
 
             #[doc = #list_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "list")]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "list", role = "read")]
             async fn #list_fn(args: #list_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#list_output> {
                 let mut endpoints: ::std::vec::Vec<#entry_ident> = endpoint_db::list()?
                     .into_iter()
@@ -1126,7 +1126,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             pub struct #detail_output { pub endpoint: #entry_ident }
 
             #[doc = #detail_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "detail")]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "detail", role = "read")]
             async fn #detail_fn(args: #detail_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#detail_output> {
                 let row = endpoint_db::get(&args.name)?
                     .ok_or_else(|| #crate_path::runtime::missing_row_error(#plugin_str_lit, &args.name))?;

@@ -82,7 +82,7 @@ pub enum DbDetailOutput {
 /// pending-migration count; `view=stats` returns per-table storage cost (bytes +
 /// row count) from the SQLite `dbstat` virtual table — use it to find which table
 /// drives db file growth.
-#[orca_tool(domain = "db", verb = "detail")]
+#[orca_tool(domain = "db", verb = "detail", role = "admin")]
 async fn db_detail(args: DbDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbDetailOutput> {
     let conn = db::open_default()?;
     match args.view {

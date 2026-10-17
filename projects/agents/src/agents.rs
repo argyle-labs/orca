@@ -58,7 +58,7 @@ pub struct GetAgentOutput {
 // ── Native tool bodies ──────────────────────────────────────────────────────
 
 /// List all available orca agents with their names and descriptions.
-#[orca_tool(domain = "agent", verb = "list")]
+#[orca_tool(domain = "agent", verb = "list", role = "read")]
 async fn list_agents(
     args: ListAgentsArgs,
     _ctx: &contract::ToolCtx,
@@ -90,7 +90,7 @@ async fn list_agents(
 }
 
 /// Return the full system prompt for a named orca agent.
-#[orca_tool(domain = "agent", verb = "detail")]
+#[orca_tool(domain = "agent", verb = "detail", role = "read")]
 async fn get_agent(args: GetAgentArgs, ctx: &contract::ToolCtx) -> anyhow::Result<GetAgentOutput> {
     // Prefer the composed roster (embedded + external repos + plugin-supplied),
     // matching `agent.list`. Fall back to the profile-aware on-disk search for

@@ -134,7 +134,7 @@ mod native_support {
 // ── Tools ────────────────────────────────────────────────────────────────────
 
 /// List config rows. Optionally filter by noun and/or host_owner.
-#[orca_tool(domain = "config", verb = "list")]
+#[orca_tool(domain = "config", verb = "list", role = "read")]
 async fn config_list(
     args: ConfigListArgs,
     _ctx: &contract::ToolCtx,
@@ -158,7 +158,7 @@ async fn config_list(
 }
 
 /// Fetch a single config row by noun+name.
-#[orca_tool(domain = "config", verb = "detail")]
+#[orca_tool(domain = "config", verb = "detail", role = "read")]
 async fn config_get(
     args: ConfigGetArgs,
     _ctx: &contract::ToolCtx,

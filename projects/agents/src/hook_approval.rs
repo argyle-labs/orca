@@ -130,7 +130,7 @@ pub struct ApproveHookOutput {
 
 /// List every plugin-contributed hook with its hash and approval state.
 /// Unapproved hooks are never materialized into Claude settings.
-#[orca_tool(domain = "agent_hook", verb = "list")]
+#[orca_tool(domain = "agent_hook", verb = "list", role = "read")]
 async fn list_hooks(
     _args: ListHooksArgs,
     _ctx: &contract::ToolCtx,

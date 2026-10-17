@@ -61,7 +61,7 @@ pub struct AuthLoginOutput {
 }
 
 /// Snapshot every configured credential the host knows about (Anthropic key + OAuth tokens).
-#[orca_tool(domain = "auth.session", verb = "detail")]
+#[orca_tool(domain = "auth.session", verb = "detail", role = "admin")]
 async fn auth_session_detail(
     _args: AuthStatusArgs,
     _ctx: &contract::ToolCtx,
@@ -312,7 +312,7 @@ async fn auth_token_create(
 }
 
 /// List all REST/MCP bearer tokens registered on this host. Token hashes are not returned.
-#[orca_tool(domain = "auth.token", verb = "list")]
+#[orca_tool(domain = "auth.token", verb = "list", role = "admin")]
 async fn auth_token_list(
     args: TokenListArgs,
     _ctx: &contract::ToolCtx,

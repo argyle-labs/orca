@@ -243,7 +243,7 @@ fn scan_backwards(
 ///
 /// Missing log file → empty `lines` with the resolved path and
 /// `truncated=false` (a host may not have logged yet), never an error.
-#[orca_tool(domain = "system", verb = "logs")]
+#[orca_tool(domain = "system", verb = "logs", role = "read")]
 async fn system_logs(args: LogsArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
     let path = resolve_log_path();
 

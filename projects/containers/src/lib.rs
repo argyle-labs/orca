@@ -902,7 +902,7 @@ pub struct AdapterListError {
 /// Sorted by `(host, name)`. Per-adapter failures land in
 /// [`ContainersListOutput::adapter_errors`]; a single bad adapter never
 /// aborts the call.
-#[derive::orca_tool(domain = "container", verb = "list", crate = ::macro_runtime)]
+#[derive::orca_tool(domain = "container", verb = "list", role = "read", crate = ::macro_runtime)]
 async fn containers_list(
     args: ContainersListArgs,
     ctx: &contract::ToolCtx,
@@ -1171,7 +1171,7 @@ pub struct ContainersLogsOutput {
 /// the owning runtime adapter (docker via the engine API, lxc via the CT's own
 /// journal over `pct exec`). `remote_ok` is the default, so this works across
 /// the mesh through `mesh/exec`.
-#[derive::orca_tool(domain = "container", verb = "detail", crate = ::macro_runtime)]
+#[derive::orca_tool(domain = "container", verb = "detail", role = "read", crate = ::macro_runtime)]
 async fn container_detail(
     args: ContainerDetailArgs,
     ctx: &contract::ToolCtx,

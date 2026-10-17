@@ -41,7 +41,7 @@ pub struct SystemHistoryOutput {
 }
 
 /// Read a cursor-paginated window of the host's `system` metric history.
-#[orca_tool(domain = "system", verb = "history")]
+#[orca_tool(domain = "system", verb = "history", role = "read")]
 async fn system_history(
     args: SystemHistoryArgs,
     _ctx: &contract::ToolCtx,

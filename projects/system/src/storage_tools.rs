@@ -210,7 +210,7 @@ pub struct StorageListOutput {
 
 /// Every storage backend registered with this daemon, with the capabilities
 /// each advertises. Empty before any storage adapter has bootstrapped.
-#[orca_tool(domain = "storage", verb = "list")]
+#[orca_tool(domain = "storage", verb = "list", role = "read")]
 async fn storage_list(
     args: StorageListArgs,
     _ctx: &contract::ToolCtx,
@@ -368,7 +368,7 @@ async fn discover_live_shares(provider: Option<&str>) -> StorageSharesOutput {
 /// — with `live=true` — a live enumeration across registered backends. The two
 /// are distinct surfaces: the table is the authored source of truth; `live`
 /// reflects what each backend actually exposes right now.
-#[orca_tool(domain = "storage.share", verb = "list")]
+#[orca_tool(domain = "storage.share", verb = "list", role = "read")]
 async fn storage_share_list(
     args: StorageShareListArgs,
     _ctx: &contract::ToolCtx,
@@ -459,7 +459,7 @@ pub struct StorageReplicationDetailOutput {
 
 /// Detail for one replication relationship, folding in its observed
 /// [`ReplicationStatus`](storage::ReplicationStatus) resolved host-local on read.
-#[orca_tool(domain = "storage.replication", verb = "detail")]
+#[orca_tool(domain = "storage.replication", verb = "detail", role = "read")]
 async fn storage_replication_detail(
     args: StorageReplicationDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -1171,7 +1171,7 @@ pub struct StorageExportsOutput {
 /// rather than failing the whole call. Empty until a backend implements
 /// `list_exports` (nfs reading `/etc/exports` / `showmount -e`, unraid reading
 /// share config).
-#[orca_tool(domain = "storage", verb = "exports")]
+#[orca_tool(domain = "storage", verb = "exports", role = "read")]
 async fn storage_exports(
     args: StorageExportsArgs,
     _ctx: &contract::ToolCtx,
@@ -2100,7 +2100,7 @@ async fn authoritative_foreign_views(
 /// Liveness for a placement is host-LOCAL to its owner and never replicates, so
 /// this read gathers each foreign owner's own view live over the mesh (default) —
 /// an owner that can't be reached renders `Unknown` rather than a stale column.
-#[orca_tool(domain = "storage.mount", verb = "list")]
+#[orca_tool(domain = "storage.mount", verb = "list", role = "read")]
 async fn storage_mount_list(
     args: StorageMountListArgs,
     ctx: &contract::ToolCtx,
@@ -2154,7 +2154,7 @@ pub struct StorageMountDetailArgs {
 /// Liveness is host-LOCAL to the owner; when the placement targets another host
 /// this read fetches that owner's authoritative view live over the mesh (default).
 /// An unreached owner degrades to `Unknown` rather than reporting a stale column.
-#[orca_tool(domain = "storage.mount", verb = "detail")]
+#[orca_tool(domain = "storage.mount", verb = "detail", role = "read")]
 async fn storage_mount_detail(
     args: StorageMountDetailArgs,
     ctx: &contract::ToolCtx,
@@ -2384,7 +2384,7 @@ pub struct StorageDetailArgs {
 /// unknown or does not advertise the `usage` capability. Object stores that
 /// cannot report usage return a documented stub from the backend — this view
 /// surfaces whatever the backend implements without special-casing any kind.
-#[orca_tool(domain = "storage", verb = "detail")]
+#[orca_tool(domain = "storage", verb = "detail", role = "read")]
 async fn storage_detail(
     args: StorageDetailArgs,
     _ctx: &contract::ToolCtx,

@@ -104,7 +104,7 @@ pub struct ModelListOutput {
 }
 
 /// List installed models (filter by provider / enabled) — THIN + paginated.
-#[orca_tool(domain = "model", verb = "list")]
+#[orca_tool(domain = "model", verb = "list", role = "read")]
 async fn model_list(
     args: ModelListArgs,
     _ctx: &contract::ToolCtx,
@@ -146,7 +146,7 @@ pub struct ModelDetailArgs {
 }
 
 /// Show one installed model.
-#[orca_tool(domain = "model", verb = "detail")]
+#[orca_tool(domain = "model", verb = "detail", role = "read")]
 async fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
     let conn = db::open_default()?;
     let row = db::models::get(&conn, &args.id)?

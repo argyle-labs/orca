@@ -94,7 +94,7 @@ pub struct PluginListOutput {
     pub plugins: Vec<PluginRow>,
 }
 
-#[orca_tool(domain = "plugin.data", verb = "list")]
+#[orca_tool(domain = "plugin.data", verb = "list", role = "read")]
 async fn plugin_list(
     args: PluginListArgs,
     _ctx: &contract::ToolCtx,
@@ -137,7 +137,7 @@ pub struct PluginDetailOutput {
     pub data_value: Option<sj::Value>,
 }
 
-#[orca_tool(domain = "plugin.data", verb = "detail")]
+#[orca_tool(domain = "plugin.data", verb = "detail", role = "admin")]
 async fn plugin_detail(
     args: PluginDetailArgs,
     _ctx: &contract::ToolCtx,

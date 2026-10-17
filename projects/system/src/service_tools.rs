@@ -55,7 +55,7 @@ pub struct ServiceListOutput {
 
 /// Every service backend registered with this daemon, with the runtimes and
 /// lifecycle capabilities each advertises. Empty before any service plugin loads.
-#[orca_tool(domain = "service", verb = "list")]
+#[orca_tool(domain = "service", verb = "list", role = "read")]
 async fn service_list(
     args: ServiceListArgs,
     _ctx: &contract::ToolCtx,
@@ -388,7 +388,7 @@ pub struct ServiceDetailArgs {
 }
 
 /// Detail for a service instance. `view=status` returns health/diagnostics.
-#[orca_tool(domain = "service", verb = "detail")]
+#[orca_tool(domain = "service", verb = "detail", role = "read")]
 async fn service_detail(
     args: ServiceDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -508,7 +508,7 @@ async fn probe(
 /// provider using the endpoint given on the call. This is an explicit on-demand
 /// aggregate — not a cached poll, and never wired into
 /// `service.list`/`containers.list`/`system.list` hot reads.
-#[orca_tool(domain = "service", verb = "health")]
+#[orca_tool(domain = "service", verb = "health", role = "read")]
 async fn service_health(
     args: ServiceHealthArgs,
     _ctx: &contract::ToolCtx,

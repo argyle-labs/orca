@@ -378,3 +378,55 @@ fn every_dry_run_aware_tool_neutralizes_its_forwarded_args() {
         );
     }
 }
+
+/// `any` tools run for a paired peer with no caller over `mesh/exec`, so the
+/// role is reserved for non-sensitive metadata. A new `any` tool must be added
+/// here deliberately.
+const PUBLIC_ANY_TOOLS: &[&str] = &[
+    "auth.login",
+    "host.info",
+    "namespace.detail",
+    "namespace.list",
+    "plugin.detail",
+    "plugin.list",
+    "plugin.serve_asset",
+    "schema.detail",
+    "schema.list",
+    "spec.detail",
+    "spec.list",
+    "system.detail",
+    "system.health",
+    "system.list",
+    "system.serve_release",
+    "system.topology",
+    "system.update.status",
+];
+
+#[test]
+fn any_role_is_reserved_for_public_metadata() {
+    let open: Vec<&str> = dispatch::role_table()
+        .into_iter()
+        .filter(|(_, role)| *role == "any")
+        .map(|(name, _)| name)
+        .filter(|name| !PUBLIC_ANY_TOOLS.contains(name))
+        .collect();
+    assert!(open.is_empty(), "role=any on non-public tools: {open:?}");
+}
+
+#[test]
+fn credential_token_log_and_config_reads_need_a_role() {
+    for (tool, role) in [
+        ("auth.token.list", "admin"),
+        ("auth.session.detail", "admin"),
+        ("pki.list", "admin"),
+        ("db.detail", "admin"),
+        ("plugin.data.detail", "admin"),
+        ("media.detail", "admin"),
+        ("config.detail", "read"),
+        ("config.list", "read"),
+        ("system.logs", "read"),
+        ("plugin.data.list", "read"),
+    ] {
+        assert_eq!(dispatch::required_role(tool), Some(role), "{tool}");
+    }
+}

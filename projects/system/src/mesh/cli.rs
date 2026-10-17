@@ -735,9 +735,7 @@ pub async fn cmd_mesh_trust(peer_id: &str, on: bool) -> Result<()> {
     Ok(())
 }
 
-async fn replicate_ca_key_if_needed(peer: &pdb::PeerRow) -> Result<()> {
-    let pki_d = pki_dir();
-    let i_have_key = utils::pki::has_mesh_ca_key(&pki_d);
+async fn peer_holds_ca_key(peer: &pdb::PeerRow) -> Result<bool> {
     let resp = call_peer(
         &peer.peer_id,
         &peer.peer_addr,
@@ -746,10 +744,16 @@ async fn replicate_ca_key_if_needed(peer: &pdb::PeerRow) -> Result<()> {
         serde_json::json!({}),
     )
     .await?;
-    let peer_has_key = resp
+    Ok(resp
         .get("has_key")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(false))
+}
+
+async fn replicate_ca_key_if_needed(peer: &pdb::PeerRow) -> Result<()> {
+    let pki_d = pki_dir();
+    let i_have_key = utils::pki::has_mesh_ca_key(&pki_d);
+    let peer_has_key = peer_holds_ca_key(peer).await?;
     if i_have_key && !peer_has_key {
         let (cert_pem, key_pem) = utils::pki::export_mesh_ca_keypair(&pki_d)?;
         call_peer(
@@ -882,7 +886,9 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
         overlap_days
     );
 
-    // Replicate to every mutual-secure peer that has the CA key.
+    // Replicate only to mutual-secure peers that already hold the CA key. A
+    // keyless peer does not learn the new CA cert here; that needs the signed
+    // rotation record (#946).
     let cur_cert = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?;
     let cur_key = std::fs::read_to_string(utils::pki::mesh_ca_key_path(&pki_d))?;
     let prev_cert = std::fs::read_to_string(utils::pki::mesh_ca_previous_cert_path(&pki_d))?;
@@ -891,6 +897,17 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
     for p in peers {
         if p.departed_at.is_some() || !p.local_secure || !p.peer_secure {
             continue;
+        }
+        match peer_holds_ca_key(&p).await {
+            Ok(true) => {}
+            Ok(false) => {
+                println!("  - skipped {} (does not hold the CA key)", p.peer_id);
+                continue;
+            }
+            Err(e) => {
+                println!("  ! could not query {} for the CA key ({e})", p.peer_id);
+                continue;
+            }
         }
         let params = serde_json::json!({
             "current_cert_pem": cur_cert,

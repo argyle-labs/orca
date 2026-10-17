@@ -57,7 +57,7 @@ pub struct SystemInfoDetailArgs {
 /// interfaces, GPUs, filesystem capacity, and the metrics history ring. Pass
 /// `chartWidth`+`chartHeight` to additionally get SVG-projected metric charts.
 /// On-demand and peer-dispatchable — never embedded in the mesh roster.
-#[orca_tool(domain = "system.info", verb = "detail")]
+#[orca_tool(domain = "system.info", verb = "detail", role = "read")]
 async fn system_info_detail(
     args: SystemInfoDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -101,7 +101,7 @@ pub struct SystemInfoClaimsArgs {
 /// Cursor-paginated list of the topology claims this host reports — the one
 /// list on the fat host snapshot that grows with hosted VMs/containers.
 /// Mirrors `system.list` / `containers.list`.
-#[orca_tool(domain = "system.info.claims", verb = "list")]
+#[orca_tool(domain = "system.info.claims", verb = "list", role = "read")]
 async fn system_info_claims_list(
     args: SystemInfoClaimsArgs,
     _ctx: &contract::ToolCtx,

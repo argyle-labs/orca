@@ -1086,22 +1086,10 @@ pub struct MeshUnpinOutput {
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct MeshForgetNotice {
-    /// A live member we asked to forget the target.
-    pub peer_id: String,
-    /// `"notified"` or `"warn: <err>"`.
-    pub result: String,
-}
-
-#[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct MeshForgetOutput {
     pub peer_id: String,
     /// Rows deleted on THIS host across mesh_peers/mesh_trust/mesh_discovery/offers.
     pub rows_removed: u32,
-    /// Per-member fan-out result.
-    pub notified: Vec<MeshForgetNotice>,
 }
 
 // ── mesh.cancel_offer ─────────────────────────────────────────────────────────
@@ -1656,8 +1644,8 @@ async fn mesh_update(
 ///   - `leave`  — voluntary self exit: notify every paired peer, then drop all
 ///     `mesh_peers` + `mesh_trust` rows on this host. LOCAL-ONLY: rejected for
 ///     remote callers by the mesh listener.
-///   - `forget` — hard-delete a stale/orphan `peer_id` here AND fan a one-way
-///     forget notice to every live member (needs `id`).
+///   - `forget` — hard-delete a stale/orphan `peer_id` on this host and write
+///     its replicated forget-tombstone (needs `id`).
 #[orca_tool(domain = "system.mesh", verb = "delete", role = "admin")]
 async fn mesh_delete(
     args: MeshDeleteArgs,
@@ -4795,7 +4783,6 @@ mod handler_dispatch_tests {
                 MeshDeleteOutput::Forget(f) => {
                     assert_eq!(f.peer_id, GHOST);
                     assert_eq!(f.rows_removed, 0);
-                    assert!(f.notified.is_empty());
                 }
                 _ => panic!("expected Forget variant"),
             }

@@ -227,7 +227,7 @@ pub struct NotifyListOutput {
 }
 
 /// List dismissable notifications, newest first. Filters are ANDed.
-#[orca_tool(domain = "notify", verb = "list")]
+#[orca_tool(domain = "notify", verb = "list", role = "read")]
 async fn notify_list(
     args: NotifyListArgs,
     _ctx: &contract::ToolCtx,

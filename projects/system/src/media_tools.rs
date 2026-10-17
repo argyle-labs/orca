@@ -86,7 +86,7 @@ pub struct MediaListOutput {
 
 /// Every registered media provider (app × media-type × role) and its
 /// capabilities. Empty before any media plugin has bootstrapped.
-#[orca_tool(domain = "media", verb = "list")]
+#[orca_tool(domain = "media", verb = "list", role = "read")]
 async fn media_list(
     args: MediaListArgs,
     _ctx: &contract::ToolCtx,
@@ -178,7 +178,7 @@ pub struct MediaDetailOutput {
 /// per-user credentials to set up a device.
 /// `media detail --media-type audiobooks --user skey` returns skey's username +
 /// URL for Audiobookshelf alongside the acquirers that feed it.
-#[orca_tool(domain = "media", verb = "detail")]
+#[orca_tool(domain = "media", verb = "detail", role = "admin")]
 async fn media_detail(
     args: MediaDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -314,7 +314,7 @@ async fn gather_units(want_type: Option<MediaType>) -> (Vec<MediaUnit>, Vec<Medi
 /// variants (resolutions/formats/subtitle tracks), its file locations, every way
 /// it is served (app stream and/or raw file over SMB/NFS) and who actually got
 /// and holds it into a single holistic object.
-#[orca_tool(domain = "media.unit", verb = "list")]
+#[orca_tool(domain = "media.unit", verb = "list", role = "read")]
 async fn media_unit_list(
     args: MediaUnitListArgs,
     _ctx: &contract::ToolCtx,
@@ -365,7 +365,7 @@ pub struct MediaUnitDetailOutput {
 /// One managed media UNIT addressed by external id, carrying its own resolved
 /// `downloadedBy` / `servedBy` — the concrete fact ("where did THIS book come
 /// from, where can I play it"), which the type-level relation cannot answer.
-#[orca_tool(domain = "media.unit", verb = "detail")]
+#[orca_tool(domain = "media.unit", verb = "detail", role = "read")]
 async fn media_unit_detail(
     args: MediaUnitDetailArgs,
     _ctx: &contract::ToolCtx,

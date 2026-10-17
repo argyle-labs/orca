@@ -165,7 +165,7 @@ async fn dispatch(request: Request, peer_cn: &str, peer_addr: std::net::SocketAd
             Ok(r) => value_response(id, &r),
             Err(e) => Response::err(id, exec_error_object(&e)),
         },
-        MESH_REPLICATE_EXPORT_METHOD => match handle_replicate_export() {
+        MESH_REPLICATE_EXPORT_METHOD => match handle_replicate_export(peer_cn) {
             Ok(env) => value_response(id, &env),
             Err(e) => Response::err(id, ErrorObject::internal(&format!("{e:#}"))),
         },
@@ -278,9 +278,10 @@ fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
     Ok(())
 }
 
-/// Handle `mesh/peer-forget`: a peer retiring its own identity from our roster.
-/// Forgetting any other peer is a local admin action; a remote peer may only
-/// name itself, and never this host.
+/// Handle `mesh/peer-forget`: a peer retiring its own identity from our roster,
+/// either its current id or a superseded one pinned to the same bootstrap key.
+/// Forgetting any other peer is a local admin action, and this host is never
+/// forgotten.
 fn handle_peer_forget(peer_cn: &str, request: Request) -> Result<u32> {
     #[derive(serde::Deserialize)]
     struct ForgetParams {
@@ -290,8 +291,16 @@ fn handle_peer_forget(peer_cn: &str, request: Request) -> Result<u32> {
         Some(v) => serde_json::from_value(v).context("parse mesh/peer-forget params")?,
         None => anyhow::bail!("mesh/peer-forget requires params"),
     };
-    check_peer_forget(peer_cn, &params.peer_id, crate::host_identity::machine_id())?;
-    let removed = db::pool::with_pooled_or_open(|conn| pdb::forget_peer(conn, &params.peer_id))?;
+    let removed = db::pool::with_pooled_or_open(|conn| {
+        check_peer_forget(
+            peer_cn,
+            &params.peer_id,
+            crate::host_identity::machine_id(),
+            pdb::pinned_pubkey_fp(conn, peer_cn)?.as_deref(),
+            pdb::pinned_pubkey_fp(conn, &params.peer_id)?.as_deref(),
+        )?;
+        pdb::forget_peer(conn, &params.peer_id)
+    })?;
     crate::mesh::peer_info::remove(&params.peer_id);
     tracing::info!(
         "[mesh] peer {peer_cn} asked us to forget {} ({removed} rows removed)",
@@ -300,13 +309,20 @@ fn handle_peer_forget(peer_cn: &str, request: Request) -> Result<u32> {
     Ok(removed)
 }
 
-fn check_peer_forget(peer_cn: &str, target: &str, own_id: &str) -> Result<()> {
+fn check_peer_forget(
+    peer_cn: &str,
+    target: &str,
+    own_id: &str,
+    sender_fp: Option<&str>,
+    target_fp: Option<&str>,
+) -> Result<()> {
     anyhow::ensure!(
         target != own_id,
         "mesh/peer-forget refused: a peer cannot make this host forget itself"
     );
+    let same_key = matches!((sender_fp, target_fp), (Some(a), Some(b)) if a == b);
     anyhow::ensure!(
-        target == peer_cn,
+        target == peer_cn || same_key,
         "mesh/peer-forget refused: peer {peer_cn} may only retire itself, not {target}"
     );
     Ok(())
@@ -680,9 +696,63 @@ fn handle_replicate_roots() -> Result<ReplicateRootsResult> {
     Ok(ReplicateRootsResult { roots })
 }
 
-fn handle_replicate_export() -> Result<utils::pki::SignedEnvelope> {
+const EXPORT_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const EXPORT_MAX_PER_WINDOW: usize = 10;
+const EXPORT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Sliding-window count of `mesh/replicate-export` calls per peer.
+#[derive(Default)]
+struct ExportLimiter {
+    hits: std::collections::HashMap<String, std::collections::VecDeque<std::time::Instant>>,
+}
+
+impl ExportLimiter {
+    fn allow(&mut self, peer: &str, now: std::time::Instant) -> bool {
+        self.hits.retain(|_, q| {
+            q.back()
+                .is_some_and(|t| now.duration_since(*t) < EXPORT_WINDOW)
+        });
+        let q = self.hits.entry(peer.to_string()).or_default();
+        while q
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= EXPORT_WINDOW)
+        {
+            q.pop_front();
+        }
+        if q.len() >= EXPORT_MAX_PER_WINDOW {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+}
+
+static EXPORT_LIMITER: std::sync::Mutex<Option<ExportLimiter>> = std::sync::Mutex::new(None);
+static EXPORT_CACHE: std::sync::Mutex<Option<(std::time::Instant, utils::pki::SignedEnvelope)>> =
+    std::sync::Mutex::new(None);
+
+fn handle_replicate_export(peer_cn: &str) -> Result<utils::pki::SignedEnvelope> {
+    let now = std::time::Instant::now();
+    let allowed = EXPORT_LIMITER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(ExportLimiter::default)
+        .allow(peer_cn, now);
+    anyhow::ensure!(
+        allowed,
+        "mesh/replicate-export refused: peer {peer_cn} exceeded {EXPORT_MAX_PER_WINDOW} exports per {}s",
+        EXPORT_WINDOW.as_secs()
+    );
+    let mut cache = EXPORT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, env)) = cache.as_ref()
+        && now.duration_since(*at) < EXPORT_CACHE_TTL
+    {
+        return Ok(env.clone());
+    }
     let entities = db::pool::with_pooled_or_open(db::replicate::export_all)?;
-    crate::mesh::transport::sign_bundle(entities)
+    let env = crate::mesh::transport::sign_bundle(entities)?;
+    *cache = Some((now, env.clone()));
+    Ok(env)
 }
 
 /// Handle `mesh/replicate-push`: caller (the writer) sent us a signed bundle.
@@ -1885,9 +1955,23 @@ mod tests {
     #[test]
     fn peer_forget_never_forgets_the_local_host() {
         let own = "0190a000-0000-7000-8000-000000000001";
-        let err = check_peer_forget(own, own, own).unwrap_err();
+        let err = check_peer_forget(own, own, own, Some("fp"), Some("fp")).unwrap_err();
         assert!(err.to_string().contains("forget itself"), "got: {err}");
-        assert!(check_peer_forget("peer-a", "peer-a", own).is_ok());
+        assert!(check_peer_forget("peer-a", "peer-a", own, None, None).is_ok());
+    }
+
+    #[test]
+    fn peer_forget_accepts_a_superseded_identity_on_the_same_key_only() {
+        let own = "0190a000-0000-7000-8000-000000000001";
+        assert!(check_peer_forget("new-id", "old-id", own, Some("fp-a"), Some("fp-a")).is_ok());
+        for (s, t) in [
+            (Some("fp-a"), Some("fp-b")),
+            (None, None),
+            (Some("fp-a"), None),
+        ] {
+            let err = check_peer_forget("new-id", "old-id", own, s, t).unwrap_err();
+            assert!(err.to_string().contains("only retire itself"), "got: {err}");
+        }
     }
 
     #[test]
@@ -2220,5 +2304,41 @@ mod tests {
         assert!(role_satisfies("read", "read"));
         assert!(!role_satisfies("member", "read"));
         assert!(!role_satisfies("any", "read"));
+    }
+
+    #[test]
+    fn export_limiter_caps_each_peer_per_window() {
+        let mut l = ExportLimiter::default();
+        let t0 = std::time::Instant::now();
+        for _ in 0..EXPORT_MAX_PER_WINDOW {
+            assert!(l.allow("peer-a", t0));
+        }
+        assert!(!l.allow("peer-a", t0), "over the cap within the window");
+        assert!(l.allow("peer-b", t0), "limits are per peer");
+        assert!(l.allow("peer-a", t0 + EXPORT_WINDOW), "window slides");
+    }
+
+    #[test]
+    fn sensitive_reads_are_refused_over_mesh_without_a_caller() {
+        with_db(async {
+            for (tool, role) in [
+                ("db.detail", "admin"),
+                ("media.detail", "admin"),
+                ("config.detail", "read"),
+                ("config.list", "read"),
+                ("system.logs", "read"),
+                ("system.certs.list", "read"),
+            ] {
+                assert_eq!(dispatch::tool_roles::known_role(tool), Some(role), "{tool}");
+                let params = serde_json::json!({ "tool": tool, "args": {} });
+                let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
+                    .await
+                    .unwrap_err();
+                assert!(
+                    err.to_string().contains("no signed caller"),
+                    "{tool}: {err}"
+                );
+            }
+        });
     }
 }

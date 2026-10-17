@@ -21,7 +21,7 @@ pub struct SystemCertsListArgs {}
 /// Mesh cert inventory + trust/secrets status for the host this runs on. Pure
 /// filesystem read of the PKI dir, plus the DB-backed `self_secure` flag layered
 /// on top.
-#[orca_tool(domain = "system.certs", verb = "list")]
+#[orca_tool(domain = "system.certs", verb = "list", role = "read")]
 async fn system_certs_list(
     _args: SystemCertsListArgs,
     ctx: &contract::ToolCtx,

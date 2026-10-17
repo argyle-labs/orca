@@ -135,7 +135,7 @@ async fn pki_create(
 }
 
 /// List all issued plugin certs.
-#[orca_tool(domain = "pki", verb = "list")]
+#[orca_tool(domain = "pki", verb = "list", role = "admin")]
 async fn pki_list(args: PkiListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PkiListOutput> {
     let dir = pki_dir();
     let mut ids = sdk_pki::list_plugins(&dir);

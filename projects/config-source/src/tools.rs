@@ -103,7 +103,7 @@ pub struct NotImplementedOutput {
 
 /// Report ConfigSource readiness: daemon liveness, checkout presence, and the
 /// repo-vs-live row counts. Read-only; never touches the store.
-#[orca_tool(domain = "config.source", verb = "status")]
+#[orca_tool(domain = "config.source", verb = "status", role = "read")]
 async fn config_source_status(
     args: StatusArgs,
     _ctx: &contract::ToolCtx,
@@ -145,7 +145,7 @@ async fn config_source_status(
 /// its live noun schema (Draft 2020-12), and diff against the live config store.
 /// Returns `{to_add, to_change, to_delete, schema_invalid}`. Mutates NOTHING —
 /// deletes are reported, never executed.
-#[orca_tool(domain = "config.source", verb = "diff")]
+#[orca_tool(domain = "config.source", verb = "diff", role = "read")]
 async fn config_source_diff(
     args: DiffArgs,
     _ctx: &contract::ToolCtx,
