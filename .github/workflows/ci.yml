@@ -36,7 +36,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Build
-        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        uses: argyle-labs/.github/.github/actions/job-rust-build@v1
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           features: ""
@@ -59,7 +59,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Test
-        uses: argyle-labs/.github/.github/actions/job-rust-test@main
+        uses: argyle-labs/.github/.github/actions/job-rust-test@v1
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           force: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
@@ -79,7 +79,7 @@ jobs:
       ORCA_FORBIDDEN_IP_PATTERNS: ${{ secrets.FORBIDDEN_IP_PATTERNS }}
     steps:
       - name: Lint
-        uses: argyle-labs/.github/.github/actions/job-rust-lint@main
+        uses: argyle-labs/.github/.github/actions/job-rust-lint@v1
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           features: ""
