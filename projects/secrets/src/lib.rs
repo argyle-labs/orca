@@ -65,25 +65,41 @@ pub fn get(conn: &Connection, name: &str) -> Result<Option<SecretRecord>> {
     }
 }
 
-/// Mesh storage gate. Refuses secret writes when this host has joined a
-/// mesh but is not flagged secure (mesh_self.self_secure = 0). Hosts that
-/// have never run `orca system join` (no mesh_self row) bypass
-/// the gate so non-mesh workflows still work.
-fn ensure_self_secure(conn: &Connection) -> Result<()> {
+fn ensure_may_hold(conn: &Connection, name: &str) -> Result<()> {
     use rusqlite::OptionalExtension;
-    let v: Option<i64> = conn
-        .query_row("SELECT self_secure FROM mesh_self WHERE id = 1", [], |r| {
+    let tier: Option<i64> = conn
+        .query_row("SELECT secure FROM mesh_self WHERE id = 1", [], |r| {
             r.get(0)
         })
         .optional()?;
-    match v {
-        None => Ok(()), // host hasn't joined a mesh — no gating
-        Some(1) => Ok(()),
+    match tier {
+        None | Some(1) => Ok(()),
+        Some(_) if owned_by_this_member(conn, name)? => Ok(()),
         Some(_) => anyhow::bail!(
-            "secrets storage disabled on this host — run \
-             `orca system mesh update --action settings --self-secure true` to enable"
+            "secret '{name}' is not owned by this member: an insecure member holds only \
+             secrets for plugins installed on it; promote it to secure from a secure member \
+             (`orca --peer <this-member> system mesh update --action settings --secure true`) \
+             to hold other members' secrets"
         ),
     }
+}
+
+fn owned_by_this_member(conn: &Connection, name: &str) -> Result<bool> {
+    use rusqlite::OptionalExtension;
+    let Some((plugin, rest)) = name.split_once('.') else {
+        return Ok(false);
+    };
+    if rest.is_empty() || !valid_principal(plugin) {
+        return Ok(false);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM plugins WHERE id = ?1",
+            rusqlite::params![plugin],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
 }
 
 /// Upsert a metadata row. Returns true if the row was created, false on update.
@@ -94,7 +110,7 @@ pub fn upsert(
     ref_path: &str,
     description: Option<&str>,
 ) -> Result<bool> {
-    ensure_self_secure(conn)?;
+    ensure_may_hold(conn, name)?;
     let existed = conn
         .query_row(
             "SELECT 1 FROM secrets WHERE name = ?1",
@@ -150,7 +166,7 @@ pub fn read_inline_value(conn: &Connection, name: &str) -> Result<Option<String>
 /// Store the inline value for `name`. The metadata row should already exist
 /// (caller `upsert`s first).
 pub fn write_inline_value(conn: &Connection, name: &str, value: &str) -> Result<()> {
-    ensure_self_secure(conn)?;
+    ensure_may_hold(conn, name)?;
     settings::secret_set(conn, name, value)
 }
 
@@ -479,6 +495,80 @@ pub fn exec_secret_op_pooled(
 mod tests {
     use super::*;
     use db::testing::test_conn;
+
+    fn join_with_tier(conn: &Connection, secure: bool) {
+        conn.execute(
+            "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, ?1, 0)",
+            rusqlite::params![secure as i64],
+        )
+        .unwrap();
+    }
+
+    fn install_plugin(conn: &Connection, id: &str) {
+        conn.execute(
+            "INSERT INTO plugins (id, manifest_path) VALUES (?1, '/x')",
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn insecure_member_holds_and_resolves_its_own_plugins_secrets() {
+        let conn = test_conn();
+        join_with_tier(&conn, false);
+        install_plugin(&conn, "opnsense");
+        upsert(&conn, "opnsense.opnsense.api_key", "inline", "", None).unwrap();
+        write_inline_value(&conn, "opnsense.opnsense.api_key", "k").unwrap();
+        let reply = exec_secret_op(
+            &conn,
+            &Principal::Plugin("opnsense".into()),
+            &plugin_abi::SecretOp::Get {
+                name: "opnsense.opnsense.api_key".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(reply.value.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn insecure_member_refuses_secrets_that_are_not_its_own() {
+        let conn = test_conn();
+        join_with_tier(&conn, false);
+        install_plugin(&conn, "opnsense");
+        for name in [
+            "proxmox.delta.api_token",
+            "orca.github_token",
+            "opnsense",
+            "opnsense.",
+            "Opnsense.main.key",
+        ] {
+            let err = upsert(&conn, name, "inline", "", None)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("not owned by this member"), "{name}: {err}");
+            assert!(write_inline_value(&conn, name, "v").is_err(), "{name}");
+        }
+        assert!(get(&conn, "proxmox.delta.api_token").unwrap().is_none());
+        assert!(
+            read_inline_value(&conn, "proxmox.delta.api_token")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn secure_member_holds_other_members_secrets() {
+        let conn = test_conn();
+        join_with_tier(&conn, true);
+        upsert(&conn, "proxmox.delta.api_token", "inline", "", None).unwrap();
+        write_inline_value(&conn, "proxmox.delta.api_token", "t").unwrap();
+        assert_eq!(
+            read_inline_value(&conn, "proxmox.delta.api_token")
+                .unwrap()
+                .as_deref(),
+            Some("t")
+        );
+    }
 
     #[test]
     fn checked_grant_allows_holder_read_until_revoked() {
