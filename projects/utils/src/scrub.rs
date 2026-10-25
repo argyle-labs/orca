@@ -153,6 +153,7 @@ mod text {
             // Generic quoted JSON pairs, built from the SHARED keyword list so
             // the text and structured scrubbers can never drift apart.
             Regex::new(&json_field_pattern()).unwrap(),
+            Regex::new(&query_param_pattern()).unwrap(),
         ]
     });
 
@@ -160,13 +161,21 @@ mod text {
     /// from the shared list — exact names anchored by the surrounding quotes,
     /// fragments allowed to sit inside a longer name (`apiKey`, `tokenSecret`).
     fn json_field_pattern() -> String {
+        format!(r#"(?i)("(?:{})"\s*:\s*)"[^"]*""#, key_alternation())
+    }
+
+    fn query_param_pattern() -> String {
+        format!(r#"(?i)([?&](?:{})=)[^&#\s"']+"#, key_alternation())
+    }
+
+    fn key_alternation() -> String {
         let mut alts: Vec<String> = SENSITIVE_EXACT.iter().map(|k| sep_tolerant(k)).collect();
         alts.extend(
             SENSITIVE_FRAGMENTS
                 .iter()
                 .map(|f| format!(r"[a-z0-9_.\-]*{}[a-z0-9_.\-]*", sep_tolerant(f))),
         );
-        format!(r#"(?i)("(?:{})"\s*:\s*)"[^"]*""#, alts.join("|"))
+        alts.join("|")
     }
 
     /// Allow an optional separator between every character, so ONE list entry
@@ -341,5 +350,13 @@ mod tests {
         let out = scrub_line(line);
         assert!(!out.contains("CANARY"), "{out}");
         assert!(out.contains("keepme"), "control field was redacted: {out}");
+    }
+
+    #[cfg(feature = "scrub_text")]
+    #[test]
+    fn text_scrub_redacts_sensitive_query_params() {
+        let out = scrub_line("GET https://h/api?page=2&access_token=CANARY&x=1 failed");
+        assert!(!out.contains("CANARY"), "{out}");
+        assert!(out.contains("page=2") && out.contains("&x=1"), "{out}");
     }
 }

@@ -594,19 +594,13 @@ fn exec_error_object(e: &anyhow::Error) -> ErrorObject {
         } else {
             -32603
         },
-        message: oe.message.clone(),
+        message: utils::scrub::scrub_line(&oe.message).into_owned(),
         data: Some(serde_json::json!({ "kind": oe.kind, "code": oe.code })),
     }
 }
 
 fn relayed_tool_error(tool: &str, e: anyhow::Error) -> anyhow::Error {
-    let e = e.context(format!("dispatch mesh-relayed tool '{tool}'"));
-    if e.chain()
-        .any(|c| c.downcast_ref::<contract::OrcaError>().is_some())
-    {
-        return e;
-    }
-    anyhow::Error::new(PeerRefusal(format!("{e:#}")))
+    e.context(format!("dispatch mesh-relayed tool '{tool}'"))
 }
 
 /// Handle `mesh/exec`: dispatch an allowlisted local tool on this peer's behalf.
@@ -929,23 +923,58 @@ mod tests {
     }
 
     #[test]
-    fn a_relayed_tool_failure_reaches_the_caller_verbatim() {
+    fn a_classified_relayed_tool_failure_reaches_the_caller() {
         let e = relayed_tool_error(
             "container.exec",
-            anyhow::anyhow!(
-                "exec in syncthing refused: the container is not part of a registered stack"
-            ),
+            anyhow::Error::from(contract::OrcaError::forbidden(
+                "exec in syncthing refused: the container is not part of a registered stack",
+            )),
         );
-        assert_eq!(
-            exec_error_object(&e).message,
-            "internal error: dispatch mesh-relayed tool 'container.exec': exec in syncthing refused: \
-             the container is not part of a registered stack"
+        assert!(
+            exec_error_object(&e)
+                .message
+                .contains("the container is not part of a registered stack")
         );
         let invalid = relayed_tool_error(
             "t",
             anyhow::Error::from(contract::OrcaError::invalid("invalid args for t: id: bad")),
         );
         assert_eq!(exec_error_object(&invalid).code, -32602);
+    }
+
+    #[test]
+    fn an_unclassified_relayed_tool_failure_stays_generic() {
+        let io = std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "open /var/lib/orca/pki/ca.key.pem",
+        );
+        let e = relayed_tool_error(
+            "stack.update",
+            anyhow::Error::from(io).context("backup to /mnt/user/backups/stack.tar"),
+        );
+        let obj = exec_error_object(&e);
+        assert_eq!(obj.message, "internal error: mesh/exec failed");
+        assert!(!obj.message.contains("/var"), "got: {}", obj.message);
+
+        let url = relayed_tool_error(
+            "system.list",
+            anyhow::anyhow!("GET https://gitea.local/api?token=s3cr3tvalue failed"),
+        );
+        let obj = exec_error_object(&url);
+        assert!(!obj.message.contains("s3cr3tvalue"), "got: {}", obj.message);
+        assert_eq!(obj.message, "internal error: mesh/exec failed");
+    }
+
+    #[test]
+    fn a_classified_relayed_message_is_scrubbed() {
+        let e = relayed_tool_error(
+            "system.list",
+            anyhow::Error::from(contract::OrcaError::unavailable(
+                "GET https://gitea.local/api?token=s3cr3tvalue failed",
+            )),
+        );
+        let obj = exec_error_object(&e);
+        assert!(!obj.message.contains("s3cr3tvalue"), "got: {}", obj.message);
     }
 
     #[test]
