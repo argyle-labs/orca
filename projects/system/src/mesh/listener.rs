@@ -599,6 +599,16 @@ fn exec_error_object(e: &anyhow::Error) -> ErrorObject {
     }
 }
 
+fn relayed_tool_error(tool: &str, e: anyhow::Error) -> anyhow::Error {
+    let e = e.context(format!("dispatch mesh-relayed tool '{tool}'"));
+    if e.chain()
+        .any(|c| c.downcast_ref::<contract::OrcaError>().is_some())
+    {
+        return e;
+    }
+    anyhow::Error::new(PeerRefusal(format!("{e:#}")))
+}
+
 /// Handle `mesh/exec`: dispatch an allowlisted local tool on this peer's behalf.
 /// The mesh mTLS chain proves the caller is a paired peer; the REMOTE_OK
 /// allowlist guards which tools are reachable, and role-gated tools require a
@@ -649,7 +659,7 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         caller,
     )
     .await
-    .with_context(|| format!("dispatch mesh-relayed tool '{}'", params.tool))?;
+    .map_err(|e| relayed_tool_error(&params.tool, e))?;
 
     Ok(MeshExecResult {
         tool: params.tool,
@@ -916,6 +926,26 @@ mod tests {
         let plain = crate::mesh::peer_error("10.0.0.1", plain);
         assert!(plain.downcast_ref::<contract::OrcaError>().is_none());
         assert!(plain.downcast_ref::<crate::mesh::PeerAnswered>().is_some());
+    }
+
+    #[test]
+    fn a_relayed_tool_failure_reaches_the_caller_verbatim() {
+        let e = relayed_tool_error(
+            "container.exec",
+            anyhow::anyhow!(
+                "exec in syncthing refused: the container is not part of a registered stack"
+            ),
+        );
+        assert_eq!(
+            exec_error_object(&e).message,
+            "internal error: dispatch mesh-relayed tool 'container.exec': exec in syncthing refused: \
+             the container is not part of a registered stack"
+        );
+        let invalid = relayed_tool_error(
+            "t",
+            anyhow::Error::from(contract::OrcaError::invalid("invalid args for t: id: bad")),
+        );
+        assert_eq!(exec_error_object(&invalid).code, -32602);
     }
 
     #[test]
