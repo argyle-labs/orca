@@ -22,6 +22,7 @@ pub use roxmltree;
 pub mod hash;
 /// Time-ordered unique ID generation. orca-owned; the UUID lib is hidden.
 pub mod home;
+pub mod host_paths;
 pub mod id;
 pub mod json_schema;
 pub mod json_validate;

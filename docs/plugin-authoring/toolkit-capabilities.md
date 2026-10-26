@@ -135,15 +135,32 @@ generated client issues requests through the `http.request` capability.
 
 ## Host directory roots
 
-`plugin_toolkit::host_paths` validates host directories a plugin manages (stack
-roots, discovery roots, data roots) the same way in every plugin:
+`plugin_toolkit::host_paths` is the one validator for host directories a plugin
+manages (stack roots, discovery roots, data roots). The protected-path rules
+(`DENIED_ROOTS`, `DENIED_ENTRIES` such as `.ssh` and `.aws`, bare home
+directories, credential entries inside a candidate) live in `utils::host_paths`
+and are shared with the deploy-target bind-mount check.
 
-- `validate_root(kind, root, allowed)` accepts `root` only when it is absolute,
-  has no `.`/`..`, is an existing directory whose canonical path is the path as
-  given (no symlinked component), and sits strictly inside one of `allowed`.
-  `allowed_parents(extra)` is `DEFAULT_ALLOWED_PARENTS` (`/opt`, `/srv`,
-  `/mnt`, `/home`, `/data`, `/media`) plus the plugin's own parents.
-- `valid_roots(kind, roots, allowed)` re-checks stored roots on read, returning
-  the ones that pass and the errors of the ones dropped.
-- `canonical_in_roots(dir, roots)` is the canonical `dir` when it is a
-  directory strictly inside one of `roots`.
+- `allowed_parents(extra)` returns `/opt` and `/srv` (when they exist) plus the
+  caller's `extra` parents. An `extra` that is relative, dotted, empty or `/`
+  is an error; one that does not exist on the host is skipped; if none exist the
+  call fails. `/mnt`, `/media`, `/data` and `/home` are never default: a plugin
+  that needs them passes them as `extra`.
+- `validate_root(kind, root, allowed)` returns a `ValidatedRoot` only when the
+  root is an existing directory, clean (absolute, no `.`/`..`/NUL), strictly
+  inside an allowed parent, not protected, not a bind mount of another path
+  (Linux, `/proc/self/mountinfo`), and reached through no symlink below the
+  allowed parent (the parent itself may be a symlink). `validate_planned_root`
+  is the same for a root that may not exist yet; its existing part is checked.
+- `valid_roots` / `valid_planned_roots` re-check stored roots and return the
+  canonical `ValidatedRoot`s plus the errors of the ones dropped; use only the
+  returned paths.
+- `canonical_in_roots(dir, &[ValidatedRoot])` is the canonical `dir` when it is
+  a directory strictly inside one of the roots. Only `validate_*` makes a
+  `ValidatedRoot`.
+- `open_beneath(root, rel)` / `ValidatedRoot::open(rel)` open `rel` one
+  component at a time with `openat(O_NOFOLLOW)` from the root's fd, so what was
+  checked is what is read. `files.*` uses the same function.
+
+Checking a path and opening it later is racy; open through `open_beneath` where
+the content matters.

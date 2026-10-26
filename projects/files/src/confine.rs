@@ -7,9 +7,9 @@
 use anyhow::{Result, anyhow};
 use std::ffi::CString;
 use std::fs::File;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 fn escape(rel: &Path, why: &str) -> anyhow::Error {
     contract::OrcaError::forbidden(format!(
@@ -19,75 +19,22 @@ fn escape(rel: &Path, why: &str) -> anyhow::Error {
     .into()
 }
 
-fn open_at(dir: Option<&OwnedFd>, name: &Path, flags: libc::c_int) -> std::io::Result<OwnedFd> {
-    let c = CString::new(name.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let base = dir.map_or(libc::AT_FDCWD, |d| d.as_raw_fd());
-    // O_NONBLOCK: opening a FIFO planted in a root must not hang the daemon.
-    let flags = flags | libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK;
-    // SAFETY: `c` is a valid NUL-terminated string; `base` is AT_FDCWD or a
-    // live fd borrowed from `dir`.
-    let fd = unsafe { libc::openat(base, c.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: `fd` was just returned by openat and is owned by nobody else.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
 /// Open `rel` beneath `root` without following any symlink or `..` out of it.
 /// Only regular files and directories are returned. A missing component
 /// surfaces as an `io::Error` of kind `NotFound`; an escape is `Forbidden`.
 pub fn open_beneath(root: &Path, rel: &Path) -> Result<File> {
-    let mut stack = vec![open_at(None, root, libc::O_DIRECTORY)?];
-    let comps: Vec<Component> = rel.components().collect();
-    for (i, comp) in comps.iter().enumerate() {
-        match comp {
-            Component::Prefix(_) | Component::RootDir => {
-                return Err(escape(rel, "is absolute, not relative to"));
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if stack.len() == 1 {
-                    return Err(escape(rel, "climbs out of"));
-                }
-                stack.pop();
-            }
-            Component::Normal(name) => {
-                let last = i + 1 == comps.len();
-                let flags = libc::O_NOFOLLOW | if last { 0 } else { libc::O_DIRECTORY };
-                let top = stack.last().expect("stack holds the root");
-                match open_at(Some(top), Path::new(name), flags) {
-                    Ok(fd) => stack.push(fd),
-                    // ELOOP: a symlink under O_NOFOLLOW. ENOTDIR here can be a
-                    // symlink-to-dir mid-path on macOS.
-                    Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-                        return Err(escape(rel, "passes through a symlink in"));
-                    }
-                    Err(e) if e.raw_os_error() == Some(libc::ENOTDIR) && !last => {
-                        let lstat = std::fs::symlink_metadata(
-                            root.join(comps[..=i].iter().collect::<PathBuf>()),
-                        );
-                        if lstat.is_ok_and(|m| m.file_type().is_symlink()) {
-                            return Err(escape(rel, "passes through a symlink in"));
-                        }
-                        return Err(e.into());
-                    }
-                    Err(e) => return Err(e.into()),
-                }
-            }
-        }
-    }
-    let file = File::from(stack.pop().expect("stack holds the root"));
-    let ft = file.metadata()?.file_type();
-    if !ft.is_file() && !ft.is_dir() {
-        return Err(contract::OrcaError::forbidden(format!(
+    use plugin_toolkit::host_paths::BeneathError;
+    plugin_toolkit::host_paths::open_beneath(root, rel).map_err(|e| match e {
+        BeneathError::Absolute => escape(rel, "is absolute, not relative to"),
+        BeneathError::Climbs => escape(rel, "climbs out of"),
+        BeneathError::Symlink => escape(rel, "passes through a symlink in"),
+        BeneathError::NotRegular => contract::OrcaError::forbidden(format!(
             "files: {} is not a regular file or directory",
             rel.display()
         ))
-        .into());
-    }
-    Ok(file)
+        .into(),
+        BeneathError::Io(e) => e.into(),
+    })
 }
 
 /// The part of absolute `path` beneath `root`, under either the root's

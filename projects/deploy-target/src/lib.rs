@@ -395,62 +395,6 @@ impl Mount {
     }
 }
 
-const DENIED_BIND_ROOTS: &[&str] = &[
-    "/etc",
-    "/root",
-    "/proc",
-    "/sys",
-    "/dev",
-    "/boot",
-    "/run",
-    "/var/run",
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/lib",
-    "/lib64",
-    "/opt/orca",
-    "/var/spool",
-    "/var/lib/docker",
-    "/var/lib/containerd",
-    "/var/lib/containers",
-    "/var/lib/lxc",
-    "/var/lib/libvirt",
-    "/var/lib/orca",
-    "/private/etc",
-    "/private/var/root",
-    "/private/var/db",
-    "/Library/Keychains",
-];
-
-const SENSITIVE_ENTRIES: &[&str] = &[
-    ".ssh",
-    ".gnupg",
-    ".orca",
-    "Library/Keychains",
-    ".aws",
-    ".docker",
-    ".kube",
-    ".config",
-    ".config/gcloud",
-    ".config/gh",
-    ".config/op",
-    ".config/rclone",
-    ".local/share",
-    ".local/share/keyrings",
-    ".local/share/containers",
-    ".netrc",
-    ".password-store",
-    ".git-credentials",
-    ".pgpass",
-    ".npmrc",
-    ".cargo/credentials.toml",
-    ".azure",
-    ".terraform.d",
-];
-
-const HOME_PARENTS: &[&str] = &["home", "users"];
-
 const LOOPBACK_HOSTS: &[&str] = &[
     "localhost",
     "localhost.localdomain",
@@ -459,7 +403,10 @@ const LOOPBACK_HOSTS: &[&str] = &[
 ];
 
 fn denied_roots(orca_home: Option<&Path>) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = DENIED_BIND_ROOTS.iter().map(PathBuf::from).collect();
+    let mut roots: Vec<PathBuf> = utils::host_paths::DENIED_ROOTS
+        .iter()
+        .map(PathBuf::from)
+        .collect();
     roots.extend(orca_home.map(Path::to_path_buf));
     let resolved: Vec<_> = roots.iter().filter_map(|r| r.canonicalize().ok()).collect();
     roots.extend(resolved);
@@ -486,20 +433,6 @@ fn normalize_absolute(source: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(out)
-}
-
-fn lowered(path: &Path) -> Vec<String> {
-    path.components()
-        .filter_map(|c| match c {
-            std::path::Component::Normal(p) => Some(p.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn starts_with_ci(path: &Path, prefix: &Path) -> bool {
-    let (p, q) = (lowered(path), lowered(prefix));
-    p.len() >= q.len() && p[..q.len()] == q[..]
 }
 
 fn is_volume_name(source: &str) -> bool {
@@ -615,45 +548,32 @@ fn nas_source(ip: std::net::IpAddr, export: &Path) -> String {
     }
 }
 
-fn sensitive_segments() -> Vec<Vec<String>> {
-    SENSITIVE_ENTRIES
-        .iter()
-        .map(|e| e.split('/').map(str::to_ascii_lowercase).collect())
-        .collect()
-}
-
 fn protected_reason(candidate: &Path, roots: &[PathBuf]) -> Option<String> {
     protected_within(candidate, roots, true)
 }
 
 fn protected_within(candidate: &Path, roots: &[PathBuf], ancestors: bool) -> Option<String> {
-    let segs = lowered(candidate);
+    let segs = utils::host_paths::folded_segments(candidate);
     if segs.is_empty() {
         return Some("binding the host root is not allowed".into());
     }
-    if let Some(root) = roots
-        .iter()
-        .find(|r| starts_with_ci(candidate, r) || (ancestors && starts_with_ci(r, candidate)))
-    {
+    if let Some(root) = roots.iter().find(|r| {
+        utils::host_paths::folded_starts_with(candidate, r)
+            || (ancestors && utils::host_paths::folded_starts_with(r, candidate))
+    }) {
         return Some(format!("overlaps protected host path {}", root.display()));
     }
-    if let Some(pat) = sensitive_segments()
-        .into_iter()
-        .find(|pat| segs.windows(pat.len()).any(|w| w == &pat[..]))
-    {
-        return Some(format!("contains protected segment {}", pat.join("/")));
+    if let Some(entry) = utils::host_paths::denied_entry_in(candidate) {
+        return Some(format!("contains protected segment {entry}"));
     }
-    if ancestors && segs.len() == 2 && HOME_PARENTS.contains(&segs[0].as_str()) {
+    if ancestors && segs.len() == 2 && utils::host_paths::is_home_parent_segment(&segs[0]) {
         return Some("binding a home directory root is not allowed; bind a subdirectory".into());
     }
     None
 }
 
 fn sensitive_child(dir: &Path) -> Option<String> {
-    SENSITIVE_ENTRIES
-        .iter()
-        .find(|e| dir.join(e).symlink_metadata().is_ok())
-        .map(|e| format!("contains {e}"))
+    utils::host_paths::denied_entry_below(dir).map(|e| format!("contains {e}"))
 }
 
 fn under_data_root(candidate: &Path, data_roots: &[PathBuf]) -> bool {
@@ -681,7 +601,10 @@ fn bind_source_check(
         let roots: Vec<PathBuf> = if on_host {
             denied.to_vec()
         } else {
-            DENIED_BIND_ROOTS.iter().map(PathBuf::from).collect()
+            utils::host_paths::DENIED_ROOTS
+                .iter()
+                .map(PathBuf::from)
+                .collect()
         };
         if let Some(why) = protected_reason(&export, &roots) {
             return Err(why);
@@ -757,14 +680,15 @@ fn prepare_data_roots(
         .map(|r| {
             let p = normalize_absolute(r.trim()).map_err(|why| format!("data root {r}: {why}"))?;
             let segment_rule = |p: &Path| {
-                let segs = lowered(p);
+                let segs = utils::host_paths::folded_segments(p);
                 if segs.len() < 2 {
                     return Err(format!(
                         "data root {r}: a top-level directory cannot be a data root; use a subdirectory"
                     ));
                 }
                 if segs.len() == 2
-                    && (HOME_PARENTS.contains(&segs[0].as_str()) || segs == ["var", "lib"])
+                    && (utils::host_paths::is_home_parent_segment(&segs[0])
+                        || segs == ["var", "lib"])
                 {
                     return Err(format!(
                         "data root {r}: a home directory or /var/lib cannot be a data root; use a subdirectory"
