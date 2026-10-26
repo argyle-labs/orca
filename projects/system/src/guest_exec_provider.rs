@@ -264,8 +264,10 @@ fn output_from(res: LxcExecResult) -> ExecOutput {
     }
 }
 
+const OUTER_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
 async fn run_lxc(op: &LxcExecOp, requested_ms: Option<u64>) -> Result<ExecOutput> {
-    let floor = crate::lxc_exec::helper_deadline(op);
+    let floor = crate::lxc_exec::helper_deadline(op) + OUTER_GRACE;
     let timeout = requested_ms
         .map(std::time::Duration::from_millis)
         .map_or(floor, |t| t.max(floor));
@@ -622,6 +624,14 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn only_the_lxc_provider_is_routed_by_topology() {
+        for kind in ["vm", "qemu"] {
+            assert_ne!(provider_for_kind(Some(kind)), PROVIDER_NAME, "{kind}");
+        }
+        assert_eq!(provider_for_kind(Some("lxc")), PROVIDER_NAME);
     }
 
     fn peer(id: &str, name: &str, is_local: bool) -> contract::PeerRef {

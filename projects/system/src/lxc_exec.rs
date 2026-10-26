@@ -31,7 +31,9 @@ use tokio::process::Command;
 /// watchdog. Five minutes covers a package upgrade with margin.
 const LXC_EXEC_TIMEOUT: Duration = Duration::from_secs(300);
 
-const LXC_UPDATE_TIMEOUT: Duration = Duration::from_secs(3600);
+const LXC_UPDATE_TIMEOUT: Duration = Duration::from_secs(1800);
+
+const LXC_DETACHED_MAX: Duration = Duration::from_secs(7200);
 
 pub const LXC_EXEC_OUTPUT_CAP: usize = 1024 * 1024;
 
@@ -50,6 +52,12 @@ const DUMP_ROOTS: &[&str] = &["/var/lib/vz/dump/", "/mnt/pve/"];
 const ARCHIVE_SUFFIXES: &[&str] = &[".tar.zst", ".tar.gz", ".tar.lzo", ".tar"];
 
 const PVE_LXC_CONF_DIR: &str = "/etc/pve/lxc";
+
+const PVE_TASKS_ACTIVE: &str = "/var/log/pve/tasks/active";
+
+const STALE_LOCK: &str = "snapshot-delete";
+
+const VZDUMP_SNAPSHOT_PREFIX: &str = "vzdump";
 
 /// Commands the seam permits as `argv[0]`, bare or under `COMMAND_DIRS`. Scoped
 /// to the deployment-lifecycle verbs (package upgrade + service restart + a
@@ -86,7 +94,9 @@ pub struct LxcExecOp {
     pub argv: Vec<String>,
     /// `run` waits for `argv`; `update` starts `updater`'s fixed recipe detached
     /// as a host transient unit (one per CT, `argv` empty); `status` / `log`
-    /// read that unit's state / journal.
+    /// read that unit's state / journal; `checksum` hashes one vzdump archive;
+    /// `repair_vzdump` clears a stale `snapshot-delete` lock and its `vzdump`
+    /// snapshot.
     #[serde(default)]
     pub mode: LxcExecMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +149,7 @@ pub enum LxcExecMode {
     Status,
     Log,
     Checksum,
+    RepairVzdump,
 }
 
 /// Outcome of an [`LxcExecOp`]. Mirrors the autofs result shape (errors are
@@ -626,6 +637,10 @@ pub fn validate(op: &LxcExecOp) -> Result<(), String> {
 pub async fn run_privileged_lxc(op: &LxcExecOp) -> LxcExecResult {
     use tokio::io::AsyncWriteExt;
 
+    if let Err(e) = validate_mode(op) {
+        return LxcExecResult::refused(e);
+    }
+
     let exe = match utils::path::privileged_exe() {
         Ok(p) => p,
         Err(e) => return LxcExecResult::refused(format!("resolve orca binary: {e}")),
@@ -711,6 +726,7 @@ pub async fn execute_privileged_lxc(op: LxcExecOp) -> LxcExecResult {
         }
         LxcExecMode::Log => unit_log(op.vmid).await,
         LxcExecMode::Checksum => archive_checksum(&op.argv[0]).await,
+        LxcExecMode::RepairVzdump => repair_vzdump(op.vmid).await,
     }
 }
 
@@ -755,7 +771,11 @@ fn validate_mode(op: &LxcExecOp) -> Result<(), String> {
             Err("refused update: the recipe is orca's; argv must be empty".to_string())
         }
         (LxcExecMode::Update, None) => Err("refused update: no updater named".to_string()),
-        (LxcExecMode::Status | LxcExecMode::Log, None) if op.argv.is_empty() => Ok(()),
+        (LxcExecMode::Status | LxcExecMode::Log | LxcExecMode::RepairVzdump, None)
+            if op.argv.is_empty() =>
+        {
+            Ok(())
+        }
         (LxcExecMode::Checksum, None) => match op.argv.as_slice() {
             [archive] => check_archive(op.vmid, archive),
             _ => Err("refused checksum: argv is exactly one archive path".to_string()),
@@ -825,11 +845,147 @@ async fn archive_checksum(path: &str) -> LxcExecResult {
     run_capped(cmd, "sha256sum", LXC_CHECKSUM_TIMEOUT, LXC_EXEC_OUTPUT_CAP).await
 }
 
+struct ConfView {
+    lock: Option<String>,
+    snapshots: Vec<(String, Option<String>)>,
+}
+
+fn parse_conf(conf: &str) -> ConfView {
+    let mut view = ConfView {
+        lock: None,
+        snapshots: Vec::new(),
+    };
+    for line in conf.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            view.snapshots.push((name.to_string(), None));
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match (key.trim(), view.snapshots.last_mut()) {
+            ("lock", None) => view.lock = Some(value.to_string()),
+            ("snapstate", Some(snap)) => snap.1 = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    view
+}
+
+fn snapshot_name_ok(name: &str) -> bool {
+    name.starts_with(VZDUMP_SNAPSHOT_PREFIX)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn stale_vzdump_snapshots(conf: &str) -> Result<Vec<String>, String> {
+    let view = parse_conf(conf);
+    match view.lock.as_deref() {
+        Some(STALE_LOCK) => {}
+        Some(other) => {
+            return Err(format!(
+                "refused repair: the CT lock is '{other}'; only a stale '{STALE_LOCK}' lock is repaired"
+            ));
+        }
+        None => return Err("refused repair: the CT is not locked".to_string()),
+    }
+    let names: Vec<String> = view
+        .snapshots
+        .iter()
+        .filter(|(name, state)| snapshot_name_ok(name) && state.as_deref() == Some("delete"))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if names.is_empty() {
+        return Err(format!(
+            "refused repair: no '{VZDUMP_SNAPSHOT_PREFIX}*' snapshot is mid-delete; the '{STALE_LOCK}' lock is not a vzdump's"
+        ));
+    }
+    Ok(names)
+}
+
+fn vzdump_active(active: &str, vmid: u32) -> bool {
+    let marker = format!(":vzdump:{vmid}:");
+    active.lines().any(|l| l.contains(&marker))
+}
+
+async fn repair_vzdump(vmid: u32) -> LxcExecResult {
+    let conf_path = format!("{PVE_LXC_CONF_DIR}/{vmid}.conf");
+    let conf = match tokio::fs::read_to_string(&conf_path).await {
+        Ok(c) => c,
+        Err(e) => return LxcExecResult::refused(format!("read {conf_path}: {e}")),
+    };
+    let names = match stale_vzdump_snapshots(&conf) {
+        Ok(n) => n,
+        Err(e) => return LxcExecResult::refused(e),
+    };
+    match tokio::fs::read_to_string(PVE_TASKS_ACTIVE).await {
+        Ok(active) if vzdump_active(&active, vmid) => {
+            return LxcExecResult::refused(format!(
+                "refused repair: a vzdump task for CT {vmid} is running"
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return LxcExecResult::refused(format!(
+                "refused repair: cannot read {PVE_TASKS_ACTIVE} to prove no vzdump runs: {e}"
+            ));
+        }
+    }
+    let mut report = String::new();
+    for name in &names {
+        let mut cmd = Command::new("pct");
+        cmd.args(["delsnapshot", &vmid.to_string(), name, "--force", "1"]);
+        let res = run_capped(
+            cmd,
+            "pct delsnapshot",
+            LXC_CONTROL_TIMEOUT,
+            LXC_EXEC_OUTPUT_CAP,
+        )
+        .await;
+        if !res.success {
+            return res;
+        }
+        report.push_str(&format!("deleted snapshot {name}\n"));
+    }
+    let still_locked = tokio::fs::read_to_string(&conf_path)
+        .await
+        .map(|c| parse_conf(&c).lock.is_some())
+        .unwrap_or(true);
+    if still_locked {
+        let mut cmd = Command::new("pct");
+        cmd.args(["unlock", &vmid.to_string()]);
+        let res = run_capped(cmd, "pct unlock", LXC_CONTROL_TIMEOUT, LXC_EXEC_OUTPUT_CAP).await;
+        if !res.success {
+            return res;
+        }
+        report.push_str("unlocked\n");
+    }
+    let mut ok = LxcExecResult::partial(
+        Captured {
+            bytes: report.into_bytes(),
+            truncated: false,
+        },
+        Captured {
+            bytes: Vec::new(),
+            truncated: false,
+        },
+    );
+    ok.success = true;
+    ok.exit_code = Some(0);
+    ok
+}
+
 fn start_argv(op: &LxcExecOp) -> Vec<String> {
     let mut argv = vec![
         format!("--unit={}", unit_name(op.vmid)),
         "--property=RemainAfterExit=yes".to_string(),
-        format!("--property=RuntimeMaxSec={}", run_limit(op).as_secs()),
+        format!("--property=RuntimeMaxSec={}", LXC_DETACHED_MAX.as_secs()),
         "--quiet".to_string(),
         "--".to_string(),
         "pct".to_string(),
@@ -1009,6 +1165,64 @@ fn validate_push_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+const KNOWN_UNIT_PUSHES: &[(&str, &str)] = &[(
+    "/etc/systemd/system/container-getty@.service.d/autologin.conf",
+    "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear --keep-baud tty%I 115200,38400,9600 $TERM\n",
+)];
+
+const UNIT_EXTENSIONS: &[&str] = &[
+    ".service",
+    ".timer",
+    ".socket",
+    ".path",
+    ".mount",
+    ".automount",
+    ".swap",
+    ".target",
+    ".slice",
+    ".scope",
+];
+
+const UNIT_DIR_SUFFIXES: &[&str] = &[".d", ".wants", ".requires"];
+
+fn is_unit_segment(seg: &str) -> bool {
+    let seg = seg.to_ascii_lowercase();
+    let base = UNIT_DIR_SUFFIXES
+        .iter()
+        .find_map(|d| seg.strip_suffix(d))
+        .unwrap_or(&seg);
+    UNIT_EXTENSIONS.iter().any(|e| base.ends_with(e))
+}
+
+fn is_unit_config_path(path: &str) -> bool {
+    path.split('/')
+        .any(|seg| seg.eq_ignore_ascii_case("systemd") || is_unit_segment(seg))
+}
+
+/// systemd unit files and drop-ins run commands as root, and `systemctl start`
+/// is on the exec allowlist: pushing one would bypass that allowlist. Only the
+/// exact known files are pushable; anything else under a systemd directory or
+/// named like a unit is refused whatever it contains.
+fn validate_push_contents(path: &str, contents: &[u8]) -> Result<(), String> {
+    if !is_unit_config_path(path) {
+        return Ok(());
+    }
+    if KNOWN_UNIT_PUSHES
+        .iter()
+        .any(|(known, body)| *known == path && body.as_bytes() == contents)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "guest path '{path}' is a systemd unit or drop-in; only orca's known files, byte for byte, may be pushed"
+    ))
+}
+
+fn validate_push(op: &LxcPushOp) -> Result<(), String> {
+    validate_push_path(&op.path)?;
+    validate_push_contents(&op.path, &op.contents)
+}
+
 /// Root-owned directory for host temp files staged before `pct push`. Under
 /// orca's own state dir (never /tmp — /tmp is RAM-backed/world-writable on some
 /// hosts), created 0700 so only root can see staged content.
@@ -1038,6 +1252,10 @@ impl Drop for TempFileGuard {
 /// panic. The op's `contents` ride stdin, never argv or a log line.
 pub async fn run_privileged_lxc_push(op: &LxcPushOp) -> LxcPushResult {
     use tokio::io::AsyncWriteExt;
+
+    if let Err(e) = validate_push(op) {
+        return LxcPushResult::refused(e);
+    }
 
     let exe = match utils::path::privileged_exe() {
         Ok(p) => p,
@@ -1133,7 +1351,7 @@ async fn guest_path_symlink(vmid: u32, path: &str) -> Option<String> {
 /// never caller-supplied — a predictable/influenced host path would be a root
 /// arbitrary-write/TOCTOU vector. The temp file is always unlinked. Never panics.
 pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
-    if let Err(e) = validate_push_path(&op.path) {
+    if let Err(e) = validate_push(&op) {
         return LxcPushResult::refused(e);
     }
     if op.contents.len() > LXC_PUSH_MAX_BYTES {
@@ -1551,6 +1769,7 @@ mod tests {
             vmid: 100,
             argv: argv.iter().map(|s| s.to_string()).collect(),
         };
+        assert_eq!(LXC_UPDATE_TIMEOUT, Duration::from_secs(1800));
         assert_eq!(exec_timeout(&op(&["apk", "upgrade"])), LXC_UPDATE_TIMEOUT);
         assert_eq!(
             exec_timeout(&op(&["/sbin/apk", "update"])),
@@ -1622,7 +1841,7 @@ mod tests {
             [
                 "--unit=orca-lxc-exec-120.service",
                 "--property=RemainAfterExit=yes",
-                "--property=RuntimeMaxSec=3600",
+                "--property=RuntimeMaxSec=7200",
                 "--quiet",
                 "--",
                 "pct",
@@ -1756,6 +1975,196 @@ mod tests {
             names_a_symlink("/run|directory\n/run/x|regular file\n"),
             None
         );
+    }
+
+    fn push(path: &str, contents: &str) -> LxcPushOp {
+        LxcPushOp {
+            vmid: 120,
+            path: path.into(),
+            contents: contents.as_bytes().to_vec(),
+            mode: None,
+            owner: None,
+        }
+    }
+
+    #[test]
+    fn unit_files_are_pushable_only_byte_for_byte() {
+        let (path, body) = KNOWN_UNIT_PUSHES[0];
+        assert!(validate_push(&push(path, body)).is_ok());
+        let appended = format!("{body}ExecStartPost=/bin/id\n");
+        let evil = [
+            (
+                "/etc/systemd/system/x.service",
+                "[Service]\nExecStart=/bin/sh -c id\n",
+            ),
+            (
+                "/etc/systemd/system/x.service",
+                "[Service]\nExecStartPre=/tmp/evil\nExecStart=/bin/true\n",
+            ),
+            (
+                "/etc/systemd/system/x.service",
+                "[Service]\nUser=root\nExecStart=/bin/true\n",
+            ),
+            (
+                "/etc/systemd/system/x.service",
+                "[Unit]\nDescription=empty\n",
+            ),
+            ("/etc/systemd/system/x.timer", "[Timer]\nOnCalendar=daily\n"),
+            (
+                "/etc/systemd/system/getty@.service.d/o.conf",
+                "[Service]\nUser=nobody\n",
+            ),
+            ("/etc/systemd/system/multi-user.target.wants/x.conf", "x"),
+            ("/etc/systemd/network/10-x.network", "[Match]\n"),
+            ("/etc/SYSTEMD/system/x.conf", "x"),
+            ("/opt/app/app.service", "[Service]\nExecStart=/bin/true\n"),
+            ("/srv/x.SERVICE", "[Service]\nExecStart=/bin/true\n"),
+            (
+                path,
+                "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root tty%I\nExecStartPre=/bin/id\n",
+            ),
+            (path, appended.as_str()),
+            (
+                "/etc/systemd/system/container-getty@.service.d/other.conf",
+                body,
+            ),
+        ];
+        for (path, contents) in evil {
+            let err = validate_push(&push(path, contents)).unwrap_err();
+            assert!(err.contains("systemd unit or drop-in"), "{path}: {err}");
+        }
+    }
+
+    #[test]
+    fn ordinary_files_are_not_unit_files() {
+        for path in [
+            "/etc/example.conf",
+            "/etc/inittab",
+            "/var/lib/app/config.yml",
+            "/opt/app/service.conf",
+            "/srv/data/my.serviceable",
+        ] {
+            assert!(validate_push(&push(path, "x")).is_ok(), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_unit_push_never_reaches_the_helper() {
+        let res = run_privileged_lxc_push(&push(
+            "/etc/systemd/system/x.service",
+            "[Service]\nExecStart=/bin/sh\n",
+        ))
+        .await;
+        assert!(!res.ok);
+        assert!(
+            res.error.contains("systemd unit or drop-in"),
+            "{}",
+            res.error
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_exec_is_refused_on_the_daemon_side_too() {
+        for op in [
+            LxcExecOp {
+                mode: LxcExecMode::Run,
+                updater: None,
+                vmid: 120,
+                argv: vec!["curl".into(), "evil.example".into()],
+            },
+            update(Some(LxcUpdater::Apk), &["sh", "-c", "id"]),
+            update(None, &[]),
+        ] {
+            let res = run_privileged_lxc(&op).await;
+            assert!(!res.success && res.exit_code.is_none(), "{op:?}");
+            assert!(res.error.contains("refused"), "{}", res.error);
+        }
+    }
+
+    const STALE_CONF: &str = "arch: amd64
+lock: snapshot-delete
+hostname: ct
+parent: vzdump
+
+[vzdump]
+snapstate: delete
+snaptime: 1761000000
+hostname: ct
+
+[before-upgrade]
+snaptime: 1760000000
+";
+
+    #[test]
+    fn only_a_stale_vzdump_snapshot_delete_lock_is_repairable() {
+        assert_eq!(stale_vzdump_snapshots(STALE_CONF).unwrap(), ["vzdump"]);
+        let user_snap = STALE_CONF
+            .replace("[vzdump]", "[mine]")
+            .replace("parent: vzdump", "parent: mine");
+        assert!(
+            stale_vzdump_snapshots(&user_snap)
+                .unwrap_err()
+                .contains("no 'vzdump*'")
+        );
+        let not_deleting = STALE_CONF.replace("snapstate: delete", "snapstate: prepare");
+        assert!(stale_vzdump_snapshots(&not_deleting).is_err());
+        for lock in [
+            "backup", "migrate", "snapshot", "rollback", "create", "disk",
+        ] {
+            let conf = STALE_CONF.replace("lock: snapshot-delete", &format!("lock: {lock}"));
+            let err = stale_vzdump_snapshots(&conf).unwrap_err();
+            assert!(err.contains(&format!("is '{lock}'")), "{lock}: {err}");
+        }
+        let unlocked = STALE_CONF.replace("lock: snapshot-delete\n", "");
+        assert!(
+            stale_vzdump_snapshots(&unlocked)
+                .unwrap_err()
+                .contains("not locked")
+        );
+        let lock_in_snapshot =
+            "arch: amd64\n\n[vzdump]\nlock: snapshot-delete\nsnapstate: delete\n";
+        assert!(stale_vzdump_snapshots(lock_in_snapshot).is_err());
+        let odd = STALE_CONF.replace("[vzdump]", "[vzdump;rm]");
+        assert!(stale_vzdump_snapshots(&odd).is_err());
+    }
+
+    #[test]
+    fn a_running_vzdump_for_the_ct_blocks_repair() {
+        let active = "UPID:thor:00001A2B:0003F4C1:68FB1234:vzdump:120:root@pam:\n\
+                      UPID:thor:00001A2C:0003F4C2:68FB1235:vzdump:121:root@pam:\n";
+        assert!(vzdump_active(active, 120));
+        assert!(vzdump_active(active, 121));
+        assert!(!vzdump_active(active, 12));
+        assert!(!vzdump_active(active, 1200));
+        assert!(!vzdump_active(
+            "UPID:thor:1:2:3:qmstart:120:root@pam:\n",
+            120
+        ));
+        assert!(!vzdump_active("", 120));
+    }
+
+    #[test]
+    fn repair_takes_no_argv_and_no_updater() {
+        let mut op = update(None, &[]);
+        op.mode = LxcExecMode::RepairVzdump;
+        assert!(validate_mode(&op).is_ok());
+        op.argv = vec!["x".into()];
+        assert!(validate_mode(&op).is_err());
+        op.argv.clear();
+        op.updater = Some(LxcUpdater::Apk);
+        assert!(validate_mode(&op).is_err());
+    }
+
+    #[test]
+    fn guest_exec_tools_are_admin_only_and_reachable_over_the_mesh_with_the_caller() {
+        for tool in ["guest.exec", "guest.write_file"] {
+            assert_eq!(
+                dispatch::tool_roles::known_role(tool),
+                Some("admin"),
+                "{tool}"
+            );
+            assert!(dispatch::remote_ok::is_allowed(tool), "{tool}");
+        }
     }
 
     #[test]

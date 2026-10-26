@@ -14,6 +14,10 @@ endpoint) when two clusters use the same vmid. Core then forwards the call over
 relayed call never forwards again. On the receiving node the root helper
 refuses any vmid without a `/etc/pve/lxc/<vmid>.conf` on that node.
 
+The forwarded call carries the caller's identity: the receiving member checks
+the role (`admin` for both tools) against that caller's token, exactly as for a
+direct call.
+
 A forwarded call waits for the command's own limit plus a grace period, and the
 mesh dialer does not retry it on another address once the request is sent.
 
@@ -21,10 +25,11 @@ mesh dialer does not retry it on another address once the request is sent.
 
 | mode | what runs | limit |
 | --- | --- | --- |
-| `run` (default) | `argv`, checked against the allowlist, waited on | 300s; `apk` and `/usr/bin/update` 1h |
-| `update` | orca's own recipe for `updater` (`apt`, `apk`, `community`), detached in the host unit `orca-lxc-exec-<vmid>.service` | 1h (`RuntimeMaxSec`) |
+| `run` (default) | `argv`, checked against the allowlist, waited on | 300s; `apk` and `/usr/bin/update` 30m |
+| `update` | orca's own recipe for `updater` (`apt`, `apk`, `community`), detached in the host unit `orca-lxc-exec-<vmid>.service` | 2h (`RuntimeMaxSec`); the call itself returns at once |
 | `status` | `systemctl show` of that unit: `ActiveState`, `SubState`, `Result`, `ExecMainStatus`, `InvocationID` | 30s |
 | `log` | the journal of the unit's latest run (last 200 lines) | 30s |
+| `repair_vzdump` | clears a stale vzdump lock: only when the CT config's `lock` is `snapshot-delete`, a snapshot named `vzdump*` has `snapstate: delete`, and `/var/log/pve/tasks/active` shows no vzdump for the CT. It runs `pct delsnapshot <vmid> <name> --force 1` for those snapshots, then `pct unlock` if the lock remains. Any other lock (`backup`, `migrate`, ...) or snapshot is refused untouched | 30s per step |
 | `checksum` | `sha256sum` of one vzdump archive of this CT (`argv` = its path under `/var/lib/vz/dump/` or `/mnt/pve/<storage>/dump/`, no symlinks), on the host | 30m |
 
 `update` takes no command text. While a run is active, the CT's unit refuses
@@ -35,7 +40,7 @@ another start. The recipes are:
 - `apk`: `apk update -q && apk upgrade`
 - `community`: `/usr/bin/update`
 
-When a `run` hits its limit, the result carries `timedOut` and the output
+A `run` also waits at most its limit plus 10s on the daemon side, so the helper's own timeout reports first. When a `run` hits its limit, the result carries `timedOut` and the output
 captured so far.
 
 ## Exec allowlist
@@ -59,6 +64,10 @@ auth, cron, init and shell-profile config: `/etc/passwd`, `/etc/group`,
 `/etc/pam.d/`, `/etc/security/`, `/etc/ld.so.*`, `/etc/profile*`,
 `/etc/bash.bashrc`, `/etc/environment`, `/etc/cron*`, `/etc/apt/`, `/etc/apk/`,
 `/etc/yum.repos.d/`, `/etc/zypp/`, `/etc/dpkg/`, `/etc/sudoers*`, `/etc/ssh/`,
-`/etc/init.d/`, `/etc/rc*`, `/etc/update-motd.d/`. Before it writes, it checks
+`/etc/init.d/`, `/etc/rc*`, `/etc/update-motd.d/`. systemd unit files and drop-ins (anything under a `systemd` directory or named
+`*.service`, `*.timer`, `*.socket`, `*.path`, ...) are refused unless they match
+a known file byte for byte (today only the Debian console autologin drop-in),
+because `systemctl start` is on the exec allowlist and a pushed unit would run
+anything as root. Before it writes, it checks
 every component of the destination path inside the CT and refuses if any one
 is a symlink.
