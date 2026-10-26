@@ -551,7 +551,14 @@ pub use ::utils::roxmltree;
 /// Re-exported so a plugin redacts against the SAME keyword list the daemon's
 /// log sink and `contract::plan`'s dry-run redactor use. A plugin rolling its
 /// own list is a list that drifts.
-pub use ::utils::scrub;
+pub mod scrub {
+    pub use ::utils::scrub::*;
+
+    /// The placeholder `utils::scrub::REDACTED` substitutes for a secret
+    /// value, under the name an out-of-tree plugin reaches for when it runs
+    /// its own `String::replace(secret_value, PLACEHOLDER)`.
+    pub const REDACTED_TEXT: &str = REDACTED;
+}
 /// Unix-epoch millis wall clock (`now_millis_since_epoch`) — see [`utils::time`].
 /// The canonical lww/tombstone clock for `endpoint_resource!(… lww = …)` tables;
 /// always available (pure std) so `db-incore` generated code can stamp it
@@ -598,5 +605,23 @@ mod gateway_reexport_tests {
         let p = capacity_trend::project(&samples, 7.0);
         assert_eq!(p.trend, capacity_trend::Trend::FillingFast);
         assert!((p.days_to_full().expect("filling") - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn scrub_redacted_text_is_non_empty_and_distinct_from_a_secret() {
+        use crate::scrub::REDACTED_TEXT;
+
+        assert!(!REDACTED_TEXT.is_empty());
+        assert_ne!(REDACTED_TEXT, "sk_live_abc123realsecret");
+    }
+
+    #[test]
+    fn scrub_redact_values_replaces_the_secret_with_redacted_text() {
+        use crate::scrub::{REDACTED_TEXT, redact_values};
+
+        let secret = "sk_live_abc123realsecret";
+        let out = redact_values(&format!("token={secret}"), &[secret]);
+        assert!(!out.contains(secret));
+        assert!(out.contains(REDACTED_TEXT));
     }
 }
