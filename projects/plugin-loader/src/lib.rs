@@ -804,12 +804,14 @@ fn release_backend_claim(software: &str, domain: &str, name: &str) {
 /// subprocess socket the plugin's tools use.
 fn make_backend_invoke(
     backing: Backing,
+    software: String,
     invoke_prefix: String,
     reaches: Vec<String>,
 ) -> BackendInvoke {
     Arc::new(move |op: &str, args: sj::Value, call| {
         let tool = format!("{invoke_prefix}.{op}");
-        let inv = backend_invocation(call.as_ref(), &reaches);
+        let inv = backend_invocation(call.as_ref(), &reaches)
+            .map(|inv| inv.with_tool_calls(&plugin_tool_calls(&software)));
         // Domain registries call this thunk directly, often from async code, so
         // this layer keeps it off the async worker itself.
         utils::reactor::off_async_worker(|| backing.invoke(&tool, args, inv))
@@ -848,6 +850,7 @@ fn register_backends(
     register_backends_with(software, defs, |def| {
         make_backend_invoke(
             backing.clone(),
+            software.to_string(),
             def.invoke_prefix.clone(),
             def.reaches.clone(),
         )
@@ -1612,6 +1615,25 @@ fn tool_reaches(name: &str) -> Vec<String> {
         .and_then(|idx| reg.plugins[*idx].tools.get(name))
         .map(|d| d.reaches.clone())
         .unwrap_or_default()
+}
+
+fn plugin_tool_calls(software: &str) -> Vec<String> {
+    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+    union_tool_calls(
+        reg.plugins
+            .iter()
+            .filter(|p| p.software == software)
+            .flat_map(|p| p.tools.values().map(|d| d.tool_calls.as_slice())),
+    )
+}
+
+/// A backend call may make the `tool.call`s its plugin declared on any of its
+/// tools: the same set the install pinned for that plugin.
+fn union_tool_calls<'a>(declared: impl Iterator<Item = &'a [String]>) -> Vec<String> {
+    let mut calls: Vec<String> = declared.flatten().cloned().collect();
+    calls.sort();
+    calls.dedup();
+    calls
 }
 
 fn tool_tool_calls(name: &str) -> Vec<String> {
@@ -3398,6 +3420,18 @@ mod loader_tests {
         assert!(unload_if_backed_by("loaderfakeplugin", addr));
         assert!(!is_loaded("loaderfakeplugin"));
         assert!(!fake_agents_registered(), "claims released");
+    }
+
+    #[test]
+    fn a_backend_call_may_make_any_tool_call_its_plugin_declared() {
+        let update = vec!["guest.exec".to_string(), "guest.write_file".to_string()];
+        let other = vec!["guest.exec".to_string(), "service.create".to_string()];
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            union_tool_calls([update.as_slice(), none.as_slice(), other.as_slice()].into_iter()),
+            ["guest.exec", "guest.write_file", "service.create"]
+        );
+        assert!(union_tool_calls(std::iter::empty()).is_empty());
     }
 
     #[test]

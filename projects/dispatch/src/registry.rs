@@ -539,7 +539,8 @@ fn core_verb(
 ) -> Option<contract::invocation_scope::CoreVerb> {
     let caller = ctx.verified_caller()?;
     let execute_gated = find(name).is_some_and(|t| t.execute_gated())
-        || crate::tool_roles::plugin_execute_gated(name);
+        || crate::tool_roles::plugin_execute_gated(name)
+        || crate::unit_surface::unit_policy(name).is_some_and(|(_, mutates)| mutates);
     let dry_run = ctx.dry_run() || crate::erased::dry_run_requested(args).unwrap_or(true);
     Some(key.verb(
         contract::invocation_scope::VerbCaller {

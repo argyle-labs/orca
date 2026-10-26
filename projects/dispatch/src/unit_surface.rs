@@ -1036,6 +1036,20 @@ mod tests {
     }
 
     #[test]
+    fn unit_mutations_are_execute_gated_reads_are_not() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
+        let (name, kind) = setup("gate");
+        assert_eq!(unit_policy(&format!("{kind}.spin")), Some(("admin", true)));
+        assert_eq!(
+            unit_policy(&format!("{kind}.delete")),
+            Some(("admin", true))
+        );
+        assert_eq!(unit_policy(&format!("{kind}.list")), Some(("any", false)));
+        assert_eq!(unit_policy("not_a_unit.op"), None);
+        assert!(unit::deregister_provider(&name));
+    }
+
+    #[test]
     fn mcp_defs_carry_typed_input_schema() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
         let (name, kind) = setup("mcp");
