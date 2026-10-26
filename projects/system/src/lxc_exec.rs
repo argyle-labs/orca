@@ -43,6 +43,12 @@ const LXC_DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 const LXC_LOG_LINES: &str = "200";
 
+const LXC_CHECKSUM_TIMEOUT: Duration = Duration::from_secs(1800);
+
+const DUMP_ROOTS: &[&str] = &["/var/lib/vz/dump/", "/mnt/pve/"];
+
+const ARCHIVE_SUFFIXES: &[&str] = &[".tar.zst", ".tar.gz", ".tar.lzo", ".tar"];
+
 const PVE_LXC_CONF_DIR: &str = "/etc/pve/lxc";
 
 /// Commands the seam permits as `argv[0]`, bare or under `COMMAND_DIRS`. Scoped
@@ -65,6 +71,7 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "tail",
     "apk",
     "update",
+    "needrestart",
 ];
 
 /// A single privileged in-container exec: run `argv` inside LXC `vmid`. Both
@@ -131,6 +138,7 @@ pub enum LxcExecMode {
     Update,
     Status,
     Log,
+    Checksum,
 }
 
 /// Outcome of an [`LxcExecOp`]. Mirrors the autofs result shape (errors are
@@ -520,9 +528,27 @@ fn run_limit(op: &LxcExecOp) -> Duration {
     }
 }
 
+const NEEDRESTART_LIST: &[&str] = &["-b", "-r", "l"];
+
+fn check_needrestart(args: &[String]) -> Result<(), String> {
+    if args
+        .iter()
+        .map(String::as_str)
+        .eq(NEEDRESTART_LIST.iter().copied())
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "refused needrestart: only `needrestart {}` (list, restart nothing)",
+            NEEDRESTART_LIST.join(" ")
+        ))
+    }
+}
+
 fn exec_timeout(op: &LxcExecOp) -> Duration {
     match op.mode {
         LxcExecMode::Run => run_limit(op),
+        LxcExecMode::Checksum => LXC_CHECKSUM_TIMEOUT,
         _ => LXC_CONTROL_TIMEOUT,
     }
 }
@@ -587,6 +613,7 @@ pub fn validate(op: &LxcExecOp) -> Result<(), String> {
         "cat" | "head" | "tail" => check_read(cmd, args),
         "apk" => check_apk(args),
         "update" => check_update(prog, args),
+        "needrestart" => check_needrestart(args),
         _ => Ok(()),
     }
 }
@@ -662,7 +689,8 @@ pub async fn execute_privileged_lxc(op: LxcExecOp) -> LxcExecResult {
     if let Err(e) = validate_mode(&op) {
         return LxcExecResult::refused(e);
     }
-    if !owns_ct(std::path::Path::new(PVE_LXC_CONF_DIR), op.vmid) {
+    if op.mode != LxcExecMode::Checksum && !owns_ct(std::path::Path::new(PVE_LXC_CONF_DIR), op.vmid)
+    {
         return LxcExecResult::refused(not_local(op.vmid));
     }
     let unit = unit_name(op.vmid);
@@ -682,6 +710,7 @@ pub async fn execute_privileged_lxc(op: LxcExecOp) -> LxcExecResult {
             control(&args).await
         }
         LxcExecMode::Log => unit_log(op.vmid).await,
+        LxcExecMode::Checksum => archive_checksum(&op.argv[0]).await,
     }
 }
 
@@ -727,10 +756,73 @@ fn validate_mode(op: &LxcExecOp) -> Result<(), String> {
         }
         (LxcExecMode::Update, None) => Err("refused update: no updater named".to_string()),
         (LxcExecMode::Status | LxcExecMode::Log, None) if op.argv.is_empty() => Ok(()),
+        (LxcExecMode::Checksum, None) => match op.argv.as_slice() {
+            [archive] => check_archive(op.vmid, archive),
+            _ => Err("refused checksum: argv is exactly one archive path".to_string()),
+        },
         (mode, _) => Err(format!(
             "refused {mode:?}: takes neither argv nor an updater"
         )),
     }
+}
+
+fn archive_name_ok(vmid: u32, name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(&format!("vzdump-lxc-{vmid}-")) else {
+        return false;
+    };
+    ARCHIVE_SUFFIXES.iter().any(|suffix| {
+        rest.strip_suffix(suffix).is_some_and(|stamp| {
+            !stamp.is_empty()
+                && stamp
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'_' || b == b'-')
+        })
+    })
+}
+
+fn archive_dir_ok(dir: &str) -> bool {
+    if dir == "/var/lib/vz/dump" {
+        return true;
+    }
+    dir.strip_prefix("/mnt/pve/")
+        .and_then(|rest| rest.strip_suffix("/dump"))
+        .is_some_and(|storage| {
+            !storage.is_empty()
+                && storage
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                && !storage.starts_with('.')
+        })
+}
+
+fn check_archive(vmid: u32, path: &str) -> Result<(), String> {
+    let refuse = || {
+        Err(format!(
+            "refused checksum of '{path}': not a vzdump archive of CT {vmid} under {}",
+            DUMP_ROOTS.join(" or ")
+        ))
+    };
+    let Some((dir, name)) = path.rsplit_once('/') else {
+        return refuse();
+    };
+    if archive_dir_ok(dir) && archive_name_ok(vmid, name) {
+        Ok(())
+    } else {
+        refuse()
+    }
+}
+
+async fn archive_checksum(path: &str) -> LxcExecResult {
+    let real = match tokio::fs::canonicalize(path).await {
+        Ok(p) => p,
+        Err(e) => return LxcExecResult::refused(format!("resolve {path}: {e}")),
+    };
+    if real.to_str() != Some(path) {
+        return LxcExecResult::refused(format!("{path} resolves elsewhere; refusing"));
+    }
+    let mut cmd = Command::new("sha256sum");
+    cmd.args(["--", path]);
+    run_capped(cmd, "sha256sum", LXC_CHECKSUM_TIMEOUT, LXC_EXEC_OUTPUT_CAP).await
 }
 
 fn start_argv(op: &LxcExecOp) -> Vec<String> {
@@ -1437,6 +1529,21 @@ mod tests {
     }
 
     #[test]
+    fn needrestart_may_only_list() {
+        assert!(check(&["needrestart", "-b", "-r", "l"]).is_ok());
+        assert!(check(&["/usr/sbin/needrestart", "-b", "-r", "l"]).is_ok());
+        for argv in [
+            &["needrestart"][..],
+            &["needrestart", "-b"],
+            &["needrestart", "-b", "-r", "a"],
+            &["needrestart", "-r", "l", "-b"],
+            &["needrestart", "-b", "-r", "l", "-c", "/tmp/evil.conf"],
+        ] {
+            assert!(check(argv).is_err(), "{argv:?}");
+        }
+    }
+
+    #[test]
     fn updaters_get_the_long_timeout() {
         let op = |argv: &[&str]| LxcExecOp {
             mode: LxcExecMode::Run,
@@ -1569,6 +1676,51 @@ mod tests {
         assert!(validate_mode(&run).is_err());
         run.updater = None;
         assert!(validate_mode(&run).is_ok());
+    }
+
+    #[test]
+    fn checksum_takes_only_this_cts_vzdump_archive_on_pve_storage() {
+        let ok = |p: &str| check_archive(120, p).is_ok();
+        assert!(ok(
+            "/var/lib/vz/dump/vzdump-lxc-120-2026_10_25-03_00_01.tar.zst"
+        ));
+        assert!(ok(
+            "/mnt/pve/backup/dump/vzdump-lxc-120-2026_10_25-03_00_01.tar.zst"
+        ));
+        assert!(ok(
+            "/mnt/pve/nas-1/dump/vzdump-lxc-120-2026_10_25-03_00_01.tar.gz"
+        ));
+        for bad in [
+            "/var/lib/vz/dump/vzdump-lxc-121-2026_10_25-03_00_01.tar.zst",
+            "/var/lib/vz/dump/vzdump-qemu-120-2026_10_25-03_00_01.vma.zst",
+            "/var/lib/vz/dump/vzdump-lxc-120-.tar.zst",
+            "/var/lib/vz/dump/vzdump-lxc-120-2026.tar.zst.log",
+            "/mnt/pve/../etc/dump/vzdump-lxc-120-2026_10_25.tar.zst",
+            "/mnt/pve/a/b/dump/vzdump-lxc-120-2026_10_25.tar.zst",
+            "/mnt/pve/.hidden/dump/vzdump-lxc-120-2026_10_25.tar.zst",
+            "/etc/shadow",
+            "vzdump-lxc-120-2026_10_25.tar.zst",
+            "/root/vzdump-lxc-120-2026_10_25.tar.zst",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        let mut op = update(None, &["/var/lib/vz/dump/vzdump-lxc-120-1.tar.zst"]);
+        op.mode = LxcExecMode::Checksum;
+        assert!(validate_mode(&op).is_ok());
+        assert_eq!(exec_timeout(&op), LXC_CHECKSUM_TIMEOUT);
+        op.argv.push("/etc/shadow".into());
+        assert!(validate_mode(&op).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_checksum_through_a_symlink_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real");
+        std::fs::write(&target, b"x").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let res = archive_checksum(link.to_str().unwrap()).await;
+        assert!(res.error.contains("resolves elsewhere"), "{}", res.error);
     }
 
     #[test]

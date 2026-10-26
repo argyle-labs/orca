@@ -25,6 +25,7 @@ mesh dialer does not retry it on another address once the request is sent.
 | `update` | orca's own recipe for `updater` (`apt`, `apk`, `community`), detached in the host unit `orca-lxc-exec-<vmid>.service` | 1h (`RuntimeMaxSec`) |
 | `status` | `systemctl show` of that unit: `ActiveState`, `SubState`, `Result`, `ExecMainStatus`, `InvocationID` | 30s |
 | `log` | the journal of the unit's latest run (last 200 lines) | 30s |
+| `checksum` | `sha256sum` of one vzdump archive of this CT (`argv` = its path under `/var/lib/vz/dump/` or `/mnt/pve/<storage>/dump/`, no symlinks), on the host | 30m |
 
 `update` takes no command text. While a run is active, the CT's unit refuses
 another start. The recipes are:
@@ -47,6 +48,7 @@ or `/sbin`:
 - `systemctl`: lifecycle and read verbs, no `-H`/`-M`/`--host`/`--machine`/`--root`/`--image`
 - `apk`: exactly one of `update` / `upgrade`, plus `-q`, `--quiet`, `--no-cache`
 - `/usr/bin/update`: exact path, no arguments
+- `needrestart -b -r l`: exactly that (batch, list only, restarts nothing)
 - `true`, `df`, `ls`, `stat`, `cat`, `head`, `tail` (no sensitive paths)
 
 ## Write paths
