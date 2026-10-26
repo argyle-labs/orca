@@ -412,6 +412,30 @@ impl Plugin {
         self
     }
 
+    #[must_use]
+    pub fn update<P: crate::contract::update::UpdateProvider + 'static>(
+        mut self,
+        provider: P,
+    ) -> Self {
+        let prefix = format!("update.__backend.{}", provider.name());
+        self.defs.push(BackendDef {
+            domain: "update".to_string(),
+            name: provider.name().to_string(),
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        });
+        self.dispatchers
+            .push(Box::new(move |tool: &str, args: Value| {
+                let op = tool
+                    .strip_prefix(&prefix)
+                    .and_then(|r| r.strip_prefix('.'))?;
+                Some(crate::reactor::block_on(
+                    crate::contract::update::dispatch_op(&provider, op, args),
+                ))
+            }));
+        self
+    }
+
     /// Register a **diagnostics** facet: this plugin diagnoses/repairs an
     /// external subsystem. Implements the typed
     /// [`DiagnosticsProvider`](crate::contract::diagnostics::DiagnosticsProvider).
@@ -802,5 +826,75 @@ mod tests {
         assert_eq!(out["complete"], true);
         assert!(dispatch("security.__backend.other.scan", serde_json::json!({})).is_none());
         assert!(dispatch("security.__backend.trivyx.scan", serde_json::json!({})).is_none());
+    }
+
+    struct DemoUpdater;
+    impl crate::contract::update::UpdateProvider for DemoUpdater {
+        fn name(&self) -> &str {
+            "apt"
+        }
+        fn kinds(&self) -> Vec<String> {
+            vec!["apt".to_string()]
+        }
+        fn check(
+            &self,
+            request: crate::contract::update::CheckRequest,
+        ) -> crate::contract::BoxFuture<
+            '_,
+            crate::anyhow::Result<crate::contract::update::UpdateStatus>,
+        > {
+            Box::pin(async move {
+                Ok(crate::contract::update::UpdateStatus {
+                    unit_id: request.unit_id,
+                    items: vec![],
+                    checked_at: 1,
+                })
+            })
+        }
+        fn plan(
+            &self,
+            request: crate::contract::update::PlanRequest,
+        ) -> crate::contract::BoxFuture<'_, crate::anyhow::Result<crate::contract::update::Plan>>
+        {
+            Box::pin(async move {
+                Ok(crate::contract::update::Plan::new(
+                    request.items,
+                    &[],
+                    request.check_seq,
+                ))
+            })
+        }
+        fn apply(
+            &self,
+            _request: crate::contract::update::ApplyRequest,
+        ) -> crate::contract::BoxFuture<
+            '_,
+            crate::anyhow::Result<crate::contract::update::UpdateReport>,
+        > {
+            Box::pin(async move { Ok(Default::default()) })
+        }
+    }
+
+    #[test]
+    fn update_facet_advertises_and_routes_its_prefix() {
+        let spec = Plugin::named("apt").update(DemoUpdater).into_spec();
+        let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].domain, "update");
+        assert_eq!(defs[0].invoke_prefix, "update.__backend.apt");
+        let dispatch = spec.backend_dispatch.expect("has a dispatcher");
+        let kinds = dispatch("update.__backend.apt.kinds", serde_json::json!({}))
+            .expect("facet matched")
+            .expect("op ok");
+        assert_eq!(kinds, serde_json::json!(["apt"]));
+        let out = dispatch(
+            "update.__backend.apt.check",
+            serde_json::json!({ "unitId": crate::id::new() }),
+        )
+        .expect("facet matched")
+        .expect("op ok");
+        assert_eq!(out["checkedAt"], 1);
+        assert!(dispatch("update.__backend.other.check", serde_json::json!({})).is_none());
+        assert!(dispatch("update.__backend.aptx.check", serde_json::json!({})).is_none());
     }
 }

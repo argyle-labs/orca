@@ -201,6 +201,7 @@ fn domain_register(domain: &str) -> Option<DomainRegister> {
         "notification_source" => Some(register_notification_source_backend),
         "ups" => Some(register_ups_backend),
         "security" => Some(register_security_backend),
+        "update" => Some(register_update_backend),
         "guest_exec" => Some(register_guest_exec_backend),
         "agents" => Some(register_agent_provider_backend),
         "container_runtime" => Some(register_container_runtime_backend),
@@ -386,6 +387,11 @@ fn register_ups_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
 fn register_security_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::security::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register security backend '{}': {e}", def.name))
+}
+
+fn register_update_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+    contract::update::register_from_def(def.name.clone(), invoke)
+        .map_err(|e| anyhow!("register update backend '{}': {e}", def.name))
 }
 
 fn register_template_kind_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
@@ -621,6 +627,9 @@ fn domain_deregister(domain: &str, name: &str) {
         "security" => {
             contract::security::deregister_scanner(name);
         }
+        "update" => {
+            contract::update::deregister_provider(name);
+        }
         "guest_exec" => {
             contract::guest_exec::deregister_provider(name);
         }
@@ -716,6 +725,7 @@ const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
     "notification_source",
     "ups",
     "security",
+    "update",
     "guest_exec",
     "agents",
     "container_runtime",

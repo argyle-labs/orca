@@ -105,6 +105,8 @@ pub use template_kind::{
 
 pub mod security;
 
+pub mod update;
+
 pub mod ups;
 pub use ups::{UpsConfig, UpsConfigOutcome, UpsProvider, UpsState};
 

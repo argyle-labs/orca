@@ -72,3 +72,31 @@ builder until typed facets land.
 
 Worked examples: `argyle-labs/audiobookshelf` (service), `argyle-labs/smb`
 (storage).
+
+## Update — the `.update(..)` facet
+
+A plugin that can detect and apply updates for a unit (packages, plugins, images,
+firmware, HA entities) implements `contract::update::UpdateProvider` and registers
+it with `.update(provider)`:
+
+```rust
+Plugin::named("apt")
+    .version(env!("CARGO_PKG_VERSION"))
+    .update(AptUpdates::new("apt"))
+    .serve()
+```
+
+- `kinds()` lists the item kinds the provider owns (`apt`, `image`, `fw`, ...);
+  `handles(kind)` defaults to membership in that list. The host reads `kinds()`
+  once at registration.
+- `check` returns an `UpdateStatus`: every item with `current`, `latest`, `risk`,
+  `granularity` (`Single` or `Bundle(key)`), `requires` and `locked`.
+- `plan` returns a `Plan`: the requested items, their dependency closure and a
+  `plan_hash` (`Plan::new` computes it from the closure items).
+- `apply` takes the closure items plus `ApplyOpts` (`allow_reboot`, `backup`) and
+  returns one `ItemOutcome` per item: `Applied`, `Skipped`, `Failed` or
+  `NotAttempted`.
+- Item ids are `<unit-uuid>:<kind>/<name>` (`ItemId`); the version is never part
+  of the id.
+- Registering a name that already exists replaces it; the loader deregisters it
+  when the plugin unloads.
