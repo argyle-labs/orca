@@ -29,6 +29,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`CAPABILITY-REGISTRIES.md`](CAPABILITY-REGISTRIES.md) — canonical repo-wide capability-registry architecture.
 - [`MANAGED-UNIT.md`](MANAGED-UNIT.md) — the universal `contract::unit` capability surface.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.
+- [`guest-exec.md`](guest-exec.md) — `guest.exec` / `guest.write_file` on Proxmox LXCs: routing, modes, update recipes, allowlist, write paths.
 - [`BACKUP-SUBSYSTEM.md`](BACKUP-SUBSYSTEM.md) — the as-built backup subsystem (living doc).
 - [`icon-system.md`](icon-system.md) — the argyle-labs icon-as-metadata system.
 - [`planned/`](planned/README.md) — forward-looking work (the roadmap): initiatives, research, phased plans. `docs/` top-level is current state only.

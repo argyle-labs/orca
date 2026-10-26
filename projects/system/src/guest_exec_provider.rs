@@ -28,7 +28,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::lxc_exec::{
-    LxcExecOp, LxcExecResult, LxcPushOp, run_privileged_lxc, run_privileged_lxc_push,
+    LxcExecMode, LxcExecOp, LxcExecResult, LxcPushOp, LxcUpdater, run_privileged_lxc,
+    run_privileged_lxc_push,
 };
 
 /// Registry name of this provider. Must stay distinct from the proxmox plugin's
@@ -98,16 +99,117 @@ fn scope_from_unit(unit: Option<&contract::unit::UnitId>, given: Option<&str>) -
     unit.and_then(|u| u.manager_scope().1.map(str::to_string))
 }
 
-fn short_host(name: &str) -> &str {
-    name.split('.').next().unwrap_or(name)
+const FORWARD_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+const PUSH_FORWARD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(150);
+
+fn host_key(name: &str) -> String {
+    let name = name.trim().trim_end_matches('.');
+    name.split('.').next().unwrap_or(name).to_ascii_lowercase()
 }
 
-fn remote_node<'a>(provider: &str, node: Option<&'a str>, local: &str) -> Option<&'a str> {
-    node.filter(|n| {
-        provider == PROVIDER_NAME
-            && !n.is_empty()
-            && !short_host(n).eq_ignore_ascii_case(short_host(local))
-    })
+const OWNER_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+type OwnerCache = std::collections::HashMap<(u32, Option<String>), (std::time::Instant, String)>;
+
+static OWNERS: std::sync::LazyLock<std::sync::Mutex<OwnerCache>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn owner_from_claims(
+    claims: &[contract::topology::TopologyClaim],
+    vmid: u32,
+    scope: Option<&str>,
+) -> Result<String> {
+    let id = vmid.to_string();
+    let mut nodes: Vec<String> = claims
+        .iter()
+        .filter(|c| c.kind == "lxc" && c.id == id)
+        .filter(|c| scope.is_none_or(|s| c.provider_instance == s))
+        .filter_map(|c| c.runs_on.as_deref().map(host_key))
+        .collect();
+    nodes.sort();
+    nodes.dedup();
+    match nodes.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => bail!("no Proxmox node in the topology runs LXC {vmid}"),
+        many => bail!(
+            "LXC {vmid} is claimed on more than one node ({}); name the PVE endpoint as scope",
+            many.join(", ")
+        ),
+    }
+}
+
+async fn lxc_owner(vmid: u32, scope: Option<&str>) -> Result<String> {
+    let key = (vmid, scope.map(str::to_string));
+    let fresh = |at: &std::time::Instant| at.elapsed() < OWNER_TTL;
+    if let Some((at, node)) = OWNERS.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+        && fresh(at)
+    {
+        return Ok(node.clone());
+    }
+    let node = owner_from_claims(&crate::topology::collect_claims().await, vmid, scope)?;
+    OWNERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (std::time::Instant::now(), node.clone()));
+    Ok(node)
+}
+
+async fn remote_owner(vmid: u32, scope: Option<&str>, ctx: &ToolCtx) -> Result<Option<String>> {
+    if ctx.service::<crate::mesh::RelayingPeer>().is_ok() {
+        return Ok(None);
+    }
+    let node = lxc_owner(vmid, scope).await?;
+    Ok((node != host_key(crate::host_identity::hostname())).then_some(node))
+}
+
+fn vmid_of(id: &str) -> Result<u32> {
+    id.parse()
+        .with_context(|| format!("guest id '{id}' is not a numeric LXC vmid"))
+}
+
+fn member_named<'a>(peers: &'a [contract::PeerRef], node: &str) -> Result<&'a contract::PeerRef> {
+    let want = host_key(node);
+    let mut found = peers
+        .iter()
+        .filter(|p| !p.is_local && host_key(&p.name) == want);
+    match (found.next(), found.next()) {
+        (Some(p), None) => Ok(p),
+        (None, _) => bail!("no orca member is named '{node}' (the CT's Proxmox node)"),
+        (Some(_), Some(_)) => bail!("more than one orca member is named '{node}'; refusing"),
+    }
+}
+
+#[allow(clippy::disallowed_types)]
+async fn forward<T: Serialize>(
+    tool: &str,
+    node: &str,
+    args: &T,
+    deadline: std::time::Duration,
+    ctx: &ToolCtx,
+) -> Result<serde_json::Value> {
+    let peers = ctx
+        .service::<Arc<dyn contract::RemoteExec>>()?
+        .peers()
+        .await?;
+    let peer = member_named(&peers, node)?;
+    let hop = crate::mesh::ExecHop {
+        timeout: deadline + FORWARD_GRACE,
+        call_chain: ctx.call_chain().to_vec(),
+        call_budget_used: ctx
+            .call_budget()
+            .map(|b| b.load(std::sync::atomic::Ordering::SeqCst)),
+    };
+    let out = crate::mesh::exec::exec_hop(
+        &peer.id,
+        tool,
+        serde_json::to_value(args)?,
+        ctx.caller(),
+        ctx.correlation_id().map(str::to_string),
+        hop,
+    )
+    .await?;
+    Ok(out.result)
 }
 
 /// Route a guest id to the guest-exec provider that can actually reach it.
@@ -126,6 +228,8 @@ fn op_from(guest: &GuestRef, req: &ExecRequest) -> Result<LxcExecOp> {
     Ok(LxcExecOp {
         vmid,
         argv: req.command.clone(),
+        mode: LxcExecMode::Run,
+        updater: None,
     })
 }
 
@@ -154,9 +258,25 @@ fn output_from(res: LxcExecResult) -> ExecOutput {
         signal: None,
         stdout: res.stdout,
         stderr: res.stderr,
-        timed_out: false,
-        stdout_truncated: false,
-        stderr_truncated: false,
+        timed_out: res.timed_out,
+        stdout_truncated: res.stdout_truncated,
+        stderr_truncated: res.stderr_truncated,
+    }
+}
+
+async fn run_lxc(op: &LxcExecOp, requested_ms: Option<u64>) -> Result<ExecOutput> {
+    let floor = crate::lxc_exec::helper_deadline(op);
+    let timeout = requested_ms
+        .map(std::time::Duration::from_millis)
+        .map_or(floor, |t| t.max(floor));
+    match tokio::time::timeout(timeout, run_privileged_lxc(op)).await {
+        Ok(res) if res.timed_out => Ok(output_from(res)),
+        Ok(res) if !res.error.is_empty() && res.exit_code.is_none() => bail!("{}", res.error),
+        Ok(res) => Ok(output_from(res)),
+        Err(_) => Ok(ExecOutput {
+            timed_out: true,
+            ..Default::default()
+        }),
     }
 }
 
@@ -166,24 +286,7 @@ impl GuestExec for ProxmoxGuestExec {
     }
 
     fn exec(&self, guest: GuestRef, req: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>> {
-        Box::pin(async move {
-            let op = op_from(&guest, &req)?;
-            let timeout = std::time::Duration::from_millis(req.timeout_ms());
-            match tokio::time::timeout(timeout, run_privileged_lxc(&op)).await {
-                Ok(res) => {
-                    // A seam-level failure (validation/spawn) carries no exit code;
-                    // surface it as an error rather than an empty success.
-                    if !res.error.is_empty() && res.exit_code.is_none() {
-                        bail!("{}", res.error);
-                    }
-                    Ok(output_from(res))
-                }
-                Err(_) => Ok(ExecOutput {
-                    timed_out: true,
-                    ..Default::default()
-                }),
-            }
-        })
+        Box::pin(async move { run_lxc(&op_from(&guest, &req)?, Some(req.timeout_ms())).await })
     }
 
     fn write_file(&self, guest: GuestRef, req: WriteFileRequest) -> BoxFuture<'_, Result<()>> {
@@ -211,33 +314,57 @@ pub struct GuestExecArgs {
     /// lxc-exec allowlist or the seam refuses it.
     #[arg(long = "arg", value_name = "ARG")]
     pub argv: Vec<String>,
-    /// Overall deadline in milliseconds. Omit for the provider default.
+    /// Overall deadline in milliseconds. Omit for the provider default; an
+    /// LXC exec never waits less than its command's own limit.
     #[arg(long)]
     pub timeout_ms: Option<u64>,
     /// PVE endpoint the guest lives in. Only the VM/guest-agent backend needs it.
     #[arg(long)]
     pub scope: Option<String>,
-    /// PVE node within the scope. For an LXC, the orca member of that name runs
-    /// the request; omitted, this host does.
+    /// PVE node within the scope. Only the VM/guest-agent backend needs it; an
+    /// LXC runs on the member the topology places it on.
     #[arg(long)]
     pub node: Option<String>,
+    /// LXC only: `run` waits for `argv`; `update` starts orca's own recipe for
+    /// `updater` detached in a host unit (one per CT); `status` / `log` read
+    /// that unit's state / journal.
+    #[arg(long, value_enum, default_value_t)]
+    pub mode: LxcExecMode,
+    /// LXC only, with `mode = update`.
+    #[arg(long, value_enum)]
+    pub updater: Option<LxcUpdater>,
 }
 
 /// [MUTATES STATE] Run an allowlisted command inside a guest, returning its captured
 /// stdout/stderr/exit code. Routes to the LXC seam or the VM guest-agent backend
 /// by the guest's kind. Admin-only and side-effecting — mirrors the `orca admin
 /// lxc-exec` privilege boundary.
-#[orca_tool(domain = "guest", verb = "exec", role = "admin", tool_callable = true)]
+#[orca_tool(domain = "guest", verb = "exec", role = "admin")]
 async fn guest_exec_run(args: GuestExecArgs, ctx: &ToolCtx) -> Result<ExecOutput> {
     let provider = provider_for(&args.id).await;
-    if let Some(node) = remote_node(
-        provider,
-        args.node.as_deref(),
-        crate::host_identity::hostname(),
-    ) {
-        let node = node.to_string();
-        let local = GuestExecArgs { node: None, ..args };
-        return dispatch::cli::exec_remote::<GuestExecRun>(&node, local, ctx).await;
+    if provider != PROVIDER_NAME && (args.mode != LxcExecMode::Run || args.updater.is_some()) {
+        bail!("mode {:?} and updater are LXC-only", args.mode);
+    }
+    if provider == PROVIDER_NAME {
+        let op = LxcExecOp {
+            vmid: vmid_of(&args.id)?,
+            argv: args.argv.clone(),
+            mode: args.mode,
+            updater: args.updater,
+        };
+        if let Some(node) = remote_owner(op.vmid, args.scope.as_deref(), ctx).await? {
+            let deadline = crate::lxc_exec::helper_deadline(&op);
+            let out = forward(
+                <GuestExecRun as contract::OrcaToolDef>::NAME,
+                &node,
+                &args,
+                deadline,
+                ctx,
+            )
+            .await?;
+            return Ok(serde_json::from_value(out)?);
+        }
+        return run_lxc(&op, args.timeout_ms).await;
     }
     let scope = resolve_scope(&args.id, args.scope).await;
     let guest = GuestRef {
@@ -276,8 +403,8 @@ pub struct GuestWriteFileArgs {
     /// PVE endpoint the guest lives in. Only the VM/guest-agent backend needs it.
     #[arg(long)]
     pub scope: Option<String>,
-    /// PVE node within the scope. For an LXC, the orca member of that name runs
-    /// the request; omitted, this host does.
+    /// PVE node within the scope. Only the VM/guest-agent backend needs it; an
+    /// LXC is written on the member the topology places it on.
     #[arg(long)]
     pub node: Option<String>,
     /// Push the bytes even if they do not parse as the format `path`'s extension
@@ -310,23 +437,22 @@ fn check_contents_parse(path: &str, contents: &[u8], allow_unparseable: bool) ->
 /// [MUTATES STATE] Write a file into a guest — the confined `pct push` seam for an LXC, the
 /// guest-agent `file-write` for a VM. Admin-only and side-effecting — mirrors the
 /// `orca admin lxc-push` privilege boundary; the payload never rides argv.
-#[orca_tool(
-    domain = "guest",
-    verb = "write_file",
-    role = "admin",
-    tool_callable = true
-)]
+#[orca_tool(domain = "guest", verb = "write_file", role = "admin")]
 async fn guest_write_file(args: GuestWriteFileArgs, ctx: &ToolCtx) -> Result<()> {
     check_contents_parse(&args.path, args.contents.as_bytes(), args.allow_unparseable)?;
     let provider = provider_for(&args.id).await;
-    if let Some(node) = remote_node(
-        provider,
-        args.node.as_deref(),
-        crate::host_identity::hostname(),
-    ) {
-        let node = node.to_string();
-        let local = GuestWriteFileArgs { node: None, ..args };
-        return dispatch::cli::exec_remote::<GuestWriteFile>(&node, local, ctx).await;
+    if provider == PROVIDER_NAME
+        && let Some(node) = remote_owner(vmid_of(&args.id)?, args.scope.as_deref(), ctx).await?
+    {
+        forward(
+            <GuestWriteFile as contract::OrcaToolDef>::NAME,
+            &node,
+            &args,
+            PUSH_FORWARD_DEADLINE,
+            ctx,
+        )
+        .await?;
+        return Ok(());
     }
     // Same addressing rule as `guest.exec`: the id is the address, orca finds
     // the endpoint.
@@ -498,32 +624,79 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_lxc_on_another_node_is_forwarded_to_that_member() {
-        assert_eq!(
-            remote_node(PROVIDER_NAME, Some("thor"), "loki"),
-            Some("thor")
-        );
-        assert_eq!(
-            remote_node(PROVIDER_NAME, Some("thor"), "loki.example.lan"),
-            Some("thor")
-        );
+    fn peer(id: &str, name: &str, is_local: bool) -> contract::PeerRef {
+        contract::PeerRef {
+            id: id.into(),
+            name: name.into(),
+            is_local,
+        }
     }
 
     #[test]
-    fn an_lxc_on_this_node_runs_locally() {
-        assert_eq!(remote_node(PROVIDER_NAME, Some("thor"), "thor"), None);
-        assert_eq!(
-            remote_node(PROVIDER_NAME, Some("Thor"), "thor.example.lan"),
-            None
-        );
-        assert_eq!(remote_node(PROVIDER_NAME, None, "thor"), None);
-        assert_eq!(remote_node(PROVIDER_NAME, Some(""), "thor"), None);
+    fn the_node_resolves_only_to_a_member_of_that_name() {
+        let peers = [
+            peer("a", "thor.example.lan", false),
+            peer("b", "loki", false),
+            peer("c", "frigg", true),
+        ];
+        assert_eq!(member_named(&peers, "Thor").unwrap().id, "a");
+        assert_eq!(member_named(&peers, "loki.").unwrap().id, "b");
+        assert!(member_named(&peers, "frigg").is_err());
+        assert!(member_named(&peers, "a").is_err());
+        assert!(member_named(&peers, "10.0.0.5").is_err());
+        let dup = [peer("a", "thor", false), peer("b", "THOR.lan", false)];
+        assert!(member_named(&dup, "thor").is_err());
     }
 
     #[test]
-    fn the_vm_backend_keeps_node_as_a_pve_locator() {
-        assert_eq!(remote_node("proxmox", Some("thor"), "loki"), None);
+    fn host_names_compare_the_same_on_both_sides() {
+        assert_eq!(host_key(" Thor.Example.LAN. "), "thor");
+        assert_eq!(host_key("thor"), host_key("THOR.lan"));
+    }
+
+    fn claim(id: &str, instance: &str, runs_on: Option<&str>) -> contract::topology::TopologyClaim {
+        contract::topology::TopologyClaim {
+            kind: "lxc".into(),
+            id: id.into(),
+            provider: "proxmox".into(),
+            provider_instance: instance.into(),
+            runs_on: runs_on.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_owning_node_comes_from_the_topology() {
+        let claims = [
+            claim("120", "pve", Some("Thor.example.lan")),
+            claim("120", "local", Some("thor")),
+            claim("121", "pve", Some("loki")),
+            contract::topology::TopologyClaim {
+                kind: "vm".into(),
+                ..claim("122", "pve", Some("frigg"))
+            },
+        ];
+        assert_eq!(owner_from_claims(&claims, 120, None).unwrap(), "thor");
+        assert_eq!(
+            owner_from_claims(&claims, 121, Some("pve")).unwrap(),
+            "loki"
+        );
+        assert!(owner_from_claims(&claims, 121, Some("other")).is_err());
+        assert!(owner_from_claims(&claims, 122, None).is_err());
+        assert!(owner_from_claims(&[claim("123", "pve", None)], 123, None).is_err());
+    }
+
+    #[test]
+    fn a_vmid_on_two_clusters_needs_a_scope() {
+        let claims = [
+            claim("120", "a", Some("thor")),
+            claim("120", "b", Some("odin")),
+        ];
+        let err = owner_from_claims(&claims, 120, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("more than one node"), "{err}");
+        assert_eq!(owner_from_claims(&claims, 120, Some("b")).unwrap(), "odin");
     }
 
     fn unit(manager: &str) -> contract::unit::UnitId {

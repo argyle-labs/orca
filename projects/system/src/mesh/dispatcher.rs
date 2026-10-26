@@ -45,12 +45,19 @@ pub fn install(ctx: Arc<ToolCtx>) {
 /// `caller` is the user `listener::authorize_role_gated` re-resolved from a
 /// verified caller token, or `None`. It is the only identity a plugin sees:
 /// the shared ctx carries the host operator, which a peer must never act as.
+#[derive(Debug, Default)]
+pub struct Inherited {
+    pub call_chain: Vec<String>,
+    pub call_budget_used: Option<usize>,
+}
+
 pub async fn dispatch(
     name: &str,
     args: Value,
     correlation_id: Option<String>,
     caller: Option<contract::CallerIdentity>,
     relaying_peer: &str,
+    inherited: Inherited,
 ) -> Result<Value> {
     let ctx = {
         let guard = CTX.lock().expect("mesh dispatcher mutex poisoned");
@@ -69,6 +76,14 @@ pub async fn dispatch(
     }
     local.set_verified_caller(caller);
     local.register_service(crate::mesh::RelayingPeer(relaying_peer.to_string()));
+    if !inherited.call_chain.is_empty() {
+        local.set_call_chain(inherited.call_chain);
+    }
+    if let Some(used) = inherited.call_budget_used {
+        local.set_call_budget(Some(std::sync::Arc::new(
+            std::sync::atomic::AtomicUsize::new(used),
+        )));
+    }
     dispatch::dispatch(name, args, &local).await
 }
 
@@ -113,9 +128,16 @@ pub(crate) mod tests {
     async fn dispatch_before_install_returns_err() {
         let _g = test_guard().await;
         reset_for_tests();
-        let err = dispatch("some.tool", serde_json::json!({}), None, None, "peer")
-            .await
-            .unwrap_err();
+        let err = dispatch(
+            "some.tool",
+            serde_json::json!({}),
+            None,
+            None,
+            "peer",
+            Inherited::default(),
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("not installed"));
     }
 
@@ -124,9 +146,16 @@ pub(crate) mod tests {
         let _g = test_guard().await;
         reset_for_tests();
         install(make_ctx());
-        let err = dispatch("ghost.tool", serde_json::json!({}), None, None, "peer")
-            .await
-            .unwrap_err();
+        let err = dispatch(
+            "ghost.tool",
+            serde_json::json!({}),
+            None,
+            None,
+            "peer",
+            Inherited::default(),
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("ghost.tool") || !err.to_string().is_empty());
     }
 

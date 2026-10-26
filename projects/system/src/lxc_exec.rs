@@ -37,6 +37,14 @@ pub const LXC_EXEC_OUTPUT_CAP: usize = 1024 * 1024;
 
 const LXC_EXEC_HELPER_GRACE: Duration = Duration::from_secs(30);
 
+const LXC_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+
+const LXC_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+const LXC_LOG_LINES: &str = "200";
+
+const PVE_LXC_CONF_DIR: &str = "/etc/pve/lxc";
+
 /// Commands the seam permits as `argv[0]`, bare or under `COMMAND_DIRS`. Scoped
 /// to the deployment-lifecycle verbs (package upgrade + service restart + a
 /// couple of read-only probes). Extend deliberately — every entry widens what a
@@ -69,6 +77,60 @@ pub struct LxcExecOp {
     /// Command + args to run inside the container. `argv[0]` must be on
     /// [`ALLOWED_COMMANDS`].
     pub argv: Vec<String>,
+    /// `run` waits for `argv`; `update` starts `updater`'s fixed recipe detached
+    /// as a host transient unit (one per CT, `argv` empty); `status` / `log`
+    /// read that unit's state / journal.
+    #[serde(default)]
+    pub mode: LxcExecMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updater: Option<LxcUpdater>,
+}
+
+/// In-guest updaters orca runs from a recipe it generates itself; the caller
+/// names one and supplies no command text.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LxcUpdater {
+    Apt,
+    Apk,
+    Community,
+}
+
+const APT_RECIPE: &str = "export DEBIAN_FRONTEND=noninteractive; apt-get update -q && \
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade && \
+apt-get -y -q autoremove";
+
+const APK_RECIPE: &str = "apk update -q && apk upgrade";
+
+fn recipe(updater: LxcUpdater) -> Vec<String> {
+    match updater {
+        LxcUpdater::Apt => vec!["/bin/sh".into(), "-c".into(), APT_RECIPE.into()],
+        LxcUpdater::Apk => vec!["/bin/sh".into(), "-c".into(), APK_RECIPE.into()],
+        LxcUpdater::Community => vec![COMMUNITY_UPDATER.into()],
+    }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LxcExecMode {
+    #[default]
+    Run,
+    Update,
+    Status,
+    Log,
 }
 
 /// Outcome of an [`LxcExecOp`]. Mirrors the autofs result shape (errors are
@@ -99,6 +161,8 @@ pub struct LxcExecResult {
     pub stdout_truncated: bool,
     #[serde(default)]
     pub stderr_truncated: bool,
+    #[serde(default)]
+    pub timed_out: bool,
 }
 
 impl LxcExecResult {
@@ -113,6 +177,15 @@ impl LxcExecResult {
         Self {
             success: status.success(),
             exit_code: status.code(),
+            ..Self::partial(stdout, stderr)
+        }
+    }
+
+    fn partial(stdout: Captured, stderr: Captured) -> Self {
+        Self {
+            success: false,
+            exit_code: None,
+            timed_out: false,
             stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
             stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
             error: String::new(),
@@ -131,27 +204,42 @@ struct Captured {
     truncated: bool,
 }
 
-async fn read_capped<R>(reader: Option<R>, cap: usize) -> std::io::Result<Captured>
+type SharedCapture = std::sync::Arc<std::sync::Mutex<Captured>>;
+
+fn shared_capture() -> SharedCapture {
+    std::sync::Arc::new(std::sync::Mutex::new(Captured {
+        bytes: Vec::new(),
+        truncated: false,
+    }))
+}
+
+async fn pump<R>(reader: Option<R>, cap: usize, into: SharedCapture) -> std::io::Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
     use tokio::io::AsyncReadExt;
     let Some(mut reader) = reader else {
-        return Ok(Captured {
-            bytes: Vec::new(),
-            truncated: false,
-        });
+        return Ok(());
     };
-    let mut bytes = Vec::new();
-    (&mut reader)
-        .take(cap as u64)
-        .read_to_end(&mut bytes)
-        .await?;
-    let extra = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
-    Ok(Captured {
-        bytes,
-        truncated: extra > 0,
-    })
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        let mut c = into.lock().unwrap_or_else(|e| e.into_inner());
+        let room = cap.saturating_sub(c.bytes.len());
+        c.bytes.extend_from_slice(&chunk[..n.min(room)]);
+        c.truncated |= n > room;
+    }
+}
+
+fn take(c: &SharedCapture) -> Captured {
+    let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
+    Captured {
+        bytes: std::mem::take(&mut c.bytes),
+        truncated: c.truncated,
+    }
 }
 
 async fn run_capped(mut cmd: Command, what: &str, timeout: Duration, cap: usize) -> LxcExecResult {
@@ -165,24 +253,32 @@ async fn run_capped(mut cmd: Command, what: &str, timeout: Duration, cap: usize)
         Ok(c) => c,
         Err(e) => return LxcExecResult::refused(format!("spawn {what}: {e}")),
     };
-    let (out, err) = (child.stdout.take(), child.stderr.take());
-    let run = async {
-        let (out, err, status) =
-            tokio::join!(read_capped(out, cap), read_capped(err, cap), child.wait());
-        (out, err, status)
-    };
-    match tokio::time::timeout(timeout, run).await {
-        Ok((Ok(out), Ok(err), Ok(status))) => LxcExecResult::from_run(status, out, err),
-        Ok((Err(e), _, _)) | Ok((_, Err(e), _)) => {
+    let (out_buf, err_buf) = (shared_capture(), shared_capture());
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let mut readers = Box::pin(async {
+        tokio::join!(
+            pump(stdout, cap, out_buf.clone()),
+            pump(stderr, cap, err_buf.clone()),
+        )
+    });
+    let outcome =
+        tokio::time::timeout(timeout, async { tokio::join!(&mut readers, child.wait()) }).await;
+    match outcome {
+        Ok(((Ok(()), Ok(())), Ok(status))) => {
+            LxcExecResult::from_run(status, take(&out_buf), take(&err_buf))
+        }
+        Ok(((Err(e), _), _)) | Ok(((_, Err(e)), _)) => {
             LxcExecResult::refused(format!("read {what} output: {e}"))
         }
-        Ok((_, _, Err(e))) => LxcExecResult::refused(format!("wait {what}: {e}")),
+        Ok((_, Err(e))) => LxcExecResult::refused(format!("wait {what}: {e}")),
         Err(_) => {
             _ = child.start_kill();
-            LxcExecResult::refused(format!(
-                "{what} timed out after {}s — killed",
-                timeout.as_secs()
-            ))
+            _ = tokio::time::timeout(LXC_DRAIN_GRACE, &mut readers).await;
+            LxcExecResult {
+                error: format!("{what} timed out after {}s — killed", timeout.as_secs()),
+                timed_out: true,
+                ..LxcExecResult::partial(take(&out_buf), take(&err_buf))
+            }
         }
     }
 }
@@ -414,11 +510,39 @@ fn check_update(prog: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
-fn exec_timeout(op: &LxcExecOp) -> Duration {
+fn run_limit(op: &LxcExecOp) -> Duration {
+    if op.mode == LxcExecMode::Update {
+        return LXC_UPDATE_TIMEOUT;
+    }
     match op.argv.first().map(|p| resolve_command(p)) {
         Some(Ok("apk" | "update")) => LXC_UPDATE_TIMEOUT,
         _ => LXC_EXEC_TIMEOUT,
     }
+}
+
+fn exec_timeout(op: &LxcExecOp) -> Duration {
+    match op.mode {
+        LxcExecMode::Run => run_limit(op),
+        _ => LXC_CONTROL_TIMEOUT,
+    }
+}
+
+/// How long a caller must wait for the root helper to answer `op`, including
+/// the helper's own grace.
+pub fn helper_deadline(op: &LxcExecOp) -> Duration {
+    exec_timeout(op) + LXC_EXEC_HELPER_GRACE
+}
+
+fn owns_ct(conf_dir: &std::path::Path, vmid: u32) -> bool {
+    conf_dir.join(format!("{vmid}.conf")).is_file()
+}
+
+fn not_local(vmid: u32) -> String {
+    format!("CT {vmid} is not on this Proxmox node ({PVE_LXC_CONF_DIR}/{vmid}.conf is absent)")
+}
+
+pub fn unit_name(vmid: u32) -> String {
+    format!("orca-lxc-exec-{vmid}.service")
 }
 
 fn is_sensitive_path(path: &str) -> bool {
@@ -503,7 +627,7 @@ pub async fn run_privileged_lxc(op: &LxcExecOp) -> LxcExecResult {
         let _shut = stdin.shutdown().await;
     }
 
-    let limit = exec_timeout(op) + LXC_EXEC_HELPER_GRACE;
+    let limit = helper_deadline(op);
     let waited = tokio::time::timeout(limit, child.wait_with_output()).await;
     let Ok(waited) = waited else {
         return LxcExecResult::refused(format!(
@@ -535,18 +659,123 @@ pub async fn run_privileged_lxc(op: &LxcExecOp) -> LxcExecResult {
 /// capturing stdout/stderr. Never panics — every failure is returned in the
 /// result so the daemon sees a structured outcome across the `sudo` boundary.
 pub async fn execute_privileged_lxc(op: LxcExecOp) -> LxcExecResult {
-    if let Err(e) = validate(&op) {
+    if let Err(e) = validate_mode(&op) {
         return LxcExecResult::refused(e);
     }
+    if !owns_ct(std::path::Path::new(PVE_LXC_CONF_DIR), op.vmid) {
+        return LxcExecResult::refused(not_local(op.vmid));
+    }
+    let unit = unit_name(op.vmid);
+    match op.mode {
+        LxcExecMode::Run => {
+            let mut cmd = Command::new("pct");
+            cmd.args(pct_exec_argv(&op));
+            run_capped(cmd, "pct exec", exec_timeout(&op), LXC_EXEC_OUTPUT_CAP).await
+        }
+        LxcExecMode::Update => start_detached(&op).await,
+        LxcExecMode::Status => {
+            let mut args = vec!["show"];
+            for p in STATUS_PROPS {
+                args.extend(["-p", p]);
+            }
+            args.push(&unit);
+            control(&args).await
+        }
+        LxcExecMode::Log => unit_log(op.vmid).await,
+    }
+}
 
-    // `pct exec <vmid> -- <argv...>` — the `--` terminates pct's own option
-    // parsing so an argv starting with `-` is passed through to the container.
-    let mut pct_argv: Vec<String> = vec!["exec".to_string(), op.vmid.to_string(), "--".to_string()];
-    pct_argv.extend(op.argv.iter().cloned());
+const STATUS_PROPS: &[&str] = &[
+    "ActiveState",
+    "SubState",
+    "Result",
+    "ExecMainStatus",
+    "InvocationID",
+];
 
-    let mut cmd = Command::new("pct");
-    cmd.args(&pct_argv);
-    run_capped(cmd, "pct exec", exec_timeout(&op), LXC_EXEC_OUTPUT_CAP).await
+fn pct_exec_argv(op: &LxcExecOp) -> Vec<String> {
+    let mut argv = vec!["exec".to_string(), op.vmid.to_string(), "--".to_string()];
+    argv.extend(op.argv.iter().cloned());
+    argv
+}
+
+async fn control(args: &[&str]) -> LxcExecResult {
+    let mut cmd = Command::new("systemctl");
+    cmd.args(args);
+    run_capped(cmd, "systemctl", LXC_CONTROL_TIMEOUT, LXC_EXEC_OUTPUT_CAP).await
+}
+
+fn unit_prop<'a>(show: &'a str, key: &str) -> &'a str {
+    show.lines()
+        .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+        .unwrap_or_default()
+}
+
+fn start_blocker(show: &str) -> Option<String> {
+    match (unit_prop(show, "ActiveState"), unit_prop(show, "SubState")) {
+        ("inactive" | "failed" | "", _) | ("active", "exited") => None,
+        (active, sub) => Some(format!("a detached exec is already {active} ({sub})")),
+    }
+}
+
+fn validate_mode(op: &LxcExecOp) -> Result<(), String> {
+    match (op.mode, op.updater) {
+        (LxcExecMode::Run, None) => validate(op),
+        (LxcExecMode::Update, Some(_)) if op.argv.is_empty() => Ok(()),
+        (LxcExecMode::Update, Some(_)) => {
+            Err("refused update: the recipe is orca's; argv must be empty".to_string())
+        }
+        (LxcExecMode::Update, None) => Err("refused update: no updater named".to_string()),
+        (LxcExecMode::Status | LxcExecMode::Log, None) if op.argv.is_empty() => Ok(()),
+        (mode, _) => Err(format!(
+            "refused {mode:?}: takes neither argv nor an updater"
+        )),
+    }
+}
+
+fn start_argv(op: &LxcExecOp) -> Vec<String> {
+    let mut argv = vec![
+        format!("--unit={}", unit_name(op.vmid)),
+        "--property=RemainAfterExit=yes".to_string(),
+        format!("--property=RuntimeMaxSec={}", run_limit(op).as_secs()),
+        "--quiet".to_string(),
+        "--".to_string(),
+        "pct".to_string(),
+        "exec".to_string(),
+        op.vmid.to_string(),
+        "--".to_string(),
+    ];
+    argv.extend(op.updater.map(recipe).unwrap_or_default());
+    argv
+}
+
+async fn start_detached(op: &LxcExecOp) -> LxcExecResult {
+    let unit = unit_name(op.vmid);
+    let show = control(&["show", "-p", "ActiveState", "-p", "SubState", &unit]).await;
+    if !show.success {
+        return show;
+    }
+    if let Some(why) = start_blocker(&show.stdout) {
+        return LxcExecResult::refused(format!("CT {}: {why}; not starting another", op.vmid));
+    }
+    _ = control(&["stop", &unit]).await;
+    _ = control(&["reset-failed", &unit]).await;
+    let mut cmd = Command::new("systemd-run");
+    cmd.args(start_argv(op));
+    run_capped(cmd, "systemd-run", LXC_CONTROL_TIMEOUT, LXC_EXEC_OUTPUT_CAP).await
+}
+
+async fn unit_log(vmid: u32) -> LxcExecResult {
+    let unit = unit_name(vmid);
+    let show = control(&["show", "-p", "InvocationID", "--value", &unit]).await;
+    let id = show.stdout.trim();
+    if !show.success || id.is_empty() {
+        return LxcExecResult::refused(format!("CT {vmid}: no detached exec has run"));
+    }
+    let filter = format!("_SYSTEMD_INVOCATION_ID={id}");
+    let mut cmd = Command::new("journalctl");
+    cmd.args(["--no-pager", "-o", "cat", "-n", LXC_LOG_LINES, &filter]);
+    run_capped(cmd, "journalctl", LXC_CONTROL_TIMEOUT, LXC_EXEC_OUTPUT_CAP).await
 }
 
 // ── File push (write_file) ────────────────────────────────────────────────────
@@ -623,11 +852,7 @@ impl LxcPushResult {
 
 const PUSH_ALLOWED_PREFIXES: &[&str] = &["/etc/", "/opt/", "/srv/", "/var/lib/"];
 
-const PUSH_ALLOWED_FILES: &[&str] = &[
-    "/.pxarexclude",
-    "/run/orca-update-backup.json",
-    "/run/systemd/system/orca-guest-update.service",
-];
+const PUSH_ALLOWED_FILES: &[&str] = &["/.pxarexclude", "/run/orca-update-backup.json"];
 
 const PUSH_DENIED_PREFIXES: &[&str] = &[
     "/etc/passwd",
@@ -640,6 +865,10 @@ const PUSH_DENIED_PREFIXES: &[&str] = &[
     "/etc/environment",
     "/etc/cron",
     "/etc/apt/",
+    "/etc/apk/",
+    "/etc/yum.repos.d/",
+    "/etc/zypp/",
+    "/etc/sudoers",
     "/etc/dpkg/",
     "/etc/ssh/",
     "/etc/init.d/",
@@ -764,26 +993,45 @@ pub async fn run_privileged_lxc_push(op: &LxcPushOp) -> LxcPushResult {
     }
 }
 
-async fn guest_path_is_symlink(vmid: u32, path: &str) -> bool {
+fn path_components(path: &str) -> Vec<String> {
+    let mut acc = String::new();
+    path.split('/')
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| {
+            acc.push('/');
+            acc.push_str(seg);
+            acc.clone()
+        })
+        .collect()
+}
+
+fn names_a_symlink(stat_out: &str) -> Option<&str> {
+    stat_out
+        .lines()
+        .find_map(|l| l.strip_suffix("|symbolic link"))
+}
+
+async fn guest_path_symlink(vmid: u32, path: &str) -> Option<String> {
+    let mut argv = vec![
+        "exec".to_string(),
+        vmid.to_string(),
+        "--".to_string(),
+        "stat".to_string(),
+        "-c".to_string(),
+        "%n|%F".to_string(),
+        "--".to_string(),
+    ];
+    argv.extend(path_components(path));
     let probe = Command::new("pct")
-        .args([
-            "exec",
-            &vmid.to_string(),
-            "--",
-            "stat",
-            "-c",
-            "%F",
-            "--",
-            path,
-        ])
+        .args(&argv)
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .output();
     match tokio::time::timeout(LXC_PUSH_TIMEOUT, probe).await {
-        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).trim() == "symbolic link",
-        _ => false,
+        Ok(Ok(out)) => names_a_symlink(&String::from_utf8_lossy(&out.stdout)).map(str::to_string),
+        _ => Some(path.to_string()),
     }
 }
 
@@ -803,9 +1051,13 @@ pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
         ));
     }
 
-    if guest_path_is_symlink(op.vmid, &op.path).await {
+    if !owns_ct(std::path::Path::new(PVE_LXC_CONF_DIR), op.vmid) {
+        return LxcPushResult::refused(not_local(op.vmid));
+    }
+
+    if let Some(link) = guest_path_symlink(op.vmid, &op.path).await {
         return LxcPushResult::refused(format!(
-            "guest path '{}' is a symlink; refusing to follow it",
+            "guest path '{}': '{link}' is a symlink or could not be checked; refusing to follow it",
             op.path
         ));
     }
@@ -967,6 +1219,8 @@ mod tests {
     fn allowlist_accepts_bare_and_absolute() {
         assert!(
             validate(&LxcExecOp {
+                mode: LxcExecMode::Run,
+                updater: None,
                 vmid: 113,
                 argv: vec!["apt-get".into(), "update".into()],
             })
@@ -974,6 +1228,8 @@ mod tests {
         );
         assert!(
             validate(&LxcExecOp {
+                mode: LxcExecMode::Run,
+                updater: None,
                 vmid: 113,
                 argv: vec![
                     "/usr/bin/systemctl".into(),
@@ -991,6 +1247,8 @@ mod tests {
         for cmd in ["df", "cat", "ls", "stat", "head", "tail"] {
             assert!(
                 validate(&LxcExecOp {
+                    mode: LxcExecMode::Run,
+                    updater: None,
                     vmid: 100,
                     argv: vec![cmd.into(), "/etc/os-release".into()],
                 })
@@ -1001,6 +1259,8 @@ mod tests {
         // A clearly-destructive command stays rejected.
         assert!(
             validate(&LxcExecOp {
+                mode: LxcExecMode::Run,
+                updater: None,
                 vmid: 100,
                 argv: vec!["rm".into(), "-rf".into(), "/".into()],
             })
@@ -1011,6 +1271,8 @@ mod tests {
     #[test]
     fn allowlist_rejects_arbitrary_and_empty() {
         let err = validate(&LxcExecOp {
+            mode: LxcExecMode::Run,
+            updater: None,
             vmid: 113,
             argv: vec!["/bin/sh".into(), "-c".into(), "rm -rf /".into()],
         })
@@ -1018,6 +1280,8 @@ mod tests {
         assert!(err.contains("not on the lxc-exec allowlist"), "{err}");
 
         let err = validate(&LxcExecOp {
+            mode: LxcExecMode::Run,
+            updater: None,
             vmid: 113,
             argv: vec![],
         })
@@ -1027,6 +1291,8 @@ mod tests {
 
     fn check(argv: &[&str]) -> Result<(), String> {
         validate(&LxcExecOp {
+            mode: LxcExecMode::Run,
+            updater: None,
             vmid: 100,
             argv: argv.iter().map(|s| s.to_string()).collect(),
         })
@@ -1173,6 +1439,8 @@ mod tests {
     #[test]
     fn updaters_get_the_long_timeout() {
         let op = |argv: &[&str]| LxcExecOp {
+            mode: LxcExecMode::Run,
+            updater: None,
             vmid: 100,
             argv: argv.iter().map(|s| s.to_string()).collect(),
         };
@@ -1187,6 +1455,157 @@ mod tests {
         assert_eq!(exec_timeout(&op(&[])), LXC_EXEC_TIMEOUT);
     }
 
+    #[tokio::test]
+    async fn a_timeout_keeps_the_output_so_far() {
+        let r = run_capped(
+            sh("printf 'fetch 1/3\\n'; printf 'warn\\n' >&2; exec sleep 30"),
+            "sh",
+            Duration::from_millis(500),
+            LXC_EXEC_OUTPUT_CAP,
+        )
+        .await;
+        assert!(r.timed_out, "{r:?}");
+        assert_eq!(r.exit_code, None);
+        assert_eq!(r.stdout, "fetch 1/3\n");
+        assert_eq!(r.stderr, "warn\n");
+        assert!(r.error.contains("timed out"), "{}", r.error);
+    }
+
+    #[test]
+    fn only_the_ct_config_on_this_node_counts_as_local() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("120.conf"), "arch: amd64\n").unwrap();
+        std::fs::create_dir(dir.path().join("121.conf")).unwrap();
+        assert!(owns_ct(dir.path(), 120));
+        assert!(!owns_ct(dir.path(), 121));
+        assert!(!owns_ct(dir.path(), 122));
+    }
+
+    #[tokio::test]
+    async fn a_ct_on_another_node_is_refused_before_pct() {
+        let res = execute_privileged_lxc(LxcExecOp {
+            mode: LxcExecMode::Run,
+            updater: None,
+            vmid: 999_999,
+            argv: vec!["true".into()],
+        })
+        .await;
+        assert!(!res.success);
+        assert!(
+            res.error.contains("not on this Proxmox node"),
+            "{}",
+            res.error
+        );
+    }
+
+    fn update(updater: Option<LxcUpdater>, argv: &[&str]) -> LxcExecOp {
+        LxcExecOp {
+            mode: LxcExecMode::Update,
+            vmid: 120,
+            argv: argv.iter().map(|s| s.to_string()).collect(),
+            updater,
+        }
+    }
+
+    #[test]
+    fn update_runs_orcas_own_recipe_in_a_bounded_host_unit() {
+        let op = update(Some(LxcUpdater::Apk), &[]);
+        assert_eq!(
+            start_argv(&op),
+            [
+                "--unit=orca-lxc-exec-120.service",
+                "--property=RemainAfterExit=yes",
+                "--property=RuntimeMaxSec=3600",
+                "--quiet",
+                "--",
+                "pct",
+                "exec",
+                "120",
+                "--",
+                "/bin/sh",
+                "-c",
+                "apk update -q && apk upgrade",
+            ]
+        );
+        let apt = start_argv(&update(Some(LxcUpdater::Apt), &[]));
+        let script = apt.last().unwrap();
+        assert!(script.starts_with("export DEBIAN_FRONTEND=noninteractive;"));
+        assert!(script.contains("--force-confold dist-upgrade"));
+        assert_eq!(
+            start_argv(&update(Some(LxcUpdater::Community), &[]))
+                .last()
+                .unwrap(),
+            "/usr/bin/update"
+        );
+        assert_eq!(exec_timeout(&op), LXC_CONTROL_TIMEOUT);
+        assert_eq!(
+            helper_deadline(&op),
+            LXC_CONTROL_TIMEOUT + LXC_EXEC_HELPER_GRACE
+        );
+    }
+
+    #[test]
+    fn a_running_detached_exec_blocks_another_start() {
+        assert!(start_blocker("ActiveState=activating\nSubState=start\n").is_some());
+        assert!(start_blocker("ActiveState=active\nSubState=running\n").is_some());
+        assert!(start_blocker("ActiveState=deactivating\nSubState=stop-sigterm\n").is_some());
+        assert!(start_blocker("ActiveState=active\nSubState=exited\n").is_none());
+        assert!(start_blocker("ActiveState=failed\nSubState=failed\n").is_none());
+        assert!(start_blocker("ActiveState=inactive\nSubState=dead\n").is_none());
+    }
+
+    #[test]
+    fn update_takes_a_named_updater_and_no_command_text() {
+        assert!(validate_mode(&update(Some(LxcUpdater::Apt), &[])).is_ok());
+        assert!(validate_mode(&update(Some(LxcUpdater::Apt), &["sh", "-c", "id"])).is_err());
+        assert!(validate_mode(&update(None, &[])).is_err());
+        let mut status = update(None, &[]);
+        status.mode = LxcExecMode::Status;
+        assert!(validate_mode(&status).is_ok());
+        status.argv = vec!["x".into()];
+        assert!(validate_mode(&status).is_err());
+        let mut run = update(Some(LxcUpdater::Apk), &["apk", "upgrade"]);
+        run.mode = LxcExecMode::Run;
+        assert!(validate_mode(&run).is_err());
+        run.updater = None;
+        assert!(validate_mode(&run).is_ok());
+    }
+
+    #[test]
+    fn modes_and_updaters_have_a_stable_wire_form() {
+        let op: LxcExecOp = serde_json::from_str(r#"{"vmid":7,"argv":["true"]}"#).unwrap();
+        assert_eq!((op.mode, op.updater), (LxcExecMode::Run, None));
+        let op: LxcExecOp =
+            serde_json::from_str(r#"{"vmid":7,"argv":[],"mode":"update","updater":"apk"}"#)
+                .unwrap();
+        assert_eq!(
+            (op.mode, op.updater),
+            (LxcExecMode::Update, Some(LxcUpdater::Apk))
+        );
+    }
+
+    #[test]
+    fn every_path_component_is_checked_for_symlinks() {
+        assert_eq!(
+            path_components("/run/systemd/system/orca-guest-update.service"),
+            [
+                "/run",
+                "/run/systemd",
+                "/run/systemd/system",
+                "/run/systemd/system/orca-guest-update.service",
+            ]
+        );
+        assert_eq!(path_components("/.pxarexclude"), ["/.pxarexclude"]);
+        assert_eq!(
+            names_a_symlink("/run|directory\n/run/systemd|symbolic link\n"),
+            Some("/run/systemd")
+        );
+        assert_eq!(
+            names_a_symlink("/run|directory\n/run/x|regular file\n"),
+            None
+        );
+    }
+
     #[test]
     fn push_destinations_restricted() {
         assert!(validate_push_path("/etc/systemd/system/x.service.d/autologin.conf").is_ok());
@@ -1194,7 +1613,6 @@ mod tests {
         assert!(validate_push_path("/.pxarexclude").is_ok());
         assert!(validate_push_path("/var/lib/app/config.yml").is_ok());
         assert!(validate_push_path("/run/orca-update-backup.json").is_ok());
-        assert!(validate_push_path("/run/systemd/system/orca-guest-update.service").is_ok());
         for path in [
             "/usr/local/bin/apt-get",
             "/usr/bin/systemctl",
@@ -1209,9 +1627,16 @@ mod tests {
             "/etc/pam.d/common-auth",
             "/etc/cron.d/evil",
             "/etc/apt/apt.conf.d/99evil",
+            "/etc/apk/repositories",
+            "/etc/apk/keys/evil.rsa.pub",
+            "/etc/yum.repos.d/evil.repo",
+            "/etc/zypp/repos.d/evil.repo",
+            "/etc/sudoers",
+            "/etc/sudoers.d/orca",
             "/etc/profile.d/evil.sh",
             "/etc/ssh/sshd_config",
             "/run/systemd/system/evil.service",
+            "/run/systemd/system/orca-guest-update.service",
             "/run/orca-update-backup.json.d/x",
         ] {
             assert!(validate_push_path(path).is_err(), "{path}");
@@ -1273,6 +1698,8 @@ mod tests {
         // A non-allowlisted command must be refused before any pct spawn, so this
         // returns a clean refusal even on a host with no pct.
         let res = execute_privileged_lxc(LxcExecOp {
+            mode: LxcExecMode::Run,
+            updater: None,
             vmid: 113,
             argv: vec!["curl".into(), "evil.example".into()],
         })

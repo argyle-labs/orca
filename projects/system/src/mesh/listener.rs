@@ -760,6 +760,10 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         params.correlation_id.clone(),
         caller,
         peer_cn,
+        crate::mesh::dispatcher::Inherited {
+            call_chain: params.call_chain.clone(),
+            call_budget_used: params.call_budget_used,
+        },
     )
     .await
     .map_err(|e| relayed_tool_error(&params.tool, e))?;

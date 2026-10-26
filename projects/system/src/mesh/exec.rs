@@ -541,6 +541,26 @@ pub async fn exec(
     caller: Option<contract::CallerIdentity>,
     correlation_id: Option<String>,
 ) -> Result<MeshExecDispatch> {
+    exec_hop(
+        peer,
+        tool,
+        args,
+        caller,
+        correlation_id,
+        crate::mesh::ExecHop::default(),
+    )
+    .await
+}
+
+#[allow(clippy::disallowed_types)]
+pub async fn exec_hop(
+    peer: &str,
+    tool: &str,
+    args: serde_json::Value,
+    caller: Option<contract::CallerIdentity>,
+    correlation_id: Option<String>,
+    hop: crate::mesh::ExecHop,
+) -> Result<MeshExecDispatch> {
     // "local" / "localhost" → loopback round-trip via the same /api/v1
     // path peers use. Lets the same code path validate the allowlist
     // without leaving the host.
@@ -569,14 +589,18 @@ pub async fn exec(
 
     // Track per-address health against the resolved peer_id so the winning
     // address sorts first next time and a dead one sinks (loopback is untracked).
-    let r = crate::mesh::dialer::try_targets_tracked(peer_id.as_deref(), &targets, |addr| {
-        let tool = tool.to_string();
-        let args = args.clone();
-        let caller = caller.clone();
-        let correlation_id = correlation_id.clone();
-        async move { crate::mesh::exec_as(&addr, &tool, args, caller, correlation_id).await }
-    })
-    .await?;
+    let r =
+        crate::mesh::dialer::try_targets_tracked(peer_id.as_deref(), &targets, |addr| {
+            let tool = tool.to_string();
+            let args = args.clone();
+            let caller = caller.clone();
+            let correlation_id = correlation_id.clone();
+            let hop = hop.clone();
+            async move {
+                crate::mesh::exec_as_hop(&addr, &tool, args, caller, correlation_id, &hop).await
+            }
+        })
+        .await?;
     Ok(MeshExecDispatch {
         peer: peer.to_string(),
         tool: r.tool,

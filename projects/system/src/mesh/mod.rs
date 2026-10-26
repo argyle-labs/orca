@@ -2737,6 +2737,12 @@ mod exec_wire {
         /// for back-compat with older peers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub correlation_id: Option<String>,
+        /// Plugins already in the originating `tool.call` chain, so the
+        /// recipient's loop check and budget see the whole request.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub call_chain: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub call_budget_used: Option<usize>,
     }
 
     /// Wire result of `mesh/exec` — `result` is the tool's serialized output.
@@ -2798,6 +2804,47 @@ pub async fn exec_as(
     caller: Option<contract::CallerIdentity>,
     correlation_id: Option<String>,
 ) -> Result<MeshExecResult> {
+    exec_as_hop(
+        host,
+        tool,
+        args,
+        caller,
+        correlation_id,
+        &ExecHop::default(),
+    )
+    .await
+}
+
+/// Per-call `mesh/exec` options a forwarding tool sets: how long to wait for
+/// the answer, and the `tool.call` chain/budget the recipient inherits.
+#[derive(Debug, Clone)]
+pub struct ExecHop {
+    pub timeout: Duration,
+    pub call_chain: Vec<String>,
+    pub call_budget_used: Option<usize>,
+}
+
+impl Default for ExecHop {
+    fn default() -> Self {
+        Self {
+            timeout: MESH_EXEC_TIMEOUT,
+            call_chain: Vec::new(),
+            call_budget_used: None,
+        }
+    }
+}
+
+const MESH_EXEC_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[allow(clippy::disallowed_types)]
+pub async fn exec_as_hop(
+    host: &str,
+    tool: &str,
+    args: serde_json::Value,
+    caller: Option<contract::CallerIdentity>,
+    correlation_id: Option<String>,
+    hop: &ExecHop,
+) -> Result<MeshExecResult> {
     let pki = pki_dir();
     let (caller_role, caller_token, ca_proof) = match caller {
         Some(id) => {
@@ -2818,8 +2865,10 @@ pub async fn exec_as(
             caller_token,
             ca_proof,
             correlation_id,
+            call_chain: hop.call_chain.clone(),
+            call_budget_used: hop.call_budget_used,
         }),
-        Duration::from_secs(120),
+        hop.timeout,
     )
     .await
 }
@@ -3110,14 +3159,26 @@ where
     };
     let req = Request::new(1, method, params_value);
     let envelope = serde_json::to_vec(&req).context("serialize request")?;
+    let sent = || {
+        anyhow::Error::new(PeerAnswered {
+            peer_id: None,
+            addr: host.to_string(),
+        })
+    };
     write_frame(&mut tls, &envelope)
         .await
-        .context("write request frame")?;
+        .map_err(|e| sent().context(format!("write request frame: {e:#}")))?;
 
-    let raw = tokio::time::timeout(timeout, read_frame(&mut tls))
-        .await
-        .with_context(|| format!("{method} read timed out"))?
-        .context("read response")?;
+    let raw = match tokio::time::timeout(timeout, read_frame(&mut tls)).await {
+        Ok(Ok(raw)) => raw,
+        Ok(Err(e)) => return Err(sent().context(format!("read {method} response: {e:#}"))),
+        Err(_) => {
+            return Err(sent().context(format!(
+                "{method} sent; no answer within {}s (not retried on another address)",
+                timeout.as_secs()
+            )));
+        }
+    };
     let msg: Message =
         serde_json::from_slice(&raw).context("parse response as JSON-RPC Message")?;
     let resp: Response = match msg {
@@ -4684,6 +4745,9 @@ mod added_coverage {
         assert_eq!(p.tool, "system.list");
         assert!(p.caller_role.is_none() && p.caller_token.is_none());
         assert!(p.correlation_id.is_none());
+        assert!(p.call_chain.is_empty() && p.call_budget_used.is_none());
+        let wire = serde_json::to_value(&p).unwrap();
+        assert!(wire.get("call_chain").is_none() && wire.get("call_budget_used").is_none());
     }
 
     #[test]
