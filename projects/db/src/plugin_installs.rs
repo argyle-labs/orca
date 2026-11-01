@@ -3,13 +3,12 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
-/// Identity placeholder for the local orca node before mesh-mesh node identity
-/// lands. Mirrors `contract::config::LOCAL_USER` — once each node has a real id, this
-/// constant goes away and callers pass the actual `system_id`.
-pub const LOCAL_SYSTEM: &str = "local";
+/// `system_id` written before installs were keyed by the stamped host id.
+const LEGACY_LOCAL_SYSTEM: &str = "local";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PluginInstallRow {
+    pub id: String,
     pub system_id: String,
     pub plugin_id: String,
     /// "latest" | "latest-rc" | "locked"
@@ -44,13 +43,19 @@ pub fn upsert(
     }
     conn.execute(
         "INSERT INTO plugin_installs
-            (system_id, plugin_id, channel, locked_version, updated_at)
-         VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            (id, system_id, plugin_id, channel, locked_version, updated_at)
+         VALUES (?5, ?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
          ON CONFLICT(system_id, plugin_id) DO UPDATE SET
             channel        = excluded.channel,
             locked_version = excluded.locked_version,
             updated_at     = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-        rusqlite::params![system_id, plugin_id, channel, locked_version],
+        rusqlite::params![
+            system_id,
+            plugin_id,
+            channel,
+            locked_version,
+            utils::id::new()
+        ],
     )?;
     Ok(())
 }
@@ -103,21 +108,22 @@ pub fn get(
     plugin_id: &str,
 ) -> Result<Option<PluginInstallRow>> {
     let mut stmt = conn.prepare(
-        "SELECT system_id, plugin_id, channel, locked_version, desired_version,
+        "SELECT id, system_id, plugin_id, channel, locked_version, desired_version,
                 installed_version, installed_at, updated_at
          FROM plugin_installs WHERE system_id = ?1 AND plugin_id = ?2",
     )?;
     let row = stmt
         .query_row(rusqlite::params![system_id, plugin_id], |r| {
             Ok(PluginInstallRow {
-                system_id: r.get(0)?,
-                plugin_id: r.get(1)?,
-                channel: r.get(2)?,
-                locked_version: r.get(3)?,
-                desired_version: r.get(4)?,
-                installed_version: r.get(5)?,
-                installed_at: r.get(6)?,
-                updated_at: r.get(7)?,
+                id: r.get(0)?,
+                system_id: r.get(1)?,
+                plugin_id: r.get(2)?,
+                channel: r.get(3)?,
+                locked_version: r.get(4)?,
+                desired_version: r.get(5)?,
+                installed_version: r.get(6)?,
+                installed_at: r.get(7)?,
+                updated_at: r.get(8)?,
             })
         })
         .optional()?;
@@ -128,29 +134,64 @@ pub fn get(
 /// the desired plugin set for this node.
 pub fn list(conn: &Connection, system_id: &str) -> Result<Vec<PluginInstallRow>> {
     let mut stmt = conn.prepare(
-        "SELECT system_id, plugin_id, channel, locked_version, desired_version,
+        "SELECT id, system_id, plugin_id, channel, locked_version, desired_version,
                 installed_version, installed_at, updated_at
          FROM plugin_installs WHERE system_id = ?1 ORDER BY plugin_id",
     )?;
     let rows = stmt.query_map([system_id], |r| {
         Ok(PluginInstallRow {
-            system_id: r.get(0)?,
-            plugin_id: r.get(1)?,
-            channel: r.get(2)?,
-            locked_version: r.get(3)?,
-            desired_version: r.get(4)?,
-            installed_version: r.get(5)?,
-            installed_at: r.get(6)?,
-            updated_at: r.get(7)?,
+            id: r.get(0)?,
+            system_id: r.get(1)?,
+            plugin_id: r.get(2)?,
+            channel: r.get(3)?,
+            locked_version: r.get(4)?,
+            desired_version: r.get(5)?,
+            installed_version: r.get(6)?,
+            installed_at: r.get(7)?,
+            updated_at: r.get(8)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// Move rows written under the legacy `'local'` system id onto `local_id`.
+/// Where `local_id` already has a row for the same plugin, that row wins and
+/// only fills its unset version fields from the legacy row. No-op when
+/// `local_id` is empty. Returns how many legacy rows were folded in.
+pub fn reconcile_local_system(conn: &Connection, local_id: &str) -> Result<usize> {
+    if local_id.is_empty() || local_id == LEGACY_LOCAL_SYSTEM {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE plugin_installs AS cur SET
+            desired_version   = COALESCE(cur.desired_version, old.desired_version),
+            installed_version = COALESCE(cur.installed_version, old.installed_version),
+            installed_at      = COALESCE(cur.installed_at, old.installed_at)
+         FROM plugin_installs AS old
+         WHERE cur.system_id = ?1 AND old.system_id = ?2 AND old.plugin_id = cur.plugin_id",
+        rusqlite::params![local_id, LEGACY_LOCAL_SYSTEM],
+    )?;
+    let merged = tx.execute(
+        "DELETE FROM plugin_installs
+         WHERE system_id = ?2
+           AND plugin_id IN (SELECT plugin_id FROM plugin_installs WHERE system_id = ?1)",
+        rusqlite::params![local_id, LEGACY_LOCAL_SYSTEM],
+    )?;
+    let moved = tx.execute(
+        "UPDATE plugin_installs SET system_id = ?1 WHERE system_id = ?2",
+        rusqlite::params![local_id, LEGACY_LOCAL_SYSTEM],
+    )?;
+    tx.commit()?;
+    Ok(merged + moved)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::test_conn;
+
+    const LOCAL_SYSTEM: &str = "host-a";
 
     #[test]
     fn upsert_get_list_delete() {
@@ -214,5 +255,57 @@ mod tests {
         let conn = test_conn();
         let err = upsert(&conn, LOCAL_SYSTEM, "dockge", "locked", None).unwrap_err();
         assert!(err.to_string().contains("locked_version"));
+    }
+
+    #[test]
+    fn upsert_mints_id_once_and_keeps_it() {
+        let conn = test_conn();
+        upsert(&conn, LOCAL_SYSTEM, "dockge", "latest", None).unwrap();
+        let first = get(&conn, LOCAL_SYSTEM, "dockge").unwrap().unwrap();
+        assert!(utils::id::is_uuidv7(&first.id));
+
+        upsert(&conn, LOCAL_SYSTEM, "dockge", "locked", Some("1.0.0")).unwrap();
+        let again = get(&conn, LOCAL_SYSTEM, "dockge").unwrap().unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.channel, "locked");
+
+        upsert(&conn, LOCAL_SYSTEM, "plex", "latest", None).unwrap();
+        let other = get(&conn, LOCAL_SYSTEM, "plex").unwrap().unwrap();
+        assert_ne!(other.id, first.id);
+        assert_eq!(list(&conn, LOCAL_SYSTEM).unwrap()[0].id, first.id);
+    }
+
+    #[test]
+    fn reconcile_local_system_moves_and_merges_legacy_rows() {
+        let conn = test_conn();
+        upsert(&conn, LEGACY_LOCAL_SYSTEM, "dockge", "latest", None).unwrap();
+        upsert(&conn, LEGACY_LOCAL_SYSTEM, "plex", "latest", None).unwrap();
+        set_versions(&conn, LEGACY_LOCAL_SYSTEM, "plex", Some("2.0"), Some("2.0")).unwrap();
+        upsert(&conn, LOCAL_SYSTEM, "plex", "latest-rc", None).unwrap();
+        let moved_id = get(&conn, LEGACY_LOCAL_SYSTEM, "dockge")
+            .unwrap()
+            .unwrap()
+            .id;
+        let kept_id = get(&conn, LOCAL_SYSTEM, "plex").unwrap().unwrap().id;
+
+        assert_eq!(reconcile_local_system(&conn, LOCAL_SYSTEM).unwrap(), 2);
+        assert!(list(&conn, LEGACY_LOCAL_SYSTEM).unwrap().is_empty());
+        let dockge = get(&conn, LOCAL_SYSTEM, "dockge").unwrap().unwrap();
+        assert_eq!(dockge.id, moved_id);
+        let plex = get(&conn, LOCAL_SYSTEM, "plex").unwrap().unwrap();
+        assert_eq!(plex.id, kept_id);
+        assert_eq!(plex.channel, "latest-rc");
+        assert_eq!(plex.installed_version.as_deref(), Some("2.0"));
+
+        assert_eq!(reconcile_local_system(&conn, LOCAL_SYSTEM).unwrap(), 0);
+        assert_eq!(list(&conn, LOCAL_SYSTEM).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn reconcile_local_system_noop_on_empty_id() {
+        let conn = test_conn();
+        upsert(&conn, LEGACY_LOCAL_SYSTEM, "dockge", "latest", None).unwrap();
+        assert_eq!(reconcile_local_system(&conn, "").unwrap(), 0);
+        assert!(get(&conn, LEGACY_LOCAL_SYSTEM, "dockge").unwrap().is_some());
     }
 }

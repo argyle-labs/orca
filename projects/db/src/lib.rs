@@ -2176,6 +2176,52 @@ mod registry_tests {
     }
 
     #[test]
+    fn plugin_installs_id_migration_keeps_and_repairs_ids() {
+        let conn = Connection::open_in_memory().unwrap();
+        register_sql_functions(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE plugin_installs (
+                 system_id TEXT NOT NULL, plugin_id TEXT NOT NULL,
+                 channel TEXT NOT NULL DEFAULT 'latest', locked_version TEXT,
+                 desired_version TEXT, installed_version TEXT, installed_at TEXT,
+                 updated_at TEXT NOT NULL DEFAULT '1970-01-01T00:00:00Z',
+                 uuidv7 TEXT, PRIMARY KEY (system_id, plugin_id));
+             CREATE UNIQUE INDEX idx_plugin_installs_uuidv7 ON plugin_installs(uuidv7);
+             INSERT INTO plugin_installs (system_id, plugin_id, uuidv7) VALUES
+                 ('h', 'kept', 'id-kept'), ('h', 'null', NULL), ('h', 'blank', '');",
+        )
+        .unwrap();
+
+        let m = discover_migrations()
+            .iter()
+            .find(|m| m.version == 20261031000000)
+            .expect("plugin_installs_id migration present");
+        conn.execute_batch(&m.up).unwrap();
+
+        let id = |plugin: &str| -> String {
+            conn.query_row(
+                "SELECT id FROM plugin_installs WHERE plugin_id = ?1",
+                [plugin],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(id("kept"), "id-kept");
+        assert!(utils::id::is_uuidv7(&id("null")));
+        assert!(utils::id::is_uuidv7(&id("blank")));
+        assert_ne!(id("null"), id("blank"));
+        let leftovers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE name IN ('idx_plugin_installs_uuidv7', 'plugin_installs_uuidv7_autofill')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
     fn migrate_up_idempotent_already_at_latest() {
         let conn = test_conn();
         let v_before = schema_version(&conn).unwrap();
@@ -2540,6 +2586,13 @@ mod registry_tests {
                  pod_id         TEXT,
                  peer_pubkey_fp TEXT,
                  direction      TEXT
+             );
+             CREATE TABLE plugin_installs (
+                 system_id TEXT NOT NULL, plugin_id TEXT NOT NULL,
+                 channel TEXT NOT NULL DEFAULT 'latest', locked_version TEXT,
+                 desired_version TEXT, installed_version TEXT, installed_at TEXT,
+                 updated_at TEXT NOT NULL DEFAULT '1970-01-01T00:00:00Z',
+                 uuidv7 TEXT, PRIMARY KEY (system_id, plugin_id)
              );
              CREATE TABLE schema_migrations (
                  version INTEGER PRIMARY KEY, slug TEXT NOT NULL, applied_at INTEGER NOT NULL

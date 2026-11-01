@@ -683,7 +683,7 @@ async fn main() -> Result<()> {
 }
 
 /// Publish this host's system id where the `db` crate can read it, then put any
-/// config rows recorded under an older identity back under it.
+/// config rows and plugin installs recorded under an older identity back under it.
 ///
 /// `db` sits below `system`, so ownership checks there read the id from a setting
 /// rather than calling `host_identity`. Idempotent: a host whose rows already
@@ -701,6 +701,11 @@ fn stamp_system_id_and_reconcile_config(config: &Config) {
         Ok(0) => {}
         Ok(n) => tracing::info!(changed = n, system = %id, "reconciled config-row ownership"),
         Err(e) => tracing::warn!(error = %e, "could not reconcile config-row ownership"),
+    }
+    match db::plugin_installs::reconcile_local_system(&conn, id) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(changed = n, system = %id, "reconciled plugin-install system ids"),
+        Err(e) => tracing::warn!(error = %e, "could not reconcile plugin-install system ids"),
     }
 }
 
