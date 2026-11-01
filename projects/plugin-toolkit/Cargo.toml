@@ -11,7 +11,7 @@ path = "src/lib.rs"
 # Default is the light core only; every consumer enables the features it uses.
 [features]
 default = []
-full = ["in-process", "tools", "endpoints", "containers", "notify", "graphql", "openapi", "http", "descriptor", "jemalloc-stats", "xml"]
+full = ["in-process", "tools", "endpoints", "containers", "notify", "graphql", "openapi", "http", "descriptor", "jemalloc-stats", "xml", "browser-auth"]
 # Host-side domain-proxy profile: the daemon/loader links this to turn on the
 # subcrate host-side JSON proxies (storage/service/deploy-target/contract/
 # dispatch `in-process`) that drive a loaded subprocess plugin's registered
@@ -92,6 +92,9 @@ jemalloc-stats = ["jemalloc", "dep:tikv-jemalloc-ctl"]
 # Serve an embedded built site (`plugin_toolkit::ui`) on a claimed web prefix,
 # plus the typed `web` BackendDef builder.
 ui = ["dep:contract", "dep:rust-embed", "dep:mime_guess"]
+# `plugin_toolkit::browser_auth` — open the browser, PKCE, and loopback/pasted
+# OAuth redirect capture for interactive sign-in flows.
+browser-auth = ["dep:rand"]
 testing = []
 
 [dependencies]
@@ -186,6 +189,7 @@ rust_socketio = { workspace = true, optional = true }
 native-tls = { workspace = true, optional = true }
 rust-embed = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
+rand        = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

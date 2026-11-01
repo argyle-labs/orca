@@ -605,15 +605,8 @@ async fn browser_login_flow() -> anyhow::Result<()> {
 
     let url = format!("{}/signin", local_daemon_url());
     println!("Opening {url} in your browser …");
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(target_os = "windows") {
-        "explorer"
-    } else {
-        "xdg-open"
-    };
-    if let Err(e) = std::process::Command::new(opener).arg(&url).spawn() {
-        println!("  (couldn't launch `{opener}`: {e}) — open the URL manually.");
+    if let Err(e) = plugin_toolkit::browser_auth::open_url(&url) {
+        println!("  ({e:#}) — open the URL manually.");
     }
 
     println!("Waiting for sign-in …");

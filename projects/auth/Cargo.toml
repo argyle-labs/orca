@@ -9,7 +9,7 @@ name = "auth"
 path = "src/lib.rs"
 
 [dependencies]
-plugin-toolkit = { workspace = true, features = ["tools"] }
+plugin-toolkit = { workspace = true, features = ["tools", "browser-auth"] }
 macro-runtime = { workspace = true }
 contract    = { workspace = true }
 tracing     = { workspace = true }
@@ -27,7 +27,6 @@ anyhow = { workspace = true }
 tokio = { workspace = true }
 clap        = { workspace = true }
 rand = { workspace = true }
-sha2 = { workspace = true }
 url = { workspace = true }
 rusqlite = { workspace = true }
 argon2 = { workspace = true }

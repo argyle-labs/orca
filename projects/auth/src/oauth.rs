@@ -1,12 +1,10 @@
 use anyhow::{Context, Result, bail};
 use contract::config::APP_NAME;
 // rand 0.10: fill_bytes is on the `Rng` trait (was on `RngCore`).
+use plugin_toolkit::browser_auth::{self, Pkce};
 use rand::Rng;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::time::Duration;
 
 // ── DB token helpers ──────────────────────────────────────────────────────────
@@ -113,7 +111,9 @@ pub async fn cmd_oauth_github() -> Result<()> {
     println!();
     println!("Waiting for authorization...");
 
-    open_browser(&resp.verification_uri);
+    if let Err(e) = browser_auth::open_url(&resp.verification_uri) {
+        eprintln!("{e:#}");
+    }
 
     let deadline = std::time::Instant::now() + Duration::from_secs(resp.expires_in);
     let poll_interval = Duration::from_secs(resp.interval.max(5));
@@ -178,11 +178,14 @@ pub async fn cmd_oauth_atlassian() -> Result<()> {
     let client_secret = std::env::var("ATLASSIAN_OAUTH_CLIENT_SECRET")
         .context("ATLASSIAN_OAUTH_CLIENT_SECRET not set")?;
 
-    let listener = TcpListener::bind("127.0.0.1:0").context("failed to bind callback port")?;
+    let listener = browser_auth::bind_loopback()?;
     let port = listener.local_addr()?.port();
     let redirect_uri = format!("http://localhost:{port}/callback");
 
-    let (verifier, challenge) = pkce_pair();
+    let Pkce {
+        verifier,
+        challenge,
+    } = Pkce::generate();
     let state = random_hex(16);
 
     let auth_url = format!(
@@ -204,9 +207,13 @@ pub async fn cmd_oauth_atlassian() -> Result<()> {
 
     println!("\nOpening browser for Atlassian authorization...");
     println!("If the browser doesn't open, visit:\n  {auth_url}\n");
-    open_browser(&auth_url);
+    if let Err(e) = browser_auth::open_url(&auth_url) {
+        eprintln!("{e:#}");
+    }
 
-    let code = receive_callback(listener, &state)?;
+    let code = browser_auth::receive_callback(listener, &state)?
+        .remove("code")
+        .context("no code in callback URL")?;
 
     let token_resp: AtlassianTokenResponse = utils::http::shared()
         .post(ATLASSIAN_TOKEN_URL)
@@ -239,16 +246,7 @@ pub fn cmd_logout_atlassian() -> Result<()> {
     Ok(())
 }
 
-// ── PKCE helpers ─────────────────────────────────────────────────────────────
-
-fn pkce_pair() -> (String, String) {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    let verifier = utils::encoding::base64url_encode(&bytes);
-    let digest = Sha256::digest(verifier.as_bytes());
-    let challenge = utils::encoding::base64url_encode(digest.as_slice());
-    (verifier, challenge)
-}
+// ── Random helpers ─────────────────────────────────────────────────────────────
 
 fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
@@ -259,60 +257,10 @@ fn random_hex(bytes: usize) -> String {
     })
 }
 
-// ── Callback server ───────────────────────────────────────────────────────────
-
-fn receive_callback(listener: TcpListener, expected_state: &str) -> Result<String> {
-    listener.set_nonblocking(false)?;
-    let (mut stream, _) = listener.accept().context("failed to accept callback")?;
-
-    let mut buf = [0u8; 8192];
-    let n = stream.read(&mut buf).context("failed to read callback")?;
-    let request = String::from_utf8_lossy(&buf[..n]);
-
-    let body = b"<html><body><h2>Authorized!</h2><p>You can close this tab.</p></body></html>";
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    _ = stream.write_all(response.as_bytes());
-    _ = stream.write_all(body);
-
-    let first_line = request.lines().next().unwrap_or("");
-    let path = first_line.split_whitespace().nth(1).unwrap_or("");
-    let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
-
-    let mut code = None;
-    let mut state = None;
-    for pair in query.split('&') {
-        if let Some(v) = pair.strip_prefix("code=") {
-            code = Some(v.to_string());
-        } else if let Some(v) = pair.strip_prefix("state=") {
-            state = Some(v.to_string());
-        }
-    }
-
-    if state.as_deref() != Some(expected_state) {
-        bail!("state mismatch — possible CSRF; try again");
-    }
-    code.context("no code in callback URL")
-}
-
-// ── Browser opener ────────────────────────────────────────────────────────────
-
-fn open_browser(url: &str) {
-    #[cfg(target_os = "macos")]
-    std::process::Command::new("open").arg(url).spawn().ok();
-    #[cfg(target_os = "linux")]
-    std::process::Command::new("xdg-open").arg(url).spawn().ok();
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    eprintln!("Cannot open browser automatically on this platform — visit the URL manually.");
-}
-
 // ── Tests ──────────────────────────────────────────────────────────────────────
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpStream;
 
     // ---- random_hex --------------------------------------------------------
 
@@ -341,49 +289,6 @@ mod tests {
         // Extremely unlikely to collide across 32 random bytes.
         assert_ne!(random_hex(32), random_hex(32));
     }
-
-    // ---- pkce_pair ---------------------------------------------------------
-
-    #[test]
-    fn pkce_pair_challenge_derives_from_verifier() {
-        let (verifier, challenge) = pkce_pair();
-        // The challenge must be the base64url(SHA-256(verifier)) per RFC 7636 S256.
-        let digest = Sha256::digest(verifier.as_bytes());
-        let expected = utils::encoding::base64url_encode(digest.as_slice());
-        assert_eq!(challenge, expected);
-    }
-
-    #[test]
-    fn pkce_pair_uses_url_safe_no_pad_alphabet() {
-        let (verifier, challenge) = pkce_pair();
-        for s in [&verifier, &challenge] {
-            assert!(!s.is_empty());
-            assert!(!s.contains('='), "no padding expected: {s}");
-            assert!(
-                !s.contains('+') && !s.contains('/'),
-                "url-safe alphabet: {s}"
-            );
-            assert!(
-                s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-                "unexpected char in {s}"
-            );
-        }
-    }
-
-    #[test]
-    fn pkce_pair_verifier_round_trips_to_32_bytes() {
-        let (verifier, _) = pkce_pair();
-        let bytes = utils::encoding::base64url_decode(&verifier).unwrap();
-        assert_eq!(bytes.len(), 32);
-    }
-
-    #[test]
-    fn pkce_pair_is_not_constant() {
-        assert_ne!(pkce_pair().0, pkce_pair().0);
-    }
-
-    // ---- serde response shapes --------------------------------------------
 
     #[test]
     fn device_code_response_deserializes() {
@@ -436,72 +341,6 @@ mod tests {
     fn atlassian_token_response_missing_access_token_errors() {
         let err = serde_json::from_str::<AtlassianTokenResponse>(r#"{"refresh_token":"rt"}"#);
         assert!(err.is_err());
-    }
-
-    // ---- receive_callback --------------------------------------------------
-
-    /// Spawn a client that sends `request_line` to the given port, drains the
-    /// response, and returns. Runs on its own thread so the server-side
-    /// `accept()`/`read()` can proceed on the test thread.
-    fn spawn_callback_client(port: u16, request_line: String) -> std::thread::JoinHandle<()> {
-        std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-            stream.write_all(request_line.as_bytes()).expect("write");
-            stream.flush().ok();
-            // Drain the server's HTTP response so its write side does not error.
-            let mut sink = Vec::new();
-            _ = stream.read_to_end(&mut sink);
-        })
-    }
-
-    #[test]
-    fn receive_callback_returns_code_on_state_match() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let client = spawn_callback_client(
-            port,
-            "GET /callback?code=the-code&state=st8 HTTP/1.1\r\nHost: localhost\r\n\r\n".into(),
-        );
-        let code = receive_callback(listener, "st8").unwrap();
-        assert_eq!(code, "the-code");
-        client.join().unwrap();
-    }
-
-    #[test]
-    fn receive_callback_rejects_state_mismatch() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let client = spawn_callback_client(
-            port,
-            "GET /callback?code=x&state=wrong HTTP/1.1\r\n\r\n".into(),
-        );
-        let err = receive_callback(listener, "expected").unwrap_err();
-        assert!(err.to_string().contains("state mismatch"));
-        client.join().unwrap();
-    }
-
-    #[test]
-    fn receive_callback_errors_when_code_missing() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let client =
-            spawn_callback_client(port, "GET /callback?state=only HTTP/1.1\r\n\r\n".into());
-        let err = receive_callback(listener, "only").unwrap_err();
-        assert!(err.to_string().contains("no code"));
-        client.join().unwrap();
-    }
-
-    #[test]
-    fn receive_callback_handles_state_before_code_ordering() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let client = spawn_callback_client(
-            port,
-            "GET /callback?state=ord&code=late HTTP/1.1\r\n\r\n".into(),
-        );
-        let code = receive_callback(listener, "ord").unwrap();
-        assert_eq!(code, "late");
-        client.join().unwrap();
     }
 
     // ---- DB token helpers --------------------------------------------------
