@@ -4432,6 +4432,7 @@ name = "orca-media"
 version = "0.2.1-rc.21"
 dependencies = [
  "orca-derive",
+ "orca-dispatch",
  "orca-utils",
  "schemars 1.2.2",
  "serde",

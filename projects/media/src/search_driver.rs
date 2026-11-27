@@ -50,6 +50,22 @@ impl Default for SearchPolicy {
 /// search, and unpaced runs trip indexer rate limits.
 pub const MIN_REQUEST_PACE: std::time::Duration = std::time::Duration::from_millis(500);
 
+pub const DEFAULT_RUN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
+pub const RUN_DEADLINE_HEADROOM: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+impl SearchPolicy {
+    pub fn max_run_deadline() -> std::time::Duration {
+        dispatch::plugin_max_invoke().saturating_sub(RUN_DEADLINE_HEADROOM)
+    }
+
+    pub fn run_deadline(requested: Option<std::time::Duration>) -> std::time::Duration {
+        requested
+            .unwrap_or(DEFAULT_RUN_DEADLINE)
+            .min(Self::max_run_deadline())
+    }
+}
+
 fn request_pace(policy: &SearchPolicy) -> std::time::Duration {
     std::time::Duration::from_millis(policy.request_pace_ms).max(MIN_REQUEST_PACE)
 }
@@ -113,13 +129,13 @@ impl Budget {
         wanted.min(self.left())
     }
 
-    pub(crate) fn spend(&mut self, n: usize) {
+    pub fn spend(&mut self, n: usize) {
         self.used += n;
     }
 
     /// Waits out the pace before a request; never before the run's first.
     /// Never sleeps past the deadline.
-    pub(crate) async fn pace(&self) {
+    pub async fn pace(&self) {
         if self.used == 0 {
             return;
         }
@@ -319,5 +335,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p, SearchPolicy::default());
+    }
+
+    #[test]
+    fn run_deadline_defaults_to_twenty_minutes() {
+        assert_eq!(
+            SearchPolicy::run_deadline(None),
+            std::time::Duration::from_secs(1200)
+        );
+    }
+
+    #[test]
+    fn run_deadline_clamps_to_max_below_plugin_invoke() {
+        assert_eq!(
+            SearchPolicy::max_run_deadline(),
+            std::time::Duration::from_secs(3000)
+        );
+        assert_eq!(
+            SearchPolicy::run_deadline(Some(std::time::Duration::from_secs(7200))),
+            std::time::Duration::from_secs(3000)
+        );
+        assert_eq!(
+            SearchPolicy::run_deadline(Some(std::time::Duration::from_secs(60))),
+            std::time::Duration::from_secs(60)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shared_budget_paces_across_series_loop() {
+        let policy = SearchPolicy::default();
+        let mut budget = Budget::new(3, &policy).unwrap();
+        let start = tokio::time::Instant::now();
+        for _series in 0..2 {
+            for _ in 0..budget.take(2) {
+                budget.pace().await;
+                budget.spend(1);
+            }
+        }
+        assert_eq!(budget.used(), 3);
+        assert_eq!(budget.left(), 0);
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(4));
     }
 }

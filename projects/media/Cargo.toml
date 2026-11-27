@@ -24,6 +24,7 @@ in-process = ["utils/reactor"]
 
 [dependencies]
 utils = { workspace = true, features = ["clock"] }
+dispatch = { workspace = true }
 derive = { workspace = true }
 serde       = { workspace = true }
 serde_json  = { workspace = true }
