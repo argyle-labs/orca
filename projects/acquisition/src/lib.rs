@@ -215,6 +215,7 @@ fn redact(secret: &Option<String>) -> Option<&'static str> {
     secret.as_ref().map(|_| "<redacted>")
 }
 
+#[cfg(feature = "validate-url")]
 fn non_empty(field: &'static str, value: &str) -> Result<(), AcquisitionError> {
     if value.trim().is_empty() {
         return Err(AcquisitionError::Empty(field));
@@ -222,6 +223,7 @@ fn non_empty(field: &'static str, value: &str) -> Result<(), AcquisitionError> {
     Ok(())
 }
 
+#[cfg(feature = "validate-url")]
 fn non_nil(id: Uuid) -> Result<(), AcquisitionError> {
     if id.is_nil() {
         return Err(AcquisitionError::NilId);
