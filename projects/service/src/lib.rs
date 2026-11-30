@@ -211,8 +211,9 @@ impl ServiceError {
     // String match, not variant match: crossing the subprocess wire re-wraps this as `Transport`.
     #[cfg(feature = "in-process")]
     fn is_unimplemented_for(&self, op: &str) -> bool {
-        self.to_string()
-            .contains(&format!("`{op}` not yet implemented"))
+        let msg = self.to_string();
+        msg.contains(&format!("`{op}` not yet implemented"))
+            || msg.contains(&format!(".{op}` not yet implemented"))
     }
 }
 
@@ -226,6 +227,10 @@ impl ServiceError {
 /// returns a runtime-agnostic [`WorkloadSpec`] and the `service.deploy` tool
 /// hands it to a deploy target. The backend owns only what is service-specific:
 /// the spec, plus `backup`/`restore`/`configure`/`status`.
+fn unimplemented_default(provider: &str, op: &str) -> ServiceError {
+    ServiceError::unimplemented(&format!("{provider}.{op}"))
+}
+
 pub trait ServiceBackend: Send + Sync {
     /// Provider name (`"audiobookshelf"`). Unique across the registry.
     fn provider(&self) -> &str;
@@ -295,7 +300,8 @@ pub trait ServiceBackend: Send + Sync {
         _instance: &'a str,
         _routes: &'a Routes,
     ) -> BoxFuture<'a, Result<WorkloadSpec, ServiceError>> {
-        Box::pin(async move { Err(ServiceError::unimplemented("workload_spec")) })
+        let err = unimplemented_default(self.provider(), "workload_spec");
+        Box::pin(async move { Err(err) })
     }
 
     /// Generic, runtime-agnostic backup. Tars the backend's `data_paths` inside
@@ -344,7 +350,8 @@ pub trait ServiceBackend: Send + Sync {
         _runtime: Option<Runtime>,
         _method_name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
-        Box::pin(async move { Err(ServiceError::unimplemented("backup")) })
+        let err = unimplemented_default(self.provider(), "backup");
+        Box::pin(async move { Err(err) })
     }
 
     /// Generic, runtime-agnostic restore — inverse of [`backup`](Self::backup).
@@ -387,7 +394,8 @@ pub trait ServiceBackend: Send + Sync {
         _method_name: Option<&'a str>,
         _from: &'a BackupArtifact,
     ) -> BoxFuture<'a, Result<(), ServiceError>> {
-        Box::pin(async move { Err(ServiceError::unimplemented("restore")) })
+        let err = unimplemented_default(self.provider(), "restore");
+        Box::pin(async move { Err(err) })
     }
 
     fn configure<'a>(
@@ -396,7 +404,8 @@ pub trait ServiceBackend: Send + Sync {
         _routes: &'a Routes,
         _config: &'a str,
     ) -> BoxFuture<'a, Result<(), ServiceError>> {
-        Box::pin(async move { Err(ServiceError::unimplemented("configure")) })
+        let err = unimplemented_default(self.provider(), "configure");
+        Box::pin(async move { Err(err) })
     }
 
     fn status<'a>(
@@ -404,7 +413,8 @@ pub trait ServiceBackend: Send + Sync {
         _instance: &'a str,
         _routes: &'a Routes,
     ) -> BoxFuture<'a, Result<ServiceStatus, ServiceError>> {
-        Box::pin(async move { Err(ServiceError::unimplemented("status")) })
+        let err = unimplemented_default(self.provider(), "status");
+        Box::pin(async move { Err(err) })
     }
 }
 
@@ -1923,6 +1933,18 @@ mod tests {
         assert_eq!(e.to_string(), "`deploy` not yet implemented");
     }
 
+    #[cfg(feature = "in-process")]
+    #[test]
+    fn unimplemented_matcher_accepts_bare_and_provider_prefixed_ops() {
+        assert!(ServiceError::unimplemented("backup").is_unimplemented_for("backup"));
+        assert!(ServiceError::unimplemented("kavita.backup").is_unimplemented_for("backup"));
+        assert!(!ServiceError::unimplemented("kavita.backup").is_unimplemented_for("restore"));
+        assert!(
+            !ServiceError::Other("`rollback` not yet implemented".into())
+                .is_unimplemented_for("backup")
+        );
+    }
+
     #[test]
     fn service_error_display_variants() {
         assert_eq!(
@@ -2601,8 +2623,9 @@ mod tests {
     #[tokio::test]
     async fn proxy_backup_falls_back_to_generic_tar_when_plugin_unimplemented() {
         register_method(Arc::new(StubMethod));
-        let thunk: InvokeThunk =
-            Arc::new(|op: &str, _args_json: String, _call| Err(ServiceError::unimplemented(op)));
+        let thunk: InvokeThunk = Arc::new(|op: &str, _args_json: String, _call| {
+            Err(unimplemented_default("proxy-fallback", op))
+        });
 
         register_from_def(
             "proxy-fallback".into(),
@@ -3775,14 +3798,14 @@ mod tests {
             .configure("main", &routes, "cfg")
             .await
             .expect_err("default");
-        assert_eq!(e.to_string(), "`configure` not yet implemented");
+        assert_eq!(e.to_string(), "`minimal.configure` not yet implemented");
         let e = Minimal.status("main", &routes).await.expect_err("default");
-        assert_eq!(e.to_string(), "`status` not yet implemented");
+        assert_eq!(e.to_string(), "`minimal.status` not yet implemented");
         let e = Minimal
             .workload_spec(Runtime::Docker, "main", &routes)
             .await
             .expect_err("default");
-        assert_eq!(e.to_string(), "`workload_spec` not yet implemented");
+        assert_eq!(e.to_string(), "`minimal.workload_spec` not yet implemented");
     }
 
     // The endpoint.runtime overrides the backend's (empty) runtime list, so the
