@@ -43,6 +43,8 @@ pub mod scrub;
 pub mod secret;
 pub mod slug;
 pub mod time;
+#[cfg(unix)]
+pub mod touch;
 /// URL percent-encoding + base/path join. orca-owned; the urlencoding lib is
 /// hidden.
 pub mod url;
