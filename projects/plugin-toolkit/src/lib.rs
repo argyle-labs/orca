@@ -537,6 +537,7 @@ pub use ::utils::roxmltree;
 /// log sink and `contract::plan`'s dry-run redactor use. A plugin rolling its
 /// own list is a list that drifts.
 pub use ::utils::scrub;
+pub use ::utils::scrub::{EXCERPT_CHARS, Scrubber, excerpt};
 /// Unix-epoch millis wall clock (`now_millis_since_epoch`) — see [`utils::time`].
 /// The canonical lww/tombstone clock for `endpoint_resource!(… lww = …)` tables;
 /// always available (pure std) so `db-incore` generated code can stamp it

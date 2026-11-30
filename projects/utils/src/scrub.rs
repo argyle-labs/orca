@@ -261,13 +261,272 @@ pub fn redact_result(mut value: serde_json::Value) -> serde_json::Value {
 }
 
 pub fn redact_values(text: &str, values: &[&str]) -> String {
-    let out = values
-        .iter()
-        .filter(|v| !v.is_empty())
-        .fold(text.to_string(), |acc, v| acc.replace(v, REDACTED));
+    let mut matchers = Matchers::default();
+    for v in values.iter().filter(|v| !v.is_empty()) {
+        matchers.add(v);
+    }
+    matchers.finish();
+    let out = matchers.redact(text);
     #[cfg(feature = "scrub_text")]
     let out = scrub_line(&out).into_owned();
     out
+}
+
+const MIN_SECRET_CHARS: usize = 4;
+const MIN_BASE64_FRAGMENT_CHARS: usize = 8;
+
+fn json_variants(secret: &str, out: &mut Vec<String>) {
+    let json = serde_json::to_string(secret).unwrap_or_default();
+    let json = json[1..json.len() - 1].to_string();
+    let mut lower = String::new();
+    let mut upper = String::new();
+    for c in json.chars() {
+        if c.is_ascii() {
+            lower.push(c);
+            upper.push(c);
+        } else {
+            let mut buf = [0u16; 2];
+            for u in c.encode_utf16(&mut buf) {
+                lower.push_str(&format!("{}u{u:04x}", '\\'));
+                upper.push_str(&format!("{}u{u:04X}", '\\'));
+            }
+        }
+    }
+    for j in [json, lower, upper] {
+        out.push(j.replace('/', &format!("{}/", '\\')));
+        out.push(j);
+    }
+}
+
+fn base64_variants(secret: &str, out: &mut Vec<String>) {
+    let std_b64 = crate::encoding::base64_encode(secret.as_bytes());
+    let url_b64 = crate::encoding::base64url_encode(secret.as_bytes());
+    out.push(std_b64.trim_end_matches('=').to_string());
+    out.push(format!(
+        "{url_b64}{}",
+        "=".repeat((4 - url_b64.len() % 4) % 4)
+    ));
+    out.push(std_b64);
+    out.push(url_b64);
+    for k in 0..3 {
+        let mut bytes = vec![0u8; k];
+        bytes.extend_from_slice(secret.as_bytes());
+        let enc = crate::encoding::base64_encode(&bytes);
+        let start = (8 * k).div_ceil(6);
+        let end = 8 * bytes.len() / 6;
+        if end >= start + MIN_BASE64_FRAGMENT_CHARS {
+            let mid = &enc[start..end];
+            out.push(mid.replace('+', "-").replace('/', "_"));
+            out.push(mid.to_string());
+        }
+    }
+}
+
+#[derive(Default)]
+struct Matchers {
+    literals: Vec<String>,
+    percent: Vec<Vec<char>>,
+}
+
+impl Matchers {
+    fn add(&mut self, secret: &str) {
+        self.literals.push(secret.to_string());
+        json_variants(secret, &mut self.literals);
+        base64_variants(secret, &mut self.literals);
+        self.percent.push(secret.chars().collect());
+    }
+
+    fn finish(&mut self) {
+        self.literals.retain(|v| !v.is_empty());
+        self.literals
+            .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        self.literals.dedup();
+        self.percent.sort();
+        self.percent.dedup();
+    }
+
+    fn redact(&self, text: &str) -> String {
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for v in &self.literals {
+            let mut from = 0;
+            while let Some(i) = text[from..].find(v.as_str()) {
+                let start = from + i;
+                spans.push((start, start + v.len()));
+                from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        for chars in &self.percent {
+            for (start, _) in text.char_indices() {
+                if let Some(end) = percent_match(text.as_bytes(), start, chars) {
+                    spans.push((start, end));
+                }
+            }
+        }
+        merge_spans(text, spans)
+    }
+}
+
+fn hex_digit(b: Option<&u8>) -> Option<u8> {
+    b.and_then(|&b| (b as char).to_digit(16)).map(|d| d as u8)
+}
+
+fn percent_match(text: &[u8], start: usize, chars: &[char]) -> Option<usize> {
+    let mut i = start;
+    for &c in chars {
+        let mut buf = [0u8; 4];
+        let raw = c.encode_utf8(&mut buf).as_bytes();
+        if c != '%' && text[i..].starts_with(raw) {
+            i += raw.len();
+            continue;
+        }
+        if c == ' ' && text.get(i) == Some(&b'+') {
+            i += 1;
+            continue;
+        }
+        for &byte in raw {
+            if text.get(i) != Some(&b'%') {
+                return None;
+            }
+            let v = hex_digit(text.get(i + 1))? * 16 + hex_digit(text.get(i + 2))?;
+            if v != byte {
+                return None;
+            }
+            i += 3;
+        }
+    }
+    Some(i)
+}
+
+fn merge_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    spans.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let (mut cur_start, mut cur_end) = spans[0];
+    for &(start, end) in &spans[1..] {
+        if start <= cur_end {
+            cur_end = cur_end.max(end);
+        } else {
+            out.push_str(&text[cursor..cur_start]);
+            out.push_str(REDACTED);
+            cursor = cur_end;
+            (cur_start, cur_end) = (start, end);
+        }
+    }
+    out.push_str(&text[cursor..cur_start]);
+    out.push_str(REDACTED);
+    out.push_str(&text[cur_end..]);
+    out
+}
+
+#[cfg(feature = "scrub_text")]
+pub const EXCERPT_CHARS: usize = 256;
+
+#[cfg(feature = "scrub_text")]
+const EXCERPT_INPUT_BYTES: usize = 64 * 1024;
+
+#[cfg(feature = "scrub_text")]
+const MAX_LEARNED: usize = 256;
+
+#[cfg(feature = "scrub_text")]
+fn is_scrubbable(value: &str) -> bool {
+    value.chars().count() >= MIN_SECRET_CHARS && !value.chars().all(|c| c == '*')
+}
+
+#[cfg(feature = "scrub_text")]
+struct Learned {
+    values: std::collections::VecDeque<String>,
+    matchers: Matchers,
+}
+
+/// Redacts exact secrets and their percent/JSON/base64 encodings; secrets under 4 chars or all-`*` are skipped and rely on key-based pattern scrubbing.
+#[cfg(feature = "scrub_text")]
+pub struct Scrubber {
+    secrets: Vec<String>,
+    learned: std::sync::RwLock<Learned>,
+}
+
+#[cfg(feature = "scrub_text")]
+impl Scrubber {
+    pub fn new(secrets: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let secrets: Vec<String> = secrets
+            .into_iter()
+            .map(Into::into)
+            .filter(|s| is_scrubbable(s))
+            .collect();
+        let matchers = Self::build(&secrets, std::iter::empty());
+        Self {
+            secrets,
+            learned: std::sync::RwLock::new(Learned {
+                values: std::collections::VecDeque::new(),
+                matchers,
+            }),
+        }
+    }
+
+    fn build<'a>(secrets: &'a [String], learned: impl Iterator<Item = &'a String>) -> Matchers {
+        let mut matchers = Matchers::default();
+        for s in secrets.iter().chain(learned) {
+            matchers.add(s);
+        }
+        matchers.finish();
+        matchers
+    }
+
+    pub fn learn(&self, value: impl Into<String>) {
+        let value = value.into();
+        if !is_scrubbable(&value) {
+            return;
+        }
+        let mut guard = self.learned.write().unwrap_or_else(|e| e.into_inner());
+        let learned = &mut *guard;
+        if learned.values.contains(&value) || self.secrets.contains(&value) {
+            return;
+        }
+        if learned.values.len() >= MAX_LEARNED {
+            learned.values.pop_front();
+            learned.values.push_back(value);
+            learned.matchers = Self::build(&self.secrets, learned.values.iter());
+        } else {
+            learned.matchers.add(&value);
+            learned.matchers.finish();
+            learned.values.push_back(value);
+        }
+    }
+
+    /// Has no input cap; callers scrubbing untrusted bodies should use [`excerpt`].
+    pub fn scrub(&self, text: &str) -> String {
+        let guard = self.learned.read().unwrap_or_else(|e| e.into_inner());
+        let out = guard.matchers.redact(text);
+        scrub_line(&out).into_owned()
+    }
+}
+
+#[cfg(feature = "scrub_text")]
+impl std::fmt::Debug for Scrubber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let learned = self.learned.read().map_or(0, |l| l.values.len());
+        f.debug_struct("Scrubber")
+            .field("secrets", &self.secrets.len())
+            .field("learned", &learned)
+            .finish()
+    }
+}
+
+/// Caps input at 64 KiB, scrubs the full trimmed body, then truncates to [`EXCERPT_CHARS`], so a cut never exposes a secret fragment.
+#[cfg(feature = "scrub_text")]
+pub fn excerpt(body: &str, scrubber: &Scrubber) -> String {
+    let mut cap = body.len().min(EXCERPT_INPUT_BYTES);
+    while !body.is_char_boundary(cap) {
+        cap -= 1;
+    }
+    let text = scrubber.scrub(body[..cap].trim());
+    match text.char_indices().nth(EXCERPT_CHARS) {
+        Some((i, _)) => text[..i].to_string(),
+        None => text,
+    }
 }
 
 #[cfg(feature = "scrub_text")]
@@ -413,6 +672,285 @@ pub use text::{redact_text, scrub_line};
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn redact_values_contained_secret_leaves_no_suffix() {
+        assert_eq!(
+            redact_values("k=abc123def", &["abc123", "abc123def"]),
+            format!("k={REDACTED}")
+        );
+    }
+
+    #[cfg(feature = "scrub_text")]
+    mod scrubber {
+        use super::*;
+
+        fn s(secrets: &[&str]) -> Scrubber {
+            Scrubber::new(secrets.iter().copied())
+        }
+
+        #[test]
+        fn redacts_exact_secret() {
+            assert_eq!(
+                s(&["hunter2pass"]).scrub("bad hunter2pass x"),
+                format!("bad {REDACTED} x")
+            );
+        }
+
+        #[test]
+        fn replaces_longest_first() {
+            assert_eq!(
+                s(&["abc123", "abc123def"]).scrub("k=abc123def"),
+                format!("k={REDACTED}")
+            );
+        }
+
+        #[test]
+        fn overlapping_secrets_merge_into_one_span() {
+            assert_eq!(s(&["ABCDE", "DEFG"]).scrub("ABCDEFG"), REDACTED);
+        }
+
+        #[test]
+        fn self_overlapping_occurrences_merge() {
+            assert_eq!(redact_values("aaa", &["aa"]), REDACTED);
+        }
+
+        #[test]
+        fn every_occurrence_redacted() {
+            assert_eq!(
+                s(&["tok3n!"]).scrub("tok3n! and tok3n!"),
+                format!("{REDACTED} and {REDACTED}")
+            );
+        }
+
+        #[test]
+        fn redacts_percent_component_form() {
+            assert_eq!(
+                s(&["p@ss w/rd"]).scrub("x=p%40ss%20w%2Frd"),
+                format!("x={REDACTED}")
+            );
+        }
+
+        #[test]
+        fn redacts_percent_form_style() {
+            assert_eq!(
+                s(&["p@ss w/rd"]).scrub("x=p%40ss+w%2Frd"),
+                format!("x={REDACTED}")
+            );
+        }
+
+        #[test]
+        fn redacts_json_escaped() {
+            assert_eq!(
+                s(&["a\"b\\cd"]).scrub(r#"v a\"b\\cd"#),
+                format!("v {REDACTED}")
+            );
+        }
+
+        #[test]
+        fn redacts_json_escaped_slash() {
+            assert_eq!(s(&["ab/cd"]).scrub(r"v ab\/cd"), format!("v {REDACTED}"));
+        }
+
+        #[test]
+        fn redacts_json_unicode_escape() {
+            let bs = '\\';
+            let sc = s(&["pässwd", "smile😀pw"]);
+            for text in [
+                format!("v p{bs}u00e4sswd"),
+                format!("v p{bs}u00E4sswd"),
+                format!("v smile{bs}ud83d{bs}ude00pw"),
+                format!("v smile{bs}uD83D{bs}uDE00pw"),
+            ] {
+                assert_eq!(sc.scrub(&text), format!("v {REDACTED}"), "{text}");
+            }
+        }
+
+        #[test]
+        fn redacts_lower_case_percent_hex() {
+            assert_eq!(
+                s(&["a+b+cdef"]).scrub("x=a%2bb%2Bcdef"),
+                format!("x={REDACTED}")
+            );
+        }
+
+        #[test]
+        fn redacts_mixed_raw_and_percent_encoded() {
+            assert_eq!(
+                s(&["p@ss!word"]).scrub("x=p%40ss!word&y"),
+                format!("x={REDACTED}&y")
+            );
+        }
+
+        #[test]
+        fn redacts_fully_raw_through_percent_matcher() {
+            let mut m = Matchers::default();
+            m.percent.push("rawsecret".chars().collect());
+            assert_eq!(m.redact("a rawsecret b"), format!("a {REDACTED} b"));
+        }
+
+        #[test]
+        fn redacts_percent_encoded_multibyte() {
+            let sc = s(&["päss"]);
+            assert_eq!(sc.scrub("x=p%C3%A4ss"), format!("x={REDACTED}"));
+            assert_eq!(sc.scrub("x=p%c3%a4ss"), format!("x={REDACTED}"));
+        }
+
+        #[test]
+        fn redacts_basic_credentials_at_every_base64_alignment() {
+            let sc = s(&["user:secretpass"]);
+            for k in 0..3 {
+                let mut bytes = b"xyz"[..k].to_vec();
+                bytes.extend_from_slice(b"user:secretpass and more payload");
+                let std_b64 = crate::encoding::base64_encode(&bytes);
+                let out = sc.scrub(&format!("blob {std_b64} end"));
+                assert!(
+                    out.contains(REDACTED) && !out.contains(&std_b64[8..20]),
+                    "{k}: {out}"
+                );
+                let url_b64 = crate::encoding::base64url_encode(&bytes);
+                let out = sc.scrub(&format!("https://h/cb?auth={url_b64}&x=1"));
+                assert!(
+                    out.contains(REDACTED) && !out.contains(&url_b64[8..20]),
+                    "{k}: {out}"
+                );
+            }
+        }
+
+        #[test]
+        fn learned_set_is_bounded() {
+            let sc = s(&[]);
+            for i in 0..(MAX_LEARNED + 1) {
+                sc.learn(format!("learned-{i:04}"));
+            }
+            assert_eq!(sc.learned.read().unwrap().values.len(), MAX_LEARNED);
+            assert_eq!(sc.scrub("learned-0000"), "learned-0000");
+            assert_eq!(sc.scrub("learned-0256"), REDACTED);
+        }
+
+        #[test]
+        fn separated_spans_keep_gap_text() {
+            assert_eq!(
+                s(&["AAAA", "BBBB"]).scrub("AAAA-gap-BBBB"),
+                format!("{REDACTED}-gap-{REDACTED}")
+            );
+        }
+
+        #[test]
+        fn touching_spans_merge() {
+            assert_eq!(s(&["AAAA", "BBBB"]).scrub("AAAABBBB"), REDACTED);
+        }
+
+        #[test]
+        fn multibyte_adjacent_and_inside_span() {
+            assert_eq!(s(&["xéyz"]).scrub("éxéyzé"), format!("é{REDACTED}é"));
+        }
+
+        #[test]
+        fn redacts_base64_standard_padded() {
+            assert_eq!(
+                s(&["secret>?"]).scrub("v c2VjcmV0Pj8="),
+                format!("v {REDACTED}")
+            );
+        }
+
+        #[test]
+        fn redacts_base64_standard_unpadded() {
+            assert_eq!(
+                s(&["secret>?"]).scrub("v c2VjcmV0Pj8 "),
+                format!("v {REDACTED} ")
+            );
+        }
+
+        #[test]
+        fn redacts_base64_url_safe_unpadded() {
+            assert_eq!(
+                s(&["secret>?"]).scrub("v c2VjcmV0Pj8,"),
+                format!("v {REDACTED},")
+            );
+            assert_eq!(s(&["ab?>"]).scrub("v YWI_Pg "), format!("v {REDACTED} "));
+        }
+
+        #[test]
+        fn redacts_base64_url_safe_padded() {
+            assert_eq!(s(&["ab?>"]).scrub("v YWI_Pg=="), format!("v {REDACTED}"));
+        }
+
+        #[test]
+        fn redacts_learned_secret() {
+            let sc = s(&[]);
+            sc.learn("serverpw99");
+            assert_eq!(sc.scrub("pw serverpw99"), format!("pw {REDACTED}"));
+        }
+
+        #[test]
+        fn skips_short_and_masked_values() {
+            let sc = s(&["xyz", "*****"]);
+            sc.learn("abc");
+            sc.learn("********");
+            assert_eq!(sc.scrub("abc xyz ***** ********"), "abc xyz ***** ********");
+        }
+
+        #[test]
+        fn poisoned_lock_still_redacts() {
+            let sc = std::sync::Arc::new(s(&["poisonpw1"]));
+            let c = sc.clone();
+            assert!(
+                std::thread::spawn(move || {
+                    let _g = c.learned.write().unwrap();
+                    panic!("poison");
+                })
+                .join()
+                .is_err()
+            );
+            assert!(sc.learned.is_poisoned());
+            sc.learn("learnedpw2");
+            assert_eq!(
+                sc.scrub("poisonpw1 learnedpw2"),
+                format!("{REDACTED} {REDACTED}")
+            );
+        }
+
+        #[test]
+        fn excerpt_secret_straddling_cut_leaves_no_fragment() {
+            let secret = "ZQXJVKWPLMNBTRGH";
+            let body = format!("{}{secret}tail", "é".repeat(EXCERPT_CHARS - 5));
+            let out = excerpt(&body, &s(&[secret]));
+            assert_eq!(out.chars().count(), EXCERPT_CHARS);
+            for w in secret.as_bytes().windows(3) {
+                assert!(!out.contains(std::str::from_utf8(w).unwrap()), "{out}");
+            }
+        }
+
+        #[test]
+        fn excerpt_trims_short_multibyte_body() {
+            assert_eq!(excerpt("  \n ééé ü \t", &s(&[])), "ééé ü");
+        }
+
+        #[test]
+        fn excerpt_caps_multi_megabyte_body() {
+            let body = "é".repeat(3 * 1024 * 1024);
+            let out = excerpt(&body, &s(&["notpresent"]));
+            assert_eq!(out.chars().count(), EXCERPT_CHARS);
+        }
+
+        #[test]
+        fn applies_pattern_scrub() {
+            let out = s(&[]).scrub(r#"{"password":"opensesame42"}"#);
+            assert!(!out.contains("opensesame42"), "{out}");
+        }
+
+        #[test]
+        fn debug_hides_secrets() {
+            let sc = s(&["topsecretvalue"]);
+            sc.learn("learnedsecret");
+            let dbg = format!("{sc:?}");
+            assert!(
+                !dbg.contains("topsecretvalue") && !dbg.contains("learnedsecret"),
+                "{dbg}"
+            );
+        }
+    }
 
     #[test]
     fn redact_values_replaces_every_occurrence_and_skips_empty() {
