@@ -36,6 +36,8 @@ pub mod agents;
 pub mod api;
 #[cfg(all(feature = "http", not(feature = "delegated-http")))]
 pub mod api_client;
+#[cfg(feature = "tools")]
+pub mod authz;
 /// Out-of-process capability sink (dependency-light: no rusqlite). Home of
 /// `with_cap_sink` + `http_request`, so the delegated-HTTP shim reaches the
 /// capability channel without the `db` feature.
