@@ -1108,10 +1108,7 @@ impl UnitProvider for FfiUnitProvider {
                     .await
                     .map_err(|e| anyhow::anyhow!("unit '{name}' units task panicked: {e}"))?
                     .map_err(|e| {
-                        anyhow::anyhow!(
-                            "unit '{name}' units failed: {}",
-                            crate::render_invoke_error(&e)
-                        )
+                        crate::invoke_error(&e, format_args!("unit '{name}' units failed"))
                     })?;
             serde_json::from_value(out)
                 .map_err(|e| anyhow::anyhow!("unit '{name}' returned invalid units JSON: {e}"))
@@ -1130,10 +1127,7 @@ impl UnitProvider for FfiUnitProvider {
                 .await
                 .map_err(|e| anyhow::anyhow!("unit '{name}' invoke task panicked: {e}"))?
                 .map_err(|e| {
-                    anyhow::anyhow!(
-                        "unit '{name}' invoke failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
+                    crate::invoke_error(&e, format_args!("unit '{name}' invoke failed"))
                 })?;
             serde_json::from_value(out)
                 .map_err(|e| anyhow::anyhow!("unit '{name}' returned invalid outcome JSON: {e}"))
@@ -1157,7 +1151,10 @@ pub async fn dispatch_op(
     match op {
         DECLARATIONS_OP => enc(&provider.declarations()),
         UNITS_OP => {
-            let units = provider.units().await.map_err(|e| err(format!("{e:#}")))?;
+            let units = provider
+                .units()
+                .await
+                .map_err(|e| crate::invoke_error_value(&e))?;
             enc(&units)
         }
         INVOKE_OP => {
@@ -1166,7 +1163,7 @@ pub async fn dispatch_op(
             let outcome = provider
                 .invoke(call.args)
                 .await
-                .map_err(|e| err(format!("{e:#}")))?;
+                .map_err(|e| crate::invoke_error_value(&e))?;
             enc(&outcome)
         }
         other => Err(err(format!("unknown unit op: {other}"))),
@@ -1176,6 +1173,42 @@ pub async fn dispatch_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invoke_error_keeps_a_typed_kind_and_falls_back_to_text() {
+        let wire = crate::invoke_error_value(&anyhow::Error::from(crate::OrcaError::forbidden(
+            "exec refused",
+        )));
+        let e = crate::invoke_error(&wire, "unit 'docker' invoke failed");
+        let oe = e
+            .downcast_ref::<crate::OrcaError>()
+            .expect("typed error kept");
+        assert_eq!(oe.kind, crate::ErrorKind::Forbidden);
+        assert_eq!(oe.message, "exec refused");
+        assert!(e.to_string().contains("unit 'docker' invoke failed"));
+
+        let wire = serde_json::json!({
+            "kind": "forbidden",
+            "message": "m",
+            "context": "token=sk-abcdef0123456789abcdef",
+        });
+        let e = crate::invoke_error(&wire, "w");
+        let oe = e.downcast_ref::<crate::OrcaError>().expect("typed");
+        assert!(
+            !oe.context
+                .as_deref()
+                .unwrap_or_default()
+                .contains("sk-abcdef")
+        );
+
+        let e = crate::invoke_error(&serde_json::json!({ "kind": "bogus", "message": "m" }), "w");
+        assert!(e.downcast_ref::<crate::OrcaError>().is_none());
+
+        let wire = crate::invoke_error_value(&anyhow::anyhow!("boom"));
+        let e = crate::invoke_error(&wire, "unit 'docker' invoke failed");
+        assert!(e.downcast_ref::<crate::OrcaError>().is_none());
+        assert_eq!(e.to_string(), "unit 'docker' invoke failed: boom");
+    }
 
     #[test]
     fn kind_declaration_builder_and_backup_spec_serde() {

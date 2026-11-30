@@ -1219,6 +1219,20 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_backend_forbidden_survives_the_invoke_boundary_to_mesh_exec() {
+        let plugin_err: anyhow::Error =
+            contract::OrcaError::forbidden("exec in web refused: not a registered stack").into();
+        let wire = contract::invoke_error_value(&plugin_err.context("unit provider"));
+        let host_err = contract::invoke_error(&wire, "unit 'docker' invoke failed");
+        let obj = exec_error_object(&relayed_tool_error("container.exec", host_err));
+        assert_eq!(obj.message, "exec in web refused: not a registered stack");
+        assert_eq!(
+            obj.data.unwrap()["kind"],
+            serde_json::json!(contract::ErrorKind::Forbidden)
+        );
+    }
+
+    #[test]
     fn an_untyped_relayed_tool_failure_is_hidden() {
         let e = relayed_tool_error(
             "container.exec",

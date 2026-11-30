@@ -14,8 +14,6 @@ use colored::Colorize;
 use contract::config::APP_NAME;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 #[derive::snake_aliases]
@@ -945,35 +943,67 @@ fn enable_linger(user: &str) {
     }
 }
 
+#[cfg(unix)]
 fn install_ssh_key(user: &str, home_dir: &str, pubkey: &str) -> Result<()> {
-    let ssh_dir = std::path::PathBuf::from(home_dir).join(".ssh");
-    std::fs::create_dir_all(&ssh_dir)?;
-    let auth = ssh_dir.join("authorized_keys");
-    std::fs::write(&auth, format!("{pubkey}\n"))?;
-
-    #[cfg(unix)]
-    {
-        std::fs::set_permissions(&ssh_dir, std::fs::Permissions::from_mode(0o700))?;
-        std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600))?;
+    use rustix::fs::{Mode, OFlags, fchmod, mkdirat, openat};
+    use rustix::io::Errno;
+    let pubkey = crate::authorized_keys::validate_public_key(pubkey)?;
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let refused = |what: &str, e: Errno| -> anyhow::Error {
+        if e == Errno::LOOP || e == Errno::NOTDIR {
+            anyhow::anyhow!(
+                "{home_dir}/{what} is a symlink or not a directory; refusing to write through it"
+            )
+        } else {
+            anyhow::anyhow!("open {home_dir}/{what}: {e}")
+        }
+    };
+    let home =
+        openat(rustix::fs::CWD, home_dir, dir_flags, Mode::empty()).map_err(|e| refused("", e))?;
+    match mkdirat(&home, ".ssh", Mode::from_raw_mode(0o700)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(e) => return Err(anyhow::anyhow!("create {home_dir}/.ssh: {e}")),
     }
+    let ssh = openat(&home, ".ssh", dir_flags, Mode::empty()).map_err(|e| refused(".ssh", e))?;
+    let auth = openat(
+        &ssh,
+        "authorized_keys",
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(|e| refused(".ssh/authorized_keys", e))?;
+    let mut file = std::fs::File::from(auth);
+    if !file.metadata()?.is_file() {
+        anyhow::bail!("{home_dir}/.ssh/authorized_keys is not a regular file; refusing");
+    }
+    let mut existing = String::new();
+    std::io::Read::read_to_string(&mut file, &mut existing)?;
+    if let Some(merged) = crate::authorized_keys::merge(&existing, &pubkey) {
+        file.set_len(0)?;
+        std::io::Seek::rewind(&mut file)?;
+        std::io::Write::write_all(&mut file, merged.as_bytes())?;
+    }
+    fchmod(&ssh, Mode::from_raw_mode(0o700))?;
+    fchmod(&file, Mode::from_raw_mode(0o600))?;
 
     #[cfg(target_os = "linux")]
     if !user.is_empty() && is_root() {
-        let chown = utils::privileged::host_command_sync("chown")?
-            .args(["-R", user])
-            .arg(&ssh_dir)
-            .status()
-            .with_context(|| format!("invoking chown -R {user} on {}", ssh_dir.display()))?;
-        if !chown.success() {
-            anyhow::bail!(
-                "chown -R {user} {} failed with status {chown} — SSH key would be unreadable to {user}",
-                ssh_dir.display()
-            );
-        }
+        let uid = utils::user::uid_for_name(user)?
+            .ok_or_else(|| anyhow::anyhow!("user '{user}' does not exist"))?;
+        let uid = Some(rustix::fs::Uid::from_raw(uid));
+        rustix::fs::fchown(&ssh, uid, None)
+            .with_context(|| format!("chown {home_dir}/.ssh to {user}"))?;
+        rustix::fs::fchown(&file, uid, None)
+            .with_context(|| format!("chown {home_dir}/.ssh/authorized_keys to {user}"))?;
     }
 
     println!("{} installed SSH key for '{user}'", "✓".green());
     Ok(())
+}
+
+#[cfg(not(unix))]
+fn install_ssh_key(_user: &str, _home_dir: &str, _pubkey: &str) -> Result<()> {
+    anyhow::bail!("installing an SSH key is only supported on unix hosts")
 }
 
 #[cfg(target_os = "linux")]
@@ -1358,6 +1388,56 @@ mod reap_tests {
 #[cfg(test)]
 mod misc_tests {
     use super::*;
+
+    const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOrcaTestKeyOnlyForUnitTests op@example";
+
+    #[test]
+    fn install_ssh_key_appends_and_is_idempotent() {
+        let home = tempfile::tempdir().unwrap();
+        let auth = home.path().join(".ssh/authorized_keys");
+        std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+        std::fs::write(
+            &auth,
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExistingKeyStays x\n",
+        )
+        .unwrap();
+        let h = home.path().to_str().unwrap();
+        install_ssh_key("", h, KEY).unwrap();
+        install_ssh_key("", h, KEY).unwrap();
+        let body = std::fs::read_to_string(&auth).unwrap();
+        assert_eq!(body.lines().count(), 2, "{body}");
+        assert!(body.contains("ExistingKeyStays"));
+    }
+
+    #[test]
+    fn install_ssh_key_refuses_a_symlinked_authorized_keys() {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().join("elsewhere");
+        std::fs::write(&target, "").unwrap();
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        std::os::unix::fs::symlink(&target, home.path().join(".ssh/authorized_keys")).unwrap();
+        let err = install_ssh_key("", home.path().to_str().unwrap(), KEY).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+    }
+
+    #[test]
+    fn install_ssh_key_refuses_a_symlinked_ssh_dir() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = home.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.path().join(".ssh")).unwrap();
+        let err = install_ssh_key("", home.path().to_str().unwrap(), KEY).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert!(!elsewhere.join("authorized_keys").exists());
+    }
+
+    #[test]
+    fn install_ssh_key_refuses_an_invalid_key() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(install_ssh_key("", home.path().to_str().unwrap(), "not a key").is_err());
+        assert!(!home.path().join(".ssh").exists());
+    }
 
     #[test]
     fn default_service_home_is_var_lib_orca() {

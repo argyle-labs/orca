@@ -198,6 +198,8 @@ pub struct WriteFileRequest {
     /// transport can't set it at write time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_mode: Option<String>,
 }
 
 impl std::fmt::Debug for WriteFileRequest {
@@ -207,6 +209,7 @@ impl std::fmt::Debug for WriteFileRequest {
             .field("contents", &format!("<{} bytes>", self.contents.len()))
             .field("mode", &self.mode)
             .field("owner", &self.owner)
+            .field("parent_mode", &self.parent_mode)
             .finish()
     }
 }
@@ -514,6 +517,7 @@ mod tests {
             contents: b"password=hunter2".to_vec(),
             mode: Some("0600".into()),
             owner: None,
+            parent_mode: None,
         };
         let dbg = format!("{w:?}");
         assert!(!dbg.contains("hunter2"), "file contents must be redacted");

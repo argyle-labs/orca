@@ -734,26 +734,21 @@ pub async fn execute_privileged_lxc(op: LxcExecOp) -> LxcExecResult {
 
 // ── File push (write_file) ────────────────────────────────────────────────────
 //
-// `write_file` deliberately does NOT ride the exec allowlist: routing file bytes
-// through `pct exec` would force allowlisting a shell/`tee`/`dd` and blow the
-// scoped seam wide open. Instead this is a separate, confined `pct push` op —
-// the daemon hands over `{vmid, path, contents, mode?, owner?}` and the root side
-// materializes a host temp file *it alone names* (O_EXCL, 0600, in a root-owned
-// state dir), pushes it into the guest, and always unlinks it.
+// `write_file` does NOT ride the exec allowlist. The root side runs a fixed
+// in-CT sequence as CT root (`mktemp`, `cat` from stdin, `chmod`/`chown`, `mv`),
+// so host root never opens a path inside the CT.
 
-/// Hard cap on pushed file size. A config/secret file is small; a multi-MiB cap
-/// keeps a buggy or hostile caller from spilling the host temp dir. Reject over.
+/// Hard cap on written file size. A config/secret file is small. Reject over.
 const LXC_PUSH_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// `pct push` is a local file copy into the container rootfs — fast, but bounded
-/// so a wedged push never piles up in D-state.
+/// Bound on each in-CT `pct exec` step so a wedged write never piles up.
 const LXC_PUSH_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// A single privileged file push: write `contents` to `path` inside LXC `vmid`,
-/// applying `mode`/`owner` natively via `pct push`. Supplied by the daemon; the
+/// A single privileged file write: write `contents` to `path` inside LXC `vmid`,
+/// applying `mode`/`owner` in the CT. Supplied by the daemon; the
 /// root executor validates before acting. `contents` is redacted from `Debug` so
 /// a secret payload never lands in a log line or `{:?}` error.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LxcPushOp {
     /// Target Proxmox LXC vmid.
     pub vmid: u32,
@@ -765,6 +760,10 @@ pub struct LxcPushOp {
     pub mode: Option<String>,
     /// Owner as `user` or `user:group`. `None` → guest default (root).
     pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorize_key_for: Option<String>,
 }
 
 impl std::fmt::Debug for LxcPushOp {
@@ -775,6 +774,8 @@ impl std::fmt::Debug for LxcPushOp {
             .field("contents", &format!("<{} bytes>", self.contents.len()))
             .field("mode", &self.mode)
             .field("owner", &self.owner)
+            .field("parent_mode", &self.parent_mode)
+            .field("authorize_key_for", &self.authorize_key_for)
             .finish()
     }
 }
@@ -785,21 +786,26 @@ impl std::fmt::Debug for LxcPushOp {
 pub struct LxcPushResult {
     /// True when the file was written into the container.
     pub ok: bool,
-    /// Set when the op was refused or `pct push` failed; empty on success.
+    /// Set when the op was refused or the write failed; empty on success.
     pub error: String,
+    #[serde(default)]
+    pub unchanged: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
 }
 
 impl LxcPushResult {
     fn ok() -> Self {
         Self {
             ok: true,
-            error: String::new(),
+            ..Default::default()
         }
     }
     fn refused(msg: impl Into<String>) -> Self {
         Self {
             ok: false,
             error: msg.into(),
+            ..Default::default()
         }
     }
 }
@@ -859,8 +865,8 @@ fn split_owner(owner: Option<&str>) -> Option<(String, Option<String>)> {
 
 /// Validate a guest destination path: must be absolute and carry no `..`
 /// component (a traversal segment could escape the intended target). The path is
-/// the *guest-side* destination `pct push` writes to; keep it well-formed. Pure.
-fn validate_push_path(path: &str) -> Result<(), String> {
+/// the *guest-side* destination; keep it well-formed. Pure.
+pub(crate) fn validate_push_path(path: &str) -> Result<(), String> {
     if !path.starts_with('/') {
         return Err(format!("guest path '{path}' is not absolute"));
     }
@@ -901,29 +907,6 @@ fn normalize_guest_path(path: &str) -> String {
     format!("/{}", segs.join("/"))
 }
 
-/// Root-owned directory for host temp files staged before `pct push`. Under
-/// orca's own state dir (never /tmp — /tmp is RAM-backed/world-writable on some
-/// hosts), created 0700 so only root can see staged content.
-fn push_staging_dir() -> Result<std::path::PathBuf, String> {
-    let dir = contract::config::paths::state_dir()
-        .map_err(|e| format!("resolve orca state dir: {e}"))?
-        .join("lxc-push");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create staging dir: {e}"))?;
-    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .map_err(|e| format!("chmod staging dir: {e}"))?;
-    Ok(dir)
-}
-
-/// Removes its path on drop so an early return still unlinks the host temp file.
-struct TempFileGuard(std::path::PathBuf);
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_file(&self.0) {
-            tracing::warn!(path = %self.0.display(), error = %e, "unlink lxc-push host temp");
-        }
-    }
-}
-
 /// Daemon-side bridge: spawn `sudo -n <self> admin lxc-push` and pipe the op as
 /// JSON on stdin, returning the parsed [`LxcPushResult`]. Exact sibling of
 /// [`run_privileged_lxc`]; a spawn/parse failure surfaces in `error`, never a
@@ -954,38 +937,153 @@ pub async fn run_privileged_lxc_push(op: &LxcPushOp) -> LxcPushResult {
     }
 }
 
-async fn guest_path_is_symlink(vmid: u32, path: &str) -> bool {
-    let Ok(mut cmd) = utils::privileged::host_command("pct") else {
-        return true;
-    };
-    let probe = cmd
-        .args([
-            "exec",
-            &vmid.to_string(),
-            "--",
-            "stat",
-            "-c",
-            "%F",
-            "--",
-            path,
-        ])
+async fn pct_exec(vmid: u32, argv: &[&str]) -> Result<crate::authorized_keys::RunOut, String> {
+    pct_exec_input(vmid, argv, None).await
+}
+
+async fn pct_exec_input(
+    vmid: u32,
+    argv: &[&str],
+    input: Option<&[u8]>,
+) -> Result<crate::authorized_keys::RunOut, String> {
+    let mut cmd = utils::privileged::host_command("pct").map_err(|e| e.to_string())?;
+    let vmid = vmid.to_string();
+    let mut full = vec!["exec", vmid.as_str(), "--"];
+    full.extend_from_slice(argv);
+    cmd.args(&full);
+    run_piped(cmd, argv, input, PCT_EXEC_STDOUT_CAP).await
+}
+
+async fn run_piped(
+    mut cmd: Command,
+    argv: &[&str],
+    input: Option<&[u8]>,
+    cap: usize,
+) -> Result<crate::authorized_keys::RunOut, String> {
+    use tokio::io::AsyncWriteExt as _;
+    let mut child = cmd
         .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output();
-    match tokio::time::timeout(LXC_PUSH_TIMEOUT, probe).await {
-        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).trim() == "symbolic link",
-        _ => false,
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn pct exec: {e}"))?;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let feed = async move {
+        if let (Some(mut stdin), Some(bytes)) = (stdin, input) {
+            stdin.write_all(bytes).await?;
+            stdin.shutdown().await?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    let run = async {
+        tokio::join!(
+            feed,
+            read_capped(stdout, cap),
+            read_capped(stderr, cap),
+            child.wait()
+        )
+    };
+    let Ok((fed, out, err, status)) = tokio::time::timeout(LXC_PUSH_TIMEOUT, run).await else {
+        return Err(format!(
+            "pct exec timed out after {}s",
+            LXC_PUSH_TIMEOUT.as_secs()
+        ));
+    };
+    let status = status.map_err(|e| format!("wait pct exec: {e}"))?;
+    let out = out.map_err(|e| format!("read pct exec stdout: {e}"))?;
+    let err = err.map_err(|e| format!("read pct exec stderr: {e}"))?;
+    let stderr = String::from_utf8_lossy(&err.bytes).into_owned();
+    if let Err(e) = fed {
+        return Err(format!(
+            "`{}` in CT exited {:?} before taking its input ({e}): {}",
+            argv.join(" "),
+            status.code(),
+            stderr.trim()
+        ));
+    }
+    if out.truncated {
+        return Err(format!(
+            "`{}` in CT wrote more than {cap} bytes; refusing",
+            argv.join(" ")
+        ));
+    }
+    Ok(crate::authorized_keys::RunOut {
+        exit_code: status.code().map(i64::from),
+        stdout: String::from_utf8_lossy(&out.bytes).into_owned(),
+        stderr,
+    })
+}
+
+async fn guest_file_type(vmid: u32, path: &str) -> Result<Option<String>, String> {
+    let out = pct_exec(vmid, &["stat", "-c", "%F", "--", path]).await?;
+    Ok((out.exit_code == Some(0)).then(|| out.stdout.trim().to_string()))
+}
+
+pub(crate) fn validate_mode(mode: &str) -> Result<(), String> {
+    let m = mode.trim();
+    if (3..=4).contains(&m.len()) && m.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "mode '{mode}' is not an octal permission like 0700"
+        ))
     }
 }
 
-/// Execute an [`LxcPushOp`] as root via `pct push`. Called only from the
-/// `orca admin lxc-push` CLI path (behind `sudo -n`). SAFETY-CRITICAL: the host
-/// staging path is chosen entirely root-side (O_EXCL + 0600 in a root-owned dir),
-/// never caller-supplied — a predictable/influenced host path would be a root
-/// arbitrary-write/TOCTOU vector. The temp file is always unlinked. Never panics.
+fn parent_dir(path: &str) -> String {
+    let path = normalize_guest_path(path);
+    match path.rsplit_once('/') {
+        Some(("", _)) | None => "/".to_string(),
+        Some((parent, _)) => parent.to_string(),
+    }
+}
+
+async fn ensure_parent(op: &LxcPushOp) -> Result<Vec<String>, String> {
+    let parent = parent_dir(&op.path);
+    match guest_file_type(op.vmid, &parent).await?.as_deref() {
+        Some("directory") => return Ok(Vec::new()),
+        Some(other) => {
+            return Err(format!(
+                "guest parent '{parent}' is a {other}, not a directory"
+            ));
+        }
+        None => {}
+    }
+    let Some(mode) = op.parent_mode.as_deref().filter(|m| !m.trim().is_empty()) else {
+        return Err(format!(
+            "parent directory '{parent}' does not exist in CT {}; pass parentMode to create it",
+            op.vmid
+        ));
+    };
+    validate_mode(mode)?;
+    let owner = split_owner(op.owner.as_deref())
+        .map(|(user, group)| group.map_or(user.clone(), |g| format!("{user}:{g}")));
+    crate::authorized_keys::ensure_dir_chain(
+        &PctKeyTarget(op.vmid),
+        &parent,
+        mode.trim(),
+        owner.as_deref(),
+        &|c| validate_push_path(c).map_err(anyhow::Error::msg),
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// Execute an [`LxcPushOp`] as root. Called only from the `orca admin lxc-push`
+/// CLI path (behind `sudo -n`). Every write runs inside the CT as CT root via
+/// `pct exec`, so a CT-controlled symlink cannot redirect a host-root write onto
+/// bind-mounted host data. Never panics.
 pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
+    if let Some(user) = op.authorize_key_for.clone() {
+        return execute_authorize_key(op.vmid, &user, &op.contents).await;
+    }
     if let Err(e) = validate_push_path(&op.path) {
         return LxcPushResult::refused(e);
     }
@@ -995,104 +1093,129 @@ pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
             op.contents.len()
         ));
     }
-    let mut push = match utils::privileged::host_command("pct") {
-        Ok(c) => c,
-        Err(e) => return LxcPushResult::refused(e.to_string()),
-    };
+    if let Err(e) = utils::privileged::host_command("pct") {
+        return LxcPushResult::refused(e.to_string());
+    }
+    match within_deadline(LXC_WRITE_DEADLINE, write_op(&op)).await {
+        Ok(()) => LxcPushResult::ok(),
+        Err(e) => LxcPushResult::refused(e),
+    }
+}
 
-    if guest_path_is_symlink(op.vmid, &op.path).await {
-        return LxcPushResult::refused(format!(
+async fn write_op(op: &LxcPushOp) -> Result<(), String> {
+    let ct = PctKeyTarget(op.vmid);
+    if guest_file_type(op.vmid, &op.path).await?.as_deref() == Some("symbolic link") {
+        return Err(format!(
             "guest path '{}' is a symlink; refusing to follow it",
             op.path
         ));
     }
-
-    let dir = match push_staging_dir() {
-        Ok(d) => d,
-        Err(e) => return LxcPushResult::refused(e),
-    };
-
-    // Root-chosen host temp path: unpredictable name, created O_EXCL so we never
-    // follow or clobber a pre-existing path, mode 0600 so only root can read it.
-    let name = format!(
-        "push-{}-{}.tmp",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let host_tmp = dir.join(name);
-
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let mut f = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&host_tmp)
-        {
-            Ok(f) => f,
-            Err(e) => return LxcPushResult::refused(format!("create host temp file: {e}")),
-        };
-        // Guard is armed the moment the file exists, so every path below unlinks it.
-        let _guard = TempFileGuard(host_tmp.clone());
-        if let Err(e) = f.write_all(&op.contents).and_then(|()| f.flush()) {
-            return LxcPushResult::refused(format!("write host temp file: {e}"));
-        }
-        drop(f);
-
-        let mut argv: Vec<String> = vec![
-            "push".to_string(),
-            op.vmid.to_string(),
-            host_tmp.to_string_lossy().into_owned(),
-            op.path.clone(),
-        ];
-        if let Some(mode) = op.mode.as_deref().filter(|m| !m.trim().is_empty()) {
-            argv.push("--perms".to_string());
-            argv.push(mode.trim().to_string());
-        }
-        if let Some((user, group)) = split_owner(op.owner.as_deref()) {
-            argv.push("--user".to_string());
-            argv.push(user);
-            if let Some(group) = group {
-                argv.push("--group".to_string());
-                argv.push(group);
-            }
-        }
-
-        let child = push
-            .args(&argv)
-            .kill_on_drop(true)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn();
-        let child = match child {
-            Ok(c) => c,
-            Err(e) => return LxcPushResult::refused(format!("spawn pct: {e}")),
-        };
-
-        match tokio::time::timeout(LXC_PUSH_TIMEOUT, child.wait_with_output()).await {
-            Ok(Ok(out)) if out.status.success() => LxcPushResult::ok(),
-            Ok(Ok(out)) => LxcPushResult::refused(format!(
-                "pct push exit {}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            )),
-            Ok(Err(e)) => LxcPushResult::refused(format!("wait pct: {e}")),
-            Err(_) => LxcPushResult::refused(format!(
-                "pct push timed out after {}s — killed",
-                LXC_PUSH_TIMEOUT.as_secs()
-            )),
-        }
+    let creates_parent = op
+        .parent_mode
+        .as_deref()
+        .is_some_and(|m| !m.trim().is_empty());
+    crate::authorized_keys::require_root_safe(&ct, &parent_dir(&op.path), creates_parent)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let created = ensure_parent(op).await?;
+    crate::authorized_keys::require_root_safe(&ct, &parent_dir(&op.path), false)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    write_in_ct(
+        &ct,
+        &op.contents,
+        &op.path,
+        op.mode.as_deref(),
+        op.owner.as_deref(),
+    )
+    .await?;
+    let owner = split_owner(op.owner.as_deref())
+        .map(|(user, group)| group.map_or(user.clone(), |g| format!("{user}:{g}")));
+    crate::authorized_keys::chown_created(&ct, &created, owner.as_deref())
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    match guest_file_type(op.vmid, &op.path).await?.as_deref() {
+        Some(t) if t.starts_with("regular") => Ok(()),
+        _ => Err(format!(
+            "write reported success but '{}' is not a regular file in CT {}",
+            op.path, op.vmid
+        )),
     }
+}
+
+struct PctKeyTarget(u32);
+
+impl crate::authorized_keys::KeyTarget for PctKeyTarget {
+    fn run(
+        &self,
+        argv: Vec<String>,
+        input: Option<Vec<u8>>,
+    ) -> contract::BoxFuture<'_, anyhow::Result<crate::authorized_keys::RunOut>> {
+        Box::pin(async move {
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            pct_exec_input(self.0, &argv, input.as_deref())
+                .await
+                .map_err(anyhow::Error::msg)
+        })
+    }
+}
+
+async fn execute_authorize_key(vmid: u32, user: &str, key: &[u8]) -> LxcPushResult {
+    let Ok(key) = std::str::from_utf8(key) else {
+        return LxcPushResult::refused("public key is not UTF-8");
+    };
+    if let Err(e) = utils::privileged::host_command("pct") {
+        return LxcPushResult::refused(e.to_string());
+    }
+    let authorized = within_deadline(LXC_WRITE_DEADLINE, async {
+        crate::authorized_keys::authorize(&PctKeyTarget(vmid), user, key)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await;
+    match authorized {
+        Ok(out) => LxcPushResult {
+            ok: true,
+            error: String::new(),
+            unchanged: !out.added,
+            path: out.path,
+        },
+        Err(e) => LxcPushResult::refused(e),
+    }
+}
+
+const LXC_WRITE_DEADLINE: Duration = Duration::from_secs(300);
+
+const PCT_EXEC_STDOUT_CAP: usize = crate::authorized_keys::MAX_AUTHORIZED_KEYS_BYTES + 64 * 1024;
+
+async fn within_deadline<T>(
+    deadline: Duration,
+    f: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(deadline, f)
+        .await
+        .unwrap_or_else(|_| Err(format!("guest write exceeded its {deadline:?} deadline")))
+}
+
+async fn write_in_ct(
+    ct: &dyn crate::authorized_keys::KeyTarget,
+    contents: &[u8],
+    path: &str,
+    mode: Option<&str>,
+    owner: Option<&str>,
+) -> Result<(), String> {
+    let owner = split_owner(owner)
+        .map(|(user, group)| group.map_or(user.clone(), |g| format!("{user}:{g}")));
+    let mode = mode.filter(|m| !m.trim().is_empty()).map(str::trim);
+    crate::authorized_keys::write_file(ct, contents, path, mode, owner.as_deref())
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authorized_keys::STDIN_TO_FILE;
 
     fn sh(script: &str) -> Command {
         let mut cmd = Command::new("sh");
@@ -1119,6 +1242,18 @@ mod tests {
         );
         assert!(!r.stdout_truncated && !r.stderr_truncated);
         assert_eq!(r.stderr, "e \n");
+    }
+
+    #[tokio::test]
+    async fn a_ct_step_writing_past_the_stdout_cap_is_refused() {
+        let err = run_piped(sh("head -c 5000 /dev/zero"), &["head"], None, 100)
+            .await
+            .unwrap_err();
+        assert!(err.contains("more than 100 bytes; refusing"), "{err}");
+        let ok = run_piped(sh("cat"), &["cat"], Some(b"abc"), 100)
+            .await
+            .unwrap();
+        assert_eq!(ok.stdout, "abc");
     }
 
     #[tokio::test]
@@ -1600,6 +1735,225 @@ mod tests {
         }
     }
 
+    type Call = (Vec<String>, Option<Vec<u8>>);
+
+    #[derive(Default)]
+    struct RecordingCt {
+        calls: std::sync::Mutex<Vec<Call>>,
+        fail_on: Option<&'static str>,
+    }
+
+    impl crate::authorized_keys::KeyTarget for RecordingCt {
+        fn run(
+            &self,
+            argv: Vec<String>,
+            input: Option<Vec<u8>>,
+        ) -> contract::BoxFuture<'_, anyhow::Result<crate::authorized_keys::RunOut>> {
+            let stdout = if argv[0] == "mktemp" {
+                argv[2].replace("XXXXXX", "a1B2c3")
+            } else {
+                String::new()
+            };
+            let code = if Some(argv[0].as_str()) == self.fail_on {
+                1
+            } else {
+                0
+            };
+            self.calls.lock().unwrap().push((argv, input));
+            Box::pin(async move {
+                Ok(crate::authorized_keys::RunOut {
+                    exit_code: Some(code),
+                    stdout,
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn host_root_never_writes_into_the_ct_so_a_bind_mount_symlink_cannot_redirect_it() {
+        let ct = RecordingCt::default();
+        write_in_ct(
+            &ct,
+            b"key\n",
+            "/root/.ssh/authorized_keys",
+            Some("0600"),
+            Some("0:0"),
+        )
+        .await
+        .unwrap();
+        let calls = ct.calls.lock().unwrap().clone();
+        let argv: Vec<Vec<String>> = calls.iter().map(|c| c.0.clone()).collect();
+        let tmp = "/root/.ssh/.orca-push.a1B2c3";
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            argv,
+            vec![
+                s(&["mktemp", "--", "/root/.ssh/.orca-push.XXXXXX"]),
+                s(&["sh", "-c", STDIN_TO_FILE, "sh", tmp]),
+                s(&["chmod", "0600", "--", tmp]),
+                s(&["chown", "-h", "0:0", "--", tmp]),
+                s(&["mv", "-f", "--", tmp, "/root/.ssh/authorized_keys"]),
+            ]
+        );
+        assert!(argv.iter().all(|a| a[0] != "push"), "no pct push");
+        assert_eq!(
+            calls[1].1.as_deref(),
+            Some(&b"key\n"[..]),
+            "bytes ride stdin"
+        );
+        assert!(
+            calls
+                .iter()
+                .enumerate()
+                .all(|(i, c)| (i == 1) == c.1.is_some())
+        );
+        assert!(
+            !STDIN_TO_FILE.contains(tmp),
+            "paths are positional, never interpolated"
+        );
+    }
+
+    struct MktempCt(&'static str, std::sync::Mutex<Vec<String>>);
+
+    impl crate::authorized_keys::KeyTarget for MktempCt {
+        fn run(
+            &self,
+            argv: Vec<String>,
+            _input: Option<Vec<u8>>,
+        ) -> contract::BoxFuture<'_, anyhow::Result<crate::authorized_keys::RunOut>> {
+            self.1.lock().unwrap().push(argv[0].clone());
+            let stdout = self.0.to_string();
+            Box::pin(async move {
+                Ok(crate::authorized_keys::RunOut {
+                    exit_code: Some(0),
+                    stdout,
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unexpected_mktemp_path_is_refused_before_any_write() {
+        for out in [
+            "/etc/shadow\n",
+            "/etc/.orca-push.ab/../../shadow\n",
+            "/etc/.orca-push.ab\n/etc/shadow\n",
+            "/tmp/.orca-push.abcdef\n",
+        ] {
+            let ct = MktempCt(out, Default::default());
+            let err = write_in_ct(&ct, b"x", "/etc/app.conf", None, Some("root"))
+                .await
+                .unwrap_err();
+            assert!(err.contains("unexpected path"), "{out:?}: {err}");
+            assert_eq!(*ct.1.lock().unwrap(), vec!["mktemp"], "{out:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_option_shaped_owner_is_refused_before_chown() {
+        let ct = RecordingCt::default();
+        let err = write_in_ct(
+            &ct,
+            b"x",
+            "/etc/app.conf",
+            None,
+            Some("--reference=/etc/shadow"),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("not a valid owner"), "{err}");
+        assert!(ct.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_in_ct_write_removes_the_staged_temp() {
+        let ct = RecordingCt {
+            fail_on: Some("mv"),
+            ..Default::default()
+        };
+        let err = write_in_ct(&ct, b"x", "/etc/app.conf", None, None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("mv"), "{err}");
+        let last = ct.calls.lock().unwrap().last().unwrap().0.clone();
+        assert_eq!(last, vec!["rm", "-f", "--", "/etc/.orca-push.a1B2c3"]);
+    }
+
+    #[tokio::test]
+    async fn a_hung_guest_write_hits_the_total_deadline() {
+        let err = within_deadline(
+            Duration::from_millis(20),
+            std::future::pending::<Result<(), String>>(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("20ms deadline"), "{err}");
+    }
+
+    #[test]
+    fn the_stdout_cap_covers_a_full_authorized_keys_read() {
+        const { assert!(PCT_EXEC_STDOUT_CAP > crate::authorized_keys::MAX_AUTHORIZED_KEYS_BYTES) };
+    }
+
+    #[test]
+    fn parent_dir_and_mode() {
+        assert_eq!(parent_dir("/root/.ssh/authorized_keys"), "/root/.ssh");
+        assert_eq!(parent_dir("/etc//app/x.conf"), "/etc/app");
+        assert_eq!(parent_dir("/.pxarexclude"), "/");
+        assert!(validate_mode("0700").is_ok());
+        assert!(validate_mode("755").is_ok());
+        for bad in ["", "0800", "rwx", "07000", "-1"] {
+            assert!(validate_mode(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn parent_mode_does_not_widen_the_push_allowlist() {
+        let res = execute_privileged_lxc_push(LxcPushOp {
+            vmid: 113,
+            path: "/root/.ssh/authorized_keys".into(),
+            contents: b"x".to_vec(),
+            parent_mode: Some("0700".into()),
+            ..Default::default()
+        })
+        .await;
+        assert!(!res.ok);
+        assert!(
+            res.error.contains("outside the lxc-push allowlist"),
+            "{}",
+            res.error
+        );
+    }
+
+    #[tokio::test]
+    async fn authorize_key_never_spawns_pct_under_test() {
+        let res = execute_privileged_lxc_push(LxcPushOp {
+            vmid: 113,
+            contents: b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOrcaTestKey x".to_vec(),
+            authorize_key_for: Some("root".into()),
+            ..Default::default()
+        })
+        .await;
+        assert!(!res.ok);
+        assert!(
+            res.error.contains("refusing to run host-mutating `pct`"),
+            "{}",
+            res.error
+        );
+    }
+
+    #[test]
+    fn an_older_helper_refuses_an_authorize_op_rather_than_clobbering() {
+        let op = LxcPushOp {
+            vmid: 113,
+            authorize_key_for: Some("root".into()),
+            ..Default::default()
+        };
+        assert!(validate_push_path(&op.path).is_err());
+    }
+
     #[test]
     fn split_owner_variants() {
         assert_eq!(
@@ -1630,6 +1984,7 @@ mod tests {
             contents: b"password=hunter2".to_vec(),
             mode: Some("0640".into()),
             owner: Some("root:root".into()),
+            ..Default::default()
         };
         let dbg = format!("{op:?}");
         assert!(!dbg.contains("hunter2"), "contents must be redacted");
@@ -1644,6 +1999,7 @@ mod tests {
             contents: b"x".to_vec(),
             mode: None,
             owner: None,
+            ..Default::default()
         })
         .await;
         assert!(!res.ok);
@@ -1691,6 +2047,7 @@ mod tests {
             contents: b"x".to_vec(),
             mode: None,
             owner: None,
+            ..Default::default()
         })
         .await;
         assert!(!res.ok);

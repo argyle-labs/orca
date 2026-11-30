@@ -248,7 +248,7 @@ pub async fn dispatch_op(
             let value = backend
                 .resolve(ref_path)
                 .await
-                .map_err(|e| err(format!("{e:#}")))?;
+                .map_err(|e| crate::invoke_error_value(&e))?;
             serde_json::to_value(value).map_err(|e| err(e.to_string()))
         }
         CAPABILITIES_OP => {
@@ -263,7 +263,7 @@ pub async fn dispatch_op(
                 .put(ref_path, value)
                 .await
                 .map(|()| serde_json::Value::Null)
-                .map_err(|e| err(format!("{e:#}")))
+                .map_err(|e| crate::invoke_error_value(&e))
         }
         RESTORE_OP => {
             let ref_path = str_arg(&args, "ref_path")
@@ -272,7 +272,7 @@ pub async fn dispatch_op(
                 .restore_previous(ref_path)
                 .await
                 .map(|()| serde_json::Value::Null)
-                .map_err(|e| err(format!("{e:#}")))
+                .map_err(|e| crate::invoke_error_value(&e))
         }
         other => Err(err(format!("secrets backend has no operation '{other}'"))),
     }
@@ -338,14 +338,34 @@ impl SecretsBackend for SecretsBackendProxy {
         )
         .await
         .map(drop)
-        .map_err(|e| anyhow::anyhow!(utils::scrub::redact_values(&format!("{e:#}"), &[value])))
+        .map_err(|e| redact_err(e, &[value]))
     }
 
     async fn restore_previous(&self, ref_path: &str) -> Result<()> {
         self.call(RESTORE_OP, serde_json::json!({ "ref_path": ref_path }))
             .await
             .map(drop)
-            .map_err(|e| anyhow::anyhow!(utils::scrub::redact_values(&format!("{e:#}"), &[])))
+            .map_err(|e| redact_err(e, &[]))
+    }
+}
+
+/// Scrubs `values` from `e`'s text while keeping a classified `OrcaError` in
+/// the chain, so the caller still sees its kind.
+#[cfg(feature = "in-process")]
+fn redact_err(e: anyhow::Error, values: &[&str]) -> anyhow::Error {
+    let text = utils::scrub::redact_values(&format!("{e:#}"), values);
+    match e.downcast::<crate::OrcaError>() {
+        Ok(oe) => {
+            let scrubbed = serde_json::to_value(&oe).ok().and_then(|mut v| {
+                crate::map_strings(&mut v, &|s| utils::scrub::redact_values(s, values));
+                serde_json::from_value::<crate::OrcaError>(v).ok()
+            });
+            match scrubbed {
+                Some(oe) => anyhow::Error::new(oe).context(text),
+                None => anyhow::anyhow!(text),
+            }
+        }
+        Err(_) => anyhow::anyhow!(text),
     }
 }
 
@@ -359,10 +379,9 @@ impl SecretsBackendProxy {
             .await
             .map_err(|e| anyhow::anyhow!("secrets_backend '{name}' invoke task panicked: {e}"))?
             .map_err(|e| {
-                anyhow::anyhow!(
-                    "secrets_backend '{}' {op} failed: {}",
-                    self.name,
-                    crate::render_invoke_error(&e)
+                crate::invoke_error(
+                    &e,
+                    format_args!("secrets_backend '{}' {op} failed", self.name),
                 )
             })
     }
@@ -372,6 +391,23 @@ impl SecretsBackendProxy {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[cfg(feature = "in-process")]
+    #[test]
+    fn redact_err_scrubs_the_value_from_every_field_and_keeps_the_kind() {
+        let secret = "hunter2-plain-value";
+        let oe = crate::OrcaError::forbidden(format!("write {secret} refused"))
+            .with_context(format!("ctx {secret}"));
+        let e = redact_err(
+            anyhow::Error::new(oe).context(format!("outer {secret}")),
+            &[secret],
+        );
+        assert!(!format!("{e:#}").contains(secret));
+        assert!(!format!("{e:?}").contains(secret));
+        let oe = e.downcast_ref::<crate::OrcaError>().expect("kind kept");
+        assert_eq!(oe.kind, crate::ErrorKind::Forbidden);
+        assert!(!oe.context.as_deref().unwrap_or_default().contains(secret));
+    }
 
     struct Fake {
         name: &'static str,

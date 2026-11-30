@@ -35,6 +35,46 @@ pub fn render_invoke_error(err: &serde_json::Value) -> String {
     text
 }
 
+/// Plugin-side encoding of a failed op for the erased-invoke boundary: a
+/// classified `OrcaError` crosses as its JSON so the host can rebuild it with
+/// kind and code; anything else crosses as its rendered text.
+#[allow(clippy::disallowed_types)]
+pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
+    e.chain()
+        .find_map(|c| c.downcast_ref::<OrcaError>())
+        .and_then(|oe| serde_json::to_value(oe).ok())
+        .unwrap_or_else(|| serde_json::Value::String(format!("{e:#}")))
+}
+
+/// Host-side decoding of an erased-invoke error: an `OrcaError` payload is
+/// rebuilt (message scrubbed) and kept in the chain under `what` as context,
+/// so callers still downcast its kind; any other shape becomes plain text.
+#[allow(clippy::disallowed_types)]
+pub fn invoke_error(err: &serde_json::Value, what: impl std::fmt::Display) -> anyhow::Error {
+    let mut scrubbed = utils::scrub::redact_json(err.clone());
+    map_strings(&mut scrubbed, &|s| {
+        render_invoke_error(&serde_json::Value::String(s.to_string()))
+    });
+    match serde_json::from_value::<OrcaError>(scrubbed) {
+        Ok(oe) => {
+            let text = oe.to_string();
+            anyhow::Error::new(oe).context(format!("{what}: {text}"))
+        }
+        Err(_) => anyhow::anyhow!("{what}: {}", render_invoke_error(err)),
+    }
+}
+
+/// Rewrites every string leaf of `v` (message, context, remediation text).
+#[allow(clippy::disallowed_types)]
+pub(crate) fn map_strings(v: &mut serde_json::Value, f: &dyn Fn(&str) -> String) {
+    match v {
+        serde_json::Value::String(s) => *s = f(s),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|i| map_strings(i, f)),
+        serde_json::Value::Object(map) => map.values_mut().for_each(|i| map_strings(i, f)),
+        _ => {}
+    }
+}
+
 mod def;
 pub use def::{OrcaOp, OrcaToolDef};
 

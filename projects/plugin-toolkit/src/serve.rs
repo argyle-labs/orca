@@ -339,22 +339,17 @@ fn serve_session<S: Read + Write + 'static>(
                                 crate::instrument::diag::dispatch(&spec.name, &tool, args.clone())
                         {
                             return res.map_err(|e| {
-                                let msg = match &e {
-                                    Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                };
-                                anyhow::anyhow!("instrumentation diag '{tool}' failed: {msg}")
+                                contract::invoke_error(
+                                    &e,
+                                    format_args!("instrumentation diag '{tool}' failed"),
+                                )
                             });
                         }
                         if let Some(bd) = &spec.backend_dispatch
                             && let Some(res) = bd(&tool, args.clone())
                         {
                             return res.map_err(|e| {
-                                let msg = match &e {
-                                    Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                };
-                                anyhow::anyhow!("backend '{tool}' failed: {msg}")
+                                contract::invoke_error(&e, format_args!("backend '{tool}' failed"))
                             });
                         }
                         crate::reactor::block_on(crate::dispatch::dispatch(&tool, args, &ctx))
