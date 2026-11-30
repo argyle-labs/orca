@@ -95,12 +95,13 @@ pub struct MatchResult {
 
 /// Normalize a string for comparison: lowercased, non-alphanumeric collapsed to
 /// single spaces, trimmed. Makes "The Waste Lands" vs "waste-lands" comparable.
-fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
+    let s = s.to_lowercase();
     let mut out = String::with_capacity(s.len());
     let mut prev_space = true; // trims leading
     for c in s.chars() {
         if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
+            out.push(c);
             prev_space = false;
         } else if !prev_space {
             out.push(' ');

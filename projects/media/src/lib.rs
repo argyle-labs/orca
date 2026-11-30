@@ -62,6 +62,12 @@ pub mod series_add;
 pub use series_add::{
     Pending, Poll, SeriesAddPlan, SeriesAddReport, SeriesManager, SeriesRow, SeriesView, add_series,
 };
+pub mod filename;
+pub use filename::{
+    ComicFilename, ComicKey, NumberEdge, NumberKind, ParsedNumber, SourceRank, comic_key,
+    digital_tier, is_generic, is_mobile, is_release_tag, name_numbers, normalize_series,
+    prefix_key, same_comic, similarity, split_year, tag_year,
+};
 pub mod sequence;
 pub use sequence::{
     Fractional, GapPolicy, GapStart, NumberRange, SeqNumber, SequenceGaps, SeriesSize,
