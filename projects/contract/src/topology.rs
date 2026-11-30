@@ -21,6 +21,7 @@
 #![allow(clippy::disallowed_types)]
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use anyhow::Result;
@@ -379,6 +380,43 @@ impl TopologyCollector for TopologyCollectorProxy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AddrKind {
+    LanV4,
+    LanV6,
+}
+
+impl AddrKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AddrKind::LanV4 => "lan_v4",
+            AddrKind::LanV6 => "lan_v6",
+        }
+    }
+}
+
+pub fn classify_ip(raw: &str) -> Option<(AddrKind, IpAddr)> {
+    let bare = raw.trim();
+    let bare = bare.split('/').next().unwrap_or(bare).trim();
+    if bare.is_empty() {
+        return None;
+    }
+    let ip = bare.parse::<IpAddr>().ok()?.to_canonical();
+    match ip {
+        IpAddr::V4(v4) => (!(v4.is_loopback()
+            || v4.is_link_local()
+            || v4.is_unspecified()
+            || v4.is_multicast()
+            || v4.is_broadcast()))
+        .then_some((AddrKind::LanV4, ip)),
+        IpAddr::V6(v6) => {
+            let link_local = (v6.segments()[0] & 0xffc0) == 0xfe80;
+            (!(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || link_local))
+                .then_some((AddrKind::LanV6, ip))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,5 +508,83 @@ mod tests {
         let a = TopologyClaim::normalize_service_identity("h", Some("/opt//stacks///app//"), None);
         let b = TopologyClaim::normalize_service_identity("h", Some("/opt/stacks/app"), None);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn addr_kind_wire_strings() {
+        assert_eq!(AddrKind::LanV4.as_str(), "lan_v4");
+        assert_eq!(AddrKind::LanV6.as_str(), "lan_v6");
+    }
+
+    #[test]
+    fn classify_ip_accepts_lan_addresses() {
+        let (k, ip) = classify_ip(" 10.0.0.5 ").unwrap();
+        assert_eq!((k, ip.to_string().as_str()), (AddrKind::LanV4, "10.0.0.5"));
+        let (k, ip) = classify_ip("10.0.0.7/24").unwrap();
+        assert_eq!((k, ip.to_string().as_str()), (AddrKind::LanV4, "10.0.0.7"));
+        let (k, ip) = classify_ip("fd00::1/64").unwrap();
+        assert_eq!((k, ip.to_string().as_str()), (AddrKind::LanV6, "fd00::1"));
+        let (k, ip) = classify_ip("2001:db8:0::1").unwrap();
+        assert_eq!(
+            (k, ip.to_string().as_str()),
+            (AddrKind::LanV6, "2001:db8::1")
+        );
+        assert!(classify_ip(" 10.0.0.7 /24").is_some());
+    }
+
+    #[test]
+    fn classify_ip_rejects_unroutable_and_garbage() {
+        for raw in [
+            "",
+            "   ",
+            "/24",
+            "127.0.0.1",
+            "0.0.0.0",
+            "::1",
+            "::",
+            "fe80::1/64",
+            "febf::1",
+            "not-an-ip",
+            "10.0.0.256",
+        ] {
+            assert_eq!(classify_ip(raw), None, "{raw:?}");
+        }
+        let link_local_v4 = format!("{}/16", std::net::Ipv4Addr::new(169, 254, 1, 1));
+        assert_eq!(classify_ip(&link_local_v4), None);
+        assert!(classify_ip("fec0::1").is_some());
+    }
+
+    #[test]
+    fn classify_ip_canonicalizes_v4_mapped_v6() {
+        assert_eq!(classify_ip("::ffff:127.0.0.1"), None);
+        assert_eq!(classify_ip("::ffff:0.0.0.0"), None);
+        let (k, ip) = classify_ip("::ffff:10.0.0.5/96").unwrap();
+        assert_eq!((k, ip.to_string().as_str()), (AddrKind::LanV4, "10.0.0.5"));
+    }
+
+    #[test]
+    fn classify_ip_drops_multicast_and_broadcast() {
+        for raw in [
+            "224.0.0.1",
+            "239.255.255.250",
+            "255.255.255.255",
+            "ff02::1",
+            "ff05::fb",
+        ] {
+            assert_eq!(classify_ip(raw), None, "{raw:?}");
+        }
+        assert_eq!(classify_ip("::ffff:224.0.0.1"), None);
+    }
+
+    #[test]
+    fn classify_ip_keeps_public_addresses_as_lan() {
+        assert_eq!(
+            classify_ip("8.8.8.8").map(|(k, _)| k),
+            Some(AddrKind::LanV4)
+        );
+        assert_eq!(
+            classify_ip("2001:4860::8888").map(|(k, _)| k),
+            Some(AddrKind::LanV6)
+        );
     }
 }
