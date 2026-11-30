@@ -127,6 +127,7 @@ derive      = { workspace = true }
 # tokio-bound host-side proxy; toolkit's `in-process` turns it back on.
 storage = { workspace = true }
 media = { workspace = true }
+acquisition = { workspace = true }
 # The generic service domain (same thin shape + a subprocess backup capability
 # that is also `in-process`-gated). Same propagation contract as storage.
 service = { workspace = true }
