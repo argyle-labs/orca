@@ -193,6 +193,13 @@ thread_local! {
     static INVOKE_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    static NO_REVOKE_WATCH: Cell<bool> = const { Cell::new(false) };
+    static REVOKE_DONE: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Run `f` with `ws.*` waits on this thread capped at `deadline`, the
 /// enclosing invoke's ceiling.
 pub(crate) fn with_invoke_deadline<R>(deadline: Instant, f: impl FnOnce() -> R) -> R {
@@ -281,13 +288,19 @@ pub(crate) fn open(mut req: WsOpen, principal: &str) -> Result<WsChunk> {
     let watch = session.insecure_url.clone();
     owned.sessions.insert(id, session);
     drop(table);
+    #[cfg(test)]
+    let watch = watch.filter(|_| !NO_REVOKE_WATCH.get());
+    #[cfg(test)]
+    let done = REVOKE_DONE.with_borrow(Clone::clone);
     if let Some(url) = watch {
-        cap_runtime().spawn(revoke_when_unmarked(
-            principal.to_string(),
-            id,
-            url,
-            db_path,
-        ));
+        let revoke = revoke_when_unmarked(principal.to_string(), id, url, db_path);
+        cap_runtime().spawn(async move {
+            revoke.await;
+            #[cfg(test)]
+            if let Some(done) = done {
+                done.send(()).ok();
+            }
+        });
     }
     Ok(WsChunk::Open { session: id })
 }
@@ -791,13 +804,9 @@ mod tests {
                         return;
                     }
                 }
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                return;
+                std::future::pending::<()>().await;
             }
-            Peer::Stall => {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                return;
-            }
+            Peer::Stall => std::future::pending::<()>().await,
             Peer::Echo | Peer::Vanish => {}
         }
         while let Some(Ok(msg)) = ws.next().await {
@@ -1257,8 +1266,10 @@ mod tests {
         let (url, _closed) = serve(Peer::Echo, true);
         let principal = "ws-tls-unmark";
         with_marked_endpoint(principal, &url, || {
+            NO_REVOKE_WATCH.set(true);
             let reply =
                 handle_cap("ws.open", json!({"url": url, "insecure": true}), principal).unwrap();
+            NO_REVOKE_WATCH.set(false);
             let WsChunk::Open { session } = serde_json::from_value(reply).unwrap() else {
                 panic!("expected Open");
             };
@@ -1284,8 +1295,11 @@ mod tests {
         let (url, _closed) = serve(Peer::Echo, true);
         let principal = "ws-tls-revoke";
         with_marked_endpoint(principal, &url, || {
+            let (done_tx, done) = std::sync::mpsc::channel();
+            REVOKE_DONE.set(Some(done_tx));
             let reply =
                 handle_cap("ws.open", json!({"url": url, "insecure": true}), principal).unwrap();
+            REVOKE_DONE.set(None);
             let WsChunk::Open { .. } = serde_json::from_value(reply).unwrap() else {
                 panic!("expected Open");
             };
@@ -1295,10 +1309,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while session_count(principal) != 0 && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            done.recv().unwrap();
             assert_eq!(session_count(principal), 0);
         });
     }
