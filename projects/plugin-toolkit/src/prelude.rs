@@ -56,6 +56,7 @@ pub use derive::{
 // `lifecycle::run(&mut cmd)`. Runs on the shared reactor, so it is always
 // available — no reactor feature to gate on.
 pub use crate::lifecycle;
+pub use crate::validate;
 
 // ── Struct derives ─────────────────────────────────────────────────────
 // Plugin structs use `#[plugin_struct]` / `#[plugin_struct(args)]` (above)
