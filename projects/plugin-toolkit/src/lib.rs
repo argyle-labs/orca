@@ -479,6 +479,10 @@ pub mod media {
     pub use ::media::*;
 }
 
+pub mod acquisition {
+    pub use ::acquisition::*;
+}
+
 /// Generic deploy-target domain. orca treats every place it can run a workload
 /// (a Proxmox VM/LXC, a Docker engine, a Dockge host, Podman) through one trait
 /// plus one registry. A plugin advertises a target with its kind and

@@ -4590,6 +4590,7 @@ dependencies = [
  "libc",
  "mime_guess",
  "native-tls",
+ "orca-acquisition",
  "orca-container-runtime",
  "orca-contract",
  "orca-db",

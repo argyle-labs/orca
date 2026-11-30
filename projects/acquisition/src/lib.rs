@@ -75,6 +75,7 @@ pub struct DownloadClient {
 }
 
 impl DownloadClient {
+    #[cfg(feature = "validate-url")]
     pub fn validate(&self) -> Result<(), AcquisitionError> {
         non_nil(self.id)?;
         non_empty("name", &self.name)?;
@@ -123,6 +124,7 @@ pub struct Indexer {
 }
 
 impl Indexer {
+    #[cfg(feature = "validate-url")]
     pub fn validate(&self) -> Result<(), AcquisitionError> {
         non_nil(self.id)?;
         non_empty("name", &self.name)?;
@@ -227,6 +229,7 @@ fn non_nil(id: Uuid) -> Result<(), AcquisitionError> {
     Ok(())
 }
 
+#[cfg(feature = "validate-url")]
 fn check_url(raw: &str) -> Result<(), AcquisitionError> {
     let u = url::Url::parse(raw).map_err(|_| AcquisitionError::InvalidUrl(raw.to_string()))?;
     if !u.username().is_empty() || u.password().is_some() {
