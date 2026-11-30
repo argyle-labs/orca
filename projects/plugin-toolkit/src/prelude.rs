@@ -31,6 +31,9 @@ pub use contract::{JsonAny, ToolCtx};
 // Structured "how to unblock this" answers (no official API → manual steps).
 #[cfg(feature = "tools")]
 pub use crate::remediation::{Blocked, ManualStep, ManualSteps, Remediation, blocked};
+// The shared fail-closed admin gate for tools outside the central execute gate.
+#[cfg(feature = "tools")]
+pub use crate::authz::{Admin, require_admin, require_caller_admin, verified_admin};
 
 // ── Macros emitted into plugin scope ────────────────────────────────────
 // `#[orca_struct]` / `#[orca_struct(args)]` for data types (with
