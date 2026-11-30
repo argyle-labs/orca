@@ -160,25 +160,13 @@ pub mod backup;
 /// stale superblock), shared by the `nfs` and `smb` storage backends.
 pub mod mount_recover;
 
-/// Filesystem path helpers (`which`, `expand_tilde`). Native to the toolkit —
-/// pure `std` with no transitive deps — so the always-on light core provides
+/// Filesystem path helpers (`which`, `expand_tilde`, lexical containment).
+/// Native to the toolkit — pure `std` with no transitive deps — so the
+/// always-on light core provides
 /// binary resolution to storage adapters (smb/nfs `which mount.cifs`) without
 /// dragging in the `utils` http/git stack. The full profile's other utils
 /// re-exports (`http`, `json_schema`) remain feature-gated below.
-pub mod path {
-    /// Expand a leading `~/` to the user's `$HOME` directory. If `$HOME` is
-    /// unset, the tilde is replaced with an empty string.
-    pub fn expand_tilde(path: &str) -> String {
-        if let Some(rest) = path.strip_prefix("~/") {
-            let home = std::env::var("HOME").unwrap_or_default();
-            format!("{home}/{rest}")
-        } else {
-            path.to_string()
-        }
-    }
-
-    pub use ::utils::path::{is_executable_file, resolve_bin, which};
-}
+pub mod path;
 
 // `endpoint_resource!` is a function-like proc-macro defined in the
 // `derive` crate (alongside `#[orca_tool]` and `#[derive(Replicated)]`).
