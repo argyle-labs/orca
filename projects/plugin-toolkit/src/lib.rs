@@ -531,6 +531,9 @@ pub use ::utils::id::new as mint_uuidv7;
 /// means "a guest can fill the host" is orca's call. Without this re-export every
 /// plugin reimplements the severity rules and they drift.
 pub use ::utils::mount_audit;
+/// Process table inspection — see [`utils::procs`].
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use ::utils::procs;
 #[cfg(feature = "xml")]
 pub use ::utils::roxmltree;
 /// Secret scrubbing — see [`utils::scrub`].

@@ -62,6 +62,8 @@ pub mod mount_audit;
 /// health gate retries the restart window but fails fast on a verb/auth
 /// mismatch instead of sleeping out its whole timeout.
 pub mod probe_error;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod procs;
 
 // ── Feature-gated modules (heavier deps) ──────────────────────────────────
 /// Syntax validation for managed config files (json/yaml/toml/xml). Gated by the
