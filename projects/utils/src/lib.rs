@@ -41,10 +41,12 @@ pub mod route;
 /// Secret scrubbing — the one keyword list the whole stack redacts against.
 pub mod scrub;
 pub mod secret;
+pub mod slug;
 pub mod time;
 /// URL percent-encoding + base/path join. orca-owned; the urlencoding lib is
 /// hidden.
 pub mod url;
+pub mod version;
 
 /// Projects when a filling resource runs out, from usage samples. Pure maths —
 /// a static "warn at 85%" both cries wolf on a parked filesystem and stays
