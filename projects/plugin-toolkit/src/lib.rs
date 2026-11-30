@@ -510,6 +510,11 @@ pub mod service {
 // thinnest plugin stays thin. Plugins reach `plugin_toolkit::{hash,id,url}`;
 // the backing libs (sha2/uuid/urlencoding) never surface.
 
+/// Crash-safe file primitives — see [`utils::atomic`]. Atomic mode-aware
+/// writes, checksum sidecars, verified private copies, capped regular-file
+/// reads. Re-exported so plugins stop carrying their own copies of the
+/// temp+fsync+rename and verify-then-use patterns, which drift.
+pub use ::utils::atomic;
 /// Time-to-full projection from usage samples — see [`utils::capacity_trend`].
 ///
 /// Same split: a plugin holds the series (guest rootfs, LVM-thin pool, share),

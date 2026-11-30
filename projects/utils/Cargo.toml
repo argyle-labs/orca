@@ -30,7 +30,7 @@ state = ["rt"]
 # `utils::framing` + `utils::shutdown` — async runtime helpers (tokio).
 rt = ["reactor", "dep:tokio-util"]
 # `utils::reactor` — the shared runtime and its sync→async `block_on` bridge.
-reactor = ["clock", "dep:libc"]
+reactor = ["clock"]
 clock = ["dep:tokio"]
 # `utils::invocation_scope::testing` — sync scope setters for other crates' tests.
 test-scope = ["reactor"]
@@ -48,7 +48,7 @@ yaml = ["dep:serde_yaml"]
 # `utils::schedule` — cron parsing + firing-time math. Confines the `cron` crate
 # (and its transitive chrono) so a scheduling consumer needs neither directly.
 schedule = ["dep:cron"]
-user = ["dep:libc"]
+user = []
 # `utils::http` — reqwest client + rustls TLS. Pulls `rt` for tokio: the module
 # is async and `tokio-rustls` needs it, so `http` alone failed to compile until
 # now — latent because every consumer took `full`, which enables `rt` anyway.
@@ -56,7 +56,7 @@ http = ["rt", "scrub_text", "dep:url", "dep:reqwest", "dep:futures-util", "dep:r
 # `utils::git` — vendored static libgit2 (large).
 git = ["dep:git2"]
 # `utils::pki` — X.509 + key generation.
-pki = ["dep:rcgen", "dep:ed25519-dalek", "dep:x509-parser", "dep:rustls", "dep:rustls-pemfile", "dep:libc"]
+pki = ["dep:rcgen", "dep:ed25519-dalek", "dep:x509-parser", "dep:rustls", "dep:rustls-pemfile"]
 
 [dependencies]
 # `utils` links NO intra-repo crate — it is the dependency-free leaf. The light
@@ -119,8 +119,10 @@ git2 = { workspace = true, optional = true }
 schemars = { workspace = true }
 zeroize = { workspace = true }
 
+# Always-on for unix: `atomic` (light core) needs O_NOFOLLOW|O_NONBLOCK, which
+# std does not expose. Tiny and already in every build's tree.
 [target.'cfg(unix)'.dependencies]
-libc = { workspace = true, optional = true }
+libc = { workspace = true }
 
 [dev-dependencies]
 static_assertions = { workspace = true }
