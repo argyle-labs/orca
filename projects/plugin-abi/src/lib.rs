@@ -479,8 +479,11 @@ pub struct HttpRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<bool>,
     /// SHA-256 of the server's leaf certificate DER, 64 lowercase hex. Core
-    /// accepts only that certificate (no CA or hostname check). Exclusive with
-    /// `insecure`; needs a core advertising [`HTTP_PIN`].
+    /// accepts only that certificate: no CA, hostname, validity-period, or
+    /// revocation check, so rotate the pin when the cert rotates. Redirects
+    /// succeed only to hosts serving the same leaf. Requires an https URL;
+    /// exclusive with `insecure`; needs a core advertising [`HTTP_PIN`] and
+    /// [`HTTP_BODY_B64`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_sha256: Option<String>,
 }

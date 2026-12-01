@@ -254,8 +254,10 @@ pub fn http_request(req: &HttpRequest) -> Result<HttpResponse> {
             crate::abi::HTTP_NO_FOLLOW
         ));
     }
-    // A core without HTTP_PIN drops the unknown field and would skip the pin.
-    if req.pin_sha256.is_some() && !CORE_PIN.with(|c| c.get()) {
+    // Without HTTP_PIN core ignores the field; without HTTP_BODY_B64 the legacy
+    // wire form drops it. Either way the pin would be skipped.
+    if req.pin_sha256.is_some() && !(CORE_PIN.with(|c| c.get()) && CORE_BODY_B64.with(|c| c.get()))
+    {
         return Err(anyhow!(
             "http.request: pin_sha256 needs a core advertising {}; upgrade orca",
             crate::abi::HTTP_PIN
@@ -393,6 +395,12 @@ mod tests {
         let err = with_cap_sink(sink(), || http_request(&req))
             .unwrap_err()
             .to_string();
+        assert!(err.contains(crate::abi::HTTP_PIN), "got: {err}");
+        let err = with_core_caps(&[crate::abi::HTTP_PIN], || {
+            with_cap_sink(sink(), || http_request(&req))
+        })
+        .unwrap_err()
+        .to_string();
         assert!(err.contains(crate::abi::HTTP_PIN), "got: {err}");
         let out = with_core_caps(&[crate::abi::HTTP_BODY_B64, crate::abi::HTTP_PIN], || {
             with_cap_sink(sink(), || http_request(&req))

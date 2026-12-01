@@ -722,8 +722,8 @@ impl RequestBuilder {
         self.insecure = on;
         self
     }
-    /// Trust only the certificate with this fingerprint; takes precedence over
-    /// [`insecure`](Self::insecure).
+    /// Trust only the certificate with this fingerprint. Requires an https URL;
+    /// combining with [`insecure`](Self::insecure) fails with [`HttpError::Build`].
     pub fn pin(mut self, fp: crate::tls_pin::Fingerprint) -> Self {
         self.pin = Some(fp);
         self
@@ -854,7 +854,15 @@ impl RequestBuilder {
         timeout: Option<Duration>,
     ) -> Result<reqwest::RequestBuilder, HttpError> {
         let tls = match (self.pin, self.insecure) {
-            (Some(fp), _) => Tls::Pinned(fp),
+            (Some(_), true) => {
+                return Err(HttpError::Build(
+                    "pin and insecure are mutually exclusive".into(),
+                ));
+            }
+            (Some(_), false) if url.scheme() != "https" => {
+                return Err(HttpError::Build("pin requires an https URL".into()));
+            }
+            (Some(fp), false) => Tls::Pinned(fp),
             (None, true) => Tls::Insecure,
             (None, false) => Tls::Verify,
         };
@@ -2434,6 +2442,28 @@ mod pin_tests {
             .await
             .unwrap_err();
         assert!(err.is_pin_mismatch() && !err.is_connect(), "got: {err:?}");
+    }
+
+    #[tokio::test]
+    async fn pin_rejects_http_url_and_insecure() {
+        let fp = Fingerprint::parse(&"00".repeat(32)).unwrap();
+        let err = Client::new()
+            .get("http://127.0.0.1:1/")
+            .pin(fp)
+            .retry(false)
+            .send_bytes()
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HttpError::Build(_)), "got: {err:?}");
+        let err = Client::new()
+            .get("https://127.0.0.1:1/")
+            .pin(fp)
+            .insecure(true)
+            .retry(false)
+            .send_bytes()
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HttpError::Build(_)), "got: {err:?}");
     }
 
     #[test]

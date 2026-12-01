@@ -214,6 +214,28 @@ fn plugin_body_share(principal: &str) -> Arc<Semaphore> {
         .clone()
 }
 
+/// Distinct pins one plugin may use; each costs a TLS client build and a slot
+/// in the shared pinned-pool LRU, so unbounded cycling would evict others.
+const MAX_PINS_PER_PLUGIN: usize = 8;
+
+fn admit_pin(principal: &str, fp: utils::tls_pin::Fingerprint) -> Result<()> {
+    type Pins =
+        std::collections::HashMap<String, std::collections::HashSet<utils::tls_pin::Fingerprint>>;
+    static PINS: OnceLock<std::sync::Mutex<Pins>> = OnceLock::new();
+    let mut pins = PINS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let seen = pins.entry(principal.to_string()).or_default();
+    if !seen.contains(&fp) && seen.len() >= MAX_PINS_PER_PLUGIN {
+        return Err(anyhow!(
+            "http.request: plugin exceeded {MAX_PINS_PER_PLUGIN} distinct pin_sha256 values"
+        ));
+    }
+    seen.insert(fp);
+    Ok(())
+}
+
 async fn reserve_body_budget(
     budget: Arc<Semaphore>,
     bytes: usize,
@@ -283,10 +305,20 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
                 .map(utils::tls_pin::Fingerprint::parse)
                 .transpose()
                 .map_err(|e| anyhow!("http.request: {e}"))?;
-            if pin.is_some() && req.insecure {
-                return Err(anyhow!(
-                    "http.request: pin_sha256 and insecure are mutually exclusive"
-                ));
+            if let Some(fp) = pin {
+                if req.insecure {
+                    return Err(anyhow!(
+                        "http.request: pin_sha256 and insecure are mutually exclusive"
+                    ));
+                }
+                if !req
+                    .url
+                    .get(..8)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+                {
+                    return Err(anyhow!("http.request: pin_sha256 requires an https URL"));
+                }
+                admit_pin(principal, fp)?;
             }
             let insecure =
                 crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
@@ -668,6 +700,26 @@ mod tests {
             .unwrap();
         assert_eq!(agent.origin, "self-xyz");
         agents::deregister_provider("self-xyz");
+    }
+
+    #[test]
+    fn pin_requires_https_url() {
+        let req = json!({"method": "GET", "url": "http://h/", "pin_sha256": "ab".repeat(32)});
+        let err = handle_cap("http.request", req, "pin-http")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("requires an https URL"), "got: {err}");
+    }
+
+    #[test]
+    fn distinct_pins_are_capped_per_plugin() {
+        let fp = |i: usize| utils::tls_pin::Fingerprint::of_der(&i.to_le_bytes());
+        for i in 0..MAX_PINS_PER_PLUGIN {
+            admit_pin("pin-cap", fp(i)).unwrap();
+        }
+        admit_pin("pin-cap", fp(0)).unwrap();
+        assert!(admit_pin("pin-cap", fp(MAX_PINS_PER_PLUGIN)).is_err());
+        admit_pin("pin-cap-other", fp(MAX_PINS_PER_PLUGIN)).unwrap();
     }
 
     #[test]
