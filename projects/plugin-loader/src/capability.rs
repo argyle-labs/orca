@@ -214,31 +214,6 @@ fn plugin_body_share(principal: &str) -> Arc<Semaphore> {
         .clone()
 }
 
-/// Distinct pins one plugin may hold; each costs a TLS client build and a slot
-/// in the shared pinned-pool LRU, so a new pin evicts that plugin's
-/// least-recently-used one rather than growing without bound.
-const MAX_PINS_PER_PLUGIN: usize = 8;
-
-type Pins = std::collections::HashMap<String, Vec<utils::tls_pin::Fingerprint>>;
-
-fn pins() -> std::sync::MutexGuard<'static, Pins> {
-    static PINS: OnceLock<std::sync::Mutex<Pins>> = OnceLock::new();
-    PINS.get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-}
-
-fn admit_pin(principal: &str, fp: utils::tls_pin::Fingerprint) {
-    let mut pins = pins();
-    let recent = pins.entry(principal.to_string()).or_default();
-    if let Some(i) = recent.iter().position(|p| *p == fp) {
-        recent.remove(i);
-    } else if recent.len() >= MAX_PINS_PER_PLUGIN {
-        recent.remove(0);
-    }
-    recent.push(fp);
-}
-
 async fn reserve_body_budget(
     budget: Arc<Semaphore>,
     bytes: usize,
@@ -308,7 +283,7 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
                 .map(utils::tls_pin::Fingerprint::parse)
                 .transpose()
                 .map_err(|e| anyhow!("http.request: {e}"))?;
-            if let Some(fp) = pin {
+            if pin.is_some() {
                 if req.insecure {
                     return Err(anyhow!(
                         "http.request: pin_sha256 and insecure are mutually exclusive"
@@ -321,7 +296,6 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
                 {
                     return Err(anyhow!("http.request: pin_sha256 requires an https URL"));
                 }
-                admit_pin(principal, fp);
             }
             let insecure =
                 crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
@@ -336,6 +310,7 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
                     retry: req.retry,
                     connect_timeout_ms: req.connect_timeout_ms,
                     pin,
+                    pool_scope: pin.map(|_| principal.to_string()),
                 })
                 .map_err(|e| anyhow!("http.request: {e}"))?;
             if let Some(n) = max_body {
@@ -712,26 +687,6 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("requires an https URL"), "got: {err}");
-    }
-
-    #[test]
-    fn pin_lru_evicts_oldest_per_plugin() {
-        let fp = |i: usize| utils::tls_pin::Fingerprint::of_der(&i.to_le_bytes());
-        let held = |p: &str| pins().get(p).cloned().unwrap_or_default();
-        for i in 0..MAX_PINS_PER_PLUGIN {
-            admit_pin("pin-lru", fp(i));
-        }
-        admit_pin("pin-lru", fp(MAX_PINS_PER_PLUGIN));
-        let now = held("pin-lru");
-        assert_eq!(now.len(), MAX_PINS_PER_PLUGIN);
-        assert!(!now.contains(&fp(0)));
-        assert!(now.contains(&fp(MAX_PINS_PER_PLUGIN)));
-        admit_pin("pin-lru", fp(0));
-        let now = held("pin-lru");
-        assert_eq!(now.len(), MAX_PINS_PER_PLUGIN);
-        assert!(now.contains(&fp(0)));
-        assert!(!now.contains(&fp(1)));
-        assert!(held("pin-lru-other").is_empty());
     }
 
     #[test]

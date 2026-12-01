@@ -47,7 +47,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// rejected with `HttpError::ResponseTooLarge`.
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
-const MAX_PINNED_POOLS: usize = 64;
+/// Pinned pools one scope may hold; a new pin evicts that scope's
+/// least-recently-used pool, so one caller cycling pins never evicts another's.
+const MAX_PINNED_POOLS_PER_SCOPE: usize = 8;
 
 #[derive(Clone, Copy)]
 enum Tls {
@@ -167,12 +169,15 @@ pub struct Client {
     inner: Arc<Inner>,
 }
 
+type PinnedPools =
+    HashMap<String, std::collections::VecDeque<(crate::tls_pin::Fingerprint, Arc<Pool>)>>;
+
 #[derive(Default)]
 struct Inner {
     config: ClientConfig,
     secure: Arc<Pool>,
     insecure: Arc<Pool>,
-    pinned: std::sync::Mutex<std::collections::VecDeque<(crate::tls_pin::Fingerprint, Arc<Pool>)>>,
+    pinned: std::sync::Mutex<PinnedPools>,
     #[cfg(test)]
     attempts: std::sync::atomic::AtomicUsize,
     /// When set, retry delays are recorded here instead of slept.
@@ -364,6 +369,9 @@ impl Client {
         if let Some(pin) = req.pin {
             builder = builder.pin(pin);
         }
+        if let Some(scope) = req.pool_scope {
+            builder = builder.pool_scope(scope);
+        }
         for (k, v) in &req.headers {
             builder = builder.header(k, v);
         }
@@ -390,6 +398,7 @@ impl Client {
             body: None,
             insecure: false,
             pin: None,
+            pool_scope: None,
             timeout: DEFAULT_TIMEOUT,
             max_body: None,
             follow_redirects: true,
@@ -410,15 +419,16 @@ impl Client {
         timeout: Option<Duration>,
     ) -> Result<reqwest::Client, HttpError> {
         let tls = if insecure { Tls::Insecure } else { Tls::Verify };
-        self.pool_for(tls, timeout).await
+        self.pool_for(tls, "", timeout).await
     }
 
     async fn pool_for(
         &self,
         tls: Tls,
+        scope: &str,
         timeout: Option<Duration>,
     ) -> Result<reqwest::Client, HttpError> {
-        let pool = self.inner.pool(tls);
+        let pool = self.inner.pool(tls, scope);
         if let Some(client) = pool.client.get() {
             return Ok(client.clone());
         }
@@ -552,7 +562,7 @@ impl Inner {
         now
     }
 
-    fn pool(&self, tls: Tls) -> Arc<Pool> {
+    fn pool(&self, tls: Tls, scope: &str) -> Arc<Pool> {
         match tls {
             Tls::Verify => Arc::clone(&self.secure),
             Tls::Insecure => Arc::clone(&self.insecure),
@@ -561,6 +571,10 @@ impl Inner {
                     .pinned
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !pinned.contains_key(scope) {
+                    pinned.insert(scope.to_string(), Default::default());
+                }
+                let pinned = pinned.get_mut(scope).expect("inserted above");
                 let hit = pinned
                     .iter()
                     .position(|(k, _)| *k == fp)
@@ -568,7 +582,7 @@ impl Inner {
                 let entry = hit.unwrap_or_else(|| (fp, Arc::default()));
                 let pool = Arc::clone(&entry.1);
                 pinned.push_back(entry);
-                if pinned.len() > MAX_PINNED_POOLS {
+                if pinned.len() > MAX_PINNED_POOLS_PER_SCOPE {
                     pinned.pop_front();
                 }
                 pool
@@ -654,6 +668,7 @@ pub struct RequestBuilder {
     body: Option<Body>,
     insecure: bool,
     pin: Option<crate::tls_pin::Fingerprint>,
+    pool_scope: Option<String>,
     timeout: Duration,
     max_body: Option<usize>,
     follow_redirects: bool,
@@ -726,6 +741,12 @@ impl RequestBuilder {
     /// combining with [`insecure`](Self::insecure) fails with [`HttpError::Build`].
     pub fn pin(mut self, fp: crate::tls_pin::Fingerprint) -> Self {
         self.pin = Some(fp);
+        self
+    }
+    /// Owner of the pinned pool this request uses (e.g. the calling plugin);
+    /// pool eviction stays within one scope.
+    pub fn pool_scope(mut self, scope: impl Into<String>) -> Self {
+        self.pool_scope = Some(scope.into());
         self
     }
     pub fn timeout(mut self, t: Duration) -> Self {
@@ -866,7 +887,8 @@ impl RequestBuilder {
             (None, true) => Tls::Insecure,
             (None, false) => Tls::Verify,
         };
-        let client = self.client.pool_for(tls, timeout).await?;
+        let scope = self.pool_scope.as_deref().unwrap_or_default();
+        let client = self.client.pool_for(tls, scope, timeout).await?;
         let mut req = client.request(method.clone(), url.clone());
         for (k, v) in headers {
             req = req.header(k, v);
@@ -1127,6 +1149,7 @@ pub struct RawRequest {
     pub retry: Option<bool>,
     pub connect_timeout_ms: Option<u64>,
     pub pin: Option<crate::tls_pin::Fingerprint>,
+    pub pool_scope: Option<String>,
 }
 
 /// Response from [`RequestBuilder::send_bytes`]. Body is the raw byte stream.
@@ -2467,15 +2490,26 @@ mod pin_tests {
     }
 
     #[test]
-    fn pinned_pools_are_bounded_and_reused() {
+    fn pinned_pools_are_bounded_per_scope() {
         let client = Client::new();
         let fp = |i: usize| Fingerprint::of_der(&i.to_le_bytes());
-        let first = client.inner.pool(Tls::Pinned(fp(0)));
-        assert!(Arc::ptr_eq(&first, &client.inner.pool(Tls::Pinned(fp(0)))));
-        for i in 1..=MAX_PINNED_POOLS {
-            client.inner.pool(Tls::Pinned(fp(i)));
+        let b = client.inner.pool(Tls::Pinned(fp(1000)), "b");
+        for i in 0..20 {
+            client.inner.pool(Tls::Pinned(fp(i)), "a");
+            assert!(client.inner.pinned.lock().unwrap()["a"].len() <= MAX_PINNED_POOLS_PER_SCOPE);
         }
-        assert_eq!(client.inner.pinned.lock().unwrap().len(), MAX_PINNED_POOLS);
-        assert!(!Arc::ptr_eq(&first, &client.inner.pool(Tls::Pinned(fp(0)))));
+        assert!(Arc::ptr_eq(
+            &b,
+            &client.inner.pool(Tls::Pinned(fp(1000)), "b")
+        ));
+        let a0 = client.inner.pool(Tls::Pinned(fp(0)), "a");
+        assert!(Arc::ptr_eq(
+            &a0,
+            &client.inner.pool(Tls::Pinned(fp(0)), "a")
+        ));
+        assert!(!Arc::ptr_eq(
+            &a0,
+            &client.inner.pool(Tls::Pinned(fp(0)), "b")
+        ));
     }
 }
