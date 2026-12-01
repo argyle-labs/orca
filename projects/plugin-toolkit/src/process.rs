@@ -135,11 +135,11 @@ pub struct RunError {
 }
 
 impl RunError {
-    fn new(tool: String, failure: RunFailure, raw: &str) -> Self {
+    fn new(tool: String, failure: RunFailure, excerpt: String) -> Self {
         Self {
             tool,
             failure,
-            excerpt: excerpt(raw),
+            excerpt,
         }
     }
 }
@@ -205,23 +205,68 @@ fn excerpt(raw: &str) -> String {
 
 // Bytes kept past the capture cap so a line straddling it scrubs whole.
 const SCRUB_LOOKAHEAD: usize = 4096;
+const TAIL_CAP: usize = 8 * 1024;
 
-// The excerpt source: what stderr (else stdout) held, minus a trailing partial
-// line when the reader dropped bytes, since the scrubber matches whole lines.
-fn excerpt_source(stdout: &[u8], stderr: &[u8], cap: usize) -> String {
-    let buf = if stderr.iter().all(u8::is_ascii_whitespace) {
-        stdout
+#[derive(Default)]
+struct Tail {
+    bytes: Vec<u8>,
+    dropped: bool,
+}
+
+type SharedTail = std::sync::Arc<std::sync::Mutex<Tail>>;
+
+#[derive(Clone, Default)]
+struct Capture {
+    head: SharedBuf,
+    tail: Option<SharedTail>,
+}
+
+impl Capture {
+    fn with_tail() -> Self {
+        Self {
+            head: SharedBuf::default(),
+            tail: Some(SharedTail::default()),
+        }
+    }
+
+    fn tail(&self) -> std::sync::MutexGuard<'_, Tail> {
+        self.tail
+            .as_ref()
+            .expect("run captures a tail")
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+// A truncated stream excerpts from its tail, minus a leading partial line,
+// since the scrubber matches whole lines.
+fn stream_excerpt(head: &[u8], tail: &Tail, cap: usize) -> String {
+    let src = if head.len() <= cap.saturating_add(SCRUB_LOOKAHEAD) {
+        head
+    } else if tail.dropped {
+        tail.bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(&[][..], |i| &tail.bytes[i + 1..])
     } else {
-        stderr
+        &tail.bytes
     };
-    let buf = if buf.len() > cap.saturating_add(SCRUB_LOOKAHEAD) {
-        buf.iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(&buf[..0], |i| &buf[..=i])
-    } else {
-        buf
-    };
-    String::from_utf8_lossy(buf).into_owned()
+    excerpt(&String::from_utf8_lossy(src))
+}
+
+fn excerpt_source(stdout: (&[u8], &Tail), stderr: (&[u8], &Tail), cap: usize) -> String {
+    let err = stream_excerpt(stderr.0, stderr.1, cap);
+    if !err.is_empty() {
+        return err;
+    }
+    let out = stream_excerpt(stdout.0, stdout.1, cap);
+    if !out.is_empty() {
+        return out;
+    }
+    if stdout.1.dropped || stderr.1.dropped {
+        return format!("[output truncated: no complete line within {TAIL_CAP} bytes]");
+    }
+    String::new()
 }
 
 fn cut(mut buf: Vec<u8>, cap: usize) -> (Vec<u8>, bool) {
@@ -325,17 +370,20 @@ impl Command {
         self.capture_cap = Some(cap.saturating_add(SCRUB_LOOKAHEAD));
         let budget = self.run_timeout;
         let cmd = self.kill_process_group_on_timeout();
-        let out_buf = SharedBuf::default();
-        let err_buf = SharedBuf::default();
+        let out_cap = Capture::with_tail();
+        let err_cap = Capture::with_tail();
         let cancel = async {
             match budget {
                 Some(budget) => tokio::time::sleep(budget).await,
                 None => std::future::pending().await,
             }
         };
-        let partial = || excerpt_source(&take_buf(&out_buf), &take_buf(&err_buf), cap);
+        let detail = |stdout: &[u8], stderr: &[u8]| {
+            excerpt_source((stdout, &out_cap.tail()), (stderr, &err_cap.tail()), cap)
+        };
+        let partial = || detail(&take_buf(&out_cap.head), &take_buf(&err_cap.head));
         let out = match cmd
-            .capture_or(cancel, out_buf.clone(), err_buf.clone())
+            .capture_or(cancel, None, out_cap.clone(), err_cap.clone())
             .await
         {
             Ok(Some(out)) => out,
@@ -344,7 +392,7 @@ impl Command {
                 return Err(RunError::new(
                     program,
                     RunFailure::Timeout(budget),
-                    &partial(),
+                    partial(),
                 ));
             }
             Err(e) => {
@@ -352,14 +400,14 @@ impl Command {
                     let failure = RunFailure::PipeHeldOpen {
                         status: held.status,
                     };
-                    return Err(RunError::new(program, failure, &partial()));
+                    return Err(RunError::new(program, failure, partial()));
                 }
                 let failure = if e.get_ref().is_some_and(|i| i.is::<SpawnFailed>()) {
                     RunFailure::Spawn
                 } else {
                     RunFailure::Io
                 };
-                return Err(RunError::new(program, failure, &e.to_string()));
+                return Err(RunError::new(program, failure, excerpt(&e.to_string())));
             }
         };
         if !out.status.success {
@@ -368,8 +416,8 @@ impl Command {
                 (None, Some(sig)) => RunFailure::Signal(sig),
                 (None, None) => RunFailure::Unknown,
             };
-            let detail = excerpt_source(&out.stdout, &out.stderr, cap);
-            return Err(RunError::new(program, failure, &detail));
+            let detail = detail(&out.stdout, &out.stderr);
+            return Err(RunError::new(program, failure, detail));
         }
         let (stdout, stdout_truncated) = cut(out.stdout, cap);
         let (stderr, stderr_truncated) = cut(out.stderr, cap);
@@ -512,6 +560,9 @@ impl Command {
         }
     }
 
+    /// Capture output, giving up at `budget`. The deadline also bounds the
+    /// post-kill drain, so a timeout returns at the deadline plus the kill and
+    /// reap.
     pub async fn output_within(self, budget: Duration) -> std::io::Result<Option<Output>> {
         self.output_until(tokio::time::Instant::now() + budget)
             .await
@@ -522,14 +573,23 @@ impl Command {
         self,
         deadline: tokio::time::Instant,
     ) -> std::io::Result<Option<Output>> {
-        self.output_or(tokio::time::sleep_until(deadline)).await
+        self.capture_or(
+            tokio::time::sleep_until(deadline),
+            Some(deadline),
+            Capture::default(),
+            Capture::default(),
+        )
+        .await
     }
 
+    /// [`output_within`](Self::output_within) ended by `cancel`. With no
+    /// deadline to bound it, a cancelled run may return up to 250ms late while
+    /// the killed child's pipes drain.
     pub async fn output_or(
         self,
         cancel: impl std::future::Future<Output = ()>,
     ) -> std::io::Result<Option<Output>> {
-        self.capture_or(cancel, SharedBuf::default(), SharedBuf::default())
+        self.capture_or(cancel, None, Capture::default(), Capture::default())
             .await
     }
 
@@ -537,8 +597,9 @@ impl Command {
     async fn capture_or(
         mut self,
         cancel: impl std::future::Future<Output = ()>,
-        out_buf: SharedBuf,
-        err_buf: SharedBuf,
+        deadline: Option<tokio::time::Instant>,
+        out: Capture,
+        err: Capture,
     ) -> std::io::Result<Option<Output>> {
         self.pipe_stdin();
         self.inner
@@ -558,8 +619,8 @@ impl Command {
         let mut reader = AbortOnDrop(tokio::spawn(read_pipes(
             stdout,
             stderr,
-            out_buf.clone(),
-            err_buf.clone(),
+            out.clone(),
+            err.clone(),
             self.capture_cap,
         )));
         let mut cancel = std::pin::pin!(cancel);
@@ -581,7 +642,9 @@ impl Command {
                 child.wait().await?;
                 // Collect what the killed child already wrote; a holder outside
                 // the group may keep the pipe open, so this is bounded.
-                drain_pipes(&mut reader, tokio::time::sleep(TIMEOUT_DRAIN))
+                let drain_end = tokio::time::Instant::now() + TIMEOUT_DRAIN;
+                let drain_end = deadline.map_or(drain_end, |d| d.min(drain_end));
+                drain_pipes(&mut reader, tokio::time::sleep_until(drain_end))
                     .await
                     .ok();
                 reader.abort();
@@ -615,8 +678,8 @@ impl Command {
         }
         Ok(Some(Output {
             status,
-            stdout: take_buf(&out_buf),
-            stderr: take_buf(&err_buf),
+            stdout: take_buf(&out.head),
+            stderr: take_buf(&err.head),
         }))
     }
 
@@ -838,8 +901,8 @@ fn take_buf(buf: &SharedBuf) -> Vec<u8> {
 async fn read_pipes(
     stdout: tokio::process::ChildStdout,
     stderr: tokio::process::ChildStderr,
-    out: SharedBuf,
-    err: SharedBuf,
+    out: Capture,
+    err: Capture,
     cap: Option<usize>,
 ) -> std::io::Result<()> {
     let (o, e) = tokio::join!(
@@ -852,14 +915,19 @@ async fn read_pipes(
 
 #[cfg(test)]
 async fn read_pipe(pipe: impl tokio::io::AsyncRead + Unpin, buf: SharedBuf) -> std::io::Result<()> {
-    read_pipe_capped(pipe, buf, None).await
+    let capture = Capture {
+        head: buf,
+        tail: None,
+    };
+    read_pipe_capped(pipe, capture, None).await
 }
 
 // Keeps at most `cap + 1` bytes so callers can detect truncation, but drains the
-// pipe to EOF so a chatty child never blocks on a full pipe.
+// pipe to EOF so a chatty child never blocks on a full pipe. The tail keeps the
+// last [`TAIL_CAP`] bytes regardless of the cap.
 async fn read_pipe_capped(
     mut pipe: impl tokio::io::AsyncRead + Unpin,
-    buf: SharedBuf,
+    capture: Capture,
     cap: Option<usize>,
 ) -> std::io::Result<()> {
     let keep = cap.map_or(usize::MAX, |c| c.saturating_add(1));
@@ -869,9 +937,21 @@ async fn read_pipe_capped(
         if n == 0 {
             return Ok(());
         }
-        let mut buf = buf.lock().unwrap_or_else(|e| e.into_inner());
-        let room = keep.saturating_sub(buf.len()).min(n);
-        buf.extend_from_slice(&chunk[..room]);
+        {
+            let mut buf = capture.head.lock().unwrap_or_else(|e| e.into_inner());
+            let room = keep.saturating_sub(buf.len()).min(n);
+            buf.extend_from_slice(&chunk[..room]);
+        }
+        if capture.tail.is_some() {
+            let mut tail = capture.tail();
+            tail.bytes.extend_from_slice(&chunk[..n]);
+            if let Some(excess) = tail.bytes.len().checked_sub(TAIL_CAP)
+                && excess > 0
+            {
+                tail.bytes.drain(..excess);
+                tail.dropped = true;
+            }
+        }
     }
 }
 
@@ -1222,14 +1302,76 @@ mod tests {
         assert!(!err.excerpt.contains("abcdef"), "{err}");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
+    async fn run_excerpt_comes_from_the_tail_past_the_capture() {
+        let err = Command::new("sh")
+            .args([
+                "-c",
+                "head -c 20000 /dev/zero | tr '\\0' x >&2; echo >&2; echo 'fatal: the real error' >&2; exit 1",
+            ])
+            .capture_cap(10)
+            .run()
+            .await
+            .expect_err("expected non-zero exit");
+        assert!(err.excerpt.ends_with("fatal: the real error"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn run_tail_drops_a_secret_straddling_its_start() {
+        let after = TAIL_CAP - 8;
+        let filler = after - "\nfatal: the real error\n".len();
+        let script = format!(
+            "head -c 20000 /dev/zero | tr '\\0' x >&2; echo >&2; \
+             printf 'Authorization: Bearer abcdef0123456789secret\\n' >&2; \
+             head -c {filler} /dev/zero | tr '\\0' y >&2; echo >&2; \
+             echo 'fatal: the real error' >&2; exit 1"
+        );
+        let err = Command::new("sh")
+            .args(["-c", &script])
+            .capture_cap(10)
+            .run()
+            .await
+            .expect_err("expected non-zero exit");
+        assert!(!err.excerpt.contains("secret"), "{err}");
+        assert!(err.excerpt.ends_with("fatal: the real error"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn run_excerpt_without_a_complete_line_is_a_placeholder() {
+        let err = Command::new("sh")
+            .args(["-c", "head -c 20000 /dev/zero | tr '\\0' x >&2; exit 1"])
+            .capture_cap(10)
+            .run()
+            .await
+            .expect_err("expected non-zero exit");
+        assert_eq!(
+            err.excerpt,
+            format!("[output truncated: no complete line within {TAIL_CAP} bytes]")
+        );
+    }
+
+    #[tokio::test]
+    async fn run_excerpt_falls_back_to_stdout_when_stderr_has_no_line() {
+        let err = Command::new("sh")
+            .args([
+                "-c",
+                "echo 'stdout line'; head -c 20000 /dev/zero | tr '\\0' x >&2; exit 1",
+            ])
+            .capture_cap(10)
+            .run()
+            .await
+            .expect_err("expected non-zero exit");
+        assert_eq!(err.excerpt, "stdout line");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
     async fn run_maps_a_held_pipe_to_its_exit_status() {
         let dir = HolderDir::new("runheld");
         let cmd = dir
-            .command("echo held-marker >&2; sleep 3600 4>&- & echo $! >&4; exit 3")
+            .command("echo held-marker >&2; sleep 3600 4>&- 5>&- & echo $! >&4; echo >&5; exit 3")
             .drain_budget(Duration::from_millis(50));
-        let (res, _) = tokio::join!(cmd.run(), dir.pid());
+        let (res, _, _) = tokio::join!(cmd.run(), dir.pid(), dir.mark());
         let err = res.expect_err("expected held pipe");
         let RunFailure::PipeHeldOpen { status } = err.failure else {
             panic!("expected PipeHeldOpen, got {err}");
@@ -1268,9 +1410,11 @@ mod tests {
     async fn run_timeout_excerpt_keeps_partial_output() {
         let dir = HolderDir::new("runtimeoutpartial");
         let cmd = dir
-            .command("echo partial-marker >&2; echo $$ >&4; exec 4>&-; exec sleep 1000")
+            .command(
+                "echo partial-marker >&2; echo $$ >&4; exec 4>&-; echo >&5; exec 5>&-; exec sleep 1000",
+            )
             .timeout(Duration::from_millis(10));
-        let (res, _) = tokio::join!(cmd.run(), dir.pid());
+        let (res, _, _) = tokio::join!(cmd.run(), dir.pid(), dir.mark());
         let err = res.expect_err("expected timeout");
         assert_eq!(err.failure, RunFailure::Timeout(Duration::from_millis(10)));
         assert!(err.excerpt.contains("partial-marker"), "{err}");
