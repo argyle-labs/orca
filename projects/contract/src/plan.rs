@@ -77,6 +77,7 @@ pub struct ExecutionPlan {
     #[allow(clippy::disallowed_types)]
     pub inputs: JsonAny,
     /// How to actually apply it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub how_to_execute: String,
     /// Digest of the tool, items and basis; a whole-plan execute must echo it
     /// back as `planFingerprint`.

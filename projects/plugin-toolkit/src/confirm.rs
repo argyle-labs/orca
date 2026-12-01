@@ -240,7 +240,12 @@ async fn apply<T: TwoPhase>(op: &T, items: &[PlanItem]) -> Result<Vec<Outcome>> 
     let mut reported: BTreeMap<String, Outcome> = BTreeMap::new();
     for outcome in op.apply(items).await? {
         if !items.iter().any(|i| i.key == outcome.key()) {
-            bail!("{}: outcome for unplanned key `{}`", T::TOOL, outcome.key());
+            tracing::warn!(
+                tool = T::TOOL,
+                key = outcome.key(),
+                "dropping outcome for unplanned key"
+            );
+            continue;
         }
         reported.entry(outcome.key().to_string()).or_insert(outcome);
     }
@@ -288,6 +293,7 @@ pub async fn run<T: TwoPhase>(
         Confirm::Items => {
             require_confirmed(tool, &args.items, &plan.items)?;
             let (act, changed) = intersect(&args.items, &plan.items);
+            let changed: std::collections::BTreeSet<String> = changed.into_iter().collect();
             let mut applied = apply(op, &act).await?.into_iter();
             let mut seen = std::collections::BTreeSet::new();
             let outcomes = args
@@ -669,15 +675,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn outcome_for_unplanned_key_is_an_error() {
+    async fn outcome_for_unplanned_key_is_dropped() {
         let op = Op::<false>::new(two());
-        *op.report.lock().unwrap() = Some(vec![Outcome::Applied { key: "zz".into() }]);
+        *op.report.lock().unwrap() = Some(vec![
+            Outcome::Applied { key: "zz".into() },
+            Outcome::Applied { key: "a".into() },
+        ]);
         let args = ConfirmArgs {
             items: vec!["a".into()],
             ..Default::default()
         };
-        let err = exec(&op, args).await.unwrap_err();
-        assert!(err.to_string().contains("unplanned key `zz`"), "{err}");
+        let RunResult::Executed(out) = exec(&op, args).await.unwrap() else {
+            panic!("expected execute");
+        };
+        assert_eq!(out, vec![Outcome::Applied { key: "a".into() }]);
+    }
+
+    #[tokio::test]
+    async fn first_duplicate_outcome_wins() {
+        let op = Op::<false>::new(two());
+        *op.report.lock().unwrap() = Some(vec![
+            Outcome::NotDone {
+                key: "a".into(),
+                reason: "first".into(),
+            },
+            Outcome::Applied { key: "a".into() },
+        ]);
+        let args = ConfirmArgs {
+            items: vec!["a".into()],
+            ..Default::default()
+        };
+        let RunResult::Executed(out) = exec(&op, args).await.unwrap() else {
+            panic!("expected execute");
+        };
+        assert_eq!(
+            out,
+            vec![Outcome::NotDone {
+                key: "a".into(),
+                reason: "first".into(),
+            }]
+        );
     }
 
     #[tokio::test]
@@ -688,6 +725,8 @@ mod tests {
         assert_eq!(plan.blocked.as_deref(), Some("busy"));
         assert!(plan.plan_fingerprint.is_none());
         assert!(plan.how_to_execute.is_empty(), "{}", plan.how_to_execute);
+        let json = serde_json::to_value(&plan).unwrap();
+        assert!(json.get("howToExecute").is_none(), "{json}");
     }
 
     #[tokio::test]
