@@ -47,6 +47,10 @@ pub mod capsink;
 /// HTTP, buffered and streaming, naming no reqwest/futures. Dependency-light
 /// (abi types + capsink only), so it rides the always-on core.
 pub mod client;
+/// Admin-gated plan → confirm → apply for tools that list exactly what an
+/// execute would touch (see [`confirm::TwoPhase`]).
+#[cfg(feature = "tools")]
+pub mod confirm;
 /// Typed accessors for a fixed set of orca CORE tables (mcp_servers, plugins,
 /// …), for thin/subprocess plugins. Routes over [`runtime::db_op`] with an
 /// empty namespace and a literal core table name; filters/sorts the decoded

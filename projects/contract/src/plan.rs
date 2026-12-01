@@ -73,6 +73,10 @@ pub struct ExecutionPlan {
     pub inputs: JsonAny,
     /// How to actually apply it.
     pub how_to_execute: String,
+    /// Digest of `changes` plus the plan's basis; a whole-plan execute must
+    /// echo it back as `planFingerprint`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_fingerprint: Option<String>,
 }
 
 impl ExecutionPlan {
@@ -94,6 +98,7 @@ impl ExecutionPlan {
             detailed: false,
             inputs: utils::scrub::redact_json(inputs.0).into(),
             how_to_execute: format!("re-invoke {tool} without `dryRun` to apply"),
+            plan_fingerprint: None,
         }
     }
 
@@ -102,6 +107,11 @@ impl ExecutionPlan {
         self.summary = summary.into();
         self.changes = changes;
         self.detailed = true;
+        self
+    }
+
+    pub fn with_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
+        self.plan_fingerprint = Some(fingerprint.into());
         self
     }
 }
