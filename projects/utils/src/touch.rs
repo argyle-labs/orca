@@ -13,7 +13,13 @@ pub enum Touched {
     Refreshed,
 }
 
-/// Create `root/rel` (mode 0600) or refresh its timestamps, refusing a symlink at `root`, any component of `rel`, or the final name; `rel` must be plain relative components.
+/// Create `root/rel` (mode 0600) or set an existing regular file's timestamps to now. Unix-only.
+///
+/// No symlink is followed at the last component of `root`, any component of `rel`, or the
+/// final name; ancestors of `root` are trusted. `rel` must be plain relative components and
+/// its directories must exist (ENOENT otherwise; none are created). An existing file is never
+/// opened or deleted, and refresh errors (e.g. caller not owner) propagate. Hard links at the
+/// final name are not detected.
 pub fn touch_nofollow(root: &Path, rel: &Path) -> io::Result<Touched> {
     let parts = rel
         .components()
@@ -47,43 +53,31 @@ pub fn touch_nofollow(root: &Path, rel: &Path) -> io::Result<Touched> {
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
         Err(e) => return Err(e),
     }
-    match refresh(dirfd, &name) {
-        Ok(()) => Ok(Touched::Refreshed),
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM | libc::EACCES)) => {
-            if !regular_at(dirfd, &name) {
-                return Err(not_regular());
-            }
-            if unsafe { libc::unlinkat(dirfd, name.as_ptr(), 0) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            create()?;
-            Ok(Touched::Refreshed)
-        }
-        Err(e) => Err(e),
-    }
+    refresh(dirfd, &name)?;
+    Ok(Touched::Refreshed)
 }
 
 fn refresh(dirfd: libc::c_int, name: &CStr) -> io::Result<()> {
-    let file = std::fs::File::from(open_at(
-        dirfd,
-        name,
-        libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-    )?);
-    if !file.metadata()?.is_file() {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(dirfd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
         return Err(not_regular());
     }
-    if unsafe { libc::futimens(file.as_raw_fd(), std::ptr::null()) } != 0 {
+    // A swap to a symlink after the fstatat only retimes the link itself.
+    if unsafe {
+        libc::utimensat(
+            dirfd,
+            name.as_ptr(),
+            std::ptr::null(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-fn regular_at(dirfd: libc::c_int, name: &CStr) -> bool {
-    unsafe {
-        let mut st: libc::stat = std::mem::zeroed();
-        libc::fstatat(dirfd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0
-            && (st.st_mode & libc::S_IFMT) == libc::S_IFREG
-    }
 }
 
 fn open_at(dirfd: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
@@ -145,19 +139,53 @@ mod tests {
         assert!(stamp(&p) > old + Duration::from_secs(3000));
     }
 
+    fn errno(r: io::Result<Touched>) -> i32 {
+        r.unwrap_err().raw_os_error().unwrap()
+    }
+
+    fn refused_not_regular(r: io::Result<Touched>) {
+        let e = r.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(e.raw_os_error().is_none());
+    }
+
     #[test]
-    fn read_only_file_is_refreshed() {
+    fn read_only_file_keeps_content_and_inode() {
+        use std::os::unix::fs::MetadataExt;
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("flag");
-        std::fs::write(&p, "").unwrap();
+        std::fs::write(&p, "keep").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let ino = std::fs::metadata(&p).unwrap().ino();
         let old = age(&p);
         assert_eq!(
             touch_nofollow(d.path(), Path::new("flag")).unwrap(),
             Touched::Refreshed
         );
-        assert!(std::fs::symlink_metadata(&p).unwrap().is_file());
+        let m = std::fs::symlink_metadata(&p).unwrap();
+        assert!(m.is_file());
+        assert_eq!(m.ino(), ino);
+        assert_eq!(m.permissions().mode() & 0o777, 0o444);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "keep");
         assert!(stamp(&p) > old + Duration::from_secs(3000));
+    }
+
+    #[test]
+    fn fifo_at_the_name_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = cstr(d.path().join("fifo").as_os_str()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(p.as_ptr(), 0o600) }, 0);
+        refused_not_regular(touch_nofollow(d.path(), Path::new("fifo")));
+    }
+
+    #[test]
+    fn missing_directory_is_not_created() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            errno(touch_nofollow(d.path(), Path::new("nope/f"))),
+            libc::ENOENT
+        );
+        assert!(!d.path().join("nope").exists());
     }
 
     #[test]
@@ -167,23 +195,40 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let link = d.path().join("link");
         symlink(&root, &link).unwrap();
-        assert!(touch_nofollow(&link, Path::new("x")).is_err());
+        assert!(matches!(
+            errno(touch_nofollow(&link, Path::new("x"))),
+            libc::ELOOP | libc::ENOTDIR
+        ));
         assert!(!root.join("x").exists());
     }
 
     #[test]
-    fn symlinked_component_and_final_name_are_refused() {
+    fn symlinked_component_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let (root, outside) = (d.path().join("root"), d.path().join("outside"));
-        std::fs::create_dir_all(root.join("j")).unwrap();
+        std::fs::create_dir(&root).unwrap();
         std::fs::create_dir(&outside).unwrap();
         symlink(&outside, root.join("evil")).unwrap();
-        assert!(touch_nofollow(&root, Path::new("evil/f")).is_err());
-        symlink(outside.join("target"), root.join("j/f")).unwrap();
-        assert!(touch_nofollow(&root, Path::new("j/f")).is_err());
+        assert!(matches!(
+            errno(touch_nofollow(&root, Path::new("evil/f"))),
+            libc::ELOOP | libc::ENOTDIR
+        ));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn symlink_at_final_name_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (root, outside) = (d.path().join("root"), d.path().join("outside"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        symlink(outside.join("target"), root.join("dangling")).unwrap();
+        refused_not_regular(touch_nofollow(&root, Path::new("dangling")));
         std::fs::write(outside.join("real"), "").unwrap();
-        symlink(outside.join("real"), root.join("j/g")).unwrap();
-        assert!(touch_nofollow(&root, Path::new("j/g")).is_err());
+        let old = age(&outside.join("real"));
+        symlink(outside.join("real"), root.join("live")).unwrap();
+        refused_not_regular(touch_nofollow(&root, Path::new("live")));
+        assert_eq!(stamp(&outside.join("real")), old);
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
     }
 
@@ -191,14 +236,15 @@ mod tests {
     fn directory_at_the_name_is_refused() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join("dir")).unwrap();
-        assert!(touch_nofollow(d.path(), Path::new("dir")).is_err());
+        refused_not_regular(touch_nofollow(d.path(), Path::new("dir")));
     }
 
     #[test]
     fn non_plain_components_are_refused() {
         let d = tempfile::tempdir().unwrap();
         for rel in ["../x", "a/../x", "./x", "/abs", ""] {
-            assert!(touch_nofollow(d.path(), Path::new(rel)).is_err(), "{rel}");
+            let e = touch_nofollow(d.path(), Path::new(rel)).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{rel}");
         }
     }
 }
