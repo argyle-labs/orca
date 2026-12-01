@@ -23,6 +23,10 @@ pub struct PlannedChange {
     /// Optional specifics: old → new, sizes, counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Stable id an execute names to confirm this change, when the verb takes
+    /// per-item confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 impl PlannedChange {
@@ -31,6 +35,7 @@ impl PlannedChange {
             target: target.into(),
             action: action.into(),
             detail: None,
+            key: None,
         }
     }
 
@@ -77,6 +82,10 @@ pub struct ExecutionPlan {
     /// echo it back as `planFingerprint`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_fingerprint: Option<String>,
+    /// Why an execute would be refused right now; set means nothing can apply
+    /// until it is resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
 }
 
 impl ExecutionPlan {
@@ -99,6 +108,7 @@ impl ExecutionPlan {
             inputs: utils::scrub::redact_json(inputs.0).into(),
             how_to_execute: format!("re-invoke {tool} without `dryRun` to apply"),
             plan_fingerprint: None,
+            blocked: None,
         }
     }
 
@@ -213,6 +223,21 @@ mod tests {
         assert_eq!(p.changes.len(), 2);
         assert_eq!(p.changes[0].detail.as_deref(), Some("4669 files"));
         assert_eq!(p.summary, "would overwrite 2 paths");
+    }
+
+    #[test]
+    fn change_key_and_blocked_serialize_only_when_set() {
+        let mut p = ExecutionPlan::generic("t.sync", JsonAny::default())
+            .detailed("s", vec![PlannedChange::new("t", "create")]);
+        let bare = serde_json::to_string(&p).unwrap();
+        assert!(!bare.contains("\"key\""), "{bare}");
+        assert!(!bare.contains("\"blocked\""), "{bare}");
+        p.changes[0].key = Some("k1".into());
+        p.blocked = Some("unresolved".into());
+        let back: ExecutionPlan =
+            serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.changes[0].key.as_deref(), Some("k1"));
+        assert_eq!(back.blocked.as_deref(), Some("unresolved"));
     }
 
     #[test]

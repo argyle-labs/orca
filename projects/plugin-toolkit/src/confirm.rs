@@ -6,8 +6,11 @@
 //!
 //! - [`Confirm::Items`]: the caller passes item keys; only keys present in the
 //!   fresh plan are applied, the rest come back as [`Outcome::Changed`].
+//!   A kept key is applied as freshly planned, even if its action or detail
+//!   changed since the dry run.
 //! - [`Confirm::WholePlan`]: the caller passes `planFingerprint`; any
-//!   difference from the fresh plan refuses with [`PlanChanged`].
+//!   difference from the fresh plan applies nothing and returns
+//!   [`RunResult::Changed`] with the current plan.
 //!
 //! Both phases require an admin caller.
 //!
@@ -44,7 +47,9 @@ pub struct PlanItem {
 }
 
 impl PlanItem {
-    pub fn new(key: impl Into<String>, change: PlannedChange) -> Self {
+    pub fn new(key: impl Into<String>, mut change: PlannedChange) -> Self {
+        // `key` is flattened alongside `change`; a second one would serialize twice.
+        change.key = None;
         Self {
             key: key.into(),
             change,
@@ -59,6 +64,8 @@ pub struct Plan {
     pub summary: String,
     pub items: Vec<PlanItem>,
     pub basis: String,
+    /// Set when nothing may apply yet; shown by the dry run, refused by execute.
+    pub blocked: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -69,7 +76,7 @@ pub struct ConfirmArgs {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(regex(pattern = "^v1:[0-9a-f]{64}$"))]
+    #[schemars(regex(pattern = FINGERPRINT_PATTERN))]
     pub plan_fingerprint: Option<String>,
 }
 
@@ -93,16 +100,11 @@ pub enum Outcome {
 pub enum RunResult {
     Plan(ExecutionPlan),
     Executed(Vec<Outcome>),
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "{tool}: the plan changed since the dry run; nothing was applied; review the current plan and confirm its planFingerprint"
-)]
-pub struct PlanChanged {
-    pub tool: String,
-    pub fingerprint: String,
-    pub current: Vec<PlanItem>,
+    /// Whole-plan fingerprint no longer matches; nothing was applied.
+    Changed {
+        fingerprint: String,
+        current: ExecutionPlan,
+    },
 }
 
 #[async_trait::async_trait]
@@ -112,7 +114,11 @@ pub trait TwoPhase: Send + Sync {
 
     async fn plan(&self) -> Result<Plan>;
 
-    /// Apply `items`, all drawn from a plan made in this same call.
+    /// Apply `items`, all drawn from a plan made in this same call, returning
+    /// exactly one outcome per item.
+    ///
+    /// The re-plan narrows the window since the dry run but does not close it;
+    /// implementers that can compare-and-swap against the plan's `basis` should.
     async fn apply(&self, items: &[PlanItem]) -> Result<Vec<Outcome>>;
 }
 
@@ -171,6 +177,55 @@ pub fn intersect(confirmed: &[String], current: &[PlanItem]) -> (Vec<PlanItem>, 
     (act, changed)
 }
 
+fn render<T: TwoPhase>(plan: Plan, inputs: JsonAny) -> (String, ExecutionPlan) {
+    let tool = T::TOOL;
+    let fp = fingerprint(tool, &plan.items, &plan.basis);
+    let changes = plan
+        .items
+        .into_iter()
+        .map(|i| PlannedChange {
+            key: Some(i.key),
+            ..i.change
+        })
+        .collect();
+    let mut out = ExecutionPlan::generic(tool, inputs)
+        .detailed(plan.summary, changes)
+        .with_fingerprint(fp.clone());
+    out.how_to_execute = match T::MODE {
+        Confirm::Items => format!(
+            "re-invoke {tool} without `dryRun`, with `items` set to the change keys to apply"
+        ),
+        Confirm::WholePlan => {
+            format!("re-invoke {tool} without `dryRun`, with `planFingerprint` set to this plan's")
+        }
+    };
+    out.blocked = plan.blocked;
+    (fp, out)
+}
+
+async fn fresh_plan<T: TwoPhase>(op: &T) -> Result<Plan> {
+    let plan = op.plan().await?;
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(dup) = plan.items.iter().find(|i| !seen.insert(i.key.as_str())) {
+        bail!("{}: plan has duplicate key `{}`", T::TOOL, dup.key);
+    }
+    Ok(plan)
+}
+
+async fn apply<T: TwoPhase>(op: &T, items: &[PlanItem]) -> Result<Vec<Outcome>> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let outcomes = op.apply(items).await?;
+    debug_assert_eq!(
+        outcomes.len(),
+        items.len(),
+        "{}: one outcome per item",
+        T::TOOL
+    );
+    Ok(outcomes)
+}
+
 pub async fn run<T: TwoPhase>(
     op: &T,
     caller: Option<&CallerIdentity>,
@@ -180,33 +235,31 @@ pub async fn run<T: TwoPhase>(
     let tool = T::TOOL;
     if args.dry_run {
         require_caller_admin(&format!("{tool}: dry run"), caller)?;
-        let plan = op.plan().await?;
-        let fp = fingerprint(tool, &plan.items, &plan.basis);
-        let changes = plan.items.into_iter().map(|i| i.change).collect();
-        let mut out = ExecutionPlan::generic(tool, inputs)
-            .detailed(plan.summary, changes)
-            .with_fingerprint(fp);
-        out.how_to_execute = match T::MODE {
-            Confirm::Items => format!(
-                "re-invoke {tool} without `dryRun`, with `items` set to the item keys to apply"
-            ),
-            Confirm::WholePlan => format!(
-                "re-invoke {tool} without `dryRun`, with `planFingerprint` set to this plan's"
-            ),
-        };
-        return Ok(RunResult::Plan(out));
+        if !args.items.is_empty() || args.plan_fingerprint.is_some() {
+            bail!("{tool}: a dry run takes neither `items` nor `planFingerprint`");
+        }
+        let plan = fresh_plan(op).await?;
+        return Ok(RunResult::Plan(render::<T>(plan, inputs).1));
     }
     require_caller_admin(&format!("{tool}: execute"), caller)?;
-    let plan = op.plan().await?;
+    match T::MODE {
+        Confirm::Items if args.plan_fingerprint.is_some() => {
+            bail!("{tool}: confirms by `items`, not `planFingerprint`")
+        }
+        Confirm::WholePlan if !args.items.is_empty() => {
+            bail!("{tool}: confirms by `planFingerprint`, not `items`")
+        }
+        _ => {}
+    }
+    let plan = fresh_plan(op).await?;
+    if let Some(reason) = &plan.blocked {
+        bail!("{tool}: blocked: {reason}; nothing was applied");
+    }
     match T::MODE {
         Confirm::Items => {
             require_confirmed(tool, &args.items, &plan.items)?;
             let (act, changed) = intersect(&args.items, &plan.items);
-            let mut outcomes = if act.is_empty() {
-                Vec::new()
-            } else {
-                op.apply(&act).await?
-            };
+            let mut outcomes = apply(op, &act).await?;
             outcomes.extend(changed.into_iter().map(|key| Outcome::Changed { key }));
             Ok(RunResult::Executed(outcomes))
         }
@@ -216,19 +269,14 @@ pub async fn run<T: TwoPhase>(
                     "{tool}: execute needs `planFingerprint` from the dry run; re-run with `dryRun` and pass it"
                 );
             };
-            let fp = fingerprint(tool, &plan.items, &plan.basis);
-            if confirmed != fp {
-                return Err(PlanChanged {
-                    tool: tool.to_string(),
-                    fingerprint: fp,
-                    current: plan.items,
-                }
-                .into());
+            if confirmed != fingerprint(tool, &plan.items, &plan.basis) {
+                let (fingerprint, current) = render::<T>(plan, inputs);
+                return Ok(RunResult::Changed {
+                    fingerprint,
+                    current,
+                });
             }
-            if plan.items.is_empty() {
-                return Ok(RunResult::Executed(Vec::new()));
-            }
-            op.apply(&plan.items).await.map(RunResult::Executed)
+            apply(op, &plan.items).await.map(RunResult::Executed)
         }
     }
 }
@@ -266,6 +314,7 @@ mod tests {
                     summary: "s".into(),
                     items,
                     basis: "b".into(),
+                    blocked: None,
                 }),
                 applied: Mutex::new(Vec::new()),
             }
@@ -307,7 +356,7 @@ mod tests {
         caller("admin")
     }
 
-    async fn dry_fp<const W: bool>(op: &Op<W>) -> String {
+    async fn dry<const W: bool>(op: &Op<W>) -> ExecutionPlan {
         let args = ConfirmArgs {
             dry_run: true,
             ..Default::default()
@@ -319,10 +368,18 @@ mod tests {
             RunResult::Plan(p) => {
                 assert!(p.detailed);
                 assert_eq!(p.changes.len(), op.plan.lock().unwrap().items.len());
-                p.plan_fingerprint.unwrap()
+                p
             }
-            RunResult::Executed(_) => panic!("dry run executed"),
+            _ => panic!("dry run executed"),
         }
+    }
+
+    async fn dry_fp<const W: bool>(op: &Op<W>) -> String {
+        dry(op).await.plan_fingerprint.unwrap()
+    }
+
+    async fn exec<const W: bool>(op: &Op<W>, args: ConfirmArgs) -> Result<RunResult> {
+        run(op, Some(&admin()), &args, JsonAny::default()).await
     }
 
     #[test]
@@ -379,7 +436,7 @@ mod tests {
         for dry_run in [true, false] {
             let args = ConfirmArgs {
                 dry_run,
-                items: vec!["a".into()],
+                items: if dry_run { vec![] } else { vec!["a".into()] },
                 plan_fingerprint: None,
             };
             for who in [Some(caller("user")), None] {
@@ -454,13 +511,20 @@ mod tests {
             plan_fingerprint: Some(fp.clone()),
             ..Default::default()
         };
-        let err = run(&op, Some(&admin()), &args, JsonAny::default())
-            .await
-            .unwrap_err();
-        let changed = err.downcast_ref::<PlanChanged>().expect("PlanChanged");
-        assert_ne!(changed.fingerprint, fp);
-        assert_eq!(changed.current[0].change.action, "overwrite");
-        assert_eq!(changed.current.len(), 2);
+        let RunResult::Changed {
+            fingerprint,
+            current,
+        } = exec(&op, args).await.unwrap()
+        else {
+            panic!("expected Changed");
+        };
+        assert_ne!(fingerprint, fp);
+        assert_eq!(
+            current.plan_fingerprint.as_deref(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(current.changes[0].action, "overwrite");
+        assert_eq!(current.changes.len(), 2);
         assert!(op.applied().is_empty());
     }
 
@@ -486,9 +550,168 @@ mod tests {
     fn plan_fingerprint_schema_carries_the_pattern() {
         let schema = serde_json::to_string(&schemars::schema_for!(ConfirmArgs)).unwrap();
         assert!(
-            schema.contains(r#""pattern":"^v1:[0-9a-f]{64}$""#),
+            schema.contains(&format!(r#""pattern":"{FINGERPRINT_PATTERN}""#)),
             "{schema}"
         );
-        assert!(FINGERPRINT_PATTERN.starts_with('^'));
+    }
+
+    #[tokio::test]
+    async fn items_mode_executes_with_keys_read_from_the_dry_run() {
+        let op = Op::<false>::new(two());
+        let keys: Vec<String> = dry(&op)
+            .await
+            .changes
+            .into_iter()
+            .map(|c| c.key.expect("dry run carries keys"))
+            .collect();
+        let RunResult::Executed(out) = exec(
+            &op,
+            ConfirmArgs {
+                items: keys,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!("expected execute");
+        };
+        assert_eq!(op.applied(), vec![vec!["a".to_string(), "b".to_string()]]);
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn plan_item_serializes_one_key() {
+        let mut c = PlannedChange::new("t", "create");
+        c.key = Some("inner".into());
+        let json = serde_json::to_string(&PlanItem::new("k", c)).unwrap();
+        assert_eq!(json.matches("\"key\"").count(), 1, "{json}");
+    }
+
+    #[tokio::test]
+    async fn wrong_mode_args_refused() {
+        let fp = Some(fingerprint("t.sync", &two(), "b"));
+        let items_op = Op::<false>::new(two());
+        let whole_op = Op::<true>::new(two());
+        let cases: [(bool, ConfirmArgs); 4] = [
+            (
+                false,
+                ConfirmArgs {
+                    items: vec!["a".into()],
+                    plan_fingerprint: fp.clone(),
+                    ..Default::default()
+                },
+            ),
+            (
+                true,
+                ConfirmArgs {
+                    items: vec!["a".into()],
+                    plan_fingerprint: fp.clone(),
+                    ..Default::default()
+                },
+            ),
+            (
+                false,
+                ConfirmArgs {
+                    dry_run: true,
+                    items: vec!["a".into()],
+                    ..Default::default()
+                },
+            ),
+            (
+                true,
+                ConfirmArgs {
+                    dry_run: true,
+                    plan_fingerprint: fp.clone(),
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (whole, args) in cases {
+            let res = if whole {
+                exec(&whole_op, args).await
+            } else {
+                exec(&items_op, args).await
+            };
+            assert!(res.is_err(), "wrong-mode args accepted");
+        }
+        assert!(items_op.applied().is_empty());
+        assert!(whole_op.applied().is_empty());
+    }
+
+    #[tokio::test]
+    async fn blocked_plan_shown_by_dry_run_and_refused_by_execute() {
+        let op = Op::<false>::new(two());
+        op.plan.lock().unwrap().blocked = Some("2 unresolved entries".into());
+        assert_eq!(
+            dry(&op).await.blocked.as_deref(),
+            Some("2 unresolved entries")
+        );
+        let err = exec(
+            &op,
+            ConfirmArgs {
+                items: vec!["a".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("2 unresolved entries"), "{err}");
+        assert!(op.applied().is_empty());
+    }
+
+    #[tokio::test]
+    async fn duplicate_plan_keys_refused() {
+        let op = Op::<false>::new(vec![
+            item("a", "x", "create", None),
+            item("a", "y", "delete", None),
+        ]);
+        let err = exec(
+            &op,
+            ConfirmArgs {
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("duplicate key `a`"), "{err}");
+        let err = exec(
+            &op,
+            ConfirmArgs {
+                items: vec!["a".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("duplicate key"), "{err}");
+        assert!(op.applied().is_empty());
+    }
+
+    #[tokio::test]
+    async fn empty_plan_executes_nothing_in_both_modes() {
+        let items_op = Op::<false>::new(vec![]);
+        let RunResult::Executed(out) = exec(&items_op, ConfirmArgs::default()).await.unwrap()
+        else {
+            panic!("expected execute");
+        };
+        assert!(out.is_empty());
+        assert!(items_op.applied().is_empty());
+
+        let whole_op = Op::<true>::new(vec![]);
+        let fp = dry_fp(&whole_op).await;
+        let RunResult::Executed(out) = exec(
+            &whole_op,
+            ConfirmArgs {
+                plan_fingerprint: Some(fp),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!("expected execute");
+        };
+        assert!(out.is_empty());
+        assert!(whole_op.applied().is_empty());
     }
 }
