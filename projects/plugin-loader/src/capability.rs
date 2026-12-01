@@ -42,6 +42,7 @@ pub const CAPABILITIES: &[&str] = &[
     API_CALL,
     plugin_toolkit::abi::HTTP_BODY_B64,
     plugin_toolkit::abi::HTTP_NO_FOLLOW,
+    plugin_toolkit::abi::HTTP_PIN,
     plugin_toolkit::abi::LXC_EXEC,
     plugin_toolkit::abi::LXC_PUSH,
     plugin_toolkit::abi::PRIVILEGED_APPLY,
@@ -151,7 +152,9 @@ pub struct HttpCapError {
 
 impl From<utils::http::HttpError> for HttpCapError {
     fn from(e: utils::http::HttpError) -> Self {
-        let kind = if e.is_timeout() {
+        let kind = if e.is_pin_mismatch() {
+            Some(plugin_proto::HTTP_PIN_MISMATCH)
+        } else if e.is_timeout() {
             Some(plugin_proto::HTTP_TIMEOUT)
         } else if e.is_connect() {
             Some(plugin_proto::HTTP_CONNECT)
@@ -274,6 +277,17 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
             let body_b64 = req.body_b64;
             let reserve = max_body.unwrap_or(utils::http::MAX_RESPONSE_BYTES);
             let share = plugin_body_share(principal);
+            let pin = req
+                .pin_sha256
+                .as_deref()
+                .map(utils::tls_pin::Fingerprint::parse)
+                .transpose()
+                .map_err(|e| anyhow!("http.request: {e}"))?;
+            if pin.is_some() && req.insecure {
+                return Err(anyhow!(
+                    "http.request: pin_sha256 and insecure are mutually exclusive"
+                ));
+            }
             let insecure =
                 crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
             let mut builder = utils::http::shared()
@@ -286,6 +300,7 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
                     insecure,
                     retry: req.retry,
                     connect_timeout_ms: req.connect_timeout_ms,
+                    pin,
                 })
                 .map_err(|e| anyhow!("http.request: {e}"))?;
             if let Some(n) = max_body {
@@ -899,6 +914,7 @@ mod tests {
     fn capabilities_advertise_base64_body() {
         assert!(CAPABILITIES.contains(&plugin_toolkit::abi::HTTP_BODY_B64));
         assert!(CAPABILITIES.contains(&plugin_toolkit::abi::HTTP_NO_FOLLOW));
+        assert!(CAPABILITIES.contains(&plugin_toolkit::abi::HTTP_PIN));
     }
 
     #[test]
@@ -1122,6 +1138,36 @@ mod tests {
                 .starts_with("http.request: connect failed: "),
             "{err}"
         );
+    }
+
+    #[test]
+    fn http_request_pin_with_insecure_is_rejected() {
+        let err = handle_cap(
+            "http.request",
+            json!({"method": "GET", "url": "https://10.0.0.1/", "insecure": true, "pin_sha256": "ab".repeat(32)}),
+            "p",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("mutually exclusive"), "got: {err}");
+    }
+
+    #[test]
+    fn http_request_malformed_pin_is_rejected() {
+        let err = handle_cap(
+            "http.request",
+            json!({"method": "GET", "url": "https://10.0.0.1/", "pin_sha256": "AB".repeat(32)}),
+            "p",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("64 lowercase hex"), "got: {err}");
+    }
+
+    #[test]
+    fn pin_mismatch_maps_to_its_own_kind() {
+        let err = HttpCapError::from(utils::http::HttpError::PinMismatch("x".into()));
+        assert_eq!(err.kind, Some(plugin_proto::HTTP_PIN_MISMATCH));
     }
 
     #[test]
