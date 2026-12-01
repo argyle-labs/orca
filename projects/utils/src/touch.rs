@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// Outcome of [`touch_nofollow`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub enum Touched {
     Refreshed,
 }
 
-/// Create `root/rel` (mode 0600) or set an existing regular file's timestamps to now. Unix-only.
+/// Create `root/rel` (mode 0600 (before umask)) or set an existing regular file's timestamps to now. Unix-only.
 ///
 /// No symlink is followed at the last component of `root`, any component of `rel`, or the
 /// final name; ancestors of `root` are trusted. `rel` must be plain relative components and
@@ -35,6 +35,7 @@ pub fn touch_nofollow(root: &Path, rel: &Path) -> io::Result<Touched> {
         .split_last()
         .ok_or_else(|| invalid(format!("{} names no file", rel.display())))?;
     let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let root: PathBuf = root.components().collect();
     let mut dir = open_at(libc::AT_FDCWD, &cstr(root.as_os_str())?, dir_flags)?;
     for d in dirs {
         dir = open_at(dir.as_raw_fd(), &cstr(d)?, dir_flags)?;
@@ -65,7 +66,7 @@ fn refresh(dirfd: libc::c_int, name: &CStr) -> io::Result<()> {
     if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
         return Err(not_regular());
     }
-    // A swap to a symlink after the fstatat only retimes the link itself.
+    // A swap after the fstatat only retimes whatever inode is now at the name; nothing is opened or followed.
     if unsafe {
         libc::utimensat(
             dirfd,
@@ -104,7 +105,7 @@ fn invalid(msg: String) -> io::Error {
 }
 
 fn not_regular() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")
+    io::Error::new(io::ErrorKind::AlreadyExists, "not a regular file")
 }
 
 #[cfg(test)]
@@ -145,7 +146,7 @@ mod tests {
 
     fn refused_not_regular(r: io::Result<Touched>) {
         let e = r.unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
         assert!(e.raw_os_error().is_none());
     }
 
@@ -197,6 +198,11 @@ mod tests {
         symlink(&root, &link).unwrap();
         assert!(matches!(
             errno(touch_nofollow(&link, Path::new("x"))),
+            libc::ELOOP | libc::ENOTDIR
+        ));
+        let slashed = d.path().join("link/");
+        assert!(matches!(
+            errno(touch_nofollow(&slashed, Path::new("x"))),
             libc::ELOOP | libc::ENOTDIR
         ));
         assert!(!root.join("x").exists());
