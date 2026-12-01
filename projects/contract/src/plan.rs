@@ -78,8 +78,8 @@ pub struct ExecutionPlan {
     pub inputs: JsonAny,
     /// How to actually apply it.
     pub how_to_execute: String,
-    /// Digest of `changes` plus the plan's basis; a whole-plan execute must
-    /// echo it back as `planFingerprint`.
+    /// Digest of the tool, items and basis; a whole-plan execute must echo it
+    /// back as `planFingerprint`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_fingerprint: Option<String>,
     /// Why an execute would be refused right now; set means nothing can apply

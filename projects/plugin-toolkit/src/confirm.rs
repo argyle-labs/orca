@@ -41,9 +41,9 @@ pub enum Confirm {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanItem {
-    pub key: String,
+    key: String,
     #[serde(flatten)]
-    pub change: PlannedChange,
+    change: PlannedChange,
 }
 
 impl PlanItem {
@@ -54,6 +54,14 @@ impl PlanItem {
             key: key.into(),
             change,
         }
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn change(&self) -> &PlannedChange {
+        &self.change
     }
 }
 
@@ -94,6 +102,16 @@ pub enum Outcome {
     Changed {
         key: String,
     },
+}
+
+impl Outcome {
+    fn key(&self) -> &str {
+        match self {
+            Outcome::Applied { key } | Outcome::NotDone { key, .. } | Outcome::Changed { key } => {
+                key
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -188,9 +206,13 @@ fn render<T: TwoPhase>(plan: Plan, inputs: JsonAny) -> (String, ExecutionPlan) {
             ..i.change
         })
         .collect();
-    let mut out = ExecutionPlan::generic(tool, inputs)
-        .detailed(plan.summary, changes)
-        .with_fingerprint(fp.clone());
+    let mut out = ExecutionPlan::generic(tool, inputs).detailed(plan.summary, changes);
+    out.blocked = plan.blocked;
+    if out.blocked.is_some() {
+        out.how_to_execute.clear();
+        return (fp, out);
+    }
+    out = out.with_fingerprint(fp.clone());
     out.how_to_execute = match T::MODE {
         Confirm::Items => format!(
             "re-invoke {tool} without `dryRun`, with `items` set to the change keys to apply"
@@ -199,7 +221,6 @@ fn render<T: TwoPhase>(plan: Plan, inputs: JsonAny) -> (String, ExecutionPlan) {
             format!("re-invoke {tool} without `dryRun`, with `planFingerprint` set to this plan's")
         }
     };
-    out.blocked = plan.blocked;
     (fp, out)
 }
 
@@ -216,14 +237,22 @@ async fn apply<T: TwoPhase>(op: &T, items: &[PlanItem]) -> Result<Vec<Outcome>> 
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let outcomes = op.apply(items).await?;
-    debug_assert_eq!(
-        outcomes.len(),
-        items.len(),
-        "{}: one outcome per item",
-        T::TOOL
-    );
-    Ok(outcomes)
+    let mut reported: BTreeMap<String, Outcome> = BTreeMap::new();
+    for outcome in op.apply(items).await? {
+        if !items.iter().any(|i| i.key == outcome.key()) {
+            bail!("{}: outcome for unplanned key `{}`", T::TOOL, outcome.key());
+        }
+        reported.entry(outcome.key().to_string()).or_insert(outcome);
+    }
+    Ok(items
+        .iter()
+        .map(|i| {
+            reported.remove(&i.key).unwrap_or_else(|| Outcome::NotDone {
+                key: i.key.clone(),
+                reason: "no outcome reported".into(),
+            })
+        })
+        .collect())
 }
 
 pub async fn run<T: TwoPhase>(
@@ -259,8 +288,20 @@ pub async fn run<T: TwoPhase>(
         Confirm::Items => {
             require_confirmed(tool, &args.items, &plan.items)?;
             let (act, changed) = intersect(&args.items, &plan.items);
-            let mut outcomes = apply(op, &act).await?;
-            outcomes.extend(changed.into_iter().map(|key| Outcome::Changed { key }));
+            let mut applied = apply(op, &act).await?.into_iter();
+            let mut seen = std::collections::BTreeSet::new();
+            let outcomes = args
+                .items
+                .iter()
+                .filter(|key| seen.insert(key.as_str()))
+                .filter_map(|key| {
+                    if changed.contains(key) {
+                        Some(Outcome::Changed { key: key.clone() })
+                    } else {
+                        applied.next()
+                    }
+                })
+                .collect();
             Ok(RunResult::Executed(outcomes))
         }
         Confirm::WholePlan => {
@@ -305,6 +346,7 @@ mod tests {
     struct Op<const WHOLE: bool> {
         plan: Mutex<Plan>,
         applied: Mutex<Vec<Vec<String>>>,
+        report: Mutex<Option<Vec<Outcome>>>,
     }
 
     impl<const WHOLE: bool> Op<WHOLE> {
@@ -317,6 +359,7 @@ mod tests {
                     blocked: None,
                 }),
                 applied: Mutex::new(Vec::new()),
+                report: Mutex::new(None),
             }
         }
         fn applied(&self) -> Vec<Vec<String>> {
@@ -338,6 +381,9 @@ mod tests {
         async fn apply(&self, items: &[PlanItem]) -> Result<Vec<Outcome>> {
             let keys: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
             self.applied.lock().unwrap().push(keys.clone());
+            if let Some(report) = self.report.lock().unwrap().clone() {
+                return Ok(report);
+            }
             Ok(keys
                 .into_iter()
                 .map(|key| Outcome::Applied { key })
@@ -453,7 +499,7 @@ mod tests {
     async fn items_mode_applies_only_confirmed_keys_still_planned() {
         let op = Op::<false>::new(two());
         let args = ConfirmArgs {
-            items: vec!["b".into(), "gone".into(), "b".into()],
+            items: vec!["gone".into(), "b".into(), "gone".into(), "a".into()],
             ..Default::default()
         };
         let RunResult::Executed(out) = run(&op, Some(&admin()), &args, JsonAny::default())
@@ -462,12 +508,13 @@ mod tests {
         else {
             panic!("expected execute");
         };
-        assert_eq!(op.applied(), vec![vec!["b".to_string()]]);
+        assert_eq!(op.applied(), vec![vec!["b".to_string(), "a".to_string()]]);
         assert_eq!(
             out,
             vec![
-                Outcome::Applied { key: "b".into() },
                 Outcome::Changed { key: "gone".into() },
+                Outcome::Applied { key: "b".into() },
+                Outcome::Applied { key: "a".into() },
             ]
         );
     }
@@ -585,6 +632,62 @@ mod tests {
         c.key = Some("inner".into());
         let json = serde_json::to_string(&PlanItem::new("k", c)).unwrap();
         assert_eq!(json.matches("\"key\"").count(), 1, "{json}");
+    }
+
+    #[test]
+    fn plan_item_deserialized_key_is_the_outer_one() {
+        let item: PlanItem =
+            serde_json::from_value(serde_json::json!({"key": "k", "target": "t", "action": "a"}))
+                .unwrap();
+        assert_eq!(item.key(), "k");
+        assert_eq!(item.change().key, None);
+        let json = serde_json::to_string(&item).unwrap();
+        assert_eq!(json.matches("\"key\"").count(), 1, "{json}");
+    }
+
+    #[tokio::test]
+    async fn missing_outcome_becomes_not_done() {
+        let op = Op::<false>::new(two());
+        *op.report.lock().unwrap() = Some(vec![Outcome::Applied { key: "b".into() }]);
+        let args = ConfirmArgs {
+            items: vec!["a".into(), "b".into()],
+            ..Default::default()
+        };
+        let RunResult::Executed(out) = exec(&op, args).await.unwrap() else {
+            panic!("expected execute");
+        };
+        assert_eq!(
+            out,
+            vec![
+                Outcome::NotDone {
+                    key: "a".into(),
+                    reason: "no outcome reported".into(),
+                },
+                Outcome::Applied { key: "b".into() },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn outcome_for_unplanned_key_is_an_error() {
+        let op = Op::<false>::new(two());
+        *op.report.lock().unwrap() = Some(vec![Outcome::Applied { key: "zz".into() }]);
+        let args = ConfirmArgs {
+            items: vec!["a".into()],
+            ..Default::default()
+        };
+        let err = exec(&op, args).await.unwrap_err();
+        assert!(err.to_string().contains("unplanned key `zz`"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn blocked_dry_run_has_no_fingerprint_or_hint() {
+        let op = Op::<true>::new(two());
+        op.plan.lock().unwrap().blocked = Some("busy".into());
+        let plan = dry(&op).await;
+        assert_eq!(plan.blocked.as_deref(), Some("busy"));
+        assert!(plan.plan_fingerprint.is_none());
+        assert!(plan.how_to_execute.is_empty(), "{}", plan.how_to_execute);
     }
 
     #[tokio::test]
