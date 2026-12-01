@@ -27,17 +27,12 @@ pub struct Filter {
     pub uid: Option<u32>,
 }
 
-/// Every visible process matching `filter`; processes that exit mid-scan or that the kernel hides are skipped.
+/// Every visible process matching `filter`; any pid whose read fails (exited, hidden, or malformed) is skipped.
 pub fn list(filter: &Filter) -> io::Result<Vec<Process>> {
-    let mut heads = Vec::new();
-    for pid in platform::pids()? {
-        match platform::head(pid) {
-            Ok(Some(p)) => heads.push(p),
-            Ok(None) => {}
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
-            Err(e) => return Err(e),
-        }
-    }
+    let heads: Vec<Process> = platform::pids()?
+        .into_iter()
+        .filter_map(|pid| platform::head(pid).ok().flatten())
+        .collect();
     let parents: HashMap<u32, u32> = heads.iter().map(|p| (p.pid, p.ppid)).collect();
     let mut scratch = platform::Scratch::default();
     Ok(heads
@@ -55,7 +50,7 @@ pub fn list(filter: &Filter) -> io::Result<Vec<Process>> {
         .collect())
 }
 
-/// One process by pid, or `None` if it is gone (or the pid cannot exist on this OS).
+/// One process by pid, or `None` if it is gone, cannot exist on this OS, or (Linux) is a non-leader thread id.
 pub fn get(pid: u32) -> io::Result<Option<Process>> {
     let Some(mut p) = platform::head(pid)? else {
         return Ok(None);
@@ -267,29 +262,32 @@ mod platform {
             .collect())
     }
 
-    /// Everything but `args`.
+    /// Everything but `args`; `None` for a non-leader thread id, which `/proc/<tid>` also resolves.
     pub(super) fn head(pid: u32) -> io::Result<Option<Process>> {
         match read_head(pid) {
-            Ok(p) => Ok(Some(p)),
+            Ok(p) => Ok(p),
             Err(e) if super::vanished(&e) => Ok(None),
             Err(e) => Err(e),
         }
     }
 
-    fn read_head(pid: u32) -> io::Result<Process> {
+    fn read_head(pid: u32) -> io::Result<Option<Process>> {
         let bad = |what| io::Error::new(io::ErrorKind::InvalidData, format!("/proc/{pid}/{what}"));
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
         let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+        if status_field(&status, "Tgid:").ok_or_else(|| bad("status"))? != pid {
+            return Ok(None);
+        }
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
         let (name, ppid, ticks) = parse_stat(&stat).ok_or_else(|| bad("stat"))?;
-        let uid = parse_uid(&status).ok_or_else(|| bad("status"))?;
-        Ok(Process {
+        let uid = status_field(&status, "Uid:").ok_or_else(|| bad("status"))?;
+        Ok(Some(Process {
             pid,
             ppid,
             uid,
             name,
             args: Vec::new(),
             cpu_time: Some(ticks_to_duration(ticks)),
-        })
+        }))
     }
 
     pub(super) fn fill(p: &mut Process, _: &mut Scratch) {
@@ -307,11 +305,11 @@ mod platform {
             .collect()
     }
 
-    /// First `Uid:` field of `/proc/<pid>/status` (`real eff saved fs`).
-    fn parse_uid(status: &str) -> Option<u32> {
+    /// First value of a `/proc/<pid>/status` line; for `Uid:` that is the real uid.
+    fn status_field(status: &str, key: &str) -> Option<u32> {
         status
             .lines()
-            .find_map(|l| l.strip_prefix("Uid:"))?
+            .find_map(|l| l.strip_prefix(key))?
             .split_whitespace()
             .next()?
             .parse()
@@ -373,11 +371,14 @@ mod tests {
         let me = std::process::id();
         let uid = me_uid();
         // Until exec completes the child still carries this process's argv.
-        while get(child.id())
-            .ok()
-            .flatten()
-            .is_none_or(|p| p.args != ["sleep", "123456"])
-        {
+        loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                panic!("child exited before exec: {st}");
+            }
+            let p = get(child.id()).unwrap().expect("live child visible");
+            if p.args == ["sleep", "123456"] {
+                break;
+            }
             std::thread::yield_now();
         }
         let mine = list(&Filter {
