@@ -29,6 +29,31 @@ pub struct ExitStatus {
     pub success: bool,
     /// The exit code, or `None` if killed by a signal.
     pub code: Option<i32>,
+    /// The terminating signal on unix, if any.
+    pub signal: Option<i32>,
+}
+
+impl ExitStatus {
+    fn from_std(st: std::process::ExitStatus) -> Self {
+        #[cfg(unix)]
+        let signal = std::os::unix::process::ExitStatusExt::signal(&st);
+        #[cfg(not(unix))]
+        let signal = None;
+        Self {
+            success: st.success(),
+            code: st.code(),
+            signal,
+        }
+    }
+
+    /// `"exit 2"`, `"signal 9"`, or `"exit unknown"`.
+    pub fn exit_label(&self) -> String {
+        match (self.code, self.signal) {
+            (Some(code), _) => format!("exit {code}"),
+            (None, Some(sig)) => format!("signal {sig}"),
+            (None, None) => "exit unknown".to_string(),
+        }
+    }
 }
 
 /// A finished process's status plus captured output.
@@ -58,6 +83,115 @@ impl std::fmt::Display for ToolError {
 
 impl std::error::Error for ToolError {}
 
+/// Default wall-clock budget for [`Command::run`].
+pub const DEFAULT_RUN_TIMEOUT: Duration = Duration::from_secs(120);
+/// Default per-stream capture cap for [`Command::run`].
+pub const DEFAULT_CAPTURE_CAP: usize = 1024 * 1024;
+/// Longest output excerpt a [`RunError`] carries.
+pub const ERROR_EXCERPT_CAP: usize = 2048;
+
+/// A successful [`Command::run`]: status plus stdout/stderr, each cut at the
+/// capture cap.
+#[derive(Clone, Debug)]
+pub struct RunOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+
+impl RunOutput {
+    pub fn exit_label(&self) -> String {
+        self.status.exit_label()
+    }
+}
+
+/// Why a [`Command::run`] failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunFailure {
+    Spawn,
+    Timeout(Duration),
+    NonZero(i32),
+    Signal(i32),
+    Io,
+}
+
+/// A failed [`Command::run`]. `excerpt` is scrubbed and capped at
+/// [`ERROR_EXCERPT_CAP`].
+#[derive(Clone, Debug)]
+pub struct RunError {
+    pub tool: String,
+    pub failure: RunFailure,
+    pub excerpt: String,
+}
+
+impl RunError {
+    fn new(tool: String, failure: RunFailure, raw: &str) -> Self {
+        Self {
+            tool,
+            failure,
+            excerpt: excerpt(raw),
+        }
+    }
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.failure {
+            RunFailure::Spawn => write!(f, "{} failed to start", self.tool)?,
+            RunFailure::Timeout(t) => {
+                write!(f, "{} timed out after {t:?} and was killed", self.tool)?
+            }
+            RunFailure::NonZero(code) => write!(f, "{} (exit {code})", self.tool)?,
+            RunFailure::Signal(sig) => write!(f, "{} (signal {sig})", self.tool)?,
+            RunFailure::Io => write!(f, "{} I/O error", self.tool)?,
+        }
+        if !self.excerpt.is_empty() {
+            write!(f, ": {}", self.excerpt)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for RunError {}
+
+impl From<RunError> for ToolError {
+    fn from(e: RunError) -> Self {
+        let code = match e.failure {
+            RunFailure::NonZero(code) => Some(code),
+            _ => None,
+        };
+        let stderr = match e.failure {
+            RunFailure::NonZero(_) => e.excerpt,
+            _ => e.to_string(),
+        };
+        Self {
+            tool: e.tool,
+            code,
+            stderr,
+        }
+    }
+}
+
+fn excerpt(raw: &str) -> String {
+    let scrubbed = utils::scrub::redact_text(raw.trim());
+    if scrubbed.len() <= ERROR_EXCERPT_CAP {
+        return scrubbed;
+    }
+    let mut end = ERROR_EXCERPT_CAP;
+    while !scrubbed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &scrubbed[..end])
+}
+
+fn cut(mut buf: Vec<u8>, cap: usize) -> (Vec<u8>, bool) {
+    let truncated = buf.len() > cap;
+    buf.truncate(cap);
+    (buf, truncated)
+}
+
 /// A subprocess to run. Builder-style; the child is killed on drop so a dropped
 /// or timed-out command never leaks a process.
 pub struct Command {
@@ -69,6 +203,8 @@ pub struct Command {
     kill_on_exit: bool,
     stdin: Option<Vec<u8>>,
     drain_budget: Option<Duration>,
+    capture_cap: Option<usize>,
+    run_timeout: Option<Duration>,
 }
 
 impl Command {
@@ -85,6 +221,8 @@ impl Command {
             kill_on_exit: false,
             stdin: None,
             drain_budget: None,
+            capture_cap: None,
+            run_timeout: Some(DEFAULT_RUN_TIMEOUT),
         }
     }
 
@@ -119,6 +257,80 @@ impl Command {
     pub fn stdin_bytes(mut self, data: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(data.into());
         self
+    }
+
+    /// Bound [`run`](Self::run) by `budget` instead of [`DEFAULT_RUN_TIMEOUT`].
+    pub fn timeout(mut self, budget: Duration) -> Self {
+        self.run_timeout = Some(budget);
+        self
+    }
+
+    /// Let [`run`](Self::run) wait indefinitely.
+    pub fn no_timeout(mut self) -> Self {
+        self.run_timeout = None;
+        self
+    }
+
+    /// Keep at most `bytes` of each stream; the rest is drained and dropped.
+    pub fn capture_cap(mut self, bytes: usize) -> Self {
+        self.capture_cap = Some(bytes);
+        self
+    }
+
+    /// Run to completion with capped capture and the configured timeout. On
+    /// timeout the child's process group is SIGKILLed and reaped. Any non-zero
+    /// exit, signal, spawn or I/O failure is a [`RunError`] with a scrubbed
+    /// excerpt of stderr (stdout when stderr is empty).
+    pub async fn run(mut self) -> std::result::Result<RunOutput, RunError> {
+        let program = self.program.clone();
+        let cap = *self.capture_cap.get_or_insert(DEFAULT_CAPTURE_CAP);
+        let budget = self.run_timeout;
+        let cmd = self.kill_process_group_on_timeout();
+        let out = match budget {
+            Some(budget) => cmd.output_within(budget).await,
+            None => cmd.output().await.map(Some),
+        };
+        let out = match out {
+            Ok(Some(out)) => out,
+            Ok(None) => {
+                let budget = budget.expect("only a bounded run times out");
+                return Err(RunError::new(program, RunFailure::Timeout(budget), ""));
+            }
+            Err(e) => {
+                let failure = if e.get_ref().is_some_and(|i| i.is::<SpawnFailed>()) {
+                    RunFailure::Spawn
+                } else {
+                    RunFailure::Io
+                };
+                return Err(RunError::new(program, failure, &e.to_string()));
+            }
+        };
+        let (stdout, stdout_truncated) = cut(out.stdout, cap);
+        let (stderr, stderr_truncated) = cut(out.stderr, cap);
+        if out.status.success {
+            return Ok(RunOutput {
+                status: out.status,
+                stdout,
+                stderr,
+                stdout_truncated,
+                stderr_truncated,
+            });
+        }
+        let failure = match (out.status.code, out.status.signal) {
+            (Some(code), _) => RunFailure::NonZero(code),
+            (None, Some(sig)) => RunFailure::Signal(sig),
+            (None, None) => RunFailure::Io,
+        };
+        let detail = if stderr.iter().all(u8::is_ascii_whitespace) {
+            &stdout
+        } else {
+            &stderr
+        };
+        Err(RunError::new(
+            program,
+            failure,
+            &String::from_utf8_lossy(detail),
+        ))
     }
 
     /// Run to completion and return captured stdout bytes on success, or a
@@ -240,10 +452,7 @@ impl Command {
                 writer_result(writer, &mut cancel).await?;
                 guard.disarm();
                 let st = child.wait().await?;
-                Ok(Some(ExitStatus {
-                    success: st.success(),
-                    code: st.code(),
-                }))
+                Ok(Some(ExitStatus::from_std(st)))
             }
             None => {
                 guard.kill_on_timeout(&mut child);
@@ -293,6 +502,7 @@ impl Command {
             stderr,
             out_buf.clone(),
             err_buf.clone(),
+            self.capture_cap,
         )));
         let mut cancel = std::pin::pin!(cancel);
         let finished = tokio::select! {
@@ -331,10 +541,7 @@ impl Command {
         }
         let status = child.wait().await?;
         guard.disarm();
-        let status = ExitStatus {
-            success: status.success(),
-            code: status.code(),
-        };
+        let status = ExitStatus::from_std(status);
         if !eof {
             let held = PipeHeldOpen::new(status);
             let held = match self.drain_budget {
@@ -539,6 +746,23 @@ fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::C
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cmd.spawn()
+        .map_err(|e| std::io::Error::new(e.kind(), SpawnFailed(e)))
+}
+
+// Tags a launch failure so [`Command::run`] can tell it from a later I/O error.
+#[derive(Debug)]
+struct SpawnFailed(std::io::Error);
+
+impl std::fmt::Display for SpawnFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for SpawnFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
 }
 
 type SharedBuf = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
@@ -553,25 +777,38 @@ async fn read_pipes(
     stderr: tokio::process::ChildStderr,
     out: SharedBuf,
     err: SharedBuf,
+    cap: Option<usize>,
 ) -> std::io::Result<()> {
-    let (o, e) = tokio::join!(read_pipe(stdout, out), read_pipe(stderr, err));
+    let (o, e) = tokio::join!(
+        read_pipe_capped(stdout, out, cap),
+        read_pipe_capped(stderr, err, cap)
+    );
     o?;
     e
 }
 
-async fn read_pipe(
+#[cfg(test)]
+async fn read_pipe(pipe: impl tokio::io::AsyncRead + Unpin, buf: SharedBuf) -> std::io::Result<()> {
+    read_pipe_capped(pipe, buf, None).await
+}
+
+// Keeps at most `cap + 1` bytes so callers can detect truncation, but drains the
+// pipe to EOF so a chatty child never blocks on a full pipe.
+async fn read_pipe_capped(
     mut pipe: impl tokio::io::AsyncRead + Unpin,
     buf: SharedBuf,
+    cap: Option<usize>,
 ) -> std::io::Result<()> {
+    let keep = cap.map_or(usize::MAX, |c| c.saturating_add(1));
     let mut chunk = [0u8; 8192];
     loop {
         let n = tokio::io::AsyncReadExt::read(&mut pipe, &mut chunk).await?;
         if n == 0 {
             return Ok(());
         }
-        buf.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend_from_slice(&chunk[..n]);
+        let mut buf = buf.lock().unwrap_or_else(|e| e.into_inner());
+        let room = keep.saturating_sub(buf.len()).min(n);
+        buf.extend_from_slice(&chunk[..room]);
     }
 }
 
@@ -822,6 +1059,101 @@ mod tests {
             .expect_err("expected launch failure");
         assert_eq!(err.tool, "definitely-not-a-real-binary-xyz");
         assert_eq!(err.code, None);
+    }
+
+    #[tokio::test]
+    async fn run_caps_capture_and_flags_truncation() {
+        let out = Command::new("sh")
+            .args(["-c", "head -c 100000 /dev/zero"])
+            .capture_cap(10)
+            .run()
+            .await
+            .expect("run head");
+        assert_eq!(out.stdout.len(), 10);
+        assert!(out.stdout_truncated);
+        assert!(!out.stderr_truncated);
+        assert_eq!(out.exit_label(), "exit 0");
+    }
+
+    #[tokio::test]
+    async fn run_non_zero_exit_is_labelled() {
+        let err = Command::new("sh")
+            .args(["-c", "echo boom >&2; exit 2"])
+            .run()
+            .await
+            .expect_err("expected non-zero exit");
+        assert_eq!(err.failure, RunFailure::NonZero(2));
+        assert_eq!(err.excerpt, "boom");
+        assert_eq!(err.to_string(), "sh (exit 2): boom");
+        let tool: ToolError = err.into();
+        assert_eq!(tool.code, Some(2));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_signal_is_labelled() {
+        let err = Command::new("sh")
+            .args(["-c", "kill -9 $$"])
+            .run()
+            .await
+            .expect_err("expected signal");
+        assert_eq!(err.failure, RunFailure::Signal(9));
+        assert_eq!(err.to_string(), "sh (signal 9)");
+        let status = ExitStatus {
+            success: false,
+            code: None,
+            signal: Some(9),
+        };
+        assert_eq!(status.exit_label(), "signal 9");
+    }
+
+    #[tokio::test]
+    async fn run_scrubs_secrets_in_stderr() {
+        let err = Command::new("sh")
+            .args([
+                "-c",
+                "echo 'Authorization: Bearer abcdef0123456789secret' >&2; exit 1",
+            ])
+            .run()
+            .await
+            .expect_err("expected non-zero exit");
+        assert!(!err.excerpt.contains("abcdef0123456789secret"), "{err}");
+        assert!(!err.to_string().contains("abcdef0123456789secret"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn run_caps_the_error_excerpt() {
+        let err = Command::new("sh")
+            .args(["-c", "head -c 10000 /dev/zero | tr '\\0' x >&2; exit 1"])
+            .run()
+            .await
+            .expect_err("expected non-zero exit");
+        assert_eq!(err.excerpt.chars().count(), ERROR_EXCERPT_CAP + 1);
+    }
+
+    #[tokio::test]
+    async fn run_spawn_failure_is_typed() {
+        let err = Command::new("definitely-not-a-real-binary-xyz")
+            .run()
+            .await
+            .expect_err("expected launch failure");
+        assert_eq!(err.failure, RunFailure::Spawn);
+        assert_eq!(err.tool, "definitely-not-a-real-binary-xyz");
+    }
+
+    /// Paused clock: the pending blocking pid read inhibits auto-advance, so the
+    /// budget only elapses once the child reported its pid.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn run_timeout_kills_and_reaps_the_child() {
+        let dir = HolderDir::new("runtimeout");
+        let cmd = dir
+            .command("echo $$ >&4; exec 4>&-; exec sleep 1000")
+            .timeout(Duration::from_millis(10));
+        let (res, pid) = tokio::join!(cmd.run(), dir.pid());
+        let err = res.expect_err("expected timeout");
+        assert_eq!(err.failure, RunFailure::Timeout(Duration::from_millis(10)));
+        assert!(!process_alive(pid), "timed-out child {pid} still alive");
     }
 
     #[tokio::test]
@@ -1530,6 +1862,7 @@ mod tests {
         let err = std::io::Error::other(PipeHeldOpen::new(ExitStatus {
             success: false,
             code: Some(7),
+            signal: None,
         }));
         let held = err
             .get_ref()
@@ -1545,6 +1878,7 @@ mod tests {
         let err = PipeHeldOpen::new(ExitStatus {
             success: true,
             code: Some(0),
+            signal: None,
         })
         .with_drain_budget(Duration::from_secs(5));
         assert!(
