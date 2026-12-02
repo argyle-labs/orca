@@ -1624,9 +1624,7 @@ mod tests {
         let admin_tool = dispatch::names()
             .into_iter()
             .find(|n| dispatch::tool_roles::required_role(n) == "admin");
-        let Some(tool) = admin_tool else {
-            return; // no admin-gated tool in this build — nothing to assert
-        };
+        let tool = admin_tool.expect("an admin-gated tool is registered");
         let req = json!({
             "jsonrpc": "2.0", "id": 9, "method": "tools/call",
             "params": { "name": tool, "arguments": {} }
@@ -1653,12 +1651,10 @@ mod tests {
     async fn handle_jsonrpc_tools_call_unknown_matches_forbidden_below_admin() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let Some(admin_tool) = dispatch::names()
+        let admin_tool = dispatch::names()
             .into_iter()
             .find(|n| dispatch::tool_roles::required_role(n) == "admin")
-        else {
-            return;
-        };
+            .expect("an admin-gated tool is registered");
         let mut seen = Vec::new();
         for tool in [admin_tool, "nope_not_a_tool.x"] {
             let req = json!({
