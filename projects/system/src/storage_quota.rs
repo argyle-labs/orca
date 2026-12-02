@@ -84,7 +84,8 @@ pub struct QuotaConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     /// Directories every root must resolve strictly inside. `/`, `$HOME`, its
-    /// ancestors and system directories are refused.
+    /// ancestors and system directories are refused. The most specific scope
+    /// that sets bases replaces every broader scope's bases.
     #[arg(long)]
     pub bases: Vec<String>,
     /// Minimum free space per volume, percent of its size. Default 15, max 90.
@@ -154,9 +155,6 @@ pub struct ClassBudget {
     /// Items untouched for longer than this are deleted whatever the class uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_age_secs: Option<u64>,
-    /// Member id this budget applies to; absent applies to every member.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member: Option<String>,
 }
 
 fn parse_budget(s: &str) -> Result<ClassBudget, String> {
@@ -223,10 +221,6 @@ struct Scan {
     classes: Vec<ClassScan>,
     units: Vec<Unit>,
     volumes: HashMap<String, Volume>,
-}
-
-fn applies_to(member: Option<&str>, local: &str) -> bool {
-    member.is_none_or(|m| m == local)
 }
 
 fn temp_roots() -> Vec<PathBuf> {
@@ -650,7 +644,7 @@ struct Pending {
     class: PathClass,
 }
 
-fn scan(cfg: &QuotaConfig, local: &str, home: Option<&Path>, probe_locks: bool) -> Scan {
+fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
     let (bases, refused_bases) = resolve_bases(&cfg.bases, home);
     let table = volume_table();
     let mut out = Scan {
@@ -659,11 +653,7 @@ fn scan(cfg: &QuotaConfig, local: &str, home: Option<&Path>, probe_locks: bool) 
     };
     let mut seen = HashSet::new();
     let mut pending: Vec<Pending> = Vec::new();
-    for b in cfg
-        .budgets
-        .iter()
-        .filter(|b| applies_to(b.member.as_deref(), local))
-    {
+    for b in &cfg.budgets {
         let (roots, refused) = resolve_roots(b.class, &b.roots, &bases, home);
         let class_idx = out.classes.len();
         for root in &roots {
@@ -1265,12 +1255,59 @@ impl Scope {
     }
 }
 
-fn parse_stored(scope: &str, raw: &str) -> anyhow::Result<QuotaConfig> {
-    serde_json::from_str(raw).map_err(|e| {
+fn parse_stored(scope: &str, raw: &str, local: &str) -> anyhow::Result<QuotaConfig> {
+    let invalid = |e: serde_json::Error| {
         anyhow::anyhow!(
             "stored storage quota config for {scope} is invalid ({e}); rewrite it with storage.quota.config.upsert"
         )
-    })
+    };
+    let mut cfg: QuotaConfig = serde_json::from_str(raw).map_err(invalid)?;
+    let legacy: LegacyBudgetMembers = serde_json::from_str(raw).map_err(invalid)?;
+    drop_legacy_budget_members(&mut cfg, &legacy, scope, local);
+    Ok(cfg)
+}
+
+/// The `member` field budgets carried before member scoping moved to the
+/// `member:<id>` layer, read in step with `QuotaConfig::budgets`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct LegacyBudgetMembers {
+    budgets: Vec<LegacyBudgetMember>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct LegacyBudgetMember {
+    member: Option<String>,
+}
+
+/// Ignoring the field would widen such a budget to every member, so a budget
+/// naming another member is discarded; one naming this member applies as if it
+/// sat in the `member:<id>` layer. Either way a warning asks for a rewrite.
+fn drop_legacy_budget_members(
+    cfg: &mut QuotaConfig,
+    legacy: &LegacyBudgetMembers,
+    scope: &str,
+    local: &str,
+) {
+    let members: Vec<Option<&str>> = legacy.budgets.iter().map(|b| b.member.as_deref()).collect();
+    if members.iter().all(Option::is_none) {
+        return;
+    }
+    let mut idx = 0;
+    cfg.budgets.retain(|_| {
+        let keep = members
+            .get(idx)
+            .copied()
+            .flatten()
+            .is_none_or(|m| m == local);
+        idx += 1;
+        keep
+    });
+    tracing::warn!(
+        scope,
+        "storage quota budgets carry the removed `member` field; rewrite the row with storage.quota.config.upsert, using scope member:<id> for member-specific budgets"
+    );
 }
 
 /// Only rows this member wrote through the admin-gated upsert count: replicas carry a
@@ -1354,7 +1391,6 @@ fn ci_runner_default(paths: &RunnerPaths) -> QuotaConfig {
         budget_bytes,
         roots: roots.iter().map(|r| r.to_string()).collect(),
         max_age_secs: Some(max_age_days * DAY_SECS),
-        member: None,
     };
     let mut bases = Vec::new();
     let mut budgets = Vec::new();
@@ -1405,7 +1441,6 @@ fn legacy_runner_cache_layer(dir: &str, cap_gb: u64) -> QuotaConfig {
             budget_bytes: cap_gb.saturating_mul(GIB),
             roots: vec![dir.display().to_string()],
             max_age_secs: None,
-            member: None,
         }],
         ..QuotaConfig::default()
     }
@@ -1421,12 +1456,12 @@ fn layers_for(
     let mut layers = Vec::new();
     let fleet = Scope::Fleet.token();
     if let Some(raw) = stored.get(&fleet) {
-        layers.push((fleet.clone(), parse_stored(&fleet, raw)?));
+        layers.push((fleet.clone(), parse_stored(&fleet, raw, local)?));
     }
     for class in classes {
         let token = Scope::Class(class.clone()).token();
         match stored.get(&token) {
-            Some(raw) => layers.push((token.clone(), parse_stored(&token, raw)?)),
+            Some(raw) => layers.push((token.clone(), parse_stored(&token, raw, local)?)),
             None if class == CI_RUNNER_CLASS => layers.push((
                 format!("{token} (default)"),
                 ci_runner_default(&RunnerPaths::local()),
@@ -1442,8 +1477,11 @@ fn layers_for(
     }
     let member = Scope::Member(local.to_string()).token();
     match (stored.get(&member), legacy) {
-        (Some(raw), _) => layers.push((member.clone(), parse_stored(&member, raw)?)),
-        (None, Some(raw)) => layers.push((CONFIG_KEY.to_string(), parse_stored(CONFIG_KEY, raw)?)),
+        (Some(raw), _) => layers.push((member.clone(), parse_stored(&member, raw, local)?)),
+        (None, Some(raw)) => layers.push((
+            CONFIG_KEY.to_string(),
+            parse_stored(CONFIG_KEY, raw, local)?,
+        )),
         (None, None) => {}
     }
     Ok(layers)
@@ -1454,10 +1492,8 @@ fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
     let mut acc = iter.next()?.clone();
     for l in iter {
         acc.enabled = l.enabled.or(acc.enabled);
-        for b in &l.bases {
-            if !acc.bases.contains(b) {
-                acc.bases.push(b.clone());
-            }
+        if !l.bases.is_empty() {
+            acc.bases = l.bases.clone();
         }
         acc.floor_pct = l.floor_pct.or(acc.floor_pct);
         acc.floor_min_age_secs = l.floor_min_age_secs.or(acc.floor_min_age_secs);
@@ -1686,10 +1722,9 @@ async fn storage_quota_list(
         return Ok(hit);
     }
     let generation = LIST_GENERATION.load(Ordering::SeqCst);
-    let local = crate::host_identity::machine_id().to_string();
     let home = home_dir();
     let out = tokio::task::spawn_blocking(move || {
-        let s = scan(&cfg, &local, home.as_deref(), false);
+        let s = scan(&cfg, home.as_deref(), false);
         report(&cfg, layers, ignored_layers, &s)
     })
     .await?;
@@ -1829,14 +1864,13 @@ async fn prune_dangling_images(
 
 async fn enforce_with(
     cfg: QuotaConfig,
-    local: String,
     home: Option<PathBuf>,
     dry_run: bool,
 ) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let _serial = ENFORCE_LOCK.lock().await;
     let limits = cfg.floor_limits();
     let (evictions, floor_shortfalls, refused_bases) = tokio::task::spawn_blocking(move || {
-        let s = scan(&cfg, &local, home.as_deref(), true);
+        let s = scan(&cfg, home.as_deref(), true);
         let plan = plan_evictions(&s, limits, now_unix());
         (
             apply(&s, &plan.evict, &plan.used_after, dry_run),
@@ -1870,10 +1904,9 @@ async fn enforce_with(
 }
 
 async fn enforce(cfg: QuotaConfig, dry_run: bool) -> anyhow::Result<StorageQuotaEnforceOutput> {
-    let local = crate::host_identity::machine_id().to_string();
     let keep = cfg.build_cache_keep_bytes;
     let dangling = cfg.prune_dangling_images.unwrap_or(false);
-    let mut out = enforce_with(cfg, local, home_dir(), dry_run).await?;
+    let mut out = enforce_with(cfg, home_dir(), dry_run).await?;
     if let Some(keep) = keep {
         out.build_cache =
             prune_build_caches(&containers::registered_adapters(), keep, dry_run).await;
@@ -2250,7 +2283,6 @@ mod tests {
                 budget_bytes: budget,
                 roots,
                 max_age_secs: None,
-                member: None,
             }],
             ..QuotaConfig::default()
         }
@@ -2331,7 +2363,7 @@ mod tests {
             u64::MAX,
             vec![format!("{}/*/target", base.display())],
         );
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let r = report(&c, Vec::new(), Vec::new(), &s);
         assert_eq!(r.classes.len(), 1);
         assert_eq!(s.units.len(), 3);
@@ -2349,11 +2381,11 @@ mod tests {
             0,
             vec![target.display().to_string()],
         );
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let one = s.units[0].bytes;
         let mut c2 = c.clone();
         c2.budgets[0].budget_bytes = one * 2;
-        let s2 = scan(&c2, "m", None, true);
+        let s2 = scan(&c2, None, true);
         let ev = apply(
             &s2,
             &plan_evictions(&s2, OPEN, 0).evict,
@@ -2380,7 +2412,7 @@ mod tests {
             0,
             vec![target.display().to_string()],
         );
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 0).evict;
         let ev = apply(&s, &plan, &HashMap::new(), true);
         assert!(ev.iter().all(|e| e.outcome == EvictionOutcome::Planned));
@@ -2496,7 +2528,7 @@ mod tests {
             0,
             vec![base.join("vm/disk.img").display().to_string()],
         );
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         assert!(report(&c, Vec::new(), Vec::new(), &s).classes[0].over_budget);
         assert!(
             plan_evictions(
@@ -2556,11 +2588,10 @@ mod tests {
                 budget_bytes: 0,
                 roots: vec![home.join("Documents").display().to_string()],
                 max_age_secs: None,
-                member: None,
             }],
             ..QuotaConfig::default()
         };
-        let s = scan(&c, "m", Some(&home), true);
+        let s = scan(&c, Some(&home), true);
         assert_eq!(s.refused_bases.len(), 5);
         assert!(s.classes[0].roots.is_empty());
         assert_eq!(
@@ -2639,7 +2670,7 @@ mod tests {
         let (_d, base) = tmp_base();
         let mut c = cfg(&base, PathClass::Tmp, 0, vec![]);
         c.bases.push("/etc".to_string());
-        let out = enforce_with(c, "m".to_string(), None, true).await.unwrap();
+        let out = enforce_with(c, None, true).await.unwrap();
         assert_eq!(out.refused_bases.len(), 1);
         assert_eq!(out.refused_bases[0].path, "/etc");
     }
@@ -2668,21 +2699,6 @@ mod tests {
     }
 
     #[test]
-    fn member_scoped_budget_applies_only_to_its_member() {
-        let (_d, base) = tmp_base();
-        let target = target_with_profiles(&base);
-        let mut c = cfg(
-            &base,
-            PathClass::CargoTarget,
-            0,
-            vec![target.display().to_string()],
-        );
-        c.budgets[0].member = Some("other".into());
-        assert!(scan(&c, "m", None, true).classes.is_empty());
-        assert_eq!(scan(&c, "other", None, true).classes.len(), 1);
-    }
-
-    #[test]
     fn held_cargo_lock_skips_unit() {
         let (_d, base) = tmp_base();
         let target = target_with_profiles(&base);
@@ -2696,7 +2712,7 @@ mod tests {
         );
         let holder = File::open(&lock_path).unwrap();
         holder.lock().unwrap();
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let ev = apply(
             &s,
             &plan_evictions(&s, OPEN, 0).evict,
@@ -2705,7 +2721,7 @@ mod tests {
         );
         assert_eq!(names(&ev), vec!["prepush", "debug"]);
         assert!(target.join("release").exists());
-        assert!(!scan(&c, "m", None, false).units.iter().any(|u| u.locked));
+        assert!(!scan(&c, None, false).units.iter().any(|u| u.locked));
         drop(holder);
     }
 
@@ -2722,7 +2738,7 @@ mod tests {
             0,
             vec![root.display().to_string()],
         );
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 0).evict;
         let holder = File::open(root.join("slot1/.lock")).unwrap();
         holder.lock().unwrap();
@@ -2743,7 +2759,7 @@ mod tests {
         std::os::unix::fs::symlink(base.join("keep"), root.join("link")).unwrap();
         std::os::unix::fs::symlink(base.join("keep"), root.join("old/inner")).unwrap();
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let ev = apply(
             &s,
             &plan_evictions(&s, OPEN, 0).evict,
@@ -2764,7 +2780,7 @@ mod tests {
         opted_in(&root);
         write(&root.join("old/file"), 1024);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 0).evict;
 
         std::fs::rename(&root, base.join("moved")).unwrap();
@@ -2788,7 +2804,7 @@ mod tests {
         opted_in(&root);
         write(&root.join("old/file"), 1024);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 0).evict;
         std::fs::remove_dir_all(root.join("old")).unwrap();
         std::os::unix::fs::symlink(base.join("elsewhere"), root.join("old")).unwrap();
@@ -2806,7 +2822,7 @@ mod tests {
         write(&root.join("old/file"), 1024);
         set_mtime(&root.join("old"), 1_000);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         std::fs::remove_dir_all(root.join("old")).unwrap();
         write(&root.join("old/new"), 10);
         let ev = apply(&s, &[0], &HashMap::from([(0, 2_000)]), false);
@@ -2822,7 +2838,7 @@ mod tests {
         set_mtime(&root.join("old/sub"), 1_000);
         set_mtime(&root.join("old"), 1_000);
         let c = cfg(base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         assert_eq!(s.units[0].newest_unix, 1_000);
         (root, s)
     }
@@ -2893,8 +2909,8 @@ mod tests {
             vec![target.display().to_string()],
         );
         let (a, b) = tokio::join!(
-            enforce_with(c.clone(), "m".into(), None, false),
-            enforce_with(c.clone(), "m".into(), None, false),
+            enforce_with(c.clone(), None, false),
+            enforce_with(c.clone(), None, false),
         );
         let all: Vec<Eviction> = a
             .unwrap()
@@ -2933,7 +2949,7 @@ mod tests {
         deep_tree(&root.join("deep"), 520);
         deep_tree(&root.join("ok"), 60);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let ev = apply(
             &s,
             &plan_evictions(&s, OPEN, 0).evict,
@@ -2974,7 +2990,7 @@ mod tests {
             0,
             vec![target.display().to_string()],
         );
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         assert!(s.units.iter().all(|u| !u.locked));
         let ev = apply(
             &s,
@@ -2998,7 +3014,7 @@ mod tests {
         write(&root.join("item/a"), 64 * 1024);
         write(&root.join("item/z/f"), 10);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         fd_remove::FAIL_UNLINK.with(|f| *f.borrow_mut() = Some(c"f".to_owned()));
         let ev = apply(
             &s,
@@ -3076,7 +3092,7 @@ mod tests {
             vec![target.display().to_string()],
         );
         c.budgets[0].max_age_secs = Some(1_000);
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 3_500);
         let ev = apply(&s, &plan.evict, &plan.used_after, true);
         assert_eq!(names(&ev), vec!["release", "prepush"]);
@@ -3107,7 +3123,7 @@ mod tests {
         c.budgets[0].max_age_secs = Some(1);
         let holder = File::open(&lock_path).unwrap();
         holder.lock().unwrap();
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 10_000);
         let ev = apply(&s, &plan.evict, &plan.used_after, false);
         assert_eq!(names(&ev), vec!["prepush", "debug"]);
@@ -3134,7 +3150,7 @@ mod tests {
             vec![root.display().to_string()],
         );
         c.budgets[0].max_age_secs = Some(1);
-        let s = scan(&c, "m", None, true);
+        let s = scan(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 10_000);
         let ev = apply(&s, &plan.evict, &plan.used_after, false);
         assert_eq!(names(&ev), vec!["0"]);
@@ -3156,7 +3172,7 @@ mod tests {
                 base.join("other").display().to_string(),
             ],
         );
-        let s = scan(&c, "m", None, false);
+        let s = scan(&c, None, false);
         assert_eq!(s.classes[0].roots, vec![base.join("sccache")]);
         assert_eq!(s.classes[0].refused.len(), 1);
     }
@@ -3168,7 +3184,7 @@ mod tests {
             0,
             vec![root.display().to_string()],
         );
-        let s = scan(&c, "m", None, false);
+        let s = scan(&c, None, false);
         (s.classes[0].roots.clone(), s.classes[0].refused.len())
     }
 
@@ -3226,7 +3242,6 @@ mod tests {
             budget_bytes: bytes,
             roots: vec!["~/x".into()],
             max_age_secs: None,
-            member: None,
         }
     }
 
@@ -3262,7 +3277,7 @@ mod tests {
         assert_eq!(names, vec!["fleet", "member:m"]);
         let c = merge_layers(&layers).unwrap();
         assert!(c.enabled());
-        assert_eq!(c.bases, vec!["~/a".to_string(), "~/b".to_string()]);
+        assert_eq!(c.bases, vec!["~/b".to_string()]);
         assert_eq!(c.floor_pct, Some(20));
         assert_eq!(c.floor_max_units, Some(5));
         let mut b: Vec<(PathClass, u64)> = c
@@ -3272,6 +3287,46 @@ mod tests {
             .collect();
         b.sort_by_key(|(_, n)| *n);
         assert_eq!(b, vec![(PathClass::Tmp, 2), (PathClass::CargoTarget, 9)]);
+    }
+
+    #[test]
+    fn bases_come_from_the_most_specific_layer_that_sets_them() {
+        let fleet = QuotaConfig {
+            bases: vec!["~/a".into(), "~/b".into()],
+            ..QuotaConfig::default()
+        };
+        let class = QuotaConfig {
+            floor_pct: Some(20),
+            ..QuotaConfig::default()
+        };
+        let member = QuotaConfig {
+            bases: vec!["~/a".into()],
+            ..QuotaConfig::default()
+        };
+        let st = stored(&[("fleet", &fleet), ("class:x", &class)]);
+        let classes = vec!["x".to_string()];
+        let c = merge_layers(&layers_for(&st, None, None, "m", &classes).unwrap()).unwrap();
+        assert_eq!(c.bases, vec!["~/a".to_string(), "~/b".to_string()]);
+        let st = stored(&[
+            ("fleet", &fleet),
+            ("class:x", &class),
+            ("member:m", &member),
+        ]);
+        let c = merge_layers(&layers_for(&st, None, None, "m", &classes).unwrap()).unwrap();
+        assert_eq!(c.bases, vec!["~/a".to_string()]);
+    }
+
+    #[test]
+    fn legacy_budget_member_applies_only_to_that_member() {
+        let raw = r#"{"bases":["~/x"],"budgets":[
+            {"class":"tmp","budgetBytes":1,"roots":["~/x/t"],"member":"m"},
+            {"class":"sccache","budgetBytes":1,"roots":["~/x/s"],"member":"other"},
+            {"class":"cargo-target","budgetBytes":1,"roots":["~/x/c"]}]}"#;
+        let st = HashMap::from([("fleet".to_string(), raw.to_string())]);
+        let c = merge_layers(&layers_for(&st, None, None, "m", &[]).unwrap()).unwrap();
+        let classes: Vec<PathClass> = c.budgets.iter().map(|b| b.class).collect();
+        assert_eq!(classes, vec![PathClass::Tmp, PathClass::CargoTarget]);
+        assert!(!serde_json::to_string(&c).unwrap().contains("member"));
     }
 
     #[test]
