@@ -16,6 +16,11 @@ pub const CONFIG_KEY: &str = "storage.quota.config";
 pub const CONFIG_NOUN: &str = "storage.quota";
 pub const CI_RUNNER_CLASS: &str = "ci-runner";
 pub const OPT_IN_MARKER: &str = ".orca-quota-ok";
+/// Settings rows from the retired maintenance runner-cache trim. Read only as a
+/// migration alias: a host that set them gets an equivalent `ci-cache` budget.
+const LEGACY_RUNNER_CACHE_DIR_KEY: &str = "ci.runner.cache.dir";
+const LEGACY_RUNNER_CACHE_CAP_KEY: &str = "ci.runner.cache.cap_gb";
+const LEGACY_RUNNER_CACHE_DEFAULT_CAP_GB: u64 = 10;
 const DEFAULT_FLOOR_PCT: u8 = 15;
 const MAX_FLOOR_PCT: u8 = 90;
 const DEFAULT_FLOOR_MIN_AGE_SECS: u64 = 6 * 3600;
@@ -137,10 +142,10 @@ impl QuotaConfig {
 pub struct ClassBudget {
     pub class: PathClass,
     pub budget_bytes: u64,
-    /// Paths or globs (`~` expanded), e.g. `~/code/*/target`. A `cargo-target` root
-    /// needs `CACHEDIR.TAG` or `.rustc_info.json`; a `sccache` root must be named
-    /// `sccache` or `Mozilla.sccache` and hold only sccache's disk layout; `ci-cache` and `tmp` roots need an
-    /// `.orca-quota-ok` marker file.
+    /// Paths or globs (`~` expanded), e.g. `~/code/*/target`. A `cargo-target`
+    /// root needs `CACHEDIR.TAG` or `.rustc_info.json`; a `sccache` root must be
+    /// named `sccache` or `Mozilla.sccache` and hold only sccache's disk layout;
+    /// `ci-cache` and `tmp` roots need an `.orca-quota-ok` marker file.
     pub roots: Vec<String>,
     /// Items untouched for longer than this are deleted whatever the class uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1378,9 +1383,33 @@ fn ci_runner_default(paths: &RunnerPaths) -> QuotaConfig {
     }
 }
 
+/// `ci-cache` layer for a `ci.runner.cache.dir` row. LRU by size only, never by
+/// age: act_runner's live `bolt.db` sits in that dir. The root still needs the
+/// opt-in marker and a non-refused base, like any `ci-cache` root.
+fn legacy_runner_cache_layer(dir: &str, cap_gb: u64) -> QuotaConfig {
+    let dir = Path::new(dir);
+    QuotaConfig {
+        enabled: Some(true),
+        bases: dir
+            .parent()
+            .map(|p| p.display().to_string())
+            .into_iter()
+            .collect(),
+        budgets: vec![ClassBudget {
+            class: PathClass::CiCache,
+            budget_bytes: cap_gb.saturating_mul(GIB),
+            roots: vec![dir.display().to_string()],
+            max_age_secs: None,
+            member: None,
+        }],
+        ..QuotaConfig::default()
+    }
+}
+
 fn layers_for(
     stored: &HashMap<String, String>,
     legacy: Option<&str>,
+    runner_cache: Option<(&str, u64)>,
     local: &str,
     classes: &[String],
 ) -> anyhow::Result<Vec<(String, QuotaConfig)>> {
@@ -1399,6 +1428,12 @@ fn layers_for(
             )),
             None => {}
         }
+    }
+    if let Some((dir, cap_gb)) = runner_cache {
+        layers.push((
+            LEGACY_RUNNER_CACHE_DIR_KEY.to_string(),
+            legacy_runner_cache_layer(dir, cap_gb),
+        ));
     }
     let member = Scope::Member(local.to_string()).token();
     match (stored.get(&member), legacy) {
@@ -1449,11 +1484,18 @@ const LOCAL_WRITER: &str = "cli";
 fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
     let local = crate::host_identity::machine_id().to_string();
     let classes = member_classes(files::ops::orca_home().as_deref());
-    let (stored, ignored, legacy) = db::pool::with_pooled_or_open(|conn| {
-        let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
-        let (stored, ignored) = trusted_by_name(rows, &local, |w| writer_is_admin(conn, w));
-        Ok((stored, ignored, db::settings::get(conn, CONFIG_KEY)?))
-    })?;
+    let (stored, ignored, legacy, runner_dir, runner_cap) =
+        db::pool::with_pooled_or_open(|conn| {
+            let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
+            let (stored, ignored) = trusted_by_name(rows, &local, |w| writer_is_admin(conn, w));
+            Ok((
+                stored,
+                ignored,
+                db::settings::get(conn, CONFIG_KEY)?,
+                db::settings::get(conn, LEGACY_RUNNER_CACHE_DIR_KEY)?,
+                db::settings::get(conn, LEGACY_RUNNER_CACHE_CAP_KEY)?,
+            ))
+        })?;
     if !ignored.is_empty() {
         tracing::warn!(
             ?ignored,
@@ -1461,7 +1503,14 @@ fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
         );
     }
     let legacy = legacy.filter(|s| !s.trim().is_empty());
-    let layers = layers_for(&stored, legacy.as_deref(), &local, &classes)?;
+    let runner_dir = runner_dir
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty());
+    let runner_cap = runner_cap
+        .and_then(|c| c.trim().parse().ok())
+        .unwrap_or(LEGACY_RUNNER_CACHE_DEFAULT_CAP_GB);
+    let runner_cache = runner_dir.as_deref().map(|d| (d, runner_cap));
+    let layers = layers_for(&stored, legacy.as_deref(), runner_cache, &local, &classes)?;
     let loaded = merge_layers(&layers).map(|config| Loaded {
         layers: layers.into_iter().map(|(n, _)| n).collect(),
         config,
@@ -1771,6 +1820,17 @@ async fn enforce(cfg: QuotaConfig, dry_run: bool) -> anyhow::Result<StorageQuota
     Ok(out)
 }
 
+fn enforce_title(out: &StorageQuotaEnforceOutput, host: &str) -> String {
+    if out.freed_bytes > 0 {
+        format!(
+            "storage quota janitor freed {} MiB on {host}",
+            out.freed_bytes / 1_048_576
+        )
+    } else {
+        format!("storage quota janitor needs attention on {host}")
+    }
+}
+
 async fn record(out: &StorageQuotaEnforceOutput) {
     for e in &out.evictions {
         let line = format!(
@@ -1884,10 +1944,7 @@ async fn record(out: &StorageQuotaEnforceOutput) {
     let event = Event::new(
         EventClass::Alert,
         severity,
-        format!(
-            "storage quota janitor freed {} MiB on {host}",
-            out.freed_bytes / 1_048_576
-        ),
+        enforce_title(out, &host),
         "storage.quota.enforce",
     )
     .with_host(host)
@@ -3098,7 +3155,7 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("fleet", &fleet), ("member:m", &member)]);
-        let layers = layers_for(&st, None, "m", &[]).unwrap();
+        let layers = layers_for(&st, None, None, "m", &[]).unwrap();
         let names: Vec<&str> = layers.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["fleet", "member:m"]);
         let c = merge_layers(&layers).unwrap();
@@ -3122,13 +3179,13 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("member:other", &other)]);
-        assert!(layers_for(&st, None, "m", &[]).unwrap().is_empty());
+        assert!(layers_for(&st, None, None, "m", &[]).unwrap().is_empty());
     }
 
     #[test]
     fn ci_runner_class_gets_the_default_until_a_class_row_exists() {
         let classes = vec![CI_RUNNER_CLASS.to_string()];
-        let layers = layers_for(&HashMap::new(), None, "m", &classes).unwrap();
+        let layers = layers_for(&HashMap::new(), None, None, "m", &classes).unwrap();
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].0, "class:ci-runner (default)");
         let c = merge_layers(&layers).unwrap();
@@ -3143,11 +3200,11 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("class:ci-runner", &custom)]);
-        let layers = layers_for(&st, None, "m", &classes).unwrap();
+        let layers = layers_for(&st, None, None, "m", &classes).unwrap();
         assert_eq!(layers[0].0, "class:ci-runner");
         assert!(!merge_layers(&layers).unwrap().enabled());
         assert!(
-            layers_for(&HashMap::new(), None, "m", &[])
+            layers_for(&HashMap::new(), None, None, "m", &[])
                 .unwrap()
                 .is_empty()
         );
@@ -3220,22 +3277,76 @@ mod tests {
             ..QuotaConfig::default()
         })
         .unwrap();
-        let layers = layers_for(&HashMap::new(), Some(&legacy), "m", &[]).unwrap();
+        let layers = layers_for(&HashMap::new(), Some(&legacy), None, "m", &[]).unwrap();
         assert_eq!(layers[0].0, CONFIG_KEY);
         let member = QuotaConfig {
             floor_pct: Some(44),
             ..QuotaConfig::default()
         };
         let st = stored(&[("member:m", &member)]);
-        let layers = layers_for(&st, Some(&legacy), "m", &[]).unwrap();
+        let layers = layers_for(&st, Some(&legacy), None, "m", &[]).unwrap();
         assert_eq!(layers.len(), 1);
         assert_eq!(merge_layers(&layers).unwrap().floor_pct, Some(44));
     }
 
     #[test]
+    fn legacy_runner_cache_dir_becomes_a_size_only_ci_cache_budget() {
+        let layers = layers_for(
+            &HashMap::new(),
+            None,
+            Some(("/srv/runner/actcache", 7)),
+            "m",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(layers[0].0, LEGACY_RUNNER_CACHE_DIR_KEY);
+        let c = merge_layers(&layers).unwrap();
+        assert!(c.enabled());
+        assert_eq!(c.bases, vec!["/srv/runner".to_string()]);
+        assert_eq!(c.budgets.len(), 1);
+        let b = &c.budgets[0];
+        assert_eq!(b.class, PathClass::CiCache);
+        assert_eq!(b.budget_bytes, 7 * GIB);
+        assert_eq!(b.roots, vec!["/srv/runner/actcache".to_string()]);
+        assert_eq!(b.max_age_secs, None);
+        assert!(
+            layers_for(&HashMap::new(), None, None, "m", &[])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn enforce_title_claims_freed_bytes_only_when_something_was_freed() {
+        let out = StorageQuotaEnforceOutput {
+            dry_run: false,
+            evictions: Vec::new(),
+            freed_bytes: 0,
+            floor_shortfalls: Vec::new(),
+            build_cache: Vec::new(),
+            refused_bases: vec![RefusedRoot {
+                path: "/etc".to_string(),
+                reason: "is or contains a system directory".to_string(),
+            }],
+        };
+        let title = enforce_title(&out, "h");
+        assert!(!title.contains("freed"), "{title}");
+        let freed = StorageQuotaEnforceOutput {
+            freed_bytes: 3 * 1_048_576,
+            ..out
+        };
+        assert_eq!(
+            enforce_title(&freed, "h"),
+            "storage quota janitor freed 3 MiB on h"
+        );
+    }
+
+    #[test]
     fn invalid_stored_layer_names_its_scope() {
         let st = HashMap::from([("fleet".to_string(), "{not json".to_string())]);
-        let err = layers_for(&st, None, "m", &[]).unwrap_err().to_string();
+        let err = layers_for(&st, None, None, "m", &[])
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("fleet"), "{err}");
     }
 
