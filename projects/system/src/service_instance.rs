@@ -20,13 +20,21 @@
 //! Secrets are NOT stored here. A token belongs in the secret store; this row
 //! carries only the non-secret descriptor.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
+use derive::orca_tool;
 use plugin_toolkit::endpoint_resource;
+use rusqlite::Connection;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::service_endpoint::Endpoint;
 
 /// One registered service instance. `routes` is supplied by the macro as the
 /// first-class ordered set — index 0 is primary — so nothing here is a scalar
 /// URL.
-#[endpoint_resource(plugin = "service.instance", lww = "updated_at")]
+#[endpoint_resource(plugin = "service.instance", lww = "updated_at", skip = "list, detail")]
 pub struct ServiceInstanceRow {
     /// `<backend>/<instance>` — e.g. `syncthing/willow`.
     pub name: String,
@@ -63,6 +71,117 @@ pub fn instances_of(provider: &str) -> Result<Vec<EndpointRow>> {
         .filter(|r| r.enabled)
         .filter(|r| split_key(&r.name).is_some_and(|(p, _)| p == provider))
         .collect())
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceInstanceView {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub runtime: String,
+    pub method: String,
+    pub routes: plugin_toolkit::route::Routes,
+    pub enabled: bool,
+    pub endpoints: Vec<Endpoint>,
+}
+
+fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
+    let ids: HashMap<String, String> = crate::service_endpoint::instances(conn)?
+        .into_iter()
+        .map(|i| (i.name, i.id))
+        .collect();
+    let mut endpoints: HashMap<String, Vec<Endpoint>> = HashMap::new();
+    for e in crate::service_endpoint::list(conn, None)? {
+        endpoints.entry(e.instance_id.clone()).or_default().push(e);
+    }
+    let mut out: Vec<ServiceInstanceView> = endpoint_db::list()?
+        .into_iter()
+        .map(|row| {
+            let id = ids.get(&row.name).cloned().unwrap_or_default();
+            ServiceInstanceView {
+                endpoints: endpoints.remove(&id).unwrap_or_default(),
+                id,
+                name: row.name,
+                host: row.host,
+                runtime: row.runtime,
+                method: row.method,
+                routes: row.routes,
+                enabled: row.enabled,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServiceInstanceListArgs {
+    /// Max instances to return this page (clamped to [1, 200]; default 50).
+    #[arg(long)]
+    pub limit: Option<u32>,
+    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
+    #[arg(long)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServiceInstanceListOutput {
+    pub endpoints: Vec<ServiceInstanceView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+}
+
+/// List registered service instances with their typed endpoints.
+#[orca_tool(domain = "service.instance", verb = "list")]
+async fn service_instance_list(
+    args: ServiceInstanceListArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<ServiceInstanceListOutput> {
+    let conn = db::open_default()?;
+    let params = contract::paging::PageParams {
+        limit: args.limit,
+        cursor: args.cursor,
+    };
+    let page = contract::paging::Page::from_slice(views(&conn)?, &params);
+    Ok(ServiceInstanceListOutput {
+        endpoints: page.items,
+        next_cursor: page.next_cursor,
+        total: page.total,
+    })
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceInstanceDetailArgs {
+    #[arg(long)]
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceInstanceDetailOutput {
+    pub endpoint: ServiceInstanceView,
+}
+
+/// Show one service instance with its typed endpoints.
+#[orca_tool(domain = "service.instance", verb = "detail")]
+async fn service_instance_detail(
+    args: ServiceInstanceDetailArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<ServiceInstanceDetailOutput> {
+    let conn = db::open_default()?;
+    let endpoint = views(&conn)?
+        .into_iter()
+        .find(|v| v.name == args.name)
+        .ok_or_else(|| {
+            plugin_toolkit::runtime::missing_row_error("service.instance", &args.name)
+        })?;
+    Ok(ServiceInstanceDetailOutput { endpoint })
 }
 
 #[cfg(test)]
