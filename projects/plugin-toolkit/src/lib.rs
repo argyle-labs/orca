@@ -539,6 +539,7 @@ pub use ::utils::roxmltree;
 /// log sink and `contract::plan`'s dry-run redactor use. A plugin rolling its
 /// own list is a list that drifts.
 pub use ::utils::scrub;
+pub use ::utils::scrub::{EXCERPT_CHARS, Scrubber, excerpt};
 /// Path slugs (`slug`, `slug_hex`) — see [`utils::slug`].
 pub use ::utils::slug;
 /// Unix-epoch millis wall clock (`now_millis_since_epoch`) — see [`utils::time`].
