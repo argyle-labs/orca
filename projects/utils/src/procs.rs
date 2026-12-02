@@ -34,7 +34,7 @@ pub fn list(filter: &Filter) -> io::Result<Vec<Process>> {
         .filter_map(|pid| platform::head(pid).ok().flatten())
         .collect();
     let parents: HashMap<u32, u32> = heads.iter().map(|p| (p.pid, p.ppid)).collect();
-    let mut scratch = platform::Scratch::default();
+    let mut scratch = platform::Scratch::new();
     Ok(heads
         .into_iter()
         .filter(|p| {
@@ -55,7 +55,7 @@ pub fn get(pid: u32) -> io::Result<Option<Process>> {
     let Some(mut p) = platform::head(pid)? else {
         return Ok(None);
     };
-    platform::fill(&mut p, &mut platform::Scratch::default());
+    platform::fill(&mut p, &mut platform::Scratch::new());
     Ok(Some(p))
 }
 
@@ -96,8 +96,13 @@ mod platform {
     }
 
     /// Reused KERN_PROCARGS2 buffer.
-    #[derive(Default)]
     pub(super) struct Scratch(Vec<u8>);
+
+    impl Scratch {
+        pub(super) fn new() -> Self {
+            Self(Vec::new())
+        }
+    }
 
     pub(super) fn pids() -> io::Result<Vec<u32>> {
         let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -253,8 +258,13 @@ mod platform {
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    #[derive(Default)]
     pub(super) struct Scratch;
+
+    impl Scratch {
+        pub(super) fn new() -> Self {
+            Self
+        }
+    }
 
     pub(super) fn pids() -> io::Result<Vec<u32>> {
         Ok(std::fs::read_dir("/proc")?
