@@ -547,6 +547,9 @@ pub use ::utils::slug;
 /// always available (pure std) so `db-incore` generated code can stamp it
 /// without the `tools`-gated `Timestamp`/`now` re-exports.
 pub use ::utils::time::now_millis_since_epoch;
+/// Symlink-refusing create-or-refresh of a file under a root — see [`utils::touch`].
+#[cfg(unix)]
+pub use ::utils::touch;
 /// URL percent-encoding + base/path `join` — see [`utils::url`].
 pub use ::utils::url;
 /// Version-string parsing and comparison — see [`utils::version`].
