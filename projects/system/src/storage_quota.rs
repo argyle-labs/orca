@@ -245,7 +245,7 @@ impl AllowedBases {
             .collect();
         Self {
             inside,
-            exact: runner_owned_dirs(home),
+            exact: runner_owned_dirs(files::ops::orca_home().as_deref()),
         }
     }
 
@@ -257,13 +257,16 @@ impl AllowedBases {
 
 /// Runner dirs from act_runner's config, only when this member carries the
 /// ci-runner class marker. The docker data root is never accepted by path.
-fn runner_owned_dirs(home: Option<&Path>) -> Vec<PathBuf> {
-    if !member_classes(home).iter().any(|c| c == CI_RUNNER_CLASS) {
+fn runner_owned_dirs(orca_home: Option<&Path>) -> Vec<PathBuf> {
+    if !member_classes(orca_home)
+        .iter()
+        .any(|c| c == CI_RUNNER_CLASS)
+    {
         return Vec::new();
     }
     let runner_home = crate::ci_runner::runner_home();
     let mut dirs = Vec::new();
-    for dir in crate::ci_runner::config_dirs(home) {
+    for dir in crate::ci_runner::config_dirs(orca_home) {
         if !dir.join(".runner").is_file() {
             continue;
         }
@@ -1257,7 +1260,38 @@ fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> bool {
             .is_some_and(|u| dispatch::tool_roles::satisfies(&u.role, "admin"))
 }
 
-fn ci_runner_default() -> QuotaConfig {
+/// Runner-owned build-cache dirs, derived from the runner's config and the CI
+/// actions' own paths.
+#[derive(Debug, Default)]
+struct RunnerPaths {
+    slot_root: Option<PathBuf>,
+    sccache: Option<PathBuf>,
+}
+
+impl RunnerPaths {
+    fn derive(orca_home: Option<&Path>, runner_home: Option<&Path>) -> Self {
+        let env = crate::ci_runner::config_dirs(orca_home)
+            .into_iter()
+            .find(|d| d.join(".runner").is_file())
+            .map(|d| {
+                let raw = std::fs::read_to_string(d.join("config.yaml")).unwrap_or_default();
+                crate::ci_runner::job_env(&raw, &d)
+            })
+            .unwrap_or_default();
+        Self {
+            slot_root: crate::ci_runner::slot_root(runner_home),
+            sccache: crate::ci_runner::sccache_dir(&env, runner_home),
+        }
+    }
+
+    /// On macOS the runner is the operator's own user, so `$HOME` is its home.
+    fn local() -> Self {
+        let runner_home = crate::ci_runner::runner_home().or_else(home_dir);
+        Self::derive(files::ops::orca_home().as_deref(), runner_home.as_deref())
+    }
+}
+
+fn ci_runner_default(paths: &RunnerPaths) -> QuotaConfig {
     let budget = |class, budget_bytes, max_age_days: u64, roots: &[&str]| ClassBudget {
         class,
         budget_bytes,
@@ -1265,36 +1299,32 @@ fn ci_runner_default() -> QuotaConfig {
         max_age_secs: Some(max_age_days * DAY_SECS),
         member: None,
     };
+    let mut bases = Vec::new();
+    let mut budgets = Vec::new();
+    if let Some(slot) = &paths.slot_root {
+        bases.push(slot.display().to_string());
+        let root = slot.join("*/*/*").display().to_string();
+        budgets.push(budget(
+            PathClass::CargoTarget,
+            60 * GIB,
+            7,
+            &[root.as_str()],
+        ));
+    }
+    if let Some(dir) = &paths.sccache
+        && let Some(parent) = dir.parent()
+    {
+        let parent = parent.display().to_string();
+        if !bases.contains(&parent) {
+            bases.push(parent);
+        }
+        let root = dir.display().to_string();
+        budgets.push(budget(PathClass::Sccache, 20 * GIB, 30, &[root.as_str()]));
+    }
     QuotaConfig {
         enabled: Some(true),
-        bases: vec![
-            "~/Library/Caches".to_string(),
-            "~/.cache".to_string(),
-            "~/code".to_string(),
-        ],
-        budgets: vec![
-            budget(
-                PathClass::CargoTarget,
-                60 * GIB,
-                7,
-                &[
-                    "~/Library/Caches/orca-ci/target/*/*/*",
-                    "~/.cache/orca-ci/target/*/*/*",
-                ],
-            ),
-            budget(
-                PathClass::CargoTarget,
-                60 * GIB,
-                14,
-                &["~/code/*/target", "~/code/*/*/target"],
-            ),
-            budget(
-                PathClass::Sccache,
-                20 * GIB,
-                30,
-                &["~/Library/Caches/Mozilla.sccache", "~/.cache/sccache"],
-            ),
-        ],
+        bases,
+        budgets,
         build_cache_keep_bytes: Some(20 * GIB),
         ..QuotaConfig::default()
     }
@@ -1315,9 +1345,10 @@ fn layers_for(
         let token = Scope::Class(class.clone()).token();
         match stored.get(&token) {
             Some(raw) => layers.push((token.clone(), parse_stored(&token, raw)?)),
-            None if class == CI_RUNNER_CLASS => {
-                layers.push((format!("{token} (default)"), ci_runner_default()))
-            }
+            None if class == CI_RUNNER_CLASS => layers.push((
+                format!("{token} (default)"),
+                ci_runner_default(&RunnerPaths::local()),
+            )),
             None => {}
         }
     }
@@ -1352,8 +1383,8 @@ fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
     Some(acc)
 }
 
-fn member_classes(home: Option<&Path>) -> Vec<String> {
-    if crate::ci_runner::is_installed(home) {
+fn member_classes(orca_home: Option<&Path>) -> Vec<String> {
+    if crate::ci_runner::is_installed(orca_home) {
         vec![CI_RUNNER_CLASS.to_string()]
     } else {
         Vec::new()
@@ -1369,7 +1400,7 @@ const LOCAL_WRITER: &str = "cli";
 
 fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
     let local = crate::host_identity::machine_id().to_string();
-    let classes = member_classes(home_dir().as_deref());
+    let classes = member_classes(files::ops::orca_home().as_deref());
     let (stored, ignored, legacy) = db::pool::with_pooled_or_open(|conn| {
         let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
         let (stored, ignored) = trusted_by_name(rows, &local, |w| writer_is_admin(conn, w));
@@ -2369,7 +2400,7 @@ mod tests {
         let work = base.join("work");
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::create_dir_all(&work).unwrap();
-        let cfg_dir = home.join(crate::ci_runner::MACOS_CONFIG_SUBPATH);
+        let cfg_dir = home.join(crate::ci_runner::MACOS_CONFIG_DIR);
         std::fs::create_dir_all(&cfg_dir).unwrap();
         std::fs::write(
             cfg_dir.join("config.yaml"),
@@ -3018,6 +3049,66 @@ mod tests {
             layers_for(&HashMap::new(), None, "m", &[])
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn ci_runner_default_roots_come_from_the_runner_config_and_env() {
+        let (_d, base) = tmp_base();
+        let orca_home = base.join("orca");
+        let runner_home = base.join("runner");
+        let cfg_dir = orca_home.join(crate::ci_runner::MACOS_CONFIG_DIR);
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(cfg_dir.join(".runner"), "{}").unwrap();
+        std::fs::write(
+            cfg_dir.join("config.yaml"),
+            "runner:\n  envs:\n    SCCACHE_LOCAL_DIR: /srv/ci/sccache\n",
+        )
+        .unwrap();
+        let paths = RunnerPaths::derive(Some(&orca_home), Some(&runner_home));
+        assert_eq!(paths.sccache, Some(PathBuf::from("/srv/ci/sccache")));
+        let c = ci_runner_default(&paths);
+        let sccache = c
+            .budgets
+            .iter()
+            .find(|b| b.class == PathClass::Sccache)
+            .unwrap();
+        assert_eq!(sccache.roots, vec!["/srv/ci/sccache".to_string()]);
+        assert!(c.bases.contains(&"/srv/ci".to_string()));
+        let slot = runner_home.join(crate::ci_runner::MACOS_SLOT_SUBPATH);
+        let cargo: Vec<_> = c
+            .budgets
+            .iter()
+            .filter(|b| b.class == PathClass::CargoTarget)
+            .collect();
+        if cfg!(target_os = "macos") {
+            assert_eq!(cargo.len(), 1);
+            assert_eq!(
+                cargo[0].roots,
+                vec![slot.join("*/*/*").display().to_string()]
+            );
+            assert!(c.bases.contains(&slot.display().to_string()));
+        } else {
+            assert!(cargo.is_empty());
+        }
+        validate(&c, None, false).unwrap();
+    }
+
+    #[test]
+    fn ci_runner_default_never_reaches_into_dev_checkouts() {
+        let home = Path::new("/home/dev");
+        let c = ci_runner_default(&RunnerPaths::derive(None, Some(home)));
+        let code = home.join("code");
+        assert!(
+            !c.bases
+                .iter()
+                .any(|b| Path::new(b).starts_with(&code) || b.contains("~/code"))
+        );
+        assert!(
+            c.budgets
+                .iter()
+                .flat_map(|b| &b.roots)
+                .all(|r| !r.contains("/code/") && !r.contains("~/code"))
         );
     }
 
