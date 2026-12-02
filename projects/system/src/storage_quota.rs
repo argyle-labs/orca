@@ -112,6 +112,10 @@ pub struct QuotaConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub build_cache_keep_bytes: Option<u64>,
+    /// Remove every container runtime's dangling images on every run.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prune_dangling_images: Option<bool>,
 }
 
 impl QuotaConfig {
@@ -1379,6 +1383,7 @@ fn ci_runner_default(paths: &RunnerPaths) -> QuotaConfig {
         bases,
         budgets,
         build_cache_keep_bytes: Some(20 * GIB),
+        prune_dangling_images: Some(true),
         ..QuotaConfig::default()
     }
 }
@@ -1459,6 +1464,7 @@ fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
         acc.floor_max_bytes = l.floor_max_bytes.or(acc.floor_max_bytes);
         acc.floor_max_units = l.floor_max_units.or(acc.floor_max_units);
         acc.build_cache_keep_bytes = l.build_cache_keep_bytes.or(acc.build_cache_keep_bytes);
+        acc.prune_dangling_images = l.prune_dangling_images.or(acc.prune_dangling_images);
         let overridden: HashSet<PathClass> = l.budgets.iter().map(|b| b.class).collect();
         acc.budgets.retain(|b| !overridden.contains(&b.class));
         acc.budgets.extend(l.budgets.iter().cloned());
@@ -1705,6 +1711,8 @@ pub struct StorageQuotaEnforceOutput {
     pub floor_shortfalls: Vec<FloorShortfall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub build_cache: Vec<BuildCachePrune>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dangling_images: Vec<DanglingImagePrune>,
     /// Configured bases refused on this member; nothing under them was considered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_bases: Vec<RefusedRoot>,
@@ -1765,6 +1773,60 @@ async fn prune_build_caches(
     out
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DanglingImagePrune {
+    /// Runtime that ran the prune; absent when no registered runtime supports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// Runtime-native image ids planned (dry run) or removed.
+    pub items: Vec<String>,
+    pub reclaimed_bytes: u64,
+    pub pruned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+const NO_DANGLING_IMAGE_RUNTIME: &str = "no runtime supports dangling-image prune";
+
+async fn prune_dangling_images(
+    adapters: &[std::sync::Arc<dyn container_runtime::RuntimeAdapter>],
+    dry_run: bool,
+) -> Vec<DanglingImagePrune> {
+    let mut out = Vec::new();
+    for a in adapters
+        .iter()
+        .filter(|a| a.supports_dangling_image_prune())
+    {
+        let mut p = DanglingImagePrune {
+            runtime: Some(a.kind().as_str().to_string()),
+            items: Vec::new(),
+            reclaimed_bytes: 0,
+            pruned: false,
+            error: None,
+        };
+        match a.prune_dangling_images(dry_run).await {
+            Ok(r) => {
+                p.items = r.items;
+                p.reclaimed_bytes = r.reclaimed_bytes;
+                p.pruned = !dry_run;
+            }
+            Err(e) => p.error = Some(e.to_string()),
+        }
+        out.push(p);
+    }
+    if out.is_empty() {
+        out.push(DanglingImagePrune {
+            runtime: None,
+            items: Vec::new(),
+            reclaimed_bytes: 0,
+            pruned: false,
+            error: Some(NO_DANGLING_IMAGE_RUNTIME.to_string()),
+        });
+    }
+    out
+}
+
 async fn enforce_with(
     cfg: QuotaConfig,
     local: String,
@@ -1802,6 +1864,7 @@ async fn enforce_with(
         freed_bytes,
         floor_shortfalls,
         build_cache: Vec::new(),
+        dangling_images: Vec::new(),
         refused_bases,
     })
 }
@@ -1809,10 +1872,15 @@ async fn enforce_with(
 async fn enforce(cfg: QuotaConfig, dry_run: bool) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let local = crate::host_identity::machine_id().to_string();
     let keep = cfg.build_cache_keep_bytes;
+    let dangling = cfg.prune_dangling_images.unwrap_or(false);
     let mut out = enforce_with(cfg, local, home_dir(), dry_run).await?;
     if let Some(keep) = keep {
         out.build_cache =
             prune_build_caches(&containers::registered_adapters(), keep, dry_run).await;
+    }
+    if dangling {
+        out.dangling_images =
+            prune_dangling_images(&containers::registered_adapters(), dry_run).await;
     }
     if !dry_run {
         record(&out).await;
@@ -1885,6 +1953,23 @@ async fn record(out: &StorageQuotaEnforceOutput) {
             }
         }
     }
+    for d in &out.dangling_images {
+        let runtime = d.runtime.as_deref().unwrap_or("-");
+        match &d.error {
+            Some(e) => {
+                let line = format!("[storage.quota] {runtime} dangling image prune failed: {e}");
+                tracing::warn!("{}", utils::scrub::scrub_line(&line));
+            }
+            None => {
+                let line = format!(
+                    "[storage.quota] {runtime} dangling images pruned ({} item(s), {} MiB reclaimed)",
+                    d.items.len(),
+                    d.reclaimed_bytes / 1_048_576
+                );
+                tracing::info!("{}", utils::scrub::scrub_line(&line));
+            }
+        }
+    }
     for r in &out.refused_bases {
         let line = format!("[storage.quota] base {} refused: {}", r.path, r.reason);
         tracing::warn!("{}", utils::scrub::scrub_line(&line));
@@ -1901,26 +1986,37 @@ async fn record(out: &StorageQuotaEnforceOutput) {
                 .map(|e| format!("{}: {e}", b.runtime.as_deref().unwrap_or("build cache")))
         })
         .collect();
+    let image_errors: Vec<String> = out
+        .dangling_images
+        .iter()
+        .filter_map(|d| {
+            d.error
+                .as_ref()
+                .map(|e| format!("{}: {e}", d.runtime.as_deref().unwrap_or("dangling images")))
+        })
+        .collect();
     let cache_failed = cache_errors.len();
+    let image_failed = image_errors.len();
     if deleted == 0
         && failed == 0
         && short == 0
         && partial == 0
         && refused == 0
         && cache_failed == 0
+        && image_failed == 0
     {
         return;
     }
     let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_string());
     let severity = if short > 0 {
         Severity::Critical
-    } else if failed > 0 || partial > 0 || refused > 0 || cache_failed > 0 {
+    } else if failed > 0 || partial > 0 || refused > 0 || cache_failed > 0 || image_failed > 0 {
         Severity::Warn
     } else {
         Severity::Info
     };
     let body = utils::scrub::scrub_line(&format!(
-        "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) refused{}{}.",
+        "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) refused{}{}{}.",
         out.freed_bytes / 1_048_576,
         if refused == 0 {
             String::new()
@@ -1938,6 +2034,11 @@ async fn record(out: &StorageQuotaEnforceOutput) {
             String::new()
         } else {
             format!("; build cache prune failed ({})", cache_errors.join(", "))
+        },
+        if image_failed == 0 {
+            String::new()
+        } else {
+            format!("; dangling image prune failed ({})", image_errors.join(", "))
         }
     ))
     .into_owned();
@@ -1958,7 +2059,8 @@ async fn record(out: &StorageQuotaEnforceOutput) {
 /// (bounded by min age and per-run caps) until every volume is above the free
 /// floor. Never touches anything outside a declared root, and skips items whose
 /// cargo/CI lock is held. With `buildCacheKeepBytes` set, also prunes the build
-/// cache of every container runtime that supports it. `dryRun` lists exactly what would
+/// cache of every container runtime that supports it; with `pruneDanglingImages`,
+/// removes their dangling images. `dryRun` lists exactly what would
 /// be deleted and deletes nothing.
 ///
 /// Lock probing is point-in-time: a cargo build that starts after an item's
@@ -3191,6 +3293,7 @@ mod tests {
         let c = merge_layers(&layers).unwrap();
         assert!(c.enabled());
         assert!(c.build_cache_keep_bytes.is_some());
+        assert_eq!(c.prune_dangling_images, Some(true));
         assert!(c.budgets.iter().all(|b| b.max_age_secs.is_some()));
         assert!(c.budgets.iter().any(|b| b.class == PathClass::Sccache));
         validate(&c, None, false).unwrap();
@@ -3324,6 +3427,7 @@ mod tests {
             freed_bytes: 0,
             floor_shortfalls: Vec::new(),
             build_cache: Vec::new(),
+            dangling_images: Vec::new(),
             refused_bases: vec![RefusedRoot {
                 path: "/etc".to_string(),
                 reason: "is or contains a system directory".to_string(),
@@ -3450,6 +3554,7 @@ mod tests {
         kind: container_runtime::RuntimeKind,
         supports: bool,
         calls: std::sync::Mutex<Vec<(u64, bool)>>,
+        image_calls: std::sync::Mutex<Vec<bool>>,
     }
 
     #[derive::orca_async]
@@ -3499,6 +3604,19 @@ mod tests {
                 items: vec!["c1".into()],
             })
         }
+        fn supports_dangling_image_prune(&self) -> bool {
+            self.supports
+        }
+        async fn prune_dangling_images(
+            &self,
+            dry_run: bool,
+        ) -> Result<container_runtime::PruneReport, container_runtime::AdapterError> {
+            self.image_calls.lock().unwrap().push(dry_run);
+            Ok(container_runtime::PruneReport {
+                reclaimed_bytes: 64,
+                items: vec!["sha256:d1".into()],
+            })
+        }
     }
 
     fn prune_mock(
@@ -3509,6 +3627,7 @@ mod tests {
             kind,
             supports,
             calls: std::sync::Mutex::new(Vec::new()),
+            image_calls: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -3562,6 +3681,58 @@ mod tests {
                 .as_deref(),
             Some(NO_BUILD_CACHE_RUNTIME)
         );
+    }
+
+    #[test]
+    fn dangling_image_prune_calls_the_runtime_seam_and_executes() {
+        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
+        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
+        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
+            vec![docker.clone(), lxc.clone()];
+        let out = block_on(prune_dangling_images(&adapters, false));
+        assert_eq!(*docker.image_calls.lock().unwrap(), vec![false]);
+        assert!(lxc.image_calls.lock().unwrap().is_empty());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].runtime.as_deref(), Some("docker"));
+        assert_eq!(out[0].items, vec!["sha256:d1".to_string()]);
+        assert_eq!(out[0].reclaimed_bytes, 64);
+        assert!(out[0].pruned);
+        assert!(out[0].error.is_none());
+    }
+
+    #[test]
+    fn dangling_image_dry_run_only_plans() {
+        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
+        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
+            vec![docker.clone()];
+        let out = block_on(prune_dangling_images(&adapters, true));
+        assert_eq!(*docker.image_calls.lock().unwrap(), vec![true]);
+        assert!(!out[0].pruned);
+        assert_eq!(out[0].items, vec!["sha256:d1".to_string()]);
+    }
+
+    #[test]
+    fn dangling_image_without_a_supporting_runtime_is_reported() {
+        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
+        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> = vec![lxc];
+        let out = block_on(prune_dangling_images(&adapters, false));
+        assert_eq!(out.len(), 1);
+        assert!(out[0].runtime.is_none());
+        assert!(!out[0].pruned);
+        assert_eq!(out[0].error.as_deref(), Some(NO_DANGLING_IMAGE_RUNTIME));
+        assert_eq!(
+            block_on(prune_dangling_images(&[], true))[0]
+                .error
+                .as_deref(),
+            Some(NO_DANGLING_IMAGE_RUNTIME)
+        );
+    }
+
+    #[test]
+    fn prune_dangling_images_is_off_unless_set() {
+        assert!(QuotaConfig::default().prune_dangling_images.is_none());
+        let c: QuotaConfig = serde_json::from_str(r#"{"pruneDanglingImages":true}"#).unwrap();
+        assert_eq!(c.prune_dangling_images, Some(true));
     }
 
     #[test]

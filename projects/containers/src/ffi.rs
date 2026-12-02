@@ -21,9 +21,10 @@
 use std::sync::Arc;
 
 use container_runtime::{
-    AdapterError, CAP_BUILD_CACHE_PRUNE, CAP_WEDGE_RECOVER, Container, ContainerExecOutput,
-    ExecArg, HostObservation, IdArg, ListFilter, Liveness, LogTail, LogsArg, PruneBuildCacheArg,
-    PruneReport, RuntimeAdapter, RuntimeKind, WedgeRecoverer,
+    AdapterError, CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER, Container,
+    ContainerExecOutput, ExecArg, HostObservation, IdArg, ListFilter, Liveness, LogTail, LogsArg,
+    PruneBuildCacheArg, PruneDanglingImagesArg, PruneReport, RuntimeAdapter, RuntimeKind,
+    WedgeRecoverer,
 };
 use derive::orca_async;
 use serde::Serialize;
@@ -56,6 +57,7 @@ struct ContainerRuntimeProxy {
     kind: RuntimeKind,
     wedge_capable: bool,
     build_cache_prune: bool,
+    dangling_image_prune: bool,
     invoke: InvokeThunk,
 }
 
@@ -166,6 +168,20 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
         .await
     }
 
+    fn supports_dangling_image_prune(&self) -> bool {
+        self.dangling_image_prune
+    }
+
+    async fn prune_dangling_images(&self, dry_run: bool) -> Result<PruneReport, AdapterError> {
+        if !self.dangling_image_prune {
+            return Err(AdapterError::Refused(
+                "dangling-image prune not supported by this runtime adapter".into(),
+            ));
+        }
+        self.call("prune_dangling_images", PruneDanglingImagesArg { dry_run })
+            .await
+    }
+
     async fn observe(&self, container: &Container) -> HostObservation {
         self.call("observe", container).await.unwrap_or_default()
     }
@@ -205,12 +221,14 @@ pub fn register_from_def(
         .ok_or_else(|| format!("unknown container runtime kind '{kind}'"))?;
     let wedge_capable = capabilities.iter().any(|c| c == CAP_WEDGE_RECOVER);
     let build_cache_prune = capabilities.iter().any(|c| c == CAP_BUILD_CACHE_PRUNE);
+    let dangling_image_prune = capabilities.iter().any(|c| c == CAP_DANGLING_IMAGE_PRUNE);
     register_entry(
         Some(_name),
         Arc::new(ContainerRuntimeProxy {
             kind,
             wedge_capable,
             build_cache_prune,
+            dangling_image_prune,
             invoke,
         }),
     );
