@@ -98,6 +98,18 @@ fn parse_level(line: &str) -> Option<Level> {
     None
 }
 
+/// Audit records carry refusal detail (required roles, grants), so only an
+/// admin may read them.
+fn is_audit_record(line: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Target<'a> {
+        #[serde(borrow)]
+        target: Option<std::borrow::Cow<'a, str>>,
+    }
+    line.contains("audit")
+        && serde_json::from_str::<Target>(line).is_ok_and(|t| t.target.as_deref() == Some("audit"))
+}
+
 fn resolve_log_path() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
@@ -244,8 +256,9 @@ fn scan_backwards(
 /// Missing log file → empty `lines` with the resolved path and
 /// `truncated=false` (a host may not have logged yet), never an error.
 #[orca_tool(domain = "system", verb = "logs")]
-async fn system_logs(args: LogsArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
+async fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
     let path = resolve_log_path();
+    let show_audit = ctx.owner_cli() || ctx.caller().is_some_and(|c| c.satisfies("admin"));
 
     let tail = args.tail.unwrap_or(DEFAULT_TAIL).clamp(MIN_TAIL, MAX_TAIL);
     let max_bytes = args
@@ -290,6 +303,9 @@ async fn system_logs(args: LogsArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
         .lines
         .into_iter()
         .filter(|line| {
+            if !show_audit && is_audit_record(line) {
+                return false;
+            }
             if let Some(g) = &grep
                 && !line.to_ascii_lowercase().contains(g)
             {
@@ -414,6 +430,17 @@ mod tests {
         assert!(second.start < first.start);
         // The older window must end just before the first window began.
         assert_eq!(second.lines.last().unwrap(), &all[idx - 1]);
+    }
+
+    #[test]
+    fn audit_records_are_recognized_by_target() {
+        assert!(is_audit_record(
+            r#"{"level":"WARN","target":"audit","fields":{"detail":"requires role 'admin'"}}"#
+        ));
+        assert!(!is_audit_record(
+            r#"{"level":"INFO","target":"system","fields":{"message":"audit done"}}"#
+        ));
+        assert!(!is_audit_record("plain audit text"));
     }
 
     #[test]
