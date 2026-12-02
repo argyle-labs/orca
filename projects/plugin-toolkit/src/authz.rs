@@ -35,7 +35,11 @@ fn check_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
             )
         ),
         None => bail!(
-            "{subject} refused: the call carries no caller identity, so admin cannot be verified"
+            "{}",
+            utils::refusal::deny(
+                subject,
+                "the call carries no caller identity, so admin cannot be verified",
+            )
         ),
     }
 }
@@ -72,7 +76,12 @@ mod tests {
     #[test]
     fn missing_caller_refused() {
         let err = verified_admin("t", None).unwrap_err();
-        assert!(err.to_string().contains("no caller identity"), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("permission denied (ref "), "{msg}");
+        assert!(
+            !msg.contains("caller identity") && !msg.contains("admin"),
+            "{msg}"
+        );
         assert!(require_caller_admin("t", None).is_err());
     }
 
