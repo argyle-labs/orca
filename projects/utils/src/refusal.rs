@@ -28,18 +28,41 @@ pub fn invalidate_mode_cache() {
     mode_cache::invalidate();
 }
 
-/// The state file is re-parsed only when its path or mtime changes (another
-/// process may switch modes) or after an in-process write invalidates it.
+/// The state file is re-parsed only when its path or identity (mtime, length,
+/// inode) changes, since another process may switch modes within one mtime
+/// tick, or after an in-process write invalidates it.
 #[cfg(feature = "state")]
 mod mode_cache {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::SystemTime;
 
+    #[derive(PartialEq)]
+    struct Stamp {
+        mtime: Option<SystemTime>,
+        len: u64,
+        inode: u64,
+    }
+
     struct Entry {
         path: PathBuf,
-        mtime: Option<SystemTime>,
+        stamp: Option<Stamp>,
         dev: bool,
+    }
+
+    fn stamp(path: &Path) -> Option<Stamp> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = m.ino();
+        #[cfg(not(unix))]
+        let inode = 0;
+        Some(Stamp {
+            mtime: m.modified().ok(),
+            len: m.len(),
+            inode,
+        })
     }
 
     static CACHE: Mutex<Option<Entry>> = Mutex::new(None);
@@ -49,22 +72,22 @@ mod mode_cache {
     }
 
     pub(super) fn is_dev_at(path: &Path) -> bool {
-        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let stamp = stamp(path);
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = cache.as_ref()
             && e.path == path
-            && e.mtime == mtime
+            && e.stamp == stamp
         {
             return e.dev;
         }
-        let dev = mtime.is_some()
+        let dev = stamp.is_some()
             && crate::state::read_from(path)
                 .ok()
                 .flatten()
                 .is_some_and(|s| matches!(s.mode, crate::state::DaemonMode::Dev));
         *cache = Some(Entry {
             path: path.to_path_buf(),
-            mtime,
+            stamp,
             dev,
         });
         dev
@@ -134,6 +157,26 @@ mod tests {
             std::env::remove_var("ORCA_DEV");
             std::env::remove_var("ORCA_HOME");
         }
+    }
+
+    #[cfg(feature = "state")]
+    #[test]
+    fn cache_notices_a_rewrite_within_one_mtime_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let tmp = dir.path().join("state.json.new");
+        write_mode(&tmp, crate::state::DaemonMode::Daemon);
+        write_mode(&path, crate::state::DaemonMode::Dev);
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(mode_cache::is_dev_at(&path));
+        std::fs::File::options()
+            .write(true)
+            .open(&tmp)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        assert!(!mode_cache::is_dev_at(&path));
     }
 
     const DETAIL: &str = "requires role 'admin'; caller 'op' has 'user'";
