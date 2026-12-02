@@ -1,0 +1,157 @@
+//! Typed endpoints on service instances. `instance_id` is the `endpoints.id`
+//! of a `service.instance` row; rows are mesh-replicated last-write-wins on
+//! `updated_at`, the same as the instances they hang off.
+
+#![allow(clippy::disallowed_types)]
+
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const TABLE: &str = "service_endpoints";
+const COLUMNS: &[&str] = &[
+    "id",
+    "instance_id",
+    "url",
+    "protocol",
+    "tags",
+    "label",
+    "updated_at",
+];
+const SELECT: &str = "SELECT id, instance_id, url, protocol, tags, label FROM service_endpoints";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceEndpointRow {
+    pub id: String,
+    pub instance_id: String,
+    pub url: String,
+    pub protocol: String,
+    pub tags: Vec<String>,
+    pub label: Option<String>,
+}
+
+fn from_row(r: &Row<'_>) -> rusqlite::Result<ServiceEndpointRow> {
+    let tags: String = r.get(4)?;
+    Ok(ServiceEndpointRow {
+        id: r.get(0)?,
+        instance_id: r.get(1)?,
+        url: r.get(2)?,
+        protocol: r.get(3)?,
+        tags: serde_json::from_str(&tags).unwrap_or_default(),
+        label: r.get(5)?,
+    })
+}
+
+pub fn list(conn: &Connection, instance_id: Option<&str>) -> Result<Vec<ServiceEndpointRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT} WHERE ?1 IS NULL OR instance_id = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt
+        .query_map(params![instance_id], from_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Option<ServiceEndpointRow>> {
+    Ok(conn
+        .query_row(&format!("{SELECT} WHERE id = ?1"), params![id], from_row)
+        .optional()?)
+}
+
+pub fn upsert(conn: &Connection, row: &ServiceEndpointRow) -> Result<()> {
+    if !utils::id::is_uuidv7(&row.id) {
+        anyhow::bail!("service endpoint id must be a UUIDv7, got {:?}", row.id);
+    }
+    conn.execute(
+        "INSERT INTO service_endpoints (id, instance_id, url, protocol, tags, label, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(id) DO UPDATE SET instance_id = excluded.instance_id, url = excluded.url,
+             protocol = excluded.protocol, tags = excluded.tags, label = excluded.label,
+             updated_at = excluded.updated_at",
+        params![
+            row.id,
+            row.instance_id,
+            row.url,
+            row.protocol,
+            serde_json::to_string(&row.tags)?,
+            row.label,
+            utils::time::now_millis_since_epoch(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn.execute("DELETE FROM service_endpoints WHERE id = ?1", params![id])? > 0)
+}
+
+fn export(conn: &Connection) -> Result<Value> {
+    macro_runtime::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
+}
+
+fn merge(conn: &Connection, rows: Value) -> Result<usize> {
+    macro_runtime::replicate_table::merge_table(conn, TABLE, COLUMNS, "id", "updated_at", &[], rows)
+}
+
+inventory::submit! {
+    macro_runtime::ReplicatedRegistration {
+        name: TABLE,
+        export,
+        merge,
+        keys: &["id"],
+        peer_delete: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, instance: &str) -> ServiceEndpointRow {
+        ServiceEndpointRow {
+            id: id.into(),
+            instance_id: instance.into(),
+            url: "https://llm.example.com/v1".into(),
+            protocol: "openai-compatible".into(),
+            tags: vec!["llm".into()],
+            label: Some("primary".into()),
+        }
+    }
+
+    #[test]
+    fn a_row_round_trips_updates_in_place_and_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("t.db"), || {
+            let conn = crate::open_default().unwrap();
+            let a = row(&utils::id::new(), "inst-a");
+            let b = row(&utils::id::new(), "inst-b");
+            upsert(&conn, &a).unwrap();
+            upsert(&conn, &b).unwrap();
+            assert_eq!(get(&conn, &a.id).unwrap(), Some(a.clone()));
+            assert_eq!(list(&conn, Some("inst-a")).unwrap(), vec![a.clone()]);
+            assert_eq!(list(&conn, None).unwrap().len(), 2);
+
+            let moved = ServiceEndpointRow {
+                label: None,
+                tags: vec![],
+                ..a.clone()
+            };
+            upsert(&conn, &moved).unwrap();
+            assert_eq!(get(&conn, &a.id).unwrap(), Some(moved));
+
+            assert!(delete(&conn, &a.id).unwrap());
+            assert!(!delete(&conn, &a.id).unwrap());
+            assert_eq!(get(&conn, &a.id).unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn a_non_uuidv7_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("t.db"), || {
+            let conn = crate::open_default().unwrap();
+            assert!(upsert(&conn, &row("not-a-uuid", "i")).is_err());
+        });
+    }
+}

@@ -56,6 +56,7 @@ pub mod replicate;
 pub mod replicate_engine;
 pub mod replication_ops;
 pub mod schema_fragments;
+pub mod service_endpoints;
 
 // Self-alias so in-crate code and tests can name `db::…` paths just like
 // downstream callers do (`db::open_unencrypted`, `crate::mesh::…`, etc.).
@@ -2481,11 +2482,30 @@ mod registry_tests {
     }
 
     #[test]
+    fn service_endpoints_migration_adds_then_drops_the_table() {
+        let has_table = |c: &Connection| c.prepare("SELECT id FROM service_endpoints").is_ok();
+        let conn = test_conn();
+        assert!(has_table(&conn));
+        let steps = discover_migrations()
+            .iter()
+            .filter(|m| m.version >= 20261201000000)
+            .count();
+        migrate(&conn, MigrateDirection::Down, steps).unwrap();
+        assert!(!has_table(&conn));
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert!(has_table(&conn));
+    }
+
+    #[test]
     fn plugin_tools_tool_id_migration_adds_then_drops_the_column() {
         let has_tool_id = |c: &Connection| c.prepare("SELECT tool_id FROM plugin_tools").is_ok();
         let conn = test_conn();
         assert!(has_tool_id(&conn));
-        migrate(&conn, MigrateDirection::Down, 1).unwrap();
+        let steps = discover_migrations()
+            .iter()
+            .filter(|m| m.version >= 20261106000000)
+            .count();
+        migrate(&conn, MigrateDirection::Down, steps).unwrap();
         assert!(!has_tool_id(&conn));
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert!(has_tool_id(&conn));
