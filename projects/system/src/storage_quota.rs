@@ -1151,9 +1151,28 @@ fn parse_stored(scope: &str, raw: &str) -> anyhow::Result<QuotaConfig> {
     })
 }
 
-fn newest_by_name(rows: Vec<db::config_store::ConfigRow>) -> HashMap<String, String> {
+/// Only rows this member wrote through the admin-gated upsert count: replicas carry a
+/// sender-asserted `updated_by` that cannot be verified here. `member:<id>` must be
+/// owned by `<id>`; `fleet`/`class:*` must name an admin writer.
+fn trusted_by_name(
+    rows: Vec<db::config_store::ConfigRow>,
+    local: &str,
+    is_admin: impl Fn(&str) -> bool,
+) -> (HashMap<String, String>, Vec<String>) {
     let mut best: HashMap<String, db::config_store::ConfigRow> = HashMap::new();
+    let mut ignored = Vec::new();
     for r in rows {
+        let trusted = !r.is_replica
+            && r.host_owner == local
+            && match Scope::parse(&r.name) {
+                Ok(Scope::Member(id)) => id == r.host_owner,
+                Ok(Scope::Fleet | Scope::Class(_)) => is_admin(&r.updated_by),
+                Err(_) => false,
+            };
+        if !trusted {
+            ignored.push(format!("{}@{}", r.name, r.host_owner));
+            continue;
+        }
         let newer = best
             .get(&r.name)
             .is_none_or(|b| (&r.updated_at, &r.id) > (&b.updated_at, &b.id));
@@ -1161,7 +1180,19 @@ fn newest_by_name(rows: Vec<db::config_store::ConfigRow>) -> HashMap<String, Str
             best.insert(r.name.clone(), r);
         }
     }
-    best.into_iter().map(|(k, r)| (k, r.json)).collect()
+    ignored.sort();
+    (
+        best.into_iter().map(|(k, r)| (k, r.json)).collect(),
+        ignored,
+    )
+}
+
+fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> bool {
+    updated_by == LOCAL_WRITER
+        || identities::users::find_by_id(conn, updated_by)
+            .ok()
+            .flatten()
+            .is_some_and(|u| dispatch::tool_roles::satisfies(&u.role, "admin"))
 }
 
 fn ci_runner_default() -> QuotaConfig {
@@ -1274,21 +1305,29 @@ struct Loaded {
     config: QuotaConfig,
 }
 
-fn load_config() -> anyhow::Result<Option<Loaded>> {
+const LOCAL_WRITER: &str = "cli";
+
+fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
     let local = crate::host_identity::machine_id().to_string();
     let classes = member_classes(home_dir().as_deref());
-    let (rows, legacy) = db::pool::with_pooled_or_open(|conn| {
-        Ok((
-            db::config_store::list(conn, Some(CONFIG_NOUN), None)?,
-            db::settings::get(conn, CONFIG_KEY)?,
-        ))
+    let (stored, ignored, legacy) = db::pool::with_pooled_or_open(|conn| {
+        let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
+        let (stored, ignored) = trusted_by_name(rows, &local, |w| writer_is_admin(conn, w));
+        Ok((stored, ignored, db::settings::get(conn, CONFIG_KEY)?))
     })?;
+    if !ignored.is_empty() {
+        tracing::warn!(
+            ?ignored,
+            "storage quota rows ignored: not written by this member's admin path"
+        );
+    }
     let legacy = legacy.filter(|s| !s.trim().is_empty());
-    let layers = layers_for(&newest_by_name(rows), legacy.as_deref(), &local, &classes)?;
-    Ok(merge_layers(&layers).map(|config| Loaded {
+    let layers = layers_for(&stored, legacy.as_deref(), &local, &classes)?;
+    let loaded = merge_layers(&layers).map(|config| Loaded {
         layers: layers.into_iter().map(|(n, _)| n).collect(),
         config,
-    }))
+    });
+    Ok((loaded, ignored))
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -1331,6 +1370,9 @@ pub struct StorageQuotaListOutput {
     /// Scopes the effective config was merged from, least specific first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<String>,
+    /// Stored scopes skipped because their writer could not be trusted, as `name@owner`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_layers: Vec<String>,
     pub floor_pct: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_bases: Vec<RefusedRoot>,
@@ -1338,7 +1380,12 @@ pub struct StorageQuotaListOutput {
     pub volumes: Vec<VolumeReport>,
 }
 
-fn report(cfg: &QuotaConfig, layers: Vec<String>, scan: &Scan) -> StorageQuotaListOutput {
+fn report(
+    cfg: &QuotaConfig,
+    layers: Vec<String>,
+    ignored_layers: Vec<String>,
+    scan: &Scan,
+) -> StorageQuotaListOutput {
     let floor_pct = cfg.floor_pct();
     let classes = scan
         .classes
@@ -1381,6 +1428,7 @@ fn report(cfg: &QuotaConfig, layers: Vec<String>, scan: &Scan) -> StorageQuotaLi
         configured: true,
         enabled: cfg.enabled(),
         layers,
+        ignored_layers,
         floor_pct,
         refused_bases: scan.refused_bases.clone(),
         classes,
@@ -1417,22 +1465,29 @@ async fn storage_quota_list(
     _args: StorageQuotaListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaListOutput> {
+    let (loaded, ignored_layers) = load_config()?;
     let Some(Loaded {
         layers,
         config: cfg,
-    }) = load_config()?
+    }) = loaded
     else {
         return Ok(StorageQuotaListOutput {
             configured: false,
             enabled: false,
             layers: Vec::new(),
+            ignored_layers,
             floor_pct: DEFAULT_FLOOR_PCT,
             refused_bases: Vec::new(),
             classes: Vec::new(),
             volumes: Vec::new(),
         });
     };
-    let key = format!("{}|{}", layers.join(","), serde_json::to_string(&cfg)?);
+    let key = format!(
+        "{}|{}|{}",
+        layers.join(","),
+        ignored_layers.join(","),
+        serde_json::to_string(&cfg)?
+    );
     if let Some(hit) = cached_list(&key) {
         return Ok(hit);
     }
@@ -1441,7 +1496,7 @@ async fn storage_quota_list(
     let home = home_dir();
     let out = tokio::task::spawn_blocking(move || {
         let s = scan(&cfg, &local, home.as_deref(), false);
-        report(&cfg, layers, &s)
+        report(&cfg, layers, ignored_layers, &s)
     })
     .await?;
     store_list(generation, key, &out);
@@ -1701,7 +1756,7 @@ async fn storage_quota_enforce(
     _args: StorageQuotaEnforceArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaEnforceOutput> {
-    let loaded = load_config()?.ok_or_else(|| {
+    let loaded = load_config()?.0.ok_or_else(|| {
         anyhow::anyhow!("no storage quota configured; set one with storage.quota.config.upsert")
     })?;
     enforce(loaded.config, ctx.dry_run(), ctx).await
@@ -1756,7 +1811,7 @@ pub struct StorageQuotaConfigUpsertOutput {
 /// [MUTATES STATE] Replace the storage quota config at one scope after
 /// validating it: bases may not be `/`, `$HOME`, its ancestors or system
 /// directories, the floor is capped at 90%, and every root must be a valid path
-/// or glob. The row replicates to every member, which enforces it offline.
+/// or glob. Only rows this member wrote count; replicated rows are ignored.
 #[orca_tool(domain = "storage.quota.config", verb = "upsert", role = "admin")]
 async fn storage_quota_config_upsert(
     args: StorageQuotaConfigUpsertArgs,
@@ -1773,7 +1828,7 @@ async fn storage_quota_config_upsert(
     let token = scope.token();
     let updated_by = ctx
         .verified_caller()
-        .map_or("cli".to_string(), |c| c.user_id.clone());
+        .map_or(LOCAL_WRITER.to_string(), |c| c.user_id.clone());
     db::pool::with_pooled_or_open(|conn| {
         db::config_store::set(
             conn,
@@ -1797,7 +1852,7 @@ async fn storage_quota_config_upsert(
 }
 
 async fn janitor_tick() -> anyhow::Result<()> {
-    let Some(loaded) = load_config()? else {
+    let Some(loaded) = load_config()?.0 else {
         return Ok(());
     };
     if !loaded.config.enabled() {
@@ -1957,7 +2012,7 @@ mod tests {
             vec![format!("{}/*/target", base.display())],
         );
         let s = scan(&c, "m", None, true);
-        let r = report(&c, Vec::new(), &s);
+        let r = report(&c, Vec::new(), Vec::new(), &s);
         assert_eq!(r.classes.len(), 1);
         assert_eq!(s.units.len(), 3);
         assert!(r.classes[0].used_bytes >= 3 * 64 * 1024);
@@ -2106,7 +2161,7 @@ mod tests {
         let plan = plan_evictions(&s, OPEN, 100);
         assert!(plan.evict.is_empty());
         let c = QuotaConfig::default();
-        let r = report(&c, Vec::new(), &s);
+        let r = report(&c, Vec::new(), Vec::new(), &s);
         assert_eq!(r.classes[0].used_bytes, 100);
         assert_eq!(r.classes[0].crossing, vec!["/b/r/mnt".to_string()]);
     }
@@ -2122,7 +2177,7 @@ mod tests {
             vec![base.join("vm/disk.img").display().to_string()],
         );
         let s = scan(&c, "m", None, true);
-        assert!(report(&c, Vec::new(), &s).classes[0].over_budget);
+        assert!(report(&c, Vec::new(), Vec::new(), &s).classes[0].over_budget);
         assert!(
             plan_evictions(
                 &s,
@@ -2849,23 +2904,100 @@ mod tests {
         assert!(err.contains("fleet"), "{err}");
     }
 
-    #[test]
-    fn newest_row_per_scope_wins_across_owners() {
-        let row = |owner: &str, at: &str, json: &str| db::config_store::ConfigRow {
+    fn quota_row(
+        owner: &str,
+        name: &str,
+        by: &str,
+        at: &str,
+        json: &str,
+    ) -> db::config_store::ConfigRow {
+        db::config_store::ConfigRow {
             id: utils::id::new().to_string(),
             host_owner: owner.into(),
             noun: CONFIG_NOUN.into(),
-            name: "fleet".into(),
+            name: name.into(),
             json: json.into(),
             is_replica: owner != "a",
             updated_at: at.into(),
-            updated_by: "t".into(),
-        };
-        let best = newest_by_name(vec![
-            row("a", "2026-12-01T00:00:00Z", "old"),
-            row("b", "2026-12-02T00:00:00Z", "new"),
-        ]);
+            updated_by: by.into(),
+        }
+    }
+
+    #[test]
+    fn newest_trusted_local_row_wins() {
+        let (best, ignored) = trusted_by_name(
+            vec![
+                quota_row("a", "fleet", "admin", "2026-12-01T00:00:00Z", "old"),
+                quota_row("a", "fleet", "admin", "2026-12-02T00:00:00Z", "new"),
+            ],
+            "a",
+            |w| w == "admin",
+        );
         assert_eq!(best["fleet"], "new");
+        assert!(ignored.is_empty());
+    }
+
+    #[test]
+    fn a_newer_replica_from_another_owner_is_ignored() {
+        let (best, ignored) = trusted_by_name(
+            vec![
+                quota_row("a", "fleet", "admin", "2026-12-01T00:00:00Z", "mine"),
+                quota_row("b", "fleet", "admin", "2026-12-02T00:00:00Z", "theirs"),
+            ],
+            "a",
+            |_| true,
+        );
+        assert_eq!(best["fleet"], "mine");
+        assert_eq!(ignored, vec!["fleet@b".to_string()]);
+    }
+
+    #[test]
+    fn a_member_row_owned_by_another_member_is_ignored() {
+        let (best, ignored) = trusted_by_name(
+            vec![
+                quota_row("b", "member:a", "admin", "2026-12-01T00:00:00Z", "x"),
+                quota_row("a", "member:b", "admin", "2026-12-01T00:00:00Z", "y"),
+            ],
+            "a",
+            |_| true,
+        );
+        assert!(best.is_empty());
+        assert_eq!(
+            ignored,
+            vec!["member:a@b".to_string(), "member:b@a".to_string()]
+        );
+    }
+
+    #[test]
+    fn fleet_and_class_rows_need_an_admin_writer() {
+        let (best, ignored) = trusted_by_name(
+            vec![
+                quota_row("a", "fleet", "u-bob", "2026-12-01T00:00:00Z", "x"),
+                quota_row("a", "class:ci-runner", "u-bob", "2026-12-01T00:00:00Z", "y"),
+                quota_row("a", "member:a", "u-bob", "2026-12-01T00:00:00Z", "z"),
+            ],
+            "a",
+            |w| w == "admin",
+        );
+        assert_eq!(best.len(), 1);
+        assert_eq!(best["member:a"], "z");
+        assert_eq!(ignored.len(), 2);
+    }
+
+    #[test]
+    fn writer_is_admin_checks_the_users_role() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("quota.db"), || {
+            let conn = db::open_default().unwrap();
+            identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
+                .unwrap();
+            identities::users::insert(&conn, "u-bob", "bob", "x", "member", "2026-01-01T00:00:00Z")
+                .unwrap();
+            assert!(writer_is_admin(&conn, "u-ann"));
+            assert!(writer_is_admin(&conn, LOCAL_WRITER));
+            assert!(!writer_is_admin(&conn, "u-bob"));
+            assert!(!writer_is_admin(&conn, "u-ghost"));
+        });
     }
 
     #[test]
@@ -2912,6 +3044,58 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(list_cache)]
+    fn admin_upsert_is_loaded_and_a_planted_fleet_row_is_ignored() {
+        use contract::config::{Config, Model};
+        let dir = tempfile::tempdir().unwrap();
+        crate::host_identity::init(dir.path()).ok();
+        db::with_thread_db_path(&dir.path().join("quota.db"), || {
+            let conn = db::open_default().unwrap();
+            identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
+                .unwrap();
+            let local = crate::host_identity::machine_id().to_string();
+            db::config_store::set(&conn, &local, &local, CONFIG_NOUN, "class:x", "{}", "u-bob")
+                .unwrap();
+            let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(Config {
+                anthropic_api_key: None,
+                lmstudio_url: String::new(),
+                ollama_url: String::new(),
+                default_model: Model::LMStudio {
+                    id: String::new(),
+                    url: String::new(),
+                },
+                app_dir: dir.path().to_path_buf(),
+                memory_root: dir.path().to_path_buf(),
+                db_path: dir.path().join("ctx.db"),
+                ports: Default::default(),
+            }));
+            ctx.set_verified_caller(Some(contract::CallerIdentity {
+                user_id: "u-ann".into(),
+                username: "ann".into(),
+                role: "admin".into(),
+                can_mutate: true,
+            }));
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(storage_quota_config_upsert(
+                    StorageQuotaConfigUpsertArgs {
+                        scope: Some("fleet".into()),
+                        config: QuotaConfig {
+                            enabled: Some(false),
+                            ..QuotaConfig::default()
+                        },
+                    },
+                    &ctx,
+                ))
+                .unwrap();
+            let (loaded, ignored) = load_config().unwrap();
+            assert!(loaded.unwrap().layers.contains(&"fleet".to_string()));
+            assert_eq!(ignored, vec![format!("class:x@{local}")]);
+        });
+    }
+
+    #[test]
     fn upsert_args_flatten_the_config_beside_the_scope() {
         let a: StorageQuotaConfigUpsertArgs = serde_json::from_str(
             r#"{"scope":"class:ci-runner","enabled":true,"dockerBuildCacheKeepBytes":5,
@@ -2932,6 +3116,7 @@ mod tests {
             configured: true,
             enabled: true,
             layers: Vec::new(),
+            ignored_layers: Vec::new(),
             floor_pct: DEFAULT_FLOOR_PCT,
             refused_bases: Vec::new(),
             classes: Vec::new(),

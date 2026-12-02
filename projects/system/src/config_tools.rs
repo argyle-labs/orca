@@ -193,6 +193,17 @@ async fn config_get(
     })
 }
 
+/// Nouns with a dedicated, role-gated write tool are not writable through `config.*`.
+fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
+    if noun != crate::storage_quota::CONFIG_NOUN {
+        return Ok(());
+    }
+    if crate::update::is_dev() {
+        anyhow::bail!("config noun '{noun}' is written only by storage.quota.config.upsert");
+    }
+    anyhow::bail!("config row not writable")
+}
+
 /// [MUTATES STATE] Upsert a config row. Refuses to write rows owned by a different host
 /// — cross-host writes route via the mesh once peer-tool dispatch
 /// lands (§3.3).
@@ -201,6 +212,7 @@ async fn config_set(
     args: ConfigSetArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ConfigSetOutput> {
+    ensure_generic_writable(&args.noun)?;
     if is_csp_row(&args.noun, &args.name) {
         let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
         let admin = caller.is_some_and(|c| dispatch::tool_roles::satisfies(&c.role, "admin"));
@@ -248,6 +260,7 @@ async fn config_delete(
     args: ConfigDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ConfigDeleteOutput> {
+    ensure_generic_writable(&args.noun)?;
     let conn = db::open_default()?;
     let local = native_support::local_system(&conn);
     let owner = args.host.unwrap_or_else(|| local.clone());
@@ -500,6 +513,42 @@ mod tests {
                 crate::scheduler::ownerless_reason(&edited)
                     .unwrap_or_default()
                     .contains("CA proof")
+            );
+        });
+    }
+
+    #[test]
+    fn generic_config_tools_refuse_storage_quota_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::host_identity::init(dir.path()).ok();
+        db::with_thread_db_path(&dir.path().join("cfg.db"), || {
+            for role in ["user", "admin"] {
+                let ctx = test_ctx(dir.path()).with_auth(caller(role));
+                let set = run(config_set(
+                    ConfigSetArgs {
+                        noun: crate::storage_quota::CONFIG_NOUN.into(),
+                        name: "fleet".into(),
+                        json: "{}".into(),
+                        host: None,
+                    },
+                    &ctx,
+                ));
+                assert!(set.is_err(), "{role}");
+                let del = run(config_delete(
+                    ConfigDeleteArgs {
+                        noun: crate::storage_quota::CONFIG_NOUN.into(),
+                        name: "fleet".into(),
+                        host: None,
+                    },
+                    &ctx,
+                ));
+                assert!(del.is_err(), "{role}");
+            }
+            let conn = db::open_default().unwrap();
+            assert!(
+                db::config_store::list(&conn, Some(crate::storage_quota::CONFIG_NOUN), None)
+                    .unwrap()
+                    .is_empty()
             );
         });
     }
