@@ -750,6 +750,13 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
             utils::refusal::deny(&tool, &format!("requires role '{required}'")),
         )
             .into_response(),
+        // Below admin, an unknown name is refused exactly like a forbidden one
+        // so a caller cannot enumerate which tools exist.
+        ToolRoleCheck::NotFound { tool } if below_admin(caller_role.as_deref()) => (
+            StatusCode::FORBIDDEN,
+            utils::refusal::deny(&tool, "unknown tool"),
+        )
+            .into_response(),
         // Same body the registry's own unknown-tool 404 returns.
         ToolRoleCheck::NotFound { tool } => (
             StatusCode::NOT_FOUND,
@@ -872,6 +879,10 @@ fn role_decision(
         tool: tool.to_string(),
         required,
     }
+}
+
+pub(crate) fn below_admin(caller_role: Option<&str>) -> bool {
+    !dispatch::tool_roles::authorize(caller_role.unwrap_or(""), false, "admin", false)
 }
 
 /// Role gate for the HTTP MCP endpoint (`/api/mcp`). That single route hides

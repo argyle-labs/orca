@@ -633,6 +633,34 @@ async fn read_role_token_forbidden_on_secrets_detail() {
     );
 }
 
+/// Below admin, an unknown tool and a forbidden one answer identically.
+#[tokio::test]
+async fn read_role_cannot_tell_unknown_from_forbidden() {
+    let env = with_isolated_env();
+    let token = mint_token(&env, "read");
+    let mut seen = Vec::new();
+    for tool in ["secrets.detail", "secrets.detali"] {
+        let (status, bytes) = oneshot_raw(
+            env.router(),
+            "POST",
+            &format!("/api/v1/{tool}"),
+            Some(&token),
+            Some(serde_json::json!({ "name": "s" })),
+        )
+        .await;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let body = text
+            .replace(tool, "<tool>")
+            .split(" (ref ")
+            .next()
+            .unwrap()
+            .to_string();
+        seen.push((status, body));
+    }
+    assert_eq!(seen[0].0, StatusCode::FORBIDDEN);
+    assert_eq!(seen[0], seen[1]);
+}
+
 #[tokio::test]
 async fn can_mutate_read_token_forbidden_on_secrets_upsert() {
     let env = with_isolated_env();
