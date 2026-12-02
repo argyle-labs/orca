@@ -255,7 +255,7 @@ fn scan_backwards(
 ///
 /// Missing log file → empty `lines` with the resolved path and
 /// `truncated=false` (a host may not have logged yet), never an error.
-#[orca_tool(domain = "system", verb = "logs")]
+#[orca_tool(domain = "system", verb = "logs", role = "admin")]
 async fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
     let path = resolve_log_path();
     let show_audit = ctx.owner_cli() || ctx.caller().is_some_and(|c| c.satisfies("admin"));
@@ -430,6 +430,11 @@ mod tests {
         assert!(second.start < first.start);
         // The older window must end just before the first window began.
         assert_eq!(second.lines.last().unwrap(), &all[idx - 1]);
+    }
+
+    #[test]
+    fn system_logs_is_admin_only() {
+        assert_eq!(dispatch::required_role("system.logs"), Some("admin"));
     }
 
     #[test]
