@@ -31,6 +31,7 @@ const DOCKER_PRUNE_TOOL: &str = "docker.prune";
 const BUILD_CACHE_TARGET_PREFIX: &str = "buildcache:";
 const GIB: u64 = 1024 * 1024 * 1024;
 const DAY_SECS: u64 = 86_400;
+const DOCKER_DATA_ROOT: &str = "/var/lib/docker";
 const SYSTEM_DIRS: &[&str] = &[
     "/Applications",
     "/Library",
@@ -224,7 +225,65 @@ fn temp_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-fn check_base(base: &Path, home: Option<&Path>, temps: &[PathBuf]) -> Result<(), &'static str> {
+/// Bases accepted ahead of the system-dir refusal: anything strictly inside
+/// `inside` (orca's home and state dir), or exactly one of `exact` (runner-owned
+/// dirs from act_runner's config).
+#[derive(Debug, Default)]
+struct AllowedBases {
+    inside: Vec<PathBuf>,
+    exact: Vec<PathBuf>,
+}
+
+impl AllowedBases {
+    fn local(home: Option<&Path>) -> Self {
+        let inside = home
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(files::ops::orca_home().and_then(|h| std::fs::canonicalize(h).ok()))
+            .collect();
+        Self {
+            inside,
+            exact: runner_owned_dirs(home),
+        }
+    }
+
+    fn allows(&self, base: &Path) -> bool {
+        self.inside.iter().any(|a| base.starts_with(a) && base != a)
+            || self.exact.iter().any(|e| e == base)
+    }
+}
+
+/// Runner dirs from act_runner's config, only when this member carries the
+/// ci-runner class marker. The docker data root is never accepted by path.
+fn runner_owned_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    if !member_classes(home).iter().any(|c| c == CI_RUNNER_CLASS) {
+        return Vec::new();
+    }
+    let runner_home = crate::ci_runner::runner_home();
+    let mut dirs = Vec::new();
+    for dir in crate::ci_runner::config_dirs(home) {
+        if !dir.join(".runner").is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(dir.join("config.yaml")).unwrap_or_default();
+        for d in crate::ci_runner::owned_dirs(&raw, runner_home.as_deref()) {
+            if let Ok(canon) = std::fs::canonicalize(&d)
+                && !canon.starts_with(DOCKER_DATA_ROOT)
+                && !dirs.contains(&canon)
+            {
+                dirs.push(canon);
+            }
+        }
+    }
+    dirs
+}
+
+fn check_base(
+    base: &Path,
+    home: Option<&Path>,
+    temps: &[PathBuf],
+    allowed: &AllowedBases,
+) -> Result<(), &'static str> {
     if base.parent().is_none() {
         return Err("is the filesystem root");
     }
@@ -233,7 +292,7 @@ fn check_base(base: &Path, home: Option<&Path>, temps: &[PathBuf]) -> Result<(),
     {
         return Err("is the home directory or one of its ancestors");
     }
-    if temps.iter().any(|t| base.starts_with(t)) {
+    if temps.iter().any(|t| base.starts_with(t)) || allowed.allows(base) {
         return Ok(());
     }
     if SYSTEM_DIRS
@@ -248,12 +307,13 @@ fn check_base(base: &Path, home: Option<&Path>, temps: &[PathBuf]) -> Result<(),
 
 fn resolve_bases(bases: &[String], home: Option<&Path>) -> (Vec<PathBuf>, Vec<RefusedRoot>) {
     let temps = temp_roots();
+    let allowed = AllowedBases::local(home);
     let mut ok = Vec::new();
     let mut refused = Vec::new();
     for b in bases {
         let reason = match std::fs::canonicalize(utils::path::expand_tilde(b)) {
             Err(_) => "does not exist",
-            Ok(canon) => match check_base(&canon, home, &temps) {
+            Ok(canon) => match check_base(&canon, home, &temps, &allowed) {
                 Ok(()) => {
                     ok.push(canon);
                     continue;
@@ -1517,6 +1577,9 @@ pub struct StorageQuotaEnforceOutput {
     pub floor_shortfalls: Vec<FloorShortfall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_build_cache: Option<BuildCachePrune>,
+    /// Configured bases refused on this member; nothing under them was considered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_bases: Vec<RefusedRoot>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
@@ -1604,12 +1667,13 @@ async fn enforce_with(
 ) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let _serial = ENFORCE_LOCK.lock().await;
     let limits = cfg.floor_limits();
-    let (evictions, floor_shortfalls) = tokio::task::spawn_blocking(move || {
+    let (evictions, floor_shortfalls, refused_bases) = tokio::task::spawn_blocking(move || {
         let s = scan(&cfg, &local, home.as_deref(), true);
         let plan = plan_evictions(&s, limits, now_unix());
         (
             apply(&s, &plan.evict, &plan.used_after, dry_run),
             plan.shortfalls,
+            s.refused_bases,
         )
     })
     .await?;
@@ -1632,6 +1696,7 @@ async fn enforce_with(
         freed_bytes,
         floor_shortfalls,
         docker_build_cache: None,
+        refused_bases,
     })
 }
 
@@ -1701,22 +1766,39 @@ async fn record(out: &StorageQuotaEnforceOutput) {
         };
         tracing::info!("{}", utils::scrub::scrub_line(&line));
     }
+    for r in &out.refused_bases {
+        let line = format!("[storage.quota] base {} refused: {}", r.path, r.reason);
+        tracing::warn!("{}", utils::scrub::scrub_line(&line));
+    }
     let partial = out.evictions.iter().filter(|e| e.partial).count();
     let short = out.floor_shortfalls.len();
-    if deleted == 0 && failed == 0 && short == 0 && partial == 0 {
+    let refused = out.refused_bases.len();
+    if deleted == 0 && failed == 0 && short == 0 && partial == 0 && refused == 0 {
         return;
     }
     let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_string());
     let severity = if short > 0 {
         Severity::Critical
-    } else if failed > 0 || partial > 0 {
+    } else if failed > 0 || partial > 0 || refused > 0 {
         Severity::Warn
     } else {
         Severity::Info
     };
     let body = utils::scrub::scrub_line(&format!(
-        "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it.",
-        out.freed_bytes / 1_048_576
+        "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) refused{}.",
+        out.freed_bytes / 1_048_576,
+        if refused == 0 {
+            String::new()
+        } else {
+            format!(
+                " ({})",
+                out.refused_bases
+                    .iter()
+                    .map(|r| format!("{}: {}", r.path, r.reason))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
     ))
     .into_owned();
     let event = Event::new(
@@ -2261,6 +2343,67 @@ mod tests {
         ];
         std::fs::create_dir_all(home.join("code")).unwrap();
         assert!(validate(&ok, Some(&home), true).is_ok());
+    }
+
+    #[test]
+    fn bases_strictly_inside_a_var_home_are_allowed() {
+        let home = Path::new("/var/lib/orca");
+        let allowed = AllowedBases {
+            inside: vec![home.to_path_buf()],
+            exact: vec![],
+        };
+        assert!(check_base(&home.join(".cache/sccache"), Some(home), &[], &allowed).is_ok());
+        for refused in ["/var", "/var/lib", "/var/lib/orca", "/var/lib/other"] {
+            assert!(
+                check_base(Path::new(refused), Some(home), &[], &allowed).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn runner_owned_dirs_are_exact_and_need_the_class_marker() {
+        let (_d, base) = tmp_base();
+        let home = base.join("home");
+        let cache = base.join("actcache");
+        let work = base.join("work");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let cfg_dir = home.join(crate::ci_runner::MACOS_CONFIG_SUBPATH);
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("config.yaml"),
+            format!(
+                "cache:\n  dir: {}\nhost:\n  workdir_parent: {}\ncontainer:\n  workdir_parent: /var/lib/docker/x\n",
+                cache.display(),
+                work.display()
+            ),
+        )
+        .unwrap();
+        assert!(runner_owned_dirs(Some(&home)).is_empty());
+        std::fs::write(cfg_dir.join(".runner"), "{}").unwrap();
+        let dirs = runner_owned_dirs(Some(&home));
+        assert!(dirs.contains(&cache) && dirs.contains(&work), "{dirs:?}");
+        assert!(!dirs.iter().any(|d| d.starts_with(DOCKER_DATA_ROOT)));
+
+        let runner_cache = Path::new("/var/lib/act_runner/cache");
+        let with = AllowedBases {
+            inside: vec![],
+            exact: vec![runner_cache.to_path_buf()],
+        };
+        assert!(check_base(runner_cache, None, &[], &with).is_ok());
+        assert!(check_base(&runner_cache.join("x"), None, &[], &with).is_err());
+        assert!(check_base(runner_cache, None, &[], &AllowedBases::default()).is_err());
+    }
+
+    #[tokio::test]
+    async fn refused_base_is_reported_by_enforce() {
+        let (_d, base) = tmp_base();
+        let mut c = cfg(&base, PathClass::Tmp, 0, vec![]);
+        c.bases.push("/etc".to_string());
+        let out = enforce_with(c, "m".to_string(), None, true).await.unwrap();
+        assert_eq!(out.refused_bases.len(), 1);
+        assert_eq!(out.refused_bases[0].path, "/etc");
     }
 
     #[test]

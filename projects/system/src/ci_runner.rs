@@ -82,9 +82,19 @@ struct CacheSection {
 }
 
 #[derive(Deserialize, Default)]
+struct WorkdirSection {
+    #[serde(default)]
+    workdir_parent: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
 struct ConfigFile {
     #[serde(default)]
     cache: CacheSection,
+    #[serde(default)]
+    container: WorkdirSection,
+    #[serde(default)]
+    host: WorkdirSection,
 }
 
 /// Where this runner's cache lives, or `None` when caching is off.
@@ -108,6 +118,37 @@ pub fn cache_dir(config_yaml: &str, runner_home: Option<&Path>) -> Result<Option
         // unknown path; guessing one would invent a finding.
         _ => runner_home.map(|h| h.join(DEFAULT_CACHE_SUBPATH)),
     })
+}
+
+/// Directories this runner owns per its config: the cache dir and the
+/// `container`/`host` workdir parents. Only absolute paths are returned.
+pub fn owned_dirs(config_yaml: &str, runner_home: Option<&Path>) -> Vec<PathBuf> {
+    let cfg: ConfigFile = if config_yaml.trim().is_empty() {
+        ConfigFile::default()
+    } else {
+        match utils::yaml::from_str(config_yaml) {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        }
+    };
+    let workdirs = [cfg.container.workdir_parent, cfg.host.workdir_parent]
+        .into_iter()
+        .flatten()
+        .map(|d| PathBuf::from(d.trim()));
+    cache_dir(config_yaml, runner_home)
+        .ok()
+        .flatten()
+        .into_iter()
+        .chain(workdirs)
+        .filter(|d| d.is_absolute())
+        .collect()
+}
+
+/// Config dirs a registered runner on this host may live in.
+pub fn config_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    std::iter::once(PathBuf::from(DEFAULT_CONFIG_DIR))
+        .chain(home.map(|h| h.join(MACOS_CONFIG_SUBPATH)))
+        .collect()
 }
 
 /// State of the cache directory — the signal that was missing.
@@ -184,8 +225,8 @@ pub fn runner_home() -> Option<PathBuf> {
 /// Whether a registered runner lives on this host, in the system config dir or
 /// the macOS per-user one under `home`.
 pub fn is_installed(home: Option<&Path>) -> bool {
-    std::iter::once(PathBuf::from(DEFAULT_CONFIG_DIR))
-        .chain(home.map(|h| h.join(MACOS_CONFIG_SUBPATH)))
+    config_dirs(home)
+        .iter()
         .any(|d| d.join(".runner").is_file())
 }
 
