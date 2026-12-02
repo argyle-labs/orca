@@ -162,31 +162,35 @@ pub(crate) fn prepare(
     chain.push(principal.to_string());
     refuse_loop(&call.tool, &chain, owner(&call.tool).as_deref())?;
     if !declared(&call.tool, inv.tool_calls()) {
-        bail!(
-            "tool.call {} refused: plugin '{principal}' does not declare it in tool_calls",
-            call.tool
-        );
+        return Err(forbidden(
+            principal,
+            &call.tool,
+            "not declared in tool_calls",
+        ));
     }
     if !dispatch::tool_roles::is_tool_callable(&call.tool) {
-        bail!(
-            "tool.call {} refused: the tool is not marked tool_callable",
-            call.tool
-        );
+        return Err(forbidden(
+            principal,
+            &call.tool,
+            "the tool is not marked tool_callable",
+        ));
     }
     if inv.relay().is_some_and(|r| !r.ca_proven) && dispatch::tool_roles::is_custody(&call.tool) {
-        bail!(
-            "tool.call {} refused: a mesh call without a CA proof cannot reach a custody tool",
-            call.tool
-        );
+        return Err(forbidden(
+            principal,
+            &call.tool,
+            "a mesh call without a CA proof cannot reach a custody tool",
+        ));
     }
     let Some(required) = dispatch::tool_roles::known_role(&call.tool) else {
         bail!("tool.call {} refused: unknown tool", call.tool);
     };
     if required == "super-admin" {
-        bail!(
-            "tool.call {} refused: super-admin tools are not reachable through tool.call",
-            call.tool
-        );
+        return Err(forbidden(
+            principal,
+            &call.tool,
+            "super-admin tools are not reachable through tool.call",
+        ));
     }
     let caller = inv.caller().clone();
     if !dispatch::tool_roles::authorize(
@@ -207,11 +211,14 @@ pub(crate) fn prepare(
     refuse_action(&call.tool, &call.args)?;
     let (mut args, peer, correlation_id) = dispatch::take_ambient(call.args)?;
     if peer.is_some() || args.get(dispatch::SYSTEM_ID_KEY).is_some() {
-        bail!(
-            "tool.call {} refused: remote routing (peer/{}) is not available through tool.call",
-            call.tool,
-            dispatch::SYSTEM_ID_KEY
-        );
+        return Err(forbidden(
+            principal,
+            &call.tool,
+            &format!(
+                "remote routing (peer/{}) is not available through tool.call",
+                dispatch::SYSTEM_ID_KEY
+            ),
+        ));
     }
     if !inv.child_may_execute() {
         let obj = args
@@ -560,7 +567,7 @@ mod tests {
             Some(&none),
             ctx(),
         ));
-        assert!(err.contains("does not declare"), "{err}");
+        assert!(err.contains("not declared in tool_calls"), "{err}");
         let exact = inv_with("admin", &[], false, &json!({}), &["tcall.detail"]);
         assert!(prepare(call("tcall.detail", json!({})), "p", Some(&exact), ctx()).is_ok());
         let err = refusal!(prepare(
@@ -569,7 +576,7 @@ mod tests {
             Some(&exact),
             ctx(),
         ));
-        assert!(err.contains("does not declare"), "{err}");
+        assert!(err.contains("not declared in tool_calls"), "{err}");
     }
 
     #[test]

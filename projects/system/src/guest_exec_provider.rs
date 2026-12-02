@@ -556,7 +556,8 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("not marked tool_callable"), "{err}");
+        assert!(err.contains("permission denied (ref "), "{err}");
+        assert!(!err.contains("tool_callable"), "{err}");
     }
 
     #[test]
