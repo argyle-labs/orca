@@ -27,8 +27,6 @@ const WALK_WORKERS: usize = 4;
 const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock"];
 const CARGO_MARKERS: &[&str] = &["CACHEDIR.TAG", ".rustc_info.json"];
 const SCCACHE_DIR_NAMES: &[&str] = &["sccache", "Mozilla.sccache"];
-const DOCKER_PRUNE_TOOL: &str = "docker.prune";
-const BUILD_CACHE_TARGET_PREFIX: &str = "buildcache:";
 const GIB: u64 = 1024 * 1024 * 1024;
 const DAY_SECS: u64 = 86_400;
 const DOCKER_DATA_ROOT: &str = "/var/lib/docker";
@@ -100,11 +98,15 @@ pub struct QuotaConfig {
     /// `--budgets '{"class":"cargo-target","budgetBytes":1,"roots":["~/code/*/target"]}'`.
     #[arg(long, value_parser = parse_budget)]
     pub budgets: Vec<ClassBudget>,
-    /// Prune the docker build cache down to this many bytes on every run, through
-    /// `docker.prune`. Absent leaves the build cache alone.
+    /// Prune every container runtime's build cache down to this many bytes on
+    /// every run. Absent leaves build caches alone. `dockerBuildCacheKeepBytes`
+    /// is read as an alias so rows stored under the earlier key still apply.
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub docker_build_cache_keep_bytes: Option<u64>,
+    #[serde(
+        alias = "dockerBuildCacheKeepBytes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub build_cache_keep_bytes: Option<u64>,
 }
 
 impl QuotaConfig {
@@ -1293,7 +1295,7 @@ fn ci_runner_default() -> QuotaConfig {
                 &["~/Library/Caches/Mozilla.sccache", "~/.cache/sccache"],
             ),
         ],
-        docker_build_cache_keep_bytes: Some(20 * GIB),
+        build_cache_keep_bytes: Some(20 * GIB),
         ..QuotaConfig::default()
     }
 }
@@ -1342,9 +1344,7 @@ fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
         acc.floor_min_age_secs = l.floor_min_age_secs.or(acc.floor_min_age_secs);
         acc.floor_max_bytes = l.floor_max_bytes.or(acc.floor_max_bytes);
         acc.floor_max_units = l.floor_max_units.or(acc.floor_max_units);
-        acc.docker_build_cache_keep_bytes = l
-            .docker_build_cache_keep_bytes
-            .or(acc.docker_build_cache_keep_bytes);
+        acc.build_cache_keep_bytes = l.build_cache_keep_bytes.or(acc.build_cache_keep_bytes);
         let overridden: HashSet<PathClass> = l.budgets.iter().map(|b| b.class).collect();
         acc.budgets.retain(|b| !overridden.contains(&b.class));
         acc.budgets.extend(l.budgets.iter().cloned());
@@ -1575,8 +1575,8 @@ pub struct StorageQuotaEnforceOutput {
     pub freed_bytes: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floor_shortfalls: Vec<FloorShortfall>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub docker_build_cache: Option<BuildCachePrune>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub build_cache: Vec<BuildCachePrune>,
     /// Configured bases refused on this member; nothing under them was considered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_bases: Vec<RefusedRoot>,
@@ -1585,76 +1585,54 @@ pub struct StorageQuotaEnforceOutput {
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildCachePrune {
+    /// Runtime that ran the prune; absent when no registered runtime supports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     pub keep_bytes: u64,
-    /// `docker.prune` change targets planned (dry run) or removed.
+    /// Runtime-native cache entry ids planned (dry run) or removed.
     pub items: Vec<String>,
+    pub reclaimed_bytes: u64,
     pub pruned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-fn build_cache_targets(plan: &contract::plan::ExecutionPlan) -> Vec<String> {
-    plan.changes
-        .iter()
-        .filter(|c| c.target.starts_with(BUILD_CACHE_TARGET_PREFIX))
-        .map(|c| c.target.clone())
-        .collect()
-}
+const NO_BUILD_CACHE_RUNTIME: &str = "no runtime supports build-cache prune";
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DockerPruneRequest<'a> {
-    dry_run: bool,
-    build_cache: bool,
-    build_cache_keep_bytes: u64,
-    #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    items: &'a [String],
-}
-
-async fn call_docker_prune<T: serde::de::DeserializeOwned>(
-    req: &DockerPruneRequest<'_>,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<T> {
-    let out = plugin_loader::dispatch(DOCKER_PRUNE_TOOL, serde_json::to_value(req)?, ctx).await?;
-    Ok(serde_json::from_value(out)?)
-}
-
-async fn prune_build_cache(
+async fn prune_build_caches(
+    adapters: &[std::sync::Arc<dyn container_runtime::RuntimeAdapter>],
     keep_bytes: u64,
     dry_run: bool,
-    ctx: &contract::ToolCtx,
-) -> BuildCachePrune {
-    let mut out = BuildCachePrune {
-        keep_bytes,
-        items: Vec::new(),
-        pruned: false,
-        error: None,
-    };
-    let plan = DockerPruneRequest {
-        dry_run: true,
-        build_cache: true,
-        build_cache_keep_bytes: keep_bytes,
-        items: &[],
-    };
-    match call_docker_prune::<contract::plan::ExecutionPlan>(&plan, ctx).await {
-        Ok(p) => out.items = build_cache_targets(&p),
-        Err(e) => {
-            out.error = Some(format!("{e:#}"));
-            return out;
+) -> Vec<BuildCachePrune> {
+    let mut out = Vec::new();
+    for a in adapters.iter().filter(|a| a.supports_build_cache_prune()) {
+        let mut p = BuildCachePrune {
+            runtime: Some(a.kind().as_str().to_string()),
+            keep_bytes,
+            items: Vec::new(),
+            reclaimed_bytes: 0,
+            pruned: false,
+            error: None,
+        };
+        match a.prune_build_cache(keep_bytes, dry_run).await {
+            Ok(r) => {
+                p.items = r.items;
+                p.reclaimed_bytes = r.reclaimed_bytes;
+                p.pruned = !dry_run;
+            }
+            Err(e) => p.error = Some(e.to_string()),
         }
+        out.push(p);
     }
-    if dry_run || out.items.is_empty() {
-        return out;
-    }
-    let execute = DockerPruneRequest {
-        dry_run: false,
-        build_cache: true,
-        build_cache_keep_bytes: keep_bytes,
-        items: &out.items,
-    };
-    match call_docker_prune::<serde::de::IgnoredAny>(&execute, ctx).await {
-        Ok(_) => out.pruned = true,
-        Err(e) => out.error = Some(format!("{e:#}")),
+    if out.is_empty() {
+        out.push(BuildCachePrune {
+            runtime: None,
+            keep_bytes,
+            items: Vec::new(),
+            reclaimed_bytes: 0,
+            pruned: false,
+            error: Some(NO_BUILD_CACHE_RUNTIME.to_string()),
+        });
     }
     out
 }
@@ -1695,23 +1673,18 @@ async fn enforce_with(
         evictions,
         freed_bytes,
         floor_shortfalls,
-        docker_build_cache: None,
+        build_cache: Vec::new(),
         refused_bases,
     })
 }
 
-async fn enforce(
-    cfg: QuotaConfig,
-    dry_run: bool,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageQuotaEnforceOutput> {
+async fn enforce(cfg: QuotaConfig, dry_run: bool) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let local = crate::host_identity::machine_id().to_string();
-    let keep = cfg.docker_build_cache_keep_bytes;
+    let keep = cfg.build_cache_keep_bytes;
     let mut out = enforce_with(cfg, local, home_dir(), dry_run).await?;
-    if let Some(keep) = keep
-        && crate::capability::is_available("docker")
-    {
-        out.docker_build_cache = Some(prune_build_cache(keep, dry_run, ctx).await);
+    if let Some(keep) = keep {
+        out.build_cache =
+            prune_build_caches(&containers::registered_adapters(), keep, dry_run).await;
     }
     if !dry_run {
         record(&out).await;
@@ -1755,16 +1728,23 @@ async fn record(out: &StorageQuotaEnforceOutput) {
         .iter()
         .filter(|e| e.outcome == EvictionOutcome::Failed)
         .count();
-    if let Some(b) = &out.docker_build_cache {
-        let line = match &b.error {
-            Some(e) => format!("[storage.quota] docker build cache prune failed: {e}"),
-            None => format!(
-                "[storage.quota] docker build cache pruned to {} MiB ({} item(s))",
-                b.keep_bytes / 1_048_576,
-                b.items.len()
-            ),
-        };
-        tracing::info!("{}", utils::scrub::scrub_line(&line));
+    for b in &out.build_cache {
+        let runtime = b.runtime.as_deref().unwrap_or("-");
+        match &b.error {
+            Some(e) => {
+                let line = format!("[storage.quota] {runtime} build cache prune failed: {e}");
+                tracing::warn!("{}", utils::scrub::scrub_line(&line));
+            }
+            None => {
+                let line = format!(
+                    "[storage.quota] {runtime} build cache pruned to {} MiB ({} item(s), {} MiB reclaimed)",
+                    b.keep_bytes / 1_048_576,
+                    b.items.len(),
+                    b.reclaimed_bytes / 1_048_576
+                );
+                tracing::info!("{}", utils::scrub::scrub_line(&line));
+            }
+        }
     }
     for r in &out.refused_bases {
         let line = format!("[storage.quota] base {} refused: {}", r.path, r.reason);
@@ -1773,19 +1753,35 @@ async fn record(out: &StorageQuotaEnforceOutput) {
     let partial = out.evictions.iter().filter(|e| e.partial).count();
     let short = out.floor_shortfalls.len();
     let refused = out.refused_bases.len();
-    if deleted == 0 && failed == 0 && short == 0 && partial == 0 && refused == 0 {
+    let cache_errors: Vec<String> = out
+        .build_cache
+        .iter()
+        .filter_map(|b| {
+            b.error
+                .as_ref()
+                .map(|e| format!("{}: {e}", b.runtime.as_deref().unwrap_or("build cache")))
+        })
+        .collect();
+    let cache_failed = cache_errors.len();
+    if deleted == 0
+        && failed == 0
+        && short == 0
+        && partial == 0
+        && refused == 0
+        && cache_failed == 0
+    {
         return;
     }
     let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_string());
     let severity = if short > 0 {
         Severity::Critical
-    } else if failed > 0 || partial > 0 || refused > 0 {
+    } else if failed > 0 || partial > 0 || refused > 0 || cache_failed > 0 {
         Severity::Warn
     } else {
         Severity::Info
     };
     let body = utils::scrub::scrub_line(&format!(
-        "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) refused{}.",
+        "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) refused{}{}.",
         out.freed_bytes / 1_048_576,
         if refused == 0 {
             String::new()
@@ -1798,6 +1794,11 @@ async fn record(out: &StorageQuotaEnforceOutput) {
                     .collect::<Vec<_>>()
                     .join(", ")
             )
+        },
+        if cache_failed == 0 {
+            String::new()
+        } else {
+            format!("; build cache prune failed ({})", cache_errors.join(", "))
         }
     ))
     .into_owned();
@@ -1820,8 +1821,8 @@ async fn record(out: &StorageQuotaEnforceOutput) {
 /// `ci-cache`, `sccache`, `tmp`) until every class is within budget, then
 /// (bounded by min age and per-run caps) until every volume is above the free
 /// floor. Never touches anything outside a declared root, and skips items whose
-/// cargo/CI lock is held. With `dockerBuildCacheKeepBytes` set, also prunes the
-/// docker build cache through `docker.prune`. `dryRun` lists exactly what would
+/// cargo/CI lock is held. With `buildCacheKeepBytes` set, also prunes the build
+/// cache of every container runtime that supports it. `dryRun` lists exactly what would
 /// be deleted and deletes nothing.
 ///
 /// Lock probing is point-in-time: a cargo build that starts after an item's
@@ -1841,7 +1842,7 @@ async fn storage_quota_enforce(
     let loaded = load_config()?.0.ok_or_else(|| {
         anyhow::anyhow!("no storage quota configured; set one with storage.quota.config.upsert")
     })?;
-    enforce(loaded.config, ctx.dry_run(), ctx).await
+    enforce(loaded.config, ctx.dry_run()).await
 }
 
 fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow::Result<()> {
@@ -1940,8 +1941,7 @@ async fn janitor_tick() -> anyhow::Result<()> {
     if !loaded.config.enabled() {
         return Ok(());
     }
-    let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::load()?));
-    enforce(loaded.config, false, &ctx).await.map(|_| ())
+    enforce(loaded.config, false).await.map(|_| ())
 }
 
 pub fn spawn_periodic() {
@@ -3001,7 +3001,7 @@ mod tests {
         assert_eq!(layers[0].0, "class:ci-runner (default)");
         let c = merge_layers(&layers).unwrap();
         assert!(c.enabled());
-        assert!(c.docker_build_cache_keep_bytes.is_some());
+        assert!(c.build_cache_keep_bytes.is_some());
         assert!(c.budgets.iter().all(|b| b.max_age_secs.is_some()));
         assert!(c.budgets.iter().any(|b| b.class == PathClass::Sccache));
         validate(&c, None, false).unwrap();
@@ -3143,47 +3143,131 @@ mod tests {
         });
     }
 
+    struct PruneMock {
+        kind: container_runtime::RuntimeKind,
+        supports: bool,
+        calls: std::sync::Mutex<Vec<(u64, bool)>>,
+    }
+
+    #[derive::orca_async]
+    impl container_runtime::RuntimeAdapter for PruneMock {
+        fn kind(&self) -> container_runtime::RuntimeKind {
+            self.kind
+        }
+        async fn list(
+            &self,
+            _f: &container_runtime::ListFilter,
+        ) -> Result<Vec<container_runtime::Container>, container_runtime::AdapterError> {
+            Ok(Vec::new())
+        }
+        async fn inspect(
+            &self,
+            id: &str,
+        ) -> Result<container_runtime::Container, container_runtime::AdapterError> {
+            Err(container_runtime::AdapterError::NotFound(id.into()))
+        }
+        async fn start(&self, _id: &str) -> Result<(), container_runtime::AdapterError> {
+            Ok(())
+        }
+        async fn stop(&self, _id: &str) -> Result<(), container_runtime::AdapterError> {
+            Ok(())
+        }
+        async fn restart(&self, _id: &str) -> Result<(), container_runtime::AdapterError> {
+            Ok(())
+        }
+        async fn logs(
+            &self,
+            _id: &str,
+            _t: container_runtime::LogTail,
+        ) -> Result<String, container_runtime::AdapterError> {
+            Ok(String::new())
+        }
+        fn supports_build_cache_prune(&self) -> bool {
+            self.supports
+        }
+        async fn prune_build_cache(
+            &self,
+            keep_bytes: u64,
+            dry_run: bool,
+        ) -> Result<container_runtime::PruneReport, container_runtime::AdapterError> {
+            self.calls.lock().unwrap().push((keep_bytes, dry_run));
+            Ok(container_runtime::PruneReport {
+                reclaimed_bytes: 42,
+                items: vec!["c1".into()],
+            })
+        }
+    }
+
+    fn prune_mock(
+        kind: container_runtime::RuntimeKind,
+        supports: bool,
+    ) -> std::sync::Arc<PruneMock> {
+        std::sync::Arc::new(PruneMock {
+            kind,
+            supports,
+            calls: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
     #[test]
-    fn build_cache_targets_keep_only_build_cache_changes() {
-        let plan = contract::plan::ExecutionPlan::generic(
-            DOCKER_PRUNE_TOOL,
-            contract::JsonAny(serde_json::json!({})),
-        )
-        .detailed(
-            "",
-            vec![
-                contract::plan::PlannedChange::new("buildcache:123", "delete"),
-                contract::plan::PlannedChange::new("image:sha256:abc", "delete"),
-            ],
-        );
+    fn build_cache_prune_calls_the_runtime_seam_with_keep_and_execute() {
+        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
+        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
+        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
+            vec![docker.clone(), lxc.clone()];
+        let out = block_on(prune_build_caches(&adapters, 7, false));
+        assert_eq!(*docker.calls.lock().unwrap(), vec![(7, false)]);
+        assert!(lxc.calls.lock().unwrap().is_empty());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].runtime.as_deref(), Some("docker"));
+        assert_eq!(out[0].items, vec!["c1".to_string()]);
+        assert_eq!(out[0].reclaimed_bytes, 42);
+        assert!(out[0].pruned);
+        assert!(out[0].error.is_none());
+    }
+
+    #[test]
+    fn build_cache_dry_run_only_plans() {
+        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
+        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
+            vec![docker.clone()];
+        let out = block_on(prune_build_caches(&adapters, 9, true));
+        assert_eq!(*docker.calls.lock().unwrap(), vec![(9, true)]);
+        assert!(!out[0].pruned);
+        assert_eq!(out[0].items, vec!["c1".to_string()]);
+    }
+
+    #[test]
+    fn build_cache_without_a_supporting_runtime_is_reported() {
+        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
+        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> = vec![lxc];
+        let out = block_on(prune_build_caches(&adapters, 1, false));
+        assert_eq!(out.len(), 1);
+        assert!(out[0].runtime.is_none());
+        assert!(!out[0].pruned);
+        assert_eq!(out[0].error.as_deref(), Some(NO_BUILD_CACHE_RUNTIME));
         assert_eq!(
-            build_cache_targets(&plan),
-            vec!["buildcache:123".to_string()]
+            block_on(prune_build_caches(&[], 1, true))[0]
+                .error
+                .as_deref(),
+            Some(NO_BUILD_CACHE_RUNTIME)
         );
     }
 
     #[test]
-    fn docker_prune_request_matches_the_plugin_args() {
-        let items = vec!["buildcache:1".to_string()];
-        let v = serde_json::to_value(DockerPruneRequest {
-            dry_run: false,
-            build_cache: true,
-            build_cache_keep_bytes: 7,
-            items: &items,
-        })
-        .unwrap();
-        assert_eq!(v["dryRun"], false);
-        assert_eq!(v["buildCache"], true);
-        assert_eq!(v["buildCacheKeepBytes"], 7);
-        assert_eq!(v["items"][0], "buildcache:1");
-        let plan = serde_json::to_value(DockerPruneRequest {
-            dry_run: true,
-            build_cache: true,
-            build_cache_keep_bytes: 7,
-            items: &[],
-        })
-        .unwrap();
-        assert!(plan.get("items").is_none());
+    fn build_cache_keep_bytes_reads_the_earlier_docker_key() {
+        let c: QuotaConfig = serde_json::from_str(r#"{"dockerBuildCacheKeepBytes":3}"#).unwrap();
+        assert_eq!(c.build_cache_keep_bytes, Some(3));
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!(v["buildCacheKeepBytes"], 3);
+        assert!(v.get("dockerBuildCacheKeepBytes").is_none());
     }
 
     #[test]
@@ -3241,13 +3325,13 @@ mod tests {
     #[test]
     fn upsert_args_flatten_the_config_beside_the_scope() {
         let a: StorageQuotaConfigUpsertArgs = serde_json::from_str(
-            r#"{"scope":"class:ci-runner","enabled":true,"dockerBuildCacheKeepBytes":5,
+            r#"{"scope":"class:ci-runner","enabled":true,"buildCacheKeepBytes":5,
                 "budgets":[{"class":"sccache","budgetBytes":1,"roots":["~/.cache/sccache"],"maxAgeSecs":60}]}"#,
         )
         .unwrap();
         assert_eq!(a.scope.as_deref(), Some("class:ci-runner"));
         assert_eq!(a.config.enabled, Some(true));
-        assert_eq!(a.config.docker_build_cache_keep_bytes, Some(5));
+        assert_eq!(a.config.build_cache_keep_bytes, Some(5));
         assert_eq!(a.config.budgets[0].class, PathClass::Sccache);
         assert_eq!(a.config.budgets[0].max_age_secs, Some(60));
     }

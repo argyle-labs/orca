@@ -21,8 +21,9 @@
 use std::sync::Arc;
 
 use container_runtime::{
-    AdapterError, CAP_WEDGE_RECOVER, Container, ContainerExecOutput, ExecArg, HostObservation,
-    IdArg, ListFilter, Liveness, LogTail, LogsArg, RuntimeAdapter, RuntimeKind, WedgeRecoverer,
+    AdapterError, CAP_BUILD_CACHE_PRUNE, CAP_WEDGE_RECOVER, Container, ContainerExecOutput,
+    ExecArg, HostObservation, IdArg, ListFilter, Liveness, LogTail, LogsArg, PruneBuildCacheArg,
+    PruneReport, RuntimeAdapter, RuntimeKind, WedgeRecoverer,
 };
 use derive::orca_async;
 use serde::Serialize;
@@ -54,6 +55,7 @@ pub type InvokeThunk = Arc<
 struct ContainerRuntimeProxy {
     kind: RuntimeKind,
     wedge_capable: bool,
+    build_cache_prune: bool,
     invoke: InvokeThunk,
 }
 
@@ -140,6 +142,30 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
         .await
     }
 
+    fn supports_build_cache_prune(&self) -> bool {
+        self.build_cache_prune
+    }
+
+    async fn prune_build_cache(
+        &self,
+        keep_bytes: u64,
+        dry_run: bool,
+    ) -> Result<PruneReport, AdapterError> {
+        if !self.build_cache_prune {
+            return Err(AdapterError::Refused(
+                "build-cache prune not supported by this runtime adapter".into(),
+            ));
+        }
+        self.call(
+            "prune_build_cache",
+            PruneBuildCacheArg {
+                keep_bytes,
+                dry_run,
+            },
+        )
+        .await
+    }
+
     async fn observe(&self, container: &Container) -> HostObservation {
         self.call("observe", container).await.unwrap_or_default()
     }
@@ -178,11 +204,13 @@ pub fn register_from_def(
     let kind = RuntimeKind::from_str(kind)
         .ok_or_else(|| format!("unknown container runtime kind '{kind}'"))?;
     let wedge_capable = capabilities.iter().any(|c| c == CAP_WEDGE_RECOVER);
+    let build_cache_prune = capabilities.iter().any(|c| c == CAP_BUILD_CACHE_PRUNE);
     register_entry(
         Some(_name),
         Arc::new(ContainerRuntimeProxy {
             kind,
             wedge_capable,
+            build_cache_prune,
             invoke,
         }),
     );
