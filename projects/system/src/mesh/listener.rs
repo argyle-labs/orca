@@ -636,7 +636,10 @@ fn authorize_role_gated(
     )
     .map_err(|e| {
         PeerRefusal(utils::pki::with_receiver_time(
-            &format!("mesh/exec refused: caller token verification failed: {e:#}"),
+            &format!(
+                "mesh/exec refused: {}",
+                utils::refusal::deny("caller token", &format!("verification failed: {e:#}"))
+            ),
             now,
         ))
     })?;
@@ -1516,7 +1519,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            err.to_string().contains("caller token verification failed"),
+            err.to_string()
+                .contains("caller token: permission denied (ref "),
             "got: {err}"
         );
     }
