@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ::openapi::surface::{
-    ApiOp, ApiSurface, Auth, Base, EndpointBinding, FORMAT, OpBody, OpOutput, Param, ParamIn,
-    Policy, ResponseKind, ResponseRules, SurfaceKind,
+    ApiOp, ApiSurface, Base, FORMAT, OpBody, OpOutput, Param, ParamIn, Policy, ResponseKind,
+    SurfaceKind,
 };
+pub use ::openapi::surface::{Auth, AuthScheme, EndpointBinding, ResponseRules};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
@@ -16,6 +17,27 @@ use crate::surface::openapi::{MarkerMap, check_marker_usage, is_write, markers_f
 const METHODS: &[&str] = &["get", "put", "post", "delete", "patch"];
 const BODY_PARAM: &str = "body";
 
+/// Build scripts construct this using only paths under this module:
+///
+/// ```
+/// use plugin_toolkit_build::surface_table::openapi::{
+///     Auth, AuthScheme, EndpointBinding, Options, ResponseRules,
+/// };
+///
+/// let opts = Options {
+///     api_root: "/api".into(),
+///     auth: Some(Auth {
+///         scheme: AuthScheme::Header,
+///         header: "Authorization".into(),
+///         template: "Bearer {}".into(),
+///         secret: "token".into(),
+///     }),
+///     response: ResponseRules::default(),
+///     endpoint: EndpointBinding::default(),
+///     ..Options::default()
+/// };
+/// assert_eq!(opts.api_root, "/api");
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub api_root: String,
