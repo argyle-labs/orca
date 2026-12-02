@@ -139,7 +139,7 @@ pub struct ClassBudget {
     pub budget_bytes: u64,
     /// Paths or globs (`~` expanded), e.g. `~/code/*/target`. A `cargo-target` root
     /// needs `CACHEDIR.TAG` or `.rustc_info.json`; a `sccache` root must be named
-    /// `sccache` or `Mozilla.sccache`; `ci-cache` and `tmp` roots need an
+    /// `sccache` or `Mozilla.sccache` and hold only sccache's disk layout; `ci-cache` and `tmp` roots need an
     /// `.orca-quota-ok` marker file.
     pub roots: Vec<String>,
     /// Items untouched for longer than this are deleted whatever the class uses.
@@ -353,12 +353,60 @@ fn is_plain_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
 }
 
+fn is_hex_shard(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|n| {
+        n.len() == 1
+            && n.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn is_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Matches sccache's disk cache layout (mozilla/sccache `src/cache/disk.rs`,
+/// `src/lru_disk_cache/mod.rs`): entries at `<k0>/<k1>/<key>`, plus a top-level
+/// `CACHEDIR.TAG`, `.sccachetmp*` temp files, and a `preprocessor/` dir. Any other
+/// entry, or an empty root, refuses.
+fn is_sccache_layout(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    let mut recognised = false;
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name();
+        let path = entry.path();
+        let ok = if is_hex_shard(&name) {
+            is_dir(&path)
+                && std::fs::read_dir(&path).is_ok_and(|sub| {
+                    sub.into_iter()
+                        .all(|e| e.is_ok_and(|e| is_hex_shard(&e.file_name()) && is_dir(&e.path())))
+                })
+        } else if name == "CACHEDIR.TAG" {
+            is_plain_file(&path)
+        } else if name == "preprocessor" {
+            is_dir(&path)
+        } else {
+            name.to_str().is_some_and(|n| n.starts_with(".sccachetmp")) && is_plain_file(&path)
+        };
+        if !ok {
+            return false;
+        }
+        recognised = true;
+    }
+    recognised
+}
+
 fn has_class_marker(class: PathClass, root: &Path) -> bool {
     match class {
         PathClass::CargoTarget => CARGO_MARKERS.iter().any(|m| is_plain_file(&root.join(m))),
-        PathClass::Sccache => root
-            .file_name()
-            .is_some_and(|n| SCCACHE_DIR_NAMES.iter().any(|s| n == *s)),
+        PathClass::Sccache => {
+            root.file_name()
+                .is_some_and(|n| SCCACHE_DIR_NAMES.iter().any(|s| n == *s))
+                && is_sccache_layout(root)
+        }
         PathClass::CiCache | PathClass::Tmp => is_plain_file(&root.join(OPT_IN_MARKER)),
         PathClass::VmDisk => true,
     }
@@ -2914,14 +2962,15 @@ mod tests {
         let outside = base.join("outside");
         write(&outside.join("keep.bin"), 64);
         set_mtime(&outside, 1);
-        let root = base.join("sccache");
+        let root = base.join("cache");
+        write(&root.join(OPT_IN_MARKER), 0);
         write(&root.join("0/blob"), 64);
         set_mtime(&root.join("0"), 1);
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, root.join("1")).unwrap();
         let mut c = cfg(
             &base,
-            PathClass::Sccache,
+            PathClass::CiCache,
             u64::MAX,
             vec![root.display().to_string()],
         );
@@ -2937,8 +2986,8 @@ mod tests {
     #[test]
     fn sccache_root_needs_an_sccache_dir_name() {
         let (_d, base) = tmp_base();
-        write(&base.join("sccache/0/blob"), 64);
-        write(&base.join("other/0/blob"), 64);
+        write(&base.join("sccache/0/b/0b1"), 64);
+        write(&base.join("other/0/b/0b1"), 64);
         let c = cfg(
             &base,
             PathClass::Sccache,
@@ -2951,6 +3000,58 @@ mod tests {
         let s = scan(&c, "m", None, false);
         assert_eq!(s.classes[0].roots, vec![base.join("sccache")]);
         assert_eq!(s.classes[0].refused.len(), 1);
+    }
+
+    fn sccache_roots(base: &Path, root: &Path) -> (Vec<PathBuf>, usize) {
+        let c = cfg(
+            base,
+            PathClass::Sccache,
+            0,
+            vec![root.display().to_string()],
+        );
+        let s = scan(&c, "m", None, false);
+        (s.classes[0].roots.clone(), s.classes[0].refused.len())
+    }
+
+    #[test]
+    fn sccache_layout_is_accepted() {
+        let (_d, base) = tmp_base();
+        let root = base.join("sccache");
+        write(&root.join("3/f/3f00"), 64);
+        write(&root.join("a/0/a0ff"), 64);
+        write(&root.join("CACHEDIR.TAG"), 8);
+        write(&root.join(".sccachetmpXYZ"), 8);
+        write(&root.join("preprocessor/1/2/12ab"), 8);
+        assert_eq!(sccache_roots(&base, &root), (vec![root.clone()], 0));
+    }
+
+    #[test]
+    fn sccache_named_source_clone_is_refused() {
+        let (_d, base) = tmp_base();
+        let root = base.join("sccache");
+        write(&root.join("3/f/3f00"), 64);
+        write(&root.join(".git/HEAD"), 8);
+        assert_eq!(sccache_roots(&base, &root), (vec![], 1));
+    }
+
+    #[test]
+    fn sccache_with_stray_files_is_refused() {
+        let (_d, base) = tmp_base();
+        let root = base.join("sccache");
+        write(&root.join("3/f/3f00"), 64);
+        write(&root.join("Cargo.toml"), 8);
+        assert_eq!(sccache_roots(&base, &root), (vec![], 1));
+        let root2 = base.join("Mozilla.sccache");
+        write(&root2.join("3/notes.txt"), 8);
+        assert_eq!(sccache_roots(&base, &root2), (vec![], 1));
+    }
+
+    #[test]
+    fn empty_sccache_dir_is_refused() {
+        let (_d, base) = tmp_base();
+        let root = base.join("sccache");
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(sccache_roots(&base, &root), (vec![], 1));
     }
 
     fn stored(pairs: &[(&str, &QuotaConfig)]) -> HashMap<String, String> {
