@@ -1493,11 +1493,19 @@ fn layers_for(
 }
 
 fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
-    let mut iter = layers.iter().map(|(_, c)| c);
-    let mut acc = iter.next()?.clone();
-    for l in iter {
+    let mut iter = layers.iter();
+    let mut acc = iter.next()?.1.clone();
+    for (name, l) in iter {
         acc.enabled = l.enabled.or(acc.enabled);
-        if !l.bases.is_empty() {
+        // The migrated runner-cache row adds its base; it must not drop the
+        // class default's slot and sccache bases.
+        if name == LEGACY_RUNNER_CACHE_DIR_KEY {
+            for b in &l.bases {
+                if !acc.bases.contains(b) {
+                    acc.bases.push(b.clone());
+                }
+            }
+        } else if !l.bases.is_empty() {
             acc.bases = l.bases.clone();
         }
         acc.floor_pct = l.floor_pct.or(acc.floor_pct);
@@ -3514,6 +3522,47 @@ mod tests {
         let layers = layers_for(&st, Some(&legacy), None, "m", &[]).0;
         assert_eq!(layers.len(), 1);
         assert_eq!(merge_layers(&layers).unwrap().floor_pct, Some(44));
+    }
+
+    #[test]
+    fn legacy_runner_cache_dir_adds_to_class_bases_and_member_bases_replace() {
+        let class = QuotaConfig {
+            enabled: Some(true),
+            bases: vec!["/srv/slots".into(), "/srv/ci".into()],
+            budgets: vec![ClassBudget {
+                class: PathClass::Sccache,
+                budget_bytes: GIB,
+                roots: vec!["/srv/ci/sccache".into()],
+                max_age_secs: None,
+            }],
+            ..QuotaConfig::default()
+        };
+        let token = Scope::Class(CI_RUNNER_CLASS.to_string()).token();
+        let st = stored(&[(token.as_str(), &class)]);
+        let classes = [CI_RUNNER_CLASS.to_string()];
+        let layers = layers_for(&st, None, Some(("/srv/runner/actcache", 7)), "m", &classes).0;
+        let c = merge_layers(&layers).unwrap();
+        assert_eq!(
+            c.bases,
+            vec![
+                "/srv/slots".to_string(),
+                "/srv/ci".to_string(),
+                "/srv/runner".to_string()
+            ]
+        );
+        assert!(c.budgets.iter().any(|b| b.class == PathClass::Sccache));
+        assert!(c.budgets.iter().any(|b| b.class == PathClass::CiCache));
+
+        let member = QuotaConfig {
+            bases: vec!["/srv/only".into()],
+            ..QuotaConfig::default()
+        };
+        let st = stored(&[(token.as_str(), &class), ("member:m", &member)]);
+        let layers = layers_for(&st, None, Some(("/srv/runner/actcache", 7)), "m", &classes).0;
+        assert_eq!(
+            merge_layers(&layers).unwrap().bases,
+            vec!["/srv/only".to_string()]
+        );
     }
 
     #[test]
