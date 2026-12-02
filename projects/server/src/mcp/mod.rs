@@ -387,7 +387,7 @@ pub async fn handle_jsonrpc(
                 return Some(error_reply(
                     id,
                     -32000,
-                    &format!("unauthorized: tool '{name}' requires role '{required}'"),
+                    &utils::refusal::deny(name, &format!("requires role '{required}'")),
                 ));
             }
 

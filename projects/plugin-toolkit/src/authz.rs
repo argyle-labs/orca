@@ -25,9 +25,14 @@ fn check_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
     match caller {
         Some(c) if c.satisfies("admin") => Ok(()),
         Some(c) => bail!(
-            "{subject} requires role 'admin'; caller '{}' has '{}'",
-            c.username,
-            c.role
+            "{}",
+            utils::refusal::deny(
+                subject,
+                &format!(
+                    "requires role 'admin'; caller '{}' has '{}'",
+                    c.username, c.role
+                ),
+            )
         ),
         None => bail!(
             "{subject} refused: the call carries no caller identity, so admin cannot be verified"
@@ -58,7 +63,9 @@ mod tests {
     fn non_admin_refused() {
         for role in ["user", "member", "read-only", "read", ""] {
             let err = verified_admin("t", Some(&caller(role))).unwrap_err();
-            assert!(err.to_string().contains("requires role 'admin'"), "{err}");
+            let msg = err.to_string();
+            assert!(msg.contains("permission denied (ref "), "{msg}");
+            assert!(!msg.contains("admin") && !msg.contains("op"), "{msg}");
         }
     }
 

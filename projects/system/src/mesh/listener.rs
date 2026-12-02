@@ -620,8 +620,8 @@ fn authorize_role_gated(
     } = presented;
     let env = caller_token.ok_or_else(|| {
         PeerRefusal(format!(
-            "mesh/exec refused: tool '{tool}' requires role '{required_role}' but no signed caller \
-             token was presented"
+            "mesh/exec refused: {}; no signed caller token was presented",
+            utils::refusal::deny(tool, &format!("requires role '{required_role}'"))
         ))
     })?;
 
@@ -672,9 +672,14 @@ fn authorize_role_gated(
     let role = effective_role(&user.role, &verified.claims.role);
     refuse_unless!(
         role_satisfies(role, required_role),
-        "mesh/exec refused: tool '{tool}' requires role '{required_role}' but user {} acts with \
-         role '{role}'",
-        user.username
+        "mesh/exec refused: {}",
+        utils::refusal::deny(
+            tool,
+            &format!(
+                "requires role '{required_role}' but user {} acts with role '{role}'",
+                user.username
+            ),
+        )
     );
     crate::mesh::caller_token::check_replay(
         conn,
@@ -1731,7 +1736,7 @@ mod tests {
                 .unwrap_err();
             let msg = err.to_string();
             assert!(msg.contains("no signed caller"), "got: {msg}");
-            assert!(msg.contains("'admin'"), "got: {msg}");
+            assert!(!msg.contains("admin"), "got: {msg}");
         });
     }
 
@@ -1857,7 +1862,7 @@ mod tests {
             identities::users::insert(conn, "u-admin", "root", "h", "admin", "t0").unwrap();
             let err = authorize_as_peer(conn, "schedule.owner.list", "super-admin", &env, None)
                 .unwrap_err();
-            assert!(err.to_string().contains("requires role"), "{err}");
+            assert!(err.to_string().contains("permission denied (ref "), "{err}");
             authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap();
             let err =
                 authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap_err();
@@ -1907,7 +1912,10 @@ mod tests {
             let env = mint("schedule.owner.list");
             let err =
                 authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap_err();
-            assert!(err.to_string().contains("role 'member'"), "got: {err}");
+            assert!(
+                err.to_string().contains("permission denied (ref "),
+                "got: {err}"
+            );
         });
     }
 

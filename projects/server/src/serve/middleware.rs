@@ -747,7 +747,7 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
         ToolRoleCheck::Pass => next.run(req).await,
         ToolRoleCheck::Forbidden { tool, required } => (
             StatusCode::FORBIDDEN,
-            format!("tool '{tool}' requires role '{required}'"),
+            utils::refusal::deny(&tool, &format!("requires role '{required}'")),
         )
             .into_response(),
         // Same body the registry's own unknown-tool 404 returns.

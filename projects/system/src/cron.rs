@@ -209,8 +209,9 @@ pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<()
     }
     if !allowlist.iter().any(|u| u == user) {
         let kind = if uid < 1000 { "system account" } else { "user" };
-        return Err(format!(
-            "refusing {kind} '{user}' (uid {uid}): not listed in {CRON_USERS_ALLOWLIST}"
+        return Err(utils::refusal::deny(
+            "cron",
+            &format!("refusing {kind} '{user}' (uid {uid}): not listed in {CRON_USERS_ALLOWLIST}"),
         ));
     }
     Ok(())
@@ -1317,7 +1318,10 @@ MAILTO=\"\"
         assert!(authorize_target("backup", 34, &list).is_ok());
         assert!(authorize_target("www", 1001, &list).is_ok());
         let err = authorize_target("daemon", 1, &list).unwrap_err();
-        assert!(err.contains("system account"), "{err}");
+        assert!(
+            err.contains("permission denied (ref ") && !err.contains("system account"),
+            "{err}"
+        );
         assert!(authorize_target("alice", 1000, &list).is_err());
     }
 

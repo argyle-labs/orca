@@ -272,8 +272,10 @@ async fn read_role_token_forbidden_on_admin_tool() {
     assert_eq!(status, StatusCode::FORBIDDEN, "expected 403 for read role");
     let text = String::from_utf8_lossy(&bytes);
     assert!(
-        text.contains("config.upsert") && text.contains("admin"),
-        "403 body should name the tool + required role: {text}"
+        text.contains("config.upsert")
+            && text.contains("permission denied (ref ")
+            && !text.contains("admin"),
+        "403 body names the tool, never the required role: {text}"
     );
 }
 
@@ -624,8 +626,10 @@ async fn read_role_token_forbidden_on_secrets_detail() {
     assert_eq!(status, StatusCode::FORBIDDEN, "expected 403 for read role");
     let text = String::from_utf8_lossy(&bytes);
     assert!(
-        text.contains("secrets.detail") && text.contains("admin"),
-        "403 body should name the tool + required role: {text}"
+        text.contains("secrets.detail")
+            && text.contains("permission denied (ref ")
+            && !text.contains("admin"),
+        "403 body names the tool, never the required role: {text}"
     );
 }
 

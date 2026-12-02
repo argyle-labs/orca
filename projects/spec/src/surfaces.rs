@@ -357,7 +357,10 @@ fn gate(
         return deny("system callers may only read".into());
     }
     if !dispatch::tool_roles::satisfies(&inv.caller.role, required) {
-        return deny(format!("requires role `{required}`"));
+        return deny(utils::refusal::reason(
+            &op.tool,
+            &format!("requires role `{required}`"),
+        ));
     }
     if op.policy.local_only && !inv.local {
         return deny("local callers only".into());
@@ -380,7 +383,7 @@ pub fn authorize_capability(cap: &str, inv: &Invocation) -> Result<()> {
         .into())
     };
     if inv.system || !dispatch::tool_roles::satisfies(&inv.caller.role, "admin") {
-        return deny("requires role `admin`");
+        return deny(&utils::refusal::reason(cap, "requires role `admin`"));
     }
     if !inv.reaches.iter().any(|r| r == cap) {
         return deny("not declared in the invoking tool's reaches");
