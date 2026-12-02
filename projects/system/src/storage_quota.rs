@@ -2116,6 +2116,43 @@ async fn storage_quota_enforce(
     enforce(loaded.config, ctx.dry_run()).await
 }
 
+/// Production refusals name no path or rule so they never reveal what is allowed.
+fn base_refused(path: &str, reason: &str) -> anyhow::Error {
+    if crate::update::is_dev() {
+        anyhow::anyhow!("base `{path}` refused: {reason}")
+    } else {
+        anyhow::anyhow!("a base was refused")
+    }
+}
+
+/// Host-independent checks for a fleet or class base: existence and the
+/// per-host allowances are only knowable on each member, so those are left to
+/// enforce.
+fn check_base_structure(base: &str, home: Option<&Path>) -> Result<(), &'static str> {
+    let path = PathBuf::from(utils::path::expand_tilde(base));
+    if !path.is_absolute() {
+        return Err("is not absolute");
+    }
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err("contains `..`");
+    }
+    if path.parent().is_none() {
+        return Err("is the filesystem root");
+    }
+    if let Some(home) = home
+        && home.starts_with(&path)
+    {
+        return Err("is the home directory or one of its ancestors");
+    }
+    if SYSTEM_DIRS.iter().any(|s| Path::new(s).starts_with(&path)) {
+        return Err("is or contains a system directory");
+    }
+    Ok(())
+}
+
 fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow::Result<()> {
     if let Some(p) = cfg.floor_pct
         && p > MAX_FLOOR_PCT
@@ -2125,9 +2162,17 @@ fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow
     if cfg.bases.is_empty() && !cfg.budgets.is_empty() {
         anyhow::bail!("at least one base is required");
     }
-    let (_, refused) = resolve_bases(&cfg.bases, home);
-    if check_bases && let Some(r) = refused.first() {
-        anyhow::bail!("base `{}` refused: {}", r.path, r.reason);
+    if check_bases {
+        let (_, refused) = resolve_bases(&cfg.bases, home);
+        if let Some(r) = refused.first() {
+            return Err(base_refused(&r.path, &r.reason));
+        }
+    } else {
+        for b in &cfg.bases {
+            if let Err(reason) = check_base_structure(b, home) {
+                return Err(base_refused(b, reason));
+            }
+        }
     }
     for b in &cfg.budgets {
         if b.roots.is_empty() {
@@ -2164,8 +2209,9 @@ pub struct StorageQuotaConfigUpsertOutput {
 
 /// [MUTATES STATE] Replace the storage quota config at one scope after
 /// validating it: bases may not be `/`, `$HOME`, its ancestors or system
-/// directories, the floor is capped at 90%, and every root must be a valid path
-/// or glob. Only rows this member wrote count; replicated rows are ignored.
+/// directories (fleet and class bases are checked for shape only, as existence
+/// is per member), the floor is capped at 90%, and every root must be a valid
+/// path or glob. Only rows this member wrote count; replicated rows are ignored.
 #[orca_tool(domain = "storage.quota.config", verb = "upsert", role = "admin")]
 async fn storage_quota_config_upsert(
     args: StorageQuotaConfigUpsertArgs,
@@ -2600,7 +2646,7 @@ mod tests {
         );
         assert!(s.units.is_empty());
         assert!(validate(&c, Some(&home), true).is_err());
-        assert!(validate(&c, Some(&home), false).is_ok());
+        assert!(validate(&c, Some(&home), false).is_err());
         let mut ok = c.clone();
         ok.bases = vec![
             home.join("Documents")
@@ -2612,6 +2658,21 @@ mod tests {
         ];
         std::fs::create_dir_all(home.join("code")).unwrap();
         assert!(validate(&ok, Some(&home), true).is_ok());
+    }
+
+    #[test]
+    fn fleet_bases_are_checked_structurally_at_write() {
+        let home = Path::new("/home/ann");
+        let with = |base: &str| QuotaConfig {
+            bases: vec![base.to_string()],
+            ..QuotaConfig::default()
+        };
+        for bad in ["relative/dir", "/srv/../etc", "/", "/home", "/etc", "/usr"] {
+            assert!(validate(&with(bad), Some(home), false).is_err(), "{bad}");
+        }
+        for ok in ["/srv/runner", "/home/ann/code", "/does/not/exist/yet"] {
+            assert!(validate(&with(ok), Some(home), false).is_ok(), "{ok}");
+        }
     }
 
     #[test]
