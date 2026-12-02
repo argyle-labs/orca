@@ -371,6 +371,16 @@ pub async fn handle_jsonrpc(
                 }
             }
 
+            if in_daemon {
+                all_tools.retain(|t| {
+                    crate::serve::middleware::mcp_tool_role_allows(
+                        t["name"].as_str().unwrap_or(""),
+                        caller_role,
+                        can_mutate,
+                    )
+                });
+            }
+
             reply(id, json!({ "tools": all_tools }))
         }
         "tools/call" => {
@@ -1568,6 +1578,40 @@ mod tests {
         let resp =
             handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true).await;
         assert!(resp.is_none(), "notification must not produce a reply");
+    }
+
+    #[tokio::test]
+    async fn handle_jsonrpc_tools_list_hides_tools_above_the_callers_role() {
+        ::model::ensure_crypto_provider();
+        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let admin_tool = dispatch::names()
+            .into_iter()
+            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .expect("an admin-gated tool is registered");
+        let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let mut listed = Vec::new();
+        for role in ["viewer", "admin"] {
+            let resp = handle_jsonrpc(
+                &req,
+                &ctx,
+                &pool,
+                &mut HashMap::new(),
+                &cfg,
+                true,
+                Some(role),
+                false,
+            )
+            .await
+            .expect("tools/list must reply");
+            let names: Vec<String> = resp["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect();
+            listed.push(names.iter().any(|n| n == admin_tool));
+        }
+        assert_eq!(listed, [false, true]);
     }
 
     #[tokio::test]
