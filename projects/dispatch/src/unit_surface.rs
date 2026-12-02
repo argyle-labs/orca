@@ -1715,7 +1715,7 @@ pub(crate) mod tests {
         let err = crate::dispatch(&format!("{kind}.start"), json!({ "id": "plex" }), &ctx)
             .await
             .expect_err("member refused");
-        assert!(err.to_string().contains("requires role 'admin'"), "{err}");
+        assert!(err.to_string().contains("permission denied (ref "), "{err}");
         assert!(unit::deregister_provider("unraid-g"));
     }
 

@@ -133,7 +133,7 @@ mod tests {
             assert!(refusal(cap, None).contains("authenticated caller"), "{cap}");
             let user = invocation("user", PRIVILEGED_CAPS, false);
             assert!(
-                refusal(cap, Some(&user)).contains("requires role `admin`"),
+                refusal(cap, Some(&user)).contains("permission denied (ref "),
                 "{cap}"
             );
             let undeclared = invocation("admin", &[], false);

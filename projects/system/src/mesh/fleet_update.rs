@@ -326,8 +326,8 @@ pub(crate) async fn dispatch_at<T: contract::OrcaTool>(
 /// `system.update` refused it:
 ///
 /// ```text
-/// mesh/exec refused: tool 'system.update' requires role 'admin'
-/// but no signed caller token was presented
+/// mesh/exec refused: system.update: permission denied (ref <id>);
+/// no signed caller token was presented
 /// ```
 ///
 /// That was not a version-skew problem. It was structural, it applied to every
@@ -1534,7 +1534,7 @@ mod tests {
             ),
             errored(
                 "b",
-                "mesh/exec refused: tool 'system.update' requires role 'admin'",
+                "mesh/exec refused: system.update: permission denied (ref x)",
             ),
         ];
         let refs: Vec<&FleetSystemResult> = rows.iter().collect();

@@ -307,10 +307,12 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
             // A token with no resolvable user has no role, so it reaches only
             // `any` tools; otherwise no caller is an in-process owner path.
             if ctx.unbound() && T::REQUIRED_ROLE != "any" {
-                return Err(contract::OrcaError::forbidden(format!(
-                    "{} requires role '{}'; a token with no resolvable user has no role",
+                return Err(contract::OrcaError::forbidden(utils::refusal::deny(
                     T::NAME,
-                    T::REQUIRED_ROLE
+                    &format!(
+                        "requires role '{}'; a token with no resolvable user has no role",
+                        T::REQUIRED_ROLE
+                    ),
                 ))
                 .into());
             }
@@ -322,12 +324,14 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
                     T::DATA_MUTATION,
                 )
             {
-                return Err(contract::OrcaError::forbidden(format!(
-                    "{} requires role '{}'; caller '{}' has '{}'",
+                return Err(contract::OrcaError::forbidden(utils::refusal::deny(
                     T::NAME,
-                    T::REQUIRED_ROLE,
-                    caller.username,
-                    caller.role
+                    &format!(
+                        "requires role '{}'; caller '{}' has '{}'",
+                        T::REQUIRED_ROLE,
+                        caller.username,
+                        caller.role
+                    ),
                 ))
                 .into());
             }
@@ -809,7 +813,10 @@ mod tests {
             .run_json(serde_json::json!({"n": 1}), &unbound)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("no resolvable user"), "got: {err}");
+        assert!(
+            err.to_string().contains("permission denied (ref "),
+            "got: {err}"
+        );
         let err = open
             .run_json(serde_json::json!({"n": 1}), &unbound)
             .await
@@ -1107,8 +1114,8 @@ mod tests {
         // as returning a plan. A plan here would report a successful dry run
         // for a call that asked to apply and was denied.
         let msg = err.to_string();
-        assert!(msg.contains("requires role 'admin'"), "got: {msg}");
-        assert!(msg.contains("tester"), "names the caller: {msg}");
+        assert!(msg.contains("permission denied (ref "), "got: {msg}");
+        assert!(!msg.contains("tester"), "must not name the caller: {msg}");
         assert!(!ran(target), "the body must not have run");
     }
 
@@ -1155,7 +1162,7 @@ mod tests {
             .downcast_ref::<contract::OrcaError>()
             .unwrap_or_else(|| panic!("not an OrcaError: {err}"));
         assert_eq!(oe.kind, contract::ErrorKind::Forbidden, "{oe}");
-        assert!(oe.message.contains("requires role 'admin'"), "{oe}");
+        assert!(oe.message.contains("permission denied (ref "), "{oe}");
 
         let out = w
             .run_json(serde_json::json!({ "n": 1 }), &ctx_as("admin", false))

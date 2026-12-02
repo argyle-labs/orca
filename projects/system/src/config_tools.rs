@@ -204,7 +204,11 @@ async fn config_set(
     if is_csp_row(&args.noun, &args.name) {
         let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
         let admin = caller.is_some_and(|c| dispatch::tool_roles::satisfies(&c.role, "admin"));
-        anyhow::ensure!(admin, "config server/csp requires role 'admin'");
+        anyhow::ensure!(
+            admin,
+            "{}",
+            utils::refusal::deny("config server/csp", "requires role 'admin'")
+        );
         crate::csp::Relaxations::parse(&args.json)
             .map_err(|e| anyhow::anyhow!("invalid server/csp: {e:#}"))?;
     }

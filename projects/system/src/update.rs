@@ -734,13 +734,7 @@ pub fn is_dev() -> bool {
     let env_flag = std::env::var("ORCA_DEV")
         .map(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
         .unwrap_or(false);
-    let dev_build = utils::build_info::version().contains("-dev");
-    let dev_mode = utils::state::read()
-        .ok()
-        .flatten()
-        .map(|s| matches!(s.mode, utils::state::DaemonMode::Dev))
-        .unwrap_or(false);
-    env_flag || dev_build || dev_mode
+    env_flag || utils::build_info::version().contains("-dev") || utils::refusal::is_dev()
 }
 
 #[cfg(target_os = "linux")]
