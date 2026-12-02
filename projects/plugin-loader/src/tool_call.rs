@@ -136,9 +136,12 @@ fn declared(tool: &str, tool_calls: &[String]) -> bool {
         })
 }
 
-fn forbidden(principal: &str, tool: &str, required: &str, why: &str) -> anyhow::Error {
-    tracing::warn!(plugin = %principal, tool = %tool, required = %required, "tool.call refused: {why}");
-    contract::OrcaError::forbidden(format!("requires role {required}")).into()
+fn forbidden(principal: &str, tool: &str, why: &str) -> anyhow::Error {
+    contract::OrcaError::forbidden(utils::refusal::deny(
+        &format!("tool.call {tool}"),
+        &format!("plugin '{principal}': {why}"),
+    ))
+    .into()
 }
 
 pub(crate) fn prepare(
@@ -195,8 +198,10 @@ pub(crate) fn prepare(
         return Err(forbidden(
             principal,
             &call.tool,
-            required,
-            &format!("caller '{}' has role '{}'", caller.username, caller.role),
+            &format!(
+                "requires role {required}; caller '{}' has role '{}'",
+                caller.username, caller.role
+            ),
         ));
     }
     refuse_action(&call.tool, &call.args)?;
@@ -315,8 +320,55 @@ mod tests {
         json!({ "tool": tool, "args": args })
     }
 
-    fn refusal(r: Result<(String, Value, ToolCtx)>) -> String {
-        r.err().expect("refused").to_string()
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The refusal text, or for an authorization refusal its audit-log detail
+    /// after asserting the caller-facing text is generic.
+    fn audited(f: impl FnOnce() -> Result<(String, Value, ToolCtx)>) -> String {
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let msg = tracing::subscriber::with_default(subscriber, f)
+            .err()
+            .expect("refused")
+            .to_string();
+        if !msg.contains("permission denied (ref ") {
+            return msg;
+        }
+        for leak in [
+            "requires role",
+            "tool_calls",
+            "tool_callable",
+            "CA proof",
+            "super-admin",
+            "remote routing",
+        ] {
+            assert!(
+                !msg.contains(leak),
+                "caller-facing refusal leaks '{leak}': {msg}"
+            );
+        }
+        String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
+    }
+
+    macro_rules! refusal {
+        ($e:expr) => {
+            audited(|| $e)
+        };
     }
 
     fn install_roles() {
@@ -406,7 +458,7 @@ mod tests {
                 .remote_admin(Some(true)),
             ),
         ]);
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             call("service.create", json!({ "action": "deploy" })),
             "p",
             Some(&relayed_inv(false)),
@@ -479,13 +531,13 @@ mod tests {
     fn a_read_only_caller_cannot_reach_an_admin_tool() {
         install_roles();
         let parent = inv("read-only", &[], false, &json!({}));
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             call("tcall.update", json!({ "execute": true })),
             "mylar3",
             Some(&parent),
             ctx(),
         ));
-        assert_eq!(err, "forbidden: requires role admin");
+        assert!(err.contains("requires role admin"), "{err}");
         let reader = inv("read", &[], false, &json!({}));
         assert!(
             prepare(
@@ -502,7 +554,7 @@ mod tests {
     fn undeclared_tools_are_refused() {
         install_roles();
         let none = inv_with("admin", &[], true, &json!({ "execute": true }), &[]);
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             call("tcall.detail", json!({})),
             "p",
             Some(&none),
@@ -511,7 +563,7 @@ mod tests {
         assert!(err.contains("does not declare"), "{err}");
         let exact = inv_with("admin", &[], false, &json!({}), &["tcall.detail"]);
         assert!(prepare(call("tcall.detail", json!({})), "p", Some(&exact), ctx()).is_ok());
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             call("tcall.update", json!({})),
             "p",
             Some(&exact),
@@ -535,7 +587,7 @@ mod tests {
         install_roles();
         for tool in ["tcall.plain", "secrets.detail"] {
             let parent = inv_with("admin", &[], true, &json!({ "execute": true }), &[tool]);
-            let err = refusal(prepare(call(tool, json!({})), "p", Some(&parent), ctx()));
+            let err = refusal!(prepare(call(tool, json!({})), "p", Some(&parent), ctx()));
             assert!(err.contains("not marked tool_callable"), "{tool}: {err}");
         }
     }
@@ -550,14 +602,14 @@ mod tests {
             &json!({ "execute": true }),
             &["*.x", "nope.*"],
         );
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             call("nope.tool", json!({})),
             "p",
             Some(&parent),
             ctx(),
         ));
         assert!(err.contains("not marked tool_callable"), "{err}");
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             call("tcall2.root", json!({})),
             "p",
             Some(&executing()),
@@ -634,7 +686,7 @@ mod tests {
         install_roles();
         let id = "00000000-0000-4000-8000-000000000001";
         for args in [json!({ "systemId": id }), json!({ "peer": id })] {
-            let err = refusal(prepare(
+            let err = refusal!(prepare(
                 call("tcall.detail", args),
                 "mylar3",
                 Some(&executing()),
@@ -651,7 +703,7 @@ mod tests {
         let parent = inv("admin", &chain[..MAX_DEPTH - 1], false, &json!({}));
         assert!(prepare(call("tcall.detail", json!({})), "e", Some(&parent), ctx()).is_ok());
         let parent = inv("admin", &chain, false, &json!({}));
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             call("tcall.detail", json!({})),
             "e",
             Some(&parent),
@@ -770,7 +822,7 @@ mod tests {
 
     #[test]
     fn refused_without_a_caller() {
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             call("tcall.detail", json!({})),
             "mylar3",
             None,
@@ -778,7 +830,7 @@ mod tests {
         ));
         assert!(err.contains("no authenticated caller"), "{err}");
         let system = spec::surfaces::Invocation::system();
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             call("tcall.detail", json!({})),
             "mylar3",
             Some(&system),
@@ -790,7 +842,7 @@ mod tests {
     #[test]
     fn a_malformed_payload_is_an_error() {
         let parent = inv("admin", &[], false, &json!({}));
-        let err = refusal(prepare(
+        let err = refusal!(prepare(
             json!({ "nope": 1 }),
             "mylar3",
             Some(&parent),
