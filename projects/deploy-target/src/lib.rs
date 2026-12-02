@@ -278,7 +278,15 @@ pub struct ComposeGpuFields {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub group_add: Vec<String>,
+    pub group_add: Vec<u32>,
+}
+
+/// Facts about the target host that GPU passthrough depends on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GpuHostFacts {
+    /// Host GIDs owning `/dev/kfd` and `/dev/dri/renderD*`. Numeric because
+    /// group names resolve against the image's `/etc/group`, not the host's.
+    pub amd_gids: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -321,7 +329,7 @@ impl Serialize for ComposeGpuCount {
 
 impl GpuRequest {
     /// Fields to merge into a compose service.
-    pub fn compose_fields(&self) -> ComposeGpuFields {
+    pub fn compose_fields(&self, host: &GpuHostFacts) -> ComposeGpuFields {
         match self.vendor {
             GpuVendor::Nvidia => ComposeGpuFields {
                 deploy: Some(ComposeDeploy {
@@ -342,13 +350,13 @@ impl GpuRequest {
             GpuVendor::Amd => ComposeGpuFields {
                 deploy: None,
                 devices: vec!["/dev/kfd:/dev/kfd".into(), "/dev/dri:/dev/dri".into()],
-                group_add: vec!["video".into(), "render".into()],
+                group_add: host.amd_gids.clone(),
             },
         }
     }
 
     /// `podman run` flags. NVIDIA goes through CDI, which podman supports natively.
-    pub fn podman_args(&self) -> Vec<String> {
+    pub fn podman_args(&self, host: &GpuHostFacts) -> Vec<String> {
         match self.vendor {
             GpuVendor::Nvidia => match self.count {
                 None => vec!["--device".into(), "nvidia.com/gpu=all".into()],
@@ -356,18 +364,15 @@ impl GpuRequest {
                     .flat_map(|i| ["--device".into(), format!("nvidia.com/gpu={i}")])
                     .collect(),
             },
-            GpuVendor::Amd => [
-                "--device",
-                "/dev/kfd",
-                "--device",
-                "/dev/dri",
-                "--group-add",
-                "video",
-                "--group-add",
-                "render",
-            ]
-            .map(String::from)
-            .to_vec(),
+            GpuVendor::Amd => ["--device", "/dev/kfd", "--device", "/dev/dri"]
+                .map(String::from)
+                .into_iter()
+                .chain(
+                    host.amd_gids
+                        .iter()
+                        .flat_map(|g| ["--group-add".into(), g.to_string()]),
+                )
+                .collect(),
         }
     }
 }
@@ -2644,7 +2649,13 @@ mod tests {
     }
 
     fn compose(req: GpuRequest) -> String {
-        serde_json::to_string(&req.compose_fields()).unwrap()
+        serde_json::to_string(&req.compose_fields(&amd_host())).unwrap()
+    }
+
+    fn amd_host() -> GpuHostFacts {
+        GpuHostFacts {
+            amd_gids: vec![44, 993],
+        }
     }
 
     #[test]
@@ -2664,18 +2675,18 @@ mod tests {
     fn amd_compose_maps_rocm_devices_and_groups() {
         assert_eq!(
             compose(gpu(GpuVendor::Amd, None)),
-            r#"{"devices":["/dev/kfd:/dev/kfd","/dev/dri:/dev/dri"],"group_add":["video","render"]}"#
+            r#"{"devices":["/dev/kfd:/dev/kfd","/dev/dri:/dev/dri"],"group_add":[44,993]}"#
         );
     }
 
     #[test]
     fn podman_nvidia_uses_cdi() {
         assert_eq!(
-            gpu(GpuVendor::Nvidia, None).podman_args(),
+            gpu(GpuVendor::Nvidia, None).podman_args(&GpuHostFacts::default()),
             ["--device", "nvidia.com/gpu=all"]
         );
         assert_eq!(
-            gpu(GpuVendor::Nvidia, Some(2)).podman_args(),
+            gpu(GpuVendor::Nvidia, Some(2)).podman_args(&GpuHostFacts::default()),
             [
                 "--device",
                 "nvidia.com/gpu=0",
@@ -2688,16 +2699,16 @@ mod tests {
     #[test]
     fn podman_amd_passes_kfd_dri_and_groups() {
         assert_eq!(
-            gpu(GpuVendor::Amd, None).podman_args(),
+            gpu(GpuVendor::Amd, None).podman_args(&amd_host()),
             [
                 "--device",
                 "/dev/kfd",
                 "--device",
                 "/dev/dri",
                 "--group-add",
-                "video",
+                "44",
                 "--group-add",
-                "render"
+                "993"
             ]
         );
     }

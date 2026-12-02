@@ -357,6 +357,11 @@ pub struct GpuInfo {
     /// only populated when `driver_status = "no_driver"` or `"no_metrics"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver_install_hint: Option<String>,
+    /// Host GIDs owning the GPU's compute/render device nodes (AMD:
+    /// `/dev/kfd`, `/dev/dri/renderD*`). Containers need these numerically:
+    /// group names resolve against the image's `/etc/group`, not the host's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_gids: Vec<u32>,
 }
 
 #[cfg(test)]
