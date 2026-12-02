@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 /// Where act_runner keeps its registration and config.
 pub const DEFAULT_CONFIG_DIR: &str = "/etc/act_runner";
 
+/// Where the macOS host runner keeps its registration, under the orca user's home.
+pub const MACOS_CONFIG_SUBPATH: &str = ".orca/ci-runner-macos";
+
 /// act_runner's built-in cache directory when `cache.dir` is unset — the exact
 /// path whose absence caused the outage.
 pub const DEFAULT_CACHE_SUBPATH: &str = ".cache/actcache";
@@ -176,6 +179,14 @@ pub fn runner_home() -> Option<PathBuf> {
 #[cfg(not(target_os = "linux"))]
 pub fn runner_home() -> Option<PathBuf> {
     None
+}
+
+/// Whether a registered runner lives on this host, in the system config dir or
+/// the macOS per-user one under `home`.
+pub fn is_installed(home: Option<&Path>) -> bool {
+    std::iter::once(PathBuf::from(DEFAULT_CONFIG_DIR))
+        .chain(home.map(|h| h.join(MACOS_CONFIG_SUBPATH)))
+        .any(|d| d.join(".runner").is_file())
 }
 
 /// Everything orca can say about this host's runner.
@@ -371,5 +382,18 @@ mod tests {
         let health = local_runner(tmp.path(), Some(tmp.path())).unwrap().unwrap();
         assert_eq!(health.cache, CacheHealth::Missing);
         assert!(health.cache_dir.unwrap().ends_with(".cache/actcache"));
+    }
+
+    #[test]
+    fn is_installed_finds_the_macos_registration_under_home() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(
+            !is_installed(Some(home.path()))
+                || Path::new(DEFAULT_CONFIG_DIR).join(".runner").is_file()
+        );
+        let dir = home.path().join(MACOS_CONFIG_SUBPATH);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".runner"), "{}").unwrap();
+        assert!(is_installed(Some(home.path())));
     }
 }
