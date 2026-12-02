@@ -1,0 +1,703 @@
+//! Typed endpoints on service instances, and the LLM-provider view derived
+//! from them. Every caller that needs "which LLM backends exist" reads
+//! [`llm_providers`] rather than re-filtering endpoints itself.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Result, anyhow, bail};
+use db::service_endpoints::{self as store, ServiceEndpointRow};
+use derive::orca_tool;
+use rusqlite::Connection;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use utils::id::Id;
+
+const INSTANCE_PROVIDER: &str = "service.instance";
+pub const LLM_TAG: &str = "llm";
+pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Endpoint {
+    pub id: String,
+    pub instance_id: String,
+    pub url: String,
+    pub protocol: String,
+    pub tags: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl From<ServiceEndpointRow> for Endpoint {
+    fn from(r: ServiceEndpointRow) -> Self {
+        Endpoint {
+            id: r.id,
+            instance_id: r.instance_id,
+            url: r.url,
+            protocol: r.protocol,
+            tags: r.tags.into_iter().collect(),
+            label: r.label,
+        }
+    }
+}
+
+impl From<&Endpoint> for ServiceEndpointRow {
+    fn from(e: &Endpoint) -> Self {
+        ServiceEndpointRow {
+            id: e.id.clone(),
+            instance_id: e.instance_id.clone(),
+            url: e.url.clone(),
+            protocol: e.protocol.clone(),
+            tags: e.tags.iter().cloned().collect(),
+            label: e.label.clone(),
+        }
+    }
+}
+
+impl Endpoint {
+    pub fn is_llm(&self) -> bool {
+        self.tags.contains(LLM_TAG) || self.protocol == OPENAI_COMPATIBLE
+    }
+}
+
+/// Normalise and validate a URL. Credentials, query strings, and fragments are
+/// refused because tokens belong in the secret store, not a replicated row.
+pub fn validate_url(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw.trim()).map_err(|e| anyhow!("invalid endpoint url: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!(
+            "endpoint url scheme must be http or https, got {:?}",
+            url.scheme()
+        );
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        bail!("endpoint url must name a host");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("endpoint url must not carry credentials; store them as a secret");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        bail!("endpoint url must not carry a query or fragment");
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+fn is_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+}
+
+pub fn validate_protocol(raw: &str) -> Result<String> {
+    let p = raw.trim().to_ascii_lowercase();
+    if !is_token(&p) {
+        bail!("endpoint protocol must be a non-empty [a-z0-9-_.] token, got {raw:?}");
+    }
+    Ok(p)
+}
+
+pub fn validate_tags(raw: &[String]) -> Result<BTreeSet<String>> {
+    raw.iter()
+        .map(|t| {
+            let t = t.trim().to_ascii_lowercase();
+            if is_token(&t) {
+                Ok(t)
+            } else {
+                Err(anyhow!(
+                    "endpoint tag must be a non-empty [a-z0-9-_.] token, got {t:?}"
+                ))
+            }
+        })
+        .collect()
+}
+
+fn validate_label(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceRef {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub enabled: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct InstanceConfig {
+    host: String,
+}
+
+pub fn instances(conn: &Connection) -> Result<Vec<InstanceRef>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, enabled, config FROM endpoints WHERE provider = ?1 ORDER BY name",
+    )?;
+    let rows = stmt
+        .query_map([INSTANCE_PROVIDER], |r| {
+            let config: Option<String> = r.get(3)?;
+            let host = config
+                .and_then(|c| serde_json::from_str::<InstanceConfig>(&c).ok())
+                .map(|c| c.host)
+                .unwrap_or_default();
+            Ok(InstanceRef {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                enabled: r.get(2)?,
+                host,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// Resolve an instance by its id or its `<provider>/<instance>` name.
+pub fn resolve_instance(conn: &Connection, key: &str) -> Result<InstanceRef> {
+    let key = key.trim();
+    instances(conn)?
+        .into_iter()
+        .find(|i| i.id == key || i.name == key)
+        .ok_or_else(|| anyhow!("service instance {key:?} not found"))
+}
+
+pub fn list(conn: &Connection, instance_id: Option<&str>) -> Result<Vec<Endpoint>> {
+    Ok(store::list(conn, instance_id)?
+        .into_iter()
+        .map(Endpoint::from)
+        .collect())
+}
+
+pub struct NewEndpoint<'a> {
+    pub instance: &'a str,
+    pub url: &'a str,
+    pub protocol: &'a str,
+    pub tags: &'a [String],
+    pub label: Option<&'a str>,
+}
+
+pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
+    let instance = resolve_instance(conn, new.instance)?;
+    let ep = Endpoint {
+        id: utils::id::new(),
+        instance_id: instance.id,
+        url: validate_url(new.url)?,
+        protocol: validate_protocol(new.protocol)?,
+        tags: validate_tags(new.tags)?,
+        label: validate_label(new.label),
+    };
+    store::upsert(conn, &(&ep).into())?;
+    Ok(ep)
+}
+
+#[derive(Default)]
+pub struct EndpointPatch<'a> {
+    pub url: Option<&'a str>,
+    pub protocol: Option<&'a str>,
+    pub tags: Option<&'a [String]>,
+    pub label: Option<&'a str>,
+}
+
+pub fn update(
+    conn: &Connection,
+    id: &str,
+    patch: EndpointPatch<'_>,
+) -> Result<(Endpoint, Vec<String>)> {
+    let mut ep: Endpoint = store::get(conn, id)?
+        .ok_or_else(|| anyhow!("service endpoint {id:?} not found"))?
+        .into();
+    let mut applied = Vec::new();
+    if let Some(u) = patch.url {
+        ep.url = validate_url(u)?;
+        applied.push("url".to_string());
+    }
+    if let Some(p) = patch.protocol {
+        ep.protocol = validate_protocol(p)?;
+        applied.push("protocol".to_string());
+    }
+    if let Some(t) = patch.tags {
+        ep.tags = validate_tags(t)?;
+        applied.push("tags".to_string());
+    }
+    if let Some(l) = patch.label {
+        ep.label = validate_label(Some(l));
+        applied.push("label".to_string());
+    }
+    if applied.is_empty() {
+        bail!("no fields to update; pass at least one flag");
+    }
+    store::upsert(conn, &(&ep).into())?;
+    Ok((ep, applied))
+}
+
+pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
+    store::delete(conn, id)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmProvider {
+    /// The endpoint id; stable across url/protocol edits.
+    pub provider_id: String,
+    pub instance_id: String,
+    /// The instance's deploy-target host; `None` when it was registered as
+    /// already-running without one.
+    pub system_id: Option<String>,
+    pub base_url: String,
+    pub protocol: String,
+}
+
+/// Every LLM backend reachable through an enabled service instance: endpoints
+/// tagged `llm` or speaking `openai-compatible`. Endpoints whose instance is
+/// disabled or gone are omitted.
+pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
+    let live: std::collections::HashMap<String, InstanceRef> = instances(conn)?
+        .into_iter()
+        .filter(|i| i.enabled)
+        .map(|i| (i.id.clone(), i))
+        .collect();
+    Ok(list(conn, None)?
+        .into_iter()
+        .filter(Endpoint::is_llm)
+        .filter_map(|e| {
+            let inst = live.get(&e.instance_id)?;
+            Some(LlmProvider {
+                provider_id: e.id,
+                instance_id: e.instance_id,
+                system_id: (!inst.host.is_empty()).then(|| inst.host.clone()),
+                base_url: e.url,
+                protocol: e.protocol,
+            })
+        })
+        .collect())
+}
+
+// ── Tools ────────────────────────────────────────────────────────
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EndpointListArgs {
+    /// Only endpoints of this instance (id or `<provider>/<instance>`).
+    #[arg(long)]
+    pub instance: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointListOutput {
+    pub endpoints: Vec<Endpoint>,
+}
+
+/// List typed endpoints on service instances.
+#[orca_tool(domain = "service.instance.endpoint", verb = "list", role = "read")]
+async fn service_instance_endpoint_list(
+    args: EndpointListArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<EndpointListOutput> {
+    let conn = db::open_default()?;
+    let instance_id = args
+        .instance
+        .as_deref()
+        .map(|k| resolve_instance(&conn, k).map(|i| i.id))
+        .transpose()?;
+    Ok(EndpointListOutput {
+        endpoints: list(&conn, instance_id.as_deref())?,
+    })
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointCreateArgs {
+    /// Owning instance: id or `<provider>/<instance>`.
+    #[arg(long)]
+    pub instance: String,
+    /// http(s) base URL; no credentials, query, or fragment.
+    #[arg(long)]
+    pub url: String,
+    /// Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.
+    #[arg(long)]
+    pub protocol: String,
+    /// Repeatable. `llm` marks the endpoint as an LLM provider.
+    #[arg(long = "tag", action = clap::ArgAction::Append)]
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[arg(long)]
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointOutput {
+    pub endpoint: Endpoint,
+}
+
+/// Add a typed endpoint to a service instance.
+#[orca_tool(domain = "service.instance.endpoint", verb = "create")]
+async fn service_instance_endpoint_create(
+    args: EndpointCreateArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<EndpointOutput> {
+    let conn = db::open_default()?;
+    let endpoint = create(
+        &conn,
+        NewEndpoint {
+            instance: &args.instance,
+            url: &args.url,
+            protocol: &args.protocol,
+            tags: &args.tags,
+            label: args.label.as_deref(),
+        },
+    )?;
+    Ok(EndpointOutput { endpoint })
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointUpdateArgs {
+    #[arg(long)]
+    pub id: Id,
+    #[arg(long)]
+    #[serde(default)]
+    pub url: Option<String>,
+    #[arg(long)]
+    #[serde(default)]
+    pub protocol: Option<String>,
+    /// Replaces the tag set. Repeatable.
+    #[arg(long = "tag", action = clap::ArgAction::Append)]
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    /// Empty string clears the label.
+    #[arg(long)]
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointUpdateOutput {
+    pub endpoint: Endpoint,
+    pub applied: Vec<String>,
+}
+
+/// Update a typed endpoint on a service instance.
+#[orca_tool(domain = "service.instance.endpoint", verb = "update")]
+async fn service_instance_endpoint_update(
+    args: EndpointUpdateArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<EndpointUpdateOutput> {
+    let conn = db::open_default()?;
+    let (endpoint, applied) = update(
+        &conn,
+        args.id.as_str(),
+        EndpointPatch {
+            url: args.url.as_deref(),
+            protocol: args.protocol.as_deref(),
+            tags: args.tags.as_deref(),
+            label: args.label.as_deref(),
+        },
+    )?;
+    Ok(EndpointUpdateOutput { endpoint, applied })
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointDeleteArgs {
+    #[arg(long)]
+    pub id: Id,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointDeleteOutput {
+    pub id: String,
+    pub changed: bool,
+}
+
+/// Remove a typed endpoint from a service instance.
+#[orca_tool(domain = "service.instance.endpoint", verb = "delete")]
+async fn service_instance_endpoint_delete(
+    args: EndpointDeleteArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<EndpointDeleteOutput> {
+    let conn = db::open_default()?;
+    let changed = delete(&conn, &args.id)?;
+    Ok(EndpointDeleteOutput {
+        id: args.id.into_string(),
+        changed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service_instance::{EndpointRow, endpoint_db};
+
+    fn instance(name: &str, host: &str, enabled: bool) -> EndpointRow {
+        EndpointRow {
+            name: name.into(),
+            host: host.into(),
+            runtime: String::new(),
+            method: String::new(),
+            routes: Default::default(),
+            enabled,
+        }
+    }
+
+    fn with_db(f: impl FnOnce(&Connection)) {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("t.db"), || {
+            let conn = db::open_default().unwrap();
+            f(&conn);
+        });
+    }
+
+    fn new<'a>(
+        instance: &'a str,
+        url: &'a str,
+        protocol: &'a str,
+        tags: &'a [String],
+    ) -> NewEndpoint<'a> {
+        NewEndpoint {
+            instance,
+            url,
+            protocol,
+            tags,
+            label: None,
+        }
+    }
+
+    #[test]
+    fn urls_are_normalised_and_unsafe_ones_refused() {
+        assert_eq!(
+            validate_url(" https://llm.example.com/v1/ ").unwrap(),
+            "https://llm.example.com/v1"
+        );
+        assert_eq!(
+            validate_url("http://ollama.lan:11434").unwrap(),
+            "http://ollama.lan:11434"
+        );
+        for bad in [
+            "ftp://llm.example.com",
+            "https://user:pw@llm.example.com",
+            "https://token@llm.example.com",
+            "https://llm.example.com/v1?api_key=x",
+            "https://llm.example.com/#frag",
+            "not a url",
+            "file:///etc/passwd",
+        ] {
+            assert!(validate_url(bad).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn protocol_and_tags_are_lowercase_tokens() {
+        assert_eq!(
+            validate_protocol(" OpenAI-Compatible ").unwrap(),
+            "openai-compatible"
+        );
+        assert!(validate_protocol("").is_err());
+        assert!(validate_protocol("has space").is_err());
+        let tags = validate_tags(&["LLM".into(), "llm".into(), "gpu".into()]).unwrap();
+        assert_eq!(tags.into_iter().collect::<Vec<_>>(), vec!["gpu", "llm"]);
+        assert!(validate_tags(&["".into()]).is_err());
+    }
+
+    #[test]
+    fn an_endpoint_round_trips_by_instance_name_or_id() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
+            let inst = resolve_instance(conn, "ollama/main").unwrap();
+            assert!(utils::id::is_uuidv7(&inst.id));
+            assert_eq!(resolve_instance(conn, &inst.id).unwrap(), inst);
+
+            let tags = vec!["llm".to_string()];
+            let mut n = new("ollama/main", "http://ollama.lan:11434", "ollama", &tags);
+            n.label = Some("  gpu box ");
+            let ep = create(conn, n).unwrap();
+            assert!(utils::id::is_uuidv7(&ep.id));
+            assert_eq!(ep.instance_id, inst.id);
+            assert_eq!(ep.label.as_deref(), Some("gpu box"));
+            assert_eq!(list(conn, Some(&inst.id)).unwrap(), vec![ep.clone()]);
+
+            let (updated, applied) = update(
+                conn,
+                &ep.id,
+                EndpointPatch {
+                    protocol: Some("openai-compatible"),
+                    label: Some(""),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(applied, vec!["protocol", "label"]);
+            assert_eq!(updated.protocol, "openai-compatible");
+            assert_eq!(updated.label, None);
+            assert_eq!(list(conn, None).unwrap(), vec![updated]);
+
+            assert!(update(conn, &ep.id, EndpointPatch::default()).is_err());
+            assert!(delete(conn, &ep.id).unwrap());
+            assert!(list(conn, None).unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn create_refuses_an_unknown_instance_or_invalid_fields() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            assert!(create(conn, new("nope/x", "https://a.example", "http", &[])).is_err());
+            assert!(
+                create(
+                    conn,
+                    new("ollama/main", "https://u:p@a.example", "http", &[])
+                )
+                .is_err()
+            );
+            assert!(create(conn, new("ollama/main", "https://a.example", "", &[])).is_err());
+            assert!(list(conn, None).unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn llm_providers_are_llm_tagged_or_openai_compatible_on_live_instances() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
+            endpoint_db::insert(&instance("vllm/off", "baldur", false)).unwrap();
+            endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
+            let llm = vec!["llm".to_string()];
+            let tagged = create(
+                conn,
+                new("ollama/main", "http://ollama.lan:11434", "ollama", &llm),
+            )
+            .unwrap();
+            let compat = create(
+                conn,
+                new(
+                    "syncthing/main",
+                    "https://ai.example.com/v1",
+                    OPENAI_COMPATIBLE,
+                    &[],
+                ),
+            )
+            .unwrap();
+            create(
+                conn,
+                new("syncthing/main", "https://sync.example.com", "http", &[]),
+            )
+            .unwrap();
+            create(
+                conn,
+                new(
+                    "vllm/off",
+                    "https://vllm.example.com/v1",
+                    OPENAI_COMPATIBLE,
+                    &[],
+                ),
+            )
+            .unwrap();
+
+            let mut got = llm_providers(conn).unwrap();
+            got.sort_by(|a, b| a.base_url.cmp(&b.base_url));
+            let ollama = resolve_instance(conn, "ollama/main").unwrap();
+            let sync = resolve_instance(conn, "syncthing/main").unwrap();
+            assert_eq!(
+                got,
+                vec![
+                    LlmProvider {
+                        provider_id: tagged.id,
+                        instance_id: ollama.id,
+                        system_id: Some("freyr".into()),
+                        base_url: "http://ollama.lan:11434".into(),
+                        protocol: "ollama".into(),
+                    },
+                    LlmProvider {
+                        provider_id: compat.id,
+                        instance_id: sync.id,
+                        system_id: None,
+                        base_url: "https://ai.example.com/v1".into(),
+                        protocol: OPENAI_COMPATIBLE.into(),
+                    },
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn endpoint_verbs_register_with_read_list_and_admin_gated_writes() {
+        let names = dispatch::names();
+        for verb in ["list", "create", "update", "delete"] {
+            let name = format!("service.instance.endpoint.{verb}");
+            assert!(names.contains(&name.as_str()), "missing {name}");
+        }
+        assert_eq!(
+            dispatch::required_role("service.instance.endpoint.list"),
+            Some("read")
+        );
+        let gated = dispatch::execute_gated_names();
+        for verb in ["create", "update", "delete"] {
+            let name = format!("service.instance.endpoint.{verb}");
+            assert_eq!(dispatch::required_role(&name), Some("admin"), "{name}");
+            assert!(gated.contains(&name.as_str()), "{name} must accept dryRun");
+        }
+        assert!(!gated.contains(&"service.instance.endpoint.list"));
+    }
+
+    #[test]
+    fn instance_list_and_detail_show_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("t.db"), || {
+            let conn = db::open_default().unwrap();
+            endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
+            endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
+            let ep = create(
+                &conn,
+                new("ollama/main", "http://ollama.lan:11434", "ollama", &[]),
+            )
+            .unwrap();
+            drop(conn);
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
+                anthropic_api_key: None,
+                lmstudio_url: String::new(),
+                ollama_url: String::new(),
+                default_model: contract::config::Model::LMStudio {
+                    id: String::new(),
+                    url: String::new(),
+                },
+                app_dir: dir.path().to_path_buf(),
+                memory_root: dir.path().to_path_buf(),
+                db_path: dir.path().join("t.db"),
+                ports: Default::default(),
+            }));
+            let listed = rt
+                .block_on(dispatch::dispatch(
+                    "service.instance.list",
+                    serde_json::json!({}),
+                    &ctx,
+                ))
+                .unwrap();
+            let rows = listed["endpoints"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["name"], "ollama/main");
+            assert_eq!(rows[0]["endpoints"][0]["id"], ep.id.as_str());
+            assert_eq!(rows[1]["endpoints"].as_array().unwrap().len(), 0);
+
+            let detail = rt
+                .block_on(dispatch::dispatch(
+                    "service.instance.detail",
+                    serde_json::json!({"name": "ollama/main"}),
+                    &ctx,
+                ))
+                .unwrap();
+            assert_eq!(
+                detail["endpoint"]["endpoints"][0]["url"],
+                "http://ollama.lan:11434"
+            );
+            assert_eq!(detail["endpoint"]["id"], ep.instance_id.as_str());
+        });
+    }
+}
