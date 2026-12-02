@@ -1452,39 +1452,44 @@ fn layers_for(
     runner_cache: Option<(&str, u64)>,
     local: &str,
     classes: &[String],
-) -> anyhow::Result<Vec<(String, QuotaConfig)>> {
+) -> (Vec<(String, QuotaConfig)>, Vec<String>) {
     let mut layers = Vec::new();
+    let mut unparseable = Vec::new();
+    let mut push = |name: String, parsed: anyhow::Result<QuotaConfig>| match parsed {
+        Ok(cfg) => layers.push((name, cfg)),
+        Err(e) => {
+            tracing::warn!(error = %e, "storage quota layer skipped");
+            unparseable.push(format!("{name}: unparseable"));
+        }
+    };
     let fleet = Scope::Fleet.token();
     if let Some(raw) = stored.get(&fleet) {
-        layers.push((fleet.clone(), parse_stored(&fleet, raw, local)?));
+        push(fleet.clone(), parse_stored(&fleet, raw, local));
     }
     for class in classes {
         let token = Scope::Class(class.clone()).token();
         match stored.get(&token) {
-            Some(raw) => layers.push((token.clone(), parse_stored(&token, raw, local)?)),
-            None if class == CI_RUNNER_CLASS => layers.push((
+            Some(raw) => push(token.clone(), parse_stored(&token, raw, local)),
+            None if class == CI_RUNNER_CLASS => push(
                 format!("{token} (default)"),
-                ci_runner_default(&RunnerPaths::local()),
-            )),
+                Ok(ci_runner_default(&RunnerPaths::local())),
+            ),
             None => {}
         }
     }
     if let Some((dir, cap_gb)) = runner_cache {
-        layers.push((
+        push(
             LEGACY_RUNNER_CACHE_DIR_KEY.to_string(),
-            legacy_runner_cache_layer(dir, cap_gb),
-        ));
+            Ok(legacy_runner_cache_layer(dir, cap_gb)),
+        );
     }
     let member = Scope::Member(local.to_string()).token();
     match (stored.get(&member), legacy) {
-        (Some(raw), _) => layers.push((member.clone(), parse_stored(&member, raw, local)?)),
-        (None, Some(raw)) => layers.push((
-            CONFIG_KEY.to_string(),
-            parse_stored(CONFIG_KEY, raw, local)?,
-        )),
+        (Some(raw), _) => push(member.clone(), parse_stored(&member, raw, local)),
+        (None, Some(raw)) => push(CONFIG_KEY.to_string(), parse_stored(CONFIG_KEY, raw, local)),
         (None, None) => {}
     }
-    Ok(layers)
+    (layers, unparseable)
 }
 
 fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
@@ -1552,7 +1557,10 @@ fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
         .and_then(|c| c.trim().parse().ok())
         .unwrap_or(LEGACY_RUNNER_CACHE_DEFAULT_CAP_GB);
     let runner_cache = runner_dir.as_deref().map(|d| (d, runner_cap));
-    let layers = layers_for(&stored, legacy.as_deref(), runner_cache, &local, &classes)?;
+    let (layers, unparseable) =
+        layers_for(&stored, legacy.as_deref(), runner_cache, &local, &classes);
+    let mut ignored = ignored;
+    ignored.extend(unparseable);
     let loaded = merge_layers(&layers).map(|config| Loaded {
         layers: layers.into_iter().map(|(n, _)| n).collect(),
         config,
@@ -3333,7 +3341,7 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("fleet", &fleet), ("member:m", &member)]);
-        let layers = layers_for(&st, None, None, "m", &[]).unwrap();
+        let layers = layers_for(&st, None, None, "m", &[]).0;
         let names: Vec<&str> = layers.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["fleet", "member:m"]);
         let c = merge_layers(&layers).unwrap();
@@ -3366,14 +3374,14 @@ mod tests {
         };
         let st = stored(&[("fleet", &fleet), ("class:x", &class)]);
         let classes = vec!["x".to_string()];
-        let c = merge_layers(&layers_for(&st, None, None, "m", &classes).unwrap()).unwrap();
+        let c = merge_layers(&layers_for(&st, None, None, "m", &classes).0).unwrap();
         assert_eq!(c.bases, vec!["~/a".to_string(), "~/b".to_string()]);
         let st = stored(&[
             ("fleet", &fleet),
             ("class:x", &class),
             ("member:m", &member),
         ]);
-        let c = merge_layers(&layers_for(&st, None, None, "m", &classes).unwrap()).unwrap();
+        let c = merge_layers(&layers_for(&st, None, None, "m", &classes).0).unwrap();
         assert_eq!(c.bases, vec!["~/a".to_string()]);
     }
 
@@ -3384,7 +3392,7 @@ mod tests {
             {"class":"sccache","budgetBytes":1,"roots":["~/x/s"],"member":"other"},
             {"class":"cargo-target","budgetBytes":1,"roots":["~/x/c"]}]}"#;
         let st = HashMap::from([("fleet".to_string(), raw.to_string())]);
-        let c = merge_layers(&layers_for(&st, None, None, "m", &[]).unwrap()).unwrap();
+        let c = merge_layers(&layers_for(&st, None, None, "m", &[]).0).unwrap();
         let classes: Vec<PathClass> = c.budgets.iter().map(|b| b.class).collect();
         assert_eq!(classes, vec![PathClass::Tmp, PathClass::CargoTarget]);
         assert!(!serde_json::to_string(&c).unwrap().contains("member"));
@@ -3397,13 +3405,13 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("member:other", &other)]);
-        assert!(layers_for(&st, None, None, "m", &[]).unwrap().is_empty());
+        assert!(layers_for(&st, None, None, "m", &[]).0.is_empty());
     }
 
     #[test]
     fn ci_runner_class_gets_the_default_until_a_class_row_exists() {
         let classes = vec![CI_RUNNER_CLASS.to_string()];
-        let layers = layers_for(&HashMap::new(), None, None, "m", &classes).unwrap();
+        let layers = layers_for(&HashMap::new(), None, None, "m", &classes).0;
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].0, "class:ci-runner (default)");
         let c = merge_layers(&layers).unwrap();
@@ -3419,12 +3427,12 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("class:ci-runner", &custom)]);
-        let layers = layers_for(&st, None, None, "m", &classes).unwrap();
+        let layers = layers_for(&st, None, None, "m", &classes).0;
         assert_eq!(layers[0].0, "class:ci-runner");
         assert!(!merge_layers(&layers).unwrap().enabled());
         assert!(
             layers_for(&HashMap::new(), None, None, "m", &[])
-                .unwrap()
+                .0
                 .is_empty()
         );
     }
@@ -3496,14 +3504,14 @@ mod tests {
             ..QuotaConfig::default()
         })
         .unwrap();
-        let layers = layers_for(&HashMap::new(), Some(&legacy), None, "m", &[]).unwrap();
+        let layers = layers_for(&HashMap::new(), Some(&legacy), None, "m", &[]).0;
         assert_eq!(layers[0].0, CONFIG_KEY);
         let member = QuotaConfig {
             floor_pct: Some(44),
             ..QuotaConfig::default()
         };
         let st = stored(&[("member:m", &member)]);
-        let layers = layers_for(&st, Some(&legacy), None, "m", &[]).unwrap();
+        let layers = layers_for(&st, Some(&legacy), None, "m", &[]).0;
         assert_eq!(layers.len(), 1);
         assert_eq!(merge_layers(&layers).unwrap().floor_pct, Some(44));
     }
@@ -3517,7 +3525,7 @@ mod tests {
             "m",
             &[],
         )
-        .unwrap();
+        .0;
         assert_eq!(layers[0].0, LEGACY_RUNNER_CACHE_DIR_KEY);
         let c = merge_layers(&layers).unwrap();
         assert!(c.enabled());
@@ -3530,7 +3538,7 @@ mod tests {
         assert_eq!(b.max_age_secs, None);
         assert!(
             layers_for(&HashMap::new(), None, None, "m", &[])
-                .unwrap()
+                .0
                 .is_empty()
         );
     }
@@ -3562,12 +3570,17 @@ mod tests {
     }
 
     #[test]
-    fn invalid_stored_layer_names_its_scope() {
-        let st = HashMap::from([("fleet".to_string(), "{not json".to_string())]);
-        let err = layers_for(&st, None, None, "m", &[])
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("fleet"), "{err}");
+    fn unparseable_layer_is_skipped_and_reported() {
+        let member = QuotaConfig {
+            floor_pct: Some(30),
+            ..QuotaConfig::default()
+        };
+        let mut st = stored(&[("member:m", &member)]);
+        st.insert("fleet".to_string(), "{not json".to_string());
+        let (layers, unparseable) = layers_for(&st, None, None, "m", &[]);
+        assert_eq!(unparseable, vec!["fleet: unparseable".to_string()]);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(merge_layers(&layers).unwrap().floor_pct, Some(30));
     }
 
     fn quota_row(
