@@ -542,6 +542,7 @@ pub use ::utils::roxmltree;
 /// log sink and `contract::plan`'s dry-run redactor use. A plugin rolling its
 /// own list is a list that drifts.
 pub use ::utils::scrub;
+pub use ::utils::scrub::{EXCERPT_CHARS, Scrubber, excerpt};
 /// Path slugs (`slug`, `slug_hex`) — see [`utils::slug`].
 pub use ::utils::slug;
 /// Unix-epoch millis wall clock (`now_millis_since_epoch`) — see [`utils::time`].
@@ -549,6 +550,9 @@ pub use ::utils::slug;
 /// always available (pure std) so `db-incore` generated code can stamp it
 /// without the `tools`-gated `Timestamp`/`now` re-exports.
 pub use ::utils::time::now_millis_since_epoch;
+/// Symlink-refusing create-or-refresh of a file under a root — see [`utils::touch`].
+#[cfg(unix)]
+pub use ::utils::touch;
 /// URL percent-encoding + base/path `join` — see [`utils::url`].
 pub use ::utils::url;
 /// Version-string parsing and comparison — see [`utils::version`].

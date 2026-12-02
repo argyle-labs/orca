@@ -478,6 +478,14 @@ pub struct HttpRequest {
     pub connect_timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<bool>,
+    /// SHA-256 of the server's leaf certificate DER, 64 lowercase hex. Core
+    /// accepts only that certificate: no CA, hostname, validity-period, or
+    /// revocation check, so rotate the pin when the cert rotates. Redirects
+    /// succeed only to hosts serving the same leaf. Requires an https URL;
+    /// exclusive with `insecure`; needs a core advertising [`HTTP_PIN`] and
+    /// [`HTTP_BODY_B64`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_sha256: Option<String>,
 }
 
 /// Capability name core advertises in `Welcome` when it accepts a base64
@@ -485,6 +493,8 @@ pub struct HttpRequest {
 pub const HTTP_BODY_B64: &str = "http.body_b64";
 
 pub const HTTP_NO_FOLLOW: &str = "http.no_follow";
+
+pub const HTTP_PIN: &str = "http.pin";
 
 pub const LXC_EXEC: &str = "lxc.exec";
 
@@ -931,6 +941,7 @@ mod tests {
             follow_redirects: Some(false),
             connect_timeout_ms: None,
             retry: None,
+            pin_sha256: None,
         };
         let mut typed = serde_json::to_value(&req).unwrap();
         typed["body"] = json!([1, 2, 255]);
@@ -1011,6 +1022,27 @@ mod tests {
         assert_eq!(wire["follow_redirects"], json!(false));
         let back: HttpRequest = serde_json::from_value(wire).unwrap();
         assert_eq!(back.follow_redirects, Some(false));
+    }
+
+    #[test]
+    fn pin_sha256_is_omitted_by_default_and_round_trips() {
+        let req: HttpRequest =
+            serde_json::from_value(json!({"method": "GET", "url": "https://x/"})).unwrap();
+        assert!(
+            serde_json::to_value(&req)
+                .unwrap()
+                .get("pin_sha256")
+                .is_none()
+        );
+        let pin = "ab".repeat(32);
+        let wire = serde_json::to_value(HttpRequest {
+            pin_sha256: Some(pin.clone()),
+            ..req
+        })
+        .unwrap();
+        assert_eq!(wire["pin_sha256"], json!(pin));
+        let back: HttpRequest = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.pin_sha256, Some(pin));
     }
 
     #[test]

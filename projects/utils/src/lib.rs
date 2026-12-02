@@ -43,6 +43,8 @@ pub mod scrub;
 pub mod secret;
 pub mod slug;
 pub mod time;
+#[cfg(unix)]
+pub mod touch;
 /// URL percent-encoding + base/path join. orca-owned; the urlencoding lib is
 /// hidden.
 pub mod url;
@@ -86,6 +88,8 @@ pub mod git;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod invocation_scope;
+#[cfg(feature = "http")]
+pub mod tls_pin;
 
 pub const TEST_SCOPE: bool = cfg!(feature = "test-scope");
 

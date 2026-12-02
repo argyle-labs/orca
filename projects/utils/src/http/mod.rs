@@ -47,6 +47,16 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// rejected with `HttpError::ResponseTooLarge`.
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
+/// Pinned pools one scope may hold; a new pin evicts that scope's
+/// least-recently-used pool, so one caller cycling pins never evicts another's.
+const MAX_PINNED_POOLS_PER_SCOPE: usize = 8;
+
+#[derive(Clone, Copy)]
+enum Tls {
+    Verify,
+    Insecure,
+    Pinned(crate::tls_pin::Fingerprint),
+}
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(200);
 const RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
@@ -64,6 +74,8 @@ pub enum HttpError {
         connect: bool,
         after_ms: Option<u64>,
     },
+    #[error("{0}")]
+    PinMismatch(String),
     #[error("connect failed: {}", cause_chain(.0))]
     Connect(reqwest::Error),
     #[error("request failed: {}", cause_chain(.0))]
@@ -88,7 +100,9 @@ pub enum HttpError {
 // callers put API keys in query params, so the URL is stripped at conversion.
 impl From<reqwest::Error> for HttpError {
     fn from(e: reqwest::Error) -> Self {
-        if e.is_timeout() {
+        if let Some(m) = crate::tls_pin::PinMismatch::find(&e) {
+            HttpError::PinMismatch(m.to_string())
+        } else if e.is_timeout() {
             HttpError::Timeout {
                 connect: e.is_connect(),
                 after_ms: None,
@@ -104,6 +118,10 @@ impl From<reqwest::Error> for HttpError {
 impl HttpError {
     pub fn is_timeout(&self) -> bool {
         matches!(self, HttpError::Timeout { .. })
+    }
+
+    pub fn is_pin_mismatch(&self) -> bool {
+        matches!(self, HttpError::PinMismatch(_))
     }
 
     pub fn is_connect(&self) -> bool {
@@ -151,11 +169,15 @@ pub struct Client {
     inner: Arc<Inner>,
 }
 
+type PinnedPools =
+    HashMap<String, std::collections::VecDeque<(crate::tls_pin::Fingerprint, Arc<Pool>)>>;
+
 #[derive(Default)]
 struct Inner {
     config: ClientConfig,
-    secure: Pool,
-    insecure: Pool,
+    secure: Arc<Pool>,
+    insecure: Arc<Pool>,
+    pinned: std::sync::Mutex<PinnedPools>,
     #[cfg(test)]
     attempts: std::sync::atomic::AtomicUsize,
     /// When set, retry delays are recorded here instead of slept.
@@ -254,8 +276,9 @@ impl ClientBuilder {
         Client {
             inner: Arc::new(Inner {
                 config: self.config,
-                secure: Pool::default(),
-                insecure: Pool::default(),
+                secure: Default::default(),
+                insecure: Default::default(),
+                pinned: Default::default(),
                 #[cfg(test)]
                 attempts: Default::default(),
                 #[cfg(test)]
@@ -343,6 +366,12 @@ impl Client {
         let mut builder = client
             .request_str(&req.method, req.url)?
             .insecure(req.insecure);
+        if let Some(pin) = req.pin {
+            builder = builder.pin(pin);
+        }
+        if let Some(scope) = req.pool_scope {
+            builder = builder.pool_scope(scope);
+        }
         for (k, v) in &req.headers {
             builder = builder.header(k, v);
         }
@@ -368,6 +397,8 @@ impl Client {
             query: Vec::new(),
             body: None,
             insecure: false,
+            pin: None,
+            pool_scope: None,
             timeout: DEFAULT_TIMEOUT,
             max_body: None,
             follow_redirects: true,
@@ -387,7 +418,17 @@ impl Client {
         insecure: bool,
         timeout: Option<Duration>,
     ) -> Result<reqwest::Client, HttpError> {
-        let pool = self.inner.pool(insecure);
+        let tls = if insecure { Tls::Insecure } else { Tls::Verify };
+        self.pool_for(tls, "", timeout).await
+    }
+
+    async fn pool_for(
+        &self,
+        tls: Tls,
+        scope: &str,
+        timeout: Option<Duration>,
+    ) -> Result<reqwest::Client, HttpError> {
+        let pool = self.inner.pool(tls, scope);
         if let Some(client) = pool.client.get() {
             return Ok(client.clone());
         }
@@ -404,6 +445,7 @@ impl Client {
                 None => {
                     let (tx, rx) = tokio::sync::watch::channel(None);
                     let inner = Arc::clone(&self.inner);
+                    let pool = Arc::clone(&pool);
                     // A plain thread, not `spawn_blocking`: `build` reads the
                     // system proxy config synchronously (configd on macOS) and
                     // can stall for seconds, and this must work with or without
@@ -413,11 +455,11 @@ impl Client {
                         .spawn(move || {
                             let mut guard = BuildGuard {
                                 inner,
-                                insecure,
+                                pool,
                                 tx,
                                 built: None,
                             };
-                            guard.built = Some(guard.inner.build_pool(insecure));
+                            guard.built = Some(guard.inner.build_pool(&guard.pool, tls));
                         })
                         .map_err(|e| HttpError::Build(format!("spawn build thread: {e}")))?;
                     *building = Some(rx.clone());
@@ -482,14 +524,14 @@ impl Client {
 /// and the next caller retries instead of joining a dead receiver.
 struct BuildGuard {
     inner: Arc<Inner>,
-    insecure: bool,
+    pool: Arc<Pool>,
     tx: tokio::sync::watch::Sender<Option<Built>>,
     built: Option<Built>,
 }
 
 impl Drop for BuildGuard {
     fn drop(&mut self) {
-        let pool = self.inner.pool(self.insecure);
+        let pool = &self.pool;
         let mut building = pool
             .building
             .lock()
@@ -520,19 +562,39 @@ impl Inner {
         now
     }
 
-    fn pool(&self, insecure: bool) -> &Pool {
-        if insecure {
-            &self.insecure
-        } else {
-            &self.secure
+    fn pool(&self, tls: Tls, scope: &str) -> Arc<Pool> {
+        match tls {
+            Tls::Verify => Arc::clone(&self.secure),
+            Tls::Insecure => Arc::clone(&self.insecure),
+            Tls::Pinned(fp) => {
+                let mut pinned = self
+                    .pinned
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !pinned.contains_key(scope) {
+                    pinned.insert(scope.to_string(), Default::default());
+                }
+                let pinned = pinned.get_mut(scope).expect("inserted above");
+                let hit = pinned
+                    .iter()
+                    .position(|(k, _)| *k == fp)
+                    .and_then(|i| pinned.remove(i));
+                let entry = hit.unwrap_or_else(|| (fp, Arc::default()));
+                let pool = Arc::clone(&entry.1);
+                pinned.push_back(entry);
+                if pinned.len() > MAX_PINNED_POOLS_PER_SCOPE {
+                    pinned.pop_front();
+                }
+                pool
+            }
         }
     }
 
-    fn build_pool(&self, insecure: bool) -> Built {
+    #[cfg_attr(not(test), expect(unused_variables))]
+    fn build_pool(&self, pool: &Pool, tls: Tls) -> Built {
         #[cfg(test)]
         {
-            self.pool(insecure)
-                .builds
+            pool.builds
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(gate) = &self.config.build_gate {
                 _ = gate
@@ -540,7 +602,7 @@ impl Inner {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .recv();
             }
-            let dies = &self.pool(insecure).dies;
+            let dies = &pool.dies;
             if dies
                 .fetch_update(
                     std::sync::atomic::Ordering::SeqCst,
@@ -572,14 +634,19 @@ impl Inner {
                 .pool_max_idle_per_host(cfg.pool_max_idle_per_host)
                 .pool_idle_timeout(cfg.pool_idle_timeout)
                 .connect_timeout(cfg.connect_timeout);
-            if insecure {
-                b = b.danger_accept_invalid_certs(true);
+            match tls {
+                Tls::Verify => {}
+                Tls::Insecure => b = b.danger_accept_invalid_certs(true),
+                Tls::Pinned(fp) => match crate::tls_pin::pinned_client_config(fp) {
+                    Ok(cfg) => b = b.tls_backend_preconfigured(cfg),
+                    Err(e) => return Err(e.to_string()),
+                },
             }
-            b.build()
+            b.build().map_err(|e| HttpError::from(e).to_string())
         });
         match built {
             Ok(Ok(client)) => Built::Client(client),
-            Ok(Err(e)) => Built::Failed(HttpError::from(e).to_string()),
+            Ok(Err(e)) => Built::Failed(e),
             Err(payload) => Built::Panicked(
                 payload
                     .downcast_ref::<&str>()
@@ -600,6 +667,8 @@ pub struct RequestBuilder {
     query: Vec<(String, String)>,
     body: Option<Body>,
     insecure: bool,
+    pin: Option<crate::tls_pin::Fingerprint>,
+    pool_scope: Option<String>,
     timeout: Duration,
     max_body: Option<usize>,
     follow_redirects: bool,
@@ -666,6 +735,18 @@ impl RequestBuilder {
     }
     pub fn insecure(mut self, on: bool) -> Self {
         self.insecure = on;
+        self
+    }
+    /// Trust only the certificate with this fingerprint. Requires an https URL;
+    /// combining with [`insecure`](Self::insecure) fails with [`HttpError::Build`].
+    pub fn pin(mut self, fp: crate::tls_pin::Fingerprint) -> Self {
+        self.pin = Some(fp);
+        self
+    }
+    /// Owner of the pinned pool this request uses (e.g. the calling plugin);
+    /// pool eviction stays within one scope.
+    pub fn pool_scope(mut self, scope: impl Into<String>) -> Self {
+        self.pool_scope = Some(scope.into());
         self
     }
     pub fn timeout(mut self, t: Duration) -> Self {
@@ -793,7 +874,21 @@ impl RequestBuilder {
         with_body: bool,
         timeout: Option<Duration>,
     ) -> Result<reqwest::RequestBuilder, HttpError> {
-        let client = self.client.pool(self.insecure, timeout).await?;
+        let tls = match (self.pin, self.insecure) {
+            (Some(_), true) => {
+                return Err(HttpError::Build(
+                    "pin and insecure are mutually exclusive".into(),
+                ));
+            }
+            (Some(_), false) if url.scheme() != "https" => {
+                return Err(HttpError::Build("pin requires an https URL".into()));
+            }
+            (Some(fp), false) => Tls::Pinned(fp),
+            (None, true) => Tls::Insecure,
+            (None, false) => Tls::Verify,
+        };
+        let scope = self.pool_scope.as_deref().unwrap_or_default();
+        let client = self.client.pool_for(tls, scope, timeout).await?;
         let mut req = client.request(method.clone(), url.clone());
         for (k, v) in headers {
             req = req.header(k, v);
@@ -1053,6 +1148,8 @@ pub struct RawRequest {
     pub insecure: bool,
     pub retry: Option<bool>,
     pub connect_timeout_ms: Option<u64>,
+    pub pin: Option<crate::tls_pin::Fingerprint>,
+    pub pool_scope: Option<String>,
 }
 
 /// Response from [`RequestBuilder::send_bytes`]. Body is the raw byte stream.
@@ -2301,5 +2398,118 @@ mod tests {
             .unwrap();
         assert_eq!(r.status, 200);
         assert_eq!(r.body, b"ok");
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+    use crate::tls_pin::Fingerprint;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn tls_server() -> (String, Fingerprint) {
+        let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let der = ck.cert.der().clone();
+        let fp = Fingerprint::of_der(&der);
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()),
+        );
+        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![der], key)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut buf = [0u8; 4096];
+                    _ = tls.read(&mut buf).await;
+                    _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                        )
+                        .await;
+                    _ = tls.shutdown().await;
+                });
+            }
+        });
+        (format!("https://localhost:{}/", addr.port()), fp)
+    }
+
+    #[tokio::test]
+    async fn matching_pin_connects_to_self_signed_server() {
+        let (url, fp) = tls_server().await;
+        let resp = Client::new().get(&url).pin(fp).send_bytes().await.unwrap();
+        assert_eq!(resp.body, b"ok");
+    }
+
+    #[tokio::test]
+    async fn wrong_pin_is_classified_as_pin_mismatch_not_connect() {
+        let (url, _) = tls_server().await;
+        let wrong = Fingerprint::parse(&"00".repeat(32)).unwrap();
+        let err = Client::new()
+            .get(&url)
+            .pin(wrong)
+            .retry(false)
+            .send_bytes()
+            .await
+            .unwrap_err();
+        assert!(err.is_pin_mismatch() && !err.is_connect(), "got: {err:?}");
+    }
+
+    #[tokio::test]
+    async fn pin_rejects_http_url_and_insecure() {
+        let fp = Fingerprint::parse(&"00".repeat(32)).unwrap();
+        let err = Client::new()
+            .get("http://127.0.0.1:1/")
+            .pin(fp)
+            .retry(false)
+            .send_bytes()
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HttpError::Build(_)), "got: {err:?}");
+        let err = Client::new()
+            .get("https://127.0.0.1:1/")
+            .pin(fp)
+            .insecure(true)
+            .retry(false)
+            .send_bytes()
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HttpError::Build(_)), "got: {err:?}");
+    }
+
+    #[test]
+    fn pinned_pools_are_bounded_per_scope() {
+        let client = Client::new();
+        let fp = |i: usize| Fingerprint::of_der(&i.to_le_bytes());
+        let b = client.inner.pool(Tls::Pinned(fp(1000)), "b");
+        for i in 0..20 {
+            client.inner.pool(Tls::Pinned(fp(i)), "a");
+            assert!(client.inner.pinned.lock().unwrap()["a"].len() <= MAX_PINNED_POOLS_PER_SCOPE);
+        }
+        assert!(Arc::ptr_eq(
+            &b,
+            &client.inner.pool(Tls::Pinned(fp(1000)), "b")
+        ));
+        let a0 = client.inner.pool(Tls::Pinned(fp(0)), "a");
+        assert!(Arc::ptr_eq(
+            &a0,
+            &client.inner.pool(Tls::Pinned(fp(0)), "a")
+        ));
+        assert!(!Arc::ptr_eq(
+            &a0,
+            &client.inner.pool(Tls::Pinned(fp(0)), "b")
+        ));
     }
 }
