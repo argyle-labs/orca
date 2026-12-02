@@ -731,7 +731,10 @@ pub(crate) fn write_pending_restart_marker(target: &str) {
 /// The update path uses this to avoid pulling a GitHub release over a dev
 /// build (unless the operator gives an explicit `--version`).
 pub fn is_dev() -> bool {
-    utils::refusal::is_dev()
+    let env_flag = std::env::var("ORCA_DEV")
+        .map(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
+        .unwrap_or(false);
+    env_flag || utils::build_info::version().contains("-dev") || utils::refusal::is_dev()
 }
 
 #[cfg(target_os = "linux")]

@@ -6,26 +6,69 @@
 //! The generic text keeps "permission denied" so `probe_error` still classifies
 //! it as permanent, distinct from transport errors.
 
-/// Dev mode, as decided by the daemon: the `ORCA_DEV` env var, a `-dev`
-/// compiled version, or the persisted `DaemonMode::Dev`. Never caller-settable.
+/// Whether refusals carry detail: only when the persisted, admin-set daemon
+/// mode is `DaemonMode::Dev`. Env vars and the build version never enable it.
 pub fn is_dev() -> bool {
-    let env_flag = std::env::var("ORCA_DEV")
-        .map(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
-        .unwrap_or(false);
-    env_flag || crate::build_info::version().contains("-dev") || persisted_dev()
+    persisted_dev()
 }
 
 #[cfg(feature = "state")]
 fn persisted_dev() -> bool {
-    crate::state::read()
-        .ok()
-        .flatten()
-        .is_some_and(|s| matches!(s.mode, crate::state::DaemonMode::Dev))
+    mode_cache::is_dev_at(&crate::state::state_path())
 }
 
 #[cfg(not(feature = "state"))]
 fn persisted_dev() -> bool {
     false
+}
+
+/// Drop the cached daemon mode so the next refusal re-reads it.
+pub fn invalidate_mode_cache() {
+    #[cfg(feature = "state")]
+    mode_cache::invalidate();
+}
+
+/// The state file is re-parsed only when its path or mtime changes (another
+/// process may switch modes) or after an in-process write invalidates it.
+#[cfg(feature = "state")]
+mod mode_cache {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+
+    struct Entry {
+        path: PathBuf,
+        mtime: Option<SystemTime>,
+        dev: bool,
+    }
+
+    static CACHE: Mutex<Option<Entry>> = Mutex::new(None);
+
+    pub(super) fn invalidate() {
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(super) fn is_dev_at(path: &Path) -> bool {
+        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = cache.as_ref()
+            && e.path == path
+            && e.mtime == mtime
+        {
+            return e.dev;
+        }
+        let dev = mtime.is_some()
+            && crate::state::read_from(path)
+                .ok()
+                .flatten()
+                .is_some_and(|s| matches!(s.mode, crate::state::DaemonMode::Dev));
+        *cache = Some(Entry {
+            path: path.to_path_buf(),
+            mtime,
+            dev,
+        });
+        dev
+    }
 }
 
 /// Log `detail` to the audit target and return the caller-facing refusal for
@@ -53,6 +96,45 @@ fn render(dev: bool, subject: &str, detail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "state")]
+    fn write_mode(path: &std::path::Path, mode: crate::state::DaemonMode) {
+        let state = crate::state::DaemonState {
+            daemon_pid: 1,
+            active_pid: 1,
+            port: 1,
+            mode,
+            binary: String::new(),
+            version: "9.9.9-dev+test".into(),
+            started_at: crate::time::Timestamp::now(),
+        };
+        crate::state::write_to(path, &state).unwrap();
+        invalidate_mode_cache();
+    }
+
+    #[cfg(feature = "state")]
+    #[test]
+    fn only_persisted_dev_mode_enables_detail() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe {
+            std::env::set_var("ORCA_HOME", dir.path());
+            std::env::set_var("ORCA_DEV", "1");
+        }
+        invalidate_mode_cache();
+        assert!(!is_dev(), "ORCA_DEV with no state must not enable detail");
+        let path = crate::state::state_path();
+        write_mode(&path, crate::state::DaemonMode::Daemon);
+        assert!(!is_dev(), "non-Dev mode must not enable detail");
+        write_mode(&path, crate::state::DaemonMode::Dev);
+        assert!(is_dev(), "persisted DaemonMode::Dev enables detail");
+        write_mode(&path, crate::state::DaemonMode::Parked);
+        assert!(!is_dev());
+        unsafe {
+            std::env::remove_var("ORCA_DEV");
+            std::env::remove_var("ORCA_HOME");
+        }
+    }
 
     const DETAIL: &str = "requires role 'admin'; caller 'op' has 'user'";
 
