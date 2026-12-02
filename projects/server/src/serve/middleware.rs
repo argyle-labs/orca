@@ -1105,6 +1105,22 @@ mod tests {
     // first-call-wins.
 
     #[test]
+    fn only_admin_may_set_refusal_detail() {
+        for role in ["viewer", "member"] {
+            assert!(!mcp_tool_role_allows(
+                "system.refusal_detail",
+                Some(role),
+                true
+            ));
+        }
+        assert!(mcp_tool_role_allows(
+            "system.refusal_detail",
+            Some("admin"),
+            false
+        ));
+    }
+
+    #[test]
     fn check_tool_role_passes_non_tool_paths() {
         assert_eq!(
             check_tool_role("/api/health", false, Some("member"), false),
