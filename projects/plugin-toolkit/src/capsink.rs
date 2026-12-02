@@ -40,6 +40,10 @@ impl HttpTransportError {
     pub fn is_connect(&self) -> bool {
         self.kind == plugin_proto::HTTP_CONNECT
     }
+
+    pub fn is_pin_mismatch(&self) -> bool {
+        self.kind == plugin_proto::HTTP_PIN_MISMATCH
+    }
 }
 
 impl std::fmt::Display for HttpTransportError {
@@ -68,6 +72,7 @@ pub type CapStreamSink = Box<
 thread_local! {
     static CORE_BODY_B64: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CORE_NO_FOLLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CORE_PIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CORE_PRIVILEGED: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -127,24 +132,36 @@ pub(crate) fn set_core_no_follow(on: bool) {
     CORE_NO_FOLLOW.with(|c| c.set(on));
 }
 
+#[cfg(any(
+    test,
+    feature = "testing",
+    all(feature = "tools", feature = "endpoints")
+))]
+pub(crate) fn set_core_pin(on: bool) {
+    CORE_PIN.with(|c| c.set(on));
+}
+
 #[cfg(any(test, feature = "testing"))]
 pub fn with_core_caps<R>(caps: &[&str], body: impl FnOnce() -> R) -> R {
-    struct Restore(bool, bool, Vec<String>);
+    struct Restore(bool, bool, bool, Vec<String>);
     impl Drop for Restore {
         fn drop(&mut self) {
             set_core_body_b64(self.0);
             set_core_no_follow(self.1);
-            set_core_privileged(&self.2);
+            set_core_pin(self.2);
+            set_core_privileged(&self.3);
         }
     }
     let _restore = Restore(
         CORE_BODY_B64.with(|c| c.get()),
         CORE_NO_FOLLOW.with(|c| c.get()),
+        CORE_PIN.with(|c| c.get()),
         CORE_PRIVILEGED.with(|c| c.borrow().clone()),
     );
     let caps: Vec<String> = caps.iter().map(|c| c.to_string()).collect();
     set_core_body_b64(caps.iter().any(|c| c == crate::abi::HTTP_BODY_B64));
     set_core_no_follow(caps.iter().any(|c| c == crate::abi::HTTP_NO_FOLLOW));
+    set_core_pin(caps.iter().any(|c| c == crate::abi::HTTP_PIN));
     set_core_privileged(&caps);
     body()
 }
@@ -237,6 +254,15 @@ pub fn http_request(req: &HttpRequest) -> Result<HttpResponse> {
             crate::abi::HTTP_NO_FOLLOW
         ));
     }
+    // Without HTTP_PIN core ignores the field; without HTTP_BODY_B64 the legacy
+    // wire form drops it. Either way the pin would be skipped.
+    if req.pin_sha256.is_some() && !(CORE_PIN.with(|c| c.get()) && CORE_BODY_B64.with(|c| c.get()))
+    {
+        return Err(anyhow!(
+            "http.request: pin_sha256 needs a core advertising {}; upgrade orca",
+            crate::abi::HTTP_PIN
+        ));
+    }
     let wire = request_wire(req)?;
     let route = CAP_SINK.with(|c| {
         c.borrow_mut()
@@ -307,6 +333,7 @@ mod tests {
             follow_redirects: None,
             connect_timeout_ms: None,
             retry: None,
+            pin_sha256: None,
         };
         let out = with_cap_sink(
             Box::new(|cap: &str, json: &str| {
@@ -347,6 +374,41 @@ mod tests {
     }
 
     #[test]
+    fn pin_mismatch_kind_surfaces_as_typed_error() {
+        let err = kinded_failure(plugin_proto::HTTP_PIN_MISMATCH);
+        let t = err.downcast_ref::<HttpTransportError>().unwrap();
+        assert!(t.is_pin_mismatch() && !t.is_connect() && !t.is_timeout());
+    }
+
+    #[test]
+    fn pin_requires_core_capability() {
+        let req = HttpRequest {
+            pin_sha256: Some("ab".repeat(32)),
+            ..post(b"")
+        };
+        let sink = || -> CapSink {
+            Box::new(|_: &str, json: &str| {
+                assert!(json.contains("pin_sha256"));
+                Ok(r#"{"status":200,"headers":[],"body":[]}"#.into())
+            })
+        };
+        let err = with_cap_sink(sink(), || http_request(&req))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(crate::abi::HTTP_PIN), "got: {err}");
+        let err = with_core_caps(&[crate::abi::HTTP_PIN], || {
+            with_cap_sink(sink(), || http_request(&req))
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(crate::abi::HTTP_PIN), "got: {err}");
+        let out = with_core_caps(&[crate::abi::HTTP_BODY_B64, crate::abi::HTTP_PIN], || {
+            with_cap_sink(sink(), || http_request(&req))
+        });
+        assert_eq!(out.unwrap().status, 200);
+    }
+
+    #[test]
     fn unkinded_http_failure_stays_untyped() {
         let req = post(b"");
         let err = with_cap_sink(Box::new(|_: &str, _: &str| Err("boom".to_string())), || {
@@ -370,6 +432,7 @@ mod tests {
             follow_redirects: None,
             connect_timeout_ms: None,
             retry: None,
+            pin_sha256: None,
         }
     }
 
@@ -416,6 +479,7 @@ mod tests {
             follow_redirects: None,
             connect_timeout_ms: None,
             retry: None,
+            pin_sha256: None,
         };
         let err = http_request(&req).unwrap_err().to_string();
         assert!(
@@ -464,6 +528,7 @@ mod tests {
             follow_redirects: Some(false),
             connect_timeout_ms: None,
             retry: None,
+            pin_sha256: None,
             ..post(b"")
         };
         let reply = || {

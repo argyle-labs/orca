@@ -84,6 +84,8 @@ pub mod git;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod invocation_scope;
+#[cfg(feature = "http")]
+pub mod tls_pin;
 
 pub const TEST_SCOPE: bool = cfg!(feature = "test-scope");
 

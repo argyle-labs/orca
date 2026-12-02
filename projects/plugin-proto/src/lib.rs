@@ -106,6 +106,9 @@ pub const HTTP_TIMEOUT: &str = "http_timeout";
 /// `CapResult.error_kind` for an `http.request` that could not connect
 /// (refused, DNS failure, unreachable).
 pub const HTTP_CONNECT: &str = "http_connect";
+/// `CapResult.error_kind` for an `http.request` whose server certificate did
+/// not match `pin_sha256`.
+pub const HTTP_PIN_MISMATCH: &str = "http_pin_mismatch";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

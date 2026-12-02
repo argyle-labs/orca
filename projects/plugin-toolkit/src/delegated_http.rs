@@ -210,6 +210,7 @@ pub mod reqwest {
                 follow_redirects: request.follow_redirects,
                 connect_timeout_ms: self.connect_timeout.map(|d| d.as_millis() as u64),
                 retry: None,
+                pin_sha256: None,
             };
             let resp = crate::capsink::http_request(&req).map_err(Error::from)?;
             let mut headers = HeaderMap::new();

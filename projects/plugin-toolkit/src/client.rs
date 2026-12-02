@@ -107,6 +107,7 @@ impl Request {
             follow_redirects: self.follow_redirects,
             connect_timeout_ms: None,
             retry: None,
+            pin_sha256: None,
         }
     }
 

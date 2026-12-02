@@ -287,6 +287,7 @@ pub fn execute(
         follow_redirects: None,
         connect_timeout_ms: None,
         retry: None,
+        pin_sha256: None,
     };
     let resp = crate::capsink::http_request(&req)?;
 

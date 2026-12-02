@@ -129,6 +129,7 @@ static_assertions = { workspace = true }
 tokio    = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
+rcgen    = { workspace = true }
 
 [lints]
 workspace = true
