@@ -34,6 +34,8 @@ const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock"];
 /// refetch under `cache/<shard>/`.
 const ACT_CACHE_BLOBS: &str = "cache";
 const RUNNER_STATE_FILES: &[&str] = &["bolt.db"];
+const ACT_UPLOADS: &str = "tmp";
+const STALE_UPLOAD_SECS: u64 = 5 * 60;
 const TOMBSTONE_PREFIX: &str = ".orca-evicting-";
 const CARGO_MARKERS: &[&str] = &["CACHEDIR.TAG", ".rustc_info.json"];
 const SCCACHE_DIR_NAMES: &[&str] = &["sccache", "Mozilla.sccache"];
@@ -637,13 +639,29 @@ fn units_of(class: PathClass, root: &Path) -> Vec<PathBuf> {
                         && name != OPT_IN_MARKER
                         && !RUNNER_STATE_FILES.iter().any(|n| name == *n)
                         && !LOCK_FILES.iter().any(|n| name == *n)
+                        && (class != PathClass::CiCache || name != ACT_UPLOADS)
                 }
             }
         })
         .map(|e| e.path())
         .collect();
+    if class == PathClass::CiCache {
+        out.extend(stale_uploads(&root.join(ACT_UPLOADS)));
+    }
     out.sort();
     out
+}
+
+fn stale_uploads(uploads: &Path) -> Vec<PathBuf> {
+    let stale_before = now_unix().saturating_sub(STALE_UPLOAD_SECS);
+    let Ok(rd) = std::fs::read_dir(uploads) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink()) && !is_tombstone(&e.file_name()))
+        .map(|e| e.path())
+        .filter(|p| measure(p, None, &Mutex::default()).newest < stale_before)
+        .collect()
 }
 
 fn volume_table() -> Vec<(PathBuf, Volume)> {
@@ -700,11 +718,17 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
             let root_id = id_of(root);
             root_ids.push(root_id);
             for unit in units_of(b.class, root) {
+                let unit_root = unit.parent().unwrap_or(root).to_path_buf();
+                let unit_root_id = if unit_root == *root {
+                    root_id
+                } else {
+                    id_of(&unit_root)
+                };
                 if seen.insert(unit.clone()) {
                     pending.push(Pending {
                         path: unit,
-                        root: root.clone(),
-                        root_id,
+                        root: unit_root,
+                        root_id: unit_root_id,
                         class_idx,
                         class: b.class,
                     });
@@ -3037,6 +3061,29 @@ mod tests {
         assert!(dir.join("bolt.db").is_file());
         assert!(blobs.join("bolt.db").is_file());
         assert!(!blobs.join("01").exists() && !blobs.join("02").exists());
+    }
+
+    #[tokio::test]
+    async fn runner_cache_evicts_only_stale_uploads_and_never_the_upload_dir() {
+        let (_d, base) = tmp_base();
+        let dir = base.join("actcache");
+        let blobs = dir.join(ACT_CACHE_BLOBS);
+        let uploads = blobs.join(ACT_UPLOADS);
+        write(&blobs.join("0a/1"), 10);
+        write(&uploads.join("stale/0"), 10);
+        write(&uploads.join("recent/0"), 10);
+        set_mtime(&uploads.join("stale"), now_unix() - STALE_UPLOAD_SECS - 60);
+        opted_in(&blobs);
+        let c = QuotaConfig {
+            bases: vec![base.display().to_string()],
+            floor_pct: Some(0),
+            ..legacy_runner_cache_layer(&dir.display().to_string(), 0)
+        };
+        assert_eq!(names_of(&scan(&c, None, false)), vec!["0a", "stale"]);
+        enforce_with(c, None, false).await.unwrap();
+        assert!(!blobs.join("0a").exists());
+        assert!(!uploads.join("stale").exists());
+        assert!(uploads.join("recent/0").is_file());
     }
 
     #[test]
