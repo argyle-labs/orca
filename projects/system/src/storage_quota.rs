@@ -665,7 +665,10 @@ fn units_of(class: PathClass, root: &Path) -> Vec<PathBuf> {
 }
 
 fn stale_uploads(uploads: &Path) -> Vec<PathBuf> {
-    let stale_before = now_unix().saturating_sub(STALE_UPLOAD_SECS);
+    let Ok(now) = now_unix() else {
+        return Vec::new();
+    };
+    let stale_before = now.saturating_sub(STALE_UPLOAD_SECS);
     let Ok(rd) = std::fs::read_dir(uploads) else {
         return Vec::new();
     };
@@ -1452,10 +1455,12 @@ fn apply(
         .collect()
 }
 
-pub(crate) fn now_unix() -> u64 {
+/// Wall-clock seconds, so lease expiry and item ages move with clock changes.
+pub(crate) fn now_unix() -> anyhow::Result<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+        .map(|d| d.as_secs())
+        .map_err(|_| anyhow::anyhow!("system clock is before the unix epoch"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2167,7 +2172,7 @@ async fn enforce_with(
             } else {
                 remove_tombstones(&s)
             };
-            let plan = plan_evictions(&s, limits, now_unix());
+            let plan = plan_evictions(&s, limits, now_unix()?);
             evictions.extend(apply(&s, &plan.evict, &plan.used_after, dry_run));
             let refused_roots = s.classes.iter().flat_map(|c| c.refused.clone()).collect();
             anyhow::Ok((
@@ -3180,7 +3185,10 @@ mod tests {
         write(&blobs.join("0a/1"), 10);
         write(&uploads.join("stale/0"), 10);
         write(&uploads.join("recent/0"), 10);
-        set_mtime(&uploads.join("stale"), now_unix() - STALE_UPLOAD_SECS - 60);
+        set_mtime(
+            &uploads.join("stale"),
+            now_unix().unwrap() - STALE_UPLOAD_SECS - 60,
+        );
         opted_in(&blobs);
         let c = QuotaConfig {
             bases: vec![base.display().to_string()],
@@ -3202,7 +3210,10 @@ mod tests {
         let blobs = dir.join(ACT_CACHE_BLOBS);
         let uploads = blobs.join(ACT_UPLOADS);
         write(&uploads.join("stale/0"), 10);
-        set_mtime(&uploads.join("stale"), now_unix() - STALE_UPLOAD_SECS - 60);
+        set_mtime(
+            &uploads.join("stale"),
+            now_unix().unwrap() - STALE_UPLOAD_SECS - 60,
+        );
         let tomb = uploads.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
         write(&tomb.join("0"), 1024);
         opted_in(&blobs);

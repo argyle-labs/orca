@@ -58,17 +58,21 @@ fn update<R>(change: impl FnOnce(&mut Vec<Lease>) -> anyhow::Result<R>) -> anyho
 }
 
 pub(crate) fn is_leased(path: &Path) -> bool {
-    let now = now_unix();
+    let Ok(now) = now_unix() else {
+        return true;
+    };
     load().iter().any(|l| !l.expired(now) && l.overlaps(path))
 }
 
 pub(crate) fn expired() -> Vec<Lease> {
-    let now = now_unix();
+    let Ok(now) = now_unix() else {
+        return Vec::new();
+    };
     load().into_iter().filter(|l| l.expired(now)).collect()
 }
 
 pub(crate) fn remove_expired() -> anyhow::Result<Vec<Lease>> {
-    let now = now_unix();
+    let now = now_unix()?;
     update(|leases| {
         let (gone, kept) = leases.drain(..).partition(|l| l.expired(now));
         *leases = kept;
@@ -94,7 +98,7 @@ pub(crate) fn grant(
         id: uuid::Uuid::now_v7(),
         path: path.display().to_string(),
         holder: holder.trim().to_string(),
-        expires_unix: now_unix() + ttl_secs,
+        expires_unix: now_unix()? + ttl_secs,
     };
     update(|leases| {
         leases.push(lease.clone());
@@ -174,7 +178,7 @@ async fn storage_lock_list(
     _args: StorageLockListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageLockListOutput> {
-    let now = now_unix();
+    let now = now_unix()?;
     let (expired, active) = tokio::task::spawn_blocking(load)
         .await?
         .into_iter()
@@ -216,7 +220,7 @@ mod tests {
             id: uuid::Uuid::now_v7(),
             path: path.display().to_string(),
             holder: "job".into(),
-            expires_unix: now_unix() - 1,
+            expires_unix: now_unix().unwrap() - 1,
         };
         update(|l| {
             l.push(lease.clone());
