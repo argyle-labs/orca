@@ -3239,6 +3239,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(env)]
     async fn install_from_catalog_refuses_a_reserved_or_invalid_name() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();

@@ -229,7 +229,11 @@ mod tests {
             .with_writer(move || writer.clone())
             .with_ansi(false)
             .finish();
-        let msg = tracing::subscriber::with_default(subscriber, || render(false, "t", DETAIL));
+        let msg = tracing::subscriber::with_default(subscriber, || {
+            // Another test thread may have cached this callsite as uninterested.
+            tracing::callsite::rebuild_interest_cache();
+            render(false, "t", DETAIL)
+        });
         let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
         let id = msg.rsplit("(ref ").next().unwrap().trim_end_matches(')');
         assert!(log.contains("audit") && log.contains(id), "{log}");

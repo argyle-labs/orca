@@ -1807,6 +1807,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(env)]
     async fn cmd_mesh_accept_expired_offer_reports_expiry() {
         // An inbound offer whose TTL already elapsed classifies as Expired, so
         // accept bails with the "expired … ago" message (and the 600s TTL hint)
