@@ -72,9 +72,9 @@ fn require_verified_dispatch() -> anyhow::Result<()> {
         .into());
     };
     if !dispatch::tool_roles::satisfies(&verb.caller().role, "admin") {
-        return Err(contract::OrcaError::forbidden(format!(
-            "security.scan requires role 'admin'; caller has '{}'",
-            verb.caller().role
+        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+            "security.scan",
+            &format!("requires role 'admin'; caller has '{}'", verb.caller().role),
         ))
         .into());
     }
@@ -232,7 +232,7 @@ mod tests {
             require_verified_dispatch,
         )
         .unwrap_err();
-        assert!(err.to_string().contains("requires role 'admin'"), "{err}");
+        assert!(err.to_string().contains("permission denied (ref "), "{err}");
         utils::invocation_scope::testing::sync_core_verb(verb("admin"), require_verified_dispatch)
             .unwrap();
     }
