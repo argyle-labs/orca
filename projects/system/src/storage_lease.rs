@@ -4,6 +4,8 @@ use derive::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::storage_quota::now_unix;
+
 pub const DEFAULT_LEASE_TTL_SECS: u64 = 3600;
 pub const DEFAULT_MAX_LEASE_SECS: u64 = 24 * 3600;
 const LEASES_FILE: &str = "storage_leases.json";
@@ -27,12 +29,6 @@ impl Lease {
         let leased = Path::new(&self.path);
         path.starts_with(leased) || leased.starts_with(path)
     }
-}
-
-fn now_unix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 fn state_file(name: &str) -> anyhow::Result<PathBuf> {
