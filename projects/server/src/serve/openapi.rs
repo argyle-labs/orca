@@ -72,16 +72,50 @@ pub fn orca_spec_json() -> serde_json::Value {
     value
 }
 
-pub async fn openapi_handler() -> impl axum::response::IntoResponse {
-    axum::Json(orca_spec_json())
+pub async fn openapi_handler(
+    auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
+) -> impl axum::response::IntoResponse {
+    let mut spec = orca_spec_json();
+    let (role, can_mutate) = caller_of(auth.as_deref());
+    if let Some(paths) = spec.get_mut("paths").and_then(|p| p.as_object_mut()) {
+        paths.retain(|path, _| {
+            path.strip_prefix("/api/v1/")
+                .is_none_or(|tool| super::middleware::mcp_tool_role_allows(tool, role, can_mutate))
+        });
+    }
+    axum::Json(spec)
+}
+
+fn caller_of(auth: Option<&super::middleware::AuthIdentity>) -> (Option<&str>, bool) {
+    (
+        auth.map(|a| a.role.as_str()),
+        auth.is_some_and(|a| a.can_mutate),
+    )
+}
+
+/// Keep only catalog entries whose `name` the caller may invoke.
+pub(super) fn retain_allowed(
+    entries: &mut Vec<serde_json::Value>,
+    auth: Option<&super::middleware::AuthIdentity>,
+) {
+    let (role, can_mutate) = caller_of(auth);
+    entries.retain(|e| {
+        super::middleware::mcp_tool_role_allows(e["name"].as_str().unwrap_or(""), role, can_mutate)
+    });
 }
 
 /// Live managed-unit catalog — every `unit.<kind>.<verb|action>` op the loaded
 /// providers currently expose, with typed input/output schemas. The `orca unit`
 /// CLI fetches this to build its command tree + `--help` against what's actually
 /// running, giving runtime service discovery with type hints.
-pub async fn unit_catalog_handler() -> impl axum::response::IntoResponse {
-    axum::Json(dispatch::unit_surface::unit_catalog_json())
+pub async fn unit_catalog_handler(
+    auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
+) -> impl axum::response::IntoResponse {
+    let mut catalog = dispatch::unit_surface::unit_catalog_json();
+    if let Some(entries) = catalog.as_array_mut() {
+        retain_allowed(entries, auth.as_deref());
+    }
+    axum::Json(catalog)
 }
 
 // CLI / MCP sister spec handlers were deleted 2026-06-07: the unified

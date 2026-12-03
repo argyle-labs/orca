@@ -2024,7 +2024,7 @@ mod tests {
                 .await
                 .expect_err("a non-admin caller must not join");
             assert!(
-                err.to_string().contains("requires role 'admin'"),
+                err.to_string().contains("permission denied (ref "),
                 "{role}: {err}"
             );
         }

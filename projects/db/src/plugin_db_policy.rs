@@ -37,18 +37,15 @@ fn core_table_access(table: &str, principal: &str) -> Option<CoreTableAccess> {
 }
 
 fn deny(principal: &str, op: &DbOp, table: &str, why: &str) -> anyhow::Error {
-    tracing::warn!(
-        target: "plugin",
-        plugin = %principal,
-        op = %op.kind(),
-        namespace = %op.namespace(),
-        table = %table,
-        "db.op refused: {why}"
-    );
     anyhow!(
-        "plugin '{principal}' may not db.op/{} on '{table}' (namespace '{}'): {why}",
-        op.kind(),
-        op.namespace()
+        "{}",
+        utils::refusal::deny(
+            &format!("db.op/{}", op.kind()),
+            &format!(
+                "plugin '{principal}' on '{table}' (namespace '{}'): {why}",
+                op.namespace()
+            ),
+        )
     )
 }
 
@@ -265,7 +262,8 @@ mod tests {
         let err = exec_db_op_policed(&conn, &list("settings"), "alpha")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("'settings'"), "got: {err}");
+        assert!(err.contains("permission denied (ref "), "got: {err}");
+        assert!(!err.contains("settings"), "got: {err}");
     }
 
     #[test]
@@ -318,7 +316,8 @@ mod tests {
             let err = exec_db_op_policed(&conn, &list("endpoints"), p)
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("invalid principal"), "{p}: {err}");
+            assert!(err.contains("permission denied (ref "), "{p}: {err}");
+            assert!(!err.contains("invalid principal"), "{p}: {err}");
         }
     }
 

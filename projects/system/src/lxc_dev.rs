@@ -77,10 +77,13 @@ pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), String> {
         ));
     }
     if !DEV_PASSTHROUGH_ALLOWLIST.contains(&op.dev_path.as_str()) {
-        return Err(format!(
-            "dev_path '{}' is not on the device-passthrough allowlist ({})",
-            op.dev_path,
-            DEV_PASSTHROUGH_ALLOWLIST.join(", ")
+        return Err(utils::refusal::deny(
+            "lxc-dev",
+            &format!(
+                "dev_path '{}' is not on the device-passthrough allowlist ({})",
+                op.dev_path,
+                DEV_PASSTHROUGH_ALLOWLIST.join(", ")
+            ),
         ));
     }
     Ok(())
@@ -227,10 +230,7 @@ mod tests {
     fn allowlist_rejects_sensitive_devices() {
         for path in ["/dev/mem", "/dev/sda"] {
             let err = validate(&op(path)).unwrap_err();
-            assert!(
-                err.contains("not on the device-passthrough allowlist"),
-                "{err}"
-            );
+            assert!(err.contains("permission denied (ref "), "{err}");
         }
     }
 
@@ -238,10 +238,7 @@ mod tests {
     fn allowlist_rejects_near_miss_exact_match_only() {
         for path in ["/dev/net/tun2", "/dev/net/tunfoo"] {
             let err = validate(&op(path)).unwrap_err();
-            assert!(
-                err.contains("not on the device-passthrough allowlist"),
-                "{err}"
-            );
+            assert!(err.contains("permission denied (ref "), "{err}");
         }
     }
 
@@ -254,10 +251,7 @@ mod tests {
     #[test]
     fn allowlist_rejects_non_dev_path() {
         let err = validate(&op("/etc/shadow")).unwrap_err();
-        assert!(
-            err.contains("not on the device-passthrough allowlist"),
-            "{err}"
-        );
+        assert!(err.contains("permission denied (ref "), "{err}");
     }
 
     #[test]
@@ -265,10 +259,7 @@ mod tests {
         // Exact-match only: no trimming, so a trailing space is a different
         // string and is refused rather than silently normalized.
         let err = validate(&op("/dev/net/tun ")).unwrap_err();
-        assert!(
-            err.contains("not on the device-passthrough allowlist"),
-            "{err}"
-        );
+        assert!(err.contains("permission denied (ref "), "{err}");
     }
 
     #[tokio::test]
@@ -276,8 +267,7 @@ mod tests {
         let res = execute_privileged_dev_passthrough(op("/dev/sda")).await;
         assert!(!res.ok);
         assert!(
-            res.error
-                .contains("not on the device-passthrough allowlist"),
+            res.error.contains("permission denied (ref "),
             "{}",
             res.error
         );

@@ -1499,7 +1499,7 @@ mod tests {
 
         let reader = invocation("bob", "read");
         let (ok, err) = api_call_reply(Some(&reader), call);
-        assert!(!ok && err.contains("requires role `admin`"), "{err}");
+        assert!(!ok && err.contains("permission denied (ref "), "{err}");
 
         let admin = invocation("ann", "admin");
         let foreign = json!({"op": "other.get", "endpoint": "main", "args": {}});

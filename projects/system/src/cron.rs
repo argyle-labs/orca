@@ -174,8 +174,9 @@ pub fn check_root_only_writable(path: &str, owner_uid: u32, mode: u32) -> Result
 pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, String> {
     match uid {
         None => Err(format!("no such user '{user}'")),
-        Some(0) => Err(format!(
-            "refusing '{user}': uid 0 crontabs are never managed"
+        Some(0) => Err(utils::refusal::deny(
+            "cron",
+            &format!("refusing '{user}': uid 0 crontabs are never managed"),
         )),
         Some(uid) => Ok(uid),
     }
@@ -203,14 +204,16 @@ pub fn direct_path_allowed(euid: u32) -> Result<(), String> {
 /// Whether the root helper may touch `user`'s crontab.
 pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<(), String> {
     if uid == 0 {
-        return Err(format!(
-            "refusing '{user}': uid 0 crontabs are never managed"
+        return Err(utils::refusal::deny(
+            "cron",
+            &format!("refusing '{user}': uid 0 crontabs are never managed"),
         ));
     }
     if !allowlist.iter().any(|u| u == user) {
         let kind = if uid < 1000 { "system account" } else { "user" };
-        return Err(format!(
-            "refusing {kind} '{user}' (uid {uid}): not listed in {CRON_USERS_ALLOWLIST}"
+        return Err(utils::refusal::deny(
+            "cron",
+            &format!("refusing {kind} '{user}' (uid {uid}): not listed in {CRON_USERS_ALLOWLIST}"),
         ));
     }
     Ok(())
@@ -1262,7 +1265,11 @@ MAILTO=\"\"
     #[test]
     fn target_uid_requires_an_existing_non_root_user() {
         assert!(target_uid("ghost", None).is_err());
-        assert!(target_uid("toor", Some(0)).unwrap_err().contains("uid 0"));
+        let err = target_uid("toor", Some(0)).unwrap_err();
+        assert!(
+            err.contains("permission denied (ref ") && !err.contains("uid 0"),
+            "{err}"
+        );
         assert_eq!(target_uid("orca", Some(999)), Ok(999));
     }
 
@@ -1287,7 +1294,8 @@ MAILTO=\"\"
         })
         .await;
         assert!(!r.success);
-        assert!(r.error.contains("uid 0"), "{}", r.error);
+        assert!(r.error.contains("permission denied (ref "), "{}", r.error);
+        assert!(!r.error.contains("uid 0"), "{}", r.error);
     }
 
     #[test]
@@ -1317,7 +1325,10 @@ MAILTO=\"\"
         assert!(authorize_target("backup", 34, &list).is_ok());
         assert!(authorize_target("www", 1001, &list).is_ok());
         let err = authorize_target("daemon", 1, &list).unwrap_err();
-        assert!(err.contains("system account"), "{err}");
+        assert!(
+            err.contains("permission denied (ref ") && !err.contains("system account"),
+            "{err}"
+        );
         assert!(authorize_target("alice", 1000, &list).is_err());
     }
 

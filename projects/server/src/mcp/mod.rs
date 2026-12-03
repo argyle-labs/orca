@@ -371,6 +371,16 @@ pub async fn handle_jsonrpc(
                 }
             }
 
+            if in_daemon {
+                all_tools.retain(|t| {
+                    crate::serve::middleware::mcp_tool_role_allows(
+                        t["name"].as_str().unwrap_or(""),
+                        caller_role,
+                        can_mutate,
+                    )
+                });
+            }
+
             reply(id, json!({ "tools": all_tools }))
         }
         "tools/call" => {
@@ -380,15 +390,30 @@ pub async fn handle_jsonrpc(
             // SECURITY: the HTTP `/api/mcp` route hides the tool name from the
             // path-keyed `require_tool_role` middleware, so re-apply the identical
             // per-tool RBAC here before dispatching anything in-process.
-            if in_daemon
-                && !crate::serve::middleware::mcp_tool_role_allows(name, caller_role, can_mutate)
-            {
-                let required = dispatch::tool_roles::required_role(name);
-                return Some(error_reply(
-                    id,
-                    -32000,
-                    &format!("unauthorized: tool '{name}' requires role '{required}'"),
-                ));
+            // Below admin, an unknown name is refused exactly like a forbidden
+            // one so a caller cannot enumerate which tools exist.
+            if in_daemon {
+                let unknown = dispatch::tool_roles::known_role(name).is_none()
+                    && !tool_registry.contains_key(name);
+                let detail = if unknown && crate::serve::middleware::below_admin(caller_role) {
+                    Some("unknown tool".to_string())
+                } else if !crate::serve::middleware::mcp_tool_role_allows(
+                    name,
+                    caller_role,
+                    can_mutate,
+                ) {
+                    let required = dispatch::tool_roles::required_role(name);
+                    Some(format!("requires role '{required}'"))
+                } else {
+                    None
+                };
+                if let Some(detail) = detail {
+                    return Some(error_reply(
+                        id,
+                        -32000,
+                        &utils::refusal::deny(name, &detail),
+                    ));
+                }
             }
 
             if let Some((server_name, internal_name)) = tool_registry.get(name).cloned() {
@@ -1556,6 +1581,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn handle_jsonrpc_tools_list_hides_tools_above_the_callers_role() {
+        ::model::ensure_crypto_provider();
+        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let admin_tool = dispatch::names()
+            .into_iter()
+            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .expect("an admin-gated tool is registered");
+        let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let mut listed = Vec::new();
+        for role in ["viewer", "admin"] {
+            let resp = handle_jsonrpc(
+                &req,
+                &ctx,
+                &pool,
+                &mut HashMap::new(),
+                &cfg,
+                true,
+                Some(role),
+                false,
+            )
+            .await
+            .expect("tools/list must reply");
+            let names: Vec<String> = resp["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect();
+            listed.push(names.iter().any(|n| n == admin_tool));
+        }
+        assert_eq!(listed, [false, true]);
+    }
+
+    #[tokio::test]
     async fn handle_jsonrpc_tools_call_denies_when_role_insufficient() {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
@@ -1565,9 +1624,7 @@ mod tests {
         let admin_tool = dispatch::names()
             .into_iter()
             .find(|n| dispatch::tool_roles::required_role(n) == "admin");
-        let Some(tool) = admin_tool else {
-            return; // no admin-gated tool in this build — nothing to assert
-        };
+        let tool = admin_tool.expect("an admin-gated tool is registered");
         let req = json!({
             "jsonrpc": "2.0", "id": 9, "method": "tools/call",
             "params": { "name": tool, "arguments": {} }
@@ -1588,6 +1645,45 @@ mod tests {
             resp["error"]["code"], -32000,
             "insufficient role must yield an authz error, not a dispatch"
         );
+    }
+
+    #[tokio::test]
+    async fn handle_jsonrpc_tools_call_unknown_matches_forbidden_below_admin() {
+        ::model::ensure_crypto_provider();
+        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let admin_tool = dispatch::names()
+            .into_iter()
+            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .expect("an admin-gated tool is registered");
+        let mut seen = Vec::new();
+        for tool in [admin_tool, "nope_not_a_tool.x"] {
+            let req = json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": { "name": tool, "arguments": {} }
+            });
+            let resp = handle_jsonrpc(
+                &req,
+                &ctx,
+                &pool,
+                &mut HashMap::new(),
+                &cfg,
+                true,
+                Some("viewer"),
+                false,
+            )
+            .await
+            .expect("tools/call must reply");
+            let msg = resp["error"]["message"].as_str().unwrap_or_default();
+            let generic = msg
+                .replace(tool, "<tool>")
+                .split(" (ref ")
+                .next()
+                .unwrap()
+                .to_string();
+            seen.push((resp["error"]["code"].clone(), generic));
+        }
+        assert_eq!(seen[0].0, -32000, "{seen:?}");
+        assert_eq!(seen[0], seen[1]);
     }
 
     #[tokio::test]
