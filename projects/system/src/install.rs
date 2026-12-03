@@ -1922,17 +1922,6 @@ mod tests {
     }
 
     #[test]
-    fn pre_push_gate_defers_to_repo_hook_then_nextest() {
-        assert!(PRE_PUSH_GATE.contains("$root/.githooks/pre-push"));
-        let guard = PRE_PUSH_GATE.rfind("prepush_freshness_guard\n").unwrap();
-        let handoff = PRE_PUSH_GATE.find("\"$repo_hook\" \"$@\"").unwrap();
-        assert!(guard < handoff, "freshness guard runs before the hand-off");
-        let nextest = PRE_PUSH_GATE.find("in_export cargo nextest run").unwrap();
-        let cargo_test = PRE_PUSH_GATE.find("in_export cargo test").unwrap();
-        assert!(nextest < cargo_test, "cargo test is only the last fallback");
-    }
-
-    #[test]
     fn pre_push_gate_leaves_foreign_hook_untouched() {
         let tmp = tempfile::tempdir().unwrap();
         let hook = tmp.path().join("pre-push");
@@ -2065,6 +2054,124 @@ mod tests {
         assert!(
             run(format!("(delete) {zero} refs/heads/feat {old}\n")),
             "branch delete must pass"
+        );
+    }
+
+    /// The repo gate comes from the pushed commit (not the working tree),
+    /// receives the replayed ref lines, and its failure status is the push's.
+    #[cfg(unix)]
+    #[test]
+    fn pre_push_gate_runs_pushed_commits_repo_hook() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+
+        let have = |bin: &str| Command::new(bin).arg("--version").output().is_ok();
+        if !have("bash") || !have("git") {
+            eprintln!("skipping: bash or git not available");
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let remote = tmp.path().join("argyle-labs").join("remote.git");
+        let work = tmp.path().join("work");
+        let hook = tmp.path().join("pre-push");
+        let seen = tmp.path().join("seen-stdin");
+        let local_ran = tmp.path().join("local-ran");
+        std::fs::write(&hook, PRE_PUSH_GATE).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        const GIT_REPO_ENV: &[&str] = &[
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_PREFIX",
+        ];
+        let clean = |cmd: &mut Command| {
+            for var in GIT_REPO_ENV {
+                cmd.env_remove(var);
+            }
+        };
+        let git = |dir: &std::path::Path, args: &[&str]| -> String {
+            let mut cmd = Command::new("git");
+            clean(&mut cmd);
+            let out = cmd
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+
+        std::fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        std::fs::create_dir_all(&work).unwrap();
+        git(&work, &["init", "-q", "-b", "main"]);
+        git(
+            &work,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&work, &["push", "-q", "origin", "main"]);
+
+        let repo_hook = work.join(".githooks").join("pre-push");
+        std::fs::create_dir_all(repo_hook.parent().unwrap()).unwrap();
+        std::fs::write(
+            &repo_hook,
+            format!("#!/bin/sh\ncat > '{}'\nexit 3\n", seen.display()),
+        )
+        .unwrap();
+        git(&work, &["add", ".githooks/pre-push"]);
+        git(&work, &["commit", "-q", "-m", "gate"]);
+        let sha = git(&work, &["rev-parse", "HEAD"]);
+        std::fs::write(&repo_hook, "#!/bin/sh\nexit 0\n").unwrap();
+        let local_hook = work.join(".git").join("hooks").join("pre-push");
+        std::fs::write(
+            &local_hook,
+            format!("#!/bin/sh\ntouch '{}'\n", local_ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&local_hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let zero = "0".repeat(40);
+        let line = format!("refs/heads/feat {sha} refs/heads/feat {zero}\n");
+        let mut cmd = Command::new("bash");
+        clean(&mut cmd);
+        let mut child = cmd
+            .arg(&hook)
+            .args(["origin", remote.to_str().unwrap()])
+            .current_dir(&work)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("ORCA_PREPUSH_SKIP_FRESH")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap();
+        let status = child.wait().unwrap();
+
+        assert_eq!(status.code(), Some(3), "repo gate's status is the push's");
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), line);
+        assert!(
+            !local_ran.exists(),
+            "local hook runs only after the gate passes"
         );
     }
 
