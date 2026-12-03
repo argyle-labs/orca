@@ -2294,6 +2294,8 @@ pub struct StorageQuotaConfigUpsertArgs {
 pub struct StorageQuotaConfigUpsertOutput {
     pub scope: String,
     pub config: QuotaConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// [MUTATES STATE] Replace the storage quota config at one scope after
@@ -2312,6 +2314,7 @@ async fn storage_quota_config_upsert(
         None => Scope::Member(local.clone()),
     };
     let here = scope == Scope::Member(local.clone());
+    let warning = scope_write_check(&scope, &local)?;
     validate(&args.config, home_dir().as_deref(), here)?;
     let json = serde_json::to_string(&args.config)?;
     let token = scope.token();
@@ -2337,7 +2340,23 @@ async fn storage_quota_config_upsert(
     Ok(StorageQuotaConfigUpsertOutput {
         scope: token,
         config: args.config,
+        warning,
     })
+}
+
+/// Rows are read only by the member that wrote them until #1249 replicates
+/// them, so another member's layer would be stored and never applied.
+fn scope_write_check(scope: &Scope, local: &str) -> anyhow::Result<Option<String>> {
+    match scope {
+        Scope::Member(id) if id != local => {
+            anyhow::bail!("scope `member:{id}` must name this member (`member:{local}`)")
+        }
+        Scope::Member(_) => Ok(None),
+        Scope::Fleet | Scope::Class(_) => Ok(Some(format!(
+            "scope `{}` applies only on this member until fleet replication lands (#1249)",
+            scope.token()
+        ))),
+    }
 }
 
 async fn janitor_tick() -> anyhow::Result<()> {
@@ -4101,7 +4120,7 @@ mod tests {
                 role: "admin".into(),
                 can_mutate: true,
             }));
-            tokio::runtime::Builder::new_current_thread()
+            let out = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap()
                 .block_on(storage_quota_config_upsert(
@@ -4115,10 +4134,25 @@ mod tests {
                     &ctx,
                 ))
                 .unwrap();
+            assert!(out.warning.is_some_and(|w| w.contains("#1249")));
             let (loaded, ignored) = load_config().unwrap();
             assert!(loaded.unwrap().layers.contains(&"fleet".to_string()));
             assert_eq!(ignored, vec![format!("class:x@{local}")]);
         });
+    }
+
+    #[test]
+    fn scope_write_check_refuses_other_members_and_warns_on_shared_layers() {
+        let err = scope_write_check(&Scope::Member("other".into()), "me").unwrap_err();
+        assert!(err.to_string().contains("must name this member"), "{err}");
+        assert_eq!(
+            scope_write_check(&Scope::Member("me".into()), "me").unwrap(),
+            None
+        );
+        for s in [Scope::Fleet, Scope::Class("ci-runner".into())] {
+            let w = scope_write_check(&s, "me").unwrap().unwrap();
+            assert!(w.contains(&s.token()) && w.contains("#1249"), "{w}");
+        }
     }
 
     #[test]
