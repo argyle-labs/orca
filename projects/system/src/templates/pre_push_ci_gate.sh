@@ -10,17 +10,18 @@
 # surfaces in the PR. This restores dev/CI parity at the git layer for every
 # argyle-labs Rust repo on the machine.
 #
-# A repo shipping an executable .githooks/pre-push owns its cargo gate: after
-# the freshness guard this hook hands off to it. That covers clones that never set
-# core.hooksPath=.githooks (scratch clones), which would otherwise fall through
-# to the generic workspace-wide gate below.
+# A repo whose pushed commit ships .githooks/pre-push owns its cargo gate:
+# after the freshness guard this hook runs that file, taken from the first
+# pushed branch commit. That covers clones that never set
+# core.hooksPath=.githooks (scratch clones), which would otherwise fall
+# through to the generic workspace-wide gate below.
 #
 # The generic gate runs `cargo fmt --check` + `cargo clippy --all-targets -D
 # warnings` + `cargo nextest run` (else `cargo test`). nextest runs each test
 # in its own process, so tests that set HOME/ORCA_HOME cannot race. Scoped to
 # argyle-labs cargo repos; a no-op for everything else (work repos, dotfiles,
-# non-Rust). Chains to a repo's own
-# pre-push if it maintains one, so it shadows nothing.
+# non-Rust). Either gate, once passed, chains to the repo-local
+# .git/hooks/pre-push if the operator maintains one, so it shadows nothing.
 #
 # Also guards branch FRESHNESS: refuses to push a feature branch that does not
 # contain the tip of its base branch. A stale branch opens/updates a PR that is
@@ -157,10 +158,20 @@ run_ci_gate() {
   echo "pre-push: gate passed."
 }
 
+# Don't shadow a repo-local .git/hooks/pre-push the operator maintains.
+chain_local_hook() {
+  git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
+  local_hook="${git_dir:+$git_dir/hooks/pre-push}"
+  if [ -n "$local_hook" ] && [ -x "$local_hook" ] && [ "$local_hook" != "$0" ]; then
+    replay_to "$local_hook" "$@"
+  fi
+}
+
 # Gate argyle-labs repos; no-op elsewhere. Branch-freshness applies to EVERY
 # argyle-labs repo (cargo or not); the fmt/clippy/test CI gate only to commits
-# whose tree has a Cargo.toml. Repos with their own core.hooksPath (orca's
-# .githooks) never reach this hook, so they are not double-gated.
+# whose tree has a Cargo.toml, and only when no pushed commit ships a
+# .githooks/pre-push. Clones that set core.hooksPath=.githooks never reach
+# this hook at all.
 root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 origin="$(git config --get remote.origin.url 2>/dev/null || true)"
 case "$origin" in
@@ -185,6 +196,7 @@ PUSHED
       git show "$hook_sha:.githooks/pre-push" >"$repo_hook"
       chmod +x "$repo_hook"
       replay_to "$repo_hook" "$@"
+      chain_local_hook "$@"
       exit 0
     fi
     gate_name="$(basename "${root:-repo}")-prepush"
@@ -205,12 +217,5 @@ PUSHED
     ;;
 esac
 
-# Don't shadow a repo-local pre-push the operator maintains: chain to it,
-# replaying the ref lines it expects on stdin.
-git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
-local_hook="${git_dir:+$git_dir/hooks/pre-push}"
-if [ -n "$local_hook" ] && [ -x "$local_hook" ] && [ "$local_hook" != "$0" ]; then
-  replay_to "$local_hook" "$@"
-fi
-
+chain_local_hook "$@"
 exit 0
