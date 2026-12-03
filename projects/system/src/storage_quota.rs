@@ -30,6 +30,7 @@ const TICK_INTERVAL: Duration = Duration::from_secs(1800);
 const LIST_TTL: Duration = Duration::from_secs(60);
 const WALK_WORKERS: usize = 4;
 const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock"];
+const TOMBSTONE_PREFIX: &str = ".orca-evicting-";
 const CARGO_MARKERS: &[&str] = &["CACHEDIR.TAG", ".rustc_info.json"];
 const SCCACHE_DIR_NAMES: &[&str] = &["sccache", "Mozilla.sccache"];
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -595,6 +596,12 @@ fn units_of(class: PathClass, root: &Path) -> Vec<PathBuf> {
         .filter(|e| {
             let Ok(t) = e.file_type() else { return false };
             let name = e.file_name();
+            if name
+                .as_encoded_bytes()
+                .starts_with(TOMBSTONE_PREFIX.as_bytes())
+            {
+                return false;
+            }
             match class {
                 PathClass::CargoTarget => t.is_dir(),
                 _ => {
@@ -792,6 +799,7 @@ fn plan_evictions(scan: &Scan, limits: FloorLimits, now_unix: u64) -> Plan {
                 *freed.entry(v.as_str()).or_default() += u.bytes;
             }
             picked.insert(i);
+            plan.used_after.insert(i, u.newest_unix);
             plan.evict.push(i);
         }
     }
@@ -885,12 +893,12 @@ mod fd_remove {
     use std::path::Path;
 
     use rustix::fs::{
-        AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat, unlinkat,
+        AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, openat, renameat, statat, unlinkat,
     };
     use rustix::io::Errno;
     use rustix::path::Arg;
 
-    use super::{EvictionOutcome, FileId, LOCK_FILES, RemoveResult};
+    use super::{EvictionOutcome, FileId, LOCK_FILES, RemoveResult, TOMBSTONE_PREFIX};
 
     const MAX_DEPTH: usize = 512;
 
@@ -956,6 +964,8 @@ mod fd_remove {
     #[cfg(test)]
     thread_local! {
         pub(super) static FAIL_UNLINK: std::cell::RefCell<Option<CString>> =
+            const { std::cell::RefCell::new(None) };
+        pub(super) static AFTER_RENAME: std::cell::RefCell<Option<Box<dyn Fn()>>> =
             const { std::cell::RefCell::new(None) };
     }
 
@@ -1089,8 +1099,54 @@ mod fd_remove {
                 lock_dir(&cfd, &mut guards)?;
             }
         }
+        // Renaming under the locks means a cargo that starts afterwards
+        // recreates the unit under its own name instead of building into the
+        // tree being deleted.
+        let tomb = CString::new(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()))
+            .map_err(|_| refuse("tombstone name is not a path"))?;
+        renameat(&rfd, name, &rfd, tomb.as_c_str()).map_err(io)?;
+        drop(guards);
+        #[cfg(test)]
+        AFTER_RENAME.with(|f| {
+            if let Some(f) = f.borrow().as_ref() {
+                f();
+            }
+        });
         remove_tree(ufd, unit_id, root_id.0, freed)?;
-        unlinkat(&rfd, name, AtFlags::REMOVEDIR).map_err(io)
+        unlinkat(&rfd, tomb.as_c_str(), AtFlags::REMOVEDIR).map_err(io)
+    }
+
+    /// Finishes deleting tombstones a prior eviction left behind in `root`.
+    pub(super) fn remove_tombstones(root: &Path) -> u64 {
+        let mut freed = 0;
+        let Ok(rfd) = open_dir(CWD, root) else {
+            return 0;
+        };
+        let Ok(names) = list(&rfd) else { return 0 };
+        for n in names {
+            if !n.as_bytes().starts_with(TOMBSTONE_PREFIX.as_bytes()) {
+                continue;
+            }
+            let Ok((st, sid)) = stat_at(&rfd, n.as_c_str()) else {
+                continue;
+            };
+            if !is_dir(&st) {
+                continue;
+            }
+            let Ok(tfd) = open_dir(&rfd, n.as_c_str()) else {
+                continue;
+            };
+            if id_fd(&tfd).ok() != Some(sid) {
+                continue;
+            }
+            if remove_tree(tfd, sid, sid.0, &mut freed)
+                .and_then(|()| unlinkat(&rfd, n.as_c_str(), AtFlags::REMOVEDIR).map_err(io))
+                .is_err()
+            {
+                continue;
+            }
+        }
+        freed
     }
 
     struct Frame {
@@ -1184,6 +1240,18 @@ fn remove_unit(_unit: &Unit, _used_after: u64) -> RemoveResult {
         0,
     ))
 }
+
+#[cfg(unix)]
+fn remove_tombstones(scan: &Scan) {
+    for c in scan.classes.iter().filter(|c| c.class.rebuildable()) {
+        for root in &c.roots {
+            fd_remove::remove_tombstones(root);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn remove_tombstones(_scan: &Scan) {}
 
 fn evict(unit: &Unit, used_after: u64) -> (EvictionOutcome, Option<String>, u64) {
     match remove_unit(unit, used_after) {
@@ -1887,6 +1955,9 @@ async fn enforce_with(
     let limits = cfg.floor_limits();
     let (evictions, floor_shortfalls, refused_bases) = tokio::task::spawn_blocking(move || {
         let s = scan(&cfg, home.as_deref(), true);
+        if !dry_run {
+            remove_tombstones(&s);
+        }
         let plan = plan_evictions(&s, limits, now_unix());
         (
             apply(&s, &plan.evict, &plan.used_after, dry_run),
@@ -2112,9 +2183,11 @@ async fn record(out: &StorageQuotaEnforceOutput) {
 /// removes their dangling images. `dryRun` lists exactly what would
 /// be deleted and deletes nothing.
 ///
-/// Lock probing is point-in-time: a cargo build that starts after an item's
-/// directory is locked for removal can still lose its unit. The min age bounds
-/// the exposure to targets idle for at least that long.
+/// Each directory item is renamed to a tombstone while its cargo/CI locks are
+/// held, so a build that starts after that recreates the item fresh rather
+/// than writing into the tree being deleted. Every eviction is skipped if the
+/// item was modified after the scan. Tombstones left by an interrupted run are
+/// deleted on the next executing run.
 #[orca_tool(
     domain = "storage.quota",
     verb = "enforce",
@@ -2363,6 +2436,13 @@ mod tests {
 
     fn opted_in(root: &Path) {
         write(&root.join(OPT_IN_MARKER), 0);
+    }
+
+    fn names_of(s: &Scan) -> Vec<String> {
+        s.units
+            .iter()
+            .map(|u| u.name.to_string_lossy().into_owned())
+            .collect()
     }
 
     fn names(ev: &[Eviction]) -> Vec<String> {
@@ -2957,6 +3037,73 @@ mod tests {
         let ev = apply(&s, &[0], &HashMap::from([(0, 2_000)]), false);
         assert_eq!(ev[0].outcome, EvictionOutcome::Deleted, "{ev:?}");
         assert!(!root.join("old").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_started_after_rename_lands_in_a_fresh_dir() {
+        let (_d, base) = tmp_base();
+        let (root, s) = aged_unit(&base);
+        let unit = root.join("old");
+        let hook_unit = unit.clone();
+        fd_remove::AFTER_RENAME.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move || {
+                write(&hook_unit.join(".cargo-lock"), 0);
+                write(&hook_unit.join("built"), 64);
+            }));
+        });
+        let ev = apply(&s, &[0], &HashMap::from([(0, 2_000)]), false);
+        fd_remove::AFTER_RENAME.with(|f| *f.borrow_mut() = None);
+        assert_eq!(ev[0].outcome, EvictionOutcome::Deleted, "{ev:?}");
+        assert!(unit.join("built").exists());
+        assert!(!unit.join("top").exists());
+        let left: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(TOMBSTONE_PREFIX)
+            })
+            .collect();
+        assert!(left.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn leftover_tombstones_are_removed_and_never_scanned() {
+        let (_d, base) = tmp_base();
+        let root = base.join("tmpdir");
+        opted_in(&root);
+        let tomb = root.join(format!("{TOMBSTONE_PREFIX}x"));
+        write(&tomb.join("sub/file"), 1024);
+        write(&root.join("keep/file"), 10);
+        let c = cfg(
+            &base,
+            PathClass::Tmp,
+            u64::MAX,
+            vec![root.display().to_string()],
+        );
+        assert_eq!(names_of(&scan(&c, None, true)), vec!["keep"]);
+        let dry = enforce_with(c.clone(), None, true).await.unwrap();
+        assert!(dry.evictions.is_empty());
+        assert!(tomb.exists());
+        enforce_with(c, None, false).await.unwrap();
+        assert!(!tomb.exists());
+        assert!(root.join("keep/file").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn budget_eviction_skips_unit_touched_after_scan() {
+        let (_d, base) = tmp_base();
+        let (root, s) = aged_unit(&base);
+        let plan = plan_evictions(&s, OPEN, 0);
+        assert_eq!(plan.used_after.get(&0), Some(&1_000));
+        std::fs::write(root.join("old/sub/file"), b"fresh").unwrap();
+        let ev = apply(&s, &plan.evict, &plan.used_after, false);
+        assert_eq!(ev[0].outcome, EvictionOutcome::SkippedUnsafe, "{ev:?}");
+        assert!(root.join("old/sub/file").exists());
     }
 
     #[cfg(unix)]
