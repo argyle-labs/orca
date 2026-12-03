@@ -1966,16 +1966,41 @@ async fn storage_quota_list(
     }
 }
 
-/// Usage only: which scopes, bases and roots policy accepts or refuses stays
-/// with admins.
-fn without_policy(mut out: StorageQuotaListOutput) -> StorageQuotaListOutput {
-    out.layers.clear();
-    out.ignored_layers.clear();
-    out.refused_bases.clear();
-    for c in &mut out.classes {
-        c.refused.clear();
+/// Non-admins see how many bytes each class uses and how full each volume is;
+/// every other field is left at its empty value.
+fn without_policy(out: StorageQuotaListOutput) -> StorageQuotaListOutput {
+    StorageQuotaListOutput {
+        configured: false,
+        enabled: false,
+        layers: Vec::new(),
+        ignored_layers: Vec::new(),
+        floor_pct: 0,
+        refused_bases: Vec::new(),
+        classes: out
+            .classes
+            .into_iter()
+            .map(|c| ClassReport {
+                class: c.class,
+                budget_bytes: 0,
+                used_bytes: c.used_bytes,
+                over_budget: false,
+                roots: Vec::new(),
+                refused: Vec::new(),
+                crossing: Vec::new(),
+            })
+            .collect(),
+        volumes: out
+            .volumes
+            .into_iter()
+            .map(|v| VolumeReport {
+                mount: v.mount,
+                total_bytes: v.total_bytes,
+                avail_bytes: v.avail_bytes,
+                floor_bytes: 0,
+                below_floor: false,
+            })
+            .collect(),
     }
-    out
 }
 
 async fn quota_list() -> anyhow::Result<StorageQuotaListOutput> {
@@ -4753,13 +4778,33 @@ mod tests {
                 over_budget: true,
                 roots: vec!["/srv/tmp".into()],
                 refused: vec![refused()],
-                crossing: Vec::new(),
+                crossing: vec!["/srv/tmp/mnt".into()],
             }],
-            volumes: Vec::new(),
+            volumes: vec![VolumeReport {
+                mount: "/srv".into(),
+                total_bytes: 100,
+                avail_bytes: 5,
+                floor_bytes: 10,
+                below_floor: true,
+            }],
         });
+        assert!(!out.configured && !out.enabled && out.floor_pct == 0);
         assert!(out.layers.is_empty() && out.ignored_layers.is_empty());
-        assert!(out.refused_bases.is_empty() && out.classes[0].refused.is_empty());
-        assert_eq!(out.classes[0].used_bytes, 20);
+        assert!(out.refused_bases.is_empty());
+        let class = &out.classes[0];
+        assert_eq!((class.class, class.used_bytes), (PathClass::Tmp, 20));
+        assert_eq!((class.budget_bytes, class.over_budget), (0, false));
+        assert!(class.roots.is_empty() && class.refused.is_empty() && class.crossing.is_empty());
+        let volume = &out.volumes[0];
+        assert_eq!(
+            (
+                volume.mount.as_str(),
+                volume.total_bytes,
+                volume.avail_bytes
+            ),
+            ("/srv", 100, 5)
+        );
+        assert_eq!((volume.floor_bytes, volume.below_floor), (0, false));
     }
 
     #[test]
