@@ -140,6 +140,20 @@ pub(crate) fn grant(
     })
 }
 
+/// A lease on a janitor root or anything above it would switch the janitor off.
+fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow::Result<()> {
+    let path = std::fs::canonicalize(path)
+        .map_err(|e| anyhow::anyhow!("cannot lease {}: {e}", path.display()))?;
+    match janitor_roots.iter().find(|r| r.starts_with(&path)) {
+        Some(root) => anyhow::bail!(
+            "cannot lease {}: it is or contains the quota root {}",
+            path.display(),
+            root.display()
+        ),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn release(id: uuid::Uuid) -> anyhow::Result<Lease> {
     update(|leases| {
         let i = leases
@@ -173,8 +187,12 @@ pub struct StorageLockArgs {
 async fn storage_lock(args: StorageLockArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<Lease> {
     let max = crate::storage_quota::max_lease_secs()?;
     let ttl = args.ttl_secs.unwrap_or(DEFAULT_LEASE_TTL_SECS.min(max));
-    tokio::task::spawn_blocking(move || grant(Path::new(&args.path), &args.holder, ttl, max))
-        .await?
+    tokio::task::spawn_blocking(move || {
+        let path = Path::new(&args.path);
+        refuse_covering(path, &crate::storage_quota::janitor_roots()?)?;
+        grant(path, &args.holder, ttl, max)
+    })
+    .await?
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
@@ -298,5 +316,17 @@ mod tests {
         let lease = grant(&path, "job", 60, 60).unwrap();
         assert!(hold_unleased(&path).is_none());
         release(lease.id).unwrap();
+    }
+
+    #[test]
+    fn a_lease_at_or_above_a_janitor_root_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("ci");
+        std::fs::create_dir_all(root.join("unit")).unwrap();
+        let roots = [root.clone()];
+        assert!(refuse_covering(&base, &roots).is_err());
+        assert!(refuse_covering(&root, &roots).is_err());
+        assert!(refuse_covering(&root.join("unit"), &roots).is_ok());
     }
 }

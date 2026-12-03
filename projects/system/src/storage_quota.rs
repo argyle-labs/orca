@@ -2634,6 +2634,20 @@ pub(crate) fn max_lease_secs() -> anyhow::Result<u64> {
     Ok(configured.unwrap_or(crate::storage_lease::DEFAULT_MAX_LEASE_SECS))
 }
 
+/// Configured bases and class roots resolved on this member.
+pub(crate) fn janitor_roots() -> anyhow::Result<Vec<PathBuf>> {
+    let Some(loaded) = load_config()?.0 else {
+        return Ok(Vec::new());
+    };
+    let home = home_dir();
+    let (bases, _) = resolve_bases(&loaded.config.bases, home.as_deref());
+    let mut roots = bases.clone();
+    for b in &loaded.config.budgets {
+        roots.extend(resolve_roots(b.class, &b.roots, &bases, home.as_deref()).0);
+    }
+    Ok(roots)
+}
+
 async fn janitor_tick() -> anyhow::Result<()> {
     let Some(loaded) = load_config()?.0 else {
         return Ok(());
