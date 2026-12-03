@@ -2177,14 +2177,13 @@ async fn prune_dangling_images(
     out
 }
 
-fn lock_enforce_across_processes() -> std::io::Result<Option<std::fs::File>> {
-    let Some(home) = files::ops::orca_home() else {
-        return Ok(None);
-    };
+fn lock_enforce_across_processes() -> std::io::Result<std::fs::File> {
+    let home = files::ops::orca_home()
+        .ok_or_else(|| std::io::Error::other("no orca home to hold the storage quota lock in"))?;
     std::fs::create_dir_all(&home)?;
     let lock = std::fs::File::create(home.join(ENFORCE_LOCK_FILE))?;
     lock.lock()?;
-    Ok(Some(lock))
+    Ok(lock)
 }
 
 async fn enforce_with(
