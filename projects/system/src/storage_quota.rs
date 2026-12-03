@@ -1325,14 +1325,26 @@ fn remove_unit(_unit: &Unit, _used_after: u64) -> RemoveResult {
 
 #[cfg(unix)]
 fn remove_tombstones(scan: &Scan) -> Vec<Eviction> {
+    let class_roots = scan.classes.iter().flat_map(|c| {
+        c.roots
+            .iter()
+            .zip(&c.root_ids)
+            .map(move |(root, id)| (root, *id, c.class))
+    });
+    let unit_roots = scan
+        .units
+        .iter()
+        .map(|u| (&u.root, u.root_id, scan.classes[u.class_idx].class));
+    let mut swept = HashSet::new();
     let mut reported = Vec::new();
-    for c in scan.classes.iter().filter(|c| c.class.rebuildable()) {
-        for (root, id) in c.roots.iter().zip(&c.root_ids) {
-            let Some(id) = id else { continue };
-            for (path, result) in fd_remove::remove_tombstones(root, *id) {
-                let (outcome, error, freed) = outcome_of(result);
-                reported.push(eviction(&path, c.class, freed, 0, outcome, error, freed));
-            }
+    for (root, id, class) in class_roots.chain(unit_roots) {
+        let Some(id) = id else { continue };
+        if !class.rebuildable() || !swept.insert((root, id)) {
+            continue;
+        }
+        for (path, result) in fd_remove::remove_tombstones(root, id) {
+            let (outcome, error, freed) = outcome_of(result);
+            reported.push(eviction(&path, class, freed, 0, outcome, error, freed));
         }
     }
     reported
@@ -3084,6 +3096,37 @@ mod tests {
         assert!(!blobs.join("0a").exists());
         assert!(!uploads.join("stale").exists());
         assert!(uploads.join("recent/0").is_file());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn interrupted_upload_eviction_tombstone_is_removed_next_run() {
+        let (_d, base) = tmp_base();
+        let dir = base.join("actcache");
+        let blobs = dir.join(ACT_CACHE_BLOBS);
+        let uploads = blobs.join(ACT_UPLOADS);
+        write(&uploads.join("stale/0"), 10);
+        set_mtime(&uploads.join("stale"), now_unix() - STALE_UPLOAD_SECS - 60);
+        let tomb = uploads.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
+        write(&tomb.join("0"), 1024);
+        opted_in(&blobs);
+        let c = QuotaConfig {
+            bases: vec![base.display().to_string()],
+            floor_pct: Some(0),
+            ..legacy_runner_cache_layer(&dir.display().to_string(), 0)
+        };
+        let out = enforce_with(c, None, false).await.unwrap();
+        assert!(!tomb.exists());
+        let reported = out
+            .evictions
+            .iter()
+            .find(|e| e.path == tomb.display().to_string());
+        assert_eq!(
+            reported.map(|e| e.outcome),
+            Some(EvictionOutcome::Deleted),
+            "{:?}",
+            out.evictions
+        );
     }
 
     #[test]
