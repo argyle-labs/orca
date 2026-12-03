@@ -334,7 +334,15 @@ fn admit_ca_push<T: Serialize>(
         auth,
         now,
     )
-    .map_err(|e| PeerRefusal(utils::pki::with_receiver_time(&format!("{e:#}"), now)))?;
+    .map_err(|e| {
+        PeerRefusal(utils::pki::with_receiver_time(
+            &format!(
+                "{method} refused: {}",
+                utils::refusal::deny("ca-possession proof", &format!("{e:#}"))
+            ),
+            now,
+        ))
+    })?;
     refuse_unless!(
         pdb::record_mesh_nonce(conn, method, peer_cn, &auth.nonce, auth.expires_at, now)?,
         "{method} refused: the CA-possession proof was already used (replay)"
@@ -1109,7 +1117,10 @@ fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
     )
     .map_err(|e| {
         PeerRefusal(utils::pki::with_receiver_time(
-            &format!("{method} refused: {e:#}"),
+            &format!(
+                "{method} refused: {}",
+                utils::refusal::deny("bound envelope", &format!("{e:#}"))
+            ),
             now,
         ))
     })?;
@@ -2992,7 +3003,7 @@ mod tests {
             let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
                 .unwrap_err();
             assert!(
-                format!("{err:#}").contains("no CA-possession proof"),
+                format!("{err:#}").contains("permission denied (ref "),
                 "got: {err:#}"
             );
             assert!(!utils::pki::has_mesh_ca_key(&pki));
@@ -3011,7 +3022,7 @@ mod tests {
             let err = handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params))
                 .unwrap_err();
             assert!(
-                format!("{err:#}").contains("no CA-possession proof"),
+                format!("{err:#}").contains("permission denied (ref "),
                 "got: {err:#}"
             );
             assert_eq!(pinned_ca(&pki), f.old_cert);
@@ -3035,7 +3046,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                format!("{err:#}").contains("did not verify"),
+                format!("{err:#}").contains("permission denied (ref "),
                 "got: {err:#}"
             );
             assert!(!utils::pki::has_mesh_ca_key(&pki));
@@ -3060,7 +3071,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                format!("{err:#}").contains("did not verify"),
+                format!("{err:#}").contains("permission denied (ref "),
                 "got: {err:#}"
             );
             assert_eq!(pinned_ca(&pki), f.old_cert);
@@ -3253,18 +3264,20 @@ mod tests {
             let me = crate::host_identity::machine_id();
             let now = utils::time::now().unix_seconds();
             let other = push_bundle(&cn, &bound_bundle(&key, &cn, &utils::id::new(), now));
-            assert!(other.contains("another receiver"), "{other}");
+            assert!(other.contains("permission denied (ref "), "{other}");
+            assert!(!other.contains("another receiver"), "{other}");
+            assert!(utils::pki::receiver_time_in(&other).is_some(), "{other}");
             let expired = push_bundle(&cn, &bound_bundle(&key, &cn, me, now - 3_600));
-            assert!(expired.contains("expired"), "{expired}");
+            assert!(expired.contains("permission denied (ref "), "{expired}");
             let mut tampered = bound_bundle(&key, &cn, me, now);
             tampered.payload = tampered.payload.replacen("{", "{\"x\":1,", 1);
             let tampered = push_bundle(&cn, &tampered);
-            assert!(tampered.contains("did not verify"), "{tampered}");
+            assert!(tampered.contains("permission denied (ref "), "{tampered}");
             let mut unbound = bound_bundle(&key, &cn, me, now);
             unbound.binding = None;
             pdb::mark_bound_envelopes(&db::open_default().unwrap(), &cn).unwrap();
             let unbound = push_bundle(&cn, &unbound);
-            assert!(unbound.contains("not bound"), "{unbound}");
+            assert!(unbound.contains("permission denied (ref "), "{unbound}");
         });
     }
 
@@ -3313,7 +3326,7 @@ mod tests {
                 "accepted"
             );
             let after = push_bundle(&cn, &unbound);
-            assert!(after.contains("not bound"), "{after}");
+            assert!(after.contains("permission denied (ref "), "{after}");
         });
     }
 
@@ -3437,13 +3450,15 @@ mod tests {
             let me = crate::host_identity::machine_id();
             let now = utils::time::now().unix_seconds();
             let other = refresh(&cn, bound_refresh(&cn, &key, &utils::id::new(), now));
-            assert!(other.contains("another receiver"), "{other}");
+            assert!(other.contains("permission denied (ref "), "{other}");
+            assert!(!other.contains("another receiver"), "{other}");
+            assert!(utils::pki::receiver_time_in(&other).is_some(), "{other}");
             let expired = refresh(&cn, bound_refresh(&cn, &key, me, now - 3_600));
-            assert!(expired.contains("expired"), "{expired}");
+            assert!(expired.contains("permission denied (ref "), "{expired}");
             let mut tampered = bound_refresh(&cn, &key, me, now);
             tampered["envelope"]["binding"]["expires_at"] = serde_json::json!(now + 61);
             let tampered = refresh(&cn, tampered);
-            assert!(tampered.contains("did not verify"), "{tampered}");
+            assert!(tampered.contains("permission denied (ref "), "{tampered}");
             pdb::mark_bound_envelopes(&db::open_default().unwrap(), &cn).unwrap();
             let unbound = refresh(&cn, refresh_params(&cn));
             assert!(unbound.contains("not bound"), "{unbound}");
@@ -3499,7 +3514,15 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                format!("{err:#}").contains("did not verify"),
+                format!("{err:#}").contains("permission denied (ref "),
+                "got: {err:#}"
+            );
+            assert!(
+                !format!("{err:#}").contains("did not verify"),
+                "got: {err:#}"
+            );
+            assert!(
+                utils::pki::receiver_time_in(&format!("{err:#}")).is_some(),
                 "got: {err:#}"
             );
             assert!(!utils::pki::has_mesh_ca_key(&pki));
@@ -3530,7 +3553,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                format!("{err:#}").contains("did not verify"),
+                format!("{err:#}").contains("permission denied (ref "),
                 "got: {err:#}"
             );
             assert_eq!(pinned_ca(&pki), f.old_cert);
@@ -3560,7 +3583,10 @@ mod tests {
                 req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
             )
             .unwrap_err();
-            assert!(format!("{err:#}").contains("expired"), "got: {err:#}");
+            assert!(
+                format!("{err:#}").contains("permission denied (ref "),
+                "got: {err:#}"
+            );
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
     }
@@ -3589,10 +3615,7 @@ mod tests {
             )
             .unwrap_err();
             let err = format!("{err:#}");
-            assert!(
-                err.contains("proof is expired or not yet valid"),
-                "got: {err}"
-            );
+            assert!(err.contains("permission denied (ref "), "got: {err}");
             assert!(utils::pki::receiver_time_in(&err).is_some(), "got: {err}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
@@ -3640,7 +3663,7 @@ mod tests {
             let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
                 .unwrap_err();
             assert!(
-                format!("{err:#}").contains("did not verify"),
+                format!("{err:#}").contains("permission denied (ref "),
                 "got: {err:#}"
             );
             assert!(!utils::pki::has_mesh_ca_key(&pki));
@@ -3670,7 +3693,10 @@ mod tests {
                 req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
             )
             .unwrap_err();
-            assert!(format!("{err:#}").contains("expired"), "got: {err:#}");
+            assert!(
+                format!("{err:#}").contains("permission denied (ref "),
+                "got: {err:#}"
+            );
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
     }
@@ -3717,7 +3743,7 @@ mod tests {
             let err = handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params))
                 .unwrap_err();
             assert!(
-                format!("{err:#}").contains("did not verify"),
+                format!("{err:#}").contains("permission denied (ref "),
                 "got: {err:#}"
             );
             assert_eq!(

@@ -1353,7 +1353,7 @@ mod tests {
         let _env = crate::test_env::snapshot();
         let out = mtls_refused_then_bootstrap(Some(&utils::id::new()), 0);
         let err = format!("{:#}", out.refreshed.unwrap_err());
-        assert!(err.contains("another receiver"), "got: {err}");
+        assert!(err.contains("permission denied (ref "), "got: {err}");
         assert_eq!(out.client, out.rogue_client);
     }
 

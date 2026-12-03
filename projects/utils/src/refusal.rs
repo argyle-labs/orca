@@ -1,45 +1,78 @@
 //! Authorization refusals. A caller never learns which role, grant, or
-//! allowlist entry would have succeeded, nor its own role: outside dev mode the
-//! returned text is a generic denial plus an opaque correlation id, and the
-//! specifics go only to the `audit` tracing target under that same id.
+//! allowlist entry would have succeeded, nor its own role: unless an admin has
+//! turned on refusal detail, the returned text is a generic denial plus an
+//! opaque correlation id, and the specifics go only to the `audit` tracing
+//! target under that same id.
 //!
 //! The generic text keeps "permission denied" so `probe_error` still classifies
 //! it as permanent, distinct from transport errors.
 
-/// Whether refusals carry detail: only when the persisted, admin-set daemon
-/// mode is `DaemonMode::Dev`. Env vars and the build version never enable it.
-pub fn is_dev() -> bool {
-    persisted_dev()
+/// Whether refusals carry detail: only when the admin-set `refusal_detail`
+/// flag file reads `on`. Missing or any other content means off; daemon mode,
+/// env vars, and the build version never enable it.
+pub fn detail_enabled() -> bool {
+    persisted_detail()
 }
 
 #[cfg(feature = "state")]
-fn persisted_dev() -> bool {
-    mode_cache::is_dev_at(&crate::state::state_path())
+fn persisted_detail() -> bool {
+    flag_cache::enabled_at(&detail_flag_path())
 }
 
 #[cfg(not(feature = "state"))]
-fn persisted_dev() -> bool {
+fn persisted_detail() -> bool {
     false
 }
 
-/// Drop the cached daemon mode so the next refusal re-reads it.
-pub fn invalidate_mode_cache() {
-    #[cfg(feature = "state")]
-    mode_cache::invalidate();
+#[cfg(feature = "state")]
+pub fn detail_flag_path() -> std::path::PathBuf {
+    crate::state::state_path().with_file_name("refusal_detail")
 }
 
-/// The state file is re-parsed only when its path or mtime changes (another
-/// process may switch modes) or after an in-process write invalidates it.
+/// Persist the refusal-detail flag. Callers must gate this on admin.
 #[cfg(feature = "state")]
-mod mode_cache {
+pub fn set_detail(enabled: bool) -> anyhow::Result<()> {
+    let body: &[u8] = if enabled { b"on\n" } else { b"off\n" };
+    crate::atomic::write_mkdir(&detail_flag_path(), body)?;
+    flag_cache::invalidate();
+    Ok(())
+}
+
+/// The flag file is re-read only when its path or identity (mtime, length,
+/// inode) changes, since another process may rewrite it within one mtime
+/// tick, or after an in-process write invalidates it.
+#[cfg(feature = "state")]
+mod flag_cache {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::SystemTime;
 
+    #[derive(PartialEq)]
+    struct Stamp {
+        mtime: Option<SystemTime>,
+        len: u64,
+        inode: u64,
+    }
+
     struct Entry {
         path: PathBuf,
-        mtime: Option<SystemTime>,
-        dev: bool,
+        stamp: Option<Stamp>,
+        enabled: bool,
+    }
+
+    fn stamp(path: &Path) -> Option<Stamp> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = m.ino();
+        #[cfg(not(unix))]
+        let inode = 0;
+        Some(Stamp {
+            mtime: m.modified().ok(),
+            len: m.len(),
+            inode,
+        })
     }
 
     static CACHE: Mutex<Option<Entry>> = Mutex::new(None);
@@ -48,26 +81,23 @@ mod mode_cache {
         *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    pub(super) fn is_dev_at(path: &Path) -> bool {
-        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    pub(super) fn enabled_at(path: &Path) -> bool {
+        let stamp = stamp(path);
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = cache.as_ref()
             && e.path == path
-            && e.mtime == mtime
+            && e.stamp == stamp
         {
-            return e.dev;
+            return e.enabled;
         }
-        let dev = mtime.is_some()
-            && crate::state::read_from(path)
-                .ok()
-                .flatten()
-                .is_some_and(|s| matches!(s.mode, crate::state::DaemonMode::Dev));
+        let enabled =
+            stamp.is_some() && std::fs::read_to_string(path).is_ok_and(|s| s.trim() == "on");
         *cache = Some(Entry {
             path: path.to_path_buf(),
-            mtime,
-            dev,
+            stamp,
+            enabled,
         });
-        dev
+        enabled
     }
 }
 
@@ -80,13 +110,13 @@ pub fn deny(subject: &str, detail: &str) -> String {
 /// [`deny`] without the `subject:` prefix, for error types that render the
 /// subject themselves.
 pub fn reason(subject: &str, detail: &str) -> String {
-    render(is_dev(), subject, detail)
+    render(detail_enabled(), subject, detail)
 }
 
-fn render(dev: bool, subject: &str, detail: &str) -> String {
+fn render(detailed: bool, subject: &str, detail: &str) -> String {
     let id = crate::id::new();
     tracing::warn!(target: "audit", correlation_id = %id, subject, detail, "authorization refused");
-    if dev {
+    if detailed {
         format!("permission denied: {detail} (ref {id})")
     } else {
         format!("permission denied (ref {id})")
@@ -98,42 +128,58 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "state")]
-    fn write_mode(path: &std::path::Path, mode: crate::state::DaemonMode) {
-        let state = crate::state::DaemonState {
-            daemon_pid: 1,
-            active_pid: 1,
-            port: 1,
-            mode,
-            binary: String::new(),
-            version: "9.9.9-dev+test".into(),
-            started_at: crate::time::Timestamp::now(),
-        };
-        crate::state::write_to(path, &state).unwrap();
-        invalidate_mode_cache();
-    }
-
-    #[cfg(feature = "state")]
     #[test]
-    fn only_persisted_dev_mode_enables_detail() {
+    fn only_the_admin_flag_enables_detail() {
         let dir = tempfile::tempdir().unwrap();
         // SAFETY: nextest runs each test in its own process.
         unsafe {
             std::env::set_var("ORCA_HOME", dir.path());
             std::env::set_var("ORCA_DEV", "1");
         }
-        invalidate_mode_cache();
-        assert!(!is_dev(), "ORCA_DEV with no state must not enable detail");
-        let path = crate::state::state_path();
-        write_mode(&path, crate::state::DaemonMode::Daemon);
-        assert!(!is_dev(), "non-Dev mode must not enable detail");
-        write_mode(&path, crate::state::DaemonMode::Dev);
-        assert!(is_dev(), "persisted DaemonMode::Dev enables detail");
-        write_mode(&path, crate::state::DaemonMode::Parked);
-        assert!(!is_dev());
+        flag_cache::invalidate();
+        assert!(!detail_enabled(), "no flag must mean no detail");
+        crate::state::write(&crate::state::DaemonState {
+            daemon_pid: 1,
+            active_pid: 1,
+            port: 1,
+            mode: crate::state::DaemonMode::Dev,
+            binary: String::new(),
+            version: "9.9.9-dev+test".into(),
+            started_at: crate::time::Timestamp::now(),
+        })
+        .unwrap();
+        assert!(!detail_enabled(), "dev mode alone must not enable detail");
+        std::fs::write(detail_flag_path(), "yes").unwrap();
+        assert!(!detail_enabled(), "unparseable flag must mean off");
+        set_detail(true).unwrap();
+        assert!(detail_enabled());
+        assert!(reason("t", DETAIL).contains(DETAIL));
+        set_detail(false).unwrap();
+        assert!(!detail_enabled());
         unsafe {
             std::env::remove_var("ORCA_DEV");
             std::env::remove_var("ORCA_HOME");
         }
+    }
+
+    #[cfg(feature = "state")]
+    #[test]
+    fn cache_notices_a_rewrite_within_one_mtime_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refusal_detail");
+        let tmp = dir.path().join("refusal_detail.new");
+        std::fs::write(&tmp, "off\n").unwrap();
+        std::fs::write(&path, "on\n").unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(flag_cache::enabled_at(&path));
+        std::fs::File::options()
+            .write(true)
+            .open(&tmp)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        assert!(!flag_cache::enabled_at(&path));
     }
 
     const DETAIL: &str = "requires role 'admin'; caller 'op' has 'user'";
