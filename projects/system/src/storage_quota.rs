@@ -773,10 +773,10 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
                         break;
                     };
                     let m = measure(&p.path, p.root_id.map(|(d, ..)| d), &seen_inodes);
-                    let locked = probe_locks
+                    let flocked = probe_locks
                         && p.class.rebuildable()
-                        && (any_lock_held(&unit_lock_files(&p.root, &p.path))
-                            || leases.as_ref().is_some_and(|l| l.covers(&p.path)));
+                        && any_lock_held(&unit_lock_files(&p.root, &p.path));
+                    let leased = leases.as_ref().is_some_and(|l| l.covers(&p.path));
                     let unit = Unit {
                         path: p.path.clone(),
                         name: p.path.file_name().map(OsString::from).unwrap_or_default(),
@@ -787,7 +787,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
                         volume: volume_for(&p.path, &table).map(|(n, _)| n),
                         bytes: m.bytes,
                         newest_unix: m.newest,
-                        locked,
+                        locked: flocked || leased,
                         crosses: m.crosses,
                         rebuildable: p.class.rebuildable(),
                     };
@@ -2959,6 +2959,24 @@ mod tests {
         let r = report(&c, Vec::new(), Vec::new(), &s);
         assert_eq!(r.classes[0].used_bytes, 100);
         assert_eq!(r.classes[0].crossing, vec!["/b/r/mnt".to_string()]);
+    }
+
+    #[test]
+    #[serial_test::serial(storage_leases)]
+    fn a_lease_locks_a_unit_of_every_class_at_scan() {
+        let (_d, base) = tmp_base();
+        let disk = std::fs::canonicalize(&base).unwrap().join("vm/disk.img");
+        write(&disk, 4096);
+        let c = cfg(
+            &base,
+            PathClass::VmDisk,
+            0,
+            vec![disk.display().to_string()],
+        );
+        let lease = crate::storage_lease::grant(&disk, "test", 60, 60).unwrap();
+        let leased = scan(&c, None, true);
+        crate::storage_lease::release(lease.id).unwrap();
+        assert!(leased.units.iter().all(|u| u.locked));
     }
 
     #[test]
