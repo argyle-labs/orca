@@ -283,9 +283,9 @@ mod tests {
         })
         .unwrap();
         assert!(!is_leased(&path));
-        assert!(expired().contains(&lease));
+        assert!(expired().unwrap().contains(&lease));
         assert!(remove_expired().unwrap().contains(&lease));
-        assert!(!expired().contains(&lease));
+        assert!(!expired().unwrap().contains(&lease));
     }
 
     #[test]
