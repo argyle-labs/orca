@@ -897,7 +897,7 @@ mod fd_remove {
     use std::fs::File;
     use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use rustix::fs::{
         AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, openat, renameat, statat, unlinkat,
@@ -1126,46 +1126,50 @@ mod fd_remove {
     }
 
     /// Finishes deleting tombstones a prior eviction left behind in `root`.
-    pub(super) fn remove_tombstones(root: &Path, root_id: FileId) -> Result<u64, &'static str> {
-        let mut freed = 0;
+    pub(super) fn remove_tombstones(root: &Path, root_id: FileId) -> Vec<(PathBuf, RemoveResult)> {
+        let refused = |why| {
+            let (outcome, why) = refuse(why);
+            vec![(root.to_path_buf(), Err((outcome, why, 0)))]
+        };
         let Ok(rfd) = open_dir(CWD, root) else {
-            return Ok(0);
+            return refused("root is no longer a real directory");
         };
         if id_fd(&rfd).ok() != Some(root_id) {
-            return Err("root changed since the scan");
+            return refused("root changed since the scan");
         }
         let Ok(names) = list(&rfd) else {
-            return Ok(freed);
+            return Vec::new();
         };
-        for n in names {
-            if !is_tombstone(OsStr::from_bytes(n.as_bytes())) {
-                continue;
-            }
-            let Ok((st, sid)) = stat_at(&rfd, n.as_c_str()) else {
-                continue;
-            };
-            if !is_dir(&st) {
-                continue;
-            }
-            let Ok(tfd) = open_dir(&rfd, n.as_c_str()) else {
-                continue;
-            };
-            if id_fd(&tfd).ok() != Some(sid) {
-                continue;
-            }
-            // A build may still hold a lock inside a tombstone renamed under it.
-            let mut guards = Vec::new();
-            if lock_dir(&tfd, &mut guards).is_err() {
-                continue;
-            }
-            if remove_tree(tfd, sid, sid.0, &mut freed)
-                .and_then(|()| unlinkat(&rfd, n.as_c_str(), AtFlags::REMOVEDIR).map_err(io))
-                .is_err()
-            {
-                continue;
-            }
+        names
+            .iter()
+            .filter(|n| is_tombstone(OsStr::from_bytes(n.as_bytes())))
+            .filter_map(|n| {
+                let result = remove_tombstone(&rfd, n)?;
+                Some((root.join(OsStr::from_bytes(n.as_bytes())), result))
+            })
+            .collect()
+    }
+
+    /// `None` when the entry is not a tombstone directory this run can claim.
+    fn remove_tombstone(rfd: &OwnedFd, name: &CStr) -> Option<RemoveResult> {
+        let (st, sid) = stat_at(rfd, name).ok()?;
+        if !is_dir(&st) {
+            return None;
         }
-        Ok(freed)
+        let tfd = open_dir(rfd, name).ok()?;
+        if id_fd(&tfd).ok() != Some(sid) {
+            return None;
+        }
+        // A build may still hold a lock inside a tombstone renamed under it.
+        let mut guards = Vec::new();
+        let mut freed = 0;
+        Some(
+            lock_dir(&tfd, &mut guards)
+                .and_then(|()| remove_tree(tfd, sid, sid.0, &mut freed))
+                .and_then(|()| unlinkat(rfd, name, AtFlags::REMOVEDIR).map_err(io))
+                .map(|()| freed)
+                .map_err(|(o, m)| (o, m, freed)),
+        )
     }
 
     struct Frame {
@@ -1261,25 +1265,55 @@ fn remove_unit(_unit: &Unit, _used_after: u64) -> RemoveResult {
 }
 
 #[cfg(unix)]
-fn remove_tombstones(scan: &Scan) {
+fn remove_tombstones(scan: &Scan) -> Vec<Eviction> {
+    let mut reported = Vec::new();
     for c in scan.classes.iter().filter(|c| c.class.rebuildable()) {
         for (root, id) in c.roots.iter().zip(&c.root_ids) {
             let Some(id) = id else { continue };
-            if let Err(reason) = fd_remove::remove_tombstones(root, *id) {
-                tracing::warn!(root = %root.display(), reason, "storage quota skipped tombstone cleanup");
+            for (path, result) in fd_remove::remove_tombstones(root, *id) {
+                let (outcome, error, freed) = outcome_of(result);
+                reported.push(eviction(&path, c.class, freed, 0, outcome, error, freed));
             }
         }
     }
+    reported
 }
 
 #[cfg(not(unix))]
-fn remove_tombstones(_scan: &Scan) {}
+fn remove_tombstones(_scan: &Scan) -> Vec<Eviction> {
+    Vec::new()
+}
 
-fn evict(unit: &Unit, used_after: u64) -> (EvictionOutcome, Option<String>, u64) {
-    match remove_unit(unit, used_after) {
+fn outcome_of(result: RemoveResult) -> (EvictionOutcome, Option<String>, u64) {
+    match result {
         Ok(freed) => (EvictionOutcome::Deleted, None, freed),
         Err((outcome, why, freed)) => (outcome, Some(why), freed),
     }
+}
+
+fn eviction(
+    path: &Path,
+    class: PathClass,
+    bytes: u64,
+    last_used_unix: u64,
+    outcome: EvictionOutcome,
+    error: Option<String>,
+    freed_bytes: u64,
+) -> Eviction {
+    Eviction {
+        path: path.display().to_string(),
+        class,
+        bytes,
+        last_used_unix,
+        outcome,
+        freed_bytes,
+        partial: outcome != EvictionOutcome::Deleted && freed_bytes > 0,
+        error,
+    }
+}
+
+fn evict(unit: &Unit, used_after: u64) -> (EvictionOutcome, Option<String>, u64) {
+    outcome_of(remove_unit(unit, used_after))
 }
 
 fn apply(
@@ -1296,16 +1330,15 @@ fn apply(
             } else {
                 evict(u, used_after.get(&i).copied().unwrap_or(u64::MAX))
             };
-            Eviction {
-                path: u.path.display().to_string(),
-                class: scan.classes[u.class_idx].class,
-                bytes: u.bytes,
-                last_used_unix: u.newest_unix,
+            eviction(
+                &u.path,
+                scan.classes[u.class_idx].class,
+                u.bytes,
+                u.newest_unix,
                 outcome,
-                freed_bytes,
-                partial: outcome != EvictionOutcome::Deleted && freed_bytes > 0,
                 error,
-            }
+                freed_bytes,
+            )
         })
         .collect()
 }
@@ -1977,15 +2010,14 @@ async fn enforce_with(
     let limits = cfg.floor_limits();
     let (evictions, floor_shortfalls, refused_bases) = tokio::task::spawn_blocking(move || {
         let s = scan(&cfg, home.as_deref(), true);
-        if !dry_run {
-            remove_tombstones(&s);
-        }
+        let mut evictions = if dry_run {
+            Vec::new()
+        } else {
+            remove_tombstones(&s)
+        };
         let plan = plan_evictions(&s, limits, now_unix());
-        (
-            apply(&s, &plan.evict, &plan.used_after, dry_run),
-            plan.shortfalls,
-            s.refused_bases,
-        )
+        evictions.extend(apply(&s, &plan.evict, &plan.used_after, dry_run));
+        (evictions, plan.shortfalls, s.refused_bases)
     })
     .await?;
     let freed_bytes = evictions
@@ -3130,9 +3162,13 @@ mod tests {
         let dry = enforce_with(c.clone(), None, true).await.unwrap();
         assert!(dry.evictions.is_empty());
         assert!(tomb.exists());
-        enforce_with(c, None, false).await.unwrap();
+        let out = enforce_with(c, None, false).await.unwrap();
         assert!(!tomb.exists());
         assert!(root.join("keep/file").exists());
+        assert_eq!(out.evictions.len(), 1, "{:?}", out.evictions);
+        assert_eq!(out.evictions[0].outcome, EvictionOutcome::Deleted);
+        assert_eq!(out.evictions[0].path, tomb.display().to_string());
+        assert!(out.freed_bytes >= 1024);
     }
 
     #[cfg(unix)]
@@ -3153,8 +3189,11 @@ mod tests {
         write(&tomb.join("file"), 1024);
         std::fs::rename(&root, base.join("moved")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
-        remove_tombstones(&s);
+        let reported = remove_tombstones(&s);
         assert!(tomb.join("file").exists());
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].outcome, EvictionOutcome::SkippedUnsafe);
+        assert_eq!(reported[0].path, root.display().to_string());
     }
 
     #[cfg(unix)]
@@ -3196,8 +3235,12 @@ mod tests {
         );
         let holder = File::open(tomb.join(".cargo-lock")).unwrap();
         holder.lock().unwrap();
-        enforce_with(c, None, false).await.unwrap();
+        let out = enforce_with(c, None, false).await.unwrap();
         assert!(tomb.join("file").exists());
+        assert_eq!(out.evictions.len(), 1, "{:?}", out.evictions);
+        assert_eq!(out.evictions[0].outcome, EvictionOutcome::SkippedLocked);
+        assert_eq!(out.evictions[0].path, tomb.display().to_string());
+        assert_eq!(out.freed_bytes, 0);
     }
 
     #[cfg(unix)]
