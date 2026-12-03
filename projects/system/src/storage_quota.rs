@@ -760,6 +760,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
         });
     }
 
+    let leases = probe_locks.then(crate::storage_lease::LeaseSnapshot::read);
     let next = AtomicUsize::new(0);
     let seen_inodes = Mutex::new(HashSet::new());
     let results = Mutex::new(Vec::with_capacity(pending.len()));
@@ -775,7 +776,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
                     let locked = probe_locks
                         && p.class.rebuildable()
                         && (any_lock_held(&unit_lock_files(&p.root, &p.path))
-                            || crate::storage_lease::is_leased(&p.path));
+                            || leases.as_ref().is_some_and(|l| l.covers(&p.path)));
                     let unit = Unit {
                         path: p.path.clone(),
                         name: p.path.file_name().map(OsString::from).unwrap_or_default(),

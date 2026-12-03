@@ -69,13 +69,23 @@ fn write_durably(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Leases as of one read; an unreadable lease file or clock covers every path.
+pub(crate) struct LeaseSnapshot(Option<(u64, Vec<Lease>)>);
+
+impl LeaseSnapshot {
+    pub(crate) fn read() -> Self {
+        Self(now_unix().and_then(|now| Ok((now, load()?))).ok())
+    }
+
+    pub(crate) fn covers(&self, path: &Path) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|(now, leases)| leases.iter().any(|l| !l.expired(*now) && l.overlaps(path)))
+    }
+}
+
 pub(crate) fn is_leased(path: &Path) -> bool {
-    let Ok(now) = now_unix() else {
-        return true;
-    };
-    load().map_or(true, |leases| {
-        leases.iter().any(|l| !l.expired(now) && l.overlaps(path))
-    })
+    LeaseSnapshot::read().covers(path)
 }
 
 pub(crate) fn expired() -> anyhow::Result<Vec<Lease>> {
