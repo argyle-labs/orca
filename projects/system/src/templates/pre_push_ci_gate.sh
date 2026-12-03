@@ -93,6 +93,16 @@ PUSHED
   fi
 }
 
+# Run a hook with the pushed ref lines replayed on stdin; exits with its
+# status if it fails (`|| status=$?` keeps `set -e` from masking it).
+replay_to() {
+  hook="$1"
+  shift
+  status=0
+  printf '%s' "$stdin_buf" | "$hook" "$@" || status=$?
+  if [ "$status" -ne 0 ]; then exit "$status"; fi
+}
+
 # Run a cargo command against an exported tree. cargo-workdir syncs it into a
 # fixed per-name dir with a persistent target (incremental, serialized per
 # name); without it, build in the export directly.
@@ -174,8 +184,8 @@ PUSHED
       trap 'rm -f "$repo_hook"' EXIT
       git show "$hook_sha:.githooks/pre-push" >"$repo_hook"
       chmod +x "$repo_hook"
-      printf '%s' "$stdin_buf" | "$repo_hook" "$@"
-      exit $?
+      replay_to "$repo_hook" "$@"
+      exit 0
     fi
     gate_name="$(basename "${root:-repo}")-prepush"
     export_dir="$(mktemp -d "${TMPDIR:-/tmp}/prepush-export.XXXXXX")"
@@ -200,8 +210,7 @@ esac
 git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
 local_hook="${git_dir:+$git_dir/hooks/pre-push}"
 if [ -n "$local_hook" ] && [ -x "$local_hook" ] && [ "$local_hook" != "$0" ]; then
-  printf '%s' "$stdin_buf" | "$local_hook" "$@"
-  exit $?
+  replay_to "$local_hook" "$@"
 fi
 
 exit 0
