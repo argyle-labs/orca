@@ -30,6 +30,8 @@ const TICK_INTERVAL: Duration = Duration::from_secs(1800);
 const LIST_TTL: Duration = Duration::from_secs(60);
 const WALK_WORKERS: usize = 4;
 const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock"];
+/// Deep enough for `<workspace>/target/<triple>/<profile>/.cargo-lock`.
+const LOCK_PROBE_DEPTH: usize = 3;
 /// act_runner's cache server keeps its index in `bolt.db` and the blobs it can
 /// refetch under `cache/<shard>/`.
 const ACT_CACHE_BLOBS: &str = "cache";
@@ -493,12 +495,17 @@ fn lock_files_in(dir: &Path) -> Vec<PathBuf> {
 
 fn unit_lock_files(root: &Path, unit: &Path) -> Vec<PathBuf> {
     let mut out = lock_files_in(root);
-    out.extend(lock_files_in(unit));
-    if let Ok(rd) = std::fs::read_dir(unit) {
-        for e in rd.flatten() {
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                out.extend(lock_files_in(&e.path()));
-            }
+    let mut dirs = vec![(unit.to_path_buf(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        out.extend(lock_files_in(&dir));
+        if depth == LOCK_PROBE_DEPTH {
+            continue;
+        }
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let subdirs = rd
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
+            dirs.extend(subdirs.map(|e| (e.path(), depth + 1)));
         }
     }
     out
@@ -956,7 +963,8 @@ mod fd_remove {
     use rustix::path::Arg;
 
     use super::{
-        EvictionOutcome, FileId, LOCK_FILES, RemoveResult, TOMBSTONE_PREFIX, is_tombstone,
+        EvictionOutcome, FileId, LOCK_FILES, LOCK_PROBE_DEPTH, RemoveResult, TOMBSTONE_PREFIX,
+        is_tombstone,
     };
 
     const MAX_DEPTH: usize = 512;
@@ -1116,6 +1124,19 @@ mod fd_remove {
         Ok(())
     }
 
+    fn lock_tree(dir: &OwnedFd, depth: usize, guards: &mut Vec<File>) -> Step {
+        lock_dir(dir, guards)?;
+        if depth == 0 {
+            return Ok(());
+        }
+        for n in list(dir).map_err(io)? {
+            if let Ok(cfd) = open_dir(dir, n.as_c_str()) {
+                lock_tree(&cfd, depth - 1, guards)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn remove_unit(
         root: &Path,
         root_id: FileId,
@@ -1161,12 +1182,7 @@ mod fd_remove {
         if id_fd(&ufd).map_err(io)? != unit_id {
             return Err(refuse("item changed since the scan"));
         }
-        lock_dir(&ufd, &mut guards)?;
-        for n in list(&ufd).map_err(io)? {
-            if let Ok(cfd) = open_dir(&ufd, n.as_c_str()) {
-                lock_dir(&cfd, &mut guards)?;
-            }
-        }
+        lock_tree(&ufd, LOCK_PROBE_DEPTH, &mut guards)?;
         // Renaming under the locks means a cargo that starts afterwards
         // recreates the unit under its own name instead of building into the
         // tree being deleted.
@@ -3199,6 +3215,30 @@ mod tests {
         let ev = apply(&s, &plan, &HashMap::new(), false);
         assert_eq!(ev[0].outcome, EvictionOutcome::SkippedLocked);
         assert!(root.join("slot1/data").exists());
+    }
+
+    #[test]
+    fn cross_build_lock_deep_in_a_unit_is_seen_at_scan_and_eviction() {
+        let (_d, base) = tmp_base();
+        let root = base.join("ci");
+        opted_in(&root);
+        let lock = root.join("ws/target/x86_64-unknown-linux-gnu/debug/.cargo-lock");
+        write(&lock, 0);
+        write(&root.join("ws/data"), 1024);
+        let c = cfg(
+            &base,
+            PathClass::CiCache,
+            0,
+            vec![root.display().to_string()],
+        );
+        let unlocked = scan(&c, None, true);
+        let plan = plan_evictions(&unlocked, OPEN, 0).evict;
+        let holder = File::open(&lock).unwrap();
+        holder.lock().unwrap();
+        assert!(scan(&c, None, true).units.iter().all(|u| u.locked));
+        let ev = apply(&unlocked, &plan, &HashMap::new(), false);
+        assert_eq!(ev[0].outcome, EvictionOutcome::SkippedLocked);
+        assert!(root.join("ws/data").exists());
     }
 
     #[cfg(unix)]
