@@ -2162,7 +2162,7 @@ async fn enforce_with(
         tokio::task::spawn_blocking(move || {
             let _other_processes_wait = lock_enforce_across_processes()?;
             let expired_leases = if dry_run {
-                crate::storage_lease::expired()
+                crate::storage_lease::expired()?
             } else {
                 crate::storage_lease::remove_expired()?
             };
@@ -3333,6 +3333,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(storage_leases)]
     fn in_use_flock_and_storage_lease_each_keep_a_unit() {
         let (_d, base) = tmp_base();
         let root = std::fs::canonicalize(&base).unwrap().join("ci");

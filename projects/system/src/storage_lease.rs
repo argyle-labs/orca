@@ -37,38 +37,50 @@ fn state_file(name: &str) -> anyhow::Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-fn load() -> Vec<Lease> {
-    state_file(LEASES_FILE)
-        .ok()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn load() -> anyhow::Result<Vec<Lease>> {
+    let path = state_file(LEASES_FILE)?;
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| anyhow::anyhow!("{} is unreadable: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn update<R>(change: impl FnOnce(&mut Vec<Lease>) -> anyhow::Result<R>) -> anyhow::Result<R> {
     let lock = std::fs::File::create(state_file(LEASES_LOCK_FILE)?)?;
     lock.lock()?;
-    let mut leases = load();
+    let mut leases = load()?;
     let result = change(&mut leases)?;
     let path = state_file(LEASES_FILE)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&leases)?)?;
-    std::fs::rename(&tmp, &path)?;
+    write_durably(&path, &serde_json::to_vec(&leases)?)?;
     Ok(result)
+}
+
+fn write_durably(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 pub(crate) fn is_leased(path: &Path) -> bool {
     let Ok(now) = now_unix() else {
         return true;
     };
-    load().iter().any(|l| !l.expired(now) && l.overlaps(path))
+    load().map_or(true, |leases| {
+        leases.iter().any(|l| !l.expired(now) && l.overlaps(path))
+    })
 }
 
-pub(crate) fn expired() -> Vec<Lease> {
-    let Ok(now) = now_unix() else {
-        return Vec::new();
-    };
-    load().into_iter().filter(|l| l.expired(now)).collect()
+pub(crate) fn expired() -> anyhow::Result<Vec<Lease>> {
+    let now = now_unix()?;
+    Ok(load()?.into_iter().filter(|l| l.expired(now)).collect())
 }
 
 pub(crate) fn remove_expired() -> anyhow::Result<Vec<Lease>> {
@@ -180,7 +192,7 @@ async fn storage_lock_list(
 ) -> anyhow::Result<StorageLockListOutput> {
     let now = now_unix()?;
     let (expired, active) = tokio::task::spawn_blocking(load)
-        .await?
+        .await??
         .into_iter()
         .partition(|l| l.expired(now));
     Ok(StorageLockListOutput { active, expired })
@@ -191,6 +203,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[serial_test::serial(storage_leases)]
     fn a_lease_covers_its_subtree_and_its_ancestors_until_it_expires() {
         let dir = tempfile::tempdir().unwrap();
         let leased = dir.path().join("ws/target");
@@ -205,6 +218,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(storage_leases)]
     fn ttl_is_required_to_fit_the_max_lease_age() {
         let dir = tempfile::tempdir().unwrap();
         assert!(grant(dir.path(), "job", 0, 60).is_err());
@@ -213,6 +227,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(storage_leases)]
     fn expired_leases_protect_nothing_and_are_reported_once_removed() {
         let dir = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(dir.path()).unwrap();
@@ -231,5 +246,19 @@ mod tests {
         assert!(expired().contains(&lease));
         assert!(remove_expired().unwrap().contains(&lease));
         assert!(!expired().contains(&lease));
+    }
+
+    #[test]
+    #[serial_test::serial(storage_leases)]
+    fn an_unreadable_lease_file_protects_everything_and_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = state_file(LEASES_FILE).unwrap();
+        std::fs::write(&file, b"not json").unwrap();
+        assert!(is_leased(dir.path()));
+        assert!(grant(dir.path(), "job", 60, 60).is_err());
+        assert!(remove_expired().is_err());
+        assert!(expired().is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"not json");
+        std::fs::remove_file(&file).unwrap();
     }
 }
