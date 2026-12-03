@@ -30,6 +30,10 @@ const TICK_INTERVAL: Duration = Duration::from_secs(1800);
 const LIST_TTL: Duration = Duration::from_secs(60);
 const WALK_WORKERS: usize = 4;
 const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock"];
+/// act_runner's cache server keeps its index in `bolt.db` and the blobs it can
+/// refetch under `cache/<shard>/`.
+const ACT_CACHE_BLOBS: &str = "cache";
+const RUNNER_STATE_FILES: &[&str] = &["bolt.db"];
 const TOMBSTONE_PREFIX: &str = ".orca-evicting-";
 const CARGO_MARKERS: &[&str] = &["CACHEDIR.TAG", ".rustc_info.json"];
 const SCCACHE_DIR_NAMES: &[&str] = &["sccache", "Mozilla.sccache"];
@@ -611,6 +615,7 @@ fn units_of(class: PathClass, root: &Path) -> Vec<PathBuf> {
                 _ => {
                     !t.is_symlink()
                         && name != OPT_IN_MARKER
+                        && !RUNNER_STATE_FILES.iter().any(|n| name == *n)
                         && !LOCK_FILES.iter().any(|n| name == *n)
                 }
             }
@@ -1547,9 +1552,8 @@ fn ci_runner_default(paths: &RunnerPaths) -> QuotaConfig {
     }
 }
 
-/// `ci-cache` layer for a `ci.runner.cache.dir` row. LRU by size only, never by
-/// age: act_runner's live `bolt.db` sits in that dir. The root still needs the
-/// opt-in marker and a non-refused base, like any `ci-cache` root.
+/// `ci-cache` layer for a `ci.runner.cache.dir` row: LRU by size over the blob
+/// shards only. The root still needs the opt-in marker and a non-refused base.
 fn legacy_runner_cache_layer(dir: &str, cap_gb: u64) -> QuotaConfig {
     let dir = Path::new(dir);
     QuotaConfig {
@@ -1562,7 +1566,7 @@ fn legacy_runner_cache_layer(dir: &str, cap_gb: u64) -> QuotaConfig {
         budgets: vec![ClassBudget {
             class: PathClass::CiCache,
             budget_bytes: cap_gb.saturating_mul(GIB),
-            roots: vec![dir.display().to_string()],
+            roots: vec![dir.join(ACT_CACHE_BLOBS).display().to_string()],
             max_age_secs: None,
         }],
         ..QuotaConfig::default()
@@ -1890,6 +1894,8 @@ pub struct StorageQuotaEnforceOutput {
     /// Configured bases refused on this member; nothing under them was considered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_bases: Vec<RefusedRoot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_roots: Vec<RefusedRoot>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
@@ -2008,18 +2014,20 @@ async fn enforce_with(
 ) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let _serial = ENFORCE_LOCK.lock().await;
     let limits = cfg.floor_limits();
-    let (evictions, floor_shortfalls, refused_bases) = tokio::task::spawn_blocking(move || {
-        let s = scan(&cfg, home.as_deref(), true);
-        let mut evictions = if dry_run {
-            Vec::new()
-        } else {
-            remove_tombstones(&s)
-        };
-        let plan = plan_evictions(&s, limits, now_unix());
-        evictions.extend(apply(&s, &plan.evict, &plan.used_after, dry_run));
-        (evictions, plan.shortfalls, s.refused_bases)
-    })
-    .await?;
+    let (evictions, floor_shortfalls, refused_bases, refused_roots) =
+        tokio::task::spawn_blocking(move || {
+            let s = scan(&cfg, home.as_deref(), true);
+            let mut evictions = if dry_run {
+                Vec::new()
+            } else {
+                remove_tombstones(&s)
+            };
+            let plan = plan_evictions(&s, limits, now_unix());
+            evictions.extend(apply(&s, &plan.evict, &plan.used_after, dry_run));
+            let refused_roots = s.classes.iter().flat_map(|c| c.refused.clone()).collect();
+            (evictions, plan.shortfalls, s.refused_bases, refused_roots)
+        })
+        .await?;
     let freed_bytes = evictions
         .iter()
         .map(|e| {
@@ -2041,6 +2049,7 @@ async fn enforce_with(
         build_cache: Vec::new(),
         dangling_images: Vec::new(),
         refused_bases,
+        refused_roots,
     })
 }
 
@@ -2148,9 +2157,13 @@ async fn record(out: &StorageQuotaEnforceOutput) {
         let line = format!("[storage.quota] base {} refused: {}", r.path, r.reason);
         tracing::warn!("{}", utils::scrub::scrub_line(&line));
     }
+    for r in &out.refused_roots {
+        let line = format!("[storage.quota] root {} refused: {}", r.path, r.reason);
+        tracing::warn!("{}", utils::scrub::scrub_line(&line));
+    }
     let partial = out.evictions.iter().filter(|e| e.partial).count();
     let short = out.floor_shortfalls.len();
-    let refused = out.refused_bases.len();
+    let refused = out.refused_bases.len() + out.refused_roots.len();
     let cache_errors: Vec<String> = out
         .build_cache
         .iter()
@@ -2190,7 +2203,7 @@ async fn record(out: &StorageQuotaEnforceOutput) {
         Severity::Info
     };
     let body = utils::scrub::scrub_line(&format!(
-        "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) refused{}{}{}.",
+        "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) or root(s) refused{}{}{}.",
         out.freed_bytes / 1_048_576,
         if refused == 0 {
             String::new()
@@ -2199,6 +2212,7 @@ async fn record(out: &StorageQuotaEnforceOutput) {
                 " ({})",
                 out.refused_bases
                     .iter()
+                    .chain(&out.refused_roots)
                     .map(|r| format!("{}: {}", r.path, r.reason))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -2905,6 +2919,50 @@ mod tests {
         let out = enforce_with(c, None, true).await.unwrap();
         assert_eq!(out.refused_bases.len(), 1);
         assert_eq!(out.refused_bases[0].path, "/etc");
+    }
+
+    #[tokio::test]
+    async fn root_without_marker_is_reported_by_enforce() {
+        let (_d, base) = tmp_base();
+        let root = base.join("actcache/cache");
+        write(&root.join("01/1"), 10);
+        let c = cfg(
+            &base,
+            PathClass::CiCache,
+            0,
+            vec![root.display().to_string()],
+        );
+        let out = enforce_with(c, None, false).await.unwrap();
+        assert!(out.evictions.is_empty());
+        assert_eq!(
+            out.refused_roots,
+            vec![RefusedRoot {
+                path: root.display().to_string(),
+                reason: "missing the class marker file".to_string(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn runner_cache_evicts_blob_shards_and_never_bolt_db() {
+        let (_d, base) = tmp_base();
+        let dir = base.join("actcache");
+        let blobs = dir.join(ACT_CACHE_BLOBS);
+        write(&dir.join("bolt.db"), 10);
+        write(&blobs.join("bolt.db"), 10);
+        write(&blobs.join("01/1"), 10);
+        write(&blobs.join("02/2"), 10);
+        opted_in(&blobs);
+        let c = QuotaConfig {
+            bases: vec![base.display().to_string()],
+            floor_pct: Some(0),
+            ..legacy_runner_cache_layer(&dir.display().to_string(), 0)
+        };
+        assert_eq!(names_of(&scan(&c, None, false)), vec!["01", "02"]);
+        enforce_with(c, None, false).await.unwrap();
+        assert!(dir.join("bolt.db").is_file());
+        assert!(blobs.join("bolt.db").is_file());
+        assert!(!blobs.join("01").exists() && !blobs.join("02").exists());
     }
 
     #[test]
@@ -3881,7 +3939,7 @@ mod tests {
         let b = &c.budgets[0];
         assert_eq!(b.class, PathClass::CiCache);
         assert_eq!(b.budget_bytes, 7 * GIB);
-        assert_eq!(b.roots, vec!["/srv/runner/actcache".to_string()]);
+        assert_eq!(b.roots, vec!["/srv/runner/actcache/cache".to_string()]);
         assert_eq!(b.max_age_secs, None);
         assert!(
             layers_for(&HashMap::new(), None, None, "m", &[])
@@ -3903,6 +3961,7 @@ mod tests {
                 path: "/etc".to_string(),
                 reason: "is or contains a system directory".to_string(),
             }],
+            refused_roots: Vec::new(),
         };
         let title = enforce_title(&out, "h");
         assert!(!title.contains("freed"), "{title}");
