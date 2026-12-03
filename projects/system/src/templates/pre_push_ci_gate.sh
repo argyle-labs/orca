@@ -156,8 +156,24 @@ origin="$(git config --get remote.origin.url 2>/dev/null || true)"
 case "$origin" in
   *argyle-labs*)
     prepush_freshness_guard
-    repo_hook="${root:+$root/.githooks/pre-push}"
-    if [ -n "$repo_hook" ] && [ -x "$repo_hook" ] && [ "$repo_hook" != "$0" ]; then
+    # The repo hook gates every pushed sha itself, so run it once, taken from
+    # the first pushed branch commit that ships one (never the working tree).
+    hook_sha=""
+    while read -r rref sha; do
+      if [ -z "$sha" ]; then continue; fi
+      case "$rref" in refs/heads/*) ;; *) continue ;; esac
+      if git cat-file -e "$sha:.githooks/pre-push" 2>/dev/null; then
+        hook_sha="$sha"
+        break
+      fi
+    done <<PUSHED
+$pushed
+PUSHED
+    if [ -n "$hook_sha" ]; then
+      repo_hook="$(mktemp "${TMPDIR:-/tmp}/prepush-repo-hook.XXXXXX")"
+      trap 'rm -f "$repo_hook"' EXIT
+      git show "$hook_sha:.githooks/pre-push" >"$repo_hook"
+      chmod +x "$repo_hook"
       printf '%s' "$stdin_buf" | "$repo_hook" "$@"
       exit $?
     fi
