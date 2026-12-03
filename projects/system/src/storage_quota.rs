@@ -1919,8 +1919,29 @@ fn store_list(generation: u64, key: String, out: &StorageQuotaListOutput) {
 #[orca_tool(domain = "storage.quota", verb = "list")]
 async fn storage_quota_list(
     _args: StorageQuotaListArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaListOutput> {
+    let out = quota_list().await?;
+    if ctx.owner_cli() || ctx.caller().is_some_and(|c| c.satisfies("admin")) {
+        Ok(out)
+    } else {
+        Ok(without_policy(out))
+    }
+}
+
+/// Usage only: which scopes, bases and roots policy accepts or refuses stays
+/// with admins.
+fn without_policy(mut out: StorageQuotaListOutput) -> StorageQuotaListOutput {
+    out.layers.clear();
+    out.ignored_layers.clear();
+    out.refused_bases.clear();
+    for c in &mut out.classes {
+        c.refused.clear();
+    }
+    out
+}
+
+async fn quota_list() -> anyhow::Result<StorageQuotaListOutput> {
     let (loaded, ignored_layers) = load_config()?;
     let Some(Loaded {
         layers,
@@ -4578,6 +4599,35 @@ mod tests {
         assert_eq!(a.config.build_cache_keep_bytes, Some(5));
         assert_eq!(a.config.budgets[0].class, PathClass::Sccache);
         assert_eq!(a.config.budgets[0].max_age_secs, Some(60));
+    }
+
+    #[test]
+    fn non_admin_list_keeps_usage_and_drops_policy() {
+        let refused = || RefusedRoot {
+            path: "/srv/x".into(),
+            reason: "outside every base".into(),
+        };
+        let out = without_policy(StorageQuotaListOutput {
+            configured: true,
+            enabled: true,
+            layers: vec!["fleet".into()],
+            ignored_layers: vec!["member:m@x".into()],
+            floor_pct: DEFAULT_FLOOR_PCT,
+            refused_bases: vec![refused()],
+            classes: vec![ClassReport {
+                class: PathClass::Tmp,
+                budget_bytes: 10,
+                used_bytes: 20,
+                over_budget: true,
+                roots: vec!["/srv/tmp".into()],
+                refused: vec![refused()],
+                crossing: Vec::new(),
+            }],
+            volumes: Vec::new(),
+        });
+        assert!(out.layers.is_empty() && out.ignored_layers.is_empty());
+        assert!(out.refused_bases.is_empty() && out.classes[0].refused.is_empty());
+        assert_eq!(out.classes[0].used_bytes, 20);
     }
 
     #[test]
