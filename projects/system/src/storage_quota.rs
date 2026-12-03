@@ -534,6 +534,26 @@ fn disk_bytes(md: &std::fs::Metadata) -> u64 {
     md.len()
 }
 
+#[cfg(unix)]
+fn first_link(md: &std::fs::Metadata, seen: &Mutex<HashSet<(u64, u64)>>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    seen.lock()
+        .is_ok_and(|mut s| s.insert((md.dev(), md.ino())))
+}
+
+#[cfg(not(unix))]
+fn first_link(_md: &std::fs::Metadata, _seen: &Mutex<HashSet<(u64, u64)>>) -> bool {
+    true
+}
+
+fn unshared_bytes(md: &std::fs::Metadata, seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
+    if first_link(md, seen) {
+        disk_bytes(md)
+    } else {
+        0
+    }
+}
+
 fn mtime_unix(md: &std::fs::Metadata) -> u64 {
     md.modified()
         .ok()
@@ -548,7 +568,7 @@ struct Measured {
     crosses: bool,
 }
 
-fn measure(path: &Path, dev: Option<u64>) -> Measured {
+fn measure(path: &Path, dev: Option<u64>, seen: &Mutex<HashSet<(u64, u64)>>) -> Measured {
     let Ok(md) = std::fs::symlink_metadata(path) else {
         return Measured {
             id: None,
@@ -559,7 +579,7 @@ fn measure(path: &Path, dev: Option<u64>) -> Measured {
     };
     let mut out = Measured {
         id: id_of(path),
-        bytes: disk_bytes(&md),
+        bytes: unshared_bytes(&md, seen),
         newest: mtime_unix(&md),
         crosses: dev.is_some() && dev_of(&md) != dev,
     };
@@ -579,7 +599,7 @@ fn measure(path: &Path, dev: Option<u64>) -> Measured {
                 out.crosses = true;
                 continue;
             }
-            out.bytes = out.bytes.saturating_add(disk_bytes(&md));
+            out.bytes = out.bytes.saturating_add(unshared_bytes(&md, seen));
             out.newest = out.newest.max(mtime_unix(&md));
             if md.is_dir() {
                 stack.push(e.path());
@@ -702,6 +722,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
     }
 
     let next = AtomicUsize::new(0);
+    let seen_inodes = Mutex::new(HashSet::new());
     let results = Mutex::new(Vec::with_capacity(pending.len()));
     std::thread::scope(|s| {
         for _ in 0..WALK_WORKERS.min(pending.len()) {
@@ -711,7 +732,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
                     let Some(p) = pending.get(i) else {
                         break;
                     };
-                    let m = measure(&p.path, p.root_id.map(|(d, ..)| d));
+                    let m = measure(&p.path, p.root_id.map(|(d, ..)| d), &seen_inodes);
                     let locked = probe_locks
                         && p.class.rebuildable()
                         && any_lock_held(&unit_lock_files(&p.root, &p.path));
@@ -988,6 +1009,15 @@ mod fd_remove {
         (st.st_blocks as u64).saturating_mul(512)
     }
 
+    #[allow(clippy::unnecessary_cast)]
+    fn bytes_freed_by_unlink(st: &Stat) -> u64 {
+        if st.st_nlink as u64 > 1 {
+            0
+        } else {
+            disk_bytes(st)
+        }
+    }
+
     fn is_dir(st: &Stat) -> bool {
         FileType::from_raw_mode(st.st_mode) == FileType::Directory
     }
@@ -1100,7 +1130,7 @@ mod fd_remove {
         lock_dir(&rfd, &mut guards)?;
         if !is_dir(&st) {
             unlinkat(&rfd, name, AtFlags::empty()).map_err(io)?;
-            *freed += disk_bytes(&st);
+            *freed += bytes_freed_by_unlink(&st);
             return Ok(());
         }
         let ufd = open_dir(&rfd, name).map_err(|_| refuse("item is no longer a real directory"))?;
@@ -1215,7 +1245,7 @@ mod fd_remove {
                     return Err(io(Errno::ACCESS));
                 }
                 unlinkat(&cur, n.as_c_str(), AtFlags::empty()).map_err(io)?;
-                *freed += disk_bytes(&st);
+                *freed += bytes_freed_by_unlink(&st);
                 continue;
             }
             if stack.len() >= MAX_DEPTH {
@@ -1241,7 +1271,7 @@ fn remove_unit(unit: &Unit, used_after: u64) -> RemoveResult {
     match (unit.root_id, unit.id) {
         (Some(root_id), Some(_))
             if used_after != u64::MAX
-                && measure(&unit.path, Some(root_id.0)).newest > used_after =>
+                && measure(&unit.path, Some(root_id.0), &Mutex::default()).newest > used_after =>
         {
             Err((
                 EvictionOutcome::SkippedUnsafe,
@@ -2494,6 +2524,50 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
         (dir, base)
+    }
+
+    #[test]
+    fn measure_counts_a_file_hardlinked_twice_once() {
+        let (_d, base) = tmp_base();
+        let unit = base.join("unit");
+        write(&unit.join("a"), 64 * 1024);
+        let alone = measure(&unit, None, &Mutex::default()).bytes;
+        std::fs::hard_link(unit.join("a"), unit.join("b")).unwrap();
+        assert_eq!(measure(&unit, None, &Mutex::default()).bytes, alone);
+    }
+
+    #[test]
+    fn measure_counts_a_hardlink_shared_by_two_units_once() {
+        let (_d, base) = tmp_base();
+        write(&base.join("one/a"), 64 * 1024);
+        std::fs::create_dir_all(base.join("two")).unwrap();
+        std::fs::hard_link(base.join("one/a"), base.join("two/a")).unwrap();
+        let seen = Mutex::default();
+        let one = measure(&base.join("one"), None, &seen).bytes;
+        let two = measure(&base.join("two"), None, &seen).bytes;
+        let empty_dir = measure(&base.join("two"), None, &Mutex::default()).bytes
+            - measure(&base.join("two/a"), None, &Mutex::default()).bytes;
+        assert!(one >= 64 * 1024);
+        assert_eq!(two, empty_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_a_file_still_linked_elsewhere_frees_nothing() {
+        let (_d, base) = tmp_base();
+        let unit = base.join("unit");
+        write(&unit.join("a"), 64 * 1024);
+        std::fs::hard_link(unit.join("a"), base.join("kept")).unwrap();
+        let freed = fd_remove::remove_unit(
+            &base,
+            id_of(&base).unwrap(),
+            std::ffi::OsStr::new("unit"),
+            id_of(&unit).unwrap(),
+            u64::MAX,
+        )
+        .unwrap();
+        assert_eq!(freed, 0);
+        assert!(!unit.exists());
     }
 
     fn cfg(base: &Path, class: PathClass, budget: u64, roots: Vec<String>) -> QuotaConfig {
