@@ -37,3 +37,8 @@ pub mod daemon_client;
 pub mod mcp;
 pub mod serve;
 pub mod spec_detail;
+
+/// Serializes tests that repoint the process-global `ORCA_HOME`/`ORCA_DB_PATH`;
+/// threaded `cargo test` otherwise races them.
+#[cfg(test)]
+pub(crate) static ORCA_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

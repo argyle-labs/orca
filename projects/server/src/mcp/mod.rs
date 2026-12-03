@@ -834,11 +834,7 @@ mod tests {
 
     use super::*;
 
-    /// Serializes tests that repoint the process-global `ORCA_HOME`/`ORCA_DB_PATH`
-    /// (the `resolve_host_operator` session tests) so the threaded `cargo test`
-    /// hook can't race them (nextest isolates per process). Server has no
-    /// `serial_test` dep, so a local lock is used.
-    static ORCA_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::ORCA_HOME_LOCK;
 
     fn err(msg: &str) -> Result<Option<String>, std::io::Error> {
         Err(std::io::Error::other(msg))
