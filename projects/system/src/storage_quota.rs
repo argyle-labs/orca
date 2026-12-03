@@ -2320,7 +2320,11 @@ async fn record(out: &StorageQuotaEnforceOutput) {
     )
     .with_host(host)
     .with_body(body);
-    let _ = notifications::emit(&event).await;
+    for outcome in notifications::emit(&event).await {
+        if let Err(e) = outcome.result {
+            tracing::warn!(backend = %outcome.backend, error = %e, "storage quota notification failed");
+        }
+    }
 }
 
 /// [MUTATES STATE] Delete items older than their class's max age, then
