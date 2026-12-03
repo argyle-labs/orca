@@ -10,9 +10,16 @@
 # surfaces in the PR. This restores dev/CI parity at the git layer for every
 # argyle-labs Rust repo on the machine.
 #
-# Mirrors CI exactly: `cargo fmt --check` + `cargo clippy --all-targets -D
-# warnings` + `cargo test`. Scoped to argyle-labs cargo repos; a no-op for
-# everything else (work repos, dotfiles, non-Rust). Chains to a repo's own
+# A repo shipping an executable .githooks/pre-push owns its cargo gate: after
+# the freshness guard this hook hands off to it. That covers clones that never set
+# core.hooksPath=.githooks (scratch clones), which would otherwise fall through
+# to the generic workspace-wide gate below.
+#
+# The generic gate runs `cargo fmt --check` + `cargo clippy --all-targets -D
+# warnings` + `cargo nextest run` (else `cargo test`). nextest runs each test
+# in its own process, so tests that set HOME/ORCA_HOME cannot race. Scoped to
+# argyle-labs cargo repos; a no-op for everything else (work repos, dotfiles,
+# non-Rust). Chains to a repo's own
 # pre-push if it maintains one, so it shadows nothing.
 #
 # Also guards branch FRESHNESS: refuses to push a feature branch that does not
@@ -97,6 +104,16 @@ in_export() {
   fi
 }
 
+run_tests() {
+  if in_export cargo nextest --version >/dev/null 2>&1; then
+    echo "pre-push: cargo nextest run"
+    in_export cargo nextest run
+  else
+    echo "pre-push: cargo test"
+    in_export cargo test
+  fi
+}
+
 run_ci_gate() {
   sha="$1"
   rm -rf "$export_dir"
@@ -120,8 +137,7 @@ run_ci_gate() {
   fi
 
   if [ -z "${ORCA_PREPUSH_SKIP_TEST:-}" ]; then
-    echo "pre-push: cargo test"
-    if ! in_export cargo test; then
+    if ! run_tests; then
       echo "pre-push BLOCKED: tests failed. Fix them and re-push" >&2
       echo "  (or ORCA_PREPUSH_SKIP_TEST=1 git push … to skip tests)." >&2
       exit 1
@@ -140,6 +156,11 @@ origin="$(git config --get remote.origin.url 2>/dev/null || true)"
 case "$origin" in
   *argyle-labs*)
     prepush_freshness_guard
+    repo_hook="${root:+$root/.githooks/pre-push}"
+    if [ -n "$repo_hook" ] && [ -x "$repo_hook" ] && [ "$repo_hook" != "$0" ]; then
+      printf '%s' "$stdin_buf" | "$repo_hook" "$@"
+      exit $?
+    fi
     gate_name="$(basename "${root:-repo}")-prepush"
     export_dir="$(mktemp -d "${TMPDIR:-/tmp}/prepush-export.XXXXXX")"
     trap 'rm -rf "$export_dir"' EXIT

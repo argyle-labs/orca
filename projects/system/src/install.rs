@@ -1922,6 +1922,17 @@ mod tests {
     }
 
     #[test]
+    fn pre_push_gate_defers_to_repo_hook_then_nextest() {
+        assert!(PRE_PUSH_GATE.contains("$root/.githooks/pre-push"));
+        let guard = PRE_PUSH_GATE.rfind("prepush_freshness_guard\n").unwrap();
+        let handoff = PRE_PUSH_GATE.find("\"$repo_hook\" \"$@\"").unwrap();
+        assert!(guard < handoff, "freshness guard runs before the hand-off");
+        let nextest = PRE_PUSH_GATE.find("in_export cargo nextest run").unwrap();
+        let cargo_test = PRE_PUSH_GATE.find("in_export cargo test").unwrap();
+        assert!(nextest < cargo_test, "cargo test is only the last fallback");
+    }
+
+    #[test]
     fn pre_push_gate_leaves_foreign_hook_untouched() {
         let tmp = tempfile::tempdir().unwrap();
         let hook = tmp.path().join("pre-push");
