@@ -207,6 +207,7 @@ struct ClassScan {
     budget_bytes: u64,
     max_age_secs: Option<u64>,
     roots: Vec<PathBuf>,
+    root_ids: Vec<Option<FileId>>,
     refused: Vec<RefusedRoot>,
 }
 
@@ -666,11 +667,13 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
     for b in &cfg.budgets {
         let (roots, refused) = resolve_roots(b.class, &b.roots, &bases, home);
         let class_idx = out.classes.len();
+        let mut root_ids = Vec::with_capacity(roots.len());
         for root in &roots {
             if let Some((name, vol)) = volume_for(root, &table) {
                 out.volumes.insert(name, vol);
             }
             let root_id = id_of(root);
+            root_ids.push(root_id);
             for unit in units_of(b.class, root) {
                 if seen.insert(unit.clone()) {
                     pending.push(Pending {
@@ -688,6 +691,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
             budget_bytes: b.budget_bytes,
             max_age_secs: b.max_age_secs,
             roots,
+            root_ids,
             refused,
         });
     }
@@ -1122,12 +1126,17 @@ mod fd_remove {
     }
 
     /// Finishes deleting tombstones a prior eviction left behind in `root`.
-    pub(super) fn remove_tombstones(root: &Path) -> u64 {
+    pub(super) fn remove_tombstones(root: &Path, root_id: FileId) -> Result<u64, &'static str> {
         let mut freed = 0;
         let Ok(rfd) = open_dir(CWD, root) else {
-            return 0;
+            return Ok(0);
         };
-        let Ok(names) = list(&rfd) else { return 0 };
+        if id_fd(&rfd).ok() != Some(root_id) {
+            return Err("root changed since the scan");
+        }
+        let Ok(names) = list(&rfd) else {
+            return Ok(freed);
+        };
         for n in names {
             if !is_tombstone(OsStr::from_bytes(n.as_bytes())) {
                 continue;
@@ -1156,7 +1165,7 @@ mod fd_remove {
                 continue;
             }
         }
-        freed
+        Ok(freed)
     }
 
     struct Frame {
@@ -1254,8 +1263,11 @@ fn remove_unit(_unit: &Unit, _used_after: u64) -> RemoveResult {
 #[cfg(unix)]
 fn remove_tombstones(scan: &Scan) {
     for c in scan.classes.iter().filter(|c| c.class.rebuildable()) {
-        for root in &c.roots {
-            fd_remove::remove_tombstones(root);
+        for (root, id) in c.roots.iter().zip(&c.root_ids) {
+            let Some(id) = id else { continue };
+            if let Err(reason) = fd_remove::remove_tombstones(root, *id) {
+                tracing::warn!(root = %root.display(), reason, "storage quota skipped tombstone cleanup");
+            }
         }
     }
 }
@@ -2493,6 +2505,7 @@ mod tests {
                 budget_bytes: budget,
                 max_age_secs: None,
                 roots: vec![],
+                root_ids: vec![],
                 refused: vec![],
             }],
             units,
@@ -3120,6 +3133,28 @@ mod tests {
         enforce_with(c, None, false).await.unwrap();
         assert!(!tomb.exists());
         assert!(root.join("keep/file").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tombstones_kept_when_root_swapped_after_scan() {
+        let (_d, base) = tmp_base();
+        let root = base.join("tmpdir");
+        opted_in(&root);
+        let c = cfg(
+            &base,
+            PathClass::Tmp,
+            u64::MAX,
+            vec![root.display().to_string()],
+        );
+        let s = scan(&c, None, true);
+        let elsewhere = base.join("elsewhere");
+        let tomb = elsewhere.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
+        write(&tomb.join("file"), 1024);
+        std::fs::rename(&root, base.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
+        remove_tombstones(&s);
+        assert!(tomb.join("file").exists());
     }
 
     #[cfg(unix)]
