@@ -88,6 +88,18 @@ pub(crate) fn is_leased(path: &Path) -> bool {
     LeaseSnapshot::read().covers(path)
 }
 
+/// A shared hold on the lease lock: no lease is granted or released while it
+/// lives, so a path found unleased stays unleased until it is dropped.
+pub(crate) struct LeaseFreeze {
+    _lock: std::fs::File,
+}
+
+pub(crate) fn hold_unleased(path: &Path) -> Option<LeaseFreeze> {
+    let lock = std::fs::File::create(state_file(LEASES_LOCK_FILE).ok()?).ok()?;
+    lock.lock_shared().ok()?;
+    (!is_leased(path)).then_some(LeaseFreeze { _lock: lock })
+}
+
 pub(crate) fn expired() -> anyhow::Result<Vec<Lease>> {
     let now = now_unix()?;
     Ok(load()?.into_iter().filter(|l| l.expired(now)).collect())
@@ -270,5 +282,21 @@ mod tests {
         assert!(expired().is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"not json");
         std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    #[serial_test::serial(storage_leases)]
+    fn no_lease_is_granted_while_a_path_is_held_unleased() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::fs::canonicalize(dir.path()).unwrap();
+        let freeze = hold_unleased(&path).unwrap();
+        let writer = std::fs::File::create(state_file(LEASES_LOCK_FILE).unwrap()).unwrap();
+        assert!(writer.try_lock().is_err());
+        drop(freeze);
+        writer.try_lock().unwrap();
+        writer.unlock().unwrap();
+        let lease = grant(&path, "job", 60, 60).unwrap();
+        assert!(hold_unleased(&path).is_none());
+        release(lease.id).unwrap();
     }
 }

@@ -972,6 +972,8 @@ mod fd_remove {
     use rustix::io::Errno;
     use rustix::path::Arg;
 
+    use crate::storage_lease::LeaseFreeze;
+
     use super::{
         EvictionOutcome, FileId, LOCK_FILES, LOCK_PROBE_DEPTH, RemoveResult, TOMBSTONE_PREFIX,
         is_tombstone,
@@ -1153,12 +1155,20 @@ mod fd_remove {
         name: &OsStr,
         unit_id: FileId,
         used_after: u64,
-        leased: impl Fn() -> bool,
+        hold_unleased: impl Fn() -> Option<LeaseFreeze>,
     ) -> RemoveResult {
         let mut freed = 0;
-        remove_unit_inner(root, root_id, name, unit_id, used_after, leased, &mut freed)
-            .map(|()| freed)
-            .map_err(|(o, m)| (o, m, freed))
+        remove_unit_inner(
+            root,
+            root_id,
+            name,
+            unit_id,
+            used_after,
+            hold_unleased,
+            &mut freed,
+        )
+        .map(|()| freed)
+        .map_err(|(o, m)| (o, m, freed))
     }
 
     fn remove_unit_inner(
@@ -1167,7 +1177,7 @@ mod fd_remove {
         name: &OsStr,
         unit_id: FileId,
         used_after: u64,
-        leased: impl Fn() -> bool,
+        hold_unleased: impl Fn() -> Option<LeaseFreeze>,
         freed: &mut u64,
     ) -> Step {
         let rfd = open_dir(CWD, root).map_err(|_| refuse("root is no longer a real directory"))?;
@@ -1185,18 +1195,16 @@ mod fd_remove {
         }
         let mut guards = Vec::new();
         lock_dir(&rfd, &mut guards)?;
-        let refuse_if_leased = || {
-            if leased() {
-                Err((
+        let hold_unleased = || {
+            hold_unleased().ok_or_else(|| {
+                (
                     EvictionOutcome::SkippedLocked,
                     "a storage lease holds it".to_string(),
-                ))
-            } else {
-                Ok(())
-            }
+                )
+            })
         };
         if !is_dir(&st) {
-            refuse_if_leased()?;
+            let _no_new_leases = hold_unleased()?;
             unlinkat(&rfd, name, AtFlags::empty()).map_err(io)?;
             *freed += bytes_freed_by_unlink(&st);
             return Ok(());
@@ -1206,13 +1214,14 @@ mod fd_remove {
             return Err(refuse("item changed since the scan"));
         }
         lock_tree(&ufd, LOCK_PROBE_DEPTH, &mut guards)?;
-        refuse_if_leased()?;
+        let no_new_leases = hold_unleased()?;
         // Renaming under the locks means a cargo that starts afterwards
         // recreates the unit under its own name instead of building into the
         // tree being deleted.
         let tomb = CString::new(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()))
             .map_err(|_| refuse("tombstone name is not a path"))?;
         renameat(&rfd, name, &rfd, tomb.as_c_str()).map_err(io)?;
+        drop(no_new_leases);
         drop(guards);
         #[cfg(test)]
         AFTER_RENAME.with(|f| {
@@ -1345,7 +1354,7 @@ fn remove_unit(unit: &Unit, used_after: u64) -> RemoveResult {
         }
         (Some(root_id), Some(id)) => {
             fd_remove::remove_unit(&unit.root, root_id, &unit.name, id, used_after, || {
-                crate::storage_lease::is_leased(&unit.path)
+                crate::storage_lease::hold_unleased(&unit.path)
             })
         }
         _ => Err((
@@ -2690,6 +2699,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[serial_test::serial(storage_leases)]
     fn removing_a_file_still_linked_elsewhere_frees_nothing() {
         let (_d, base) = tmp_base();
         let unit = base.join("unit");
@@ -2701,11 +2711,30 @@ mod tests {
             std::ffi::OsStr::new("unit"),
             id_of(&unit).unwrap(),
             u64::MAX,
-            || false,
+            || crate::storage_lease::hold_unleased(&unit),
         )
         .unwrap();
         assert_eq!(freed, 0);
         assert!(!unit.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unit_that_cannot_be_held_unleased_is_kept() {
+        let (_d, base) = tmp_base();
+        let unit = base.join("unit");
+        write(&unit.join("a"), 1024);
+        let refused = fd_remove::remove_unit(
+            &base,
+            id_of(&base).unwrap(),
+            std::ffi::OsStr::new("unit"),
+            id_of(&unit).unwrap(),
+            u64::MAX,
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(refused.0, EvictionOutcome::SkippedLocked);
+        assert!(unit.join("a").exists());
     }
 
     fn cfg(base: &Path, class: PathClass, budget: u64, roots: Vec<String>) -> QuotaConfig {
