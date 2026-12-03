@@ -584,6 +584,12 @@ fn measure(path: &Path, dev: Option<u64>) -> Measured {
     out
 }
 
+fn is_tombstone(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|n| n.strip_prefix(TOMBSTONE_PREFIX))
+        .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+}
+
 fn units_of(class: PathClass, root: &Path) -> Vec<PathBuf> {
     if !class.rebuildable() {
         return vec![root.to_path_buf()];
@@ -596,10 +602,7 @@ fn units_of(class: PathClass, root: &Path) -> Vec<PathBuf> {
         .filter(|e| {
             let Ok(t) = e.file_type() else { return false };
             let name = e.file_name();
-            if name
-                .as_encoded_bytes()
-                .starts_with(TOMBSTONE_PREFIX.as_bytes())
-            {
+            if is_tombstone(&name) {
                 return false;
             }
             match class {
@@ -898,7 +901,9 @@ mod fd_remove {
     use rustix::io::Errno;
     use rustix::path::Arg;
 
-    use super::{EvictionOutcome, FileId, LOCK_FILES, RemoveResult, TOMBSTONE_PREFIX};
+    use super::{
+        EvictionOutcome, FileId, LOCK_FILES, RemoveResult, TOMBSTONE_PREFIX, is_tombstone,
+    };
 
     const MAX_DEPTH: usize = 512;
 
@@ -1124,7 +1129,7 @@ mod fd_remove {
         };
         let Ok(names) = list(&rfd) else { return 0 };
         for n in names {
-            if !n.as_bytes().starts_with(TOMBSTONE_PREFIX.as_bytes()) {
+            if !is_tombstone(OsStr::from_bytes(n.as_bytes())) {
                 continue;
             }
             let Ok((st, sid)) = stat_at(&rfd, n.as_c_str()) else {
@@ -1137,6 +1142,11 @@ mod fd_remove {
                 continue;
             };
             if id_fd(&tfd).ok() != Some(sid) {
+                continue;
+            }
+            // A build may still hold a lock inside a tombstone renamed under it.
+            let mut guards = Vec::new();
+            if lock_dir(&tfd, &mut guards).is_err() {
                 continue;
             }
             if remove_tree(tfd, sid, sid.0, &mut freed)
@@ -3094,7 +3104,7 @@ mod tests {
         let (_d, base) = tmp_base();
         let root = base.join("tmpdir");
         opted_in(&root);
-        let tomb = root.join(format!("{TOMBSTONE_PREFIX}x"));
+        let tomb = root.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
         write(&tomb.join("sub/file"), 1024);
         write(&root.join("keep/file"), 10);
         let c = cfg(
@@ -3110,6 +3120,49 @@ mod tests {
         enforce_with(c, None, false).await.unwrap();
         assert!(!tomb.exists());
         assert!(root.join("keep/file").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn non_uuid_tombstone_lookalike_is_scanned_and_kept() {
+        let (_d, base) = tmp_base();
+        let root = base.join("tmpdir");
+        opted_in(&root);
+        let notes = root.join(format!("{TOMBSTONE_PREFIX}notes"));
+        write(&notes.join("file"), 10);
+        let c = cfg(
+            &base,
+            PathClass::Tmp,
+            u64::MAX,
+            vec![root.display().to_string()],
+        );
+        assert_eq!(
+            names_of(&scan(&c, None, true)),
+            vec![format!("{TOMBSTONE_PREFIX}notes")]
+        );
+        enforce_with(c, None, false).await.unwrap();
+        assert!(notes.join("file").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn locked_tombstone_is_skipped() {
+        let (_d, base) = tmp_base();
+        let root = base.join("tmpdir");
+        opted_in(&root);
+        let tomb = root.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
+        write(&tomb.join(".cargo-lock"), 0);
+        write(&tomb.join("file"), 10);
+        let c = cfg(
+            &base,
+            PathClass::Tmp,
+            u64::MAX,
+            vec![root.display().to_string()],
+        );
+        let holder = File::open(tomb.join(".cargo-lock")).unwrap();
+        holder.lock().unwrap();
+        enforce_with(c, None, false).await.unwrap();
+        assert!(tomb.join("file").exists());
     }
 
     #[cfg(unix)]
