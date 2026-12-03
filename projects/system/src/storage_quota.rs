@@ -39,6 +39,7 @@ const RUNNER_STATE_FILES: &[&str] = &["bolt.db"];
 const ACT_UPLOADS: &str = "tmp";
 const STALE_UPLOAD_SECS: u64 = 5 * 60;
 const TOMBSTONE_PREFIX: &str = ".orca-evicting-";
+const ENFORCE_LOCK_FILE: &str = "storage-quota.lock";
 const CARGO_MARKERS: &[&str] = &["CACHEDIR.TAG", ".rustc_info.json"];
 const SCCACHE_DIR_NAMES: &[&str] = &["sccache", "Mozilla.sccache"];
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -2089,6 +2090,16 @@ async fn prune_dangling_images(
     out
 }
 
+fn lock_enforce_across_processes() -> std::io::Result<Option<std::fs::File>> {
+    let Some(home) = files::ops::orca_home() else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(&home)?;
+    let lock = std::fs::File::create(home.join(ENFORCE_LOCK_FILE))?;
+    lock.lock()?;
+    Ok(Some(lock))
+}
+
 async fn enforce_with(
     cfg: QuotaConfig,
     home: Option<PathBuf>,
@@ -2098,6 +2109,7 @@ async fn enforce_with(
     let limits = cfg.floor_limits();
     let (evictions, floor_shortfalls, refused_bases, refused_roots) =
         tokio::task::spawn_blocking(move || {
+            let _other_processes_wait = lock_enforce_across_processes()?;
             let s = scan(&cfg, home.as_deref(), true);
             let mut evictions = if dry_run {
                 Vec::new()
@@ -2107,9 +2119,9 @@ async fn enforce_with(
             let plan = plan_evictions(&s, limits, now_unix());
             evictions.extend(apply(&s, &plan.evict, &plan.used_after, dry_run));
             let refused_roots = s.classes.iter().flat_map(|c| c.refused.clone()).collect();
-            (evictions, plan.shortfalls, s.refused_bases, refused_roots)
+            anyhow::Ok((evictions, plan.shortfalls, s.refused_bases, refused_roots))
         })
-        .await?;
+        .await??;
     let freed_bytes = evictions
         .iter()
         .map(|e| {
