@@ -29,7 +29,7 @@ const DEFAULT_FLOOR_MAX_UNITS: u32 = 20;
 const TICK_INTERVAL: Duration = Duration::from_secs(1800);
 const LIST_TTL: Duration = Duration::from_secs(60);
 const WALK_WORKERS: usize = 4;
-const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock"];
+const LOCK_FILES: &[&str] = &[".cargo-lock", ".package-cache", ".lock", ".orca-in-use"];
 /// Deep enough for `<workspace>/target/<triple>/<profile>/.cargo-lock`.
 const LOCK_PROBE_DEPTH: usize = 3;
 /// act_runner's cache server keeps its index in `bolt.db` and the blobs it can
@@ -127,6 +127,10 @@ pub struct QuotaConfig {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prune_dangling_images: Option<bool>,
+    /// Longest `storage.lock` lease this member grants. Default 24h.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_lease_secs: Option<u64>,
 }
 
 impl QuotaConfig {
@@ -767,7 +771,8 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
                     let m = measure(&p.path, p.root_id.map(|(d, ..)| d), &seen_inodes);
                     let locked = probe_locks
                         && p.class.rebuildable()
-                        && any_lock_held(&unit_lock_files(&p.root, &p.path));
+                        && (any_lock_held(&unit_lock_files(&p.root, &p.path))
+                            || crate::storage_lease::is_leased(&p.path));
                     let unit = Unit {
                         path: p.path.clone(),
                         name: p.path.file_name().map(OsString::from).unwrap_or_default(),
@@ -1144,9 +1149,10 @@ mod fd_remove {
         name: &OsStr,
         unit_id: FileId,
         used_after: u64,
+        leased: impl Fn() -> bool,
     ) -> RemoveResult {
         let mut freed = 0;
-        remove_unit_inner(root, root_id, name, unit_id, used_after, &mut freed)
+        remove_unit_inner(root, root_id, name, unit_id, used_after, leased, &mut freed)
             .map(|()| freed)
             .map_err(|(o, m)| (o, m, freed))
     }
@@ -1157,6 +1163,7 @@ mod fd_remove {
         name: &OsStr,
         unit_id: FileId,
         used_after: u64,
+        leased: impl Fn() -> bool,
         freed: &mut u64,
     ) -> Step {
         let rfd = open_dir(CWD, root).map_err(|_| refuse("root is no longer a real directory"))?;
@@ -1174,7 +1181,18 @@ mod fd_remove {
         }
         let mut guards = Vec::new();
         lock_dir(&rfd, &mut guards)?;
+        let refuse_if_leased = || {
+            if leased() {
+                Err((
+                    EvictionOutcome::SkippedLocked,
+                    "a storage lease holds it".to_string(),
+                ))
+            } else {
+                Ok(())
+            }
+        };
         if !is_dir(&st) {
+            refuse_if_leased()?;
             unlinkat(&rfd, name, AtFlags::empty()).map_err(io)?;
             *freed += bytes_freed_by_unlink(&st);
             return Ok(());
@@ -1184,6 +1202,7 @@ mod fd_remove {
             return Err(refuse("item changed since the scan"));
         }
         lock_tree(&ufd, LOCK_PROBE_DEPTH, &mut guards)?;
+        refuse_if_leased()?;
         // Renaming under the locks means a cargo that starts afterwards
         // recreates the unit under its own name instead of building into the
         // tree being deleted.
@@ -1321,7 +1340,9 @@ fn remove_unit(unit: &Unit, used_after: u64) -> RemoveResult {
             ))
         }
         (Some(root_id), Some(id)) => {
-            fd_remove::remove_unit(&unit.root, root_id, &unit.name, id, used_after)
+            fd_remove::remove_unit(&unit.root, root_id, &unit.name, id, used_after, || {
+                crate::storage_lease::is_leased(&unit.path)
+            })
         }
         _ => Err((
             EvictionOutcome::SkippedUnsafe,
@@ -1724,6 +1745,7 @@ fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
         acc.floor_max_units = l.floor_max_units.or(acc.floor_max_units);
         acc.build_cache_keep_bytes = l.build_cache_keep_bytes.or(acc.build_cache_keep_bytes);
         acc.prune_dangling_images = l.prune_dangling_images.or(acc.prune_dangling_images);
+        acc.max_lease_secs = l.max_lease_secs.or(acc.max_lease_secs);
         let overridden: HashSet<PathClass> = l.budgets.iter().map(|b| b.class).collect();
         acc.budgets.retain(|b| !overridden.contains(&b.class));
         acc.budgets.extend(l.budgets.iter().cloned());
@@ -2000,6 +2022,9 @@ pub struct StorageQuotaEnforceOutput {
     pub refused_bases: Vec<RefusedRoot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_roots: Vec<RefusedRoot>,
+    /// Storage leases past their expiry: listed on a dry run, dropped otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expired_leases: Vec<crate::storage_lease::Lease>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
@@ -2128,9 +2153,14 @@ async fn enforce_with(
 ) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let _serial = ENFORCE_LOCK.lock().await;
     let limits = cfg.floor_limits();
-    let (evictions, floor_shortfalls, refused_bases, refused_roots) =
+    let (evictions, floor_shortfalls, refused_bases, refused_roots, expired_leases) =
         tokio::task::spawn_blocking(move || {
             let _other_processes_wait = lock_enforce_across_processes()?;
+            let expired_leases = if dry_run {
+                crate::storage_lease::expired()
+            } else {
+                crate::storage_lease::remove_expired()?
+            };
             let s = scan(&cfg, home.as_deref(), true);
             let mut evictions = if dry_run {
                 Vec::new()
@@ -2140,7 +2170,13 @@ async fn enforce_with(
             let plan = plan_evictions(&s, limits, now_unix());
             evictions.extend(apply(&s, &plan.evict, &plan.used_after, dry_run));
             let refused_roots = s.classes.iter().flat_map(|c| c.refused.clone()).collect();
-            anyhow::Ok((evictions, plan.shortfalls, s.refused_bases, refused_roots))
+            anyhow::Ok((
+                evictions,
+                plan.shortfalls,
+                s.refused_bases,
+                refused_roots,
+                expired_leases,
+            ))
         })
         .await??;
     let freed_bytes = evictions
@@ -2165,6 +2201,7 @@ async fn enforce_with(
         dangling_images: Vec::new(),
         refused_bases,
         refused_roots,
+        expired_leases,
     })
 }
 
@@ -2547,6 +2584,11 @@ fn scope_write_check(scope: &Scope, local: &str) -> anyhow::Result<Option<String
     }
 }
 
+pub(crate) fn max_lease_secs() -> anyhow::Result<u64> {
+    let configured = load_config()?.0.and_then(|l| l.config.max_lease_secs);
+    Ok(configured.unwrap_or(crate::storage_lease::DEFAULT_MAX_LEASE_SECS))
+}
+
 async fn janitor_tick() -> anyhow::Result<()> {
     let Some(loaded) = load_config()?.0 else {
         return Ok(());
@@ -2653,6 +2695,7 @@ mod tests {
             std::ffi::OsStr::new("unit"),
             id_of(&unit).unwrap(),
             u64::MAX,
+            || false,
         )
         .unwrap();
         assert_eq!(freed, 0);
@@ -3276,6 +3319,34 @@ mod tests {
         let ev = apply(&unlocked, &plan, &HashMap::new(), false);
         assert_eq!(ev[0].outcome, EvictionOutcome::SkippedLocked);
         assert!(root.join("ws/data").exists());
+    }
+
+    #[test]
+    fn in_use_flock_and_storage_lease_each_keep_a_unit() {
+        let (_d, base) = tmp_base();
+        let root = std::fs::canonicalize(&base).unwrap().join("ci");
+        opted_in(&root);
+        write(&root.join("flocked/.orca-in-use"), 0);
+        write(&root.join("leased/data"), 1024);
+        let c = cfg(
+            &base,
+            PathClass::CiCache,
+            0,
+            vec![root.display().to_string()],
+        );
+        let holder = File::open(root.join("flocked/.orca-in-use")).unwrap();
+        holder.lock().unwrap();
+        let unleased = scan(&c, None, true);
+        let plan = plan_evictions(&unleased, OPEN, 0).evict;
+        assert_eq!(names_of(&unleased), vec!["flocked", "leased"]);
+        assert!(unleased.units[0].locked && !unleased.units[1].locked);
+        let lease = crate::storage_lease::grant(&root.join("leased"), "test", 60, 60).unwrap();
+        assert!(scan(&c, None, true).units.iter().all(|u| u.locked));
+        let ev = apply(&unleased, &plan, &HashMap::new(), false);
+        crate::storage_lease::release(lease.id).unwrap();
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0].outcome, EvictionOutcome::SkippedLocked, "{ev:?}");
+        assert!(root.join("leased/data").exists());
     }
 
     #[cfg(unix)]
@@ -4203,6 +4274,7 @@ mod tests {
                 reason: "is or contains a system directory".to_string(),
             }],
             refused_roots: Vec::new(),
+            expired_leases: Vec::new(),
         };
         let title = enforce_title(&out, "h");
         assert!(!title.contains("freed"), "{title}");
