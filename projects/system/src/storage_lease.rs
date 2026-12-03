@@ -31,8 +31,21 @@ impl Lease {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static STATE_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn state_dir() -> anyhow::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = STATE_DIR.with(|d| d.borrow().clone()) {
+        return Ok(dir);
+    }
+    contract::config::state_dir()
+}
+
 fn state_file(name: &str) -> anyhow::Result<PathBuf> {
-    let dir = contract::config::state_dir()?;
+    let dir = state_dir()?;
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join(name))
 }
@@ -292,6 +305,8 @@ mod tests {
     #[serial_test::serial(storage_leases)]
     fn an_unreadable_lease_file_protects_everything_and_is_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
+        let own_state = tempfile::tempdir().unwrap();
+        STATE_DIR.with(|d| *d.borrow_mut() = Some(own_state.path().to_path_buf()));
         let file = state_file(LEASES_FILE).unwrap();
         std::fs::write(&file, b"not json").unwrap();
         assert!(is_leased(dir.path()));
@@ -299,7 +314,7 @@ mod tests {
         assert!(remove_expired().is_err());
         assert!(expired().is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"not json");
-        std::fs::remove_file(&file).unwrap();
+        STATE_DIR.with(|d| *d.borrow_mut() = None);
     }
 
     #[test]
