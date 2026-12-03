@@ -2239,9 +2239,10 @@ async fn record(out: &StorageQuotaEnforceOutput) {
 ///
 /// Each directory item is renamed to a tombstone while its cargo/CI locks are
 /// held, so a build that starts after that recreates the item fresh rather
-/// than writing into the tree being deleted. Every eviction is skipped if the
-/// item was modified after the scan. Tombstones left by an interrupted run are
-/// deleted on the next executing run.
+/// than writing into the tree being deleted. An item modified after the scan but
+/// before its removal begins is skipped; a writer that holds no lock while the
+/// item is being removed is not protected. Tombstones left by an interrupted
+/// run are deleted on the next executing run.
 #[orca_tool(
     domain = "storage.quota",
     verb = "enforce",
