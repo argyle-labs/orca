@@ -3240,6 +3240,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn a_bound_replicate_push_is_merged_once() {
         with_db(async {
             let cn = utils::id::new();
@@ -3257,6 +3258,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn a_replicate_push_for_another_receiver_expired_tampered_or_unbound_is_refused() {
         with_db(async {
             let cn = utils::id::new();
@@ -3312,6 +3314,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn an_unbound_replicate_push_is_accepted_only_from_a_pre_binding_member() {
         with_db(async {
             let cn = utils::id::new();
@@ -3331,6 +3334,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn a_replicate_push_from_a_departed_member_is_refused() {
         with_db(async {
             let cn = utils::id::new();
@@ -3353,6 +3357,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(env)]
     fn a_replicate_export_is_bound_to_the_requester_and_its_nonce() {
         with_db(async {
             let requester = utils::id::new();
