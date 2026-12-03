@@ -132,7 +132,7 @@ pub(crate) fn grant(
         id: uuid::Uuid::now_v7(),
         path: path.display().to_string(),
         holder: holder.trim().to_string(),
-        expires_unix: now_unix()? + ttl_secs,
+        expires_unix: now_unix()?.saturating_add(ttl_secs),
     };
     update(|leases| {
         leases.push(lease.clone());

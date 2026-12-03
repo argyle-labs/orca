@@ -23,6 +23,7 @@ const LEGACY_RUNNER_CACHE_CAP_KEY: &str = "ci.runner.cache.cap_gb";
 const LEGACY_RUNNER_CACHE_DEFAULT_CAP_GB: u64 = 10;
 const DEFAULT_FLOOR_PCT: u8 = 15;
 const MAX_FLOOR_PCT: u8 = 90;
+const MAX_LEASE_SECS: u64 = 30 * 24 * 3600;
 const DEFAULT_FLOOR_MIN_AGE_SECS: u64 = 6 * 3600;
 const DEFAULT_FLOOR_MAX_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 const DEFAULT_FLOOR_MAX_UNITS: u32 = 20;
@@ -2513,6 +2514,11 @@ fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow
     {
         anyhow::bail!("floorPct {p} exceeds the maximum of {MAX_FLOOR_PCT}");
     }
+    if let Some(secs) = cfg.max_lease_secs
+        && !(1..=MAX_LEASE_SECS).contains(&secs)
+    {
+        anyhow::bail!("maxLeaseSecs {secs} must be between 1 and {MAX_LEASE_SECS}");
+    }
     if cfg.bases.is_empty() && !cfg.budgets.is_empty() {
         anyhow::bail!("at least one base is required");
     }
@@ -3127,6 +3133,18 @@ mod tests {
         ];
         std::fs::create_dir_all(home.join("code")).unwrap();
         assert!(validate(&ok, Some(&home), true).is_ok());
+    }
+
+    #[test]
+    fn max_lease_secs_is_checked_at_write() {
+        let with = |secs| QuotaConfig {
+            max_lease_secs: Some(secs),
+            ..QuotaConfig::default()
+        };
+        assert!(validate(&with(0), None, false).is_err());
+        assert!(validate(&with(MAX_LEASE_SECS + 1), None, false).is_err());
+        assert!(validate(&with(1), None, false).is_ok());
+        assert!(validate(&with(MAX_LEASE_SECS), None, false).is_ok());
     }
 
     #[test]
