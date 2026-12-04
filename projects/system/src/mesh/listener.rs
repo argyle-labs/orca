@@ -177,7 +177,9 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
     }
 
     crate::mesh::power_state::observe_inbound(peer_cn, &method);
-    crate::power::keep_awake::touch();
+    if inbound_is_work(&method, request.params.as_ref()) {
+        crate::power::keep_awake::touch();
+    }
 
     match method.as_str() {
         MESH_PING_METHOD => {
@@ -528,6 +530,17 @@ fn remote_ok_gate(tool: &str, remote_ok: bool, required_role: &str) -> Result<bo
 /// `role = "any"` tools that still change state, so no unauthenticated peer
 /// may drive them.
 const MESH_ANY_ROLE_DENY: &[&str] = &["auth.login"];
+
+/// Peers poll every member in the background (ping, liveness reads, roster,
+/// replication, power state). Only a call that changes something is work that
+/// should hold off idle sleep.
+fn inbound_is_work(method: &str, params: Option<&Value>) -> bool {
+    method == MESH_EXEC_METHOD
+        && params
+            .and_then(|p| p.get("tool"))
+            .and_then(Value::as_str)
+            .is_some_and(is_mutating_tool)
+}
 
 fn is_mutating_tool(tool: &str) -> bool {
     dispatch::tool_roles::is_data_mutation(tool)
@@ -1425,6 +1438,60 @@ mod tests {
 
     fn req_with_params(method: &str, params: Value) -> Request {
         Request::new(Value::Number(1.into()), method, Some(params))
+    }
+
+    #[test]
+    fn background_peer_traffic_leaves_the_idle_clock_running() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("idle.db"), || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let peer = uuid::Uuid::now_v7().to_string();
+            let exec = |tool: &str, args: Value| {
+                req_with_params(
+                    MESH_EXEC_METHOD,
+                    serde_json::json!({ "tool": tool, "args": args }),
+                )
+            };
+            let background = [
+                req_no_params(MESH_PING_METHOD),
+                exec("system.detail", serde_json::json!({})),
+                exec("system.update", serde_json::json!({ "self_only": true })),
+                exec("system.list", serde_json::json!({})),
+                req_no_params(MESH_REPLICATE_ROOTS_METHOD),
+                req_with_params(
+                    crate::mesh::power_state::MESH_POWER_STATE_METHOD,
+                    serde_json::json!({ "state": "awake" }),
+                ),
+            ];
+            for r in background {
+                rt.block_on(dispatch(r, &peer));
+            }
+            assert_eq!(crate::power::keep_awake::last_activity_unix(), 0);
+            let idle_since = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            let decision = crate::power::idle::decide(&crate::power::idle::Inputs {
+                sleep_after_idle: Some(std::time::Duration::from_secs(1800)),
+                work: &[],
+                user_idle_since: Some(idle_since),
+                orca_active_unix: crate::power::keep_awake::last_activity_unix(),
+                awake_since_unix: 0,
+                now: std::time::SystemTime::now(),
+            });
+            assert_eq!(decision, crate::power::idle::Decision::Sleep);
+        });
+    }
+
+    #[test]
+    fn a_mutating_call_counts_as_work() {
+        let exec = |tool: &str| serde_json::json!({ "tool": tool, "args": {} });
+        assert!(inbound_is_work(MESH_EXEC_METHOD, Some(&exec("backup.run"))));
+        assert!(!inbound_is_work(
+            MESH_EXEC_METHOD,
+            Some(&exec("system.detail"))
+        ));
+        assert!(!inbound_is_work(MESH_PING_METHOD, None));
     }
 
     #[test]
