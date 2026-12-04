@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use anyhow::{Result, anyhow, bail};
+pub use db::service_endpoints::validate_url;
 use db::service_endpoints::{self as store, ServiceEndpointRow};
 use derive::orca_tool;
 use rusqlite::Connection;
@@ -60,30 +61,6 @@ impl Endpoint {
     pub fn is_llm(&self) -> bool {
         self.tags.contains(LLM_TAG) || self.protocol == OPENAI_COMPATIBLE
     }
-}
-
-/// Normalise and validate a URL. The row replicates fleet-wide, so it must be
-/// https to a DNS name: plain http and IP literals are refused, as are
-/// credentials, query strings, and fragments (tokens belong in the secret store).
-pub fn validate_url(raw: &str) -> Result<String> {
-    let url = url::Url::parse(raw.trim()).map_err(|e| anyhow!("invalid endpoint url: {e}"))?;
-    if url.scheme() != "https" {
-        bail!("endpoint url scheme must be https, got {:?}", url.scheme());
-    }
-    match url.host() {
-        Some(url::Host::Domain(d)) if !d.is_empty() => {}
-        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => {
-            bail!("endpoint url must name a host by DNS name, not an IP address")
-        }
-        _ => bail!("endpoint url must name a host"),
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        bail!("endpoint url must not carry credentials; store them as a secret");
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        bail!("endpoint url must not carry a query or fragment");
-    }
-    Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
 fn is_token(s: &str) -> bool {
@@ -171,12 +148,26 @@ pub struct NewEndpoint<'a> {
     pub label: Option<&'a str>,
 }
 
+/// A loopback URL is only meaningful on the system it is relative to, so the
+/// instance's host must name a known system.
+fn require_system_for_loopback(conn: &Connection, url: &str, instance: &InstanceRef) -> Result<()> {
+    if store::is_loopback(url) && crate::system_id::resolve(conn, &instance.host).is_none() {
+        bail!(
+            "a loopback url needs instance {:?} to have a host that names a known system",
+            instance.name
+        );
+    }
+    Ok(())
+}
+
 pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
     let instance = resolve_instance(new.instance)?;
+    let url = validate_url(new.url)?;
+    require_system_for_loopback(conn, &url, &instance)?;
     let ep = Endpoint {
         id: utils::id::new(),
         instance_id: instance.id,
-        url: validate_url(new.url)?,
+        url,
         protocol: validate_protocol(new.protocol)?,
         tags: validate_tags(new.tags)?,
         label: validate_label(new.label),
@@ -204,6 +195,7 @@ pub fn update(
     let mut applied = Vec::new();
     if let Some(u) = patch.url {
         ep.url = validate_url(u)?;
+        require_system_for_loopback(conn, &ep.url, &resolve_instance(&ep.instance_id)?)?;
         applied.push("url".to_string());
     }
     if let Some(p) = patch.protocol {
@@ -240,6 +232,8 @@ pub struct LlmProvider {
     pub instance_id: String,
     /// `None` when the instance's host is unset or names no single known system.
     pub system_id: Option<SystemId>,
+    /// Relative to `system_id`: calls are forwarded to that system over the
+    /// mesh, so a loopback URL reaches that system's own loopback.
     pub base_url: String,
     pub protocol: String,
 }
@@ -258,10 +252,14 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
         .filter(Endpoint::is_llm)
         .filter_map(|e| {
             let inst = live.get(&e.instance_id)?;
+            let system_id = crate::system_id::resolve(conn, &inst.host);
+            if system_id.is_none() && store::is_loopback(&e.url) {
+                return None;
+            }
             Some(LlmProvider {
                 provider_id: e.id,
                 instance_id: e.instance_id,
-                system_id: crate::system_id::resolve(conn, &inst.host),
+                system_id,
                 base_url: e.url,
                 protocol: e.protocol,
             })
@@ -306,7 +304,8 @@ pub struct EndpointCreateArgs {
     /// Owning instance: id or `<provider>/<instance>`.
     #[arg(long)]
     pub instance: String,
-    /// https base URL on a DNS name; no credentials, query, or fragment.
+    /// Base URL: https to any host, or http to a private address or LAN name.
+    /// No credentials, query, or fragment.
     #[arg(long)]
     pub url: String,
     /// Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.
@@ -463,32 +462,6 @@ mod tests {
     }
 
     #[test]
-    fn urls_are_normalised_and_unsafe_ones_refused() {
-        assert_eq!(
-            validate_url(" https://llm.example.com/v1/ ").unwrap(),
-            "https://llm.example.com/v1"
-        );
-        assert_eq!(
-            validate_url("https://ollama.lan:11434").unwrap(),
-            "https://ollama.lan:11434"
-        );
-        for bad in [
-            "http://llm.example.com",
-            "https://192.0.2.7/v1",
-            "https://[2001:db8::1]/v1",
-            "ftp://llm.example.com",
-            "https://user:pw@llm.example.com",
-            "https://token@llm.example.com",
-            "https://llm.example.com/v1?api_key=x",
-            "https://llm.example.com/#frag",
-            "not a url",
-            "file:///etc/passwd",
-        ] {
-            assert!(validate_url(bad).is_err(), "accepted {bad}");
-        }
-    }
-
-    #[test]
     fn protocol_and_tags_are_lowercase_tokens() {
         assert_eq!(
             validate_protocol(" OpenAI-Compatible ").unwrap(),
@@ -510,7 +483,7 @@ mod tests {
             assert_eq!(resolve_instance(&inst.id).unwrap(), inst);
 
             let tags = vec!["llm".to_string()];
-            let mut n = new("ollama/main", "https://ollama.lan:11434", "ollama", &tags);
+            let mut n = new("ollama/main", "http://10.0.10.21:1234/v1", "ollama", &tags);
             n.label = Some("  gpu box ");
             let ep = create(conn, n).unwrap();
             assert!(utils::id::is_uuidv7(&ep.id));
@@ -580,7 +553,7 @@ mod tests {
             let llm = vec!["llm".to_string()];
             let tagged = create(
                 conn,
-                new("ollama/main", "https://ollama.lan:11434", "ollama", &llm),
+                new("ollama/main", "http://127.0.0.1:11434", "ollama", &llm),
             )
             .unwrap();
             let compat = create(
@@ -619,6 +592,17 @@ mod tests {
             )
             .unwrap();
 
+            create(
+                conn,
+                new(
+                    "unknown/main",
+                    "http://localhost:1234",
+                    OPENAI_COMPATIBLE,
+                    &[],
+                ),
+            )
+            .unwrap_err();
+
             let mut got = llm_providers(conn).unwrap();
             got.sort_by(|a, b| a.base_url.cmp(&b.base_url));
             let ollama = resolve_instance("ollama/main").unwrap();
@@ -631,7 +615,7 @@ mod tests {
                         provider_id: tagged.id,
                         instance_id: ollama.id,
                         system_id: Some(freyr.parse().unwrap()),
-                        base_url: "https://ollama.lan:11434".into(),
+                        base_url: "http://127.0.0.1:11434".into(),
                         protocol: "ollama".into(),
                     },
                     LlmProvider {
@@ -708,7 +692,7 @@ mod tests {
             endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
             let ep = create(
                 &conn,
-                new("ollama/main", "https://ollama.lan:11434", "ollama", &[]),
+                new("ollama/main", "http://10.0.10.21:1234", "lmstudio", &[]),
             )
             .unwrap();
             drop(conn);
@@ -751,7 +735,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 detail["endpoint"]["endpoints"][0]["url"],
-                "https://ollama.lan:11434"
+                "http://10.0.10.21:1234"
             );
             assert_eq!(detail["endpoint"]["id"], ep.instance_id.as_str());
 
