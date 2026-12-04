@@ -82,6 +82,10 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 libc = { workspace = true }
 rustix = { workspace = true }
 
+# logind (inhibitors, idle state and config) over the system bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true }
+
 [dev-dependencies]
 spec = { workspace = true }
 plugin-loader = { workspace = true, features = ["testing"] }
