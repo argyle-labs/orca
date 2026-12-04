@@ -534,16 +534,27 @@ async fn gather_every_system(
 #[serde(rename_all = "camelCase", default)]
 pub struct ContainerPublishAuditArgs {}
 
-/// One container port published on every host interface.
+/// How a flagged port is exposed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PublishExposure {
+    /// Bound to `0.0.0.0` or `::`: every host interface.
+    Wildcard,
+    /// The runtime reported no bind address, so the exposure is unconfirmed.
+    BindUnknown,
+}
+
+/// One container port that is, or may be, published on every host interface.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct WildcardPublish {
+pub struct PublishFinding {
+    pub exposure: PublishExposure,
     pub host: String,
     pub container_id: String,
     pub container_name: String,
     pub runtime: String,
-    /// The bind address as reported; empty when the runtime reported none.
-    pub host_ip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_ip: Option<String>,
     pub host_port: u16,
     pub container_port: u16,
     pub protocol: String,
@@ -552,7 +563,11 @@ pub struct WildcardPublish {
 #[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainerPublishAuditOutput {
-    pub findings: Vec<WildcardPublish>,
+    pub findings: Vec<PublishFinding>,
+    /// Ports confirmed bound to every interface.
+    pub wildcard_count: usize,
+    /// Ports whose bind address the runtime did not report.
+    pub bind_unknown_count: usize,
     /// Containers inspected across every system that answered.
     pub containers_checked: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -565,29 +580,38 @@ pub struct ContainerPublishAuditOutput {
     pub truncated: bool,
 }
 
-fn wildcard_publishes(containers: &[Container]) -> Vec<WildcardPublish> {
+fn exposure(host_ip: Option<&str>) -> Option<PublishExposure> {
+    match host_ip.map(str::trim).filter(|ip| !ip.is_empty()) {
+        None => Some(PublishExposure::BindUnknown),
+        Some(ip) if utils::route::is_wildcard_bind(ip) => Some(PublishExposure::Wildcard),
+        Some(_) => None,
+    }
+}
+
+fn exposed_publishes(containers: &[Container]) -> Vec<PublishFinding> {
     containers
         .iter()
         .flat_map(|c| {
-            c.ports
-                .iter()
-                .filter(|p| utils::route::is_wildcard_bind(p.host_ip.as_deref().unwrap_or("")))
-                .map(move |p| WildcardPublish {
+            c.ports.iter().filter_map(move |p| {
+                Some(PublishFinding {
+                    exposure: exposure(p.host_ip.as_deref())?,
                     host: c.host.clone(),
                     container_id: c.id.clone(),
                     container_name: c.name.clone(),
                     runtime: c.runtime.as_str().to_string(),
-                    host_ip: p.host_ip.clone().unwrap_or_default(),
+                    host_ip: p.host_ip.clone(),
                     host_port: p.host_port,
                     container_port: p.container_port,
                     protocol: p.protocol.clone(),
                 })
+            })
         })
         .collect()
 }
 
 /// Report every container port, on every system, published on all host
-/// interfaces (`0.0.0.0`, `::`, or no bind address). Read-only: it never
+/// interfaces (`0.0.0.0`, `::`), and separately every port whose bind address
+/// the runtime did not report. Read-only: it never
 /// rebinds anything.
 #[derive::orca_tool(
     domain = "container.publish",
@@ -600,8 +624,12 @@ async fn container_publish_audit(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainerPublishAuditOutput> {
     let fleet = gather_every_system(&ContainersListArgs::default(), ctx).await?;
+    let findings = exposed_publishes(&fleet.rows);
+    let count = |kind| findings.iter().filter(|f| f.exposure == kind).count();
     Ok(ContainerPublishAuditOutput {
-        findings: wildcard_publishes(&fleet.rows),
+        wildcard_count: count(PublishExposure::Wildcard),
+        bind_unknown_count: count(PublishExposure::BindUnknown),
+        findings,
         containers_checked: fleet.rows.len(),
         adapter_errors: fleet.adapter_errors,
         truncated: fleet.truncated,
@@ -977,7 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn publish_audit_flags_only_wildcard_binds() {
+    fn publish_audit_separates_wildcard_from_unknown_binds() {
         let rows = [published(&[
             ("0.0.0.0", 1),
             ("::", 2),
@@ -985,11 +1013,18 @@ mod tests {
             ("10.0.0.15", 4),
             ("127.0.0.1", 5),
         ])];
-        let flagged: Vec<u16> = super::wildcard_publishes(&rows)
+        let flagged: Vec<(u16, super::PublishExposure)> = super::exposed_publishes(&rows)
             .iter()
-            .map(|f| f.host_port)
+            .map(|f| (f.host_port, f.exposure))
             .collect();
-        assert_eq!(flagged, vec![1, 2, 3]);
+        assert_eq!(
+            flagged,
+            vec![
+                (1, super::PublishExposure::Wildcard),
+                (2, super::PublishExposure::Wildcard),
+                (3, super::PublishExposure::BindUnknown),
+            ]
+        );
     }
 
     struct Paged {

@@ -437,14 +437,14 @@ pub fn check_publish(spec: &str) -> Result<(), PublishError> {
     publish_bind(ip, scope).map(|_| ())
 }
 
-/// True when a published port's host address binds every interface. An empty
-/// host address counts: the runtime then binds all of them.
+/// True when `host_ip` is an unspecified address (`0.0.0.0`, `::`), which binds
+/// every interface. An empty or unparseable address is not a confirmed wildcard.
 pub fn is_wildcard_bind(host_ip: &str) -> bool {
-    let host = host_ip.trim().trim_matches(['[', ']']);
-    host.is_empty()
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.to_canonical().is_unspecified())
+    host_ip
+        .trim()
+        .trim_matches(['[', ']'])
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip.to_canonical().is_unspecified())
 }
 
 fn publish_spec_for(ip: IpAddr, host_port: u16, container_port: u16) -> String {
@@ -789,10 +789,10 @@ mod tests {
 
     #[test]
     fn wildcard_bind_detection() {
-        for host in ["0.0.0.0", "::", "[::]", ""] {
+        for host in ["0.0.0.0", "::", "[::]"] {
             assert!(is_wildcard_bind(host), "{host}");
         }
-        for host in ["10.0.0.15", "127.0.0.1", "::1", "fd00::15"] {
+        for host in ["", "10.0.0.15", "127.0.0.1", "::1", "fd00::15"] {
             assert!(!is_wildcard_bind(host), "{host}");
         }
     }
