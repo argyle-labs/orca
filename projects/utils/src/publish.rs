@@ -303,6 +303,28 @@ pub fn check_publish(spec: &str) -> Result<(), PublishError> {
     publish_bind(ip, scope_of(ip).unwrap_or(PublishScope::Lan)).map(|_| ())
 }
 
+/// A `127.0.0.1` twin of every non-loopback spec in `bound` (same ports and
+/// protocol), for a service whose same-host clients (a reverse proxy
+/// upstream) dial loopback.
+pub fn loopback_twins(bound: &[String]) -> Result<Vec<String>, PublishError> {
+    let mut twins = Vec::new();
+    for spec in bound {
+        let parts = parse_publish(spec)?;
+        if parts.ip.is_some_and(|ip| ip.to_canonical().is_loopback()) {
+            continue;
+        }
+        let twin = format!(
+            "{}{}",
+            publish_spec_for(IpAddr::V4(Ipv4Addr::LOCALHOST), parts.host, parts.container),
+            parts.protocol
+        );
+        if !bound.contains(&twin) && !twins.contains(&twin) {
+            twins.push(twin);
+        }
+    }
+    Ok(twins)
+}
+
 /// The host's first LAN-scope address, `lan_v4` before `lan_v6`.
 fn host_lan(host_addresses: &Routes) -> Option<IpAddr> {
     ["lan_v4", "lan_v6"].iter().find_map(|kind| {
@@ -631,6 +653,29 @@ mod tests {
         assert!(err.to_string().contains("--route lan_v4:"), "{err}");
         let err = by_name.bind_publishes(&specs, &Routes::new()).unwrap_err();
         assert!(err.to_string().contains("--route lan_v4:"), "{err}");
+    }
+
+    #[test]
+    fn loopback_twins_mirror_each_lan_publish_on_loopback() {
+        let bound: Vec<String> = [
+            "10.0.0.15:8096:8096",
+            "10.0.0.15::1900/udp",
+            "127.0.0.1:9000:9000",
+            "[fd00::15]:8920:8920",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            loopback_twins(&bound).unwrap(),
+            vec![
+                "127.0.0.1:8096:8096",
+                "127.0.0.1::1900/udp",
+                "127.0.0.1:8920:8920"
+            ]
+        );
+        let already: Vec<String> = vec!["10.0.0.15:80:80".into(), "127.0.0.1:80:80".into()];
+        assert!(loopback_twins(&already).unwrap().is_empty());
     }
 
     #[test]

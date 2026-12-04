@@ -347,6 +347,10 @@ async fn service_create(
                     runtime,
                 )?;
                 spec.ports = reach.bind_publishes(&spec.ports, &host_addresses(target.host())?)?;
+                if spec.loopback_publish {
+                    let twins = utils::publish::loopback_twins(&spec.ports)?;
+                    spec.ports.extend(twins);
+                }
                 spec.validate_for_target(&target.data_roots())?;
                 let key = deploy_target::target_key(&target.id());
                 let launched =

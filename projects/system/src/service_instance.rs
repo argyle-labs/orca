@@ -226,9 +226,119 @@ async fn service_instance_delete(
     })
 }
 
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServiceInstanceAuditArgs {}
+
+/// A route of an orca-deployed instance that reaches it over loopback. Its
+/// workload needs `loopbackPublish`, since core binds publishes to the LAN.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopbackUpstream {
+    pub instance: String,
+    pub host: String,
+    pub route_kind: String,
+    pub route_value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_port: Option<u16>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceInstanceAuditOutput {
+    pub loopback_upstreams: Vec<LoopbackUpstream>,
+}
+
+fn is_loopback_host(value: &str) -> bool {
+    let host = value.trim().trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+fn loopback_upstreams(views: &[ServiceInstanceView]) -> Vec<LoopbackUpstream> {
+    views
+        .iter()
+        .filter(|v| !v.host.trim().is_empty())
+        .flat_map(|v| {
+            v.routes
+                .iter()
+                .filter(|r| is_loopback_host(&r.value))
+                .map(|r| LoopbackUpstream {
+                    instance: v.name.clone(),
+                    host: v.host.clone(),
+                    route_kind: r.kind.clone(),
+                    route_value: r.value.clone(),
+                    route_port: r.port,
+                })
+        })
+        .collect()
+}
+
+/// Report the routes of orca-deployed service instances that point at
+/// loopback. Read-only: it changes no route and no workload.
+#[orca_tool(domain = "service.instance", verb = "audit", role = "read")]
+async fn service_instance_audit(
+    _args: ServiceInstanceAuditArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<ServiceInstanceAuditOutput> {
+    let conn = db::open_default()?;
+    Ok(ServiceInstanceAuditOutput {
+        loopback_upstreams: loopback_upstreams(&views(&conn)?),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn view(name: &str, host: &str, routes: &[(&str, &str)]) -> ServiceInstanceView {
+        ServiceInstanceView {
+            id: name.into(),
+            name: name.into(),
+            host: host.into(),
+            runtime: String::new(),
+            method: String::new(),
+            routes: routes
+                .iter()
+                .map(|(kind, value)| {
+                    plugin_toolkit::route::Route::new(*kind, "http", *value, Some(8096))
+                })
+                .collect(),
+            enabled: true,
+            endpoints: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_audit_lists_loopback_routes_of_deployed_instances_only() {
+        let views = [
+            view(
+                "jellyfin/main",
+                "host-a",
+                &[("lan_v4", "10.0.0.15"), ("upstream", "127.0.0.1")],
+            ),
+            view(
+                "plex/main",
+                "host-b",
+                &[("upstream", "localhost"), ("lan_v6", "::1")],
+            ),
+            view("external/main", "", &[("upstream", "127.0.0.1")]),
+        ];
+        let found: Vec<(String, String)> = loopback_upstreams(&views)
+            .into_iter()
+            .map(|u| (u.instance, u.route_value))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("jellyfin/main".to_string(), "127.0.0.1".to_string()),
+                ("plex/main".to_string(), "localhost".to_string()),
+                ("plex/main".to_string(), "::1".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn the_key_keeps_two_providers_main_instances_apart() {

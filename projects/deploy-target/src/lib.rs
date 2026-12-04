@@ -250,6 +250,10 @@ pub struct WorkloadSpec {
     /// address is mandatory; see [`utils::publish::check_publish`].
     #[serde(default)]
     pub ports: Vec<String>,
+    /// Also publish every port on `127.0.0.1`, for same-host clients such as
+    /// a reverse proxy whose upstream is loopback.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loopback_publish: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
