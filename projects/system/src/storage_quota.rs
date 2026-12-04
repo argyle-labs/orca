@@ -3519,6 +3519,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn janitor_renotifies_when_the_plan_changes() {
+        let (_d, base) = tmp_base();
+        let (target, c) = over_budget_target(&base);
+        let last = Mutex::new(None);
+        let run = |c| janitor_pass(c, |c, dry| enforce_with(c, None, dry), &last);
+
+        assert!(run(c.clone()).await.unwrap().is_some());
+        write(&target.join("bench/deps/blob"), 64 * 1024);
+        assert!(run(c).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn janitor_empty_plan_resets_the_dedupe() {
+        let (_d, base) = tmp_base();
+        let (_target, c) = over_budget_target(&base);
+        let mut within_budget = c.clone();
+        within_budget.budgets[0].budget_bytes = u64::MAX;
+        let last = Mutex::new(None);
+        let run = |c| janitor_pass(c, |c, dry| enforce_with(c, None, dry), &last);
+
+        assert!(run(c.clone()).await.unwrap().is_some());
+        assert!(run(within_budget).await.unwrap().is_none());
+        assert!(run(c).await.unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn janitor_proposal_leaves_tombstones_and_expired_leases() {
+        let (_d, base) = tmp_base();
+        let root = base.join("tmpdir");
+        opted_in(&root);
+        let tomb = root.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
+        write(&tomb.join("file"), 1024);
+        let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
+        let (state_dir, leases) = own_store();
+        let expired = crate::storage_lease::Lease {
+            id: uuid::Uuid::now_v7(),
+            path: root.display().to_string(),
+            holder: "job".into(),
+            expires_unix: now_unix().unwrap() - 1,
+        };
+        std::fs::write(
+            state_dir.path().join("storage_leases.json"),
+            serde_json::to_vec(&[&expired]).unwrap(),
+        )
+        .unwrap();
+        let state = || EnforceState {
+            lock_dir: state_dir.path().to_path_buf(),
+            leases: leases.clone(),
+        };
+        let last = Mutex::new(None);
+
+        janitor_pass(
+            c,
+            |c, dry| super::enforce_with(c, None, dry, state()),
+            &last,
+        )
+        .await
+        .unwrap();
+        assert!(tomb.exists());
+        assert!(leases.expired().unwrap().contains(&expired));
+    }
+
+    #[test]
+    fn member_auto_apply_false_overrides_the_class() {
+        let class = QuotaConfig {
+            auto_apply: Some(true),
+            ..QuotaConfig::default()
+        };
+        let member = QuotaConfig {
+            auto_apply: Some(false),
+            ..QuotaConfig::default()
+        };
+        let layers = vec![
+            ("class:x".to_string(), class),
+            ("member:m".to_string(), member),
+        ];
+        assert!(!merge_layers(&layers).unwrap().auto_apply());
+    }
+
+    #[tokio::test]
     async fn turning_auto_apply_off_proposes_the_same_plan_again() {
         let (_d, base) = tmp_base();
         let (_target, c) = over_budget_target(&base);
