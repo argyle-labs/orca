@@ -3,9 +3,6 @@
 //! root.
 
 pub const POLKIT_RULE_PATH: &str = "/etc/polkit-1/rules.d/50-orca-power.rules";
-/// The one `.link` file the daemon may rewrite, pre-created and handed to the
-/// service user so it needs no write access to `/etc/systemd/network`.
-pub const WOL_LINK_PATH: &str = "/etc/systemd/network/50-orca-wol.link";
 
 /// The only binary on the host holding CAP_NET_ADMIN for orca: a file
 /// capability on `orca-wol`, runnable by root and the service user's group.
@@ -68,8 +65,6 @@ pub fn polkit_rule(user: &str) -> String {
     )
 }
 
-pub const WOL_LINK_PLACEHOLDER: &str = "# Managed by orca: written by system.power.arm when NetworkManager does not manage the link.\n";
-
 #[cfg(target_os = "linux")]
 pub fn install(user: &str) -> anyhow::Result<Vec<String>> {
     use anyhow::Context;
@@ -83,21 +78,6 @@ pub fn install(user: &str) -> anyhow::Result<Vec<String>> {
         std::fs::write(POLKIT_RULE_PATH, polkit_rule(user))
             .with_context(|| format!("write {POLKIT_RULE_PATH}"))?;
         granted.push(format!("polkit: {}", POLKIT_ACTIONS.join(", ")));
-    }
-
-    let link = Path::new(WOL_LINK_PATH);
-    if let Some(dir) = link.parent()
-        && dir.is_dir()
-    {
-        if !link.exists() {
-            std::fs::write(link, WOL_LINK_PLACEHOLDER)
-                .with_context(|| format!("write {WOL_LINK_PATH}"))?;
-        }
-        let uid = utils::user::uid_for_name(user)?
-            .with_context(|| format!("service user '{user}' does not exist"))?;
-        std::os::unix::fs::chown(link, Some(uid), None)
-            .with_context(|| format!("chown {WOL_LINK_PATH} to {user}"))?;
-        granted.push(format!("{user} owns {WOL_LINK_PATH}"));
     }
 
     if this_is_a_workstation() {

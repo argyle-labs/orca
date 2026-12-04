@@ -172,10 +172,11 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
     `org.freedesktop.login1.inhibit-block-sleep` and `inhibit-delay-sleep`
     (hold sleep off while orca works; announce sleep to the mesh). Every other
     action is left to the system's own policy.
-  - `/etc/systemd/network/50-orca-wol.link` is created once and handed to the
-    service user. It is the only `.link` file orca writes, used when
-    NetworkManager does not manage the link; orca gets no write access to
-    `/etc/systemd/network` itself.
+  - `/etc/systemd/network/50-orca-wol.link` stays root-owned. Only
+    `orca-wol persist` writes it, run as root through the one sudoers line
+    `<user> ALL=(root) NOPASSWD: /usr/local/libexec/orca-wol persist`. It reads
+    at most eight MACs from stdin, parses each, and renders a fixed template
+    whose only variable is `MACAddress=`, written atomically.
   - The daemon holds no capability. On a workstation (logind's `seat0` reports
     `CAN_GRAPHICAL=1`), `repair` installs `/usr/local/libexec/orca-wol` from
     the `orca-wol` shipped beside `orca`: owned `root:<service group>`, mode

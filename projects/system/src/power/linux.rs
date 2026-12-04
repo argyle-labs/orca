@@ -178,16 +178,27 @@ async fn arm_through_helper(iface: &str) -> Result<()> {
     Ok(())
 }
 
-/// Rewrites the one `.link` file the installer handed to the service user.
-fn persist_with_systemd_link(nics: &[Ethernet]) -> Result<()> {
-    let path = super::grants::WOL_LINK_PATH;
-    let macs = nics
+/// `orca-wol persist` runs as root through sudo and renders the root-owned
+/// `.link` file; the daemon only supplies the MACs.
+async fn persist_with_systemd_link(nics: &[Ethernet]) -> Result<()> {
+    let macs: Vec<&str> = nics
         .iter()
-        .map(|e| wol::parse_mac(&e.mac))
-        .collect::<Result<Vec<_>>>()?;
-    std::fs::write(path, wol::link_file(&macs)).with_context(|| {
-        format!("write {path} (run `sudo orca identity privilege repair` to create it)")
-    })
+        .take(wol::MAX_MACS)
+        .map(|e| e.mac.as_str())
+        .collect();
+    let out = utils::privileged::run(utils::privileged::PrivilegedCall::new(
+        [super::grants::WOL_HELPER_PATH, "persist"],
+        macs.join("\n"),
+        HELPER_TIMEOUT,
+    ))
+    .await?;
+    anyhow::ensure!(
+        out.success,
+        "orca-wol persist failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(())
 }
 
 #[async_trait::async_trait]
@@ -226,12 +237,12 @@ impl PowerProvider for LinuxPower {
                 report.live_error = Some(format!("{err:#}"));
             }
             let persisted = match nm_connection(&e.iface).await {
-                Ok(nm) => {
-                    persist_wake_on_lan(nm.as_ref().map(|c| c as &dyn NmConnection), || {
-                        persist_with_systemd_link(&targets)
-                    })
-                    .await
+                Ok(Some(nm)) => {
+                    persist_wake_on_lan(Some(&nm as &dyn NmConnection), || Ok(())).await
                 }
+                Ok(None) => persist_with_systemd_link(&targets)
+                    .await
+                    .map(|()| "systemd-link"),
                 Err(err) => Err(err),
             };
             match persisted {
