@@ -35,13 +35,55 @@ pub fn packet(mac: &Mac) -> Vec<u8> {
     out
 }
 
-pub fn destinations(lan_v4: &[String]) -> Vec<SocketAddrV4> {
+/// One of this host's own IPv4 networks, with its real netmask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalNet {
+    pub ip: Ipv4Addr,
+    pub netmask: Ipv4Addr,
+}
+
+impl LocalNet {
+    fn contains(&self, addr: Ipv4Addr) -> bool {
+        let mask = u32::from(self.netmask);
+        u32::from(self.ip) & mask == u32::from(addr) & mask
+    }
+
+    /// `None` for /31 and /32 links, which have no broadcast address.
+    fn broadcast(&self) -> Option<Ipv4Addr> {
+        let mask = u32::from(self.netmask);
+        (mask.count_ones() <= 30).then(|| Ipv4Addr::from(u32::from(self.ip) | !mask))
+    }
+}
+
+pub fn local_nets() -> Vec<LocalNet> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback())
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(v4) => Some(LocalNet {
+                ip: v4.ip,
+                netmask: v4.netmask,
+            }),
+            if_addrs::IfAddr::V6(_) => None,
+        })
+        .collect()
+}
+
+/// The limited broadcast, plus the directed broadcast of each of this host's
+/// networks that holds one of the target's addresses. A target on no local
+/// network gets no directed broadcast rather than a guessed one.
+pub fn destinations(lan_v4: &[String], local: &[LocalNet]) -> Vec<SocketAddrV4> {
     let mut out = vec![SocketAddrV4::new(Ipv4Addr::BROADCAST, WOL_PORT)];
     for addr in lan_v4.iter().filter_map(|a| a.parse::<Ipv4Addr>().ok()) {
-        let [a, b, c, _] = addr.octets();
-        let directed = SocketAddrV4::new(Ipv4Addr::new(a, b, c, 255), WOL_PORT);
-        if !out.contains(&directed) {
-            out.push(directed);
+        for net in local.iter().filter(|n| n.contains(addr)) {
+            let Some(broadcast) = net.broadcast() else {
+                continue;
+            };
+            let directed = SocketAddrV4::new(broadcast, WOL_PORT);
+            if !out.contains(&directed) {
+                out.push(directed);
+            }
         }
     }
     out
@@ -54,14 +96,18 @@ pub struct WakeSent {
     pub sent_to: Vec<String>,
 }
 
-pub fn send_wake(target: &WakeTarget, sender: &dyn PacketSender) -> Result<WakeSent> {
+pub fn send_wake(
+    target: &WakeTarget,
+    local: &[LocalNet],
+    sender: &dyn PacketSender,
+) -> Result<WakeSent> {
     let macs = target
         .macs
         .iter()
         .map(|m| parse_mac(m).map(|mac| (m.to_ascii_lowercase(), mac)))
         .collect::<Result<Vec<_>>>()?;
     anyhow::ensure!(!macs.is_empty(), "no wake MAC is recorded for this system");
-    let destinations = destinations(&target.lan_v4);
+    let destinations = destinations(&target.lan_v4, local);
     let mut sent = WakeSent::default();
     for (label, mac) in &macs {
         let packet = packet(mac);
@@ -113,11 +159,44 @@ mod tests {
         }
     }
 
+    fn net(ip: &str, mask: &str) -> LocalNet {
+        LocalNet {
+            ip: ip.parse().unwrap(),
+            netmask: mask.parse().unwrap(),
+        }
+    }
+
+    fn sent_to(lan_v4: &[&str], local: &[LocalNet]) -> Vec<String> {
+        let lan_v4: Vec<String> = lan_v4.iter().map(|a| (*a).to_string()).collect();
+        destinations(&lan_v4, local)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
     #[test]
-    fn it_broadcasts_on_port_nine_and_on_each_lan_slash_24() {
-        let to = destinations(&["10.0.0.9".into(), "10.0.0.20".into(), "nope".into()]);
-        let to: Vec<String> = to.iter().map(ToString::to_string).collect();
-        assert_eq!(to, ["255.255.255.255:9", "10.0.0.255:9"]);
+    fn the_directed_broadcast_follows_the_real_prefix() {
+        let slash_23 = [net("10.0.0.4", "255.255.254.0")];
+        assert_eq!(
+            sent_to(&["10.0.1.9", "10.0.0.20", "nope"], &slash_23),
+            ["255.255.255.255:9", "10.0.1.255:9"]
+        );
+        let slash_16 = [net("10.0.7.4", "255.255.0.0")];
+        assert_eq!(
+            sent_to(&["10.0.200.9"], &slash_16),
+            ["255.255.255.255:9", "10.0.255.255:9"]
+        );
+    }
+
+    #[test]
+    fn a_target_on_no_local_network_gets_only_the_limited_broadcast() {
+        let here = [net("10.0.0.4", "255.255.255.0")];
+        assert_eq!(sent_to(&["10.0.9.9"], &here), ["255.255.255.255:9"]);
+        let point_to_point = [net("10.0.0.4", "255.255.255.254")];
+        assert_eq!(
+            sent_to(&["10.0.0.5"], &point_to_point),
+            ["255.255.255.255:9"]
+        );
     }
 
     #[test]
@@ -127,7 +206,7 @@ mod tests {
             macs: vec!["aa:bb:cc:dd:ee:01".into(), "aa:bb:cc:dd:ee:02".into()],
             lan_v4: vec!["10.0.0.9".into()],
         };
-        let sent = send_wake(&target, &sender).unwrap();
+        let sent = send_wake(&target, &[net("10.0.0.4", "255.255.255.0")], &sender).unwrap();
         assert_eq!(sent.macs.len(), 2);
         let recorded = sender.0.lock().unwrap();
         assert_eq!(recorded.len(), 4);
@@ -141,7 +220,7 @@ mod tests {
     #[test]
     fn no_recorded_mac_sends_nothing() {
         let sender = Recorded::default();
-        assert!(send_wake(&WakeTarget::default(), &sender).is_err());
+        assert!(send_wake(&WakeTarget::default(), &[], &sender).is_err());
         assert!(sender.0.lock().unwrap().is_empty());
     }
 }

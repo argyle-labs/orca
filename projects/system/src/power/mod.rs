@@ -145,7 +145,11 @@ async fn system_power_wake(
         )
     })?;
     let sent = tokio::task::spawn_blocking(move || {
-        magic_packet::send_wake(&target, &magic_packet::UdpBroadcast)
+        magic_packet::send_wake(
+            &target,
+            &magic_packet::local_nets(),
+            &magic_packet::UdpBroadcast,
+        )
     })
     .await??;
     Ok(PowerWakeOutput { id, sent })

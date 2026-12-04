@@ -101,8 +101,8 @@ pub enum PowerState {
 pub struct WakeTarget {
     /// MACs of the member's interfaces armed for magic-packet wake.
     pub macs: Vec<String>,
-    /// Its LAN IPv4 addresses; a magic packet also goes to each one's /24
-    /// broadcast so it crosses hosts with several interfaces.
+    /// Its LAN IPv4 addresses. The waking member also broadcasts on each of
+    /// its own networks that holds one of them.
     pub lan_v4: Vec<String>,
 }
 
