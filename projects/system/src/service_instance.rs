@@ -155,6 +155,7 @@ async fn service_instance_list(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceDetailArgs {
+    /// Instance id or `<provider>/<instance>` name.
     #[arg(long)]
     pub name: String,
 }
@@ -172,9 +173,10 @@ async fn service_instance_detail(
     _ctx: &contract::ToolCtx,
 ) -> Result<ServiceInstanceDetailOutput> {
     let conn = db::open_default()?;
+    let key = args.name.trim();
     let endpoint = views(&conn)?
         .into_iter()
-        .find(|v| v.name == args.name)
+        .find(|v| v.id == key || v.name == key)
         .ok_or_else(|| {
             plugin_toolkit::runtime::missing_row_error("service.instance", &args.name)
         })?;

@@ -743,6 +743,15 @@ mod tests {
                 "https://ollama.lan:11434"
             );
             assert_eq!(detail["endpoint"]["id"], ep.instance_id.as_str());
+
+            let by_id = rt
+                .block_on(dispatch::dispatch(
+                    "service.instance.detail",
+                    serde_json::json!({"name": ep.instance_id}),
+                    &ctx,
+                ))
+                .unwrap();
+            assert_eq!(by_id["endpoint"]["name"], "ollama/main");
         });
     }
 }
