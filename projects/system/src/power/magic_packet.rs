@@ -10,7 +10,7 @@ const WOL_PORT: u16 = 9;
 const SYNC_STREAM: [u8; 6] = [0xFF; 6];
 const MAC_REPEATS: usize = 16;
 
-pub type Mac = [u8; 6];
+pub use wol::{Mac, parse_mac};
 
 pub trait PacketSender {
     fn send(&self, packet: &[u8], to: SocketAddrV4) -> std::io::Result<()>;
@@ -25,18 +25,6 @@ impl PacketSender for UdpBroadcast {
         socket.send_to(packet, to)?;
         Ok(())
     }
-}
-
-pub fn parse_mac(raw: &str) -> Result<Mac> {
-    let octets: Vec<&str> = raw.trim().split([':', '-']).collect();
-    anyhow::ensure!(octets.len() == 6, "`{raw}` is not a MAC address");
-    let mut mac = [0u8; 6];
-    for (slot, octet) in mac.iter_mut().zip(octets) {
-        *slot = u8::from_str_radix(octet, 16)
-            .with_context(|| format!("`{raw}` is not a MAC address"))?;
-    }
-    anyhow::ensure!(mac != [0; 6] && mac != [0xFF; 6], "`{raw}` cannot be woken");
-    Ok(mac)
 }
 
 pub fn packet(mac: &Mac) -> Vec<u8> {

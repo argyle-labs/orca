@@ -1,7 +1,6 @@
 //! The `host.power` seam: wake-on-LAN, suspend, and the sleep inhibitors that
 //! keep a member awake only while orca has work on it.
 
-pub mod ethtool;
 pub mod grants;
 pub mod idle;
 pub mod keep_awake;

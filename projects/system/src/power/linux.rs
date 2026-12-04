@@ -7,13 +7,12 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
-use super::ethtool;
 use super::provider::{
     ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, NmConnection, PowerProvider,
     networkmanager_persists, persist_wake_on_lan,
 };
+use wol::ethtool;
 
-const SYS_CLASS_NET: &str = "/sys/class/net";
 const NM_WIRED: &str = "802-3-ethernet";
 const NM_WAKE_ON_LAN: &str = "wake-on-lan";
 /// `NM_SETTINGS_UPDATE2_FLAG_TO_DISK`.
@@ -167,7 +166,11 @@ impl NmConnection for NmSettingsConnectionProxy<'static> {
 /// Rewrites the one `.link` file the installer handed to the service user.
 fn persist_with_systemd_link(nics: &[Ethernet]) -> Result<()> {
     let path = super::grants::WOL_LINK_PATH;
-    std::fs::write(path, super::provider::systemd_link_file(nics)).with_context(|| {
+    let macs = nics
+        .iter()
+        .map(|e| wol::parse_mac(&e.mac))
+        .collect::<Result<Vec<_>>>()?;
+    std::fs::write(path, wol::link_file(&macs)).with_context(|| {
         format!("write {path} (run `sudo orca identity privilege repair` to create it)")
     })
 }
@@ -176,7 +179,7 @@ fn persist_with_systemd_link(nics: &[Ethernet]) -> Result<()> {
 impl PowerProvider for LinuxPower {
     async fn wol(&self) -> Result<Vec<NicWol>> {
         blocking(|| {
-            super::provider::ethernet_interfaces(Path::new(SYS_CLASS_NET))
+            wol::wired_interfaces(Path::new(wol::SYS_CLASS_NET))
                 .iter()
                 .map(|e| Ok(nic_wol(e, ethtool::read_wol(&e.iface)?)))
                 .collect()
@@ -185,7 +188,7 @@ impl PowerProvider for LinuxPower {
     }
 
     async fn arm_wol(&self, iface: Option<&str>) -> Result<Vec<ArmReport>> {
-        let mut targets = super::provider::ethernet_interfaces(Path::new(SYS_CLASS_NET));
+        let mut targets = wol::wired_interfaces(Path::new(wol::SYS_CLASS_NET));
         if let Some(only) = iface {
             targets.retain(|e| e.iface == only);
             anyhow::ensure!(

@@ -1,0 +1,25 @@
+[package]
+name = "orca-wol"
+version.workspace = true
+publish = false
+edition.workspace = true
+
+[lib]
+name = "wol"
+path = "src/lib.rs"
+
+[[bin]]
+name = "orca-wol"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
