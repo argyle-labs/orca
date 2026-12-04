@@ -796,9 +796,21 @@ async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Resu
     forward_to_peer(&peer, name, args, ctx).await
 }
 
+/// Runs `verb` on system `system_id` over the mesh as the current caller. For
+/// core crates only: plugins reach other systems through the toolkit.
+#[cfg(feature = "in-process")]
+pub async fn run_on_system(
+    system_id: &str,
+    verb: &str,
+    args: Value,
+    ctx: &ToolCtx,
+) -> Result<Value> {
+    forward_to_peer(system_id, verb, args, ctx).await
+}
+
 /// Runs tool `name` on system `peer` over the mesh as the current caller — the
 /// path an explicit `peer` takes — and returns its output.
-pub async fn forward_to_peer(
+pub(crate) async fn forward_to_peer(
     peer: &str,
     name: &str,
     mut args: Value,

@@ -221,7 +221,7 @@ async fn on_origin<T: serde::de::DeserializeOwned>(
     verb: &str,
     args: &impl Serialize,
 ) -> Result<T> {
-    let out = dispatch::forward_to_peer(origin, verb, serde_json::to_value(args)?, ctx)
+    let out = dispatch::run_on_system(origin, verb, serde_json::to_value(args)?, ctx)
         .await
         .map_err(|e| {
             anyhow!("could not apply {verb} on the endpoint's origin system {origin}; nothing was changed here: {e:#}")
