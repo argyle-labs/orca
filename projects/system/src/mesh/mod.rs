@@ -2318,6 +2318,7 @@ pub(crate) mod listener;
 pub mod mdns;
 pub mod mesh_listener;
 pub mod peer_info;
+pub mod power_state;
 pub mod refusal;
 pub mod roster_sync;
 pub mod route_health;

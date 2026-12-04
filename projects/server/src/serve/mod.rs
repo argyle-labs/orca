@@ -997,6 +997,11 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // removed sync puller / fleet replicator / detail+update probes).
     system::mesh::host_status_writer::spawn_local_writer();
     system::mesh::host_status_sweep::spawn();
+    match system::mesh::power_state::restore() {
+        Ok(n) if n > 0 => tracing::info!("[mesh] {n} system(s) still asleep; not contacting them"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("[mesh] restore asleep systems: {e:#}"),
+    }
     system::maintenance::spawn_periodic();
     system::storage_quota::spawn_periodic();
     spawn_mesh_runtime(pki_dir).await;

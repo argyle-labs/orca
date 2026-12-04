@@ -176,6 +176,8 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
         }
     }
 
+    crate::mesh::power_state::observe_inbound(peer_cn, &method);
+
     match method.as_str() {
         MESH_PING_METHOD => {
             let result = MeshPingResult {
@@ -246,6 +248,12 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
             Ok(()) => Response::ok(id, Value::Null),
             Err(e) => Response::err(id, peer_facing_error(&method, &e)),
         },
+        crate::mesh::power_state::MESH_POWER_STATE_METHOD => {
+            match handle_power_state(peer_cn, request) {
+                Ok(()) => Response::ok(id, Value::Null),
+                Err(e) => Response::err(id, peer_facing_error(&method, &e)),
+            }
+        }
         MESH_PEER_LEAVING_METHOD => match handle_peer_leaving(peer_cn) {
             Ok(()) => Response::ok(id, Value::Null),
             Err(e) => Response::err(id, peer_facing_error(&method, &e)),
@@ -356,6 +364,15 @@ fn drop_ca_keys_if_demoted(pki: &std::path::Path, secure: bool, method: &str) ->
         refuse!("{method} refused: this member was demoted while the CA key arrived");
     }
     Ok(())
+}
+
+/// Handle `mesh/power-state`: the calling peer announcing its own sleep or wake.
+fn handle_power_state(peer_cn: &str, request: Request) -> Result<()> {
+    let params: crate::mesh::power_state::PowerStateParams = match request.params {
+        Some(v) => serde_json::from_value(v).context("parse mesh/power-state params")?,
+        None => refuse!("mesh/power-state requires params"),
+    };
+    crate::mesh::power_state::apply_announcement(peer_cn, &params)
 }
 
 fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
