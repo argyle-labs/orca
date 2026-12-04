@@ -1004,6 +1004,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     system::maintenance::spawn_periodic();
     system::storage_quota::spawn_periodic();
+    system::power::idle::spawn();
     spawn_mesh_runtime(pki_dir).await;
     spawn_scheduler_runtime();
     // Migration: the version-pin feature was removed (hosts always track
