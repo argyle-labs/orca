@@ -46,6 +46,11 @@ const LAN_SUFFIXES: &[&str] = &[".lan", ".local", ".internal", ".home.arpa", ".t
 /// single-label name, or a `.lan`/`.local`/`.internal`/`.home.arpa`/`.ts.net`
 /// name. Credentials, query strings and fragments are refused everywhere:
 /// tokens belong in the secret store.
+///
+/// LAN names are trusted by name, not by the address they resolve to: a
+/// `.ts.net` name may be a Funnel host on the public internet, and a
+/// single-label or `.internal` name resolves through the caller's search
+/// domain, so plain http to one is only as private as that DNS.
 pub fn validate_url(raw: &str) -> Result<String> {
     let url = url::Url::parse(raw.trim()).map_err(|e| anyhow!("invalid endpoint url: {e}"))?;
     let host = url
@@ -66,14 +71,24 @@ pub fn validate_url(raw: &str) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-/// True when `url` points at the loopback of whichever system calls it.
+/// True when `url` points at whichever system calls it. The unspecified
+/// address counts: connecting to it reaches the caller itself.
 pub fn is_loopback(url: &str) -> bool {
     match url::Url::parse(url).ok().as_ref().and_then(url::Url::host) {
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(url::Host::Domain(d)) => d == "localhost",
+        Some(url::Host::Ipv4(ip)) => is_self_v4(ip),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(is_self_v4)
+        }
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.');
+            d == "localhost" || d.ends_with(".localhost")
+        }
         None => false,
     }
+}
+
+fn is_self_v4(ip: Ipv4Addr) -> bool {
+    ip.is_loopback() || ip.is_unspecified()
 }
 
 fn is_private_host(host: &url::Host<&str>) -> bool {
@@ -517,6 +532,32 @@ mod tests {
         assert!(is_loopback("http://localhost:1234"));
         assert!(is_loopback("http://[::1]:1"));
         assert!(!is_loopback("http://10.0.10.20:1234"));
+    }
+
+    #[test]
+    fn a_trailing_dot_still_names_localhost() {
+        assert!(is_loopback("http://localhost.:1234"));
+        assert!(is_loopback("http://app.localhost.:1234"));
+    }
+
+    #[test]
+    fn any_localhost_subdomain_is_loopback() {
+        assert!(is_loopback("http://ollama.localhost:11434"));
+        assert!(!is_loopback("http://localhost.example.com"));
+        assert!(!is_loopback("http://notlocalhost"));
+    }
+
+    #[test]
+    fn the_unspecified_address_reaches_the_caller() {
+        assert!(is_loopback("http://0.0.0.0:8080"));
+        assert!(is_loopback("http://[::]:8080"));
+    }
+
+    #[test]
+    fn a_v4_mapped_v6_address_is_judged_as_its_v4() {
+        assert!(is_loopback("http://[::ffff:127.0.0.1]:1"));
+        assert!(is_loopback("http://[::ffff:0.0.0.0]:1"));
+        assert!(!is_loopback("http://[::ffff:10.0.0.5]:1"));
         assert!(!is_loopback("https://llm.example.com"));
     }
 
