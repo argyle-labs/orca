@@ -11,6 +11,7 @@
 //! a report** — `.runner` holds a live credential next to the fields worth
 //! surfacing, so the parse takes only what it needs.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -19,6 +20,15 @@ use serde::{Deserialize, Serialize};
 
 /// Where act_runner keeps its registration and config.
 pub const DEFAULT_CONFIG_DIR: &str = "/etc/act_runner";
+
+/// Where the macOS host runner keeps its registration, under orca's home
+/// (`$ORCA_HOME`). Nothing in this repo creates it; the operator registers it there.
+pub const MACOS_CONFIG_DIR: &str = "ci-runner-macos";
+
+/// Slot root of the shared `mint-cargo-slot` action (`root=` in its `slot.sh`),
+/// under the runner user's home; slots sit at `<root>/<scope>/<target>/s<k>`.
+/// Only macOS hosts run that action.
+pub const MACOS_SLOT_SUBPATH: &str = "Library/Caches/orca-ci/target";
 
 /// act_runner's built-in cache directory when `cache.dir` is unset — the exact
 /// path whose absence caused the outage.
@@ -79,9 +89,29 @@ struct CacheSection {
 }
 
 #[derive(Deserialize, Default)]
+struct WorkdirSection {
+    #[serde(default)]
+    workdir_parent: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct RunnerSection {
+    #[serde(default)]
+    envs: HashMap<String, String>,
+    #[serde(default)]
+    env_file: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
 struct ConfigFile {
     #[serde(default)]
+    runner: RunnerSection,
+    #[serde(default)]
     cache: CacheSection,
+    #[serde(default)]
+    container: WorkdirSection,
+    #[serde(default)]
+    host: WorkdirSection,
 }
 
 /// Where this runner's cache lives, or `None` when caching is off.
@@ -105,6 +135,92 @@ pub fn cache_dir(config_yaml: &str, runner_home: Option<&Path>) -> Result<Option
         // unknown path; guessing one would invent a finding.
         _ => runner_home.map(|h| h.join(DEFAULT_CACHE_SUBPATH)),
     })
+}
+
+/// Directories this runner owns per its config: the cache dir and the
+/// `container`/`host` workdir parents. Only absolute paths are returned.
+pub fn owned_dirs(config_yaml: &str, runner_home: Option<&Path>) -> Vec<PathBuf> {
+    let cfg: ConfigFile = if config_yaml.trim().is_empty() {
+        ConfigFile::default()
+    } else {
+        match utils::yaml::from_str(config_yaml) {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        }
+    };
+    let workdirs = [cfg.container.workdir_parent, cfg.host.workdir_parent]
+        .into_iter()
+        .flatten()
+        .map(|d| PathBuf::from(d.trim()));
+    cache_dir(config_yaml, runner_home)
+        .ok()
+        .flatten()
+        .into_iter()
+        .chain(workdirs)
+        .filter(|d| d.is_absolute())
+        .collect()
+}
+
+/// Environment act_runner hands its jobs: `runner.env_file` (relative to
+/// `config_dir`), overridden by `runner.envs`.
+pub fn job_env(config_yaml: &str, config_dir: &Path) -> HashMap<String, String> {
+    let Ok(cfg) = utils::yaml::from_str::<ConfigFile>(config_yaml) else {
+        return HashMap::new();
+    };
+    let mut env = HashMap::new();
+    if let Some(f) = cfg
+        .runner
+        .env_file
+        .as_deref()
+        .filter(|f| !f.trim().is_empty())
+        && let Ok(raw) = std::fs::read_to_string(config_dir.join(f.trim()))
+    {
+        for line in raw.lines().map(str::trim) {
+            if line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                env.insert(k.trim().to_string(), v.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    env.extend(cfg.runner.envs);
+    env
+}
+
+/// Local sccache dir the CI actions use: `SCCACHE_LOCAL_DIR` (what
+/// `rust-setup` and `mint-cargo-slot` export as `SCCACHE_DIR`), else
+/// `SCCACHE_DIR`, else sccache's platform default under the runner's home.
+pub fn sccache_dir(env: &HashMap<String, String>, runner_home: Option<&Path>) -> Option<PathBuf> {
+    ["SCCACHE_LOCAL_DIR", "SCCACHE_DIR"]
+        .iter()
+        .filter_map(|k| env.get(*k))
+        .map(|v| PathBuf::from(v.trim()))
+        .find(|p| p.is_absolute())
+        .or_else(|| {
+            let sub = if cfg!(target_os = "macos") {
+                "Library/Caches/Mozilla.sccache"
+            } else {
+                ".cache/sccache"
+            };
+            runner_home.map(|h| h.join(sub))
+        })
+}
+
+/// `mint-cargo-slot`'s slot root for a runner whose home is `runner_home`.
+pub fn slot_root(runner_home: Option<&Path>) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        runner_home.map(|h| h.join(MACOS_SLOT_SUBPATH))
+    } else {
+        None
+    }
+}
+
+/// Config dirs a registered runner on this host may live in.
+pub fn config_dirs(orca_home: Option<&Path>) -> Vec<PathBuf> {
+    std::iter::once(PathBuf::from(DEFAULT_CONFIG_DIR))
+        .chain(orca_home.map(|h| h.join(MACOS_CONFIG_DIR)))
+        .collect()
 }
 
 /// State of the cache directory — the signal that was missing.
@@ -176,6 +292,14 @@ pub fn runner_home() -> Option<PathBuf> {
 #[cfg(not(target_os = "linux"))]
 pub fn runner_home() -> Option<PathBuf> {
     None
+}
+
+/// Whether a registered runner lives on this host, in the system config dir or
+/// the macOS one under `orca_home`.
+pub fn is_installed(orca_home: Option<&Path>) -> bool {
+    config_dirs(orca_home)
+        .iter()
+        .any(|d| d.join(".runner").is_file())
 }
 
 /// Everything orca can say about this host's runner.
@@ -371,5 +495,55 @@ mod tests {
         let health = local_runner(tmp.path(), Some(tmp.path())).unwrap().unwrap();
         assert_eq!(health.cache, CacheHealth::Missing);
         assert!(health.cache_dir.unwrap().ends_with(".cache/actcache"));
+    }
+
+    #[test]
+    fn is_installed_finds_the_macos_registration_under_orca_home() {
+        let orca_home = tempfile::tempdir().unwrap();
+        assert!(
+            !is_installed(Some(orca_home.path()))
+                || Path::new(DEFAULT_CONFIG_DIR).join(".runner").is_file()
+        );
+        let dir = orca_home.path().join(MACOS_CONFIG_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".runner"), "{}").unwrap();
+        assert!(is_installed(Some(orca_home.path())));
+        assert!(config_dirs(Some(orca_home.path())).contains(&dir));
+    }
+
+    #[test]
+    fn sccache_dir_follows_the_runner_env_then_the_platform_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".env"),
+            "# c\nSCCACHE_DIR=/from/file\nOTHER=x\n",
+        )
+        .unwrap();
+        let cfg = "runner:\n  env_file: .env\n  envs:\n    SCCACHE_LOCAL_DIR: /srv/sccache\n";
+        let env = job_env(cfg, tmp.path());
+        assert_eq!(
+            env.get("SCCACHE_DIR").map(String::as_str),
+            Some("/from/file")
+        );
+        let home = Path::new("/home/r");
+        assert_eq!(
+            sccache_dir(&env, Some(home)),
+            Some(PathBuf::from("/srv/sccache"))
+        );
+
+        let env = job_env("runner:\n  env_file: .env\n", tmp.path());
+        assert_eq!(
+            sccache_dir(&env, Some(home)),
+            Some(PathBuf::from("/from/file"))
+        );
+
+        let rel = HashMap::from([("SCCACHE_LOCAL_DIR".to_string(), "rel".to_string())]);
+        let want = if cfg!(target_os = "macos") {
+            home.join("Library/Caches/Mozilla.sccache")
+        } else {
+            home.join(".cache/sccache")
+        };
+        assert_eq!(sccache_dir(&rel, Some(home)), Some(want));
+        assert_eq!(sccache_dir(&HashMap::new(), None), None);
     }
 }

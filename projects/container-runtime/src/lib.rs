@@ -331,6 +331,20 @@ pub struct ContainerExecOutput {
     pub stderr: String,
 }
 
+/// Result of [`RuntimeAdapter::prune_build_cache`] and
+/// [`RuntimeAdapter::prune_dangling_images`]: bytes reclaimed (or that
+/// would be, on a dry run) and the runtime-native ids of the entries removed
+/// or planned.
+#[derive::snake_aliases]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneReport {
+    pub reclaimed_bytes: u64,
+    pub items: Vec<String>,
+}
+
 /// Previous name of [`ContainerExecOutput`], kept until every out-of-tree plugin
 /// has been rebuilt against the new name.
 pub type ExecOutput = ContainerExecOutput;
@@ -383,6 +397,37 @@ pub trait RuntimeAdapter: Send + Sync {
     ) -> Result<ContainerExecOutput, AdapterError> {
         Err(AdapterError::Refused(
             "exec not supported by this runtime adapter".into(),
+        ))
+    }
+
+    /// True when [`RuntimeAdapter::prune_build_cache`] is implemented.
+    fn supports_build_cache_prune(&self) -> bool {
+        false
+    }
+
+    /// Shrink the runtime's image build cache to at most `keep_bytes`. With
+    /// `dry_run`, report what would be removed and remove nothing.
+    async fn prune_build_cache(
+        &self,
+        _keep_bytes: u64,
+        _dry_run: bool,
+    ) -> Result<PruneReport, AdapterError> {
+        Err(AdapterError::Refused(
+            "build-cache prune not supported by this runtime adapter".into(),
+        ))
+    }
+
+    /// True when [`RuntimeAdapter::prune_dangling_images`] is implemented.
+    fn supports_dangling_image_prune(&self) -> bool {
+        false
+    }
+
+    /// Remove dangling (untagged, unreferenced) images. Must never remove
+    /// tagged images, images used by any container (running or stopped), or
+    /// volumes. With `dry_run`, report what would be removed and remove nothing.
+    async fn prune_dangling_images(&self, _dry_run: bool) -> Result<PruneReport, AdapterError> {
+        Err(AdapterError::Refused(
+            "dangling-image prune not supported by this runtime adapter".into(),
         ))
     }
 
@@ -540,6 +585,14 @@ pub struct HostObservation {
 /// declare it can attempt in-place wedge recovery.
 pub const CAP_WEDGE_RECOVER: &str = "wedge_recover";
 
+/// Capability string a `container_runtime` backend sets in its `BackendDef` to
+/// declare it implements the `prune_build_cache` op.
+pub const CAP_BUILD_CACHE_PRUNE: &str = "build_cache_prune";
+
+/// Capability string a `container_runtime` backend sets in its `BackendDef` to
+/// declare it implements the `prune_dangling_images` op.
+pub const CAP_DANGLING_IMAGE_PRUNE: &str = "dangling_image_prune";
+
 // ── Wire arg shapes (the designated FFI dispatch seam) ───────────────────────
 
 #[derive(Serialize, Deserialize)]
@@ -558,6 +611,17 @@ pub struct ExecArg {
     pub id: String,
     pub cmd: Vec<String>,
     pub stdin: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PruneBuildCacheArg {
+    pub keep_bytes: u64,
+    pub dry_run: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PruneDanglingImagesArg {
+    pub dry_run: bool,
 }
 
 // ── Plugin-side dispatch ──────────────────────────────────────────────────────
@@ -637,6 +701,22 @@ pub async fn dispatch_op(
             let a: ExecArg = dec(op, args)?;
             adapter
                 .exec(&a.id, &a.cmd, a.stdin)
+                .await
+                .map_err(|e| enc_err(&e))
+                .and_then(|v| enc(&v))
+        }
+        "prune_build_cache" => {
+            let a: PruneBuildCacheArg = dec(op, args)?;
+            adapter
+                .prune_build_cache(a.keep_bytes, a.dry_run)
+                .await
+                .map_err(|e| enc_err(&e))
+                .and_then(|v| enc(&v))
+        }
+        "prune_dangling_images" => {
+            let a: PruneDanglingImagesArg = dec(op, args)?;
+            adapter
+                .prune_dangling_images(a.dry_run)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|v| enc(&v))
