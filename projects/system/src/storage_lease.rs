@@ -224,7 +224,7 @@ impl std::fmt::Display for LoadError {
                 path.display()
             ),
             Self::Io { path, error } => {
-                write!(f, "lease file unreadable: {}: {error}", path.display())
+                write!(f, "cannot read lease file {}: {error}", path.display())
             }
         }
     }
@@ -404,7 +404,10 @@ async fn storage_lock_list(
 ) -> anyhow::Result<StorageLockListOutput> {
     tokio::task::spawn_blocking(|| {
         let leases = LeaseStore::local()?.load()?;
-        let janitor_roots = crate::storage_quota::janitor_roots().unwrap_or_default();
+        let janitor_roots = crate::storage_quota::janitor_roots().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "storage quota config failed to load; lock list cannot mark janitor roots");
+            Vec::new()
+        });
         Ok(listing(leases, now_unix()?, &janitor_roots))
     })
     .await?

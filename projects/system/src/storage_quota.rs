@@ -786,7 +786,7 @@ fn scan(
         });
     }
 
-    out.janitor_roots = janitor_roots_of(cfg, home);
+    out.janitor_roots = janitor_roots_of(cfg, &bases, home);
     let leases = locks.map(|l| l.snapshot(&out.janitor_roots));
     let next = AtomicUsize::new(0);
     let seen_inodes = Mutex::new(HashSet::new());
@@ -2713,11 +2713,10 @@ pub(crate) fn max_lease_secs() -> anyhow::Result<u64> {
 /// Bases and the roots of classes the janitor evicts from. A lease at or
 /// above one would switch the janitor off; a root it never evicts from (a VM
 /// disk image) can be leased.
-fn janitor_roots_of(cfg: &QuotaConfig, home: Option<&Path>) -> Vec<PathBuf> {
-    let (bases, _) = resolve_bases(&cfg.bases, home);
-    let mut roots = bases.clone();
+fn janitor_roots_of(cfg: &QuotaConfig, bases: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = bases.to_vec();
     for b in cfg.budgets.iter().filter(|b| b.class.rebuildable()) {
-        roots.extend(resolve_roots(b.class, &b.roots, &bases, home).0);
+        roots.extend(resolve_roots(b.class, &b.roots, bases, home).0);
     }
     roots
 }
@@ -2726,7 +2725,9 @@ pub(crate) fn janitor_roots() -> anyhow::Result<Vec<PathBuf>> {
     let Some(loaded) = load_config()?.0 else {
         return Ok(Vec::new());
     };
-    Ok(janitor_roots_of(&loaded.config, home_dir().as_deref()))
+    let home = home_dir();
+    let (bases, _) = resolve_bases(&loaded.config.bases, home.as_deref());
+    Ok(janitor_roots_of(&loaded.config, &bases, home.as_deref()))
 }
 
 async fn janitor_tick() -> anyhow::Result<()> {
@@ -2769,7 +2770,7 @@ mod tests {
         max_units: u32::MAX,
     };
 
-    fn scan_ignoring_leases(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
+    fn scan_with_no_leases(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
         let (_state, leases) = own_store();
         scan_honouring(cfg, home, probe_locks.then_some(&leases))
     }
@@ -3006,7 +3007,7 @@ mod tests {
             u64::MAX,
             vec![format!("{}/*/target", base.display())],
         );
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let r = report(&c, Vec::new(), Vec::new(), &s);
         assert_eq!(r.classes.len(), 1);
         assert_eq!(s.units.len(), 3);
@@ -3024,11 +3025,11 @@ mod tests {
             0,
             vec![target.display().to_string()],
         );
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let one = s.units[0].bytes;
         let mut c2 = c.clone();
         c2.budgets[0].budget_bytes = one * 2;
-        let s2 = scan_ignoring_leases(&c2, None, true);
+        let s2 = scan_with_no_leases(&c2, None, true);
         let ev = apply(
             &s2,
             &plan_evictions(&s2, OPEN, 0).evict,
@@ -3055,7 +3056,7 @@ mod tests {
             0,
             vec![target.display().to_string()],
         );
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 0).evict;
         let ev = apply(&s, &plan, &HashMap::new(), true);
         assert!(ev.iter().all(|e| e.outcome == EvictionOutcome::Planned));
@@ -3191,7 +3192,11 @@ mod tests {
             0,
             vec![disk.display().to_string()],
         );
-        crate::storage_lease::refuse_covering(&disk, &janitor_roots_of(&c, None)).unwrap();
+        crate::storage_lease::refuse_covering(
+            &disk,
+            &janitor_roots_of(&c, &resolve_bases(&c.bases, None).0, None),
+        )
+        .unwrap();
         let (_state, leases) = own_store();
         leases.grant(&disk, "test", 60, 60).unwrap();
         let leased = scan_honouring(&c, None, Some(&leases));
@@ -3209,7 +3214,7 @@ mod tests {
             0,
             vec![base.join("vm/disk.img").display().to_string()],
         );
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         assert!(report(&c, Vec::new(), Vec::new(), &s).classes[0].over_budget);
         assert!(
             plan_evictions(
@@ -3272,7 +3277,7 @@ mod tests {
             }],
             ..QuotaConfig::default()
         };
-        let s = scan_ignoring_leases(&c, Some(&home), true);
+        let s = scan_with_no_leases(&c, Some(&home), true);
         assert_eq!(s.refused_bases.len(), 5);
         assert!(s.classes[0].roots.is_empty());
         assert_eq!(
@@ -3421,7 +3426,7 @@ mod tests {
             ..legacy_runner_cache_layer(&dir.display().to_string(), 0)
         };
         assert_eq!(
-            names_of(&scan_ignoring_leases(&c, None, false)),
+            names_of(&scan_with_no_leases(&c, None, false)),
             vec!["01", "02"]
         );
         enforce_with(c, None, false).await.unwrap();
@@ -3450,7 +3455,7 @@ mod tests {
             ..legacy_runner_cache_layer(&dir.display().to_string(), 0)
         };
         assert_eq!(
-            names_of(&scan_ignoring_leases(&c, None, false)),
+            names_of(&scan_with_no_leases(&c, None, false)),
             vec!["0a", "stale"]
         );
         enforce_with(c, None, false).await.unwrap();
@@ -3530,7 +3535,7 @@ mod tests {
         );
         let holder = File::open(&lock_path).unwrap();
         holder.lock().unwrap();
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let ev = apply(
             &s,
             &plan_evictions(&s, OPEN, 0).evict,
@@ -3540,7 +3545,7 @@ mod tests {
         assert_eq!(names(&ev), vec!["prepush", "debug"]);
         assert!(target.join("release").exists());
         assert!(
-            !scan_ignoring_leases(&c, None, false)
+            !scan_with_no_leases(&c, None, false)
                 .units
                 .iter()
                 .any(|u| u.locked)
@@ -3561,7 +3566,7 @@ mod tests {
             0,
             vec![root.display().to_string()],
         );
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 0).evict;
         let holder = File::open(root.join("slot1/.lock")).unwrap();
         holder.lock().unwrap();
@@ -3584,12 +3589,12 @@ mod tests {
             0,
             vec![root.display().to_string()],
         );
-        let unlocked = scan_ignoring_leases(&c, None, true);
+        let unlocked = scan_with_no_leases(&c, None, true);
         let plan = plan_evictions(&unlocked, OPEN, 0).evict;
         let holder = File::open(&lock).unwrap();
         holder.lock().unwrap();
         assert!(
-            scan_ignoring_leases(&c, None, true)
+            scan_with_no_leases(&c, None, true)
                 .units
                 .iter()
                 .all(|u| u.locked)
@@ -3640,7 +3645,7 @@ mod tests {
         std::os::unix::fs::symlink(base.join("keep"), root.join("link")).unwrap();
         std::os::unix::fs::symlink(base.join("keep"), root.join("old/inner")).unwrap();
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let ev = apply(
             &s,
             &plan_evictions(&s, OPEN, 0).evict,
@@ -3661,7 +3666,7 @@ mod tests {
         opted_in(&root);
         write(&root.join("old/file"), 1024);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 0).evict;
 
         std::fs::rename(&root, base.join("moved")).unwrap();
@@ -3685,7 +3690,7 @@ mod tests {
         opted_in(&root);
         write(&root.join("old/file"), 1024);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 0).evict;
         std::fs::remove_dir_all(root.join("old")).unwrap();
         std::os::unix::fs::symlink(base.join("elsewhere"), root.join("old")).unwrap();
@@ -3703,7 +3708,7 @@ mod tests {
         write(&root.join("old/file"), 1024);
         set_mtime(&root.join("old"), 1_000);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         std::fs::remove_dir_all(root.join("old")).unwrap();
         write(&root.join("old/new"), 10);
         let ev = apply(&s, &[0], &HashMap::from([(0, 2_000)]), false);
@@ -3719,7 +3724,7 @@ mod tests {
         set_mtime(&root.join("old/sub"), 1_000);
         set_mtime(&root.join("old"), 1_000);
         let c = cfg(base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         assert_eq!(s.units[0].newest_unix, 1_000);
         (root, s)
     }
@@ -3808,10 +3813,7 @@ mod tests {
             u64::MAX,
             vec![root.display().to_string()],
         );
-        assert_eq!(
-            names_of(&scan_ignoring_leases(&c, None, true)),
-            vec!["keep"]
-        );
+        assert_eq!(names_of(&scan_with_no_leases(&c, None, true)), vec!["keep"]);
         let dry = enforce_with(c.clone(), None, true).await.unwrap();
         assert!(dry.evictions.is_empty());
         assert!(tomb.exists());
@@ -3836,7 +3838,7 @@ mod tests {
             u64::MAX,
             vec![root.display().to_string()],
         );
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let elsewhere = base.join("elsewhere");
         let tomb = elsewhere.join(format!("{TOMBSTONE_PREFIX}{}", uuid::Uuid::new_v4()));
         write(&tomb.join("file"), 1024);
@@ -3864,7 +3866,7 @@ mod tests {
             vec![root.display().to_string()],
         );
         assert_eq!(
-            names_of(&scan_ignoring_leases(&c, None, true)),
+            names_of(&scan_with_no_leases(&c, None, true)),
             vec![format!("{TOMBSTONE_PREFIX}notes")]
         );
         enforce_with(c, None, false).await.unwrap();
@@ -3976,7 +3978,7 @@ mod tests {
         deep_tree(&root.join("deep"), 520);
         deep_tree(&root.join("ok"), 60);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let ev = apply(
             &s,
             &plan_evictions(&s, OPEN, 0).evict,
@@ -4017,7 +4019,7 @@ mod tests {
             0,
             vec![target.display().to_string()],
         );
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         assert!(s.units.iter().all(|u| !u.locked));
         let ev = apply(
             &s,
@@ -4041,7 +4043,7 @@ mod tests {
         write(&root.join("item/a"), 64 * 1024);
         write(&root.join("item/z/f"), 10);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         fd_remove::FAIL_UNLINK.with(|f| *f.borrow_mut() = Some(c"f".to_owned()));
         let ev = apply(
             &s,
@@ -4119,7 +4121,7 @@ mod tests {
             vec![target.display().to_string()],
         );
         c.budgets[0].max_age_secs = Some(1_000);
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 3_500);
         let ev = apply(&s, &plan.evict, &plan.used_after, true);
         assert_eq!(names(&ev), vec!["release", "prepush"]);
@@ -4150,7 +4152,7 @@ mod tests {
         c.budgets[0].max_age_secs = Some(1);
         let holder = File::open(&lock_path).unwrap();
         holder.lock().unwrap();
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 10_000);
         let ev = apply(&s, &plan.evict, &plan.used_after, false);
         assert_eq!(names(&ev), vec!["prepush", "debug"]);
@@ -4177,7 +4179,7 @@ mod tests {
             vec![root.display().to_string()],
         );
         c.budgets[0].max_age_secs = Some(1);
-        let s = scan_ignoring_leases(&c, None, true);
+        let s = scan_with_no_leases(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 10_000);
         let ev = apply(&s, &plan.evict, &plan.used_after, false);
         assert_eq!(names(&ev), vec!["0"]);
@@ -4199,7 +4201,7 @@ mod tests {
                 base.join("other").display().to_string(),
             ],
         );
-        let s = scan_ignoring_leases(&c, None, false);
+        let s = scan_with_no_leases(&c, None, false);
         assert_eq!(s.classes[0].roots, vec![base.join("sccache")]);
         assert_eq!(s.classes[0].refused.len(), 1);
     }
@@ -4211,7 +4213,7 @@ mod tests {
             0,
             vec![root.display().to_string()],
         );
-        let s = scan_ignoring_leases(&c, None, false);
+        let s = scan_with_no_leases(&c, None, false);
         (s.classes[0].roots.clone(), s.classes[0].refused.len())
     }
 
