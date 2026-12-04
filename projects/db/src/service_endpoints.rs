@@ -363,6 +363,38 @@ mod tests {
     }
 
     #[test]
+    fn a_local_edit_beats_a_peer_clock_running_ahead_within_skew() {
+        let here = crate::testing::test_conn();
+        let theirs = ServiceEndpointRow {
+            origin_system_id: "sys-peer".into(),
+            ..row(&utils::id::new(), "inst-a")
+        };
+        let mut bundle = serde_json::json!([{
+            "id": theirs.id,
+            "instance_id": theirs.instance_id,
+            "url": theirs.url,
+            "protocol": theirs.protocol,
+            "tags": serde_json::to_string(&theirs.tags).unwrap(),
+            "label": theirs.label,
+            "updated_at": utils::time::now_millis_since_epoch() + 60_000,
+            "deleted_at": null,
+            "origin_system_id": theirs.origin_system_id,
+        }]);
+        assert_eq!(merge_from(&here, "sys-peer", bundle.clone()), 1);
+
+        let relabelled = ServiceEndpointRow {
+            label: Some("ours".into()),
+            ..theirs.clone()
+        };
+        upsert(&here, &relabelled).unwrap();
+        assert_eq!(merge_from(&here, "sys-peer", bundle.clone()), 0);
+        assert_eq!(get(&here, &theirs.id).unwrap(), Some(relabelled));
+
+        bundle[0]["label"] = "late".into();
+        assert_eq!(merge_from(&here, "sys-peer", bundle), 0);
+    }
+
+    #[test]
     fn a_peer_row_with_an_invalid_url_is_rejected() {
         let here = crate::testing::test_conn();
         let mut bundle = export(&{
