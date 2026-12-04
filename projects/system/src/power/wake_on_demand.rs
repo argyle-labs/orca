@@ -327,7 +327,7 @@ mod tests {
             params: LeaseParams,
         ) -> BoxFuture<'a, Result<()>> {
             self.leases.lock().unwrap().push(params.clone());
-            let applied = keep_awake::apply_lease(&self.caller_id, &params);
+            let applied = keep_awake::apply_lease(&self.caller_id, &params, &["model".into()]);
             async move { applied }.boxed()
         }
         fn address(&self, _peer_id: &str) -> Result<String> {

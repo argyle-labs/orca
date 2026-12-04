@@ -389,7 +389,8 @@ fn handle_keep_awake(peer_cn: &str, request: Request) -> Result<()> {
         Some(v) => serde_json::from_value(v).context("parse mesh/keep-awake params")?,
         None => refuse!("mesh/keep-awake requires params"),
     };
-    crate::power::keep_awake::apply_lease(peer_cn, &params)
+    let policy = crate::power::policy::resolve()?;
+    crate::power::keep_awake::apply_lease(peer_cn, &params, policy.config.wake_for())
 }
 
 fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
