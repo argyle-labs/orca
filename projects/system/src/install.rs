@@ -2057,11 +2057,19 @@ mod tests {
         );
     }
 
-    /// The repo gate comes from the pushed commit (not the working tree),
-    /// receives the replayed ref lines, and its failure status is the push's.
+    struct RepoHookRun {
+        code: Option<i32>,
+        pushed_line: String,
+        gate_stdin: String,
+        local_ran: bool,
+    }
+
+    /// Pushes a commit whose `.githooks/pre-push` records its stdin and exits
+    /// `gate_exit`; the working-tree copy and a local `.git/hooks/pre-push`
+    /// (which never reads stdin) only drop markers. `None` if bash or git is
+    /// unavailable.
     #[cfg(unix)]
-    #[test]
-    fn pre_push_gate_runs_pushed_commits_repo_hook() {
+    fn run_repo_hook_case(gate_exit: i32) -> Option<RepoHookRun> {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
         use std::process::{Command, Stdio};
@@ -2069,7 +2077,7 @@ mod tests {
         let have = |bin: &str| Command::new(bin).arg("--version").output().is_ok();
         if !have("bash") || !have("git") {
             eprintln!("skipping: bash or git not available");
-            return;
+            return None;
         }
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2128,7 +2136,7 @@ mod tests {
         std::fs::create_dir_all(repo_hook.parent().unwrap()).unwrap();
         std::fs::write(
             &repo_hook,
-            format!("#!/bin/sh\ncat > '{}'\nexit 3\n", seen.display()),
+            format!("#!/bin/sh\ncat > '{}'\nexit {gate_exit}\n", seen.display()),
         )
         .unwrap();
         git(&work, &["add", ".githooks/pre-push"]);
@@ -2165,14 +2173,40 @@ mod tests {
             .unwrap()
             .write_all(line.as_bytes())
             .unwrap();
-        let status = child.wait().unwrap();
+        let code = child.wait().unwrap().code();
 
-        assert_eq!(status.code(), Some(3), "repo gate's status is the push's");
-        assert_eq!(std::fs::read_to_string(&seen).unwrap(), line);
-        assert!(
-            !local_ran.exists(),
-            "local hook runs only after the gate passes"
+        Some(RepoHookRun {
+            code,
+            pushed_line: line,
+            gate_stdin: std::fs::read_to_string(&seen).unwrap(),
+            local_ran: local_ran.exists(),
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_push_gate_blocks_on_pushed_commits_repo_hook_failure() {
+        let Some(run) = run_repo_hook_case(3) else {
+            return;
+        };
+        assert_eq!(run.code, Some(3), "repo gate's status is the push's");
+        assert_eq!(run.gate_stdin, run.pushed_line);
+        assert!(!run.local_ran, "local hook runs only after the gate passes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_push_gate_chains_local_hook_after_repo_hook_passes() {
+        let Some(run) = run_repo_hook_case(0) else {
+            return;
+        };
+        assert_eq!(
+            run.code,
+            Some(0),
+            "a local hook that ignores stdin must not block"
         );
+        assert_eq!(run.gate_stdin, run.pushed_line);
+        assert!(run.local_ran, "local hook chains after the gate passes");
     }
 
     // ── InstallReport serde round-trip ────────────────────────────────────
