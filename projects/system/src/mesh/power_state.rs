@@ -2,6 +2,7 @@
 //! `asleep` before it suspends and `awake` when it resumes; while it is asleep
 //! every dial to it is refused before a packet leaves this host.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -12,6 +13,11 @@ pub const MESH_POWER_STATE_METHOD: &str = "mesh/power-state";
 const ASLEEP_PREFIX: &str = "mesh.power.asleep.";
 const WAKE_TARGET_PREFIX: &str = "mesh.power.wake.";
 const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Calls already in flight when a peer announced it is going to sleep arrive
+/// during its suspend window; they prove nothing about it being awake.
+const AWAKE_PROOF_GRACE_SECS: i64 = 120;
+
+static SELF_ASLEEP: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +61,21 @@ impl std::fmt::Display for PeerAsleep {
 
 impl std::error::Error for PeerAsleep {}
 
+#[derive(Debug)]
+pub struct SelfAsleep;
+
+impl std::fmt::Display for SelfAsleep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this system announced it is going to sleep; it contacts no one until it wakes")
+    }
+}
+
+impl std::error::Error for SelfAsleep {}
+
 pub fn refuse_if_asleep(peer_id: &str) -> Result<()> {
+    if SELF_ASLEEP.load(Ordering::SeqCst) {
+        return Err(SelfAsleep.into());
+    }
     if utils::reachability::is_asleep(peer_id) {
         return Err(PeerAsleep {
             peer_id: peer_id.to_string(),
@@ -66,7 +86,7 @@ pub fn refuse_if_asleep(peer_id: &str) -> Result<()> {
 }
 
 pub fn is_asleep_error(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<PeerAsleep>().is_some()
+    e.downcast_ref::<PeerAsleep>().is_some() || e.downcast_ref::<SelfAsleep>().is_some()
 }
 
 /// Apply a peer's own announcement. Only the announcing peer's state moves.
@@ -104,11 +124,20 @@ pub fn record_awake(peer_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Any call from a peer proves it is awake, so a lost `awake` announcement
-/// cannot leave it fenced off.
+/// A call from a peer well after it announced sleep proves it is awake, so a
+/// lost `awake` announcement cannot leave it fenced off.
 pub fn observe_inbound(peer_id: &str, method: &str) {
     if method == MESH_POWER_STATE_METHOD || !utils::reachability::is_asleep(peer_id) {
         return;
+    }
+    let now = utils::time::now().unix_seconds();
+    match asleep_since(peer_id) {
+        Ok(Some(since)) if now - since < AWAKE_PROOF_GRACE_SECS => return,
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!("[mesh] read asleep record for {peer_id}: {e:#}");
+            return;
+        }
     }
     if let Err(e) = record_awake(peer_id) {
         tracing::warn!("[mesh] clear asleep for {peer_id}: {e:#}");
@@ -156,6 +185,18 @@ pub struct AnnounceResult {
 // `call_mesh_method_pub` takes the JSON-RPC params opaque at the wire boundary.
 #[allow(clippy::disallowed_types)]
 pub async fn announce(state: PowerState, wake: WakeTarget) -> Result<Vec<AnnounceResult>> {
+    if state == PowerState::Awake {
+        SELF_ASLEEP.store(false, Ordering::SeqCst);
+    }
+    let results = send_announcement(state, wake).await;
+    if state == PowerState::Asleep {
+        SELF_ASLEEP.store(true, Ordering::SeqCst);
+    }
+    results
+}
+
+#[allow(clippy::disallowed_types)]
+async fn send_announcement(state: PowerState, wake: WakeTarget) -> Result<Vec<AnnounceResult>> {
     let own = crate::host_identity::try_machine_id().unwrap_or_default();
     let params = serde_json::to_value(PowerStateParams { state, wake })?;
     let peers = db::pool::with_pooled_or_open(|conn| {
@@ -252,15 +293,64 @@ mod tests {
         });
     }
 
+    fn backdate_asleep(peer: &str, secs: i64) {
+        let since = utils::time::now().unix_seconds() - secs;
+        db::pool::with_pooled_or_open(|conn| {
+            db::settings::set(conn, &format!("{ASLEEP_PREFIX}{peer}"), &since.to_string())
+        })
+        .unwrap();
+    }
+
     #[test]
-    fn any_inbound_call_but_the_announcement_clears_asleep() {
+    fn calls_in_flight_during_the_suspend_window_keep_the_fence() {
         with_db(|| {
             let peer = id();
             record_asleep(&peer, &WakeTarget::default()).unwrap();
+            observe_inbound(&peer, "mesh/ping");
+            assert!(utils::reachability::is_asleep(&peer));
+            backdate_asleep(&peer, AWAKE_PROOF_GRACE_SECS - 5);
+            observe_inbound(&peer, "mesh/exec");
+            assert!(utils::reachability::is_asleep(&peer));
+        });
+    }
+
+    #[test]
+    fn a_call_after_the_grace_clears_asleep_but_the_announcement_never_does() {
+        with_db(|| {
+            let peer = id();
+            record_asleep(&peer, &WakeTarget::default()).unwrap();
+            backdate_asleep(&peer, AWAKE_PROOF_GRACE_SECS + 5);
             observe_inbound(&peer, MESH_POWER_STATE_METHOD);
             assert!(utils::reachability::is_asleep(&peer));
             observe_inbound(&peer, "mesh/ping");
             assert!(!utils::reachability::is_asleep(&peer));
+        });
+    }
+
+    #[test]
+    fn once_it_announced_sleep_a_member_dials_no_one_until_awake() {
+        with_db(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let peer = id();
+            let targets = vec!["10.0.0.5".to_string()];
+            let dialed = std::sync::atomic::AtomicU32::new(0);
+            let dial = || {
+                crate::mesh::dialer::try_targets_tracked(Some(&peer), &targets, |_| async {
+                    dialed.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            };
+            rt.block_on(announce(PowerState::Asleep, WakeTarget::default()))
+                .unwrap();
+            let refused = rt.block_on(dial()).unwrap_err();
+            assert!(refused.downcast_ref::<SelfAsleep>().is_some());
+            rt.block_on(announce(PowerState::Awake, WakeTarget::default()))
+                .unwrap();
+            rt.block_on(dial()).unwrap();
+            assert_eq!(dialed.load(Ordering::SeqCst), 1);
         });
     }
 }
