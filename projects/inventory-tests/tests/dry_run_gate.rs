@@ -79,6 +79,15 @@ fn publish_audit_is_an_ungated_read() {
     assert_eq!(dispatch::required_role(tool), Some("read"));
 }
 
+/// The loopback-upstream audit only reads instance routes.
+#[test]
+fn service_instance_audit_is_an_ungated_read() {
+    let tool = "service.instance.audit";
+    assert!(!dispatch::execute_gated_names().contains(&tool));
+    assert!(!dispatch::data_mutation_names().contains(&tool));
+    assert_eq!(dispatch::required_role(tool), Some("read"));
+}
+
 /// Crontabs routinely carry secrets, so even reading one is admin-only, and
 /// none of the verbs is a data_mutation, so `can_mutate` never reaches them.
 /// Only `update` applies changes.

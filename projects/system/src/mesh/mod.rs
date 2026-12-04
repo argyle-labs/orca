@@ -1500,6 +1500,23 @@ impl contract::RemoteExec for MeshRemoteExec {
         ))
     }
 
+    async fn host_addresses(&self, peer: Option<&str>) -> anyhow::Result<Vec<std::net::IpAddr>> {
+        let values: Vec<String> = db::pool::with_pooled_or_open(|conn| match peer {
+            None => Ok(db::host_addressing::list_host_addressing(conn)?
+                .into_iter()
+                .map(|r| r.value)
+                .collect()),
+            Some(id) => Ok(db::host_addressing::list_peer_addresses(conn, id)?
+                .into_iter()
+                .map(|r| r.value)
+                .collect()),
+        })?;
+        Ok(values
+            .iter()
+            .filter_map(|v| v.trim_matches(['[', ']']).parse().ok())
+            .collect())
+    }
+
     async fn refresh_peer_runtime(&self, peer: &str) -> anyhow::Result<()> {
         // Trait method (RemoteExec): force-refresh the peer's write-through
         // system.detail cache so the next system.list reflects a just-applied
@@ -1535,6 +1552,10 @@ impl contract::RemoteExec for RelayedMeshRemoteExec {
 
     async fn refresh_peer_runtime(&self, peer: &str) -> anyhow::Result<()> {
         contract::RemoteExec::refresh_peer_runtime(&MeshRemoteExec, peer).await
+    }
+
+    async fn host_addresses(&self, peer: Option<&str>) -> anyhow::Result<Vec<std::net::IpAddr>> {
+        contract::RemoteExec::host_addresses(&MeshRemoteExec, peer).await
     }
 }
 

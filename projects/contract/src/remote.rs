@@ -101,6 +101,13 @@ pub trait RemoteExec: Send + Sync {
     fn attaches_ca_proof(&self) -> bool {
         false
     }
+
+    /// The interface addresses the mesh cache holds for `peer`, or for this
+    /// system when `None`. Default empty: a transport with no mesh cache
+    /// knows no addresses.
+    async fn host_addresses(&self, _peer: Option<&str>) -> Result<Vec<std::net::IpAddr>> {
+        Ok(Vec::new())
+    }
 }
 
 #[cfg(test)]
