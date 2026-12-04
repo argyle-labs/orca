@@ -111,7 +111,7 @@ Docs describe **this** repository. They never carry:
 Onboarding docs (`docs/dev/`, `docs/learn/`, this file, `docs/README.md`) exist
 to answer, in order:
 
-1. **What are the concepts?** — the four-role binary, tool surfaces, domains,
+1. **What are the concepts?** — the three-role binary, tool surfaces, domains,
    plugins-out-of-process, the thin-`db`/domains-own-tables split.
 2. **Where do things live?** — the crate map
    ([`CRATE_RESPONSIBILITIES.md`](../CRATE_RESPONSIBILITIES.md)) and repo layout

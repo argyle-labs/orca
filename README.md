@@ -48,12 +48,7 @@ Then run it:
 orca <noun> <verb>       # the CLI surface — every capability, e.g. `orca system list`
 orca serve               # web UI + REST + MCP over HTTP on :12000 / :12443
 orca --help              # full, build-current command list
-orca                     # interactive agent chat session (one capability among the above)
 ```
-
-> Interactive chat and `orca run -a <agent>` become fully active once agents and
-> LLM backends are supplied by plugins (the base roster comes from the external
-> `argyle-labs/agents` plugin; see `docs/planned/`).
 
 To build and run from source instead, see [Development](#development).
 
@@ -91,14 +86,13 @@ them all, and test builds can never reach them. See
 
 ## Usage
 
-The binary wears four hats from one build: CLI, TUI, web server, and MCP server.
+The binary wears three hats from one build: CLI, web server, and MCP server.
 
 ```sh
 orca serve                     # start web UI + REST + MCP-over-HTTP on :12000 / :12443
 orca mcp-serve                 # MCP stdio server (register with Claude Code)
 orca <noun> <verb>             # any capability from the CLI (see Tool surface below)
-orca                           # interactive TUI chat session
-orca run -a fox "why is this failing?"   # one-shot agent delegation
+orca logs                      # interactive daemon log viewer
 ```
 
 Register as an MCP server with Claude Code:

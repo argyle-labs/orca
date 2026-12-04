@@ -1,4 +1,3 @@
-use ::model::{ClaudeBackend, Message, ModelBackend, stdout_sink};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
@@ -14,9 +13,6 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 pub static malloc_conf: &[u8] =
     b"background_thread:true,dirty_decay_ms:10000,muzzy_decay_ms:10000\0";
 use contract::config::Config;
-use conversation::log_cmd::{LogAction, cmd_log};
-use conversation::sessions::context::ProjectContext;
-use conversation::sessions::session::Session;
 use dev::dev_serve as dev_serve_cmd;
 use dev::mode as dev_mode;
 use orca::mcp;
@@ -27,47 +23,20 @@ use system::hook::{self as hook_cmd, HookAction};
 #[derive(Parser)]
 #[command(
     name = "orca",
-    about = "Unified REST/MCP/CLI tool to manage a fleet of machines from a single pane of glass",
-    version = env!("ORCA_VERSION")
+    about = "Manage a fleet of machines from one CLI, REST API and MCP server",
+    after_help = "Fleet and plugin verbs run as `orca <domain> <verb>`; plugin domains appear once the plugin is loaded (`orca plugin list`).",
+    version = env!("ORCA_VERSION"),
+    arg_required_else_help = true
 )]
 struct Cli {
-    /// Project context to load. Omit for general session.
-    #[arg(value_name = "PROJECT")]
-    project: Option<String>,
-
-    /// Use classic readline mode instead of the split-pane TUI.
-    #[arg(long)]
-    classic: bool,
-
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Ask Claude directly (escalation, non-interactive)
-    Escalate {
-        question: String,
-        #[arg(long)]
-        project: Option<String>,
-    },
-
-    /// Run Bear audit on a project (dependency vulnerabilities, code review)
-    Audit {
-        /// Path to project directory (default: current directory)
-        #[arg(default_value = ".")]
-        path: String,
-    },
-
-    /// Search and manage session logs
-    Log {
-        #[command(subcommand)]
-        action: LogAction,
-    },
-
-    /// Interactive viewer for the DAEMON log (`~/.orca/logs/daemon.jsonl`).
+    /// Interactive viewer for the daemon log (`~/.orca/logs/daemon.jsonl`).
     ///
-    /// Distinct from `orca log`, which searches conversation SESSION logs.
     /// Toggle levels and targets live, search, and copy a line exactly.
     Logs {
         /// Log file to open. Default: `$ORCA_HOME/logs/daemon.jsonl`.
@@ -79,14 +48,7 @@ enum Command {
         tail_bytes: Option<u64>,
     },
 
-    /// One-shot: send prompt to an agent and print response
-    Run {
-        #[arg(short = 'a', long, default_value = "wolf")]
-        agent: String,
-        prompt: String,
-    },
-
-    /// Start MCP stdio server — exposes orca tools to Claude Code
+    /// Start the MCP stdio server exposing orca tools to MCP clients
     McpServe,
 
     /// Start the orca web server (docs + services UI)
@@ -101,8 +63,10 @@ enum Command {
         port: Option<u16>,
     },
 
-    /// Run as daemon with cooperative port handoff (SIGUSR1 park / SIGUSR2 reclaim).
-    /// `system.daemon.{status,stop,park,reclaim,install,uninstall}` are tools.
+    /// Run the orca daemon (REST, MCP and mesh) in the foreground.
+    ///
+    /// SIGUSR1 parks the port for a dev server; SIGUSR2 reclaims it. Manage the
+    /// installed service with `orca system daemon <status|stop|install|uninstall>`.
     Daemon {
         /// HTTP port to bind. Unset ⇒ resolved per-instance via
         /// `db::ports::http_port()` (env > persisted DB port > const).
@@ -117,14 +81,13 @@ enum Command {
     Dev {
         #[command(subcommand)]
         action: Option<DevAction>,
-        /// (legacy, no-subcommand form) HTTP port to bind for the in-process
-        /// parking dev server. Unset ⇒ resolved per-instance via
+        /// HTTP port for the in-process parking dev server (no-subcommand form). Unset ⇒ resolved per-instance via
         /// `db::ports::http_port()` (env > persisted DB port > const).
         #[arg(short, long)]
         port: Option<u16>,
     },
 
-    /// Serve the locally-built linux binary for fleet hot-reload.
+    /// Serve a locally built linux binary so fleet members can hot-reload it.
     ///
     /// Run this on the dev machine after `cargo build --release --target x86_64-unknown-linux-gnu`.
     /// On each peer: `orca system update --dev-source http://<dev-ip>:12009`
@@ -144,31 +107,26 @@ enum Command {
         action: MeshAction,
     },
 
-    /// Claude Code hook handlers (session-start, bash-guard, pii-scan, etc.)
+    /// Handlers invoked by Claude Code hooks (session-start, bash-guard, pii-scan, …)
     Hook {
         #[command(subcommand)]
         action: HookAction,
     },
 
-    /// Emit orca's own OpenAPI 3 spec to stdout as raw JSON. Used by the
-    /// UI codegen pipeline in the peacock plugin (`hey-api` reads this to
-    /// generate the typed TS client). Unlike `orca spec dump` (OrcaTool wrapper), this
-    /// prints the spec object directly without a `{spec: "..."}` envelope.
+    /// Print orca's OpenAPI 3 spec to stdout as raw JSON, with no envelope.
     Openapi {
         #[command(subcommand)]
         action: OpenapiAction,
     },
 
-    /// Local-only administrative commands. Never exposed over REST/MCP — these
-    /// require shell access to a paired host with DB access ("secure system").
+    /// Local-only administration: user recovery and the root-only privileged
+    /// appliers the daemon calls via `sudo -n`. Never exposed over REST/MCP.
     Admin {
         #[command(subcommand)]
         action: AdminAction,
     },
 
-    /// Passthrough for `OrcaOp`-migrated domains — dispatched via inventory.
-    /// Captures any first arg not matching a derive variant above; the
-    /// `dispatch::cli` inventory routes it to the right tool.
+    /// Any first argument that is not a command above and not a known domain.
     #[command(external_subcommand)]
     Op(Vec<String>),
 }
@@ -201,7 +159,7 @@ enum DevAction {
         )]
         cmd: Vec<String>,
     },
-    /// (legacy) `git pull --ff-only` the cloned `$ORCA_HOME/dev/orca` repo.
+    /// `git pull --ff-only` the cloned `$ORCA_HOME/dev/orca` repo.
     Sync,
     /// DEV-ONLY: live terminal client for `/api/subscribe/fleet-update`,
     /// proving the wire format against a real WebSocket before any real
@@ -328,7 +286,7 @@ enum AdminAction {
     /// never is. Invoked by the daemon via `sudo -n` for `system.cron.*`.
     /// Never exposed over REST/MCP/peer.
     CronApply,
-    /// Move orca's own legacy `orca.service` system unit onto
+    /// Move orca's `orca.service` system unit onto
     /// `orca-daemon.service` as root. Takes no input; invoked by the daemon via
     /// `sudo -n` at startup. Never exposed over REST/MCP/peer.
     UnitMigrate,
@@ -441,27 +399,8 @@ async fn main() -> Result<()> {
     dispatch::init()?;
     system::init()?;
 
-    // ntfy extracted to ~/code/ntfy (argyle-labs/ntfy) — its notification
-    // backends now register through the plugin-loader's `notifications`-domain
-    // proxy seam (one `NotifyProxy` per enabled endpoint, advertised by the
-    // cdylib's `backends()`), like jellyfin/plex/nfs load via the loader. No
-    // static `ntfy::bootstrap()` call site remains.
-
-    // smb extracted to ~/code/argyle-labs/smb (argyle-labs/smb) — its storage
-    // backend now registers through the plugin-loader's `storage`-domain proxy
-    // seam (the cdylib's `backends()` advertises one network-share backend),
-    // exactly like the ntfy extraction above. No static `smb::bootstrap()`
-    // call site remains.
-
-    // Short-circuit OrcaOp ops *before* clap parse: the derive `Cli` has a
-    // positional `project: Option<String>` that would otherwise swallow the
-    // domain name (`orca engine list` → project=engine, command="list").
-    //
-    // Require both domain AND verb to be registered (or `--help`) — that way
-    // legacy subcommands like `orca spec dump` still fall through to the
-    // derive parser when their verb isn't a migrated OrcaOp.
-    //
-    // Try progressively longer domain prefixes so dotted sub-domains (e.g.
+    // Route registered `<domain> <verb>` ops (or `<domain> --help`) before the
+    // derive parser sees them. Try progressively longer domain prefixes so dotted sub-domains (e.g.
     // "system.dev") work as space-separated CLI args (`orca system dev update`
     // rather than requiring `orca system.dev update`).
     {
@@ -489,10 +428,7 @@ async fn main() -> Result<()> {
             // …) have bespoke derive handling and must NOT be shadowed, so they're
             // excluded before the (daemon-backed) dynamic lookup runs.
             const BUILTIN_COMMANDS: &[&str] = &[
-                "escalate",
-                "audit",
-                "log",
-                "run",
+                "logs",
                 "mcp-serve",
                 "serve",
                 "daemon",
@@ -510,8 +446,7 @@ async fn main() -> Result<()> {
                     && dispatch::cli::is_dynamic_domain(&rest_args[0]).await);
             if matched {
                 let config = Config::load()?;
-                // OrcaTool-routed CLI commands bypass the legacy main()
-                // path's init; do it here so any tool that touches
+                // OrcaTool-routed CLI commands skip the init below; do it here so any tool that touches
                 // host_identity (e.g. system.join --action offer → push_offer) is safe, and so
                 // config-row ownership is reconciled on this path too.
                 system::host_identity::init(&config.app_dir)?;
@@ -552,25 +487,7 @@ async fn main() -> Result<()> {
     }
 
     match cli.command {
-        Some(Command::Escalate { question, project }) => {
-            escalate(&config, &question, project.as_deref()).await
-        }
-        Some(Command::Log { action }) => cmd_log(&config, action),
         Some(Command::Logs { path, tail_bytes }) => system::logs_tui::run(path, tail_bytes),
-        Some(Command::Audit { path }) => {
-            let abs = std::fs::canonicalize(&path).unwrap_or_else(|_| path.into());
-            let prompt = format!(
-                "Run a full audit on the project at {}. \
-                 Check for dependency vulnerabilities (cargo audit, npm audit if applicable), \
-                 review code for security issues, and check for cleanup opportunities \
-                 (orphaned files, broken symlinks, dead code). \
-                 Present findings as a prioritized list.",
-                abs.display()
-            );
-            let agent = audit_default_agent(&config);
-            run_one_shot(&config, &agent, &prompt).await
-        }
-        Some(Command::Run { agent, prompt }) => run_one_shot(&config, &agent, &prompt).await,
         Some(Command::McpServe) => {
             serve::install_panic_hook();
             mcp::serve(&config).await
@@ -587,7 +504,7 @@ async fn main() -> Result<()> {
         Some(Command::Dev { action, port }) => cmd_dev_action(action, port, &config).await,
         Some(Command::Hook { action }) => hook_cmd::cmd_hook(action),
         Some(Command::Admin { action }) => cmd_admin(action).await,
-        Some(Command::Op(argv)) => dispatch_op(argv, config).await,
+        Some(Command::Op(argv)) => Err(unknown_command(&argv[0])),
         Some(Command::DevServe { binary, port }) => {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
@@ -660,25 +577,7 @@ async fn main() -> Result<()> {
                 Ok(())
             }
         },
-        None => {
-            let explicit = cli.project.as_deref().unwrap_or("");
-            let project = if explicit.is_empty() {
-                detect_project_from_cwd(&config).unwrap_or_default()
-            } else {
-                explicit.to_string()
-            };
-            let ctx = if project.is_empty() {
-                ProjectContext::default()
-            } else {
-                ProjectContext::resolve(&project, &config)?
-            };
-            let mut session = Session::new(config, ctx).await?;
-            if cli.classic {
-                session.run().await
-            } else {
-                session.run_tui().await
-            }
-        }
+        None => unreachable!("arg_required_else_help prints help when no command is given"),
     }
 }
 
@@ -714,55 +613,13 @@ fn bootstrap_default_profile(config: &Config) -> Result<()> {
     Ok(())
 }
 
-async fn escalate(config: &Config, question: &str, project: Option<&str>) -> Result<()> {
-    let api_key = config
-        .anthropic_api_key
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("no API key — run `orca login`"))?;
-
-    let system = match project {
-        Some(p) => {
-            let ctx = ProjectContext::resolve(p, config)?;
-            ctx.build_system_prompt(config)
-        }
-        None => String::new(),
-    };
-
-    let claude = ClaudeBackend::new(api_key, "claude-sonnet-4-6");
-    let messages = vec![Message::user(question)];
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let output = stdout_sink();
-    claude
-        .chat(&messages, &[], &system, cancel, &output)
-        .await?;
-    Ok(())
+fn unknown_command(name: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "unknown command '{name}'. Plugin verbs run as `orca <domain> <verb>` once the plugin is loaded on the daemon; `orca plugin list` shows loaded plugins and `orca --help` lists commands."
+    )
 }
 
-/// The agent that `orca audit` delegates to. Configurable via the
-/// `agents`/`audit_default` config row (a JSON string) so no agent is named in
-/// core dispatch; defaults to `bear` for back-compat when unset.
-fn audit_default_agent(config: &Config) -> String {
-    const FALLBACK: &str = "bear";
-    let Ok(conn) = db::open(&config.db_path) else {
-        return FALLBACK.to_string();
-    };
-    db::config_store::get(&conn, "agents", "audit_default")
-        .ok()
-        .flatten()
-        .and_then(|row| serde_json::from_str::<String>(&row.json).ok())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| FALLBACK.to_string())
-}
-
-/// One-shot: load the named agent's system prompt, send prompt, print response, exit.
-async fn run_one_shot(config: &Config, agent: &str, prompt: &str) -> Result<()> {
-    let ctx = ProjectContext::default();
-    let mut session = Session::new(config.clone(), ctx).await?;
-    session.set_agent(agent);
-    session.one_shot(prompt.to_string()).await
-}
-
-/// Route `orca dev [subcommand]`. No subcommand ⇒ the legacy in-process parking
+/// Route `orca dev [subcommand]`. No subcommand ⇒ the in-process parking
 /// dev server; subcommands drive the isolated working-checkout overlay.
 async fn cmd_dev_action(
     action: Option<DevAction>,
@@ -969,18 +826,6 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
     }
 
     result
-}
-
-fn detect_project_from_cwd(config: &Config) -> Option<String> {
-    let cwd = std::env::current_dir().ok()?;
-    // Walk cwd and up to 3 ancestors, check if any dir name matches a memory project
-    for ancestor in cwd.ancestors().take(4) {
-        let name = ancestor.file_name()?.to_string_lossy().to_string();
-        if config.memory_root.join(&name).exists() {
-            return Some(name);
-        }
-    }
-    None
 }
 
 /// Dispatch a passthrough subcommand (`orca <domain> <verb> [args]`) to the
@@ -1512,6 +1357,41 @@ mod tests {
         assert!(parse(&["plugin-trust-signed", "demo"]).is_err());
     }
 
+    #[test]
+    fn removed_agent_commands_are_not_builtins() {
+        for name in ["escalate", "audit", "log", "run"] {
+            assert!(
+                Cli::command().find_subcommand(name).is_none(),
+                "`{name}` must not be a command"
+            );
+            assert!(matches!(
+                Cli::try_parse_from(["orca", name]).unwrap().command,
+                Some(Command::Op(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn unknown_noun_is_a_command_not_a_project() {
+        let cli = Cli::try_parse_from(["orca", "unraid", "--help"]).unwrap();
+        let Some(Command::Op(argv)) = cli.command else {
+            panic!("`unraid` must route as a command");
+        };
+        assert_eq!(argv, ["unraid", "--help"]);
+        let msg = unknown_command(&argv[0]).to_string();
+        assert!(msg.starts_with("unknown command 'unraid'"), "got: {msg}");
+        assert!(msg.contains("orca <domain> <verb>"), "got: {msg}");
+    }
+
+    #[test]
+    fn no_arguments_prints_help() {
+        let err = Cli::try_parse_from(["orca"]).err().unwrap();
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        );
+    }
+
     fn test_config(db_path: PathBuf, memory_root: PathBuf) -> Config {
         Config {
             anthropic_api_key: None,
@@ -1526,83 +1406,6 @@ mod tests {
             db_path,
             ports: Ports::default(),
         }
-    }
-
-    fn put_config_row(conn: &db::Conn, noun: &str, name: &str, json: &str) {
-        db::config_store::set(conn, "h", "h", noun, name, json, "test").unwrap();
-    }
-
-    #[test]
-    fn audit_default_agent_falls_back_when_unconfigured() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        let _ = db::open(&db_path).unwrap();
-        let cfg = test_config(db_path, dir.path().to_path_buf());
-        assert_eq!(audit_default_agent(&cfg), "bear");
-    }
-
-    #[test]
-    fn audit_default_agent_falls_back_on_unopenable_db() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("not-a-dir");
-        std::fs::write(&file, b"x").unwrap();
-        let db_path = file.join("orca.db");
-        let cfg = test_config(db_path, dir.path().to_path_buf());
-        assert_eq!(audit_default_agent(&cfg), "bear");
-    }
-
-    #[test]
-    fn audit_default_agent_reads_configured_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        let conn = db::open(&db_path).unwrap();
-        let json = serde_json::to_string("otter").unwrap();
-        put_config_row(&conn, "agents", "audit_default", &json);
-        drop(conn);
-        let cfg = test_config(db_path, dir.path().to_path_buf());
-        assert_eq!(audit_default_agent(&cfg), "otter");
-    }
-
-    #[test]
-    fn audit_default_agent_ignores_empty_configured_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        let conn = db::open(&db_path).unwrap();
-        let json = serde_json::to_string("").unwrap();
-        put_config_row(&conn, "agents", "audit_default", &json);
-        drop(conn);
-        let cfg = test_config(db_path, dir.path().to_path_buf());
-        assert_eq!(audit_default_agent(&cfg), "bear");
-    }
-
-    #[test]
-    fn detect_project_matches_cwd_ancestor_dir_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let memory_root = dir.path().join("memory");
-        std::fs::create_dir_all(memory_root.join("acme")).unwrap();
-        let workdir = dir.path().join("work").join("acme");
-        std::fs::create_dir_all(&workdir).unwrap();
-        let cfg = test_config(dir.path().join(".orca").join("orca.db"), memory_root);
-        let prev = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&workdir).unwrap();
-        let got = detect_project_from_cwd(&cfg);
-        std::env::set_current_dir(prev).unwrap();
-        assert_eq!(got.as_deref(), Some("acme"));
-    }
-
-    #[test]
-    fn detect_project_returns_none_when_no_ancestor_matches() {
-        let dir = tempfile::tempdir().unwrap();
-        let memory_root = dir.path().join("memory");
-        std::fs::create_dir_all(&memory_root).unwrap();
-        let workdir = dir.path().join("work").join("nomatch");
-        std::fs::create_dir_all(&workdir).unwrap();
-        let cfg = test_config(dir.path().join(".orca").join("orca.db"), memory_root);
-        let prev = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&workdir).unwrap();
-        let got = detect_project_from_cwd(&cfg);
-        std::env::set_current_dir(prev).unwrap();
-        assert_eq!(got, None);
     }
 
     fn seed_user(conn: &db::Conn, username: &str, role: &str) -> String {
@@ -1714,26 +1517,6 @@ mod tests {
             let err = cmd_admin_reset_password("ghost", true).unwrap_err();
             assert!(err.to_string().contains("no such user"), "got: {err}");
         });
-    }
-
-    #[tokio::test]
-    async fn escalate_errors_without_api_key() {
-        // `escalate` short-circuits with a "no API key" error before ever
-        // constructing a backend or touching the network when the config has no
-        // anthropic_api_key. project=None keeps the system prompt empty so the
-        // only reachable path is the missing-key guard.
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        let _ = db::open(&db_path).unwrap();
-        let cfg = test_config(db_path, dir.path().to_path_buf());
-        assert!(cfg.anthropic_api_key.is_none(), "precondition: no key");
-        let err = escalate(&cfg, "hello?", None)
-            .await
-            .expect_err("missing API key must be an error");
-        assert!(
-            err.to_string().contains("no API key"),
-            "error must name the missing key: {err}"
-        );
     }
 
     #[test]
