@@ -35,6 +35,25 @@ pub fn render_invoke_error(err: &serde_json::Value) -> String {
     text
 }
 
+/// A failed backend op as its wire `Value`: the serialized [`OrcaError`] when
+/// the chain holds one, so the far side can rebuild its kind, else the text.
+#[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
+pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
+    e.chain()
+        .find_map(|c| c.downcast_ref::<OrcaError>())
+        .and_then(|oe| serde_json::to_value(oe).ok())
+        .unwrap_or_else(|| serde_json::Value::String(format!("{e:#}")))
+}
+
+/// The [`OrcaError`] a backend op's error `Value` carries, if it carries one.
+#[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
+pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
+    if !err.is_object() {
+        return None;
+    }
+    serde_json::from_value(err.clone()).ok()
+}
+
 mod def;
 pub use def::{OrcaOp, OrcaToolDef};
 
