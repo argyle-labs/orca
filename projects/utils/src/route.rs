@@ -319,6 +319,7 @@ pub enum PublishError {
 
 /// Validate `ip` as a publish bind address for `scope`.
 pub fn publish_bind(ip: IpAddr, scope: PublishScope) -> Result<IpAddr, PublishError> {
+    let ip = ip.to_canonical();
     if ip.is_unspecified() {
         return Err(PublishError::Wildcard(ip));
     }
@@ -337,7 +338,10 @@ pub fn publish_bind(ip: IpAddr, scope: PublishScope) -> Result<IpAddr, PublishEr
 /// host address counts: the runtime then binds all of them.
 pub fn is_wildcard_bind(host_ip: &str) -> bool {
     let host = host_ip.trim().trim_matches(['[', ']']);
-    host.is_empty() || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified())
+    host.is_empty()
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_unspecified())
 }
 
 fn publish_spec_for(ip: IpAddr, host_port: u16, container_port: u16) -> String {
@@ -565,6 +569,21 @@ mod tests {
             publish_bind(lan_ip, PublishScope::Loopback),
             Err(PublishError::NotLoopback(lan_ip))
         );
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_is_judged_as_its_ipv4_address() {
+        for (host, want) in [
+            ("::ffff:0.0.0.0", "Wildcard"),
+            ("::ffff:127.0.0.1", "LoopbackNotRequested"),
+            ("::ffff:255.255.255.255", "NotUnicast"),
+        ] {
+            let ip: IpAddr = host.parse().unwrap();
+            let err = publish_bind(ip, PublishScope::Lan).unwrap_err();
+            assert!(format!("{err:?}").starts_with(want), "{host}: {err:?}");
+        }
+        assert!(is_wildcard_bind("::ffff:0.0.0.0"));
+        assert!(is_wildcard_bind("[::ffff:0.0.0.0]"));
     }
 
     #[test]
