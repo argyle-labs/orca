@@ -269,7 +269,7 @@ pub struct PowerStatusOutput {
 }
 
 /// This system's wake-on-LAN modes and the members it sees asleep.
-#[orca_tool(domain = "system.power", verb = "status")]
+#[orca_tool(domain = "system.power", verb = "status", role = "read")]
 async fn system_power_status(
     _args: PowerStatusArgs,
     _ctx: &contract::ToolCtx,
