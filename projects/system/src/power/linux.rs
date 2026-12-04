@@ -14,7 +14,6 @@ use super::provider::{
 };
 
 const SYS_CLASS_NET: &str = "/sys/class/net";
-const LINK_DIR: &str = "/etc/systemd/network";
 const NM_WIRED: &str = "802-3-ethernet";
 const NM_WAKE_ON_LAN: &str = "wake-on-lan";
 /// `NM_SETTINGS_UPDATE2_FLAG_TO_DISK`.
@@ -165,10 +164,12 @@ impl NmConnection for NmSettingsConnectionProxy<'static> {
     }
 }
 
-fn persist_with_systemd_link(e: &Ethernet) -> Result<()> {
-    let path = Path::new(LINK_DIR).join(format!("50-orca-wol-{}.link", e.iface));
-    std::fs::write(&path, super::provider::systemd_link_file(e))
-        .with_context(|| format!("write {}", path.display()))
+/// Rewrites the one `.link` file the installer handed to the service user.
+fn persist_with_systemd_link(nics: &[Ethernet]) -> Result<()> {
+    let path = super::grants::WOL_LINK_PATH;
+    std::fs::write(path, super::provider::systemd_link_file(nics)).with_context(|| {
+        format!("write {path} (run `sudo orca identity privilege repair` to create it)")
+    })
 }
 
 #[async_trait::async_trait]
@@ -197,7 +198,7 @@ impl PowerProvider for LinuxPower {
             "this system has no wired interface to arm"
         );
         let mut out = Vec::new();
-        for e in targets {
+        for e in &targets {
             let mut report = ArmReport {
                 iface: e.iface.clone(),
                 mac: e.mac.clone(),
@@ -210,7 +211,7 @@ impl PowerProvider for LinuxPower {
             let persisted = match nm_connection(&e.iface).await {
                 Ok(nm) => {
                     persist_wake_on_lan(nm.as_ref().map(|c| c as &dyn NmConnection), || {
-                        persist_with_systemd_link(&e)
+                        persist_with_systemd_link(&targets)
                     })
                     .await
                 }

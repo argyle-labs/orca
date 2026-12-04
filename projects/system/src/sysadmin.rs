@@ -183,6 +183,18 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
         );
     }
 
+    match validate_service_user(user).and_then(|()| crate::power::grants::install(user)) {
+        Ok(granted) => {
+            for g in granted {
+                println!("{} power: {g}", "✓".green());
+            }
+        }
+        Err(e) => eprintln!(
+            "{} workstation power grants NOT installed; wake-on-LAN and idle sleep may be refused: {e:#}",
+            "!".yellow()
+        ),
+    }
+
     if let Some(pk) = admin_pubkey {
         install_ssh_key(user, home_dir, &pk)?;
     }

@@ -147,12 +147,13 @@ pub fn ethernet_interfaces(sys_class_net: &Path) -> Vec<Ethernet> {
     out
 }
 
-/// A `.link` file replaces the default one for the interface it matches, so it
+/// A `.link` file replaces the default one for the interfaces it matches, so it
 /// repeats systemd's default naming and MAC policies alongside the wake mode.
-pub fn systemd_link_file(e: &Ethernet) -> String {
+pub fn systemd_link_file(nics: &[Ethernet]) -> String {
+    let macs: Vec<&str> = nics.iter().map(|e| e.mac.as_str()).collect();
     format!(
-        "[Match]\nMACAddress={}\n\n[Link]\nNamePolicy=keep kernel database onboard slot path\nAlternativeNamesPolicy=database onboard slot path\nMACAddressPolicy=persistent\nWakeOnLan=magic\n",
-        e.mac
+        "# Managed by orca — do not edit.\n[Match]\nMACAddress={}\n\n[Link]\nNamePolicy=keep kernel database onboard slot path\nAlternativeNamesPolicy=database onboard slot path\nMACAddressPolicy=persistent\nWakeOnLan=magic\n",
+        macs.join(" ")
     )
 }
 
@@ -265,11 +266,17 @@ mod tests {
 
     #[test]
     fn the_link_file_keeps_default_naming_and_sets_magic() {
-        let link = systemd_link_file(&Ethernet {
-            iface: "enp5s0".into(),
-            mac: "aa:bb:cc:dd:ee:01".into(),
-        });
-        assert!(link.contains("MACAddress=aa:bb:cc:dd:ee:01"));
+        let link = systemd_link_file(&[
+            Ethernet {
+                iface: "enp5s0".into(),
+                mac: "aa:bb:cc:dd:ee:01".into(),
+            },
+            Ethernet {
+                iface: "enp6s0".into(),
+                mac: "aa:bb:cc:dd:ee:02".into(),
+            },
+        ]);
+        assert!(link.contains("MACAddress=aa:bb:cc:dd:ee:01 aa:bb:cc:dd:ee:02\n"));
         assert!(link.contains("NamePolicy="));
         assert!(link.contains("WakeOnLan=magic"));
     }

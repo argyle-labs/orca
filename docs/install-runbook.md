@@ -161,6 +161,27 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   names the variable or path. The generated systemd units
   (`UnsetEnvironment=`) and the launchd agent (`/usr/bin/env -u …`) clear those
   variables so a daemon never inherits them.
+- **Workstation power grants.** `orca identity privilege repair` also grants
+  the service user exactly what wake-on-LAN and idle sleep need, and nothing
+  through sudo:
+  - `/etc/polkit-1/rules.d/50-orca-power.rules` answers `yes` for the service
+    user only, for these actions only:
+    `org.freedesktop.NetworkManager.settings.modify.system` (persist the
+    `802-3-ethernet.wake-on-lan` flag), `org.freedesktop.login1.suspend` and
+    `suspend-multiple-sessions` (`system.power.sleep` and idle sleep), and
+    `org.freedesktop.login1.inhibit-block-sleep` and `inhibit-delay-sleep`
+    (hold sleep off while orca works; announce sleep to the mesh). Every other
+    action is left to the system's own policy.
+  - `/etc/systemd/network/50-orca-wol.link` is created once and handed to the
+    service user. It is the only `.link` file orca writes, used when
+    NetworkManager does not manage the link; orca gets no write access to
+    `/etc/systemd/network` itself.
+  - When orca runs as the system unit, the drop-in
+    `/etc/systemd/system/orca-daemon.service.d/50-orca-power.conf` sets
+    `AmbientCapabilities=CAP_NET_ADMIN`, which setting wake-on-LAN live through
+    ethtool netlink needs. A user unit cannot hold a capability; there the live
+    set is refused and NetworkManager applies the persisted flag when the link
+    next comes up.
 - **`test-scope` never ships.** A binary built with the `orca-utils`
   `test-scope` feature refuses to start outside a test harness, an optimized
   build with it fails to compile, and CI and release run
