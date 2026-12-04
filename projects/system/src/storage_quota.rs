@@ -680,43 +680,55 @@ fn stale_uploads(uploads: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn volume_table() -> Vec<(PathBuf, Volume)> {
-    let disks = sysinfo::Disks::new_with_refreshed_list();
-    disks
-        .list()
-        .iter()
-        .filter(|d| d.total_space() > 0)
-        .map(|d| {
-            (
-                d.mount_point().to_path_buf(),
-                Volume {
-                    total: d.total_space(),
-                    avail: d.available_space(),
-                },
-            )
-        })
-        .collect()
+type VolumeOf<'a> = &'a mut dyn FnMut(&Path) -> Option<(String, Volume)>;
+
+/// Looks up each path's own volume with one statvfs, remembering it per
+/// device so a scan never enumerates every mount (network mounts stall that).
+#[cfg(unix)]
+fn local_volumes() -> impl FnMut(&Path) -> Option<(String, Volume)> {
+    let mut by_device: HashMap<u64, (String, Volume)> = HashMap::new();
+    move |path| {
+        let device = dev_of(&std::fs::metadata(path).ok()?)?;
+        if let Some(known) = by_device.get(&device) {
+            return Some(known.clone());
+        }
+        let st = rustix::fs::statvfs(path).ok()?;
+        let volume = Volume {
+            total: st.f_blocks.saturating_mul(st.f_frsize),
+            avail: st.f_bavail.saturating_mul(st.f_frsize),
+        };
+        let mount = mount_point_of(path, device).display().to_string();
+        by_device.insert(device, (mount.clone(), volume));
+        Some((mount, volume))
+    }
 }
 
-fn volume_for(path: &Path, table: &[(PathBuf, Volume)]) -> Option<(String, Volume)> {
-    table
-        .iter()
-        .filter(|(m, _)| path.starts_with(m))
-        .max_by_key(|(m, _)| m.as_os_str().len())
-        .map(|(m, v)| (m.display().to_string(), *v))
+#[cfg(not(unix))]
+fn local_volumes() -> impl FnMut(&Path) -> Option<(String, Volume)> {
+    |_| None
+}
+
+#[cfg(unix)]
+fn mount_point_of(path: &Path, device: u64) -> PathBuf {
+    let on_device = |p: &Path| std::fs::metadata(p).ok().and_then(|m| dev_of(&m)) == Some(device);
+    let mut mount = path;
+    while let Some(parent) = mount.parent().filter(|p| on_device(p)) {
+        mount = parent;
+    }
+    mount.to_path_buf()
 }
 
 struct Pending {
     path: PathBuf,
+    volume: Option<String>,
     root: PathBuf,
     root_id: Option<FileId>,
     class_idx: usize,
     class: PathClass,
 }
 
-fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
+fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool, volume_of: VolumeOf) -> Scan {
     let (bases, refused_bases) = resolve_bases(&cfg.bases, home);
-    let table = volume_table();
     let mut out = Scan {
         refused_bases,
         ..Scan::default()
@@ -728,7 +740,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
         let class_idx = out.classes.len();
         let mut root_ids = Vec::with_capacity(roots.len());
         for root in &roots {
-            if let Some((name, vol)) = volume_for(root, &table) {
+            if let Some((name, vol)) = volume_of(root) {
                 out.volumes.insert(name, vol);
             }
             let root_id = id_of(root);
@@ -741,8 +753,13 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
                     id_of(&unit_root)
                 };
                 if seen.insert(unit.clone()) {
+                    let volume = volume_of(&unit).map(|(name, vol)| {
+                        out.volumes.entry(name.clone()).or_insert(vol);
+                        name
+                    });
                     pending.push(Pending {
                         path: unit,
+                        volume,
                         root: unit_root,
                         root_id: unit_root_id,
                         class_idx,
@@ -785,7 +802,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
                         root: p.root.clone(),
                         root_id: p.root_id,
                         class_idx: p.class_idx,
-                        volume: volume_for(&p.path, &table).map(|(n, _)| n),
+                        volume: p.volume.clone(),
                         bytes: m.bytes,
                         newest_unix: m.newest,
                         locked: flocked || leased,
@@ -2034,7 +2051,7 @@ async fn quota_list() -> anyhow::Result<StorageQuotaListOutput> {
     let generation = LIST_GENERATION.load(Ordering::SeqCst);
     let home = home_dir();
     let out = tokio::task::spawn_blocking(move || {
-        let s = scan(&cfg, home.as_deref(), false);
+        let s = scan(&cfg, home.as_deref(), false, &mut local_volumes());
         report(&cfg, layers, ignored_layers, &s)
     })
     .await?;
@@ -2201,7 +2218,7 @@ async fn enforce_with(
             } else {
                 crate::storage_lease::remove_expired()?
             };
-            let s = scan(&cfg, home.as_deref(), true);
+            let s = scan(&cfg, home.as_deref(), true, &mut local_volumes());
             let mut evictions = if dry_run {
                 Vec::new()
             } else {
@@ -2686,6 +2703,16 @@ mod tests {
         max_bytes: u64::MAX,
         max_units: u32::MAX,
     };
+
+    fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
+        let roomy = Volume {
+            total: 1 << 40,
+            avail: 1 << 40,
+        };
+        super::scan(cfg, home, probe_locks, &mut |_| {
+            Some(("test-volume".to_string(), roomy))
+        })
+    }
 
     fn write(path: &Path, bytes: usize) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
