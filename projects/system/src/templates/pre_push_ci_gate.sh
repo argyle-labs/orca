@@ -10,10 +10,18 @@
 # surfaces in the PR. This restores dev/CI parity at the git layer for every
 # argyle-labs Rust repo on the machine.
 #
-# Mirrors CI exactly: `cargo fmt --check` + `cargo clippy --all-targets -D
-# warnings` + `cargo test`. Scoped to argyle-labs cargo repos; a no-op for
-# everything else (work repos, dotfiles, non-Rust). Chains to a repo's own
-# pre-push if it maintains one, so it shadows nothing.
+# A repo whose pushed commit ships .githooks/pre-push owns its cargo gate:
+# after the freshness guard this hook runs that file, taken from the first
+# pushed branch commit. That covers clones that never set
+# core.hooksPath=.githooks (scratch clones), which would otherwise fall
+# through to the generic workspace-wide gate below.
+#
+# The generic gate runs `cargo fmt --check` + `cargo clippy --all-targets -D
+# warnings` + `cargo nextest run` (else `cargo test`). nextest runs each test
+# in its own process, so tests that set HOME/ORCA_HOME cannot race. Scoped to
+# argyle-labs cargo repos; a no-op for everything else (work repos, dotfiles,
+# non-Rust). Either gate, once passed, chains to the repo-local
+# .git/hooks/pre-push if the operator maintains one, so it shadows nothing.
 #
 # Also guards branch FRESHNESS: refuses to push a feature branch that does not
 # contain the tip of its base branch. A stale branch opens/updates a PR that is
@@ -86,6 +94,19 @@ PUSHED
   fi
 }
 
+# Run a command with the pushed ref lines replayed on stdin; exits with its
+# status if it fails (`|| status=$?` keeps `set -e` from masking it). Stdin
+# comes from a file, not a pipe: under pipefail a hook that never reads stdin
+# would SIGPIPE the writer and block the push.
+replay_to() {
+  stdin_file="$(mktemp "${TMPDIR:-/tmp}/prepush-stdin.XXXXXX")"
+  printf '%s' "$stdin_buf" >"$stdin_file"
+  status=0
+  "$@" <"$stdin_file" || status=$?
+  rm -f "$stdin_file"
+  if [ "$status" -ne 0 ]; then exit "$status"; fi
+}
+
 # Run a cargo command against an exported tree. cargo-workdir syncs it into a
 # fixed per-name dir with a persistent target (incremental, serialized per
 # name); without it, build in the export directly.
@@ -94,6 +115,16 @@ in_export() {
     cargo-workdir --name "$gate_name" "$export_dir" -- "$@"
   else
     (cd "$export_dir" && "$@")
+  fi
+}
+
+run_tests() {
+  if in_export cargo nextest --version >/dev/null 2>&1; then
+    echo "pre-push: cargo nextest run"
+    in_export cargo nextest run
+  else
+    echo "pre-push: cargo test"
+    in_export cargo test
   fi
 }
 
@@ -120,8 +151,7 @@ run_ci_gate() {
   fi
 
   if [ -z "${ORCA_PREPUSH_SKIP_TEST:-}" ]; then
-    echo "pre-push: cargo test"
-    if ! in_export cargo test; then
+    if ! run_tests; then
       echo "pre-push BLOCKED: tests failed. Fix them and re-push" >&2
       echo "  (or ORCA_PREPUSH_SKIP_TEST=1 git push … to skip tests)." >&2
       exit 1
@@ -131,15 +161,47 @@ run_ci_gate() {
   echo "pre-push: gate passed."
 }
 
+# Don't shadow a repo-local .git/hooks/pre-push the operator maintains.
+chain_local_hook() {
+  git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
+  local_hook="${git_dir:+$git_dir/hooks/pre-push}"
+  if [ -n "$local_hook" ] && [ -x "$local_hook" ] && [ "$local_hook" != "$0" ]; then
+    replay_to "$local_hook" "$@"
+  fi
+}
+
 # Gate argyle-labs repos; no-op elsewhere. Branch-freshness applies to EVERY
 # argyle-labs repo (cargo or not); the fmt/clippy/test CI gate only to commits
-# whose tree has a Cargo.toml. Repos with their own core.hooksPath (orca's
-# .githooks) never reach this hook, so they are not double-gated.
+# whose tree has a Cargo.toml, and only when no pushed commit ships a
+# .githooks/pre-push. Clones that set core.hooksPath=.githooks never reach
+# this hook at all.
 root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 origin="$(git config --get remote.origin.url 2>/dev/null || true)"
 case "$origin" in
   *argyle-labs*)
     prepush_freshness_guard
+    # The repo hook gates every pushed sha itself, so run it once, taken from
+    # the first pushed branch commit that ships one (never the working tree).
+    hook_sha=""
+    while read -r rref sha; do
+      if [ -z "$sha" ]; then continue; fi
+      case "$rref" in refs/heads/*) ;; *) continue ;; esac
+      if git cat-file -e "$sha:.githooks/pre-push" 2>/dev/null; then
+        hook_sha="$sha"
+        break
+      fi
+    done <<PUSHED
+$pushed
+PUSHED
+    if [ -n "$hook_sha" ]; then
+      repo_hook="$(mktemp "${TMPDIR:-/tmp}/prepush-repo-hook.XXXXXX")"
+      trap 'rm -f "$repo_hook"' EXIT
+      git show "$hook_sha:.githooks/pre-push" >"$repo_hook"
+      # Via bash, not exec: $TMPDIR may be mounted noexec.
+      replay_to bash "$repo_hook" "$@"
+      chain_local_hook "$@"
+      exit 0
+    fi
     gate_name="$(basename "${root:-repo}")-prepush"
     export_dir="$(mktemp -d "${TMPDIR:-/tmp}/prepush-export.XXXXXX")"
     trap 'rm -rf "$export_dir"' EXIT
@@ -158,13 +220,5 @@ PUSHED
     ;;
 esac
 
-# Don't shadow a repo-local pre-push the operator maintains: chain to it,
-# replaying the ref lines it expects on stdin.
-git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
-local_hook="${git_dir:+$git_dir/hooks/pre-push}"
-if [ -n "$local_hook" ] && [ -x "$local_hook" ] && [ "$local_hook" != "$0" ]; then
-  printf '%s' "$stdin_buf" | "$local_hook" "$@"
-  exit $?
-fi
-
+chain_local_hook "$@"
 exit 0

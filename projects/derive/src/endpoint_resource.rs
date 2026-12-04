@@ -799,10 +799,22 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 } else {
                     let ns = n.to_string();
                     quote! {
-                        #n: __cfg
+                        #n: match __cfg
                             .get(#ns)
-                            .and_then(|v| #crate_path::serde_json::from_value(v.clone()).ok())
-                            .unwrap_or_default(),
+                            .map(|v| #crate_path::serde_json::from_value(v.clone()))
+                            .transpose()
+                        {
+                            ::std::result::Result::Ok(v) => v.unwrap_or_default(),
+                            ::std::result::Result::Err(e) => {
+                                #crate_path::tracing::warn!(
+                                    target: "audit",
+                                    provider = PROVIDER,
+                                    field = #ns,
+                                    "row config field does not decode, using the default: {e}"
+                                );
+                                ::std::default::Default::default()
+                            }
+                        },
                     }
                 }
             })
@@ -919,10 +931,11 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
 
                 #[allow(clippy::disallowed_types)]
                 fn from_dbrow(m: &DbRow) -> Result<#row_ident> {
-                    let __cfg: #crate_path::serde_json::Value = field_from_row::<::std::string::String>(m, "config")
-                        .ok()
-                        .and_then(|s| #crate_path::serde_json::from_str(&s).ok())
-                        .unwrap_or_default();
+                    let __cfg: #crate_path::serde_json::Value = match field_from_row::<::std::option::Option<::std::string::String>>(m, "config")? {
+                        ::std::option::Option::Some(raw) => #crate_path::serde_json::from_str(&raw)
+                            .map_err(|e| #crate_path::anyhow::anyhow!("{PROVIDER} row has malformed config: {e}"))?,
+                        ::std::option::Option::None => #crate_path::serde_json::Value::Null,
+                    };
                     Ok(#row_ident {
                         name: field_from_row(m, "name")?,
                         #( #from_row_fields )*
@@ -958,12 +971,53 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                     Ok(::std::option::Option::None)
                 }
 
+                /// The `(id, name)` of the row whose id or name is `key`, found
+                /// without decoding its config so a corrupt row stays removable.
+                pub fn find_key(
+                    key: &str,
+                ) -> Result<::std::option::Option<(::std::string::String, ::std::string::String)>> {
+                    let reply = db_op(&DbOp::List {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                    })?;
+                    for r in reply.rows.iter().filter(|r| is_ours(r)) {
+                        let id: ::std::string::String = field_from_row(r, "id")?;
+                        let name: ::std::string::String = field_from_row(r, "name")?;
+                        if id == key || name == key {
+                            return Ok(::std::option::Option::Some((id, name)));
+                        }
+                    }
+                    Ok(::std::option::Option::None)
+                }
+
+                // A row that cannot be decoded is reported and left out of a
+                // listing so it cannot hide its siblings.
+                fn skip_undecodable<T>(r: &DbRow, decoded: Result<T>) -> ::std::option::Option<T> {
+                    match decoded {
+                        ::std::result::Result::Ok(v) => ::std::option::Option::Some(v),
+                        ::std::result::Result::Err(e) => {
+                            #crate_path::tracing::warn!(
+                                target: "audit",
+                                provider = PROVIDER,
+                                id = ?field_from_row::<::std::string::String>(r, "id").ok(),
+                                "skipping a row that does not decode: {e}"
+                            );
+                            ::std::option::Option::None
+                        }
+                    }
+                }
+
                 pub fn list() -> Result<::std::vec::Vec<#row_ident>> {
                     let reply = db_op(&DbOp::List {
                         namespace: ::std::string::String::new(),
                         table: ::std::string::String::from(TABLE),
                     })?;
-                    reply.rows.iter().filter(|r| is_ours(r)).map(from_dbrow).collect()
+                    Ok(reply
+                        .rows
+                        .iter()
+                        .filter(|r| is_ours(r))
+                        .filter_map(|r| skip_undecodable(r, from_dbrow(r)))
+                        .collect())
                 }
 
                 pub fn get(name: &str) -> Result<::std::option::Option<#row_ident>> {
@@ -979,6 +1033,34 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                         }
                     }
                     Ok(::std::option::Option::None)
+                }
+
+                /// Every row paired with its minted `id`.
+                pub fn list_with_ids() -> Result<::std::vec::Vec<(::std::string::String, #row_ident)>> {
+                    let reply = db_op(&DbOp::List {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                    })?;
+                    Ok(reply
+                        .rows
+                        .iter()
+                        .filter(|r| is_ours(r))
+                        .filter_map(|r| {
+                            let decoded = field_from_row::<::std::string::String>(r, "id")
+                                .and_then(|id| Ok((id, from_dbrow(r)?)));
+                            skip_undecodable(r, decoded)
+                        })
+                        .collect())
+                }
+
+                pub fn get_by_id(id: &str) -> Result<::std::option::Option<#row_ident>> {
+                    let reply = db_op(&DbOp::Get {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                        key_col: ::std::string::String::from("id"),
+                        key: ::std::string::String::from(id),
+                    })?;
+                    reply.rows.iter().find(|r| is_ours(r)).map(from_dbrow).transpose()
                 }
 
                 #require_fn

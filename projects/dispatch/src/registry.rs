@@ -742,17 +742,25 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
 /// reach a plugin/unit/diagnostics/UPS body. A name with no local role is
 /// left to the peer forward, whose recipient authorizes it.
 fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
+    authorize_fallback_role(name, ctx)?;
+    // After the role check, so only a caller who already holds the role can
+    // learn that a second factor is what stands between them and the tool.
     if !ctx.owner_cli()
         && !crate::tool_roles::second_factor_ok(
             crate::tool_roles::requires_fresh_second_factor(name),
             ctx.second_factor(),
         )
     {
-        return Err(contract::OrcaError::forbidden(format!(
-            "{name} requires a verified second factor"
+        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+            name,
+            "requires a verified second factor",
         ))
         .into());
     }
+    Ok(())
+}
+
+fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
     if ctx.unbound()
         && let Some(required) = crate::tool_roles::known_role(name)
         && required != "any"
@@ -796,7 +804,36 @@ async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Resu
     forward_to_peer(&peer, name, args, ctx).await
 }
 
-async fn forward_to_peer(peer: &str, name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Value> {
+/// Runs `verb` on system `system_id` over the mesh as the current caller. For
+/// core crates only: plugins reach other systems through the toolkit.
+///
+/// A call that arrived relayed from a peer is never forwarded again, so two
+/// systems that each think the other owns something cannot bounce it forever.
+#[cfg(feature = "in-process")]
+pub async fn run_on_system(
+    system_id: &str,
+    verb: &str,
+    args: Value,
+    ctx: &ToolCtx,
+) -> Result<Value> {
+    if let Ok(contract::mesh_relay::RelayingPeer(from)) =
+        ctx.service::<contract::mesh_relay::RelayingPeer>()
+    {
+        anyhow::bail!(
+            "{verb} was relayed here from {from}; refusing to relay it on to {system_id}"
+        );
+    }
+    forward_to_peer(system_id, verb, args, ctx).await
+}
+
+/// Runs tool `name` on system `peer` over the mesh as the current caller — the
+/// path an explicit `peer` takes — and returns its output.
+pub(crate) async fn forward_to_peer(
+    peer: &str,
+    name: &str,
+    mut args: Value,
+    ctx: &ToolCtx,
+) -> Result<Value> {
     let svc = ctx
         .service::<std::sync::Arc<dyn contract::RemoteExec>>()
         .map_err(|_| {
@@ -2334,7 +2371,11 @@ mod tests {
         let err = dispatch(AWARE_PLUGIN_TOOL, json!({ "dryRun": true }), &member)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("permission denied (ref "), "{err}");
+        let refusal = err.to_string();
+        assert!(refusal.contains("permission denied (ref "), "{refusal}");
+        for leak in ["admin", "member", "requires role"] {
+            assert!(!refusal.contains(leak), "{refusal}");
+        }
         assert!(AWARE_SEEN.lock().unwrap().is_empty());
     }
 
@@ -2554,6 +2595,23 @@ mod tests {
                 .push((peer.into(), tool.into(), args));
             Ok(json!({ "forwarded": true }))
         }
+    }
+
+    #[tokio::test]
+    async fn a_relayed_call_is_not_relayed_again() {
+        let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
+        let mut ctx = make_ctx();
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
+        run_on_system("peer-a", "x.y", json!({}), &ctx)
+            .await
+            .unwrap();
+        ctx.register_service(contract::mesh_relay::RelayingPeer("peer-a".into()));
+        let err = run_on_system("peer-b", "x.y", json!({}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("relayed here from peer-a"), "{err}");
+        assert_eq!(remote.0.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -2874,6 +2932,40 @@ mod tests {
         assert!(authorize_fallback("__no_such_tool__", &ctx).is_ok());
         ctx.set_caller(Some(identity("host_admin")));
         assert!(authorize_fallback(crate::diagnostics_surface::REPAIR_TOOL, &ctx).is_err());
+    }
+
+    fn refusal_shape(tool: &str, refusal: anyhow::Error) -> String {
+        let msg = refusal.to_string().replace(tool, "<tool>");
+        msg.split(" (ref ").next().unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn second_factor_gate_is_invisible_to_a_caller_without_the_role() {
+        crate::tool_roles::install_second_factor([crate::diagnostics_surface::REPAIR_TOOL]);
+        assert!(crate::tool_roles::requires_fresh_second_factor(
+            crate::diagnostics_surface::REPAIR_TOOL
+        ));
+        let mut unbound = make_ctx();
+        unbound.set_caller(None);
+        unbound.set_unbound(true);
+        let mut low = make_ctx();
+        low.set_caller(Some(contract::CallerIdentity {
+            role: "user".into(),
+            ..identity("bob")
+        }));
+        for ctx in [&unbound, &low] {
+            let shape = |tool| {
+                refusal_shape(
+                    tool,
+                    authorize_fallback(tool, ctx)
+                        .expect_err("a caller without the role must be refused"),
+                )
+            };
+            assert_eq!(
+                shape(crate::diagnostics_surface::REPAIR_TOOL),
+                shape(crate::ups_surface::CONFIGURE_TOOL)
+            );
+        }
     }
 
     #[cfg(feature = "server")]

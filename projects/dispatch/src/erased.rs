@@ -341,9 +341,9 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
                     ctx.second_factor(),
                 )
             {
-                return Err(contract::OrcaError::forbidden(format!(
-                    "{} requires a verified second factor",
-                    T::NAME
+                return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+                    T::NAME,
+                    "requires a verified second factor",
                 ))
                 .into());
             }
