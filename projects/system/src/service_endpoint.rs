@@ -62,18 +62,20 @@ impl Endpoint {
     }
 }
 
-/// Normalise and validate a URL. Credentials, query strings, and fragments are
-/// refused because tokens belong in the secret store, not a replicated row.
+/// Normalise and validate a URL. The row replicates fleet-wide, so it must be
+/// https to a DNS name: plain http and IP literals are refused, as are
+/// credentials, query strings, and fragments (tokens belong in the secret store).
 pub fn validate_url(raw: &str) -> Result<String> {
     let url = url::Url::parse(raw.trim()).map_err(|e| anyhow!("invalid endpoint url: {e}"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        bail!(
-            "endpoint url scheme must be http or https, got {:?}",
-            url.scheme()
-        );
+    if url.scheme() != "https" {
+        bail!("endpoint url scheme must be https, got {:?}", url.scheme());
     }
-    if url.host_str().is_none_or(str::is_empty) {
-        bail!("endpoint url must name a host");
+    match url.host() {
+        Some(url::Host::Domain(d)) if !d.is_empty() => {}
+        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => {
+            bail!("endpoint url must name a host by DNS name, not an IP address")
+        }
+        _ => bail!("endpoint url must name a host"),
     }
     if !url.username().is_empty() || url.password().is_some() {
         bail!("endpoint url must not carry credentials; store them as a secret");
@@ -307,7 +309,7 @@ pub struct EndpointCreateArgs {
     /// Owning instance: id or `<provider>/<instance>`.
     #[arg(long)]
     pub instance: String,
-    /// http(s) base URL; no credentials, query, or fragment.
+    /// https base URL on a DNS name; no credentials, query, or fragment.
     #[arg(long)]
     pub url: String,
     /// Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.
@@ -470,10 +472,13 @@ mod tests {
             "https://llm.example.com/v1"
         );
         assert_eq!(
-            validate_url("http://ollama.lan:11434").unwrap(),
-            "http://ollama.lan:11434"
+            validate_url("https://ollama.lan:11434").unwrap(),
+            "https://ollama.lan:11434"
         );
         for bad in [
+            "http://llm.example.com",
+            "https://192.0.2.7/v1",
+            "https://[2001:db8::1]/v1",
             "ftp://llm.example.com",
             "https://user:pw@llm.example.com",
             "https://token@llm.example.com",
@@ -508,7 +513,7 @@ mod tests {
             assert_eq!(resolve_instance(&inst.id).unwrap(), inst);
 
             let tags = vec!["llm".to_string()];
-            let mut n = new("ollama/main", "http://ollama.lan:11434", "ollama", &tags);
+            let mut n = new("ollama/main", "https://ollama.lan:11434", "ollama", &tags);
             n.label = Some("  gpu box ");
             let ep = create(conn, n).unwrap();
             assert!(utils::id::is_uuidv7(&ep.id));
@@ -567,14 +572,14 @@ mod tests {
             let llm = vec!["llm".to_string()];
             let tagged = create(
                 conn,
-                new("ollama/main", "http://ollama.lan:11434", "ollama", &llm),
+                new("ollama/main", "https://ollama.lan:11434", "ollama", &llm),
             )
             .unwrap();
             let compat = create(
                 conn,
                 new(
                     "syncthing/main",
-                    "https://ai.example.com/v1",
+                    "https://openai.example.com/v1",
                     OPENAI_COMPATIBLE,
                     &[],
                 ),
@@ -618,14 +623,14 @@ mod tests {
                         provider_id: tagged.id,
                         instance_id: ollama.id,
                         system_id: Some(freyr.parse().unwrap()),
-                        base_url: "http://ollama.lan:11434".into(),
+                        base_url: "https://ollama.lan:11434".into(),
                         protocol: "ollama".into(),
                     },
                     LlmProvider {
                         provider_id: compat.id,
                         instance_id: sync.id,
                         system_id: None,
-                        base_url: "https://ai.example.com/v1".into(),
+                        base_url: "https://openai.example.com/v1".into(),
                         protocol: OPENAI_COMPATIBLE.into(),
                     },
                     LlmProvider {
@@ -695,7 +700,7 @@ mod tests {
             endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
             let ep = create(
                 &conn,
-                new("ollama/main", "http://ollama.lan:11434", "ollama", &[]),
+                new("ollama/main", "https://ollama.lan:11434", "ollama", &[]),
             )
             .unwrap();
             drop(conn);
@@ -738,7 +743,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 detail["endpoint"]["endpoints"][0]["url"],
-                "http://ollama.lan:11434"
+                "https://ollama.lan:11434"
             );
             assert_eq!(detail["endpoint"]["id"], ep.instance_id.as_str());
         });
