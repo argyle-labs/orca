@@ -165,6 +165,10 @@ fn require_system_for_loopback(conn: &Connection, url: &str, instance: &Instance
 }
 
 pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
+    let origin_system_id = db::config_store::local_system_id(conn);
+    if origin_system_id.is_empty() {
+        bail!("this system has no id yet; start the orca daemon before adding endpoints");
+    }
     let instance = resolve_instance(new.instance)?;
     let url = validate_url(new.url)?;
     require_system_for_loopback(conn, &url, &instance)?;
@@ -175,9 +179,7 @@ pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
         protocol: validate_protocol(new.protocol)?,
         tags: validate_tags(new.tags)?,
         label: validate_label(new.label),
-        origin_system_id: crate::host_identity::try_machine_id()
-            .unwrap_or_default()
-            .to_string(),
+        origin_system_id,
     };
     store::upsert(conn, &(&ep).into())?;
     Ok(ep)
@@ -447,10 +449,17 @@ mod tests {
         }
     }
 
+    const HERE: &str = "sys-here";
+
+    fn stamp_local_system(conn: &Connection) {
+        db::settings::set(conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE).unwrap();
+    }
+
     fn with_db(f: impl FnOnce(&Connection)) {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
             let conn = db::open_default().unwrap();
+            stamp_local_system(&conn);
             f(&conn);
         });
     }
@@ -529,6 +538,20 @@ mod tests {
             assert!(update(conn, &ep.id, EndpointPatch::default()).is_err());
             assert!(delete(conn, &ep.id).unwrap());
             assert!(list(conn, None).unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn create_refuses_until_this_system_has_an_id() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("t.db"), || {
+            let conn = db::open_default().unwrap();
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            let refused = create(&conn, new("ollama/main", "https://a.example", "http", &[]));
+            assert!(refused.unwrap_err().to_string().contains("no id yet"));
+            stamp_local_system(&conn);
+            let ep = create(&conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            assert_eq!(ep.origin_system_id, HERE);
         });
     }
 
@@ -747,6 +770,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
             let conn = db::open_default().unwrap();
+            stamp_local_system(&conn);
             endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
             endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
             let ep = create(
