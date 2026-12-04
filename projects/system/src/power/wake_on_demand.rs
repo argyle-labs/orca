@@ -53,12 +53,39 @@ impl std::error::Error for WakeError {}
 
 type WakeFuture = Shared<BoxFuture<'static, Result<(), WakeError>>>;
 
-fn in_flight() -> &'static Mutex<HashMap<String, (u64, WakeFuture)>> {
-    static IN_FLIGHT: OnceLock<Mutex<HashMap<String, (u64, WakeFuture)>>> = OnceLock::new();
+struct InFlight {
+    id: u64,
+    wake: WakeFuture,
+    waiters: usize,
+}
+
+fn in_flight() -> &'static Mutex<HashMap<String, InFlight>> {
+    static IN_FLIGHT: OnceLock<Mutex<HashMap<String, InFlight>>> = OnceLock::new();
     IN_FLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 static NEXT_WAKE: AtomicU64 = AtomicU64::new(1);
+
+/// Counts one waiter on a wake; the last to finish or be cancelled clears it,
+/// so a later request starts a fresh wake.
+struct Waiter {
+    peer_id: String,
+    id: u64,
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        let mut map = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get_mut(&self.peer_id)
+            && entry.id == self.id
+        {
+            entry.waiters -= 1;
+            if entry.waiters == 0 {
+                map.remove(&self.peer_id);
+            }
+        }
+    }
+}
 
 /// Return once `peer_id` is awake. A sleeping member that did not opt in to
 /// `action` is refused with [`PeerAsleep`], exactly as any dial to it is.
@@ -79,22 +106,24 @@ pub async fn ensure_awake(
         }
         .into());
     };
-    let (id, wake) = {
+    let (waiter, wake) = {
         let mut map = in_flight().lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(peer_id.to_string())
-            .or_insert_with(|| {
-                let wake = wake_once(link, peer_id.to_string(), target, wait)
-                    .boxed()
-                    .shared();
-                (NEXT_WAKE.fetch_add(1, Ordering::Relaxed), wake)
-            })
-            .clone()
+        let entry = map.entry(peer_id.to_string()).or_insert_with(|| InFlight {
+            id: NEXT_WAKE.fetch_add(1, Ordering::Relaxed),
+            wake: wake_once(link, peer_id.to_string(), target, wait)
+                .boxed()
+                .shared(),
+            waiters: 0,
+        });
+        entry.waiters += 1;
+        let waiter = Waiter {
+            peer_id: peer_id.to_string(),
+            id: entry.id,
+        };
+        (waiter, entry.wake.clone())
     };
     let outcome = wake.await;
-    in_flight()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|p, (i, _)| p != peer_id || *i != id);
+    drop(waiter);
     outcome.map_err(Into::into)
 }
 
@@ -437,6 +466,23 @@ mod tests {
             );
             assert!(a.is_ok() && b.is_ok() && c.is_ok());
             assert_eq!(*link.wakes.lock().unwrap(), 1);
+        });
+    }
+
+    #[test]
+    fn a_cancelled_lone_waiter_clears_its_wake() {
+        run(async {
+            let link = link();
+            let peer = asleep_member(&["model"]);
+            let first = tokio::spawn(open_model(&link, &peer));
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert!(in_flight().lock().unwrap().contains_key(&peer));
+            first.abort();
+            assert!(first.await.err().is_some_and(|e| e.is_cancelled()));
+            assert!(!in_flight().lock().unwrap().contains_key(&peer));
+            wakes_after(&peer, Duration::from_secs(5));
+            assert!(open_model(&link, &peer).await.is_ok());
+            assert_eq!(*link.wakes.lock().unwrap(), 2);
         });
     }
 
