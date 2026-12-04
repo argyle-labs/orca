@@ -10,7 +10,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 use super::ethtool;
 use super::provider::{
     ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, NmConnection, PowerProvider,
-    persist_wake_on_lan,
+    networkmanager_persists, persist_wake_on_lan,
 };
 
 const SYS_CLASS_NET: &str = "/sys/class/net";
@@ -110,7 +110,8 @@ fn nic_wol(e: &Ethernet, modes: ethtool::WolModes) -> NicWol {
     }
 }
 
-/// `None` when NetworkManager is absent or does not manage the link.
+/// `None` when NetworkManager is absent, does not manage the link, or has no
+/// connection active on it.
 async fn nm_connection(iface: &str) -> Result<Option<NmSettingsConnectionProxy<'static>>> {
     let bus = zbus::Connection::system().await?;
     let Ok(nm) = NetworkManagerProxy::new(&bus).await else {
@@ -123,14 +124,10 @@ async fn nm_connection(iface: &str) -> Result<Option<NmSettingsConnectionProxy<'
         .path(device_path)?
         .build()
         .await?;
-    if !device.managed().await? {
+    let active_path = device.active_connection().await?;
+    if !networkmanager_persists(device.managed().await?, active_path.as_str()) {
         return Ok(None);
     }
-    let active_path = device.active_connection().await?;
-    anyhow::ensure!(
-        active_path.as_str() != "/",
-        "NetworkManager manages {iface} but has no active connection on it"
-    );
     let active = NmActiveConnectionProxy::builder(&bus)
         .path(active_path)?
         .build()

@@ -88,6 +88,12 @@ pub trait NmConnection: Send + Sync {
     async fn set_wake_on_lan(&self, mode: u32) -> Result<()>;
 }
 
+/// NetworkManager can only persist wake-on-LAN on a connection, so a link it
+/// manages with none active falls back to the `.link` file.
+pub fn networkmanager_persists(managed: bool, active_connection_path: &str) -> bool {
+    managed && active_connection_path != "/"
+}
+
 /// Persist magic-packet wake through NetworkManager when it manages the link,
 /// otherwise through the `.link` file. Returns which one was used.
 pub async fn persist_wake_on_lan(
@@ -193,6 +199,19 @@ mod tests {
             .await
             .unwrap();
         assert!(nm.writes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_managed_link_with_no_active_connection_uses_the_link_file() {
+        assert!(networkmanager_persists(
+            true,
+            "/org/freedesktop/NetworkManager/ActiveConnection/3"
+        ));
+        assert!(!networkmanager_persists(true, "/"));
+        assert!(!networkmanager_persists(
+            false,
+            "/org/freedesktop/NetworkManager/ActiveConnection/3"
+        ));
     }
 
     #[tokio::test]
