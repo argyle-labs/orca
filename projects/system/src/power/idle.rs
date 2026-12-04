@@ -3,7 +3,9 @@
 //! was started.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+#[cfg(not(test))]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -20,7 +22,34 @@ const DELAY_REASON: &str = "orca: tell the mesh";
 
 /// Automatic sleep waits on this: without the announcer nothing tells the mesh
 /// on resume, and the member would stay fenced off.
+#[cfg(not(test))]
 static ANNOUNCER_ALIVE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(not(test))]
+fn announcer_alive() -> bool {
+    ANNOUNCER_ALIVE.load(Ordering::SeqCst)
+}
+
+#[cfg(not(test))]
+fn set_announcer_alive(alive: bool) {
+    ANNOUNCER_ALIVE.store(alive, Ordering::SeqCst);
+}
+
+// Per test thread, so one test's announcer never gates another test's sleep.
+#[cfg(test)]
+thread_local! {
+    static ANNOUNCER_ALIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn announcer_alive() -> bool {
+    ANNOUNCER_ALIVE.get()
+}
+
+#[cfg(test)]
+fn set_announcer_alive(alive: bool) {
+    ANNOUNCER_ALIVE.set(alive);
+}
 
 /// When this member last started or resumed: a machine woken over the network
 /// gets a full idle period before it can sleep again.
@@ -67,29 +96,46 @@ pub fn decide(i: &Inputs<'_>) -> Decision {
     Decision::Sleep
 }
 
+/// What orca itself is doing, read from the daemon's process-wide state.
+struct OrcaActivity {
+    announcer_alive: bool,
+    work: Vec<String>,
+    active_unix: i64,
+    awake_since_unix: i64,
+}
+
+fn orca_activity() -> OrcaActivity {
+    OrcaActivity {
+        announcer_alive: announcer_alive(),
+        work: keep_awake::work(),
+        active_unix: keep_awake::last_activity_unix(),
+        awake_since_unix: AWAKE_SINCE_UNIX.load(Ordering::Relaxed),
+    }
+}
+
 async fn tick(provider: Arc<dyn PowerProvider>) -> Result<()> {
     let sleep_after_idle = super::policy::resolve()?.config.sleep_after_idle();
-    sleep_if_idle(provider.as_ref(), sleep_after_idle).await
+    sleep_if_idle(provider.as_ref(), sleep_after_idle, orca_activity()).await
 }
 
 async fn sleep_if_idle(
     provider: &dyn PowerProvider,
     sleep_after_idle: Option<Duration>,
+    orca: OrcaActivity,
 ) -> Result<()> {
     if sleep_after_idle.is_none() {
         return Ok(());
     }
-    if !ANNOUNCER_ALIVE.load(Ordering::SeqCst) {
+    if !orca.announcer_alive {
         tracing::warn!("[power] not sleeping: the sleep announcer is not running");
         return Ok(());
     }
-    let work = keep_awake::work();
     let decision = decide(&Inputs {
         sleep_after_idle,
-        work: &work,
+        work: &orca.work,
         user_idle_since: provider.idle_since().await?,
-        orca_active_unix: keep_awake::last_activity_unix(),
-        awake_since_unix: AWAKE_SINCE_UNIX.load(Ordering::Relaxed),
+        orca_active_unix: orca.active_unix,
+        awake_since_unix: orca.awake_since_unix,
         now: SystemTime::now(),
     });
     if decision == Decision::Sleep {
@@ -106,7 +152,7 @@ async fn sleep_if_idle(
 async fn announce_around_sleep(provider: &dyn PowerProvider) -> Result<()> {
     let mut events = provider.sleep_events().await?;
     let mut delay = Some(provider.inhibit(DELAY_REASON, InhibitMode::Delay).await?);
-    ANNOUNCER_ALIVE.store(true, Ordering::SeqCst);
+    set_announcer_alive(true);
     while let Some(going) = events.next().await {
         if going {
             super::announce_asleep(provider).await;
@@ -136,7 +182,7 @@ async fn supervise_announcer(
     let mut run = 0;
     loop {
         let outcome = announce_around_sleep(provider.as_ref()).await;
-        ANNOUNCER_ALIVE.store(false, Ordering::SeqCst);
+        set_announcer_alive(false);
         match outcome {
             Ok(()) => tracing::warn!("[power] sleep events ended; restarting the announcer"),
             Err(e) => tracing::warn!("[power] sleep announcer stopped: {e:#}"),
@@ -270,12 +316,17 @@ mod tests {
     fn idle_sleep_waits_for_the_announcer() {
         with_db(|rt| {
             let power = idle_for_an_hour();
-            ANNOUNCER_ALIVE.store(false, Ordering::SeqCst);
-            rt.block_on(sleep_if_idle(&power, Some(Duration::from_secs(60))))
+            let quiet = |announcer_alive| OrcaActivity {
+                announcer_alive,
+                work: Vec::new(),
+                active_unix: 0,
+                awake_since_unix: 0,
+            };
+            let after = Some(Duration::from_secs(60));
+            rt.block_on(sleep_if_idle(&power, after, quiet(false)))
                 .unwrap();
             assert_eq!(*power.suspended.lock().unwrap(), 0);
-            ANNOUNCER_ALIVE.store(true, Ordering::SeqCst);
-            rt.block_on(sleep_if_idle(&power, Some(Duration::from_secs(60))))
+            rt.block_on(sleep_if_idle(&power, after, quiet(true)))
                 .unwrap();
             assert_eq!(*power.suspended.lock().unwrap(), 1);
         });
@@ -291,7 +342,7 @@ mod tests {
             rt.block_on(supervise_announcer(power.clone(), Duration::ZERO, Some(2)));
             assert_eq!(*power.sleep_event_calls.lock().unwrap(), 2);
             assert!(!crate::mesh::power_state::self_fenced());
-            assert!(!ANNOUNCER_ALIVE.load(Ordering::SeqCst));
+            assert!(!announcer_alive());
         });
     }
 
