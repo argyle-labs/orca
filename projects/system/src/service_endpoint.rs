@@ -194,6 +194,10 @@ pub struct EndpointPatch<'a> {
 }
 
 impl EndpointPatch<'_> {
+    fn is_empty(&self) -> bool {
+        self.is_label_only() && self.label.is_none()
+    }
+
     /// A label is description only, so any member may edit it in place.
     fn is_label_only(&self) -> bool {
         self.url.is_none() && self.protocol.is_none() && self.tags.is_none()
@@ -247,6 +251,9 @@ pub async fn update(
     id: &str,
     patch: EndpointPatch<'_>,
 ) -> Result<(Endpoint, Vec<String>)> {
+    if patch.is_empty() {
+        bail!("no fields to update; pass at least one flag");
+    }
     let owner = {
         let conn = db::open_default()?;
         let ep = find(&conn, id)?;
@@ -853,6 +860,23 @@ mod tests {
             assert_eq!(calls[0].2["id"], theirs.id.as_str());
             assert!(store::get(conn, &mine.id).unwrap().is_none());
             assert!(store::get(conn, &theirs.id).unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn an_empty_patch_is_refused_even_for_a_foreign_endpoint() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            let ep = foreign_endpoint(conn, "ollama/main");
+            let origin = std::sync::Arc::new(FakeOrigin::default());
+            let err = run(update(
+                &ctx_reaching(origin.clone()),
+                &ep.id,
+                EndpointPatch::default(),
+            ))
+            .unwrap_err();
+            assert!(err.to_string().contains("no fields to update"), "{err}");
+            assert!(origin.calls.lock().unwrap().is_empty());
         });
     }
 
