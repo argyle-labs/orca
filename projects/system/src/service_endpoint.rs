@@ -558,6 +558,11 @@ mod tests {
             endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
             endpoint_db::insert(&instance("vllm/off", "baldur", false)).unwrap();
             endpoint_db::insert(&instance("unknown/main", "no-such-host", true)).unwrap();
+            assert_eq!(
+                crate::system_id::resolve(conn, &freyr),
+                Some(freyr.parse().unwrap())
+            );
+            assert_eq!(crate::system_id::resolve(conn, &utils::id::new()), None);
             endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
             let llm = vec!["llm".to_string()];
             let tagged = create(

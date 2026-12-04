@@ -154,13 +154,14 @@ fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
 }
 
 /// The id of the one known system `name` is, or names by hostname, display
-/// name or address. `None` when it names no system or several.
+/// name or address. `None` when it names no known system or several.
 pub fn resolve(conn: &rusqlite::Connection, name: &str) -> Option<SystemId> {
     let name = name.trim();
+    let known = known_systems_in(Some(conn));
     if let Ok(id) = name.parse::<SystemId>() {
-        return Some(id);
+        return known.iter().any(|k| k.id == id.as_str()).then_some(id);
     }
-    match name_match(name, &known_systems_in(Some(conn)))? {
+    match name_match(name, &known)? {
         Hint::One { id, .. } => id.parse().ok(),
         Hint::Several(_) => None,
     }
