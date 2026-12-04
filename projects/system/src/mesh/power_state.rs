@@ -16,6 +16,10 @@ const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Calls already in flight when a peer announced it is going to sleep arrive
 /// during its suspend window; they prove nothing about it being awake.
 const AWAKE_PROOF_GRACE_SECS: i64 = 120;
+/// A member asleep longer than this is treated as gone rather than asleep, so
+/// the ordinary reachability backoff takes over from the fence.
+const ASLEEP_TTL_SECS: i64 = 3 * 24 * 3600;
+const EXPIRY_INTERVAL: Duration = Duration::from_secs(3600);
 const MAX_WAKE_MACS: usize = 8;
 const MAX_WAKE_LAN_V4: usize = 4;
 
@@ -186,8 +190,39 @@ pub fn observe_inbound(peer_id: &str, method: &str) {
     }
 }
 
+pub fn asleep_expired(since_unix: i64, now_unix: i64) -> bool {
+    now_unix.saturating_sub(since_unix) >= ASLEEP_TTL_SECS
+}
+
+/// Lift fences older than the TTL. Returns the members released.
+pub fn expire_stale() -> Result<Vec<String>> {
+    let rows =
+        db::pool::with_pooled_or_open(|conn| db::settings::list_prefix(conn, ASLEEP_PREFIX))?;
+    let now = utils::time::now().unix_seconds();
+    let mut released = Vec::new();
+    for (key, since) in rows {
+        let Some(peer_id) = key.strip_prefix(ASLEEP_PREFIX) else {
+            continue;
+        };
+        let stale = since.parse().map_or(true, |s| asleep_expired(s, now));
+        if stale {
+            forget(peer_id)?;
+            released.push(peer_id.to_string());
+        }
+    }
+    Ok(released)
+}
+
+/// Drop the fence without the member's word that it is awake.
+pub fn forget(peer_id: &str) -> Result<()> {
+    record_awake(peer_id)
+}
+
 /// Re-fence peers that were asleep when this daemon last stopped.
 pub fn restore() -> Result<usize> {
+    for peer_id in expire_stale()? {
+        tracing::info!("[mesh] system {peer_id} asleep past its TTL; no longer fenced");
+    }
     let rows =
         db::pool::with_pooled_or_open(|conn| db::settings::list_prefix(conn, ASLEEP_PREFIX))?;
     let now = Instant::now();
@@ -197,6 +232,22 @@ pub fn restore() -> Result<usize> {
         }
     }
     Ok(rows.len())
+}
+
+pub fn spawn_expiry() {
+    std::mem::drop(crate::periodic::spawn(
+        crate::periodic::PeriodicSpec {
+            name: "mesh.power.asleep.expire",
+            initial_delay: EXPIRY_INTERVAL,
+            interval: EXPIRY_INTERVAL,
+        },
+        crate::periodic::boxed(|| async {
+            for peer_id in tokio::task::spawn_blocking(expire_stale).await?? {
+                tracing::info!("[mesh] system {peer_id} asleep past its TTL; no longer fenced");
+            }
+            Ok(())
+        }),
+    ));
 }
 
 pub fn asleep_since(peer_id: &str) -> Result<Option<i64>> {
@@ -446,5 +497,32 @@ mod tests {
         let known: Vec<String> = (1..=20).map(|i| format!("10.0.{i}.9")).collect();
         let wake = sanitize_wake(&WakeTarget::default(), &known);
         assert_eq!(wake.lan_v4.len(), MAX_WAKE_LAN_V4);
+    }
+
+    #[test]
+    fn the_fence_expires_after_its_ttl() {
+        assert!(!asleep_expired(1_000, 1_000 + ASLEEP_TTL_SECS - 1));
+        assert!(asleep_expired(1_000, 1_000 + ASLEEP_TTL_SECS));
+        with_db(|| {
+            let fresh = id();
+            let stale = id();
+            record_asleep(&fresh, &WakeTarget::default()).unwrap();
+            record_asleep(&stale, &WakeTarget::default()).unwrap();
+            backdate_asleep(&stale, ASLEEP_TTL_SECS + 1);
+            assert_eq!(expire_stale().unwrap(), std::slice::from_ref(&stale));
+            assert!(!utils::reachability::is_asleep(&stale));
+            assert!(utils::reachability::is_asleep(&fresh));
+        });
+    }
+
+    #[test]
+    fn forget_lifts_the_fence() {
+        with_db(|| {
+            let peer = id();
+            record_asleep(&peer, &WakeTarget::default()).unwrap();
+            forget(&peer).unwrap();
+            refuse_if_asleep(&peer).unwrap();
+            assert_eq!(asleep_since(&peer).unwrap(), None);
+        });
     }
 }

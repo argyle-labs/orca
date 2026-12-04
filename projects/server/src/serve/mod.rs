@@ -1002,6 +1002,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         Ok(_) => {}
         Err(e) => tracing::warn!("[mesh] restore asleep systems: {e:#}"),
     }
+    system::mesh::power_state::spawn_expiry();
     system::maintenance::spawn_periodic();
     system::storage_quota::spawn_periodic();
     system::power::idle::spawn();

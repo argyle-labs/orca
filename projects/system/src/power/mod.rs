@@ -151,6 +151,39 @@ async fn system_power_wake(
     Ok(PowerWakeOutput { id, sent })
 }
 
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerForgetAsleepArgs {
+    /// The system to stop treating as asleep.
+    #[arg(long)]
+    pub id: crate::system_id::SystemId,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerForgetAsleepOutput {
+    pub id: String,
+    pub was_asleep: bool,
+}
+
+/// [MUTATES STATE] Stop treating a system as asleep on this member, so it is
+/// contacted again. For a member that went away without announcing it woke.
+#[orca_tool(
+    domain = "system.power",
+    verb = "forget_asleep",
+    role = "admin",
+    execute_gated = true
+)]
+async fn system_power_forget_asleep(
+    args: PowerForgetAsleepArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<PowerForgetAsleepOutput> {
+    let id = args.id.to_string();
+    let was_asleep = utils::reachability::is_asleep(&id);
+    power_state::forget(&id)?;
+    Ok(PowerForgetAsleepOutput { id, was_asleep })
+}
+
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PowerArmArgs {
