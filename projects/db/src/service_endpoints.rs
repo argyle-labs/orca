@@ -68,7 +68,7 @@ pub fn upsert(conn: &Connection, row: &ServiceEndpointRow) -> Result<()> {
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(id) DO UPDATE SET instance_id = excluded.instance_id, url = excluded.url,
              protocol = excluded.protocol, tags = excluded.tags, label = excluded.label,
-             updated_at = excluded.updated_at",
+             updated_at = MAX(excluded.updated_at, service_endpoints.updated_at + 1)",
         params![
             row.id,
             row.instance_id,
@@ -90,8 +90,20 @@ fn export(conn: &Connection) -> Result<Value> {
     macro_runtime::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
 }
 
+/// Paired members are trusted with endpoint config the same as the admin verbs
+/// that write it, so a peer may introduce and rewrite every column, `url` included.
+const PEER_WRITABLE: &[&str] = &["instance_id", "url", "protocol", "tags", "label"];
+
 fn merge(conn: &Connection, rows: Value) -> Result<usize> {
-    macro_runtime::replicate_table::merge_table(conn, TABLE, COLUMNS, "id", "updated_at", &[], rows)
+    macro_runtime::replicate_table::merge_table(
+        conn,
+        TABLE,
+        COLUMNS,
+        "id",
+        "updated_at",
+        PEER_WRITABLE,
+        rows,
+    )
 }
 
 inventory::submit! {
@@ -144,6 +156,27 @@ mod tests {
             assert!(!delete(&conn, &a.id).unwrap());
             assert_eq!(get(&conn, &a.id).unwrap(), None);
         });
+    }
+
+    #[test]
+    fn a_new_row_and_its_later_edit_replicate_to_a_peer() {
+        let here = crate::testing::test_conn();
+        let peer = crate::testing::test_conn();
+        let original = row(&utils::id::new(), "inst-a");
+        upsert(&here, &original).unwrap();
+        assert_eq!(merge(&peer, export(&here).unwrap()).unwrap(), 1);
+        assert_eq!(get(&peer, &original.id).unwrap(), Some(original.clone()));
+
+        let edited = ServiceEndpointRow {
+            url: "https://llm2.example.com/v1".into(),
+            protocol: "ollama".into(),
+            tags: vec!["gpu".into()],
+            label: None,
+            ..original.clone()
+        };
+        upsert(&here, &edited).unwrap();
+        assert_eq!(merge(&peer, export(&here).unwrap()).unwrap(), 1);
+        assert_eq!(get(&peer, &original.id).unwrap(), Some(edited));
     }
 
     #[test]
