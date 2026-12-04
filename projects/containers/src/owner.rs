@@ -152,24 +152,35 @@ async fn page_on(
         ),
     )
     .await
-    .map_err(|_| anyhow::anyhow!("did not answer within {OWNER_SEARCH_TIMEOUT_SECS}s"))??;
+    .map_err(|_| {
+        contract::OrcaError::new(
+            contract::ErrorKind::Timeout,
+            format!("did not answer within {OWNER_SEARCH_TIMEOUT_SECS}s"),
+        )
+    })??;
     #[allow(clippy::disallowed_types)]
     Ok(serde_json::from_value(value)?)
 }
 
-/// `"{name}: {why}"` for a system that could not be asked. A remote refusal is
-/// re-rendered under this host's refusal policy, so detail a remote attached
-/// (which role or grant was missing) reaches only the audit log.
+/// `"{name}: {class}"` for a system that could not be asked. Only the error
+/// class crosses back: a remote's body is untrusted and may name the role it
+/// wanted, so it goes to the log, and a typed refusal is re-rendered under
+/// this host's refusal policy.
 pub fn system_error(name: &str, e: &anyhow::Error) -> String {
-    let why = format!("{e:#}");
-    let lower = why.to_ascii_lowercase();
-    if ["permission denied", "forbidden", "unauthorized"]
-        .iter()
-        .any(|m| lower.contains(m))
-    {
-        return utils::refusal::deny(name, &why);
+    let detail = format!("{e:#}");
+    match e.downcast_ref::<contract::OrcaError>().map(|oe| oe.kind) {
+        Some(contract::ErrorKind::Forbidden | contract::ErrorKind::Unauthorized) => {
+            utils::refusal::deny(name, &detail)
+        }
+        Some(kind) => {
+            tracing::warn!(system = name, error = %detail, "system could not be asked");
+            format!("{name}: {}", kind.as_str())
+        }
+        None => {
+            tracing::warn!(system = name, error = %detail, "system could not be asked");
+            format!("{name}: unreachable")
+        }
     }
-    format!("{name}: {why}")
 }
 
 /// Classify a completed search. Pure, so every outcome — including the two
@@ -339,19 +350,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_remote_refusal_never_names_the_role_it_wanted() {
-        for remote in [
-            "forbidden: permission denied: requires role admin (ref r1)",
-            "Unauthorized: needs the read role",
-        ] {
-            let shown = system_error("alpha", &anyhow::anyhow!("{remote}"));
-            assert!(shown.starts_with("alpha: permission denied"), "{shown}");
-            assert!(!shown.contains("role"), "{shown}");
-        }
-        assert_eq!(
-            system_error("alpha", &anyhow::anyhow!("did not answer within 5s")),
-            "alpha: did not answer within 5s"
-        );
+    fn a_remote_error_crosses_back_as_its_class_only() {
+        let forbidden = anyhow::anyhow!("answered by peer p at a")
+            .context(contract::OrcaError::forbidden("requires role admin"));
+        let shown = system_error("alpha", &forbidden);
+        assert!(shown.starts_with("alpha: permission denied"), "{shown}");
+        assert!(!shown.contains("role"), "{shown}");
+
+        let internal = anyhow::Error::new(contract::OrcaError::new(
+            contract::ErrorKind::Internal,
+            "needs the admin role; token=abc",
+        ));
+        assert_eq!(system_error("alpha", &internal), "alpha: internal");
+
+        let untyped = anyhow::anyhow!("forbidden: requires role admin");
+        assert_eq!(system_error("alpha", &untyped), "alpha: unreachable");
+
+        let timeout = anyhow::Error::new(contract::OrcaError::new(
+            contract::ErrorKind::Timeout,
+            "did not answer within 5s",
+        ));
+        assert_eq!(system_error("alpha", &timeout), "alpha: timeout");
     }
 
     fn row(id: &str, name: &str) -> crate::Container {
