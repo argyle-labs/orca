@@ -788,7 +788,12 @@ fn scan(
 
     out.janitor_roots = bases
         .into_iter()
-        .chain(out.classes.iter().flat_map(|c| c.roots.clone()))
+        .chain(
+            out.classes
+                .iter()
+                .filter(|c| c.class.rebuildable())
+                .flat_map(|c| c.roots.clone()),
+        )
         .collect();
     let leases = locks.map(|l| l.snapshot(&out.janitor_roots));
     let next = AtomicUsize::new(0);
