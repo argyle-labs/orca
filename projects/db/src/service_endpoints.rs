@@ -1,6 +1,6 @@
 //! Typed endpoints on service instances. `instance_id` is the `endpoints.id`
 //! of a `service.instance` row; rows are mesh-replicated last-write-wins on
-//! `updated_at`, the same as the instances they hang off.
+//! `updated_at`. A delete is a tombstone (`deleted_at`) so it replicates too.
 
 #![allow(clippy::disallowed_types)]
 
@@ -18,8 +18,9 @@ const COLUMNS: &[&str] = &[
     "tags",
     "label",
     "updated_at",
+    "deleted_at",
 ];
-const SELECT: &str = "SELECT id, instance_id, url, protocol, tags, label FROM service_endpoints";
+const SELECT_LIVE: &str = "SELECT id, instance_id, url, protocol, tags, label FROM service_endpoints WHERE deleted_at IS NULL";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceEndpointRow {
@@ -45,7 +46,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<ServiceEndpointRow> {
 
 pub fn list(conn: &Connection, instance_id: Option<&str>) -> Result<Vec<ServiceEndpointRow>> {
     let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE ?1 IS NULL OR instance_id = ?1 ORDER BY id"
+        "{SELECT_LIVE} AND (?1 IS NULL OR instance_id = ?1) ORDER BY id"
     ))?;
     let rows = stmt
         .query_map(params![instance_id], from_row)?
@@ -55,7 +56,7 @@ pub fn list(conn: &Connection, instance_id: Option<&str>) -> Result<Vec<ServiceE
 
 pub fn get(conn: &Connection, id: &str) -> Result<Option<ServiceEndpointRow>> {
     Ok(conn
-        .query_row(&format!("{SELECT} WHERE id = ?1"), params![id], from_row)
+        .query_row(&format!("{SELECT_LIVE} AND id = ?1"), params![id], from_row)
         .optional()?)
 }
 
@@ -64,10 +65,11 @@ pub fn upsert(conn: &Connection, row: &ServiceEndpointRow) -> Result<()> {
         anyhow::bail!("service endpoint id must be a UUIDv7, got {:?}", row.id);
     }
     conn.execute(
-        "INSERT INTO service_endpoints (id, instance_id, url, protocol, tags, label, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO service_endpoints (id, instance_id, url, protocol, tags, label, updated_at, deleted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
          ON CONFLICT(id) DO UPDATE SET instance_id = excluded.instance_id, url = excluded.url,
              protocol = excluded.protocol, tags = excluded.tags, label = excluded.label,
+             deleted_at = NULL,
              updated_at = MAX(excluded.updated_at, service_endpoints.updated_at + 1)",
         params![
             row.id,
@@ -83,7 +85,12 @@ pub fn upsert(conn: &Connection, row: &ServiceEndpointRow) -> Result<()> {
 }
 
 pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
-    Ok(conn.execute("DELETE FROM service_endpoints WHERE id = ?1", params![id])? > 0)
+    let now = utils::time::now_millis_since_epoch();
+    Ok(conn.execute(
+        "UPDATE service_endpoints SET deleted_at = ?2, updated_at = MAX(?2, updated_at + 1)
+         WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, now],
+    )? > 0)
 }
 
 fn export(conn: &Connection) -> Result<Value> {
@@ -92,7 +99,14 @@ fn export(conn: &Connection) -> Result<Value> {
 
 /// Paired members are trusted with endpoint config the same as the admin verbs
 /// that write it, so a peer may introduce and rewrite every column, `url` included.
-const PEER_WRITABLE: &[&str] = &["instance_id", "url", "protocol", "tags", "label"];
+const PEER_WRITABLE: &[&str] = &[
+    "instance_id",
+    "url",
+    "protocol",
+    "tags",
+    "label",
+    "deleted_at",
+];
 
 fn merge(conn: &Connection, rows: Value) -> Result<usize> {
     macro_runtime::replicate_table::merge_table(
@@ -177,6 +191,24 @@ mod tests {
         upsert(&here, &edited).unwrap();
         assert_eq!(merge(&peer, export(&here).unwrap()).unwrap(), 1);
         assert_eq!(get(&peer, &original.id).unwrap(), Some(edited));
+    }
+
+    #[test]
+    fn a_delete_replicates_and_a_stale_peer_copy_does_not_resurrect_it() {
+        let here = crate::testing::test_conn();
+        let peer = crate::testing::test_conn();
+        let r = row(&utils::id::new(), "inst-a");
+        upsert(&here, &r).unwrap();
+        merge(&peer, export(&here).unwrap()).unwrap();
+        let stale_peer_copy = export(&peer).unwrap();
+
+        assert!(delete(&here, &r.id).unwrap());
+        assert_eq!(merge(&here, stale_peer_copy).unwrap(), 0);
+        assert_eq!(get(&here, &r.id).unwrap(), None);
+
+        assert_eq!(merge(&peer, export(&here).unwrap()).unwrap(), 1);
+        assert_eq!(get(&peer, &r.id).unwrap(), None);
+        assert!(list(&peer, None).unwrap().is_empty());
     }
 
     #[test]
