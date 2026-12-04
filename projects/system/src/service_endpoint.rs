@@ -725,6 +725,19 @@ mod tests {
     }
 
     #[test]
+    fn instance_delete_is_admin_gated_and_accepts_dry_run() {
+        let gated = dispatch::execute_gated_names();
+        assert_eq!(
+            dispatch::required_role("service.instance.delete"),
+            Some("admin")
+        );
+        assert!(gated.contains(&"service.instance.delete"));
+        for read in ["service.instance.list", "service.instance.detail"] {
+            assert!(!gated.contains(&read), "{read} must not be execute-gated");
+        }
+    }
+
+    #[test]
     fn instance_list_and_detail_show_endpoints() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
