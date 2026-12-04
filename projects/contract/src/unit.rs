@@ -1129,11 +1129,12 @@ impl UnitProvider for FfiUnitProvider {
             let out = tokio::task::spawn_blocking(move || invoke(INVOKE_OP, args, call))
                 .await
                 .map_err(|e| anyhow::anyhow!("unit '{name}' invoke task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
+                .map_err(|e| match crate::invoke_error_kind(&e) {
+                    Some(oe) => anyhow::Error::from(oe),
+                    None => anyhow::anyhow!(
                         "unit '{name}' invoke failed: {}",
                         crate::render_invoke_error(&e)
-                    )
+                    ),
                 })?;
             serde_json::from_value(out)
                 .map_err(|e| anyhow::anyhow!("unit '{name}' returned invalid outcome JSON: {e}"))
@@ -1166,7 +1167,7 @@ pub async fn dispatch_op(
             let outcome = provider
                 .invoke(call.args)
                 .await
-                .map_err(|e| err(format!("{e:#}")))?;
+                .map_err(|e| crate::invoke_error_value(&e))?;
             enc(&outcome)
         }
         other => Err(err(format!("unknown unit op: {other}"))),
@@ -2459,6 +2460,94 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.as_str().unwrap().contains("boom-invoke"), "got: {err}");
+    }
+
+    struct RefusingProvider;
+    impl UnitProvider for RefusingProvider {
+        fn name(&self) -> &str {
+            "refusing-op"
+        }
+        fn declarations(&self) -> Vec<KindDeclaration> {
+            vec![]
+        }
+        fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+            Box::pin(async {
+                Err(anyhow::Error::from(crate::OrcaError::forbidden(
+                    "exec in garage refused: config-hash mismatch",
+                ))
+                .context("docker exec"))
+            })
+        }
+    }
+
+    #[cfg(feature = "in-process")]
+    #[tokio::test]
+    async fn a_unit_invoke_refusal_keeps_its_kind_across_the_plugin_boundary() {
+        let thunk: InvokeThunk = Arc::new(|op: &str, args, _call| {
+            let op = op.to_string();
+            std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap()
+                    .block_on(dispatch_op(&RefusingProvider, &op, args))
+            })
+            .join()
+            .unwrap()
+        });
+        register_from_def("ffi-refuse".into(), thunk).unwrap();
+        let p = providers()
+            .into_iter()
+            .find(|p| p.name() == "ffi-refuse")
+            .unwrap();
+        let err = p
+            .invoke(VerbArgs::List(ListArgs::default()))
+            .await
+            .unwrap_err();
+        let oe = err
+            .downcast_ref::<crate::OrcaError>()
+            .unwrap_or_else(|| panic!("kind lost: {err:#}"));
+        assert_eq!(oe.kind, crate::ErrorKind::Forbidden);
+        assert!(
+            oe.message.starts_with("permission denied"),
+            "{}",
+            oe.message
+        );
+        assert!(deregister_provider("ffi-refuse"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_op_keeps_the_context_around_a_typed_invoke_error() {
+        let call = InvokeCall {
+            args: VerbArgs::List(ListArgs::default()),
+        };
+        let err = dispatch_op(
+            &RefusingProvider,
+            INVOKE_OP,
+            serde_json::to_value(&call).unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err["orca_error"]["context"], "docker exec");
+        assert_eq!(err["orca_error"]["kind"], "forbidden");
+    }
+
+    #[tokio::test]
+    async fn dispatch_op_encodes_an_untyped_invoke_error_as_text() {
+        let call = InvokeCall {
+            args: VerbArgs::List(ListArgs::default()),
+        };
+        let err = dispatch_op(
+            &FailingProvider,
+            INVOKE_OP,
+            serde_json::to_value(&call).unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert!(crate::invoke_error_kind(&err).is_none());
+        assert_eq!(err.as_str(), Some("boom-invoke"));
     }
 
     // ── Host-side dispatch / routing (ungated: runs in thin and full builds) ─────

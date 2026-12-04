@@ -350,13 +350,7 @@ fn serve_session<S: Read + Write + 'static>(
                         if let Some(bd) = &spec.backend_dispatch
                             && let Some(res) = bd(&tool, args.clone())
                         {
-                            return res.map_err(|e| {
-                                let msg = match &e {
-                                    Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                };
-                                anyhow::anyhow!("backend '{tool}' failed: {msg}")
-                            });
+                            return res.map_err(|e| backend_error(&tool, e));
                         }
                         crate::reactor::block_on(crate::dispatch::dispatch(&tool, args, &ctx))
                     })
@@ -395,6 +389,19 @@ fn serve_session<S: Read + Write + 'static>(
         }
     }
     Ok(())
+}
+
+/// A failed backend op as the error the reply frame carries: a classified
+/// [`contract::OrcaError`] keeps its kind, anything else becomes text.
+fn backend_error(tool: &str, e: Value) -> anyhow::Error {
+    if let Some(oe) = contract::invoke_error_kind(&e) {
+        return oe.into();
+    }
+    let msg = match &e {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    anyhow::anyhow!("backend '{tool}' failed: {msg}")
 }
 
 /// The wire `error_kind` of a failed invoke: the [`contract::OrcaError`] kind,
@@ -1180,5 +1187,29 @@ mod tests {
         assert!(err.contains("called after its invoke 3 ended"), "{err}");
         drop((sink, stream_sink, stream));
         assert_eq!(read_frame(&mut orca).unwrap(), None, "no Cap written");
+    }
+
+    #[test]
+    fn a_classified_backend_error_keeps_its_kind() {
+        let wire = contract::invoke_error_value(&anyhow::Error::from(
+            contract::OrcaError::forbidden("exec refused"),
+        ));
+        let e = backend_error("unit.__backend.docker.invoke", wire);
+        assert_eq!(error_kind(&e).as_deref(), Some("forbidden"));
+        let message = structured_error(&e)["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(message.starts_with("permission denied"), "{message}");
+    }
+
+    #[test]
+    fn an_untyped_backend_error_names_the_backend() {
+        let e = backend_error("unit.__backend.docker.invoke", Value::String("boom".into()));
+        assert_eq!(error_kind(&e), None);
+        assert_eq!(
+            e.to_string(),
+            "backend 'unit.__backend.docker.invoke' failed: boom"
+        );
     }
 }

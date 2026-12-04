@@ -852,7 +852,7 @@ fn make_backend_invoke(
         // Domain registries call this thunk directly, often from async code, so
         // this layer keeps it off the async worker itself.
         utils::reactor::off_async_worker(|| backing.invoke(&tool, args, inv))
-            .map_err(|e| sj::Value::String(format!("{e:#}")))
+            .map_err(|e| contract::invoke_error_value(&e))
     })
 }
 

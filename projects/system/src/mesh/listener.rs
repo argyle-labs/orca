@@ -764,8 +764,11 @@ fn exec_error_object(e: &anyhow::Error) -> ErrorObject {
         e.chain()
             .find_map(|c| c.downcast_ref::<contract::OrcaError>())
     }) else {
-        if e.downcast_ref::<RelayedToolFailed>().is_some() {
-            return ErrorObject::internal(&format!("{MESH_EXEC_METHOD} failed"));
+        if let Some(failed) = e.downcast_ref::<RelayedToolFailed>() {
+            return ErrorObject::internal(&format!(
+                "{MESH_EXEC_METHOD} failed: tool '{}' failed (ref {})",
+                failed.tool, failed.reference
+            ));
         }
         return peer_facing_error(MESH_EXEC_METHOD, e);
     };
@@ -786,16 +789,31 @@ fn relayed_tool_error(tool: &str, e: anyhow::Error) -> anyhow::Error {
     {
         return e;
     }
-    warn!("[mesh] dispatch mesh-relayed tool '{tool}': {e:#}");
-    anyhow::Error::new(RelayedToolFailed)
+    let reference = uuid::Uuid::new_v4().to_string();
+    warn!(
+        correlation_id = %reference,
+        tool,
+        "[mesh] {MESH_EXEC_METHOD} relayed tool '{tool}' failed: {e:#}"
+    );
+    anyhow::Error::new(RelayedToolFailed {
+        tool: tool.to_string(),
+        reference,
+    })
 }
 
 #[derive(Debug)]
-struct RelayedToolFailed;
+struct RelayedToolFailed {
+    tool: String,
+    reference: String,
+}
 
 impl std::fmt::Display for RelayedToolFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("mesh-relayed tool failed")
+        write!(
+            f,
+            "mesh-relayed tool '{}' failed (ref {})",
+            self.tool, self.reference
+        )
     }
 }
 
@@ -1271,7 +1289,15 @@ mod tests {
             anyhow::anyhow!("open /secret/path/key.pem failed").context("token=ghp_abc123SECRET"),
         );
         let obj = exec_error_object(&e);
-        assert_eq!(obj.message, "internal error: mesh/exec failed");
+        assert!(
+            obj.message.starts_with(
+                "internal error: mesh/exec failed: tool 'container.exec' failed (ref "
+            ),
+            "{}",
+            obj.message
+        );
+        assert!(!obj.message.contains("/secret/path"), "{}", obj.message);
+        assert!(!obj.message.contains("ghp_abc123SECRET"), "{}", obj.message);
         assert!(obj.data.is_none());
     }
 

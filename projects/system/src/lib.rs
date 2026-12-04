@@ -126,6 +126,7 @@ pub mod certs_tools;
 pub mod db_admin;
 pub mod disk_usage_tools;
 pub mod history_tools;
+pub mod journal_tools;
 pub mod logs_tools;
 /// Interactive viewer for the daemon log (`orca logs`). Sits on the same file
 /// `logs_tools` reads; the toggles and copy are the parts `tail -f | jq` has no
@@ -139,6 +140,7 @@ pub mod plugin_fetch;
 pub mod plugin_manager;
 /// Minisign verification of plugin release binaries (orca#872).
 pub mod plugin_sig;
+pub mod power_inspect_tools;
 /// `identity.privilege.audit` — who can escalate on this host and how (orca#681).
 /// Read-only sudoers/doas parsing; flags dangling grants and lockout-inducing
 /// sole grants.
