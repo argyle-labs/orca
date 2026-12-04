@@ -246,7 +246,8 @@ pub struct WorkloadSpec {
     /// Mount/volume bindings (`source:target`).
     #[serde(default)]
     pub mounts: Vec<Mount>,
-    /// Published ports (`host:container`).
+    /// Published ports (`ip:host_port:container_port[/proto]`). The bind
+    /// address is mandatory; see [`utils::route::check_publish`].
     #[serde(default)]
     pub ports: Vec<String>,
 }
@@ -800,7 +801,8 @@ fn prepare_data_roots(
 
 impl WorkloadSpec {
     pub fn validate(&self) -> Result<(), DeployError> {
-        let errs = self.mount_errors();
+        let mut errs = self.mount_errors();
+        errs.extend(self.publish_errors());
         if errs.is_empty() {
             Ok(())
         } else {
@@ -862,6 +864,16 @@ impl WorkloadSpec {
 
     /// Every problem with this spec's mounts, in declaration order. Empty when
     /// the spec is applyable.
+    /// Every port must name a safe bind address; a bare `host:container`
+    /// would publish on every host interface.
+    pub fn publish_errors(&self) -> Vec<String> {
+        self.ports
+            .iter()
+            .filter_map(|p| utils::route::check_publish(p).err())
+            .map(|e| e.to_string())
+            .collect()
+    }
+
     pub fn mount_errors(&self) -> Vec<String> {
         self.mounts
             .iter()
@@ -2038,6 +2050,24 @@ mod tests {
         assert_eq!(errs.len(), 2, "{errs:?}");
         assert!(errs[0].contains("/bad-one"));
         assert!(errs[1].contains("/bad-two"));
+    }
+
+    #[test]
+    fn validate_refuses_publishes_that_bind_every_interface() {
+        let spec = |ports: &[&str]| WorkloadSpec {
+            name: "w".into(),
+            ports: ports.iter().map(|p| p.to_string()).collect(),
+            ..Default::default()
+        };
+        assert!(
+            spec(&["10.0.0.15:80:80", "127.0.0.1:81:81"])
+                .validate()
+                .is_ok()
+        );
+        for bad in ["80:80", "0.0.0.0:80:80", "[::]:80:80"] {
+            let err = spec(&[bad]).validate().unwrap_err().to_string();
+            assert!(err.contains("refusing"), "{bad}: {err}");
+        }
     }
 
     fn binds(sources: &[&str]) -> WorkloadSpec {

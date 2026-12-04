@@ -262,6 +262,16 @@ impl Routes {
     /// `host_port:container_port` binds every host interface, so this never
     /// widens: no usable LAN route is an error, not a wildcard.
     pub fn publish_spec(&self, container_port: u16) -> Result<String, PublishError> {
+        let (ip, port) = self.lan_bind()?;
+        Ok(publish_spec_for(
+            ip,
+            port.unwrap_or(container_port),
+            container_port,
+        ))
+    }
+
+    /// The validated LAN bind address and the port its route pins, if any.
+    fn lan_bind(&self) -> Result<(IpAddr, Option<u16>), PublishError> {
         let route = self
             .find_kind("lan_v4")
             .or_else(|| self.find_kind("lan_v6"))
@@ -271,11 +281,25 @@ impl Routes {
             .trim_matches(['[', ']'])
             .parse::<IpAddr>()
             .map_err(|_| PublishError::NotAnIp(route.value.clone()))?;
-        publish_bind(ip, PublishScope::Lan)?;
-        Ok(publish_spec_for(
-            ip,
-            route.port.unwrap_or(container_port),
-            container_port,
+        Ok((publish_bind(ip, PublishScope::Lan)?, route.port))
+    }
+
+    /// `spec` (`[ip:]host_port:container_port[/proto]`, or a bare container
+    /// port) with its bind address made explicit. A spec that names an address
+    /// keeps it once [`check_publish`] accepts it; one that does not is bound
+    /// to this set's LAN address, never to every interface.
+    pub fn bind_publish(&self, spec: &str) -> Result<String, PublishError> {
+        let parts = parse_publish(spec)?;
+        if parts.ip.is_some() {
+            check_publish(spec)?;
+            return Ok(spec.trim().to_string());
+        }
+        let (ip, port) = self.lan_bind()?;
+        let host_port = parts.host_port.or(port).unwrap_or(parts.container_port);
+        Ok(format!(
+            "{}{}",
+            publish_spec_for(ip, host_port, parts.container_port),
+            parts.protocol
         ))
     }
 
@@ -317,6 +341,10 @@ pub enum PublishError {
     NotLoopback(IpAddr),
     #[error("refusing to publish on `{0}`: a LAN bind needs a private address")]
     NotPrivate(IpAddr),
+    #[error("`{0}` is not a publish spec (`[ip:]host_port:container_port[/proto]`)")]
+    Malformed(String),
+    #[error("refusing to publish `{0}`: it names no bind address, so it binds every interface")]
+    Unbound(String),
 }
 
 /// Validate `ip` as a publish bind address for `scope`.
@@ -347,6 +375,66 @@ fn is_private_lan(ip: IpAddr) -> bool {
         }
         IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
     }
+}
+
+struct PublishParts {
+    ip: Option<IpAddr>,
+    host_port: Option<u16>,
+    container_port: u16,
+    protocol: String,
+}
+
+fn parse_publish(spec: &str) -> Result<PublishParts, PublishError> {
+    let malformed = || PublishError::Malformed(spec.to_string());
+    let trimmed = spec.trim();
+    let (body, protocol) = match trimmed.rsplit_once('/') {
+        Some((body, proto)) => (body, format!("/{proto}")),
+        None => (trimmed, String::new()),
+    };
+    let (ip, ports) = match body.strip_prefix('[') {
+        Some(rest) => {
+            let (ip, ports) = rest.split_once("]:").ok_or_else(malformed)?;
+            (Some(ip), ports)
+        }
+        None => match body.matches(':').count() {
+            0 | 1 => (None, body),
+            2 => body
+                .split_once(':')
+                .map(|(ip, p)| (Some(ip), p))
+                .ok_or_else(malformed)?,
+            _ => return Err(malformed()),
+        },
+    };
+    let ip = ip
+        .map(|ip| ip.parse::<IpAddr>().map_err(|_| malformed()))
+        .transpose()?;
+    let (host_port, container_port) = match ports.split_once(':') {
+        Some(("", c)) => (None, c),
+        Some((h, c)) => (Some(h.parse::<u16>().map_err(|_| malformed())?), c),
+        None if ip.is_none() => (None, ports),
+        None => return Err(malformed()),
+    };
+    Ok(PublishParts {
+        ip,
+        host_port,
+        container_port: container_port.parse().map_err(|_| malformed())?,
+        protocol,
+    })
+}
+
+/// Accept `spec` only when it names its bind address and that address passes
+/// [`publish_bind`]: a loopback address is its own explicit request for
+/// loopback scope; anything else must be a private LAN address.
+pub fn check_publish(spec: &str) -> Result<(), PublishError> {
+    let ip = parse_publish(spec)?
+        .ip
+        .ok_or_else(|| PublishError::Unbound(spec.trim().to_string()))?;
+    let scope = if ip.to_canonical().is_loopback() {
+        PublishScope::Loopback
+    } else {
+        PublishScope::Lan
+    };
+    publish_bind(ip, scope).map(|_| ())
 }
 
 /// True when a published port's host address binds every interface. An empty
@@ -584,6 +672,70 @@ mod tests {
             publish_bind(lan_ip, PublishScope::Loopback),
             Err(PublishError::NotLoopback(lan_ip))
         );
+    }
+
+    #[test]
+    fn bind_publish_makes_the_lan_address_explicit() {
+        let routes = lan("lan_v4", "10.0.0.15", None);
+        assert_eq!(
+            routes.bind_publish("8096:8096").unwrap(),
+            "10.0.0.15:8096:8096"
+        );
+        assert_eq!(routes.bind_publish("9000").unwrap(), "10.0.0.15:9000:9000");
+        assert_eq!(
+            routes.bind_publish("53:53/udp").unwrap(),
+            "10.0.0.15:53:53/udp"
+        );
+        assert_eq!(
+            routes.bind_publish("127.0.0.1:80:80").unwrap(),
+            "127.0.0.1:80:80"
+        );
+        assert_eq!(
+            routes.bind_publish("0.0.0.0:80:80"),
+            Err(PublishError::Wildcard("0.0.0.0".parse().unwrap()))
+        );
+        assert_eq!(
+            Routes::new().bind_publish("80:80"),
+            Err(PublishError::NoLanRoute)
+        );
+        assert_eq!(
+            lan("lan_v6", "fd00::15", None)
+                .bind_publish("80:80")
+                .unwrap(),
+            "[fd00::15]:80:80"
+        );
+    }
+
+    #[test]
+    fn check_publish_requires_an_explicit_safe_address() {
+        assert!(check_publish("10.0.0.15:80:80").is_ok());
+        assert!(check_publish("[fd00::15]:80:80/tcp").is_ok());
+        assert!(check_publish("127.0.0.1:80:80").is_ok());
+        assert!(check_publish("[::1]:80:80").is_ok());
+        assert_eq!(
+            check_publish("80:80"),
+            Err(PublishError::Unbound("80:80".into()))
+        );
+        assert!(matches!(
+            check_publish("[::]:80:80"),
+            Err(PublishError::Wildcard(_))
+        ));
+        assert!(matches!(
+            check_publish("[::ffff:0.0.0.0]:80:80"),
+            Err(PublishError::Wildcard(_))
+        ));
+        assert!(matches!(
+            check_publish("8.8.8.8:80:80"),
+            Err(PublishError::NotPrivate(_))
+        ));
+        assert!(matches!(
+            check_publish("10.0.0.15:x:80"),
+            Err(PublishError::Malformed(_))
+        ));
+        assert!(matches!(
+            check_publish("10.0.0.15:80"),
+            Err(PublishError::Malformed(_))
+        ));
     }
 
     #[test]
