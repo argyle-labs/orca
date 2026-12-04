@@ -157,12 +157,12 @@ pub fn parse_allowlist(text: &str) -> Vec<String> {
 pub fn check_root_only_writable(path: &str, owner_uid: u32, mode: u32) -> Result<(), String> {
     if owner_uid != 0 {
         return Err(format!(
-            "{path} is owned by uid {owner_uid}, not root; refusing to trust {CRON_USERS_ALLOWLIST}"
+            "{path} is owned by uid {owner_uid}, not root; refusing to trust it"
         ));
     }
     if mode & 0o022 != 0 {
         return Err(format!(
-            "{path} is group/world-writable (mode {:o}); refusing to trust {CRON_USERS_ALLOWLIST}",
+            "{path} is group/world-writable (mode {:o}); refusing to trust it",
             mode & 0o7777
         ));
     }
@@ -222,10 +222,10 @@ pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<()
 /// Open once without following a symlink, check owner/mode on that fd, and read
 /// from the same fd, so the file checked is the file read.
 #[cfg(unix)]
-fn load_allowlist() -> Result<Vec<String>, String> {
+pub(crate) fn load_root_owned_list(list: &str) -> Result<Vec<String>, String> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let path = std::path::Path::new(CRON_USERS_ALLOWLIST);
+    let path = std::path::Path::new(list);
     for dir in path
         .ancestors()
         .skip(1)
@@ -242,18 +242,16 @@ fn load_allowlist() -> Result<Vec<String>, String> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
-        .map_err(|e| format!("open {CRON_USERS_ALLOWLIST}: {e}"))?;
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("fstat {CRON_USERS_ALLOWLIST}: {e}"))?;
+        .map_err(|e| format!("open {list}: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("fstat {list}: {e}"))?;
     if !meta.is_file() {
-        return Err(format!("{CRON_USERS_ALLOWLIST} is not a regular file"));
+        return Err(format!("{list} is not a regular file"));
     }
-    check_root_only_writable(CRON_USERS_ALLOWLIST, meta.uid(), meta.mode())?;
+    check_root_only_writable(list, meta.uid(), meta.mode())?;
     let mut text = String::new();
     file.take(64 * 1024)
         .read_to_string(&mut text)
-        .map_err(|e| format!("read {CRON_USERS_ALLOWLIST}: {e}"))?;
+        .map_err(|e| format!("read {list}: {e}"))?;
     Ok(parse_allowlist(&text))
 }
 
@@ -365,7 +363,7 @@ pub async fn execute_privileged_cron(op: CronOp) -> CronOpResult {
             Ok(uid) => uid,
             Err(e) => return CronOpResult::refused(e),
         };
-        let allowlist = match load_allowlist() {
+        let allowlist = match load_root_owned_list(CRON_USERS_ALLOWLIST) {
             Ok(a) => a,
             Err(e) => return CronOpResult::refused(e),
         };

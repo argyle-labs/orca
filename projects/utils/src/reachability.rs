@@ -73,6 +73,9 @@ pub enum ReachState {
     Dormant,
     /// A wake is in flight (Phase 3); the wake path owns the transition out.
     Waking,
+    /// The peer announced it is suspending. Nothing dials it until it
+    /// announces it is awake; only an explicit wake contacts it.
+    Asleep,
 }
 
 /// A peer's reachability record.
@@ -159,7 +162,7 @@ pub fn should_dial(peer_id: &str, now: Instant) -> bool {
                 p.class == PeerClass::AlwaysOn
                     && now.saturating_duration_since(p.last_change) >= BACKOFF_MAX
             }
-            ReachState::Waking => false,
+            ReachState::Waking | ReachState::Asleep => false,
         },
     }
 }
@@ -189,6 +192,9 @@ pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ProbeOutcome {
     let p = g
         .entry(peer_id.to_string())
         .or_insert_with(|| PeerReach::new(now));
+    if p.state == ReachState::Asleep {
+        return ProbeOutcome::default();
+    }
 
     if ok {
         let became_reachable = !matches!(p.state, ReachState::Reachable);
@@ -244,6 +250,38 @@ pub fn mark_dormant(peer_id: &str, now: Instant) {
         p.state = ReachState::Dormant;
         p.last_change = now;
     }
+}
+
+/// The peer announced it is suspending. Probe results no longer move it; only
+/// [`mark_awake`] does.
+pub fn mark_asleep(peer_id: &str, now: Instant) {
+    if let Ok(mut g) = table().write() {
+        let p = g
+            .entry(peer_id.to_string())
+            .or_insert_with(|| PeerReach::new(now));
+        p.state = ReachState::Asleep;
+        p.consecutive_failures = 0;
+        p.last_change = now;
+    }
+}
+
+/// The peer is awake again. Returns whether it was asleep, so the caller can
+/// run the catch-up hook.
+pub fn mark_awake(peer_id: &str, now: Instant) -> bool {
+    let Ok(mut g) = table().write() else {
+        return false;
+    };
+    let Some(p) = g.get_mut(peer_id).filter(|p| p.state == ReachState::Asleep) else {
+        return false;
+    };
+    p.state = ReachState::Reachable;
+    p.last_ok = Some(now);
+    p.last_change = now;
+    true
+}
+
+pub fn is_asleep(peer_id: &str) -> bool {
+    reachability(peer_id).is_some_and(|s| s.state == ReachState::Asleep)
 }
 
 /// Cheap, non-dialing read of a peer's reachability. `None` when we've never
@@ -326,6 +364,32 @@ mod tests {
 
     fn key(base: &str, line: u32) -> String {
         format!("{base}-{line}")
+    }
+
+    #[test]
+    fn asleep_peer_is_never_dialed_and_probes_do_not_move_it() {
+        let _g = guard();
+        let p = key("asleep", line!());
+        let now = Instant::now();
+        mark_asleep(&p, now);
+        assert!(is_asleep(&p));
+        assert!(!should_dial(&p, now + BACKOFF_MAX * 10));
+        assert_eq!(record_probe(&p, false, now), ProbeOutcome::default());
+        assert_eq!(record_probe(&p, true, now), ProbeOutcome::default());
+        assert!(is_asleep(&p));
+    }
+
+    #[test]
+    fn awake_returns_an_asleep_peer_to_reachable() {
+        let _g = guard();
+        let p = key("awake", line!());
+        let now = Instant::now();
+        assert!(!mark_awake(&p, now));
+        mark_asleep(&p, now);
+        assert!(mark_awake(&p, now));
+        assert!(!is_asleep(&p));
+        assert!(should_dial(&p, now));
+        assert!(!mark_awake(&p, now));
     }
 
     #[test]

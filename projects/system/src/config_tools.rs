@@ -195,11 +195,13 @@ async fn config_get(
 
 /// Nouns with a dedicated, role-gated write tool are not writable through `config.*`.
 fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
-    if noun != crate::storage_quota::CONFIG_NOUN {
-        return Ok(());
-    }
+    let writer = match noun {
+        crate::storage_quota::CONFIG_NOUN => "storage.quota.config.upsert",
+        crate::power::policy::CONFIG_NOUN => "system.power.config.upsert",
+        _ => return Ok(()),
+    };
     if crate::update::is_dev() {
-        anyhow::bail!("config noun '{noun}' is written only by storage.quota.config.upsert");
+        anyhow::bail!("config noun '{noun}' is written only by {writer}");
     }
     anyhow::bail!("config row not writable")
 }

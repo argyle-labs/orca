@@ -279,7 +279,7 @@ pub async fn check_for_update(channel: &Channel, token: &str) -> Result<Option<U
         return Ok(None);
     }
 
-    let (asset_name, asset_url) = select_asset(&release.assets, latest, BUILD_TARGET)
+    let (asset_name, asset_url) = select_asset(&release.assets, APP_NAME, latest, BUILD_TARGET)
         .with_context(|| {
             format!(
                 "no asset '{}' or '{}' in release {}",
@@ -946,6 +946,17 @@ pub async fn fetch_release_asset(
     target: &str,
     token: &str,
 ) -> Result<(Vec<u8>, String, String)> {
+    fetch_named_release_asset(v_tag, APP_NAME, target, token).await
+}
+
+/// `orca-wol` and any other binary that ships in the same release as orca,
+/// fetched and checksum-verified the same way.
+pub async fn fetch_named_release_asset(
+    v_tag: &str,
+    binary: &str,
+    target: &str,
+    token: &str,
+) -> Result<(Vec<u8>, String, String)> {
     // Public repo: works unauthenticated; token optional (raises rate limit).
     let v_tag = if v_tag.starts_with('v') {
         v_tag.to_string()
@@ -975,12 +986,11 @@ pub async fn fetch_release_asset(
         .with_context(|| format!("fetch release {v_tag}"))?;
     let release: Release = resp.json().context("parse release json")?;
     let stripped = release.tag_name.trim_start_matches('v').to_string();
-    let (asset_name, asset_url) =
-        select_asset(&release.assets, &stripped, target).with_context(|| {
+    let (asset_name, asset_url) = select_asset(&release.assets, binary, &stripped, target)
+        .with_context(|| {
             format!(
-                "no asset for {v_tag} matching {} or {}",
-                versioned_asset_name(&stripped, target),
-                legacy_asset_name(target)
+                "no asset for {v_tag} matching {}",
+                versioned_asset_name_of(binary, &stripped, target)
             )
         })?;
     let checksum_name = format!("{asset_name}.sha256");
@@ -1036,7 +1046,11 @@ pub fn current_binary_path() -> Result<PathBuf> {
 
 /// Versioned asset name: `orca-<version>-<target>` (current pipeline, v0.0.4+).
 fn versioned_asset_name(version: &str, target: &str) -> String {
-    format!("{APP_NAME}-{version}-{target}")
+    versioned_asset_name_of(APP_NAME, version, target)
+}
+
+fn versioned_asset_name_of(binary: &str, version: &str, target: &str) -> String {
+    format!("{binary}-{version}-{target}")
 }
 
 /// Legacy asset name: `orca-<target>` (pipeline ≤ v0.0.3).
@@ -1065,13 +1079,22 @@ fn pick_best_release(releases: Vec<Release>, channel: &Channel) -> Option<Releas
 /// Choose the release asset for `version`/`target`, preferring the versioned
 /// name over the legacy name so a re-issued release carrying both resolves to
 /// the canonical one. Returns `(asset_name, asset_url)`.
-fn select_asset(assets: &[Asset], version: &str, target: &str) -> Option<(String, String)> {
-    let versioned = versioned_asset_name(version, target);
-    let legacy = legacy_asset_name(target);
+/// Only orca itself has a legacy unversioned asset.
+fn select_asset(
+    assets: &[Asset],
+    binary: &str,
+    version: &str,
+    target: &str,
+) -> Option<(String, String)> {
+    let versioned = versioned_asset_name_of(binary, version, target);
+    let legacy = (binary == APP_NAME).then(|| legacy_asset_name(target));
     assets
         .iter()
         .find(|a| a.name == versioned)
-        .or_else(|| assets.iter().find(|a| a.name == legacy))
+        .or_else(|| {
+            let legacy = legacy?;
+            assets.iter().find(|a| a.name == legacy)
+        })
         .map(|a| (a.name.clone(), a.url.clone()))
 }
 
@@ -1491,13 +1514,29 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_binary_has_no_legacy_fallback() {
+        let t = "x86_64-unknown-linux-gnu";
+        let asset = |name: &str| Asset {
+            name: name.into(),
+            url: format!("https://example.invalid/{name}"),
+        };
+        let assets = vec![
+            asset(&format!("orca-{t}")),
+            asset(&format!("orca-wol-0.0.5-{t}")),
+        ];
+        let (name, _) = select_asset(&assets, "orca-wol", "0.0.5", t).expect("helper asset");
+        assert_eq!(name, format!("orca-wol-0.0.5-{t}"));
+        assert!(select_asset(&assets, "orca-wol", "0.0.6", t).is_none());
+    }
+
+    #[test]
     fn select_asset_prefers_versioned_over_legacy() {
         let t = "x86_64-unknown-linux-gnu";
         let assets = vec![
             asset(&legacy_asset_name(t), "legacy-url"),
             asset(&versioned_asset_name("0.0.4", t), "versioned-url"),
         ];
-        let (name, url) = select_asset(&assets, "0.0.4", t).expect("asset found");
+        let (name, url) = select_asset(&assets, APP_NAME, "0.0.4", t).expect("asset found");
         assert_eq!(name, versioned_asset_name("0.0.4", t));
         assert_eq!(url, "versioned-url");
     }
@@ -1506,7 +1545,7 @@ mod tests {
     fn select_asset_falls_back_to_legacy() {
         let t = "x86_64-unknown-linux-gnu";
         let assets = vec![asset(&legacy_asset_name(t), "legacy-url")];
-        let (name, url) = select_asset(&assets, "0.0.4", t).expect("asset found");
+        let (name, url) = select_asset(&assets, APP_NAME, "0.0.4", t).expect("asset found");
         assert_eq!(name, legacy_asset_name(t));
         assert_eq!(url, "legacy-url");
     }
@@ -1517,12 +1556,12 @@ mod tests {
             asset("orca-0.0.4-aarch64-apple-darwin", "u1"),
             asset("orca-aarch64-apple-darwin", "u2"),
         ];
-        assert!(select_asset(&assets, "0.0.4", "x86_64-unknown-linux-gnu").is_none());
+        assert!(select_asset(&assets, APP_NAME, "0.0.4", "x86_64-unknown-linux-gnu").is_none());
     }
 
     #[test]
     fn select_asset_none_when_empty() {
-        assert!(select_asset(&[], "0.0.4", "x86_64-unknown-linux-gnu").is_none());
+        assert!(select_asset(&[], APP_NAME, "0.0.4", "x86_64-unknown-linux-gnu").is_none());
     }
 
     // ── select_checksum_url ───────────────────────────────────────────────────
@@ -1600,8 +1639,13 @@ mod tests {
         let r: Release = serde_json::from_str(json).expect("parse");
         assert_eq!(r.tag_name, "v0.0.4-rc.3");
         assert_eq!(r.assets.len(), 2);
-        let (name, url) =
-            select_asset(&r.assets, "0.0.4-rc.3", "x86_64-unknown-linux-gnu").expect("asset");
+        let (name, url) = select_asset(
+            &r.assets,
+            APP_NAME,
+            "0.0.4-rc.3",
+            "x86_64-unknown-linux-gnu",
+        )
+        .expect("asset");
         assert_eq!(name, "orca-0.0.4-rc.3-x86_64-unknown-linux-gnu");
         // The public download URL, not the API asset url.
         assert_eq!(url, "https://dl/asset/1");
@@ -1818,7 +1862,7 @@ mod tests {
     fn select_asset_versioned_only_resolves() {
         let t = "aarch64-apple-darwin";
         let assets = vec![asset(&versioned_asset_name("0.0.5", t), "v-url")];
-        let (name, url) = select_asset(&assets, "0.0.5", t).expect("asset");
+        let (name, url) = select_asset(&assets, APP_NAME, "0.0.5", t).expect("asset");
         assert_eq!(name, versioned_asset_name("0.0.5", t));
         assert_eq!(url, "v-url");
     }
@@ -1828,7 +1872,7 @@ mod tests {
         let t = "x86_64-unknown-linux-gnu";
         // Only a differently-versioned asset present, no legacy → no match.
         let assets = vec![asset(&versioned_asset_name("0.0.3", t), "u")];
-        assert!(select_asset(&assets, "0.0.4", t).is_none());
+        assert!(select_asset(&assets, APP_NAME, "0.0.4", t).is_none());
     }
 
     // ── VersionEntry serde/default ────────────────────────────────────────────

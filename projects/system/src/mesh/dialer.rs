@@ -165,6 +165,9 @@ where
     F: FnMut(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<R>>,
 {
+    if let Some(pid) = peer_id {
+        crate::mesh::power_state::refuse_if_asleep(pid)?;
+    }
     let mut last_err: Option<anyhow::Error> = None;
     for t in targets {
         let attempt = f(t.clone());
@@ -427,5 +430,24 @@ mod tests {
         assert!(!same_v4_slash_24("10.0.0.5.6", "10.0.0.5"));
         assert!(same_v4_slash_24("10.0.0.4", "10.0.0.250"));
         assert!(!same_v4_slash_24("10.0.1.4", "10.0.0.250"));
+    }
+
+    #[tokio::test]
+    async fn an_asleep_peer_is_never_dialed() {
+        let peer = uuid::Uuid::now_v7().to_string();
+        utils::reachability::mark_asleep(&peer, std::time::Instant::now());
+        let dialed = std::sync::atomic::AtomicBool::new(false);
+        let targets = ["10.0.0.5".to_string()];
+        let dial = try_targets_tracked(Some(&peer), &targets, |_| async {
+            dialed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        let err = tokio::time::timeout(std::time::Duration::from_secs(10), dial)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(crate::mesh::power_state::is_asleep_error(&err));
+        assert!(!dialed.load(std::sync::atomic::Ordering::SeqCst));
+        utils::reachability::remove(&peer);
     }
 }

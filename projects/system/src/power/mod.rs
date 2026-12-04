@@ -1,0 +1,477 @@
+//! The `host.power` seam: wake-on-LAN, suspend, and the sleep inhibitors that
+//! keep a member awake only while orca has work on it.
+
+pub mod grants;
+pub mod idle;
+pub mod keep_awake;
+#[cfg(target_os = "linux")]
+mod linux;
+pub mod magic_packet;
+pub mod policy;
+pub mod provider;
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use derive::orca_tool;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::mesh::power_state::{self, AnnounceResult, PowerState, WakeTarget};
+use provider::{ArmReport, NicWol, PowerProvider};
+
+fn required_provider() -> Result<Arc<dyn PowerProvider>> {
+    provider::provider().ok_or_else(|| anyhow::anyhow!("power control is not available on this OS"))
+}
+
+/// What another member needs to wake this one: the MACs armed for magic packet
+/// and this member's LAN addresses.
+pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget> {
+    let macs = match armed_macs()? {
+        Some(macs) if !macs.is_empty() => macs,
+        _ => provider
+            .wol()
+            .await?
+            .into_iter()
+            .filter(|n| n.enabled.contains('g'))
+            .map(|n| n.mac)
+            .collect(),
+    };
+    let lan_v4 = db::pool::with_pooled_or_open(|conn| {
+        Ok(db::host_addressing::list_host_addressing(conn)?
+            .into_iter()
+            .filter(|r| r.kind == crate::mesh::dialer::LAN_V4)
+            .map(|r| r.value)
+            .collect())
+    })?;
+    Ok(WakeTarget { macs, lan_v4 })
+}
+
+const ARMED_MACS_KEY: &str = "power.wol.armed_macs";
+
+/// MACs this member armed with `system.power.arm`. They are what it announces,
+/// so a renamed or hot-plugged NIC cannot change the wake target unnoticed.
+fn armed_macs() -> Result<Option<Vec<String>>> {
+    let raw = db::pool::with_pooled_or_open(|conn| db::settings::get(conn, ARMED_MACS_KEY))?;
+    raw.map(|s| serde_json::from_str(&s).map_err(Into::into))
+        .transpose()
+}
+
+fn record_armed_macs(reports: &[ArmReport]) -> Result<()> {
+    let macs: Vec<&str> = reports
+        .iter()
+        .filter(|r| r.enabled.contains('g'))
+        .map(|r| r.mac.as_str())
+        .collect();
+    let json = serde_json::to_string(&macs)?;
+    db::pool::with_pooled_or_open(|conn| db::settings::set(conn, ARMED_MACS_KEY, &json))
+}
+
+pub async fn announce_asleep(provider: &dyn PowerProvider) -> Vec<AnnounceResult> {
+    let wake = own_wake_target(provider).await.unwrap_or_else(|e| {
+        tracing::warn!("[power] no wake target to announce: {e:#}");
+        WakeTarget::default()
+    });
+    announce(PowerState::Asleep, wake).await
+}
+
+pub async fn announce(state: PowerState, wake: WakeTarget) -> Vec<AnnounceResult> {
+    match power_state::announce(state, wake).await {
+        Ok(results) => {
+            for r in results.iter().filter(|r| r.error.is_some()) {
+                tracing::warn!("[power] announce {state:?} to {}: {:?}", r.id, r.error);
+            }
+            results
+        }
+        Err(e) => {
+            tracing::warn!("[power] announce {state:?}: {e:#}");
+            Vec::new()
+        }
+    }
+}
+
+/// Tell the mesh this member is going, then suspend. A refused suspend takes
+/// the announcement back.
+pub async fn go_to_sleep(provider: &dyn PowerProvider) -> Result<Vec<AnnounceResult>> {
+    let announced = announce_asleep(provider).await;
+    if let Err(e) = provider.suspend().await {
+        announce(PowerState::Awake, WakeTarget::default()).await;
+        return Err(e);
+    }
+    Ok(announced)
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerWakeArgs {
+    /// The system to wake.
+    #[arg(long)]
+    pub id: crate::system_id::SystemId,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerWakeOutput {
+    pub id: String,
+    #[serde(flatten)]
+    pub sent: magic_packet::WakeSent,
+}
+
+/// [MUTATES STATE] Wake a sleeping system with a magic packet broadcast on this
+/// member's LAN, to the MACs that system recorded as armed when it last went
+/// to sleep. Run it on a member on the same LAN; `--peer` picks one.
+#[orca_tool(
+    domain = "system.power",
+    verb = "wake",
+    role = "admin",
+    execute_gated = true
+)]
+async fn system_power_wake(
+    args: PowerWakeArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<PowerWakeOutput> {
+    let id = args.id.to_string();
+    let known = db::pool::with_pooled_or_open(db::mesh::list_peers)?
+        .into_iter()
+        .any(|p| p.peer_id == id && p.departed_at.is_none());
+    anyhow::ensure!(known, "no system with id {id} in this mesh");
+    anyhow::ensure!(
+        id != crate::host_identity::machine_id(),
+        "{id} is this system; it is already awake"
+    );
+    let target = power_state::wake_target(&id)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "no wake MAC is recorded for {id}; it records one when it goes to sleep with wake-on-LAN armed (system.power.arm)"
+        )
+    })?;
+    let sent = tokio::task::spawn_blocking(move || {
+        magic_packet::send_wake(
+            &target,
+            &magic_packet::local_nets(),
+            &magic_packet::UdpBroadcast,
+        )
+    })
+    .await??;
+    Ok(PowerWakeOutput { id, sent })
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerForgetAsleepArgs {
+    /// The system to stop treating as asleep.
+    #[arg(long)]
+    pub id: crate::system_id::SystemId,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerForgetAsleepOutput {
+    pub id: String,
+    pub was_asleep: bool,
+}
+
+/// [MUTATES STATE] Stop treating a system as asleep on this member, so it is
+/// contacted again. For a member that went away without announcing it woke.
+#[orca_tool(
+    domain = "system.power",
+    verb = "forget_asleep",
+    role = "admin",
+    execute_gated = true
+)]
+async fn system_power_forget_asleep(
+    args: PowerForgetAsleepArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<PowerForgetAsleepOutput> {
+    let id = args.id.to_string();
+    let was_asleep = utils::reachability::is_asleep(&id);
+    power_state::forget(&id)?;
+    Ok(PowerForgetAsleepOutput { id, was_asleep })
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PowerArmArgs {
+    /// Only this interface. Default: every wired interface.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iface: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerArmOutput {
+    pub interfaces: Vec<ArmReport>,
+}
+
+/// [MUTATES STATE] Arm wake-on-LAN for magic packets only on this system's
+/// wired interfaces, so no other traffic can wake it, and persist the mode
+/// through NetworkManager when it manages the link or a systemd `.link` file
+/// when it does not.
+#[orca_tool(
+    domain = "system.power",
+    verb = "arm",
+    role = "admin",
+    execute_gated = true
+)]
+async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Result<PowerArmOutput> {
+    let interfaces = required_provider()?.arm_wol(args.iface.as_deref()).await?;
+    record_armed_macs(&interfaces)?;
+    Ok(PowerArmOutput { interfaces })
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PowerSleepArgs {}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerSleepOutput {
+    pub announced_to: Vec<AnnounceResult>,
+}
+
+/// [MUTATES STATE] Tell every member this system is going to sleep, then
+/// suspend it. Members send it nothing until it wakes.
+#[orca_tool(
+    domain = "system.power",
+    verb = "sleep",
+    role = "admin",
+    execute_gated = true
+)]
+async fn system_power_sleep(
+    _args: PowerSleepArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<PowerSleepOutput> {
+    let provider = required_provider()?;
+    let announced_to = go_to_sleep(provider.as_ref()).await?;
+    Ok(PowerSleepOutput { announced_to })
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PowerStatusArgs {}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AsleepSystem {
+    pub id: String,
+    pub hostname: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since_unix: Option<i64>,
+    pub wake_macs: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerStatusOutput {
+    pub id: String,
+    pub supported: bool,
+    /// Wake-on-LAN mode of each wired interface.
+    pub wol: Vec<NicWol>,
+    /// Members this one knows are asleep and sends nothing to.
+    pub asleep_systems: Vec<AsleepSystem>,
+    pub policy: policy::ResolvedPolicy,
+}
+
+/// This system's wake-on-LAN modes and the members it sees asleep.
+#[orca_tool(domain = "system.power", verb = "status", role = "read")]
+async fn system_power_status(
+    _args: PowerStatusArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<PowerStatusOutput> {
+    let provider = provider::provider();
+    let wol = match &provider {
+        Some(p) => p.wol().await?,
+        None => Vec::new(),
+    };
+    let peers = db::pool::with_pooled_or_open(db::mesh::list_peers)?;
+    let mut asleep_systems = Vec::new();
+    for p in peers
+        .into_iter()
+        .filter(|p| utils::reachability::is_asleep(&p.peer_id))
+    {
+        asleep_systems.push(AsleepSystem {
+            since_unix: power_state::asleep_since(&p.peer_id)?,
+            wake_macs: power_state::wake_target(&p.peer_id)?
+                .map(|t| t.macs)
+                .unwrap_or_default(),
+            id: p.peer_id,
+            hostname: p.peer_hostname,
+        });
+    }
+    Ok(PowerStatusOutput {
+        id: crate::host_identity::machine_id().to_string(),
+        supported: provider.is_some(),
+        wol,
+        asleep_systems,
+        policy: policy::resolve()?,
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+
+    use futures::stream::BoxStream;
+
+    use super::provider::{ArmReport, InhibitMode, Inhibitor, NicWol, PowerProvider};
+
+    #[derive(Default)]
+    pub struct FakePower {
+        pub nics: Vec<NicWol>,
+        pub refuse_suspend: bool,
+        pub idle_since: Option<SystemTime>,
+        pub suspended: Mutex<u32>,
+        pub inhibitors: std::sync::Arc<Mutex<Vec<String>>>,
+        pub refuse_inhibit: bool,
+        pub sleep_events: Vec<bool>,
+        pub sleep_event_calls: Mutex<u32>,
+    }
+
+    struct Release(String, std::sync::Arc<Mutex<Vec<String>>>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().retain(|w| w != &self.0);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PowerProvider for FakePower {
+        async fn wol(&self) -> anyhow::Result<Vec<NicWol>> {
+            Ok(self.nics.clone())
+        }
+        async fn arm_wol(&self, _iface: Option<&str>) -> anyhow::Result<Vec<ArmReport>> {
+            Ok(Vec::new())
+        }
+        async fn suspend(&self) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.refuse_suspend, "logind refused to suspend");
+            *self.suspended.lock().unwrap() += 1;
+            Ok(())
+        }
+        async fn inhibit(&self, why: &str, _mode: InhibitMode) -> anyhow::Result<Inhibitor> {
+            anyhow::ensure!(!self.refuse_inhibit, "logind refused the inhibitor");
+            self.inhibitors.lock().unwrap().push(why.to_string());
+            Ok(Inhibitor::new(Release(
+                why.to_string(),
+                self.inhibitors.clone(),
+            )))
+        }
+        async fn idle_since(&self) -> anyhow::Result<Option<SystemTime>> {
+            Ok(self.idle_since)
+        }
+        async fn sleep_events(&self) -> anyhow::Result<BoxStream<'static, bool>> {
+            *self.sleep_event_calls.lock().unwrap() += 1;
+            Ok(Box::pin(futures::stream::iter(self.sleep_events.clone())))
+        }
+        async fn logind_state(&self) -> anyhow::Result<crate::power_inspect_tools::LogindState> {
+            Ok(crate::power_inspect_tools::LogindState {
+                inhibitors: self
+                    .inhibitors
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|why| {
+                        crate::power_inspect_tools::inhibitor((
+                            "sleep".into(),
+                            "orca".into(),
+                            why.clone(),
+                            "block".into(),
+                            0,
+                            0,
+                        ))
+                    })
+                    .collect(),
+                idle_hint: self.idle_since.is_some(),
+                ..Default::default()
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::FakePower;
+    use super::*;
+
+    fn nic(mac: &str, enabled: &str) -> NicWol {
+        NicWol {
+            iface: "enp5s0".into(),
+            mac: mac.into(),
+            enabled: enabled.into(),
+            ..NicWol::default()
+        }
+    }
+
+    fn with_db<T>(f: impl FnOnce() -> T) -> T {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("power.db"), f)
+    }
+
+    #[tokio::test]
+    async fn only_armed_macs_are_announced_as_wake_targets() {
+        let power = FakePower {
+            nics: vec![nic("aa:bb:cc:dd:ee:01", "g"), nic("aa:bb:cc:dd:ee:02", "d")],
+            ..FakePower::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let target = db::with_thread_db_path(&dir.path().join("power.db"), || {
+            futures::executor::block_on(own_wake_target(&power))
+        })
+        .unwrap();
+        assert_eq!(target.macs, ["aa:bb:cc:dd:ee:01"]);
+    }
+
+    #[test]
+    fn macs_recorded_at_arm_time_win_over_a_live_read() {
+        with_db(|| {
+            let armed = ArmReport {
+                mac: "aa:bb:cc:dd:ee:09".into(),
+                enabled: "g".into(),
+                ..ArmReport::default()
+            };
+            let unarmed = ArmReport {
+                mac: "aa:bb:cc:dd:ee:0a".into(),
+                enabled: "d".into(),
+                ..ArmReport::default()
+            };
+            record_armed_macs(&[armed, unarmed]).unwrap();
+            let power = FakePower {
+                nics: vec![nic("aa:bb:cc:dd:ee:01", "g")],
+                ..FakePower::default()
+            };
+            let target = futures::executor::block_on(own_wake_target(&power)).unwrap();
+            assert_eq!(target.macs, ["aa:bb:cc:dd:ee:09"]);
+        });
+    }
+
+    #[test]
+    fn a_refused_suspend_is_reported_and_nothing_sleeps() {
+        with_db(|| {
+            let power = FakePower {
+                refuse_suspend: true,
+                ..FakePower::default()
+            };
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let err = rt.block_on(go_to_sleep(&power)).unwrap_err();
+            assert!(err.to_string().contains("refused"));
+            assert_eq!(*power.suspended.lock().unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn sleep_suspends_through_the_provider() {
+        with_db(|| {
+            let power = FakePower::default();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(go_to_sleep(&power)).unwrap();
+            assert_eq!(*power.suspended.lock().unwrap(), 1);
+        });
+    }
+}

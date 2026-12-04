@@ -997,8 +997,15 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // removed sync puller / fleet replicator / detail+update probes).
     system::mesh::host_status_writer::spawn_local_writer();
     system::mesh::host_status_sweep::spawn();
+    match system::mesh::power_state::restore() {
+        Ok(n) if n > 0 => tracing::info!("[mesh] {n} system(s) still asleep; not contacting them"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("[mesh] restore asleep systems: {e:#}"),
+    }
+    system::mesh::power_state::spawn_expiry();
     system::maintenance::spawn_periodic();
     system::storage_quota::spawn_periodic();
+    system::power::idle::spawn();
     spawn_mesh_runtime(pki_dir).await;
     spawn_scheduler_runtime();
     // Migration: the version-pin feature was removed (hosts always track

@@ -161,6 +161,43 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   names the variable or path. The generated systemd units
   (`UnsetEnvironment=`) and the launchd agent (`/usr/bin/env -u …`) clear those
   variables so a daemon never inherits them.
+- **Workstation power grants.** A member is a workstation only when root lists
+  `workstation` in `/etc/orca/member-classes` (root-owned, not group- or
+  world-writable, one class per line) and logind's `seat0` reports
+  `CAN_GRAPHICAL=1`. On a workstation, `orca identity privilege repair` grants
+  the service user exactly what wake-on-LAN and idle sleep need. On any other
+  member, `repair` removes the polkit rule, the helper and the sudoers line.
+  - `/etc/polkit-1/rules.d/50-orca-power.rules` answers `yes` for the service
+    user only, for these logind actions only: `org.freedesktop.login1.suspend`
+    and `suspend-multiple-sessions` (`system.power.sleep` and idle sleep), and
+    `org.freedesktop.login1.inhibit-block-sleep` and `inhibit-delay-sleep`
+    (hold sleep off while orca works; announce sleep to the mesh). orca gets no
+    NetworkManager permission.
+  - `/etc/systemd/network/50-orca-wol.link` stays root-owned. Only
+    `orca-wol persist` writes it, run as root through the one sudoers line
+    `<user> ALL=(root) NOPASSWD: /usr/local/libexec/orca-wol persist`. It reads
+    at most eight MACs from stdin, accepts only the MACs of this host's wired
+    NICs, and renders a fixed template whose only variable is `MACAddress=`, written atomically with mode `0644`.
+  - The daemon holds no capability. Root installs the helper by hand; `repair`
+    never copies or downloads it. Each release ships
+    `orca-wol-<version>-<target>` with its `.sha256`. Check the sum, then
+    install it as `/usr/local/libexec/orca-wol`, owned by root with no group or
+    world write, under directories root owns that no one else can write:
+
+    ```sh
+    sha256sum -c orca-wol-<version>-<target>.sha256
+    sudo install -D -m 0750 -o root -g root orca-wol-<version>-<target> /usr/local/libexec/orca-wol
+    sudo orca identity privilege repair
+    ```
+
+    `repair` then sets the group to the service user's, mode `0750`, and the
+    file capability `cap_net_admin+ep` and nothing else. Without the helper,
+    `repair` and `system.power.arm` say `orca-wol not installed: wake-on-LAN
+    must be armed manually (ethtool -s <iface> wol g)`. The helper takes
+    exactly `arm <iface>`, where the interface must be a wired NIC in
+    `/sys/class/net`, and sets magic-packet wake-on-LAN. The daemon runs it
+    through the core process runner, which clears ambient capabilities in every
+    child.
 - **`test-scope` never ships.** A binary built with the `orca-utils`
   `test-scope` feature refuses to start outside a test harness, an optimized
   build with it fails to compile, and CI and release run

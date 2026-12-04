@@ -24,6 +24,7 @@ ORCA_RELEASE_LIB_SOURCED=1
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER_TOML="${REPO_ROOT}/projects/server/Cargo.toml"
+WOL_TOML="${REPO_ROOT}/projects/wol/Cargo.toml"
 DIST_DIR="${REPO_ROOT}/dist-release"
 
 # Extra cargo features for release builds. The web UI is no longer embedded in
@@ -432,6 +433,14 @@ cargo_build_target() {
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
         cargo zigbuild --locked --profile "$RELEASE_PROFILE" --jobs "$jobs" ${features_args[@]+"${features_args[@]}"} \
         --target "$target" --manifest-path "$SERVER_TOML"
+      # orca-wol: the wake-on-LAN helper root installs by hand and `identity privilege repair` grants
+      # with cap_net_admin on Linux workstations. Same release, same version.
+      case "$target" in
+        *-linux-*)
+          cargo zigbuild --locked --profile "$RELEASE_PROFILE" --jobs "$jobs" \
+            --target "$target" --manifest-path "$WOL_TOML"
+          ;;
+      esac
       ;;
   esac
 }
@@ -468,6 +477,14 @@ stage_target_asset() {
   local legacy="orca-${target}"
   cp "${DIST_DIR}/${asset}" "${DIST_DIR}/${legacy}"
   ( cd "$DIST_DIR" && shasum -a 256 "$legacy" > "${legacy}.sha256" )
+
+  case "$target" in
+    *-linux-*)
+      local wol="orca-wol-${version}-${target}"
+      cp "target/${target}/${RELEASE_PROFILE}/orca-wol" "${DIST_DIR}/${wol}"
+      ( cd "$DIST_DIR" && shasum -a 256 "$wol" > "${wol}.sha256" )
+      ;;
+  esac
 }
 
 # Compile + stage. The unit of work for one matrix runner in CI and for one
@@ -574,6 +591,12 @@ release_asset_paths() {
     echo "${DIST_DIR}/orca-${version}-${t}.sha256"
     echo "${DIST_DIR}/orca-${t}"
     echo "${DIST_DIR}/orca-${t}.sha256"
+    case "$t" in
+      *-linux-*)
+        echo "${DIST_DIR}/orca-wol-${version}-${t}"
+        echo "${DIST_DIR}/orca-wol-${version}-${t}.sha256"
+        ;;
+    esac
   done
   # OS packages live next to the binaries in dist-release/. Globs
   # are safe — missing matches expand to nothing under `nullglob`.

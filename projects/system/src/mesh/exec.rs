@@ -1145,6 +1145,7 @@ async fn local_peer_row() -> MeshPeerDto {
         update_latest: None,
         update_available: None,
         update_checked_secs: None,
+        asleep: false,
         system: Some(crate::system::TopologyFacts::from(
             &*crate::system_info::current_or_collect(),
         )),
@@ -1422,6 +1423,12 @@ async fn list_enriched_impl() -> Result<Vec<MeshPeerDto>> {
 /// leaves the update fields unset — neither aborts the caller.
 async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
     let peer_id = p.peer_id.clone();
+    if utils::reachability::is_asleep(&peer_id) {
+        p.asleep = true;
+        p.reachable = None;
+        p.probe_error = None;
+        return p;
+    }
     // Telemetry comes SOLELY from the write-through detail/update caches
     // (`peer_detail`/`peer_update`), route-aware by peer_id and kept warm by the
     // background liveness refresher — so this read hits cache instead of dialing.

@@ -102,6 +102,17 @@ pub fn uid_for_name(name: &str) -> Result<Option<u32>> {
     Ok(entry.map(|e| e.pwd.pw_uid))
 }
 
+pub fn primary_gid_for_name(name: &str) -> Result<Option<u32>> {
+    let Ok(cname) = CString::new(name) else {
+        return Ok(None);
+    };
+    let entry = lookup(|pwd, buf, len, result| {
+        // SAFETY: every pointer is valid for the call and `buf` is `len` bytes.
+        unsafe { libc::getpwnam_r(cname.as_ptr(), pwd, buf, len, result) }
+    })?;
+    Ok(entry.map(|e| e.pwd.pw_gid))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +187,10 @@ mod tests {
         let uid = unsafe { libc::geteuid() };
         let name = name_for_uid(uid).unwrap().unwrap();
         assert_eq!(uid_for_name(&name).unwrap(), Some(uid));
+        // SAFETY: getegid has no preconditions.
+        let gid = unsafe { libc::getgid() };
+        assert_eq!(primary_gid_for_name(&name).unwrap(), Some(gid));
+        assert_eq!(primary_gid_for_name("no-such-user-x").unwrap(), None);
     }
 
     #[test]

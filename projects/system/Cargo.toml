@@ -23,6 +23,7 @@ serde          = { workspace = true }
 serde_json     = { workspace = true }
 
 utils = { workspace = true, default-features = true }
+wol = { workspace = true }
 files = { workspace = true }
 agents = { workspace = true }
 db = { workspace = true, default-features = true }

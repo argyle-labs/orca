@@ -4806,6 +4806,7 @@ dependencies = [
  "orca-secrets",
  "orca-spec",
  "orca-utils",
+ "orca-wol",
  "orca-workspace-hack",
  "rand 0.10.2",
  "ratatui",
@@ -4889,6 +4890,16 @@ name = "orca-verb-shape"
 version = "0.2.1-rc.21"
 
 [[package]]
+name = "orca-wol"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "libc",
+ "orca-workspace-hack",
+ "tempfile",
+]
+
+[[package]]
 name = "orca-workspace-hack"
 version = "0.1.0"
 dependencies = [
@@ -4930,6 +4941,7 @@ dependencies = [
  "mime_guess",
  "mio",
  "num-traits",
+ "once_cell",
  "percent-encoding",
  "phf 0.13.1",
  "phf_shared 0.11.3",

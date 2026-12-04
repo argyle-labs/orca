@@ -1289,6 +1289,7 @@ async fn run_backups(
     retention: &Retention,
     ctx: &ToolCtx,
 ) -> BackupRunOutput {
+    let _awake = crate::power::keep_awake::keep_awake("backup");
     let mut out = BackupRunOutput::default();
     for p in providers {
         let instances: Vec<String> = match instance_filter {

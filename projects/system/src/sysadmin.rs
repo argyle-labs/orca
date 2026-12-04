@@ -183,6 +183,21 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
         );
     }
 
+    match validate_service_user(user).and_then(|()| crate::power::grants::install(user)) {
+        Ok(grants) => {
+            for g in grants.granted {
+                println!("{} power: {g}", "✓".green());
+            }
+            for g in grants.not_granted {
+                eprintln!("{} power: {g}", "!".yellow());
+            }
+        }
+        Err(e) => eprintln!(
+            "{} workstation power grants NOT installed; wake-on-LAN and idle sleep may be refused: {e:#}",
+            "!".yellow()
+        ),
+    }
+
     if let Some(pk) = admin_pubkey {
         install_ssh_key(user, home_dir, &pk)?;
     }
@@ -208,9 +223,9 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
     }
 
     refresh_privileged_copy()?;
-    let (binary, is_proxmox, cron) = sudoers_inputs()?;
+    let (binary, is_proxmox, cron, workstation) = sudoers_inputs()?;
     check_binary_trust(std::path::Path::new(&binary))?;
-    let contents = sudoers_contents(user, &binary, is_proxmox, cron);
+    let contents = sudoers_contents(user, &binary, is_proxmox, cron, workstation);
     install_sudoers_drop_in(&contents)?;
 
     if crate::update::is_unraid()
@@ -236,10 +251,16 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn sudoers_inputs() -> Result<(String, bool, bool)> {
+fn sudoers_inputs() -> Result<(String, bool, bool, bool)> {
     let is_proxmox = std::path::Path::new("/etc/pve").is_dir();
     let cron = std::path::Path::new(crate::cron::CRON_USERS_ALLOWLIST).exists();
-    Ok((utils::path::PRIVILEGED_BIN.to_string(), is_proxmox, cron))
+    let workstation = crate::power::grants::this_is_a_workstation();
+    Ok((
+        utils::path::PRIVILEGED_BIN.to_string(),
+        is_proxmox,
+        cron,
+        workstation,
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -507,8 +528,8 @@ pub(crate) fn sudoers_repair(user: Option<String>, execute: bool) -> Result<Sudo
         anyhow::bail!("{SUDOERS_DROP_IN} does not name a service user; pass --service-user");
     };
     require_service_user(&user)?;
-    let (binary, is_proxmox, cron) = sudoers_inputs()?;
-    let rendered = sudoers_contents(&user, &binary, is_proxmox, cron);
+    let (binary, is_proxmox, cron, workstation) = sudoers_inputs()?;
+    let rendered = sudoers_contents(&user, &binary, is_proxmox, cron, workstation);
     let unraid = crate::update::is_unraid();
     let flash = std::fs::read_to_string(UNRAID_SUDOERS_COPY).ok();
     let go = std::fs::read_to_string(UNRAID_GO).ok();
@@ -579,8 +600,8 @@ pub(crate) fn sudoers_drift() -> Vec<SudoersCheck> {
     if let Ok(true) = privileged_copy_stale(false) {
         checks.push(SudoersCheck::StalePrivilegedCopy { user: user.clone() });
     }
-    if let Ok((binary, is_proxmox, cron)) = sudoers_inputs() {
-        let rendered = sudoers_contents(&user, &binary, is_proxmox, cron);
+    if let Ok((binary, is_proxmox, cron, workstation)) = sudoers_inputs() {
+        let rendered = sudoers_contents(&user, &binary, is_proxmox, cron, workstation);
         if current != rendered {
             checks.push(SudoersCheck::Drift {
                 diff: sudoers_diff(&current, &rendered),
@@ -613,7 +634,13 @@ const GO_BLOCK_END: &str = "# <<< orca sudoers <<<";
 
 /// The drop-in body for `user` and the orca binary at `binary`.
 #[cfg(any(target_os = "linux", test))]
-fn sudoers_contents(user: &str, binary: &str, is_proxmox: bool, cron: bool) -> String {
+fn sudoers_contents(
+    user: &str,
+    binary: &str,
+    is_proxmox: bool,
+    cron: bool,
+    workstation: bool,
+) -> String {
     let mut contents = format!(
         "# Managed by orca — do not edit.\n\
          # Scoped privileged helpers for the unprivileged orca daemon. Each\n\
@@ -633,6 +660,13 @@ fn sudoers_contents(user: &str, binary: &str, is_proxmox: bool, cron: bool) -> S
             "# Crontabs of the users listed in {}.\n\
              {user} ALL=(root) NOPASSWD: {binary} admin cron-apply\n",
             crate::cron::CRON_USERS_ALLOWLIST
+        ));
+    }
+    if workstation {
+        contents.push_str(&format!(
+            "# Workstation: write the wake-on-LAN .link file. MACs arrive on stdin.\n\
+             {user} ALL=(root) NOPASSWD: {} persist\n",
+            crate::power::grants::WOL_HELPER_PATH
         ));
     }
     if is_proxmox {
@@ -1004,9 +1038,28 @@ mod sudoers_tests {
     use super::*;
 
     #[test]
+    fn only_a_workstation_may_persist_wake_on_lan_and_only_with_stdin() {
+        let bin = utils::path::PRIVILEGED_BIN;
+        let line = format!(
+            "orca ALL=(root) NOPASSWD: {} persist\n",
+            crate::power::grants::WOL_HELPER_PATH
+        );
+        assert!(sudoers_contents("orca", bin, false, false, true).contains(&line));
+        assert!(!sudoers_contents("orca", bin, false, false, false).contains("orca-wol"));
+        let ws = sudoers_contents("orca", bin, false, false, true);
+        let helper_lines: Vec<&str> = ws.lines().filter(|l| l.contains("orca-wol")).collect();
+        assert_eq!(
+            helper_lines.len(),
+            1,
+            "arm runs on its file capability, not sudo"
+        );
+        assert!(!helper_lines[0].contains('*'));
+    }
+
+    #[test]
     fn sudoers_grants_name_the_real_binary_path() {
         let bin = "/mnt/user/appdata/orca/bin/orca";
-        let c = sudoers_contents("orca", bin, false, false);
+        let c = sudoers_contents("orca", bin, false, false, false);
         assert!(c.contains(&format!(
             "orca ALL=(root) NOPASSWD: {bin} admin storage-apply\n"
         )));
@@ -1020,14 +1073,14 @@ mod sudoers_tests {
             "orca ALL=(root) NOPASSWD: {bin} admin unit-migrate\n"
         )));
         assert!(!c.contains("cron-apply"), "no allow-list, no cron grant");
-        let cron = sudoers_contents("orca", bin, false, true);
+        let cron = sudoers_contents("orca", bin, false, true, false);
         assert!(cron.contains(&format!(
             "orca ALL=(root) NOPASSWD: {bin} admin cron-apply\n"
         )));
         assert!(!c.contains("/var/lib/orca/.local/bin/orca"));
         assert!(!c.contains("lxc-exec"));
         assert!(!c.contains("lxc-dev-passthrough"));
-        let pve = sudoers_contents("orca", bin, true, true);
+        let pve = sudoers_contents("orca", bin, true, true, false);
         assert!(pve.contains(&format!("{bin} admin lxc-exec\n")));
         assert!(pve.contains(&format!("{bin} admin lxc-push\n")));
         assert!(pve.contains(&format!("{bin} admin lxc-dev-passthrough\n")));
@@ -1045,7 +1098,7 @@ mod sudoers_tests {
     #[test]
     fn the_trust_grant_cannot_reach_the_unsigned_override() {
         let bin = "/usr/local/bin/orca";
-        let c = sudoers_contents("orca", bin, true, true);
+        let c = sudoers_contents("orca", bin, true, true, false);
         let grants: Vec<&str> = c.lines().filter(|l| !l.starts_with('#')).collect();
         let trust: Vec<&&str> = grants
             .iter()
@@ -1064,7 +1117,7 @@ mod sudoers_tests {
 
     #[test]
     fn sudoers_user_is_the_first_grant_principal() {
-        let c = sudoers_contents("orca", "/usr/local/bin/orca", false, false);
+        let c = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
         assert_eq!(sudoers_user(&c).as_deref(), Some("orca"));
         assert_eq!(sudoers_user("# only comments\n\n"), None);
         assert_eq!(
@@ -1122,7 +1175,7 @@ mod sudoers_tests {
 
     #[test]
     fn a_current_drop_in_plans_no_repair() {
-        let c = sudoers_contents("orca", "/usr/local/bin/orca", false, false);
+        let c = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
         let plan = plan_sudoers("orca", Some(c.clone()), c, false, None, None, true);
         assert!(plan.up_to_date);
         assert!(plan.diff.is_empty());
@@ -1131,8 +1184,8 @@ mod sudoers_tests {
 
     #[test]
     fn a_stale_binary_path_shows_in_the_diff() {
-        let old = sudoers_contents("orca", "/old/orca", false, false);
-        let new = sudoers_contents("orca", "/usr/local/bin/orca", false, false);
+        let old = sudoers_contents("orca", "/old/orca", false, false, false);
+        let new = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
         let plan = plan_sudoers("orca", Some(old), new, false, None, None, true);
         assert!(!plan.up_to_date);
         assert!(plan.needs_repair());
@@ -1148,7 +1201,7 @@ mod sudoers_tests {
 
     #[test]
     fn a_missing_drop_in_adds_every_line() {
-        let new = sudoers_contents("orca", "/usr/local/bin/orca", false, false);
+        let new = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
         let plan = plan_sudoers("orca", None, new.clone(), false, None, None, true);
         assert_eq!(plan.diff.len(), new.lines().count());
         assert!(plan.diff.iter().all(|l| l.starts_with('+')));
@@ -1156,7 +1209,7 @@ mod sudoers_tests {
 
     #[test]
     fn unraid_flash_copy_and_go_block_are_checked() {
-        let c = sudoers_contents("orca", "/usr/local/bin/orca", false, false);
+        let c = sudoers_contents("orca", "/usr/local/bin/orca", false, false, false);
         let go = with_go_block("#!/bin/bash\n").unwrap();
         let ok = plan_sudoers(
             "orca",
@@ -1237,7 +1290,7 @@ mod sudoers_tests {
 
     #[test]
     fn grants_name_the_privileged_copy() {
-        let c = sudoers_contents("orca", utils::path::PRIVILEGED_BIN, false, false);
+        let c = sudoers_contents("orca", utils::path::PRIVILEGED_BIN, false, false, false);
         assert_eq!(
             sudoers_granted_binary(&c).as_deref(),
             Some(utils::path::PRIVILEGED_BIN)
@@ -1246,7 +1299,7 @@ mod sudoers_tests {
 
     #[test]
     fn a_stale_privileged_copy_needs_repair() {
-        let c = sudoers_contents("orca", utils::path::PRIVILEGED_BIN, false, false);
+        let c = sudoers_contents("orca", utils::path::PRIVILEGED_BIN, false, false, false);
         let plan = plan_sudoers("orca", Some(c.clone()), c, false, None, None, false);
         assert!(plan.up_to_date);
         assert!(plan.needs_repair());

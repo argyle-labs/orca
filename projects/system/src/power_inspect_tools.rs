@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::journal_tools::{self, JournalEntry, JournalReadArgs};
+use crate::power::provider::PowerProvider;
 
 const RECENT_SLEEP_EVENTS: usize = 20;
 const SLEEP_EVENT_PATTERN: &str = "PM: suspend (entry|exit)";
@@ -257,75 +258,6 @@ async fn nic_wake(iface: String, device_wakeup: Option<bool>) -> NicWake {
     nic
 }
 
-#[cfg(target_os = "linux")]
-mod logind {
-    use super::LogindState;
-    use anyhow::Context;
-
-    use std::collections::HashMap;
-    use zbus::zvariant::OwnedValue;
-
-    type InhibitorRow = (String, String, String, String, u32, u32);
-
-    const MANAGER: &str = "org.freedesktop.login1.Manager";
-
-    #[zbus::proxy(
-        interface = "org.freedesktop.login1.Manager",
-        default_service = "org.freedesktop.login1",
-        default_path = "/org/freedesktop/login1"
-    )]
-    trait Login1Manager {
-        fn list_inhibitors(&self) -> zbus::Result<Vec<InhibitorRow>>;
-    }
-
-    fn prop<T>(props: &HashMap<String, OwnedValue>, name: &str) -> anyhow::Result<T>
-    where
-        T: TryFrom<OwnedValue>,
-        T::Error: std::error::Error + Send + Sync + 'static,
-    {
-        let value = props
-            .get(name)
-            .with_context(|| format!("logind has no {name}"))?
-            .try_clone()?;
-        Ok(T::try_from(value)?)
-    }
-
-    pub async fn read() -> anyhow::Result<LogindState> {
-        let bus = zbus::Connection::system()
-            .await
-            .context("connect to the system bus")?;
-        let manager = Login1ManagerProxy::new(&bus).await?;
-        let props = zbus::fdo::PropertiesProxy::builder(&bus)
-            .destination("org.freedesktop.login1")?
-            .path("/org/freedesktop/login1")?
-            .build()
-            .await?
-            .get_all(zbus::names::InterfaceName::try_from(MANAGER)?)
-            .await?;
-        Ok(LogindState {
-            inhibitors: manager
-                .list_inhibitors()
-                .await?
-                .into_iter()
-                .map(super::inhibitor)
-                .collect(),
-            block_inhibited: prop(&props, "BlockInhibited")?,
-            delay_inhibited: prop(&props, "DelayInhibited")?,
-            idle_hint: prop(&props, "IdleHint")?,
-            idle_since_hint_usec: prop(&props, "IdleSinceHint")?,
-            idle_action: prop(&props, "IdleAction")?,
-            idle_action_usec: prop(&props, "IdleActionUSec")?,
-        })
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-mod logind {
-    pub async fn read() -> anyhow::Result<super::LogindState> {
-        anyhow::bail!("logind exists only on Linux")
-    }
-}
-
 pub fn inhibitor(
     (what, who, why, mode, uid, _pid): (String, String, String, String, u32, u32),
 ) -> LogindInhibitor {
@@ -338,6 +270,20 @@ pub fn inhibitor(
     }
 }
 
+async fn read_logind(power: Option<&dyn PowerProvider>, out: &mut PowerInspectOutput) {
+    let Some(power) = power else {
+        out.errors.push("logind: exists only on Linux".to_string());
+        return;
+    };
+    match tokio::time::timeout(LOGIND_BUDGET, power.logind_state()).await {
+        Ok(Ok(state)) => out.logind = Some(state),
+        Ok(Err(e)) => out.errors.push(format!("logind: {e:#}")),
+        Err(_) => out
+            .errors
+            .push(format!("logind: no answer within {LOGIND_BUDGET:?}")),
+    }
+}
+
 async fn inspect(root: &Path) -> PowerInspectOutput {
     let mut out = PowerInspectOutput::default();
     read_sysfs(root, &mut out);
@@ -347,13 +293,7 @@ async fn inspect(root: &Path) -> PowerInspectOutput {
             .map(|(iface, device_wakeup)| nic_wake(iface, device_wakeup)),
     )
     .await;
-    match tokio::time::timeout(LOGIND_BUDGET, logind::read()).await {
-        Ok(Ok(state)) => out.logind = Some(state),
-        Ok(Err(e)) => out.errors.push(format!("logind: {e:#}")),
-        Err(_) => out
-            .errors
-            .push(format!("logind: no answer within {LOGIND_BUDGET:?}")),
-    }
+    read_logind(crate::power::provider::provider().as_deref(), &mut out).await;
     let events = JournalReadArgs {
         grep: Some(SLEEP_EVENT_PATTERN.to_string()),
         kernel: true,
@@ -486,6 +426,26 @@ mod tests {
         ] {
             assert!(!valid_iface(bad), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn logind_is_read_through_the_power_provider() {
+        let power = crate::power::fake::FakePower::default();
+        power
+            .inhibitors
+            .lock()
+            .unwrap()
+            .push("orca is working".into());
+        let mut out = PowerInspectOutput::default();
+        read_logind(Some(&power), &mut out).await;
+        let logind = out.logind.unwrap();
+        assert_eq!(logind.inhibitors.len(), 1);
+        assert_eq!(logind.inhibitors[0].who, "orca");
+
+        let mut out = PowerInspectOutput::default();
+        read_logind(None, &mut out).await;
+        assert!(out.logind.is_none());
+        assert_eq!(out.errors, ["logind: exists only on Linux"]);
     }
 
     #[tokio::test]

@@ -410,12 +410,19 @@ async fn health_gate(
 }
 
 /// Probe (or apply, when `execute`) the daemon update on one host.
+const ASLEEP_SKIPPED: &str = "asleep, skipped";
+
 async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> FleetSystemResult {
     let mut row = FleetSystemResult {
         host: t.host.clone(),
         id: t.peer_id.clone(),
         ..Default::default()
     };
+    if !t.is_local && utils::reachability::is_asleep(&t.peer_id) {
+        row.status = UpdateRowStatus::Asleep;
+        row.reason = Some(ASLEEP_SKIPPED.into());
+        return row;
+    }
     // Pin `self_only` explicitly: the per-host leg of the fan-out must never
     // re-enter it. Now that no id means EVERY system, this pin is what keeps a
     // leg from fanning out again.
@@ -514,6 +521,9 @@ async fn run_plugins(
     ctx: &contract::ToolCtx,
     out: &mut FleetUpdateOutput,
 ) {
+    if !t.is_local && utils::reachability::is_asleep(&t.peer_id) {
+        return;
+    }
     let list =
         match dispatch_at::<crate::plugin_manager::PluginList>(t, PluginListArgs::default(), ctx)
             .await
@@ -1344,6 +1354,28 @@ mod tests {
     fn norm_strips_leading_v() {
         assert_eq!(norm("v0.1.9"), "0.1.9");
         assert_eq!(norm("0.1.9"), "0.1.9");
+    }
+
+    #[tokio::test]
+    async fn an_asleep_host_is_skipped_and_says_so() {
+        let peer_id = uuid::Uuid::now_v7().to_string();
+        utils::reachability::mark_asleep(&peer_id, std::time::Instant::now());
+        let target = Target {
+            host: "bragi".into(),
+            peer_ref: peer_id.clone(),
+            peer_id: peer_id.clone(),
+            is_local: false,
+        };
+        let ctx = contract::ToolCtx::new(std::sync::Arc::new(
+            contract::config::Config::load().unwrap(),
+        ));
+        let row = run_system(&target, true, &ctx).await;
+        assert_eq!(row.status, UpdateRowStatus::Asleep);
+        assert_eq!(row.reason.as_deref(), Some("asleep, skipped"));
+        let mut plugins = FleetUpdateOutput::default();
+        run_plugins(&target, true, false, &ctx, &mut plugins).await;
+        assert!(plugins.errors.is_empty());
+        utils::reachability::remove(&peer_id);
     }
 
     #[test]
