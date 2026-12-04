@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::periodic::{self, PeriodicSpec};
+use crate::storage_lease::LeaseStore;
 
 pub const CONFIG_KEY: &str = "storage.quota.config";
 pub const CONFIG_NOUN: &str = "storage.quota";
@@ -727,7 +728,13 @@ struct Pending {
     class: PathClass,
 }
 
-fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool, volume_of: VolumeOf) -> Scan {
+/// `locks` is the lease store to honour; without one no lock is probed.
+fn scan(
+    cfg: &QuotaConfig,
+    home: Option<&Path>,
+    locks: Option<&LeaseStore>,
+    volume_of: VolumeOf,
+) -> Scan {
     let (bases, refused_bases) = resolve_bases(&cfg.bases, home);
     let mut out = Scan {
         refused_bases,
@@ -778,7 +785,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool, volume_of: Vo
         });
     }
 
-    let leases = probe_locks.then(crate::storage_lease::LeaseSnapshot::read);
+    let leases = locks.map(LeaseStore::snapshot);
     let next = AtomicUsize::new(0);
     let seen_inodes = Mutex::new(HashSet::new());
     let results = Mutex::new(Vec::with_capacity(pending.len()));
@@ -791,7 +798,7 @@ fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool, volume_of: Vo
                         break;
                     };
                     let m = measure(&p.path, p.root_id.map(|(d, ..)| d), &seen_inodes);
-                    let flocked = probe_locks
+                    let flocked = locks.is_some()
                         && p.class.rebuildable()
                         && any_lock_held(&unit_lock_files(&p.root, &p.path));
                     let leased = leases.as_ref().is_some_and(|l| l.covers(&p.path));
@@ -1358,7 +1365,7 @@ mod fd_remove {
 }
 
 #[cfg(unix)]
-fn remove_unit(unit: &Unit, used_after: u64) -> RemoveResult {
+fn remove_unit(unit: &Unit, used_after: u64, leases: &LeaseStore) -> RemoveResult {
     match (unit.root_id, unit.id) {
         (Some(root_id), Some(_))
             if used_after != u64::MAX
@@ -1372,7 +1379,7 @@ fn remove_unit(unit: &Unit, used_after: u64) -> RemoveResult {
         }
         (Some(root_id), Some(id)) => {
             fd_remove::remove_unit(&unit.root, root_id, &unit.name, id, used_after, || {
-                crate::storage_lease::hold_unleased(&unit.path)
+                leases.hold_unleased(&unit.path)
             })
         }
         _ => Err((
@@ -1384,7 +1391,7 @@ fn remove_unit(unit: &Unit, used_after: u64) -> RemoveResult {
 }
 
 #[cfg(not(unix))]
-fn remove_unit(_unit: &Unit, _used_after: u64) -> RemoveResult {
+fn remove_unit(_unit: &Unit, _used_after: u64, _leases: &LeaseStore) -> RemoveResult {
     Err((
         EvictionOutcome::SkippedUnsafe,
         "eviction is supported on unix only".to_string(),
@@ -1452,8 +1459,12 @@ fn eviction(
     }
 }
 
-fn evict(unit: &Unit, used_after: u64) -> (EvictionOutcome, Option<String>, u64) {
-    outcome_of(remove_unit(unit, used_after))
+fn evict(
+    unit: &Unit,
+    used_after: u64,
+    leases: &LeaseStore,
+) -> (EvictionOutcome, Option<String>, u64) {
+    outcome_of(remove_unit(unit, used_after, leases))
 }
 
 fn apply(
@@ -1461,6 +1472,7 @@ fn apply(
     plan: &[usize],
     used_after: &HashMap<usize, u64>,
     dry_run: bool,
+    leases: &LeaseStore,
 ) -> Vec<Eviction> {
     plan.iter()
         .map(|&i| {
@@ -1468,7 +1480,7 @@ fn apply(
             let (outcome, error, freed_bytes) = if dry_run {
                 (EvictionOutcome::Planned, None, 0)
             } else {
-                evict(u, used_after.get(&i).copied().unwrap_or(u64::MAX))
+                evict(u, used_after.get(&i).copied().unwrap_or(u64::MAX), leases)
             };
             eviction(
                 &u.path,
@@ -2051,7 +2063,7 @@ async fn quota_list() -> anyhow::Result<StorageQuotaListOutput> {
     let generation = LIST_GENERATION.load(Ordering::SeqCst);
     let home = home_dir();
     let out = tokio::task::spawn_blocking(move || {
-        let s = scan(&cfg, home.as_deref(), false, &mut local_volumes());
+        let s = scan(&cfg, home.as_deref(), None, &mut local_volumes());
         report(&cfg, layers, ignored_layers, &s)
     })
     .await?;
@@ -2194,38 +2206,65 @@ async fn prune_dangling_images(
     out
 }
 
-fn lock_enforce_across_processes() -> std::io::Result<std::fs::File> {
-    let home = files::ops::orca_home()
-        .ok_or_else(|| std::io::Error::other("no orca home to hold the storage quota lock in"))?;
-    std::fs::create_dir_all(&home)?;
-    let lock = std::fs::File::create(home.join(ENFORCE_LOCK_FILE))?;
-    lock.lock()?;
-    Ok(lock)
+/// Where enforce keeps its cross-process lock and the leases it honours.
+struct EnforceState {
+    lock_dir: PathBuf,
+    leases: LeaseStore,
+}
+
+impl EnforceState {
+    fn local() -> anyhow::Result<Self> {
+        let lock_dir = files::ops::orca_home()
+            .ok_or_else(|| anyhow::anyhow!("no orca home to hold the storage quota lock in"))?;
+        Ok(Self {
+            lock_dir,
+            leases: LeaseStore::local()?,
+        })
+    }
+
+    fn lock_across_processes(&self) -> std::io::Result<std::fs::File> {
+        std::fs::create_dir_all(&self.lock_dir)?;
+        let lock = std::fs::File::create(self.lock_dir.join(ENFORCE_LOCK_FILE))?;
+        lock.lock()?;
+        Ok(lock)
+    }
 }
 
 async fn enforce_with(
     cfg: QuotaConfig,
     home: Option<PathBuf>,
     dry_run: bool,
+    state: EnforceState,
 ) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let _serial = ENFORCE_LOCK.lock().await;
     let limits = cfg.floor_limits();
     let (evictions, floor_shortfalls, refused_bases, refused_roots, expired_leases) =
         tokio::task::spawn_blocking(move || {
-            let _other_processes_wait = lock_enforce_across_processes()?;
+            let _other_processes_wait = state.lock_across_processes()?;
             let expired_leases = if dry_run {
-                crate::storage_lease::expired()?
+                state.leases.expired()?
             } else {
-                crate::storage_lease::remove_expired()?
+                state.leases.remove_expired()?
             };
-            let s = scan(&cfg, home.as_deref(), true, &mut local_volumes());
+            let s = scan(
+                &cfg,
+                home.as_deref(),
+                Some(&state.leases),
+                &mut local_volumes(),
+            );
             let mut evictions = if dry_run {
                 Vec::new()
             } else {
                 remove_tombstones(&s)
             };
             let plan = plan_evictions(&s, limits, now_unix()?);
-            evictions.extend(apply(&s, &plan.evict, &plan.used_after, dry_run));
+            evictions.extend(apply(
+                &s,
+                &plan.evict,
+                &plan.used_after,
+                dry_run,
+                &state.leases,
+            ));
             let refused_roots = s.classes.iter().flat_map(|c| c.refused.clone()).collect();
             anyhow::Ok((
                 evictions,
@@ -2265,7 +2304,7 @@ async fn enforce_with(
 async fn enforce(cfg: QuotaConfig, dry_run: bool) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let keep = cfg.build_cache_keep_bytes;
     let dangling = cfg.prune_dangling_images.unwrap_or(false);
-    let mut out = enforce_with(cfg, home_dir(), dry_run).await?;
+    let mut out = enforce_with(cfg, home_dir(), dry_run, EnforceState::local()?).await?;
     if let Some(keep) = keep {
         out.build_cache =
             prune_build_caches(&containers::registered_adapters(), keep, dry_run).await;
@@ -2696,6 +2735,7 @@ mod tests {
     use std::fs::File;
 
     use super::*;
+    use crate::storage_lease::own_store;
 
     const OPEN: FloorLimits = FloorLimits {
         floor_pct: 0,
@@ -2705,13 +2745,41 @@ mod tests {
     };
 
     fn scan(cfg: &QuotaConfig, home: Option<&Path>, probe_locks: bool) -> Scan {
+        let (_state, leases) = own_store();
+        scan_honouring(cfg, home, probe_locks.then_some(&leases))
+    }
+
+    fn scan_honouring(cfg: &QuotaConfig, home: Option<&Path>, locks: Option<&LeaseStore>) -> Scan {
         let roomy = Volume {
             total: 1 << 40,
             avail: 1 << 40,
         };
-        super::scan(cfg, home, probe_locks, &mut |_| {
+        super::scan(cfg, home, locks, &mut |_| {
             Some(("test-volume".to_string(), roomy))
         })
+    }
+
+    fn apply(
+        scan: &Scan,
+        plan: &[usize],
+        used_after: &HashMap<usize, u64>,
+        dry_run: bool,
+    ) -> Vec<Eviction> {
+        let (_state, leases) = own_store();
+        super::apply(scan, plan, used_after, dry_run, &leases)
+    }
+
+    async fn enforce_with(
+        cfg: QuotaConfig,
+        home: Option<PathBuf>,
+        dry_run: bool,
+    ) -> anyhow::Result<StorageQuotaEnforceOutput> {
+        let (state_dir, leases) = own_store();
+        let state = EnforceState {
+            lock_dir: state_dir.path().to_path_buf(),
+            leases,
+        };
+        super::enforce_with(cfg, home, dry_run, state).await
     }
 
     fn write(path: &Path, bytes: usize) {
@@ -2770,9 +2838,9 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[serial_test::serial(storage_leases)]
     fn removing_a_file_still_linked_elsewhere_frees_nothing() {
         let (_d, base) = tmp_base();
+        let (_state, leases) = own_store();
         let unit = base.join("unit");
         write(&unit.join("a"), 64 * 1024);
         std::fs::hard_link(unit.join("a"), base.join("kept")).unwrap();
@@ -2782,7 +2850,7 @@ mod tests {
             std::ffi::OsStr::new("unit"),
             id_of(&unit).unwrap(),
             u64::MAX,
-            || crate::storage_lease::hold_unleased(&unit),
+            || leases.hold_unleased(&unit),
         )
         .unwrap();
         assert_eq!(freed, 0);
@@ -3062,7 +3130,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(storage_leases)]
     fn a_lease_locks_a_unit_of_every_class_at_scan() {
         let (_d, base) = tmp_base();
         let disk = std::fs::canonicalize(&base).unwrap().join("vm/disk.img");
@@ -3073,9 +3140,9 @@ mod tests {
             0,
             vec![disk.display().to_string()],
         );
-        let lease = crate::storage_lease::grant(&disk, "test", 60, 60).unwrap();
-        let leased = scan(&c, None, true);
-        crate::storage_lease::release(lease.id).unwrap();
+        let (_state, leases) = own_store();
+        leases.grant(&disk, "test", 60, 60).unwrap();
+        let leased = scan_honouring(&c, None, Some(&leases));
         assert!(leased.units.iter().all(|u| u.locked));
     }
 
@@ -3464,7 +3531,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(storage_leases)]
     fn in_use_flock_and_storage_lease_each_keep_a_unit() {
         let (_d, base) = tmp_base();
         let root = std::fs::canonicalize(&base).unwrap().join("ci");
@@ -3479,14 +3545,15 @@ mod tests {
         );
         let holder = File::open(root.join("flocked/.orca-in-use")).unwrap();
         holder.lock().unwrap();
-        let unleased = scan(&c, None, true);
+        let (_state, leases) = own_store();
+        let unleased = scan_honouring(&c, None, Some(&leases));
         let plan = plan_evictions(&unleased, OPEN, 0).evict;
         assert_eq!(names_of(&unleased), vec!["flocked", "leased"]);
         assert!(unleased.units[0].locked && !unleased.units[1].locked);
-        let lease = crate::storage_lease::grant(&root.join("leased"), "test", 60, 60).unwrap();
-        assert!(scan(&c, None, true).units.iter().all(|u| u.locked));
-        let ev = apply(&unleased, &plan, &HashMap::new(), false);
-        crate::storage_lease::release(lease.id).unwrap();
+        leases.grant(&root.join("leased"), "test", 60, 60).unwrap();
+        let leased = scan_honouring(&c, None, Some(&leases));
+        assert!(leased.units.iter().all(|u| u.locked));
+        let ev = super::apply(&unleased, &plan, &HashMap::new(), false, &leases);
         assert_eq!(ev.len(), 1, "{ev:?}");
         assert_eq!(ev[0].outcome, EvictionOutcome::SkippedLocked, "{ev:?}");
         assert!(root.join("leased/data").exists());

@@ -31,43 +31,117 @@ impl Lease {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    static STATE_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+/// The lease file and its lock, kept in one directory.
+#[derive(Clone, Debug)]
+pub(crate) struct LeaseStore {
+    dir: PathBuf,
 }
 
-fn state_dir() -> anyhow::Result<PathBuf> {
+impl LeaseStore {
+    pub(crate) fn local() -> anyhow::Result<Self> {
+        Ok(Self::at(contract::config::state_dir()?))
+    }
+
+    pub(crate) fn at(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn file(&self, name: &str) -> anyhow::Result<PathBuf> {
+        std::fs::create_dir_all(&self.dir)?;
+        Ok(self.dir.join(name))
+    }
+
+    fn load(&self) -> anyhow::Result<Vec<Lease>> {
+        let path = self.dir.join(LEASES_FILE);
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| anyhow::anyhow!("{} is unreadable: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn update<R>(
+        &self,
+        change: impl FnOnce(&mut Vec<Lease>) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        let lock = std::fs::File::create(self.file(LEASES_LOCK_FILE)?)?;
+        lock.lock()?;
+        let mut leases = self.load()?;
+        let result = change(&mut leases)?;
+        write_durably(&self.file(LEASES_FILE)?, &serde_json::to_vec(&leases)?)?;
+        Ok(result)
+    }
+
+    pub(crate) fn snapshot(&self) -> LeaseSnapshot {
+        LeaseSnapshot(now_unix().and_then(|now| Ok((now, self.load()?))).ok())
+    }
+
     #[cfg(test)]
-    if let Some(dir) = STATE_DIR.with(|d| d.borrow().clone()) {
-        return Ok(dir);
+    fn is_leased(&self, path: &Path) -> bool {
+        self.snapshot().covers(path)
     }
-    contract::config::state_dir()
-}
 
-fn state_file(name: &str) -> anyhow::Result<PathBuf> {
-    let dir = state_dir()?;
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir.join(name))
-}
-
-fn load() -> anyhow::Result<Vec<Lease>> {
-    let path = state_file(LEASES_FILE)?;
-    match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|e| anyhow::anyhow!("{} is unreadable: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e.into()),
+    pub(crate) fn hold_unleased(&self, path: &Path) -> Option<LeaseFreeze> {
+        let lock = std::fs::File::create(self.file(LEASES_LOCK_FILE).ok()?).ok()?;
+        lock.lock_shared().ok()?;
+        (!self.snapshot().covers(path)).then_some(LeaseFreeze { _lock: lock })
     }
-}
 
-fn update<R>(change: impl FnOnce(&mut Vec<Lease>) -> anyhow::Result<R>) -> anyhow::Result<R> {
-    let lock = std::fs::File::create(state_file(LEASES_LOCK_FILE)?)?;
-    lock.lock()?;
-    let mut leases = load()?;
-    let result = change(&mut leases)?;
-    let path = state_file(LEASES_FILE)?;
-    write_durably(&path, &serde_json::to_vec(&leases)?)?;
-    Ok(result)
+    pub(crate) fn expired(&self) -> anyhow::Result<Vec<Lease>> {
+        let now = now_unix()?;
+        Ok(self
+            .load()?
+            .into_iter()
+            .filter(|l| l.expired(now))
+            .collect())
+    }
+
+    pub(crate) fn remove_expired(&self) -> anyhow::Result<Vec<Lease>> {
+        let now = now_unix()?;
+        self.update(|leases| {
+            let (gone, kept) = leases.drain(..).partition(|l| l.expired(now));
+            *leases = kept;
+            Ok(gone)
+        })
+    }
+
+    pub(crate) fn grant(
+        &self,
+        path: &Path,
+        holder: &str,
+        ttl_secs: u64,
+        max_secs: u64,
+    ) -> anyhow::Result<Lease> {
+        if holder.trim().is_empty() {
+            anyhow::bail!("holder is required");
+        }
+        if ttl_secs == 0 || ttl_secs > max_secs {
+            anyhow::bail!("ttl must be between 1 and {max_secs} seconds");
+        }
+        let path = std::fs::canonicalize(path)
+            .map_err(|e| anyhow::anyhow!("cannot lease {}: {e}", path.display()))?;
+        let lease = Lease {
+            id: uuid::Uuid::now_v7(),
+            path: path.display().to_string(),
+            holder: holder.trim().to_string(),
+            expires_unix: now_unix()?.saturating_add(ttl_secs),
+        };
+        self.update(|leases| {
+            leases.push(lease.clone());
+            Ok(lease)
+        })
+    }
+
+    pub(crate) fn release(&self, id: uuid::Uuid) -> anyhow::Result<Lease> {
+        self.update(|leases| {
+            let i = leases
+                .iter()
+                .position(|l| l.id == id)
+                .ok_or_else(|| anyhow::anyhow!("no lease `{id}`"))?;
+            Ok(leases.remove(i))
+        })
+    }
 }
 
 fn write_durably(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
@@ -86,10 +160,6 @@ fn write_durably(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 pub(crate) struct LeaseSnapshot(Option<(u64, Vec<Lease>)>);
 
 impl LeaseSnapshot {
-    pub(crate) fn read() -> Self {
-        Self(now_unix().and_then(|now| Ok((now, load()?))).ok())
-    }
-
     pub(crate) fn covers(&self, path: &Path) -> bool {
         self.0
             .as_ref()
@@ -97,60 +167,10 @@ impl LeaseSnapshot {
     }
 }
 
-pub(crate) fn is_leased(path: &Path) -> bool {
-    LeaseSnapshot::read().covers(path)
-}
-
 /// A shared hold on the lease lock: no lease is granted or released while it
 /// lives, so a path found unleased stays unleased until it is dropped.
 pub(crate) struct LeaseFreeze {
     _lock: std::fs::File,
-}
-
-pub(crate) fn hold_unleased(path: &Path) -> Option<LeaseFreeze> {
-    let lock = std::fs::File::create(state_file(LEASES_LOCK_FILE).ok()?).ok()?;
-    lock.lock_shared().ok()?;
-    (!is_leased(path)).then_some(LeaseFreeze { _lock: lock })
-}
-
-pub(crate) fn expired() -> anyhow::Result<Vec<Lease>> {
-    let now = now_unix()?;
-    Ok(load()?.into_iter().filter(|l| l.expired(now)).collect())
-}
-
-pub(crate) fn remove_expired() -> anyhow::Result<Vec<Lease>> {
-    let now = now_unix()?;
-    update(|leases| {
-        let (gone, kept) = leases.drain(..).partition(|l| l.expired(now));
-        *leases = kept;
-        Ok(gone)
-    })
-}
-
-pub(crate) fn grant(
-    path: &Path,
-    holder: &str,
-    ttl_secs: u64,
-    max_secs: u64,
-) -> anyhow::Result<Lease> {
-    if holder.trim().is_empty() {
-        anyhow::bail!("holder is required");
-    }
-    if ttl_secs == 0 || ttl_secs > max_secs {
-        anyhow::bail!("ttl must be between 1 and {max_secs} seconds");
-    }
-    let path = std::fs::canonicalize(path)
-        .map_err(|e| anyhow::anyhow!("cannot lease {}: {e}", path.display()))?;
-    let lease = Lease {
-        id: uuid::Uuid::now_v7(),
-        path: path.display().to_string(),
-        holder: holder.trim().to_string(),
-        expires_unix: now_unix()?.saturating_add(ttl_secs),
-    };
-    update(|leases| {
-        leases.push(lease.clone());
-        Ok(lease)
-    })
 }
 
 /// A lease on a janitor root or anything above it would switch the janitor off.
@@ -165,16 +185,6 @@ fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow::Result<()>
         ),
         None => Ok(()),
     }
-}
-
-pub(crate) fn release(id: uuid::Uuid) -> anyhow::Result<Lease> {
-    update(|leases| {
-        let i = leases
-            .iter()
-            .position(|l| l.id == id)
-            .ok_or_else(|| anyhow::anyhow!("no lease `{id}`"))?;
-        Ok(leases.remove(i))
-    })
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
@@ -203,7 +213,7 @@ async fn storage_lock(args: StorageLockArgs, _ctx: &contract::ToolCtx) -> anyhow
     tokio::task::spawn_blocking(move || {
         let path = Path::new(&args.path);
         refuse_covering(path, &crate::storage_quota::janitor_roots()?)?;
-        grant(path, &args.holder, ttl, max)
+        LeaseStore::local()?.grant(path, &args.holder, ttl, max)
     })
     .await?
 }
@@ -221,7 +231,7 @@ async fn storage_unlock(
     args: StorageUnlockArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Lease> {
-    tokio::task::spawn_blocking(move || release(args.id)).await?
+    tokio::task::spawn_blocking(move || LeaseStore::local()?.release(args.id)).await?
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
@@ -244,7 +254,7 @@ async fn storage_lock_list(
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageLockListOutput> {
     let now = now_unix()?;
-    let (expired, active) = tokio::task::spawn_blocking(load)
+    let (expired, active) = tokio::task::spawn_blocking(|| LeaseStore::local()?.load())
         .await??
         .into_iter()
         .partition(|l| l.expired(now));
@@ -252,36 +262,45 @@ async fn storage_lock_list(
 }
 
 #[cfg(test)]
+pub(crate) fn own_store() -> (tempfile::TempDir, LeaseStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LeaseStore::at(dir.path().to_path_buf());
+    (dir, store)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    #[serial_test::serial(storage_leases)]
     fn a_lease_covers_its_subtree_and_its_ancestors_until_it_expires() {
+        let (_state, store) = own_store();
         let dir = tempfile::tempdir().unwrap();
         let leased = dir.path().join("ws/target");
         std::fs::create_dir_all(&leased).unwrap();
         let leased = std::fs::canonicalize(leased).unwrap();
-        let lease = grant(&leased, "job-1", 60, DEFAULT_MAX_LEASE_SECS).unwrap();
-        assert!(is_leased(&leased.join("debug")));
-        assert!(is_leased(leased.parent().unwrap()));
-        assert!(!is_leased(&leased.with_file_name("other")));
-        release(lease.id).unwrap();
-        assert!(!is_leased(&leased));
+        let lease = store
+            .grant(&leased, "job-1", 60, DEFAULT_MAX_LEASE_SECS)
+            .unwrap();
+        assert!(store.is_leased(&leased.join("debug")));
+        assert!(store.is_leased(leased.parent().unwrap()));
+        assert!(!store.is_leased(&leased.with_file_name("other")));
+        store.release(lease.id).unwrap();
+        assert!(!store.is_leased(&leased));
     }
 
     #[test]
-    #[serial_test::serial(storage_leases)]
     fn ttl_is_required_to_fit_the_max_lease_age() {
+        let (_state, store) = own_store();
         let dir = tempfile::tempdir().unwrap();
-        assert!(grant(dir.path(), "job", 0, 60).is_err());
-        assert!(grant(dir.path(), "job", 61, 60).is_err());
-        assert!(grant(dir.path(), " ", 60, 60).is_err());
+        assert!(store.grant(dir.path(), "job", 0, 60).is_err());
+        assert!(store.grant(dir.path(), "job", 61, 60).is_err());
+        assert!(store.grant(dir.path(), " ", 60, 60).is_err());
     }
 
     #[test]
-    #[serial_test::serial(storage_leases)]
     fn expired_leases_protect_nothing_and_are_reported_once_removed() {
+        let (_state, store) = own_store();
         let dir = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(dir.path()).unwrap();
         let lease = Lease {
@@ -290,47 +309,45 @@ mod tests {
             holder: "job".into(),
             expires_unix: now_unix().unwrap() - 1,
         };
-        update(|l| {
-            l.push(lease.clone());
-            Ok(())
-        })
-        .unwrap();
-        assert!(!is_leased(&path));
-        assert!(expired().unwrap().contains(&lease));
-        assert!(remove_expired().unwrap().contains(&lease));
-        assert!(!expired().unwrap().contains(&lease));
+        store
+            .update(|l| {
+                l.push(lease.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert!(!store.is_leased(&path));
+        assert!(store.expired().unwrap().contains(&lease));
+        assert!(store.remove_expired().unwrap().contains(&lease));
+        assert!(!store.expired().unwrap().contains(&lease));
     }
 
     #[test]
-    #[serial_test::serial(storage_leases)]
     fn an_unreadable_lease_file_protects_everything_and_is_never_overwritten() {
+        let (_state, store) = own_store();
         let dir = tempfile::tempdir().unwrap();
-        let own_state = tempfile::tempdir().unwrap();
-        STATE_DIR.with(|d| *d.borrow_mut() = Some(own_state.path().to_path_buf()));
-        let file = state_file(LEASES_FILE).unwrap();
+        let file = store.file(LEASES_FILE).unwrap();
         std::fs::write(&file, b"not json").unwrap();
-        assert!(is_leased(dir.path()));
-        assert!(grant(dir.path(), "job", 60, 60).is_err());
-        assert!(remove_expired().is_err());
-        assert!(expired().is_err());
+        assert!(store.is_leased(dir.path()));
+        assert!(store.grant(dir.path(), "job", 60, 60).is_err());
+        assert!(store.remove_expired().is_err());
+        assert!(store.expired().is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"not json");
-        STATE_DIR.with(|d| *d.borrow_mut() = None);
     }
 
     #[test]
-    #[serial_test::serial(storage_leases)]
     fn no_lease_is_granted_while_a_path_is_held_unleased() {
+        let (_state, store) = own_store();
         let dir = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(dir.path()).unwrap();
-        let freeze = hold_unleased(&path).unwrap();
-        let writer = std::fs::File::create(state_file(LEASES_LOCK_FILE).unwrap()).unwrap();
+        let freeze = store.hold_unleased(&path).unwrap();
+        let writer = std::fs::File::create(store.file(LEASES_LOCK_FILE).unwrap()).unwrap();
         assert!(writer.try_lock().is_err());
         drop(freeze);
         writer.try_lock().unwrap();
         writer.unlock().unwrap();
-        let lease = grant(&path, "job", 60, 60).unwrap();
-        assert!(hold_unleased(&path).is_none());
-        release(lease.id).unwrap();
+        let lease = store.grant(&path, "job", 60, 60).unwrap();
+        assert!(store.hold_unleased(&path).is_none());
+        store.release(lease.id).unwrap();
     }
 
     #[test]
