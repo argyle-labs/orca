@@ -5,6 +5,7 @@ pub mod ethtool;
 #[cfg(target_os = "linux")]
 mod linux;
 pub mod magic_packet;
+pub mod policy;
 pub mod provider;
 
 use std::sync::Arc;
@@ -205,6 +206,7 @@ pub struct PowerStatusOutput {
     pub wol: Vec<NicWol>,
     /// Members this one knows are asleep and sends nothing to.
     pub asleep_systems: Vec<AsleepSystem>,
+    pub policy: policy::ResolvedPolicy,
 }
 
 /// This system's wake-on-LAN modes and the members it sees asleep.
@@ -238,6 +240,7 @@ async fn system_power_status(
         supported: provider.is_some(),
         wol,
         asleep_systems,
+        policy: policy::resolve()?,
     })
 }
 

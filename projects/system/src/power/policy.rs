@@ -1,0 +1,216 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use anyhow::Result;
+use derive::orca_tool;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::policy_scope::{
+    LOCAL_WRITER, Scope, member_classes, scope_write_check, trusted_by_name, writer_is_admin,
+};
+
+pub const CONFIG_NOUN: &str = "system.power";
+
+#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PowerConfig {
+    /// Suspend this system once its user and orca have both been idle this
+    /// long. Absent inherits the broader scope; 0 never sleeps. Default: never.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sleep_after_idle_secs: Option<u64>,
+}
+
+impl PowerConfig {
+    pub fn sleep_after_idle(&self) -> Option<Duration> {
+        self.sleep_after_idle_secs
+            .filter(|s| *s > 0)
+            .map(Duration::from_secs)
+    }
+}
+
+fn layers_for(
+    stored: &HashMap<String, String>,
+    local: &str,
+    classes: &[String],
+) -> (Vec<(String, PowerConfig)>, Vec<String>) {
+    let mut scopes = vec![Scope::Fleet];
+    scopes.extend(classes.iter().cloned().map(Scope::Class));
+    scopes.push(Scope::Member(local.to_string()));
+    let mut layers = Vec::new();
+    let mut unparseable = Vec::new();
+    for token in scopes.iter().map(Scope::token) {
+        let Some(raw) = stored.get(&token) else {
+            continue;
+        };
+        match serde_json::from_str(raw) {
+            Ok(cfg) => layers.push((token, cfg)),
+            Err(e) => {
+                tracing::warn!(error = %e, "power policy layer {token} skipped");
+                unparseable.push(format!("{token}: unparseable"));
+            }
+        }
+    }
+    (layers, unparseable)
+}
+
+fn merge_layers(layers: &[(String, PowerConfig)]) -> PowerConfig {
+    layers
+        .iter()
+        .fold(PowerConfig::default(), |acc, (_, l)| PowerConfig {
+            sleep_after_idle_secs: l.sleep_after_idle_secs.or(acc.sleep_after_idle_secs),
+        })
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedPolicy {
+    pub config: PowerConfig,
+    /// Scopes that contributed, broadest first.
+    pub layers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
+}
+
+pub fn resolve() -> Result<ResolvedPolicy> {
+    let local = crate::host_identity::machine_id().to_string();
+    let classes = member_classes(files::ops::orca_home().as_deref());
+    let (stored, mut ignored) = db::pool::with_pooled_or_open(|conn| {
+        let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
+        Ok(trusted_by_name(rows, &local, |w| writer_is_admin(conn, w)))
+    })?;
+    let (layers, unparseable) = layers_for(&stored, &local, &classes);
+    ignored.extend(unparseable);
+    Ok(ResolvedPolicy {
+        config: merge_layers(&layers),
+        layers: layers.into_iter().map(|(n, _)| n).collect(),
+        ignored,
+    })
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PowerConfigUpsertArgs {
+    /// `fleet`, `class:<name>` or `member:<id>`; the most specific scope wins.
+    /// Defaults to this member.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub config: PowerConfig,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerConfigUpsertOutput {
+    pub scope: String,
+    pub config: PowerConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// [MUTATES STATE] Replace the power policy at one scope. Setting
+/// `sleepAfterIdleSecs` is the opt-in to automatic sleep: once the person at
+/// the machine and orca's own work have both been idle that long, the system
+/// tells the mesh it is going and suspends.
+#[orca_tool(domain = "system.power.config", verb = "upsert", role = "admin")]
+async fn system_power_config_upsert(
+    args: PowerConfigUpsertArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<PowerConfigUpsertOutput> {
+    let local = crate::host_identity::machine_id().to_string();
+    let scope = match args.scope.as_deref() {
+        Some(s) => Scope::parse(s)?,
+        None => Scope::Member(local.clone()),
+    };
+    let warning = scope_write_check(&scope, &local)?;
+    let json = serde_json::to_string(&args.config)?;
+    let token = scope.token();
+    let updated_by = ctx
+        .verified_caller()
+        .map_or(LOCAL_WRITER.to_string(), |c| c.user_id.clone());
+    db::pool::with_pooled_or_open(|conn| {
+        db::config_store::set(
+            conn,
+            &local,
+            &local,
+            CONFIG_NOUN,
+            &token,
+            &json,
+            &updated_by,
+        )
+    })?;
+    Ok(PowerConfigUpsertOutput {
+        scope: token,
+        config: args.config,
+        warning,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secs(n: u64) -> PowerConfig {
+        PowerConfig {
+            sleep_after_idle_secs: Some(n),
+        }
+    }
+
+    fn stored(rows: &[(&str, &str)]) -> HashMap<String, String> {
+        rows.iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn sleep_is_off_unless_a_scope_turns_it_on() {
+        assert_eq!(merge_layers(&[]).sleep_after_idle(), None);
+        assert_eq!(secs(0).sleep_after_idle(), None);
+        assert_eq!(
+            secs(1800).sleep_after_idle(),
+            Some(Duration::from_secs(1800))
+        );
+    }
+
+    #[test]
+    fn the_most_specific_scope_wins_and_absent_inherits() {
+        let member = "0190a000-0000-7000-8000-000000000001";
+        let rows = stored(&[
+            ("fleet", r#"{"sleepAfterIdleSecs":3600}"#),
+            ("class:workstation", r#"{"sleepAfterIdleSecs":1800}"#),
+            (&format!("member:{member}"), r#"{}"#),
+            ("class:ci-runner", r#"{"sleepAfterIdleSecs":60}"#),
+        ]);
+        let (layers, ignored) = layers_for(&rows, member, &["workstation".into()]);
+        assert!(ignored.is_empty());
+        let names: Vec<&str> = layers.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            ["fleet", "class:workstation", &format!("member:{member}")]
+        );
+        assert_eq!(merge_layers(&layers), secs(1800));
+    }
+
+    #[test]
+    fn a_member_zero_turns_off_a_fleet_wide_sleep() {
+        let member = "0190a000-0000-7000-8000-000000000002";
+        let rows = stored(&[
+            ("fleet", r#"{"sleepAfterIdleSecs":3600}"#),
+            (&format!("member:{member}"), r#"{"sleepAfterIdleSecs":0}"#),
+        ]);
+        let (layers, _) = layers_for(&rows, member, &[]);
+        assert_eq!(merge_layers(&layers).sleep_after_idle(), None);
+    }
+
+    #[test]
+    fn an_unparseable_layer_is_skipped_and_reported() {
+        let member = "0190a000-0000-7000-8000-000000000003";
+        let rows = stored(&[("fleet", "not json")]);
+        let (layers, ignored) = layers_for(&rows, member, &[]);
+        assert!(layers.is_empty());
+        assert_eq!(ignored, ["fleet: unparseable"]);
+    }
+}
