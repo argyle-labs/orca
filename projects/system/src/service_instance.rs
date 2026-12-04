@@ -191,15 +191,11 @@ async fn service_instance_detail(
 /// go first so a failure between the two leaves an instance without endpoints
 /// rather than endpoints without an instance.
 pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
-    let key = key.trim();
-    let Some((id, row)) = endpoint_db::list_with_ids()?
-        .into_iter()
-        .find(|(id, row)| id == key || row.name == key)
-    else {
+    let Some((id, name)) = endpoint_db::find_key(key.trim())? else {
         return Ok(false);
     };
     crate::service_endpoint::delete_for_instance(ctx, &id).await?;
-    endpoint_db::remove(&row.name)
+    endpoint_db::remove(&name)
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]

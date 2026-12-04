@@ -1024,6 +1024,27 @@ mod tests {
     }
 
     #[test]
+    fn a_corrupt_instance_row_can_still_be_deleted() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("vllm/broken", "", true)).unwrap();
+            conn.execute(
+                "UPDATE endpoints SET config = '{not json' WHERE name = 'vllm/broken'",
+                [],
+            )
+            .unwrap();
+            let id: String = conn
+                .query_row(
+                    "SELECT id FROM endpoints WHERE name = 'vllm/broken'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(run(crate::service_instance::remove(&ctx(), &id)).unwrap());
+            assert!(endpoint_db::get("vllm/broken").unwrap().is_none());
+        });
+    }
+
+    #[test]
     fn endpoints_of_a_vanished_instance_are_not_listed() {
         with_db(|conn| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();

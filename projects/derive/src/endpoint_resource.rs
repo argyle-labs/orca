@@ -971,6 +971,25 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                     Ok(::std::option::Option::None)
                 }
 
+                /// The `(id, name)` of the row whose id or name is `key`, found
+                /// without decoding its config so a corrupt row stays removable.
+                pub fn find_key(
+                    key: &str,
+                ) -> Result<::std::option::Option<(::std::string::String, ::std::string::String)>> {
+                    let reply = db_op(&DbOp::List {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                    })?;
+                    for r in reply.rows.iter().filter(|r| is_ours(r)) {
+                        let id: ::std::string::String = field_from_row(r, "id")?;
+                        let name: ::std::string::String = field_from_row(r, "name")?;
+                        if id == key || name == key {
+                            return Ok(::std::option::Option::Some((id, name)));
+                        }
+                    }
+                    Ok(::std::option::Option::None)
+                }
+
                 // A row that cannot be decoded is reported and left out of a
                 // listing so it cannot hide its siblings.
                 fn skip_undecodable<T>(r: &DbRow, decoded: Result<T>) -> ::std::option::Option<T> {
