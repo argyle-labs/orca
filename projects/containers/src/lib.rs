@@ -501,11 +501,24 @@ async fn cached_addresses(ctx: &contract::ToolCtx, peer: Option<&str>) -> Vec<st
     }
 }
 
+/// Longest one system may take to answer every page of a fleet fan-out.
+const SYSTEM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// This system's containers (filtered by `args.runtime` / `args.all`) merged
 /// with every other system's, each system read to its last page.
 async fn gather_every_system(
     args: &ContainersListArgs,
     ctx: &contract::ToolCtx,
+) -> anyhow::Result<Fleet> {
+    gather_within(args, ctx, SYSTEM_DEADLINE).await
+}
+
+/// [`gather_every_system`] with each system held to `deadline`; a system that
+/// misses it is reported as a timeout in `system_errors`.
+async fn gather_within(
+    args: &ContainersListArgs,
+    ctx: &contract::ToolCtx,
+    deadline: std::time::Duration,
 ) -> anyhow::Result<Fleet> {
     let (runtimes, mut rows, adapter_errors) = collect_locally(args).await?;
     let mut host_addresses = std::collections::HashMap::new();
@@ -524,10 +537,20 @@ async fn gather_every_system(
                 .acquire_owned()
                 .await
                 .map_err(|e| format!("{name}: {e}"))?;
-            let got = owner::list_on(&id, &ctx)
+            let answer = async {
+                let got = owner::list_on(&id, &ctx).await?;
+                Ok::<_, anyhow::Error>((got, cached_addresses(&ctx, Some(&id)).await))
+            };
+            tokio::time::timeout(deadline, answer)
                 .await
-                .map_err(|e| owner::system_error(&name, &e))?;
-            Ok((got, cached_addresses(&ctx, Some(&id)).await))
+                .unwrap_or_else(|_| {
+                    Err(contract::OrcaError::new(
+                        contract::ErrorKind::Timeout,
+                        format!("did not finish within {}s", deadline.as_secs()),
+                    )
+                    .into())
+                })
+                .map_err(|e| owner::system_error(&name, &e))
         });
     }
     let mut system_errors = Vec::new();
@@ -1123,6 +1146,45 @@ mod tests {
             .collect();
         assert_eq!(flagged, vec![(2, super::PublishExposure::StaleBind)]);
         assert!(super::exposed_publishes(&rows, &Default::default()).is_empty());
+    }
+
+    struct Silent;
+
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for Silent {
+        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
+            Ok(vec![contract::PeerRef {
+                id: "peer-a".into(),
+                name: "alpha".into(),
+                is_local: false,
+            }])
+        }
+
+        #[allow(clippy::disallowed_types)]
+        async fn exec(
+            &self,
+            _peer: &str,
+            _tool: &str,
+            _args: serde_json::Value,
+            _caller: Option<contract::CallerIdentity>,
+            _correlation_id: Option<String>,
+        ) -> anyhow::Result<serde_json::Value> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_system_that_misses_the_deadline_is_reported_as_a_timeout() {
+        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
+            contract::config::Config::load().unwrap(),
+        ));
+        ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(std::sync::Arc::new(
+            Silent,
+        ));
+        let fleet = super::gather_within(&Default::default(), &ctx, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(fleet.system_errors, vec!["alpha: timeout".to_string()]);
     }
 
     struct Paged {
