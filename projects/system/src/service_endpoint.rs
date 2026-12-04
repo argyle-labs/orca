@@ -12,7 +12,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
-const INSTANCE_PROVIDER: &str = "service.instance";
+use crate::service_instance::endpoint_db;
+
 pub const LLM_TAG: &str = "llm";
 pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
 
@@ -125,38 +126,24 @@ pub struct InstanceRef {
     pub enabled: bool,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct InstanceConfig {
-    host: String,
-}
-
-pub fn instances(conn: &Connection) -> Result<Vec<InstanceRef>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, enabled, config FROM endpoints WHERE provider = ?1 ORDER BY name",
-    )?;
-    let rows = stmt
-        .query_map([INSTANCE_PROVIDER], |r| {
-            let config: Option<String> = r.get(3)?;
-            let host = config
-                .and_then(|c| serde_json::from_str::<InstanceConfig>(&c).ok())
-                .map(|c| c.host)
-                .unwrap_or_default();
-            Ok(InstanceRef {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                enabled: r.get(2)?,
-                host,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(rows)
+pub fn instances() -> Result<Vec<InstanceRef>> {
+    let mut out: Vec<InstanceRef> = endpoint_db::list_with_ids()?
+        .into_iter()
+        .map(|(id, row)| InstanceRef {
+            id,
+            name: row.name,
+            host: row.host,
+            enabled: row.enabled,
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
 }
 
 /// Resolve an instance by its id or its `<provider>/<instance>` name.
-pub fn resolve_instance(conn: &Connection, key: &str) -> Result<InstanceRef> {
+pub fn resolve_instance(key: &str) -> Result<InstanceRef> {
     let key = key.trim();
-    instances(conn)?
+    instances()?
         .into_iter()
         .find(|i| i.id == key || i.name == key)
         .ok_or_else(|| anyhow!("service instance {key:?} not found"))
@@ -178,7 +165,7 @@ pub struct NewEndpoint<'a> {
 }
 
 pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
-    let instance = resolve_instance(conn, new.instance)?;
+    let instance = resolve_instance(new.instance)?;
     let ep = Endpoint {
         id: utils::id::new(),
         instance_id: instance.id,
@@ -252,7 +239,7 @@ pub struct LlmProvider {
 /// tagged `llm` or speaking `openai-compatible`. Endpoints whose instance is
 /// disabled or gone are omitted.
 pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
-    let live: std::collections::HashMap<String, InstanceRef> = instances(conn)?
+    let live: std::collections::HashMap<String, InstanceRef> = instances()?
         .into_iter()
         .filter(|i| i.enabled)
         .map(|i| (i.id.clone(), i))
@@ -299,7 +286,7 @@ async fn service_instance_endpoint_list(
     let instance_id = args
         .instance
         .as_deref()
-        .map(|k| resolve_instance(&conn, k).map(|i| i.id))
+        .map(|k| resolve_instance(k).map(|i| i.id))
         .transpose()?;
     Ok(EndpointListOutput {
         endpoints: list(&conn, instance_id.as_deref())?,
@@ -432,7 +419,7 @@ async fn service_instance_endpoint_delete(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service_instance::{EndpointRow, endpoint_db};
+    use crate::service_instance::EndpointRow;
 
     fn instance(name: &str, host: &str, enabled: bool) -> EndpointRow {
         EndpointRow {
@@ -508,9 +495,9 @@ mod tests {
     fn an_endpoint_round_trips_by_instance_name_or_id() {
         with_db(|conn| {
             endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
-            let inst = resolve_instance(conn, "ollama/main").unwrap();
+            let inst = resolve_instance("ollama/main").unwrap();
             assert!(utils::id::is_uuidv7(&inst.id));
-            assert_eq!(resolve_instance(conn, &inst.id).unwrap(), inst);
+            assert_eq!(resolve_instance(&inst.id).unwrap(), inst);
 
             let tags = vec!["llm".to_string()];
             let mut n = new("ollama/main", "http://ollama.lan:11434", "ollama", &tags);
@@ -599,8 +586,8 @@ mod tests {
 
             let mut got = llm_providers(conn).unwrap();
             got.sort_by(|a, b| a.base_url.cmp(&b.base_url));
-            let ollama = resolve_instance(conn, "ollama/main").unwrap();
-            let sync = resolve_instance(conn, "syncthing/main").unwrap();
+            let ollama = resolve_instance("ollama/main").unwrap();
+            let sync = resolve_instance("syncthing/main").unwrap();
             assert_eq!(
                 got,
                 vec![

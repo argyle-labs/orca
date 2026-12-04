@@ -801,7 +801,9 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                     quote! {
                         #n: __cfg
                             .get(#ns)
-                            .and_then(|v| #crate_path::serde_json::from_value(v.clone()).ok())
+                            .map(|v| #crate_path::serde_json::from_value(v.clone()))
+                            .transpose()
+                            .map_err(|e| #crate_path::anyhow::anyhow!("{PROVIDER} row config field `{}`: {e}", #ns))?
                             .unwrap_or_default(),
                     }
                 }
@@ -919,10 +921,11 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
 
                 #[allow(clippy::disallowed_types)]
                 fn from_dbrow(m: &DbRow) -> Result<#row_ident> {
-                    let __cfg: #crate_path::serde_json::Value = field_from_row::<::std::string::String>(m, "config")
-                        .ok()
-                        .and_then(|s| #crate_path::serde_json::from_str(&s).ok())
-                        .unwrap_or_default();
+                    let __cfg: #crate_path::serde_json::Value = match field_from_row::<::std::option::Option<::std::string::String>>(m, "config")? {
+                        ::std::option::Option::Some(raw) => #crate_path::serde_json::from_str(&raw)
+                            .map_err(|e| #crate_path::anyhow::anyhow!("{PROVIDER} row has malformed config: {e}"))?,
+                        ::std::option::Option::None => #crate_path::serde_json::Value::Null,
+                    };
                     Ok(#row_ident {
                         name: field_from_row(m, "name")?,
                         #( #from_row_fields )*
@@ -979,6 +982,27 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                         }
                     }
                     Ok(::std::option::Option::None)
+                }
+
+                /// Every row paired with its minted `id`.
+                pub fn list_with_ids() -> Result<::std::vec::Vec<(::std::string::String, #row_ident)>> {
+                    let reply = db_op(&DbOp::List {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                    })?;
+                    reply
+                        .rows
+                        .iter()
+                        .filter(|r| is_ours(r))
+                        .map(|r| Ok((field_from_row(r, "id")?, from_dbrow(r)?)))
+                        .collect()
+                }
+
+                pub fn get_by_id(id: &str) -> Result<::std::option::Option<#row_ident>> {
+                    Ok(list_with_ids()?
+                        .into_iter()
+                        .find(|(row_id, _)| row_id == id)
+                        .map(|(_, row)| row))
                 }
 
                 #require_fn

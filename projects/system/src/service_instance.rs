@@ -87,28 +87,21 @@ pub struct ServiceInstanceView {
 }
 
 fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
-    let ids: HashMap<String, String> = crate::service_endpoint::instances(conn)?
-        .into_iter()
-        .map(|i| (i.name, i.id))
-        .collect();
     let mut endpoints: HashMap<String, Vec<Endpoint>> = HashMap::new();
     for e in crate::service_endpoint::list(conn, None)? {
         endpoints.entry(e.instance_id.clone()).or_default().push(e);
     }
-    let mut out: Vec<ServiceInstanceView> = endpoint_db::list()?
+    let mut out: Vec<ServiceInstanceView> = endpoint_db::list_with_ids()?
         .into_iter()
-        .map(|row| {
-            let id = ids.get(&row.name).cloned().unwrap_or_default();
-            ServiceInstanceView {
-                endpoints: endpoints.remove(&id).unwrap_or_default(),
-                id,
-                name: row.name,
-                host: row.host,
-                runtime: row.runtime,
-                method: row.method,
-                routes: row.routes,
-                enabled: row.enabled,
-            }
+        .map(|(id, row)| ServiceInstanceView {
+            endpoints: endpoints.remove(&id).unwrap_or_default(),
+            id,
+            name: row.name,
+            host: row.host,
+            runtime: row.runtime,
+            method: row.method,
+            routes: row.routes,
+            enabled: row.enabled,
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
