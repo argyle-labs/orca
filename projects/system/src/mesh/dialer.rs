@@ -437,12 +437,15 @@ mod tests {
         let peer = uuid::Uuid::now_v7().to_string();
         utils::reachability::mark_asleep(&peer, std::time::Instant::now());
         let dialed = std::sync::atomic::AtomicBool::new(false);
-        let err = try_targets_tracked(Some(&peer), &["10.0.0.5".to_string()], |_| async {
+        let targets = ["10.0.0.5".to_string()];
+        let dial = try_targets_tracked(Some(&peer), &targets, |_| async {
             dialed.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
-        })
-        .await
-        .unwrap_err();
+        });
+        let err = tokio::time::timeout(std::time::Duration::from_secs(10), dial)
+            .await
+            .unwrap()
+            .unwrap_err();
         assert!(crate::mesh::power_state::is_asleep_error(&err));
         assert!(!dialed.load(std::sync::atomic::Ordering::SeqCst));
         utils::reachability::remove(&peer);

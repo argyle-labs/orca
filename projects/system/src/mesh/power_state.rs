@@ -2,6 +2,7 @@
 //! `asleep` before it suspends and `awake` when it resumes; while it is asleep
 //! every dial to it is refused before a packet leaves this host.
 
+#[cfg(not(test))]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -35,7 +36,24 @@ pub struct SelfFence {
     pub suspend_drift_ms: i64,
 }
 
+#[cfg(not(test))]
 static SELF_FENCE: Mutex<Option<SelfFence>> = Mutex::new(None);
+
+#[cfg(not(test))]
+fn with_self_fence<T>(f: impl FnOnce(&mut Option<SelfFence>) -> T) -> T {
+    f(&mut SELF_FENCE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+// Per test thread, so one test's fence never refuses another test's dials.
+#[cfg(test)]
+thread_local! {
+    static SELF_FENCE: std::cell::RefCell<Option<SelfFence>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn with_self_fence<T>(f: impl FnOnce(&mut Option<SelfFence>) -> T) -> T {
+    SELF_FENCE.with_borrow_mut(f)
+}
 /// One announcement at a time, in the order they were made, so a slow
 /// `asleep` cannot raise the fence after a later `awake` lowered it.
 static ANNOUNCE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -65,28 +83,30 @@ pub fn suspend_drift_ms() -> i64 {
 }
 
 fn raise_self_fence() {
-    *SELF_FENCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(SelfFence {
+    let fence = SelfFence {
         set_at_unix: utils::time::now().unix_seconds(),
         suspend_drift_ms: suspend_drift_ms(),
-    });
+    };
+    with_self_fence(|f| *f = Some(fence));
 }
 
 pub fn lower_self_fence() {
-    *SELF_FENCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    with_self_fence(|f| *f = None);
 }
 
 /// Whether this member is still fencing itself off; an expired or
 /// resumed-past fence is lowered here.
 pub fn self_fenced() -> bool {
-    let mut fence = SELF_FENCE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(f) = *fence else {
-        return false;
-    };
-    if fence_holds(f, utils::time::now().unix_seconds(), suspend_drift_ms()) {
-        return true;
-    }
-    *fence = None;
-    false
+    with_self_fence(|fence| {
+        let Some(f) = *fence else {
+            return false;
+        };
+        if fence_holds(f, utils::time::now().unix_seconds(), suspend_drift_ms()) {
+            return true;
+        }
+        *fence = None;
+        false
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -415,6 +435,14 @@ mod tests {
         db::with_thread_db_path(&dir.path().join("power.db"), f)
     }
 
+    const DIAL_PATH_LIMIT: Duration = Duration::from_secs(10);
+
+    async fn within_dial_limit<T>(
+        f: impl std::future::Future<Output = T>,
+    ) -> Result<T, tokio::time::error::Elapsed> {
+        tokio::time::timeout(DIAL_PATH_LIMIT, f).await
+    }
+
     fn id() -> String {
         uuid::Uuid::now_v7().to_string()
     }
@@ -517,13 +545,18 @@ mod tests {
                     Ok(())
                 })
             };
-            rt.block_on(announce(PowerState::Asleep, WakeTarget::default()))
-                .unwrap();
-            let refused = rt.block_on(dial()).unwrap_err();
-            assert!(refused.downcast_ref::<SelfAsleep>().is_some());
-            rt.block_on(announce(PowerState::Awake, WakeTarget::default()))
-                .unwrap();
-            rt.block_on(dial()).unwrap();
+            rt.block_on(within_dial_limit(async {
+                announce(PowerState::Asleep, WakeTarget::default())
+                    .await
+                    .unwrap();
+                let refused = dial().await.unwrap_err();
+                assert!(refused.downcast_ref::<SelfAsleep>().is_some());
+                announce(PowerState::Awake, WakeTarget::default())
+                    .await
+                    .unwrap();
+                dial().await.unwrap();
+            }))
+            .unwrap();
             assert_eq!(dialed.load(std::sync::atomic::Ordering::SeqCst), 1);
         });
     }
@@ -623,12 +656,13 @@ mod tests {
 
     #[test]
     fn an_expired_self_fence_is_lowered_when_read() {
-        *SELF_FENCE.lock().unwrap() = Some(SelfFence {
+        let expired = SelfFence {
             set_at_unix: utils::time::now().unix_seconds() - SELF_FENCE_TTL_SECS - 1,
             suspend_drift_ms: suspend_drift_ms(),
-        });
+        };
+        with_self_fence(|f| *f = Some(expired));
         assert!(!self_fenced());
-        assert_eq!(*SELF_FENCE.lock().unwrap(), None);
+        assert_eq!(with_self_fence(|f| *f), None);
         raise_self_fence();
         assert!(self_fenced());
         lower_self_fence();
@@ -642,13 +676,14 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            rt.block_on(async {
+            rt.block_on(within_dial_limit(async {
                 let asleep = announce(PowerState::Asleep, WakeTarget::default());
                 let awake = announce(PowerState::Awake, WakeTarget::default());
                 let (a, b) = tokio::join!(asleep, awake);
                 a.unwrap();
                 b.unwrap();
-            });
+            }))
+            .unwrap();
             assert!(!self_fenced());
         });
     }
