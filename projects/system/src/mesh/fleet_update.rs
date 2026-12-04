@@ -326,8 +326,7 @@ pub(crate) async fn dispatch_at<T: contract::OrcaTool>(
 /// `system.update` refused it:
 ///
 /// ```text
-/// mesh/exec refused: system.update: permission denied (ref <id>);
-/// no signed caller token was presented
+/// system.update: permission denied (ref <id>)
 /// ```
 ///
 /// That was not a version-skew problem. It was structural, it applied to every

@@ -9,7 +9,7 @@
 //! pre-join methods (mesh/offer, mesh/join-confirm) live on a separate SNI
 //! (mesh-bootstrap.orca.local) — see super::bootstrap.
 
-use super::refusal::{PeerRefusal, peer_facing_error, refuse, refuse_unless};
+use super::refusal::{PeerRefusal, denial, deny_unless, peer_facing_error, refuse, refuse_unless};
 use anyhow::{Context, Result};
 use dev::mode::{cmd_dev_disable, cmd_dev_enable, cmd_dev_sync};
 use serde::{Deserialize, Serialize};
@@ -500,9 +500,7 @@ async fn handle_dev_disable() -> Result<MeshDevDisableResult> {
 /// REMOTE_OK by default; only `local_only` opt-outs are refused. Pure so the
 /// gate logic is unit-testable without a DB or PKI.
 fn remote_ok_gate(tool: &str, remote_ok: bool, required_role: &str) -> Result<bool> {
-    if !remote_ok {
-        refuse!("mesh/exec refused: tool '{tool}' is local_only on this peer");
-    }
+    deny_unless!(remote_ok, tool, "local_only on this peer");
     // "any" tools are authorized by mesh membership alone (the mTLS chain already
     // proved a paired peer). Role-gated tools additionally require a verified
     // caller token bound to a user whose replicated role satisfies the gate.
@@ -529,15 +527,12 @@ fn remote_role_gate(
     known_role: Option<&'static str>,
     mutating: bool,
 ) -> Result<&'static str> {
-    let role = known_role.ok_or_else(|| {
-        PeerRefusal(format!(
-            "mesh/exec refused: tool '{tool}' is not routable on this peer"
-        ))
-    })?;
-    refuse_unless!(
+    let role = known_role.ok_or_else(|| denial(tool, "not routable on this peer"))?;
+    deny_unless!(
         role != "any" || !(mutating || MESH_ANY_ROLE_DENY.contains(&tool)),
-        "mesh/exec refused: tool '{tool}' changes state and has no role gate; it cannot run \
-         for a remote peer without a signed caller"
+        tool,
+        "changes state and has no role gate; it cannot run for a remote peer without a signed \
+         caller"
     );
     Ok(role)
 }
@@ -557,9 +552,10 @@ fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
     ) || (tool == "system.mesh.update"
         && matches!(action, None | Some("settings"))
         && demote);
-    refuse_unless!(
+    deny_unless!(
         !forbidden,
-        "mesh/exec refused: '{tool}' action '{}' is local-only and cannot be invoked by a remote peer",
+        tool,
+        "action '{}' is local-only and cannot be invoked by a remote peer",
         action.unwrap_or_default()
     );
     // `plugin.create action=invoke` names a plugin verb in its args; without
@@ -569,9 +565,10 @@ fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
             .get("tool")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
-        refuse_unless!(
+        deny_unless!(
             dispatch::remote_ok::is_allowed(inner),
-            "mesh/exec refused: plugin verb '{inner}' is local_only on this peer"
+            tool,
+            "plugin verb '{inner}' is local_only on this peer"
         );
     }
     Ok(())
@@ -581,9 +578,10 @@ fn reject_insecure_secret_source(tool: &str, secure: impl FnOnce() -> Result<boo
     if tool != "secrets.detail" {
         return Ok(());
     }
-    refuse_unless!(
+    deny_unless!(
         secure()?,
-        "mesh/exec refused: '{tool}' — an insecure member never serves secret values to peers"
+        tool,
+        "an insecure member never serves secret values to peers"
     );
     Ok(())
 }
@@ -627,10 +625,10 @@ fn authorize_role_gated(
         ca_proof,
     } = presented;
     let env = caller_token.ok_or_else(|| {
-        PeerRefusal(format!(
-            "mesh/exec refused: {}; no signed caller token was presented",
-            utils::refusal::deny(tool, &format!("requires role '{required_role}'"))
-        ))
+        denial(
+            tool,
+            &format!("requires role '{required_role}'; no signed caller token was presented"),
+        )
     })?;
 
     let verified = crate::mesh::caller_token::verify(
@@ -643,33 +641,36 @@ fn authorize_role_gated(
         crate::mesh::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn),
     )
     .map_err(|e| {
+        // The receiver's clock rides along so a skewed sender can retry.
         PeerRefusal(utils::pki::with_receiver_time(
-            &format!(
-                "mesh/exec refused: {}",
-                utils::refusal::deny("caller token", &format!("verification failed: {e:#}"))
-            ),
+            &utils::refusal::deny(tool, &format!("caller token verification failed: {e:#}")),
             now,
         ))
     })?;
 
     let pinned = db::mesh::pinned_pubkey_fp(conn, peer_cn)?.ok_or_else(|| {
-        PeerRefusal(format!(
-            "mesh/exec refused: peer {peer_cn} has no pinned bootstrap key to verify against"
-        ))
+        denial(
+            tool,
+            &format!("peer {peer_cn} has no pinned bootstrap key to verify against"),
+        )
     })?;
-    refuse_unless!(
+    deny_unless!(
         verified.signer_fp == pinned,
-        "mesh/exec refused: caller token signer fp does not match peer {peer_cn}'s pinned key"
+        tool,
+        "caller token signer fp does not match peer {peer_cn}'s pinned key"
     );
 
     let user =
         identities::users::find_by_id(conn, &verified.claims.caller_user_id)?.ok_or_else(|| {
-            PeerRefusal(format!(
-                "mesh/exec refused: caller user {} is not in this host's replicated users",
-                verified.claims.caller_user_id
-            ))
+            denial(
+                tool,
+                &format!(
+                    "caller user {} is not in this host's replicated users",
+                    verified.claims.caller_user_id
+                ),
+            )
         })?;
-    refuse_unless!(
+    deny_unless!(
         !dispatch::tool_roles::is_custody(custody_target(tool, args))
             || crate::mesh::exec::proves_ca_possession(
                 &pki_dir(),
@@ -677,20 +678,15 @@ fn authorize_role_gated(
                 &verified.nonce,
                 ca_proof,
             ),
-        "mesh/exec refused: '{tool}' is not marked remote_admin and peer {peer_cn} presented no \
-         valid mesh CA proof"
+        tool,
+        "not marked remote_admin and peer {peer_cn} presented no valid mesh CA proof"
     );
     let role = effective_role(&user.role, &verified.claims.role);
-    refuse_unless!(
+    deny_unless!(
         role_satisfies(role, required_role),
-        "mesh/exec refused: {}",
-        utils::refusal::deny(
-            tool,
-            &format!(
-                "requires role '{required_role}' but user {} acts with role '{role}'",
-                user.username
-            ),
-        )
+        tool,
+        "requires role '{required_role}' but user {} acts with role '{role}'",
+        user.username
     );
     crate::mesh::caller_token::check_replay(
         conn,
@@ -1288,8 +1284,7 @@ mod tests {
         // Only a local_only tool (remote_ok=false at the gate) is refused.
         let err = remote_ok_gate("system.dev_enable", false, "any").unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("local_only"), "got: {msg}");
-        assert!(msg.contains("system.dev_enable"), "got: {msg}");
+        assert!(msg.contains(DENIED), "got: {msg}");
     }
 
     #[test]
@@ -1344,15 +1339,14 @@ mod tests {
         let args = serde_json::json!({ "action": "recover" });
         let err = reject_remote_local_only_action("system.mesh.update", &args).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("local-only"), "got: {msg}");
-        assert!(msg.contains("recover"), "got: {msg}");
+        assert!(msg.contains(DENIED), "got: {msg}");
     }
 
     #[test]
     fn reject_remote_local_only_action_blocks_mesh_delete_leave() {
         let args = serde_json::json!({ "action": "leave" });
         let err = reject_remote_local_only_action("system.mesh.delete", &args).unwrap_err();
-        assert!(err.to_string().contains("leave"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
     }
 
     #[tokio::test]
@@ -1365,7 +1359,7 @@ mod tests {
             let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
                 .await
                 .unwrap_err();
-            assert!(err.to_string().contains("local-only"), "{args}: {err}");
+            assert!(err.to_string().contains(DENIED), "{args}: {err}");
         }
     }
 
@@ -1531,7 +1525,7 @@ mod tests {
         .unwrap_err();
         assert!(
             err.to_string()
-                .contains("caller token: permission denied (ref "),
+                .contains("schedule.owner.list: permission denied (ref "),
             "got: {err}"
         );
     }
@@ -1565,7 +1559,7 @@ mod tests {
         // Even a role-gated tool is refused outright when it is local_only —
         // the reachability check runs before the auth-axis decision.
         let err = remote_ok_gate("mesh.internal", false, "admin").unwrap_err();
-        assert!(err.to_string().contains("local_only"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
     }
 
     #[tokio::test]
@@ -1620,8 +1614,7 @@ mod tests {
             .await
             .unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("local-only"), "got: {msg}");
-        assert!(msg.contains("recover"), "got: {msg}");
+        assert!(msg.contains(DENIED), "got: {msg}");
     }
 
     const PLUGIN_ADMIN_TOOL: &str = "listener_test_plugin.adopt";
@@ -1705,7 +1698,7 @@ mod tests {
             let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
                 .await
                 .unwrap_err();
-            assert!(err.to_string().contains("local_only"), "{tool}: {err}");
+            assert!(err.to_string().contains(DENIED), "{tool}: {err}");
         }
     }
 
@@ -1716,7 +1709,7 @@ mod tests {
         let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("local_only"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
     }
 
     #[tokio::test]
@@ -1729,7 +1722,7 @@ mod tests {
         let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("local_only"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
     }
 
     #[test]
@@ -1750,7 +1743,7 @@ mod tests {
                 .await
                 .unwrap_err();
             let msg = err.to_string();
-            assert!(msg.contains("no signed caller"), "got: {msg}");
+            assert!(msg.contains(DENIED), "got: {msg}");
             assert!(!msg.contains("admin"), "got: {msg}");
         });
     }
@@ -1873,15 +1866,58 @@ mod tests {
                 .unwrap();
             let err =
                 authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap_err();
-            assert!(err.to_string().contains("replicated users"), "{err}");
+            assert!(err.to_string().contains(DENIED), "{err}");
             identities::users::insert(conn, "u-admin", "root", "h", "admin", "t0").unwrap();
             let err = authorize_as_peer(conn, "schedule.owner.list", "super-admin", &env, None)
                 .unwrap_err();
-            assert!(err.to_string().contains("permission denied (ref "), "{err}");
+            assert!(err.to_string().contains(DENIED), "{err}");
             authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap();
             let err =
                 authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap_err();
             assert!(format!("{err:#}").contains("replay"), "{err:#}");
+        });
+    }
+
+    const DENIED: &str = "permission denied (ref ";
+
+    fn without_ref(err: anyhow::Error) -> String {
+        err.to_string()
+            .split(" (ref ")
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[serial_test::serial(env)]
+    #[test]
+    fn every_authorization_refusal_looks_the_same_to_the_peer() {
+        with_role_gate_fixture("admin", |conn, mint, proof_for| {
+            let tool = "system.update";
+            let no_token = authorize_role_gated(
+                conn,
+                ROLE_PEER,
+                tool,
+                &serde_json::json!({}),
+                "admin",
+                Presented::default(),
+                utils::time::now().unix_seconds(),
+            )
+            .unwrap_err();
+            let local_only = remote_ok_gate(tool, false, "admin").unwrap_err();
+            let no_ca_proof =
+                authorize_as_peer(conn, tool, "admin", &mint(tool), None).unwrap_err();
+            let env = mint(tool);
+            let role = authorize_as_peer(conn, tool, "super-admin", &env, Some(&proof_for(&env)))
+                .unwrap_err();
+            conn.execute("DELETE FROM users WHERE id = 'u-admin'", [])
+                .unwrap();
+            let env = mint(tool);
+            let unknown_user =
+                authorize_as_peer(conn, tool, "admin", &env, Some(&proof_for(&env))).unwrap_err();
+            for refusal in [local_only, no_ca_proof, role, unknown_user] {
+                assert_eq!(without_ref(refusal), "system.update: permission denied");
+            }
+            assert_eq!(without_ref(no_token), "system.update: permission denied");
         });
     }
 
@@ -1927,10 +1963,7 @@ mod tests {
             let env = mint("schedule.owner.list");
             let err =
                 authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap_err();
-            assert!(
-                err.to_string().contains("permission denied (ref "),
-                "got: {err}"
-            );
+            assert!(err.to_string().contains(DENIED), "got: {err}");
         });
     }
 
@@ -1939,7 +1972,7 @@ mod tests {
             let refused = |proof: Option<&str>, why: &str| {
                 let env = mint(tool);
                 let err = authorize_as_peer(conn, tool, required, &env, proof).unwrap_err();
-                assert!(err.to_string().contains("CA proof"), "{tool} {why}: {err}");
+                assert!(err.to_string().contains(DENIED), "{tool} {why}: {err}");
             };
             refused(None, "no proof");
             refused(Some("bogus"), "bad proof");
@@ -2091,7 +2124,7 @@ mod tests {
             let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), ROLE_PEER)
                 .await
                 .unwrap_err();
-            assert!(err.to_string().contains("CA proof"), "got: {err}");
+            assert!(err.to_string().contains(DENIED), "got: {err}");
         });
     }
 
@@ -2109,7 +2142,7 @@ mod tests {
             let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), ROLE_PEER)
                 .await
                 .unwrap_err();
-            assert!(err.to_string().contains("insecure member"), "got: {err}");
+            assert!(err.to_string().contains(DENIED), "got: {err}");
         });
     }
 
@@ -2211,7 +2244,7 @@ mod tests {
             let (token, proof) = params();
             assert!(proof.is_none());
             let err = authorize(&token, proof.as_deref()).unwrap_err();
-            assert!(err.to_string().contains("CA proof"), "no key: {err}");
+            assert!(err.to_string().contains(DENIED), "no key: {err}");
         });
     }
 
@@ -2267,7 +2300,7 @@ mod tests {
         )
         .unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("no signed caller"), "got: {msg}");
+        assert!(msg.contains(DENIED), "got: {msg}");
         assert!(msg.contains("schedule.owner.list"), "got: {msg}");
     }
 
@@ -3002,10 +3035,7 @@ mod tests {
             let params = serde_json::to_value(key_payload(&f.new_cert, &f.new_key)).unwrap();
             let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
                 .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
     }
@@ -3021,10 +3051,7 @@ mod tests {
             let params = serde_json::to_value(state_payload(&f)).unwrap();
             let err = handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params))
                 .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert_eq!(pinned_ca(&pki), f.old_cert);
         });
     }
@@ -3045,10 +3072,7 @@ mod tests {
                 req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&tampered, &auth)),
             )
             .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
     }
@@ -3070,10 +3094,7 @@ mod tests {
                 req_with_params(MESH_PUSH_CA_STATE_METHOD, with_auth(&tampered, &auth)),
             )
             .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert_eq!(pinned_ca(&pki), f.old_cert);
         });
     }
@@ -3266,20 +3287,20 @@ mod tests {
             let me = crate::host_identity::machine_id();
             let now = utils::time::now().unix_seconds();
             let other = push_bundle(&cn, &bound_bundle(&key, &cn, &utils::id::new(), now));
-            assert!(other.contains("permission denied (ref "), "{other}");
+            assert!(other.contains(DENIED), "{other}");
             assert!(!other.contains("another receiver"), "{other}");
             assert!(utils::pki::receiver_time_in(&other).is_some(), "{other}");
             let expired = push_bundle(&cn, &bound_bundle(&key, &cn, me, now - 3_600));
-            assert!(expired.contains("permission denied (ref "), "{expired}");
+            assert!(expired.contains(DENIED), "{expired}");
             let mut tampered = bound_bundle(&key, &cn, me, now);
             tampered.payload = tampered.payload.replacen("{", "{\"x\":1,", 1);
             let tampered = push_bundle(&cn, &tampered);
-            assert!(tampered.contains("permission denied (ref "), "{tampered}");
+            assert!(tampered.contains(DENIED), "{tampered}");
             let mut unbound = bound_bundle(&key, &cn, me, now);
             unbound.binding = None;
             pdb::mark_bound_envelopes(&db::open_default().unwrap(), &cn).unwrap();
             let unbound = push_bundle(&cn, &unbound);
-            assert!(unbound.contains("permission denied (ref "), "{unbound}");
+            assert!(unbound.contains(DENIED), "{unbound}");
         });
     }
 
@@ -3329,7 +3350,7 @@ mod tests {
                 "accepted"
             );
             let after = push_bundle(&cn, &unbound);
-            assert!(after.contains("permission denied (ref "), "{after}");
+            assert!(after.contains(DENIED), "{after}");
         });
     }
 
@@ -3455,15 +3476,15 @@ mod tests {
             let me = crate::host_identity::machine_id();
             let now = utils::time::now().unix_seconds();
             let other = refresh(&cn, bound_refresh(&cn, &key, &utils::id::new(), now));
-            assert!(other.contains("permission denied (ref "), "{other}");
+            assert!(other.contains(DENIED), "{other}");
             assert!(!other.contains("another receiver"), "{other}");
             assert!(utils::pki::receiver_time_in(&other).is_some(), "{other}");
             let expired = refresh(&cn, bound_refresh(&cn, &key, me, now - 3_600));
-            assert!(expired.contains("permission denied (ref "), "{expired}");
+            assert!(expired.contains(DENIED), "{expired}");
             let mut tampered = bound_refresh(&cn, &key, me, now);
             tampered["envelope"]["binding"]["expires_at"] = serde_json::json!(now + 61);
             let tampered = refresh(&cn, tampered);
-            assert!(tampered.contains("permission denied (ref "), "{tampered}");
+            assert!(tampered.contains(DENIED), "{tampered}");
             pdb::mark_bound_envelopes(&db::open_default().unwrap(), &cn).unwrap();
             let unbound = refresh(&cn, refresh_params(&cn));
             assert!(unbound.contains("not bound"), "{unbound}");
@@ -3518,10 +3539,7 @@ mod tests {
                 req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
             )
             .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert!(
                 !format!("{err:#}").contains("did not verify"),
                 "got: {err:#}"
@@ -3557,10 +3575,7 @@ mod tests {
                 req_with_params(MESH_PUSH_CA_STATE_METHOD, with_auth(&state, &key_proof)),
             )
             .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert_eq!(pinned_ca(&pki), f.old_cert);
         });
     }
@@ -3588,10 +3603,7 @@ mod tests {
                 req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
             )
             .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
     }
@@ -3620,7 +3632,7 @@ mod tests {
             )
             .unwrap_err();
             let err = format!("{err:#}");
-            assert!(err.contains("permission denied (ref "), "got: {err}");
+            assert!(err.contains(DENIED), "got: {err}");
             assert!(utils::pki::receiver_time_in(&err).is_some(), "got: {err}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
@@ -3667,10 +3679,7 @@ mod tests {
             let params = signed_key_push(&utils::id::new(), &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(&cn, req_with_params(MESH_PUSH_CA_KEY_METHOD, params))
                 .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
     }
@@ -3698,10 +3707,7 @@ mod tests {
                 req_with_params(MESH_PUSH_CA_KEY_METHOD, with_auth(&p, &auth)),
             )
             .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
         });
     }
@@ -3747,10 +3753,7 @@ mod tests {
             let params = signed_state_push(&cn, &attacker);
             let err = handle_push_ca_state(&cn, req_with_params(MESH_PUSH_CA_STATE_METHOD, params))
                 .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("permission denied (ref "),
-                "got: {err:#}"
-            );
+            assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert_eq!(
                 std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki)).unwrap(),
                 ours.old_cert
@@ -3809,11 +3812,11 @@ mod tests {
     #[test]
     fn remote_role_gate_refuses_unroutable_and_mutating_any_tools() {
         let err = remote_role_gate("ghost.tool", None, false).unwrap_err();
-        assert!(err.to_string().contains("not routable"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
         let err = remote_role_gate("x.apply", Some("any"), true).unwrap_err();
-        assert!(err.to_string().contains("changes state"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
         let err = remote_role_gate("auth.login", Some("any"), false).unwrap_err();
-        assert!(err.to_string().contains("changes state"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
         assert_eq!(
             remote_role_gate("system.list", Some("any"), false).unwrap(),
             "any"
@@ -3841,7 +3844,7 @@ mod tests {
         let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("changes state"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
     }
 
     #[tokio::test]
@@ -3856,7 +3859,7 @@ mod tests {
         let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("changes state"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
     }
 
     #[test]
@@ -3906,7 +3909,7 @@ mod tests {
             is_mutating_tool(unconfirmed),
         )
         .unwrap_err();
-        assert!(err.to_string().contains("changes state"), "got: {err}");
+        assert!(err.to_string().contains(DENIED), "got: {err}");
         assert_eq!(
             remote_role_gate(
                 confirmed,
