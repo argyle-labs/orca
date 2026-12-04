@@ -89,7 +89,8 @@ pub fn install(user: &str) -> anyhow::Result<Vec<String>> {
     Ok(granted)
 }
 
-/// Copies the `orca-wol` shipped beside this binary. The capability is set
+/// Installs the `orca-wol` beside this binary, or else the one published in
+/// this binary's own release, checksum-verified. The capability is set
 /// after the chown, which would clear it, and before the rename, so the helper
 /// never exists without its owner and mode.
 #[cfg(target_os = "linux")]
@@ -98,12 +99,19 @@ fn install_wol_helper(user: &str) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    let source = crate::update::current_binary_path()?.with_file_name("orca-wol");
-    anyhow::ensure!(
-        source.is_file(),
-        "{} is missing; it ships in the same release as orca",
-        source.display()
-    );
+    let beside = crate::update::current_binary_path()?.with_file_name("orca-wol");
+    let bytes = if beside.is_file() {
+        std::fs::read(&beside).with_context(|| format!("read {}", beside.display()))?
+    } else {
+        utils::reactor::block_on(crate::update::fetch_named_release_asset(
+            utils::build_info::version(),
+            "orca-wol",
+            crate::update::build_target(),
+            "",
+        ))
+        .context("fetch orca-wol from this release")?
+        .0
+    };
     let gid = utils::user::primary_gid_for_name(user)?
         .with_context(|| format!("service user '{user}' does not exist"))?;
     let target = Path::new(WOL_HELPER_PATH);
@@ -111,7 +119,7 @@ fn install_wol_helper(user: &str) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let tmp = dir.join(format!(".orca-wol.{}", std::process::id()));
     let installed = (|| -> anyhow::Result<()> {
-        std::fs::copy(&source, &tmp).with_context(|| format!("copy {}", source.display()))?;
+        std::fs::write(&tmp, &bytes).context("write orca-wol")?;
         std::os::unix::fs::chown(&tmp, Some(0), Some(gid)).context("chown orca-wol")?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o750))
             .context("chmod orca-wol")?;
