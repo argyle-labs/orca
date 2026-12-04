@@ -39,13 +39,18 @@ fn redact_error_text(text: String) -> String {
     text
 }
 
-/// A failed backend op as its wire `Value`: the serialized [`OrcaError`] when
+/// Wraps a serialized [`OrcaError`] on the backend error wire, so an upstream
+/// JSON body that happens to look like one stays plain text.
+const ORCA_ERROR_ENVELOPE: &str = "orca_error";
+
+/// A failed backend op as its wire `Value`: the enveloped [`OrcaError`] when
 /// the chain holds one, so the far side can rebuild its kind, else the text.
 #[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
 pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
     e.chain()
         .find_map(|c| c.downcast_ref::<OrcaError>())
         .and_then(|oe| serde_json::to_value(oe).ok())
+        .map(|oe| serde_json::json!({ ORCA_ERROR_ENVELOPE: oe }))
         .unwrap_or_else(|| serde_json::Value::String(format!("{e:#}")))
 }
 
@@ -54,10 +59,9 @@ pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
 /// to the audit log; the caller gets the generic [`utils::refusal`] denial.
 #[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
 pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
-    if !err.is_object() {
-        return None;
-    }
-    let mut oe: OrcaError = serde_json::from_value(utils::scrub::redact_json(err.clone())).ok()?;
+    let inner = err.get(ORCA_ERROR_ENVELOPE)?;
+    let mut oe: OrcaError =
+        serde_json::from_value(utils::scrub::redact_json(inner.clone())).ok()?;
     oe.message = redact_error_text(oe.message);
     oe.code = oe.code.map(redact_error_text);
     oe.context = oe.context.map(redact_error_text);
@@ -142,6 +146,16 @@ mod render_invoke_error_tests {
         if !utils::refusal::detail_enabled() {
             assert!(!back.message.contains("admin"), "{}", back.message);
         }
+    }
+
+    #[test]
+    fn only_an_enveloped_orca_error_is_typed() {
+        let upstream = serde_json::json!({"kind": "not_found", "message": "upstream body"});
+        assert!(crate::invoke_error_kind(&upstream).is_none());
+        let enveloped = serde_json::json!({"orca_error": upstream});
+        let oe = crate::invoke_error_kind(&enveloped).expect("typed");
+        assert_eq!(oe.kind, crate::ErrorKind::NotFound);
+        assert_eq!(oe.message, "upstream body");
     }
 
     #[test]
