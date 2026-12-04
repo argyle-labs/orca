@@ -262,19 +262,29 @@ pub fn asleep_expired(since_unix: i64, now_unix: i64) -> bool {
 pub fn expire_stale() -> Result<Vec<String>> {
     let rows =
         db::pool::with_pooled_or_open(|conn| db::settings::list_prefix(conn, ASLEEP_PREFIX))?;
-    let now = utils::time::now().unix_seconds();
+    Ok(expire_rows(rows, utils::time::now().unix_seconds(), forget))
+}
+
+/// One fence that cannot be lifted must not keep the rest up.
+fn expire_rows(
+    rows: Vec<(String, String)>,
+    now: i64,
+    release: impl Fn(&str) -> Result<()>,
+) -> Vec<String> {
     let mut released = Vec::new();
     for (key, since) in rows {
         let Some(peer_id) = key.strip_prefix(ASLEEP_PREFIX) else {
             continue;
         };
-        let stale = since.parse().map_or(true, |s| asleep_expired(s, now));
-        if stale {
-            forget(peer_id)?;
-            released.push(peer_id.to_string());
+        if !since.parse().map_or(true, |s| asleep_expired(s, now)) {
+            continue;
+        }
+        match release(peer_id) {
+            Ok(()) => released.push(peer_id.to_string()),
+            Err(e) => tracing::warn!("[mesh] lift expired asleep fence for {peer_id}: {e:#}"),
         }
     }
-    Ok(released)
+    released
 }
 
 /// Drop the fence without the member's word that it is awake.
@@ -641,5 +651,22 @@ mod tests {
             });
             assert!(!self_fenced());
         });
+    }
+
+    #[test]
+    fn one_failed_expiry_does_not_stop_the_rest() {
+        let row = |id: &str, since: i64| (format!("{ASLEEP_PREFIX}{id}"), since.to_string());
+        let now = 10 * ASLEEP_TTL_SECS;
+        let rows = vec![
+            row("a", 0),
+            row("broken", 0),
+            row("c", 0),
+            row("fresh", now),
+        ];
+        let released = expire_rows(rows, now, |id| {
+            anyhow::ensure!(id != "broken", "db locked");
+            Ok(())
+        });
+        assert_eq!(released, ["a", "c"]);
     }
 }
