@@ -32,6 +32,10 @@ pub fn parse(args: &[String], wired: &[Ethernet], stdin: &str) -> Result<Request
             let mut macs: Vec<Mac> = Vec::new();
             for raw in stdin.split_whitespace() {
                 let mac = parse_mac(raw)?;
+                anyhow::ensure!(
+                    wired.iter().any(|e| e.mac == format_mac(&mac)),
+                    "`{raw}` is not the MAC of a wired interface on this host"
+                );
                 if !macs.contains(&mac) {
                     macs.push(mac);
                 }
@@ -113,10 +117,12 @@ mod tests {
     use super::*;
 
     fn wired() -> Vec<Ethernet> {
-        vec![Ethernet {
-            iface: "enp5s0".into(),
-            mac: "aa:bb:cc:dd:ee:01".into(),
-        }]
+        (1..=9)
+            .map(|i| Ethernet {
+                iface: format!("enp{i}s0"),
+                mac: format!("aa:bb:cc:dd:ee:{i:02x}"),
+            })
+            .collect()
     }
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -131,7 +137,7 @@ mod tests {
                 iface: "enp5s0".into()
             }
         );
-        for bad in ["wlp4s0", "../../etc", "enp5s0 ", "", "enp5s0\0x"] {
+        for bad in ["wlp4s0", "../../etc", "enp5s0 ", "", "enp5s0\0x", "enp10s0"] {
             assert!(
                 parse(&args(&["arm", bad]), &wired(), "").is_err(),
                 "{bad:?}"
@@ -169,6 +175,14 @@ mod tests {
         assert!(parse(&args(&["persist"]), &wired(), &nine).is_err());
         assert!(parse(&args(&["persist"]), &wired(), "").is_err());
         assert!(parse(&args(&["persist"]), &wired(), "aa:bb:cc:dd:ee:01 [Link]").is_err());
+        assert!(
+            parse(
+                &args(&["persist"]),
+                &wired(),
+                "aa:bb:cc:dd:ee:01 02:00:00:00:00:01"
+            )
+            .is_err()
+        );
         let dup = parse(
             &args(&["persist"]),
             &wired(),
@@ -194,5 +208,12 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o644);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn persist_refuses_a_mac_this_host_does_not_have() {
+        let err = parse(&args(&["persist"]), &wired(), "02:00:00:00:00:01").unwrap_err();
+        assert!(err.to_string().contains("not the MAC of a wired interface"));
+        assert!(parse(&args(&["persist"]), &[], "aa:bb:cc:dd:ee:01").is_err());
     }
 }
