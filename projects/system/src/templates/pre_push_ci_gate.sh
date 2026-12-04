@@ -77,7 +77,8 @@ prepush_freshness_guard() {
   stale=0
   while read -r rref sha; do
     if [ -z "$sha" ]; then continue; fi
-    case "$rref" in refs/heads/*) ;; *) continue ;; esac
+    # archive/* refs only preserve old work and are never merged or released.
+    case "$rref" in refs/heads/archive/*) continue ;; refs/heads/*) ;; *) continue ;; esac
     if [ "$rref" = "refs/heads/$base" ]; then continue; fi
     if git merge-base --is-ancestor "$base_sha" "$sha"; then continue; fi
     behind="$(git rev-list --count "$sha..$base_sha" 2>/dev/null || echo '?')"
@@ -185,7 +186,7 @@ case "$origin" in
     hook_sha=""
     while read -r rref sha; do
       if [ -z "$sha" ]; then continue; fi
-      case "$rref" in refs/heads/*) ;; *) continue ;; esac
+      case "$rref" in refs/heads/archive/*) continue ;; refs/heads/*) ;; *) continue ;; esac
       if git cat-file -e "$sha:.githooks/pre-push" 2>/dev/null; then
         hook_sha="$sha"
         break
@@ -208,7 +209,7 @@ PUSHED
     gated=" "
     while read -r rref sha; do
       if [ -z "$sha" ]; then continue; fi
-      case "$rref" in refs/heads/*) ;; *) continue ;; esac
+      case "$rref" in refs/heads/archive/*) continue ;; refs/heads/*) ;; *) continue ;; esac
       if ! git cat-file -e "$sha:Cargo.toml" 2>/dev/null; then continue; fi
       tree="$(git rev-parse "$sha^{tree}")"
       case "$gated" in *" $tree "*) continue ;; esac
