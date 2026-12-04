@@ -330,8 +330,10 @@ pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
     }
 }
 
-/// Deletes every endpoint of `instance_id`, each on its origin system. Foreign
-/// endpoints go first, so an unreachable origin leaves everything in place.
+/// Deletes every endpoint of `instance_id`, each on its origin system. Every
+/// foreign origin is reached first; if any is unreachable nothing is deleted
+/// and the error names it. An origin lost between that check and its delete
+/// can still leave the deletes before it applied.
 pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> Result<usize> {
     let (here, elsewhere): (Vec<_>, Vec<_>) = {
         let conn = db::open_default()?;
@@ -340,12 +342,28 @@ pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> 
             .map(|row| (owner_of(&conn, &row.origin_system_id), row.id))
             .partition(|(owner, _)| matches!(owner, Owner::Here))
     };
+    let origins: BTreeSet<&str> = elsewhere
+        .iter()
+        .filter_map(|(owner, _)| match owner {
+            Owner::Origin(origin) => Some(origin.as_str()),
+            Owner::Here => None,
+        })
+        .collect();
+    for origin in origins {
+        let _: serde::de::IgnoredAny = on_origin(
+            ctx,
+            origin,
+            "service.instance.endpoint.list",
+            &serde_json::json!({ "instance": instance_id }),
+        )
+        .await?;
+    }
     let mut deleted = 0;
-    for (owner, id) in elsewhere {
+    for (owner, id) in &elsewhere {
         if let Owner::Origin(origin) = owner {
             let out: EndpointDeleteOutput = on_origin(
                 ctx,
-                &origin,
+                origin,
                 "service.instance.endpoint.delete",
                 &serde_json::json!({ "id": id }),
             )
@@ -611,6 +629,7 @@ mod tests {
     #[derive(Default)]
     struct FakeOrigin {
         unreachable: bool,
+        down: Option<&'static str>,
         calls: std::sync::Mutex<Vec<(String, String, serde_json::Value)>>,
     }
 
@@ -625,7 +644,7 @@ mod tests {
             _caller: Option<contract::CallerIdentity>,
             _correlation_id: Option<String>,
         ) -> Result<serde_json::Value> {
-            if self.unreachable {
+            if self.unreachable || self.down == Some(peer) {
                 bail!("no route to {peer}");
             }
             self.calls
@@ -856,10 +875,55 @@ mod tests {
                 .unwrap()
             );
             let calls = origin.calls.lock().unwrap().clone();
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].2["id"], theirs.id.as_str());
+            let tools: Vec<&str> = calls.iter().map(|(_, tool, _)| tool.as_str()).collect();
+            assert_eq!(
+                tools,
+                [
+                    "service.instance.endpoint.list",
+                    "service.instance.endpoint.delete"
+                ]
+            );
+            assert_eq!(calls[1].2["id"], theirs.id.as_str());
             assert!(store::get(conn, &mine.id).unwrap().is_none());
             assert!(store::get(conn, &theirs.id).unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn one_unreachable_origin_stops_an_instance_delete_before_anything_is_deleted() {
+        const DOWN: &str = "sys-down";
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            let mine = create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            let reachable = foreign_endpoint(conn, "ollama/main");
+            let stranded = Endpoint {
+                id: utils::id::new(),
+                origin_system_id: DOWN.into(),
+                ..reachable.clone()
+            };
+            store::upsert(conn, &(&stranded).into()).unwrap();
+            let origin = std::sync::Arc::new(FakeOrigin {
+                down: Some(DOWN),
+                ..Default::default()
+            });
+
+            let err = run(crate::service_instance::remove(
+                &ctx_reaching(origin.clone()),
+                "ollama/main",
+            ))
+            .unwrap_err();
+            assert!(format!("{err:#}").contains(DOWN), "{err:#}");
+            let calls = origin.calls.lock().unwrap().clone();
+            assert!(
+                calls
+                    .iter()
+                    .all(|(_, tool, _)| tool != "service.instance.endpoint.delete"),
+                "{calls:?}"
+            );
+            for ep in [&mine, &reachable, &stranded] {
+                assert!(store::get(conn, &ep.id).unwrap().is_some());
+            }
+            assert!(resolve_instance("ollama/main").is_ok());
         });
     }
 
