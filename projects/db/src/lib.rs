@@ -2497,7 +2497,10 @@ mod registry_tests {
 
     #[test]
     fn service_endpoints_migration_adds_then_drops_the_table() {
-        let has_table = |c: &Connection| c.prepare("SELECT id FROM service_endpoints").is_ok();
+        let has_table = |c: &Connection| {
+            c.prepare("SELECT id, origin_system_id, deleted_at FROM service_endpoints")
+                .is_ok()
+        };
         let conn = test_conn();
         assert!(has_table(&conn));
         revert_through(&conn, "service_endpoints");
