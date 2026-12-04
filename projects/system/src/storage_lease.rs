@@ -53,11 +53,16 @@ impl LeaseStore {
 
     fn load(&self) -> anyhow::Result<Vec<Lease>> {
         let path = self.dir.join(LEASES_FILE);
+        let unreadable = |e: &dyn std::fmt::Display| {
+            anyhow::anyhow!(
+                "lease file unreadable: {}: {e}; repair or remove that file",
+                path.display()
+            )
+        };
         match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| anyhow::anyhow!("{} is unreadable: {e}", path.display())),
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| unreadable(&e)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(unreadable(&e)),
         }
     }
 
@@ -348,6 +353,8 @@ mod tests {
         assert!(store.grant(dir.path(), "job", 60, 60).is_err());
         assert!(store.remove_expired().is_err());
         assert!(store.expired().is_err());
+        let named = store.release(uuid::Uuid::now_v7()).unwrap_err().to_string();
+        assert!(named.contains(&file.display().to_string()), "{named}");
         assert!(store.hold_unleased(dir.path()).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"not json");
     }
