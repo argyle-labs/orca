@@ -319,11 +319,13 @@ pub struct SecretAccessDenied {
 
 impl std::fmt::Display for SecretAccessDenied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "plugin '{}' may not secret.op/{} on '{}': outside its namespace and not granted",
-            self.plugin, self.op, self.name
-        )
+        f.write_str(&utils::refusal::deny(
+            &format!("secret.op/{}", self.op),
+            &format!(
+                "plugin '{}' may not touch '{}': outside its namespace and not granted",
+                self.plugin, self.name
+            ),
+        ))
     }
 }
 

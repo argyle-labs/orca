@@ -727,7 +727,11 @@ mod tests {
         })
         .unwrap_err()
         .to_string();
-        assert!(err.contains("outside its namespace"), "got: {err}");
+        assert!(
+            err.contains("secret.op/get: permission denied (ref "),
+            "got: {err}"
+        );
+        assert!(!err.contains("jellyfin"), "got: {err}");
     }
 
     #[test]
