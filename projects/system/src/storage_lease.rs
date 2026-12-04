@@ -371,7 +371,8 @@ pub struct StorageLockListOutput {
     /// Leases past their expiry; they protect nothing and are dropped by the
     /// next executing quota run.
     pub expired: Vec<Lease>,
-    /// Active leases at or above a quota root; they protect nothing.
+    /// Active leases at or above a quota root; they protect nothing. Empty
+    /// when the quota config cannot be loaded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covering_root: Vec<Lease>,
 }
@@ -399,11 +400,8 @@ async fn storage_lock_list(
 ) -> anyhow::Result<StorageLockListOutput> {
     tokio::task::spawn_blocking(|| {
         let leases = LeaseStore::local()?.load()?;
-        Ok(listing(
-            leases,
-            now_unix()?,
-            &crate::storage_quota::janitor_roots()?,
-        ))
+        let janitor_roots = crate::storage_quota::janitor_roots().unwrap_or_default();
+        Ok(listing(leases, now_unix()?, &janitor_roots))
     })
     .await?
 }
