@@ -274,9 +274,11 @@ fn compute_expires_at(base: utils::time::Timestamp, days: Option<u32>) -> Option
 /// becomes a privilege-escalation path.
 fn check_role_within_caller(requested: &str, caller_role: &str) -> anyhow::Result<()> {
     if contract::roles::role_rank(requested) > contract::roles::role_rank(caller_role) {
-        anyhow::bail!(
-            "cannot mint a '{requested}' token: it outranks the caller's role '{caller_role}'"
-        );
+        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+            "auth.token.create",
+            &format!("a '{requested}' token outranks the caller's role '{caller_role}'"),
+        ))
+        .into());
     }
     Ok(())
 }
@@ -696,9 +698,11 @@ async fn auth_logout(_args: LogoutArgs, _ctx: &contract::ToolCtx) -> anyhow::Res
 mod tests {
     #[test]
     fn user_caller_cannot_mint_admin_token() {
-        let err = super::check_role_within_caller("admin", "user").unwrap_err();
-        assert!(err.to_string().contains("'admin'"));
-        assert!(err.to_string().contains("'user'"));
+        let err = super::check_role_within_caller("admin", "user")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("permission denied (ref "), "{err}");
+        assert!(!err.contains("admin") && !err.contains("user"), "{err}");
     }
 
     #[test]
@@ -1342,7 +1346,7 @@ mod tests {
             .err()
             .unwrap()
             .to_string();
-            assert!(err.contains("cannot mint a 'admin' token"), "{err}");
+            assert!(err.contains("permission denied (ref "), "{err}");
             let listed = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
                 .await
                 .unwrap();
