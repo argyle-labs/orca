@@ -2,7 +2,7 @@
 //! `asleep` before it suspends and `awake` when it resumes; while it is asleep
 //! every dial to it is refused before a packet leaves this host.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -23,7 +23,68 @@ const EXPIRY_INTERVAL: Duration = Duration::from_secs(3600);
 const MAX_WAKE_MACS: usize = 8;
 const MAX_WAKE_LAN_V4: usize = 4;
 
-static SELF_ASLEEP: AtomicBool = AtomicBool::new(false);
+/// How long this member refuses outbound dials after announcing sleep. Suspend
+/// follows within seconds; past this the machine evidently did not sleep.
+const SELF_FENCE_TTL_SECS: i64 = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelfFence {
+    pub set_at_unix: i64,
+    /// CLOCK_BOOTTIME minus CLOCK_MONOTONIC when the fence went up. It grows by
+    /// exactly the time spent suspended, so any growth means a resume.
+    pub suspend_drift_ms: i64,
+}
+
+static SELF_FENCE: Mutex<Option<SelfFence>> = Mutex::new(None);
+
+pub fn fence_holds(fence: SelfFence, now_unix: i64, drift_now_ms: i64) -> bool {
+    now_unix.saturating_sub(fence.set_at_unix) < SELF_FENCE_TTL_SECS
+        && drift_now_ms.saturating_sub(fence.suspend_drift_ms) < 1000
+}
+
+#[cfg(target_os = "linux")]
+pub fn suspend_drift_ms() -> i64 {
+    let read = |clock| {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, writable timespec.
+        unsafe { libc::clock_gettime(clock, &mut ts) };
+        ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000
+    };
+    read(libc::CLOCK_BOOTTIME) - read(libc::CLOCK_MONOTONIC)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn suspend_drift_ms() -> i64 {
+    0
+}
+
+fn raise_self_fence() {
+    *SELF_FENCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(SelfFence {
+        set_at_unix: utils::time::now().unix_seconds(),
+        suspend_drift_ms: suspend_drift_ms(),
+    });
+}
+
+pub fn lower_self_fence() {
+    *SELF_FENCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Whether this member is still fencing itself off; an expired or
+/// resumed-past fence is lowered here.
+pub fn self_fenced() -> bool {
+    let mut fence = SELF_FENCE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = *fence else {
+        return false;
+    };
+    if fence_holds(f, utils::time::now().unix_seconds(), suspend_drift_ms()) {
+        return true;
+    }
+    *fence = None;
+    false
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +140,7 @@ impl std::fmt::Display for SelfAsleep {
 impl std::error::Error for SelfAsleep {}
 
 pub fn refuse_if_asleep(peer_id: &str) -> Result<()> {
-    if SELF_ASLEEP.load(Ordering::SeqCst) {
+    if self_fenced() {
         return Err(SelfAsleep.into());
     }
     if utils::reachability::is_asleep(peer_id) {
@@ -279,11 +340,11 @@ pub struct AnnounceResult {
 #[allow(clippy::disallowed_types)]
 pub async fn announce(state: PowerState, wake: WakeTarget) -> Result<Vec<AnnounceResult>> {
     if state == PowerState::Awake {
-        SELF_ASLEEP.store(false, Ordering::SeqCst);
+        lower_self_fence();
     }
     let results = send_announcement(state, wake).await;
     if state == PowerState::Asleep {
-        SELF_ASLEEP.store(true, Ordering::SeqCst);
+        raise_self_fence();
     }
     results
 }
@@ -438,7 +499,7 @@ mod tests {
             let dialed = std::sync::atomic::AtomicU32::new(0);
             let dial = || {
                 crate::mesh::dialer::try_targets_tracked(Some(&peer), &targets, |_| async {
-                    dialed.fetch_add(1, Ordering::SeqCst);
+                    dialed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
                 })
             };
@@ -449,7 +510,7 @@ mod tests {
             rt.block_on(announce(PowerState::Awake, WakeTarget::default()))
                 .unwrap();
             rt.block_on(dial()).unwrap();
-            assert_eq!(dialed.load(Ordering::SeqCst), 1);
+            assert_eq!(dialed.load(std::sync::atomic::Ordering::SeqCst), 1);
         });
     }
 
@@ -524,5 +585,39 @@ mod tests {
             refuse_if_asleep(&peer).unwrap();
             assert_eq!(asleep_since(&peer).unwrap(), None);
         });
+    }
+
+    #[test]
+    fn the_self_fence_lifts_after_its_ttl() {
+        let f = SelfFence {
+            set_at_unix: 1_000,
+            suspend_drift_ms: 50,
+        };
+        assert!(fence_holds(f, 1_000 + SELF_FENCE_TTL_SECS - 1, 50));
+        assert!(!fence_holds(f, 1_000 + SELF_FENCE_TTL_SECS, 50));
+    }
+
+    #[test]
+    fn the_self_fence_lifts_on_resume() {
+        let f = SelfFence {
+            set_at_unix: 1_000,
+            suspend_drift_ms: 50,
+        };
+        assert!(fence_holds(f, 1_001, 900));
+        assert!(!fence_holds(f, 1_001, 50 + 30 * 60 * 1000));
+    }
+
+    #[test]
+    fn an_expired_self_fence_is_lowered_when_read() {
+        *SELF_FENCE.lock().unwrap() = Some(SelfFence {
+            set_at_unix: utils::time::now().unix_seconds() - SELF_FENCE_TTL_SECS - 1,
+            suspend_drift_ms: suspend_drift_ms(),
+        });
+        assert!(!self_fenced());
+        assert_eq!(*SELF_FENCE.lock().unwrap(), None);
+        raise_self_fence();
+        assert!(self_fenced());
+        lower_self_fence();
+        assert!(!self_fenced());
     }
 }

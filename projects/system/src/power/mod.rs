@@ -319,6 +319,9 @@ pub(crate) mod fake {
         pub idle_since: Option<SystemTime>,
         pub suspended: Mutex<u32>,
         pub inhibitors: std::sync::Arc<Mutex<Vec<String>>>,
+        pub refuse_inhibit: bool,
+        pub sleep_events: Vec<bool>,
+        pub sleep_event_calls: Mutex<u32>,
     }
 
     struct Release(String, std::sync::Arc<Mutex<Vec<String>>>);
@@ -343,6 +346,7 @@ pub(crate) mod fake {
             Ok(())
         }
         async fn inhibit(&self, why: &str, _mode: InhibitMode) -> anyhow::Result<Inhibitor> {
+            anyhow::ensure!(!self.refuse_inhibit, "logind refused the inhibitor");
             self.inhibitors.lock().unwrap().push(why.to_string());
             Ok(Inhibitor::new(Release(
                 why.to_string(),
@@ -353,7 +357,8 @@ pub(crate) mod fake {
             Ok(self.idle_since)
         }
         async fn sleep_events(&self) -> anyhow::Result<BoxStream<'static, bool>> {
-            Ok(Box::pin(futures::stream::empty()))
+            *self.sleep_event_calls.lock().unwrap() += 1;
+            Ok(Box::pin(futures::stream::iter(self.sleep_events.clone())))
         }
     }
 }

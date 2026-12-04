@@ -3,7 +3,7 @@
 //! was started.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -15,6 +15,12 @@ use crate::mesh::power_state::{PowerState, WakeTarget};
 use crate::periodic::{self, PeriodicSpec};
 
 const TICK_INTERVAL: Duration = Duration::from_secs(60);
+const ANNOUNCER_RESTART: Duration = Duration::from_secs(5);
+const DELAY_REASON: &str = "orca: tell the mesh";
+
+/// Automatic sleep waits on this: without the announcer nothing tells the mesh
+/// on resume, and the member would stay fenced off.
+static ANNOUNCER_ALIVE: AtomicBool = AtomicBool::new(false);
 
 /// When this member last started or resumed: a machine woken over the network
 /// gets a full idle period before it can sleep again.
@@ -63,7 +69,18 @@ pub fn decide(i: &Inputs<'_>) -> Decision {
 
 async fn tick(provider: Arc<dyn PowerProvider>) -> Result<()> {
     let sleep_after_idle = super::policy::resolve()?.config.sleep_after_idle();
+    sleep_if_idle(provider.as_ref(), sleep_after_idle).await
+}
+
+async fn sleep_if_idle(
+    provider: &dyn PowerProvider,
+    sleep_after_idle: Option<Duration>,
+) -> Result<()> {
     if sleep_after_idle.is_none() {
+        return Ok(());
+    }
+    if !ANNOUNCER_ALIVE.load(Ordering::SeqCst) {
+        tracing::warn!("[power] not sleeping: the sleep announcer is not running");
         return Ok(());
     }
     let work = keep_awake::work();
@@ -77,31 +94,61 @@ async fn tick(provider: Arc<dyn PowerProvider>) -> Result<()> {
     });
     if decision == Decision::Sleep {
         tracing::info!("[power] idle past sleepAfterIdleSecs; going to sleep");
-        super::go_to_sleep(provider.as_ref()).await?;
+        super::go_to_sleep(provider).await?;
     }
     Ok(())
 }
 
 /// Announce every sleep, including ones the user or the OS started. The delay
-/// inhibitor gives the announcement time to leave before the machine stops.
-async fn announce_around_sleep(provider: Arc<dyn PowerProvider>) -> Result<()> {
+/// inhibitor gives the announcement time to leave before the machine stops; it
+/// is released for the sleep and taken again on resume. Returns when the
+/// event stream ends.
+async fn announce_around_sleep(provider: &dyn PowerProvider) -> Result<()> {
     let mut events = provider.sleep_events().await?;
-    let mut delay = provider
-        .inhibit("orca: tell the mesh", InhibitMode::Delay)
-        .await?;
+    let mut delay = Some(provider.inhibit(DELAY_REASON, InhibitMode::Delay).await?);
+    ANNOUNCER_ALIVE.store(true, Ordering::SeqCst);
     while let Some(going) = events.next().await {
         if going {
-            super::announce_asleep(provider.as_ref()).await;
-            drop(delay);
-            delay = provider
-                .inhibit("orca: tell the mesh", InhibitMode::Delay)
-                .await?;
+            super::announce_asleep(provider).await;
+            delay = None;
         } else {
             AWAKE_SINCE_UNIX.store(utils::time::now().unix_seconds(), Ordering::Relaxed);
             super::announce(PowerState::Awake, WakeTarget::default()).await;
+            delay = provider
+                .inhibit(DELAY_REASON, InhibitMode::Delay)
+                .await
+                .inspect_err(|e| tracing::warn!("[power] no delay inhibitor after resume: {e:#}"))
+                .ok();
         }
     }
+    drop(delay);
     Ok(())
+}
+
+/// Keeps the announcer running. Whenever it stops, this member cannot be
+/// asleep any more as far as anyone should know: the fence comes down and the
+/// mesh hears `awake` before the announcer starts again.
+async fn supervise_announcer(
+    provider: Arc<dyn PowerProvider>,
+    restart_after: Duration,
+    runs: Option<usize>,
+) {
+    let mut run = 0;
+    loop {
+        let outcome = announce_around_sleep(provider.as_ref()).await;
+        ANNOUNCER_ALIVE.store(false, Ordering::SeqCst);
+        match outcome {
+            Ok(()) => tracing::warn!("[power] sleep events ended; restarting the announcer"),
+            Err(e) => tracing::warn!("[power] sleep announcer stopped: {e:#}"),
+        }
+        crate::mesh::power_state::lower_self_fence();
+        super::announce(PowerState::Awake, WakeTarget::default()).await;
+        run += 1;
+        if runs.is_some_and(|max| run >= max) {
+            return;
+        }
+        tokio::time::sleep(restart_after).await;
+    }
 }
 
 pub fn spawn() {
@@ -114,12 +161,11 @@ pub fn spawn() {
         return;
     };
     tokio::spawn(keep_awake::hold_while_busy(provider.clone()));
-    let announcer = provider.clone();
-    tokio::spawn(async move {
-        if let Err(e) = announce_around_sleep(announcer).await {
-            tracing::warn!("[power] not announcing sleep to the mesh: {e:#}");
-        }
-    });
+    tokio::spawn(supervise_announcer(
+        provider.clone(),
+        ANNOUNCER_RESTART,
+        None,
+    ));
     tokio::spawn(super::announce(PowerState::Awake, WakeTarget::default()));
     std::mem::drop(periodic::spawn(
         PeriodicSpec {
@@ -200,5 +246,70 @@ mod tests {
             ..inputs(&[])
         };
         assert!(matches!(decide(&i), Decision::Stay(_)));
+    }
+
+    use super::super::fake::FakePower;
+
+    fn with_db<T>(f: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        db::with_thread_db_path(&dir.path().join("idle.db"), || f(&rt))
+    }
+
+    fn idle_for_an_hour() -> FakePower {
+        FakePower {
+            idle_since: Some(SystemTime::now() - HOUR),
+            ..FakePower::default()
+        }
+    }
+
+    #[test]
+    fn idle_sleep_waits_for_the_announcer() {
+        with_db(|rt| {
+            let power = idle_for_an_hour();
+            ANNOUNCER_ALIVE.store(false, Ordering::SeqCst);
+            rt.block_on(sleep_if_idle(&power, Some(Duration::from_secs(60))))
+                .unwrap();
+            assert_eq!(*power.suspended.lock().unwrap(), 0);
+            ANNOUNCER_ALIVE.store(true, Ordering::SeqCst);
+            rt.block_on(sleep_if_idle(&power, Some(Duration::from_secs(60))))
+                .unwrap();
+            assert_eq!(*power.suspended.lock().unwrap(), 1);
+        });
+    }
+
+    #[test]
+    fn an_ended_event_stream_lowers_the_fence_and_restarts_the_announcer() {
+        with_db(|rt| {
+            let power = Arc::new(FakePower {
+                sleep_events: vec![true],
+                ..FakePower::default()
+            });
+            rt.block_on(supervise_announcer(power.clone(), Duration::ZERO, Some(2)));
+            assert_eq!(*power.sleep_event_calls.lock().unwrap(), 2);
+            assert!(!crate::mesh::power_state::self_fenced());
+            assert!(!ANNOUNCER_ALIVE.load(Ordering::SeqCst));
+        });
+    }
+
+    #[test]
+    fn a_refused_inhibitor_stops_the_announcer_without_leaving_the_fence_up() {
+        with_db(|rt| {
+            let power = Arc::new(FakePower {
+                refuse_inhibit: true,
+                ..FakePower::default()
+            });
+            rt.block_on(crate::mesh::power_state::announce(
+                PowerState::Asleep,
+                WakeTarget::default(),
+            ))
+            .unwrap();
+            assert!(crate::mesh::power_state::self_fenced());
+            rt.block_on(supervise_announcer(power, Duration::ZERO, Some(1)));
+            assert!(!crate::mesh::power_state::self_fenced());
+        });
     }
 }
