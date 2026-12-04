@@ -656,9 +656,13 @@ mod tests {
             let kept = create(conn, new("vllm/main", "https://b.example", "http", &[])).unwrap();
 
             assert!(crate::service_instance::remove(conn, "ollama/main").unwrap());
-            assert_eq!(list(conn, None).unwrap(), vec![kept]);
+            assert_eq!(list(conn, None).unwrap(), vec![kept.clone()]);
             assert!(store::list(conn, Some(&doomed.id)).unwrap().is_empty());
             assert!(!crate::service_instance::remove(conn, "ollama/main").unwrap());
+
+            assert!(crate::service_instance::remove(conn, &kept.instance_id).unwrap());
+            assert!(list(conn, None).unwrap().is_empty());
+            assert!(resolve_instance("vllm/main").is_err());
         });
     }
 

@@ -183,23 +183,26 @@ async fn service_instance_detail(
     Ok(ServiceInstanceDetailOutput { endpoint })
 }
 
-/// Tombstones the instance's endpoints, then hard-deletes the instance row.
-/// Endpoints go first so a failure between the two leaves an instance without
-/// endpoints rather than endpoints without an instance.
-pub fn remove(conn: &Connection, name: &str) -> Result<bool> {
-    let Some((id, _)) = endpoint_db::list_with_ids()?
+/// Tombstones the endpoints of the instance `key` (its id or
+/// `<provider>/<instance>` name), then hard-deletes the instance row. Endpoints
+/// go first so a failure between the two leaves an instance without endpoints
+/// rather than endpoints without an instance.
+pub fn remove(conn: &Connection, key: &str) -> Result<bool> {
+    let key = key.trim();
+    let Some((id, row)) = endpoint_db::list_with_ids()?
         .into_iter()
-        .find(|(_, row)| row.name == name)
+        .find(|(id, row)| id == key || row.name == key)
     else {
         return Ok(false);
     };
     crate::service_endpoint::delete_for_instance(conn, &id)?;
-    endpoint_db::remove(name)
+    endpoint_db::remove(&row.name)
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceDeleteArgs {
+    /// Instance id or `<provider>/<instance>` name.
     #[arg(long)]
     pub name: String,
 }
