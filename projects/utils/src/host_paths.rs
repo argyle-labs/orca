@@ -100,10 +100,15 @@ fn folded_child_exists(dir: &Path, rest: &[String]) -> bool {
 }
 
 pub fn denied_entry_below(dir: &Path) -> Option<&'static str> {
-    DENIED_ENTRIES
-        .iter()
-        .copied()
-        .find(|entry| folded_child_exists(dir, &entry_segments(entry)))
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    DENIED_ENTRIES.iter().copied().find(|entry| {
+        let pat = entry_segments(entry);
+        names.contains(&pat[0]) && folded_child_exists(dir, &pat)
+    })
 }
 
 pub fn is_home_parent_segment(segment: &str) -> bool {
