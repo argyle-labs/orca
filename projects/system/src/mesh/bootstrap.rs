@@ -516,7 +516,10 @@ fn handle_refresh_cert_bootstrap(
                 )
                 .map_err(|e| {
                     PeerRefusal(utils::pki::with_receiver_time(
-                        &format!("refresh refused: {e:#}"),
+                        &format!(
+                            "refresh refused: {}",
+                            utils::refusal::deny("bound envelope", &format!("{e:#}"))
+                        ),
                         now,
                     ))
                 })?;
@@ -2209,7 +2212,12 @@ mod tests {
             )]
         });
         assert!(
-            err_text(&out[0]).contains("another receiver"),
+            err_text(&out[0]).contains("permission denied (ref "),
+            "{}",
+            err_text(&out[0])
+        );
+        assert!(
+            !err_text(&out[0]).contains("another receiver"),
             "{}",
             err_text(&out[0])
         );
@@ -2227,7 +2235,7 @@ mod tests {
             )]
         });
         assert!(
-            err_text(&out[0]).contains("expired"),
+            err_text(&out[0]).contains("permission denied (ref "),
             "{}",
             err_text(&out[0])
         );
@@ -2254,7 +2262,7 @@ mod tests {
             vec![tampered]
         });
         assert!(
-            err_text(&out[0]).contains("did not verify"),
+            err_text(&out[0]).contains("permission denied (ref "),
             "{}",
             err_text(&out[0])
         );

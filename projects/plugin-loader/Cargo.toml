@@ -61,6 +61,7 @@ db = { workspace = true, default-features = true, features = ["test-util"] }
 utils = { workspace = true, default-features = true, features = ["test-scope"] }
 rcgen = { workspace = true }
 wiremock = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

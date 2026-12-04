@@ -58,7 +58,10 @@ async fn admin_is_forbidden_on_secret_writes() {
         )
         .await
         .expect_err("admin");
-        assert!(err.to_string().contains("super-admin"), "{tool}: {err:#}");
+        assert!(
+            err.to_string().contains("permission denied (ref "),
+            "{tool}: {err:#}"
+        );
     }
 }
 

@@ -65,6 +65,12 @@ pub mod mount_audit;
 /// mismatch instead of sleeping out its whole timeout.
 pub mod probe_error;
 
+/// Generic caller-facing authorization refusals; specifics go to the audit log.
+pub mod refusal;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod procs;
+
 // ── Feature-gated modules (heavier deps) ──────────────────────────────────
 /// Syntax validation for managed config files (json/yaml/toml/xml). Gated by the
 /// `config_format` feature, which pulls the toml + yaml + xml parsers. Exists so

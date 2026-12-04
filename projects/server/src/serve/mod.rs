@@ -592,10 +592,14 @@ async fn ping_handler() -> axum::Json<Health> {
 /// plus the orca-core + plugin tool surface (federation is merged client-side
 /// by the bridge). Built from the SAME registry the bridge would use in-process
 /// — but from the running binary, so a stale bridge never lags a self-update.
-async fn mcp_catalog_handler() -> impl axum::response::IntoResponse {
+async fn mcp_catalog_handler(
+    auth: Option<axum::Extension<middleware::AuthIdentity>>,
+) -> impl axum::response::IntoResponse {
+    let mut tools = crate::mcp::core_tool_catalog();
+    openapi::retain_allowed(&mut tools, auth.as_deref());
     axum::Json(serde_json::json!({
         "version": utils::build_info::version(),
-        "tools": crate::mcp::core_tool_catalog(),
+        "tools": tools,
     }))
 }
 
@@ -2276,7 +2280,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_catalog_handler_embeds_crate_version_and_tools_key() {
-        let resp = mcp_catalog_handler().await;
+        let resp = mcp_catalog_handler(None).await;
         let bytes = axum::body::to_bytes(resp.into_response().into_body(), 1024 * 1024)
             .await
             .unwrap();
@@ -2287,6 +2291,41 @@ mod tests {
             "version field missing/mismatched: {body}"
         );
         assert!(body.contains(r#""tools":"#), "tools key missing: {body}");
+    }
+
+    #[tokio::test]
+    async fn mcp_catalog_handler_hides_tools_above_the_callers_role() {
+        let admin_tool = dispatch::names()
+            .into_iter()
+            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .expect("an admin-gated tool is registered");
+        let mut listed = Vec::new();
+        for role in ["read", "admin"] {
+            let auth = middleware::AuthIdentity {
+                kind: middleware::AuthKind::Token {
+                    id: "t".into(),
+                    name: "t".into(),
+                    user_id: None,
+                },
+                role: role.into(),
+                can_mutate: false,
+            };
+            let resp = mcp_catalog_handler(Some(axum::Extension(auth))).await;
+            let bytes = axum::body::to_bytes(resp.into_response().into_body(), 16 * 1024 * 1024)
+                .await
+                .unwrap();
+            #[derive(serde::Deserialize)]
+            struct Tool {
+                name: String,
+            }
+            #[derive(serde::Deserialize)]
+            struct Catalog {
+                tools: Vec<Tool>,
+            }
+            let body: Catalog = serde_json::from_slice(&bytes).unwrap();
+            listed.push(body.tools.iter().any(|t| t.name == admin_tool));
+        }
+        assert_eq!(listed, [false, true]);
     }
 
     // ── bootstrap_status_handler ────────────────────────────────────────────────
@@ -3026,13 +3065,11 @@ mod tests {
         std::fs::remove_file(cleanup).ok();
     }
 
-    // ── publish_http_port ───────────────────────────────────────────────────────
-    // The CLI reads `$ORCA_HOME/http.port` to dial a non-default per-instance
-    // port. Under nextest each test is its own process, so mutating ORCA_HOME
-    // here is isolated. Assert the hint file lands with the exact bound port.
-
     #[test]
     fn publish_http_port_writes_port_hint_file() {
+        let _home_guard = crate::ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "orca-httpport-{}-{:?}",
             std::process::id(),
@@ -3041,8 +3078,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        // SAFETY: nextest isolates each test in its own process — no other
-        // thread races this env mutation.
+        // SAFETY: ORCA_HOME_LOCK serializes every test that mutates this env.
         unsafe { std::env::set_var("ORCA_HOME", &dir) };
         publish_http_port(54321);
         let contents = std::fs::read_to_string(dir.join("http.port"))

@@ -154,17 +154,6 @@ pub fn probe_cache(dir: Option<&Path>) -> CacheHealth {
     }
 }
 
-/// Real uid from a `/proc/<pid>/status` block (`Uid:\treal\teff\tsaved\tfs`).
-pub fn parse_proc_uid(status: &str) -> Option<u32> {
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("Uid:"))?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
-}
-
 /// Home directory of the user actually running act_runner on this host.
 ///
 /// Not the orca daemon's `$HOME`, which is a different user: on the fleet the
@@ -176,20 +165,11 @@ pub fn parse_proc_uid(status: &str) -> Option<u32> {
 /// works unprivileged even though the cache directory itself may not be.
 #[cfg(target_os = "linux")]
 pub fn runner_home() -> Option<PathBuf> {
-    let procs = std::fs::read_dir("/proc").ok()?;
-    for entry in procs.flatten() {
-        let pid_dir = entry.path();
-        let cmdline = std::fs::read(pid_dir.join("cmdline")).unwrap_or_default();
-        // argv is NUL-separated; the daemon's argv0 ends in `act_runner`.
-        let argv0 = cmdline.split(|b| *b == 0).next().unwrap_or_default();
-        if !String::from_utf8_lossy(argv0).ends_with("act_runner") {
-            continue;
-        }
-        let status = std::fs::read_to_string(pid_dir.join("status")).ok()?;
-        let uid = parse_proc_uid(&status)?;
-        return utils::user::home_for_uid(uid).ok();
-    }
-    None
+    let runner = utils::procs::list(&utils::procs::Filter::default())
+        .ok()?
+        .into_iter()
+        .find(|p| p.args.first().is_some_and(|a| a.ends_with("act_runner")))?;
+    utils::user::home_for_uid(runner.uid).ok()
 }
 
 /// No `/proc` to read: report unknown rather than guessing a home.
@@ -370,16 +350,6 @@ mod tests {
         std::fs::write(tmp.path().join("config.yaml"), "cache:\n  enabled: false\n").unwrap();
         let health = local_runner(tmp.path(), None).unwrap().unwrap();
         assert_eq!(health.cache, CacheHealth::Disabled);
-    }
-
-    #[test]
-    fn the_runner_uid_comes_from_proc_status() {
-        assert_eq!(
-            parse_proc_uid("Name:\tact_runner\nUid:\t0\t0\t0\t0\n"),
-            Some(0)
-        );
-        assert_eq!(parse_proc_uid("Uid:\t1000\t1000\t1000\t1000"), Some(1000));
-        assert_eq!(parse_proc_uid("Name:\tx\n"), None);
     }
 
     #[test]

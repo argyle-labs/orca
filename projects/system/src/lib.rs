@@ -141,6 +141,7 @@ pub mod plugin_sig;
 /// sole grants.
 pub mod privilege_tools;
 pub mod profile_tool;
+pub mod refusal_tools;
 pub mod release_targets;
 pub mod retention_tools;
 pub mod schedule_tools;

@@ -727,27 +727,33 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
         )
     };
     let mut req = req;
-    let mut decision = check(header_peer);
-    // The handler also takes the peer from a top-level body field (how
-    // MCP-stdio forwards), so only buffer the body when that could matter.
-    if !header_peer && matches!(decision, ToolRoleCheck::NotFound { .. }) {
+    let mut decision = refuse_unbound_if(unbound, &path, check(header_peer));
+    // Every refusal buffers under the same cap, so an oversize body draws the
+    // same 413 whether the tool is unknown or forbidden. The handler also takes
+    // the peer from a top-level body field (how MCP-stdio forwards), which can
+    // only turn an unknown name into a forwarded call.
+    if !header_peer && decision != ToolRoleCheck::Pass {
         let (parts, body) = req.into_parts();
         let Ok(bytes) = axum::body::to_bytes(body, TOOL_BODY_LIMIT).await else {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response();
         };
-        if body_names_peer(&bytes) {
-            decision = check(true);
+        if matches!(decision, ToolRoleCheck::NotFound { .. }) && body_names_peer(&bytes) {
+            decision = refuse_unbound_if(unbound, &path, check(true));
         }
         req = Request::from_parts(parts, Body::from(bytes));
-    }
-    if unbound {
-        decision = refuse_unbound(&path, decision);
     }
     match decision {
         ToolRoleCheck::Pass => next.run(req).await,
         ToolRoleCheck::Forbidden { tool, required } => (
             StatusCode::FORBIDDEN,
-            format!("tool '{tool}' requires role '{required}'"),
+            utils::refusal::deny(&tool, &format!("requires role '{required}'")),
+        )
+            .into_response(),
+        // Below admin, an unknown name is refused exactly like a forbidden one
+        // so a caller cannot enumerate which tools exist.
+        ToolRoleCheck::NotFound { tool } if below_admin(caller_role.as_deref()) => (
+            StatusCode::FORBIDDEN,
+            utils::refusal::deny(&tool, "unknown tool"),
         )
             .into_response(),
         // Same body the registry's own unknown-tool 404 returns.
@@ -831,6 +837,14 @@ pub(crate) fn check_tool_role(
     }
 }
 
+fn refuse_unbound_if(unbound: bool, path: &str, decision: ToolRoleCheck) -> ToolRoleCheck {
+    if unbound {
+        refuse_unbound(path, decision)
+    } else {
+        decision
+    }
+}
+
 /// A token with no bound user has no role a demotion could cap, so its stored
 /// role is never honoured for role-gated tools. The first-token bootstrap
 /// window authenticates as `AuthKind::Bootstrap`, not as an unbound token.
@@ -872,6 +886,10 @@ fn role_decision(
         tool: tool.to_string(),
         required,
     }
+}
+
+pub(crate) fn below_admin(caller_role: Option<&str>) -> bool {
+    !dispatch::tool_roles::authorize(caller_role.unwrap_or(""), false, "admin", false)
 }
 
 /// Role gate for the HTTP MCP endpoint (`/api/mcp`). That single route hides
@@ -1092,6 +1110,22 @@ mod tests {
     // (Next::new is private in 0.8) and without depending on the global
     // tool_roles map — we install our own keys and inspect what survived
     // first-call-wins.
+
+    #[test]
+    fn only_admin_may_set_refusal_detail() {
+        for role in ["viewer", "member"] {
+            assert!(!mcp_tool_role_allows(
+                "system.refusal_detail",
+                Some(role),
+                true
+            ));
+        }
+        assert!(mcp_tool_role_allows(
+            "system.refusal_detail",
+            Some("admin"),
+            false
+        ));
+    }
 
     #[test]
     fn check_tool_role_passes_non_tool_paths() {
@@ -1697,6 +1731,54 @@ mod tests {
                 axum::routing::get(|| async { (axum::http::StatusCode::OK, "ok") }),
             )
             .layer(axum::middleware::from_fn(log_requests))
+    }
+
+    async fn tool_role_response(tool: &str, body: Vec<u8>) -> (axum::http::StatusCode, String) {
+        let router = axum::Router::new()
+            .fallback(|| async { axum::http::StatusCode::OK })
+            .layer(axum::middleware::from_fn(require_tool_role))
+            .layer(axum::middleware::from_fn(
+                |mut req: Request, next: Next| async move {
+                    req.extensions_mut().insert(AuthIdentity {
+                        kind: AuthKind::Token {
+                            id: "t".into(),
+                            name: "t".into(),
+                            user_id: Some("u".into()),
+                        },
+                        role: "viewer".into(),
+                        can_mutate: false,
+                    });
+                    next.run(req).await
+                },
+            ));
+        let req = AxumReq::builder()
+            .method("POST")
+            .uri(format!("/api/v1/{tool}"))
+            .body(Body::from(body))
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let generic = text.split_once(": ").map_or(&*text, |(_, rest)| rest);
+        (status, generic.split(" (ref ").next().unwrap().to_string())
+    }
+
+    #[tokio::test]
+    async fn unknown_and_forbidden_tools_answer_alike_below_admin() {
+        for body in [b"{}".to_vec(), vec![b' '; TOOL_BODY_LIMIT + 1]] {
+            let forbidden = tool_role_response("system.refusal_detail", body.clone()).await;
+            let unknown = tool_role_response("nope_not_a_tool.x", body).await;
+            assert_eq!(forbidden, unknown);
+        }
+        assert_eq!(
+            tool_role_response("nope_not_a_tool.x", vec![b' '; TOOL_BODY_LIMIT + 1])
+                .await
+                .0,
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE
+        );
     }
 
     #[tokio::test]

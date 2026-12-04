@@ -58,12 +58,13 @@ mod tests {
     #[test]
     fn a_refusal_is_an_error() {
         set_core_privileged(&[crate::abi::TOOL_CALL.to_string()]);
-        let err = with_cap_sink(Box::new(|_, _| Err("requires role 'admin'".into())), || {
-            call_json("service.create", json!({}))
-        })
+        let err = with_cap_sink(
+            Box::new(|_, _| Err("service.create: permission denied (ref x)".into())),
+            || call_json("service.create", json!({})),
+        )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("requires role 'admin'"), "{err}");
+        assert!(err.contains("permission denied (ref x)"), "{err}");
     }
 
     #[test]

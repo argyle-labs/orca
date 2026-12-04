@@ -757,8 +757,9 @@ fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
         && let Some(required) = crate::tool_roles::known_role(name)
         && required != "any"
     {
-        return Err(contract::OrcaError::forbidden(format!(
-            "{name} requires role '{required}'; a token with no resolvable user has no role"
+        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+            name,
+            &format!("requires role '{required}'; a token with no resolvable user has no role"),
         ))
         .into());
     }
@@ -774,9 +775,12 @@ fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
     ) {
         return Ok(());
     }
-    Err(contract::OrcaError::forbidden(format!(
-        "{name} requires role '{required}'; caller '{}' has '{}'",
-        caller.username, caller.role
+    Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        name,
+        &format!(
+            "requires role '{required}'; caller '{}' has '{}'",
+            caller.username, caller.role
+        ),
     ))
     .into())
 }
@@ -2061,7 +2065,7 @@ mod tests {
         let err = dispatch(name, serde_json::json!({}), &member)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("requires role 'admin'"), "{err}");
+        assert!(err.to_string().contains("permission denied (ref "), "{err}");
         let admin = make_ctx().with_auth(caller("admin"));
         let err = dispatch(name, serde_json::json!({}), &admin)
             .await
@@ -2330,7 +2334,7 @@ mod tests {
         let err = dispatch(AWARE_PLUGIN_TOOL, json!({ "dryRun": true }), &member)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("requires role 'admin'"), "{err}");
+        assert!(err.to_string().contains("permission denied (ref "), "{err}");
         assert!(AWARE_SEEN.lock().unwrap().is_empty());
     }
 

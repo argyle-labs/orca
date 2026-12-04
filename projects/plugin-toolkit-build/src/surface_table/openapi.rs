@@ -4,8 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ::openapi::surface::{
-    ApiOp, ApiSurface, Auth, Base, EndpointBinding, FORMAT, OpBody, OpOutput, Param, ParamIn,
-    Policy, ResponseKind, ResponseRules, SurfaceKind,
+    ApiOp, ApiSurface, Base, FORMAT, OpBody, OpOutput, Param, ParamIn, Policy, ResponseKind,
+    SurfaceKind,
+};
+pub use ::openapi::surface::{
+    Auth as SurfaceAuth, AuthScheme, EndpointBinding, EndpointFields, ResponseRules,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
@@ -16,10 +19,34 @@ use crate::surface::openapi::{MarkerMap, check_marker_usage, is_write, markers_f
 const METHODS: &[&str] = &["get", "put", "post", "delete", "patch"];
 const BODY_PARAM: &str = "body";
 
+/// Build scripts need no import outside this module:
+///
+/// ```
+/// use plugin_toolkit_build::surface_table::openapi::{
+///     AuthScheme, EndpointBinding, EndpointFields, Options, ResponseRules, SurfaceAuth,
+/// };
+///
+/// let opts = Options {
+///     api_root: "/api".into(),
+///     auth: Some(SurfaceAuth {
+///         scheme: AuthScheme::Header,
+///         header: "Authorization".into(),
+///         template: "Bearer {}".into(),
+///         secret: "token".into(),
+///     }),
+///     response: ResponseRules::default(),
+///     endpoint: EndpointBinding {
+///         fields: EndpointFields::default(),
+///         ..EndpointBinding::default()
+///     },
+///     ..Options::default()
+/// };
+/// assert_eq!(opts.api_root, "/api");
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub api_root: String,
-    pub auth: Option<Auth>,
+    pub auth: Option<SurfaceAuth>,
     pub response: ResponseRules,
     pub endpoint: EndpointBinding,
     pub read_allowlist: Option<PathBuf>,
@@ -28,7 +55,7 @@ pub struct Options {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct GetLists {
+pub(crate) struct GetLists {
     pub allow: BTreeSet<String>,
     pub gated: BTreeSet<String>,
 }
@@ -56,7 +83,7 @@ pub fn generate(
     super::write(&table, out_dir)
 }
 
-pub fn parse_list(text: &str) -> BTreeSet<String> {
+pub(crate) fn parse_list(text: &str) -> BTreeSet<String> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -73,7 +100,7 @@ fn read_list(path: Option<&Path>) -> Result<BTreeSet<String>> {
     Ok(parse_list(&text))
 }
 
-pub fn build(
+pub(crate) fn build(
     raw: &str,
     surface: &str,
     opts: &Options,

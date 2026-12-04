@@ -73,6 +73,7 @@ derive     = { workspace = true }
 serde_json = { workspace = true }
 url        = { workspace = true, optional = true }
 sha2       = { workspace = true }
+tracing    = { workspace = true }
 tempfile   = { workspace = true }
 # ID generation (id module) — orca-owned `utils::id`, hides the UUID lib.
 uuid        = { workspace = true }
@@ -130,6 +131,7 @@ tokio    = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
 rcgen    = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

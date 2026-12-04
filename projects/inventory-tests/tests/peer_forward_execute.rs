@@ -105,7 +105,7 @@ async fn an_unauthorized_call_is_refused_locally_and_never_forwards() {
     )
     .await
     .expect_err("a member may not execute config.delete");
-    assert!(err.to_string().contains("requires role"), "{err}");
+    assert!(err.to_string().contains("permission denied (ref "), "{err}");
 
     let err = dispatch::dispatch(
         "config.delete",
@@ -114,7 +114,7 @@ async fn an_unauthorized_call_is_refused_locally_and_never_forwards() {
     )
     .await
     .expect_err("a member may not dry-run config.delete either");
-    assert!(err.to_string().contains("requires role"), "{err}");
+    assert!(err.to_string().contains("permission denied (ref "), "{err}");
 
     assert!(spy.calls.lock().unwrap().is_empty());
 }
@@ -316,6 +316,6 @@ async fn plugin_create_dry_run_is_admin_only() {
     .await
     .expect_err("a member may not plan plugin.create");
 
-    assert!(err.to_string().contains("requires role"), "{err}");
+    assert!(err.to_string().contains("permission denied (ref "), "{err}");
     assert!(spy.calls.lock().unwrap().is_empty());
 }

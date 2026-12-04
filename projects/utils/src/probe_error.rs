@@ -45,11 +45,11 @@ const PERMANENT_MARKERS: &[&str] = &[
     "forbidden",
     "permission denied",
     "not allowed",
-    // Authorization refusal from the mesh exec path. Measured live on bragi
-    // during the rc.4 roll: the gate burned its full 180s on
-    //   mesh/exec refused: tool 'system.update' requires role 'admin'
-    //   but no signed caller token was presented
-    // which no retry can fix. NOTE the collision hazard these avoid: a bare
+    // Authorization refusal from the mesh exec path, e.g.
+    //   mesh/exec refused: system.update: permission denied (ref <id>);
+    //   no signed caller token was presented
+    // which no retry can fix. "requires role" matches peers that still name the
+    // role in their refusal. NOTE the collision hazard these avoid: a bare
     // "refused" would also match "Connection refused", the canonical transient
     // restart error, and swallowing that would break the restart path this gate
     // exists to wait through. Match the authorization wording, never the verb.
@@ -146,17 +146,14 @@ mod tests {
         }
     }
 
-    /// Measured live on bragi during the `v0.2.1-rc.4` roll, 2026-09-25: the
-    /// gate burned its full 180s on this, because the first version of this
-    /// classifier had no marker for role/token refusal. An authorization
-    /// failure cannot succeed on retry.
+    /// A mesh/exec authorization refusal cannot succeed on retry.
     #[test]
-    fn the_real_bragi_role_refusal_is_permanent() {
+    fn a_mesh_exec_role_refusal_is_permanent() {
         assert_eq!(
             classify(
-                "peer returned error: internal error: mesh/exec refused: tool \
-                 'system.update' requires role 'admin' but no signed caller token \
-                 was presented"
+                "peer returned error: internal error: mesh/exec refused: \
+                 system.update: permission denied (ref 0190a8f0-0000-7000-8000-000000000000); \
+                 no signed caller token was presented"
             ),
             ProbeOutcome::Permanent
         );
@@ -169,7 +166,7 @@ mod tests {
     #[test]
     fn refused_discriminates_authorization_from_connection() {
         assert_eq!(
-            classify("mesh/exec refused: requires role 'admin'"),
+            classify("mesh/exec refused: system.update: permission denied (ref x)"),
             ProbeOutcome::Permanent
         );
         assert_eq!(
