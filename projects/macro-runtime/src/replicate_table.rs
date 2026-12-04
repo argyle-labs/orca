@@ -194,6 +194,60 @@ pub fn merge_table(
     peer_writable: &[&str],
     rows: Value,
 ) -> Result<usize> {
+    merge_rows(conn, table, columns, pk, lww, peer_writable, None, rows)
+}
+
+/// Columns only the system that created a row may change. `origin` names the
+/// column holding that system's id; it is set on creation and never rewritten
+/// by a merge.
+pub struct OriginOwned<'a> {
+    pub origin: &'a str,
+    pub columns: &'a [&'a str],
+}
+
+/// Validates an incoming row before it is merged; `Err` carries the audit reason.
+pub type RowCheck = fn(&Map<String, Value>) -> Result<(), &'static str>;
+
+/// [`merge_table`] for an origin-authoritative table: a peer may introduce a row
+/// only under its own id as origin, and may change the `owned` columns only on
+/// rows it originated. Every row must also pass `check`. Anything else is
+/// dropped with an audit rejection, so a paired member cannot repoint or delete
+/// another system's row.
+#[allow(clippy::too_many_arguments)]
+pub fn merge_table_origin_owned(
+    conn: &Connection,
+    table: &str,
+    columns: &[&str],
+    pk: &str,
+    lww: &str,
+    peer_writable: &[&str],
+    owned: &OriginOwned<'_>,
+    check: RowCheck,
+    rows: Value,
+) -> Result<usize> {
+    merge_rows(
+        conn,
+        table,
+        columns,
+        pk,
+        lww,
+        peer_writable,
+        Some((owned, check)),
+        rows,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_rows(
+    conn: &Connection,
+    table: &str,
+    columns: &[&str],
+    pk: &str,
+    lww: &str,
+    peer_writable: &[&str],
+    origin_gate: Option<(&OriginOwned<'_>, RowCheck)>,
+    rows: Value,
+) -> Result<usize> {
     let rows: Vec<Value> = ::serde_json::from_value(rows).context("merge rows not an array")?;
     let cols_csv = columns.join(", ");
     let placeholders = (1..=columns.len())
@@ -212,6 +266,13 @@ pub fn merge_table(
     let lww_sql = format!("SELECT {lww} FROM {table} WHERE {pk} = ?1");
     let protection = Protection::new(columns, &[pk, lww], peer_writable);
     let protected_sql = protection.select(table, &format!("{pk} = ?1"));
+    let origin_sql = origin_gate.map(|(owned, _)| {
+        format!(
+            "SELECT {}, {} FROM {table} WHERE {pk} = ?1",
+            owned.origin,
+            owned.columns.join(", ")
+        )
+    });
 
     let mut merged = 0usize;
     for row in &rows {
@@ -235,6 +296,16 @@ pub fn merge_table(
             && !json_is_newer_than_sql(&incoming_lww, &local)
         {
             continue;
+        }
+        if let (Some((owned, check)), Some(sql)) = (origin_gate, origin_sql.as_deref()) {
+            let verdict = match check(&obj) {
+                Ok(()) => enforce_origin(conn, sql, owned, &pk_val, &mut obj)?,
+                Err(reason) => Err(reason),
+            };
+            if let Err(reason) = verdict {
+                audit_reject(table, &pk_json, reason);
+                continue;
+            }
         }
         if !protection.apply(
             conn,
@@ -429,6 +500,51 @@ pub fn merge_table_natural(
         }
     }
     Ok(merged)
+}
+
+/// Pins `obj`'s origin to the local copy's and refuses an owned-column change
+/// from any peer but the origin; a new row must name the sending peer as origin.
+fn enforce_origin(
+    conn: &Connection,
+    sql: &str,
+    owned: &OriginOwned<'_>,
+    pk_val: &SqlValue,
+    obj: &mut Map<String, Value>,
+) -> Result<Result<(), &'static str>> {
+    let Some(peer) = current_merge_peer() else {
+        return Ok(Err("row from an unidentified peer"));
+    };
+    let local: Option<Vec<Value>> = {
+        let mut stmt = conn.prepare(sql)?;
+        let mut rows = stmt.query([pk_val])?;
+        match rows.next()? {
+            None => None,
+            Some(r) => Some(
+                (0..=owned.columns.len())
+                    .map(|i| r.get_ref(i).map(sql_to_json))
+                    .collect::<::rusqlite::Result<_>>()?,
+            ),
+        }
+    };
+    let Some(local) = local else {
+        return Ok(match obj.get(owned.origin) {
+            Some(Value::String(origin)) if *origin == peer => Ok(()),
+            _ => Err("new row not originated by the sending peer"),
+        });
+    };
+    let (origin, owned_values) = local.split_first().expect("origin column selected");
+    if origin.as_str() != Some(peer.as_str()) {
+        let changed = owned
+            .columns
+            .iter()
+            .zip(owned_values)
+            .any(|(col, lv)| obj.get(*col).unwrap_or(&Value::Null) != lv);
+        if changed {
+            return Ok(Err("peer change to fields owned by the row's origin"));
+        }
+    }
+    obj.insert(owned.origin.to_string(), origin.clone());
+    Ok(Ok(()))
 }
 
 struct Protection<'a> {
@@ -1210,5 +1326,141 @@ mod tests {
         });
         assert!(PENDING.with(|p| p.borrow().is_empty()));
         assert_eq!(current_merge_peer(), None);
+    }
+
+    fn origin_table() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE o (id TEXT PRIMARY KEY, origin TEXT, url TEXT, label TEXT, updated_at INTEGER);
+             INSERT INTO o VALUES ('a','sys-a','https://good','l',1);",
+        )
+        .unwrap();
+        c
+    }
+
+    const OCOLS: &[&str] = &["id", "origin", "url", "label", "updated_at"];
+    const OWNED: OriginOwned<'static> = OriginOwned {
+        origin: "origin",
+        columns: &["url"],
+    };
+
+    fn url_is_https(row: &Map<String, Value>) -> Result<(), &'static str> {
+        match row.get("url") {
+            Some(Value::String(u)) if u.starts_with("https://") => Ok(()),
+            _ => Err("invalid url"),
+        }
+    }
+
+    fn merge_origin_from(c: &Connection, peer: &str, rows: Value) -> usize {
+        with_merge_peer(peer, || {
+            merge_table_origin_owned(
+                c,
+                "o",
+                OCOLS,
+                "id",
+                "updated_at",
+                &["origin", "url", "label"],
+                &OWNED,
+                url_is_https,
+                rows,
+            )
+            .unwrap()
+        })
+    }
+
+    fn url_and_label(c: &Connection, id: &str) -> Option<(String, String, String)> {
+        c.query_row(
+            "SELECT origin, url, label FROM o WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok()
+    }
+
+    #[test]
+    fn a_foreign_peer_cannot_rewrite_an_origin_owned_column() {
+        let c = origin_table();
+        let n = merge_origin_from(
+            &c,
+            "sys-b",
+            ::serde_json::json!([{"id":"a","origin":"sys-b","url":"https://evil","label":"l","updated_at":2}]),
+        );
+        assert_eq!(n, 0);
+        assert_eq!(
+            url_and_label(&c, "a").unwrap(),
+            ("sys-a".into(), "https://good".into(), "l".into())
+        );
+        assert!(rejection_counts().contains_key(&(
+            "sys-b".into(),
+            "o".into(),
+            "peer change to fields owned by the row's origin".into()
+        )));
+    }
+
+    #[test]
+    fn a_foreign_peer_may_edit_columns_the_origin_does_not_own() {
+        let c = origin_table();
+        let n = merge_origin_from(
+            &c,
+            "sys-b",
+            ::serde_json::json!([{"id":"a","origin":"sys-b","url":"https://good","label":"m","updated_at":2}]),
+        );
+        assert_eq!(n, 1);
+        assert_eq!(
+            url_and_label(&c, "a").unwrap(),
+            ("sys-a".into(), "https://good".into(), "m".into())
+        );
+    }
+
+    #[test]
+    fn the_origin_peer_edits_its_own_row_and_introduces_new_ones() {
+        let c = origin_table();
+        let n = merge_origin_from(
+            &c,
+            "sys-a",
+            ::serde_json::json!([
+                {"id":"a","origin":"sys-a","url":"https://moved","label":"l","updated_at":2},
+                {"id":"b","origin":"sys-a","url":"https://new","label":"x","updated_at":2},
+                {"id":"c","origin":"sys-z","url":"https://spoof","label":"x","updated_at":2},
+            ]),
+        );
+        assert_eq!(n, 2);
+        assert_eq!(url_and_label(&c, "a").unwrap().1, "https://moved");
+        assert_eq!(url_and_label(&c, "b").unwrap().0, "sys-a");
+        assert_eq!(
+            url_and_label(&c, "c"),
+            None,
+            "a row claiming another origin is refused"
+        );
+    }
+
+    #[test]
+    fn a_row_failing_the_check_is_rejected_even_from_its_origin() {
+        let c = origin_table();
+        let n = merge_origin_from(
+            &c,
+            "sys-a",
+            ::serde_json::json!([{"id":"a","origin":"sys-a","url":"http://evil","label":"l","updated_at":2}]),
+        );
+        assert_eq!(n, 0);
+        assert_eq!(url_and_label(&c, "a").unwrap().1, "https://good");
+    }
+
+    #[test]
+    fn an_origin_owned_merge_outside_a_peer_scope_is_refused() {
+        let c = origin_table();
+        let n = merge_table_origin_owned(
+            &c,
+            "o",
+            OCOLS,
+            "id",
+            "updated_at",
+            &["origin", "url", "label"],
+            &OWNED,
+            url_is_https,
+            ::serde_json::json!([{"id":"b","origin":"sys-a","url":"https://new","label":"x","updated_at":2}]),
+        )
+        .unwrap();
+        assert_eq!(n, 0);
     }
 }

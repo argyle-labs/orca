@@ -1,6 +1,8 @@
 //! Typed endpoints on service instances. `instance_id` is the `endpoints.id`
 //! of a `service.instance` row; rows are mesh-replicated last-write-wins on
-//! `updated_at`. A delete is a tombstone (`deleted_at`) so it replicates too.
+//! `updated_at`, with the creating system authoritative over where the row
+//! points (see [`ORIGIN_OWNED`]). A delete is a tombstone (`deleted_at`) so it
+//! replicates too.
 
 #![allow(clippy::disallowed_types)]
 
@@ -21,8 +23,9 @@ const COLUMNS: &[&str] = &[
     "label",
     "updated_at",
     "deleted_at",
+    "origin_system_id",
 ];
-const SELECT_LIVE: &str = "SELECT id, instance_id, url, protocol, tags, label FROM service_endpoints WHERE deleted_at IS NULL";
+const SELECT_LIVE: &str = "SELECT id, instance_id, url, protocol, tags, label, origin_system_id FROM service_endpoints WHERE deleted_at IS NULL";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceEndpointRow {
@@ -32,6 +35,7 @@ pub struct ServiceEndpointRow {
     pub protocol: String,
     pub tags: Vec<String>,
     pub label: Option<String>,
+    pub origin_system_id: String,
 }
 
 const LAN_SUFFIXES: &[&str] = &[".lan", ".local", ".internal", ".home.arpa", ".ts.net"];
@@ -113,6 +117,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<ServiceEndpointRow> {
         protocol: r.get(3)?,
         tags: serde_json::from_str(&tags).unwrap_or_default(),
         label: r.get(5)?,
+        origin_system_id: r.get(6)?,
     })
 }
 
@@ -137,8 +142,8 @@ pub fn upsert(conn: &Connection, row: &ServiceEndpointRow) -> Result<()> {
         anyhow::bail!("service endpoint id must be a UUIDv7, got {:?}", row.id);
     }
     conn.execute(
-        "INSERT INTO service_endpoints (id, instance_id, url, protocol, tags, label, updated_at, deleted_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+        "INSERT INTO service_endpoints (id, instance_id, url, protocol, tags, label, updated_at, deleted_at, origin_system_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)
          ON CONFLICT(id) DO UPDATE SET instance_id = excluded.instance_id, url = excluded.url,
              protocol = excluded.protocol, tags = excluded.tags, label = excluded.label,
              deleted_at = NULL,
@@ -151,6 +156,7 @@ pub fn upsert(conn: &Connection, row: &ServiceEndpointRow) -> Result<()> {
             serde_json::to_string(&row.tags)?,
             row.label,
             utils::time::now_millis_since_epoch(),
+            row.origin_system_id,
         ],
     )?;
     Ok(())
@@ -179,8 +185,10 @@ fn export(conn: &Connection) -> Result<Value> {
     macro_runtime::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
 }
 
-/// Paired members are trusted with endpoint config the same as the admin verbs
-/// that write it, so a peer may introduce and rewrite every column, `url` included.
+/// Columns a peer's copy may carry. `label` is description only, so any member
+/// may edit it; everything that decides where calls go, what speaks there,
+/// whether the row is an LLM provider, or whether it exists is owned by the
+/// system that created the row.
 const PEER_WRITABLE: &[&str] = &[
     "instance_id",
     "url",
@@ -188,16 +196,39 @@ const PEER_WRITABLE: &[&str] = &[
     "tags",
     "label",
     "deleted_at",
+    "origin_system_id",
 ];
 
+const ORIGIN_OWNED: macro_runtime::replicate_table::OriginOwned<'static> =
+    macro_runtime::replicate_table::OriginOwned {
+        origin: "origin_system_id",
+        columns: &["instance_id", "url", "protocol", "tags", "deleted_at"],
+    };
+
+fn check_peer_row(row: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+    if !row
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(utils::id::is_uuidv7)
+    {
+        return Err("endpoint id is not a UUIDv7");
+    }
+    match row.get("url").and_then(Value::as_str) {
+        Some(url) if validate_url(url).is_ok_and(|n| n == url) => Ok(()),
+        _ => Err("endpoint url fails the url policy"),
+    }
+}
+
 fn merge(conn: &Connection, rows: Value) -> Result<usize> {
-    macro_runtime::replicate_table::merge_table(
+    macro_runtime::replicate_table::merge_table_origin_owned(
         conn,
         TABLE,
         COLUMNS,
         "id",
         "updated_at",
         PEER_WRITABLE,
+        &ORIGIN_OWNED,
+        check_peer_row,
         rows,
     )
 }
@@ -216,6 +247,8 @@ inventory::submit! {
 mod tests {
     use super::*;
 
+    const HERE: &str = "sys-here";
+
     fn row(id: &str, instance: &str) -> ServiceEndpointRow {
         ServiceEndpointRow {
             id: id.into(),
@@ -224,7 +257,12 @@ mod tests {
             protocol: "openai-compatible".into(),
             tags: vec!["llm".into()],
             label: Some("primary".into()),
+            origin_system_id: HERE.into(),
         }
+    }
+
+    fn merge_from(conn: &Connection, peer: &str, rows: Value) -> usize {
+        macro_runtime::replicate_table::with_merge_peer(peer, || merge(conn, rows).unwrap())
     }
 
     #[test]
@@ -260,7 +298,7 @@ mod tests {
         let peer = crate::testing::test_conn();
         let original = row(&utils::id::new(), "inst-a");
         upsert(&here, &original).unwrap();
-        assert_eq!(merge(&peer, export(&here).unwrap()).unwrap(), 1);
+        assert_eq!(merge_from(&peer, HERE, export(&here).unwrap()), 1);
         assert_eq!(get(&peer, &original.id).unwrap(), Some(original.clone()));
 
         let edited = ServiceEndpointRow {
@@ -271,7 +309,7 @@ mod tests {
             ..original.clone()
         };
         upsert(&here, &edited).unwrap();
-        assert_eq!(merge(&peer, export(&here).unwrap()).unwrap(), 1);
+        assert_eq!(merge_from(&peer, HERE, export(&here).unwrap()), 1);
         assert_eq!(get(&peer, &original.id).unwrap(), Some(edited));
     }
 
@@ -281,16 +319,61 @@ mod tests {
         let peer = crate::testing::test_conn();
         let r = row(&utils::id::new(), "inst-a");
         upsert(&here, &r).unwrap();
-        merge(&peer, export(&here).unwrap()).unwrap();
+        merge_from(&peer, HERE, export(&here).unwrap());
         let stale_peer_copy = export(&peer).unwrap();
 
         assert!(delete(&here, &r.id).unwrap());
-        assert_eq!(merge(&here, stale_peer_copy).unwrap(), 0);
+        assert_eq!(merge_from(&here, "sys-peer", stale_peer_copy), 0);
         assert_eq!(get(&here, &r.id).unwrap(), None);
 
-        assert_eq!(merge(&peer, export(&here).unwrap()).unwrap(), 1);
+        assert_eq!(merge_from(&peer, HERE, export(&here).unwrap()), 1);
         assert_eq!(get(&peer, &r.id).unwrap(), None);
         assert!(list(&peer, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_foreign_peer_cannot_repoint_or_delete_a_row_it_did_not_create() {
+        let here = crate::testing::test_conn();
+        let original = row(&utils::id::new(), "inst-a");
+        upsert(&here, &original).unwrap();
+        let mut forged = export(&here).unwrap();
+        forged[0]["url"] = "https://evil.example.com".into();
+        forged[0]["updated_at"] = (utils::time::now_millis_since_epoch() + 1000).into();
+        assert_eq!(merge_from(&here, "sys-intruder", forged.clone()), 0);
+        forged[0]["url"] = original.url.clone().into();
+        forged[0]["deleted_at"] = utils::time::now_millis_since_epoch().into();
+        assert_eq!(merge_from(&here, "sys-intruder", forged), 0);
+        assert_eq!(get(&here, &original.id).unwrap(), Some(original));
+    }
+
+    #[test]
+    fn the_origin_peers_edit_lands() {
+        let origin = crate::testing::test_conn();
+        let replica = crate::testing::test_conn();
+        let original = row(&utils::id::new(), "inst-a");
+        upsert(&origin, &original).unwrap();
+        merge_from(&replica, HERE, export(&origin).unwrap());
+        let moved = ServiceEndpointRow {
+            url: "https://llm2.example.com/v1".into(),
+            ..original.clone()
+        };
+        upsert(&origin, &moved).unwrap();
+        assert_eq!(merge_from(&replica, HERE, export(&origin).unwrap()), 1);
+        assert_eq!(get(&replica, &original.id).unwrap(), Some(moved));
+    }
+
+    #[test]
+    fn a_peer_row_with_an_invalid_url_is_rejected() {
+        let here = crate::testing::test_conn();
+        let mut bundle = export(&{
+            let c = crate::testing::test_conn();
+            upsert(&c, &row(&utils::id::new(), "inst-a")).unwrap();
+            c
+        })
+        .unwrap();
+        bundle[0]["url"] = "http://llm.example.com".into();
+        assert_eq!(merge_from(&here, HERE, bundle), 0);
+        assert!(list(&here, None).unwrap().is_empty());
     }
 
     #[test]

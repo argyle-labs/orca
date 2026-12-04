@@ -29,6 +29,8 @@ pub struct Endpoint {
     pub tags: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The system that created the endpoint; only it can repoint or delete it fleet-wide.
+    pub origin_system_id: String,
 }
 
 impl From<ServiceEndpointRow> for Endpoint {
@@ -40,6 +42,7 @@ impl From<ServiceEndpointRow> for Endpoint {
             protocol: r.protocol,
             tags: r.tags.into_iter().collect(),
             label: r.label,
+            origin_system_id: r.origin_system_id,
         }
     }
 }
@@ -53,6 +56,7 @@ impl From<&Endpoint> for ServiceEndpointRow {
             protocol: e.protocol.clone(),
             tags: e.tags.iter().cloned().collect(),
             label: e.label.clone(),
+            origin_system_id: e.origin_system_id.clone(),
         }
     }
 }
@@ -171,6 +175,9 @@ pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
         protocol: validate_protocol(new.protocol)?,
         tags: validate_tags(new.tags)?,
         label: validate_label(new.label),
+        origin_system_id: crate::host_identity::try_machine_id()
+            .unwrap_or_default()
+            .to_string(),
     };
     store::upsert(conn, &(&ep).into())?;
     Ok(ep)
