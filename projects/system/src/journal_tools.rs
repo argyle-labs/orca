@@ -9,12 +9,17 @@ use derive::orca_tool;
 use plugin_toolkit::process::{Command, Output};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 const JOURNALCTL: &str = "journalctl";
 const DEFAULT_LINES: usize = 200;
 pub const MAX_LINES: usize = 1_000;
 const MAX_FILTER_LEN: usize = 256;
 const MAX_TIME_LEN: usize = 64;
+pub const MAX_MESSAGE_BYTES: usize = 8 * 1024;
+pub const MAX_STDOUT_BYTES: usize = MAX_LINES * (MAX_MESSAGE_BYTES + 4 * 1024);
+const JOURNALCTL_BUDGET: Duration = Duration::from_secs(10);
+const UNREADABLE: &str = "the system journal is not readable by orca on this host";
 
 #[derive(
     clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
@@ -195,8 +200,30 @@ fn message_text(message: Option<ExportMessage>) -> String {
     }
 }
 
+pub fn truncate_message(mut text: String) -> String {
+    if text.len() > MAX_MESSAGE_BYTES {
+        let mut end = MAX_MESSAGE_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+pub fn capped_stdout(stdout: &[u8]) -> &[u8] {
+    if stdout.len() <= MAX_STDOUT_BYTES {
+        return stdout;
+    }
+    let head = &stdout[..MAX_STDOUT_BYTES];
+    match head.iter().rposition(|&b| b == b'\n') {
+        Some(last) => &head[..last],
+        None => &[],
+    }
+}
+
 pub fn parse_export(stdout: &[u8], cap: usize) -> Vec<JournalEntry> {
-    let entries: Vec<JournalEntry> = String::from_utf8_lossy(stdout)
+    let entries: Vec<JournalEntry> = String::from_utf8_lossy(capped_stdout(stdout))
         .lines()
         .filter_map(|line| serde_json::from_str::<ExportRecord>(line).ok())
         .map(|record| JournalEntry {
@@ -207,7 +234,7 @@ pub fn parse_export(stdout: &[u8], cap: usize) -> Vec<JournalEntry> {
             priority: record.priority.as_deref().and_then(Priority::from_level),
             unit: record.unit,
             identifier: record.identifier,
-            message: utils::scrub::redact_text(&message_text(record.message)),
+            message: utils::scrub::redact_text(&truncate_message(message_text(record.message))),
         })
         .collect();
     let over = entries.len().saturating_sub(cap);
@@ -215,31 +242,45 @@ pub fn parse_export(stdout: &[u8], cap: usize) -> Vec<JournalEntry> {
 }
 
 fn into_output(output: Output, cap: usize) -> anyhow::Result<JournalReadOutput> {
-    let stderr = utils::scrub::redact_text(String::from_utf8_lossy(&output.stderr).trim());
+    let stderr = String::from_utf8_lossy(&output.stderr);
     let entries = parse_export(&output.stdout, cap);
-    if !output.status.success
-        && entries.is_empty()
-        && !stderr.is_empty()
-        && !stderr.contains("No entries")
-    {
-        anyhow::bail!("journalctl (exit {:?}): {stderr}", output.status.code);
+    let no_matches = stderr.trim().is_empty() || stderr.contains("No entries");
+    if !output.status.success && entries.is_empty() && !no_matches {
+        let denied = [
+            "ermission denied",
+            "Access denied",
+            "No journal files were opened",
+        ]
+        .iter()
+        .any(|needle| stderr.contains(needle));
+        if denied {
+            anyhow::bail!(UNREADABLE);
+        }
+        anyhow::bail!("journalctl failed (exit {:?})", output.status.code);
     }
-    Ok(JournalReadOutput {
-        entries,
-        notice: (!stderr.is_empty()).then_some(stderr),
-    })
+    let notice = stderr
+        .lines()
+        .find(|line| line.starts_with("Hint:"))
+        .map(|hint| utils::scrub::redact_text(&truncate_message(hint.to_string())));
+    Ok(JournalReadOutput { entries, notice })
 }
 
 pub async fn read(args: &JournalReadArgs) -> anyhow::Result<JournalReadOutput> {
     let argv = journalctl_args(args)?;
-    let output = Command::new(JOURNALCTL).args(argv).output().await?;
+    let Some(output) = Command::new(JOURNALCTL)
+        .args(argv)
+        .output_within(JOURNALCTL_BUDGET)
+        .await?
+    else {
+        anyhow::bail!("journalctl did not finish within {JOURNALCTL_BUDGET:?}");
+    };
     into_output(output, lines_cap(args.lines))
 }
 
 /// Read this host's systemd journal (or a peer's via `--peer`), filtered by
 /// unit, time window, priority, and a message pattern. Returns at most 1000
 /// entries, oldest first, with secrets redacted.
-#[orca_tool(domain = "system.journal", verb = "read", role = "read")]
+#[orca_tool(domain = "system.journal", verb = "read", role = "admin")]
 async fn system_journal_read(
     args: JournalReadArgs,
     _ctx: &contract::ToolCtx,
@@ -264,8 +305,65 @@ mod tests {
     }
 
     #[test]
-    fn journal_read_requires_the_read_role() {
-        assert_eq!(dispatch::required_role("system.journal.read"), Some("read"));
+    fn journal_read_requires_the_admin_role() {
+        assert_eq!(
+            dispatch::required_role("system.journal.read"),
+            Some("admin")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_caller_is_refused_without_naming_the_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
+            anthropic_api_key: None,
+            lmstudio_url: String::new(),
+            ollama_url: String::new(),
+            default_model: contract::config::Model::LMStudio {
+                id: String::new(),
+                url: String::new(),
+            },
+            app_dir: dir.path().to_path_buf(),
+            memory_root: dir.path().to_path_buf(),
+            db_path: dir.path().join("ctx.db"),
+            ports: Default::default(),
+        }))
+        .with_auth(contract::CallerIdentity {
+            user_id: "u".into(),
+            username: "u".into(),
+            role: "read".into(),
+            can_mutate: false,
+        });
+        let err = dispatch::dispatch("system.journal.read", serde_json::json!({}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("permission denied"), "{err}");
+        assert!(!err.contains("admin"), "{err}");
+    }
+
+    #[test]
+    fn long_messages_are_cut_before_redaction() {
+        let long = format!("password=hunter2 {}", "é".repeat(MAX_MESSAGE_BYTES));
+        let stdout = serde_json::to_string(&serde_json::json!({
+            "__REALTIME_TIMESTAMP": "1",
+            "MESSAGE": long,
+        }))
+        .unwrap();
+        let entries = parse_export(stdout.as_bytes(), MAX_LINES);
+        assert!(!entries[0].message.contains("hunter2"));
+        assert!(entries[0].message.len() <= MAX_MESSAGE_BYTES);
+        assert_eq!(truncate_message("short".into()), "short");
+    }
+
+    #[test]
+    fn captured_stdout_is_capped_on_a_line_boundary() {
+        let line = format!("{}\n", "x".repeat(1024));
+        let big = line.repeat(MAX_STDOUT_BYTES / line.len() + 10);
+        let capped = capped_stdout(big.as_bytes());
+        assert!(capped.len() <= MAX_STDOUT_BYTES);
+        assert!(capped.ends_with(b"x"));
+        assert_eq!(capped_stdout(b"small"), b"small");
     }
 
     #[test]
@@ -383,13 +481,21 @@ mod tests {
 
     #[test]
     fn a_failed_run_is_an_error_but_no_matches_is_empty() {
-        assert!(
-            into_output(
-                exited(1, "", "Failed to open journal: permission denied"),
-                10
-            )
-            .is_err()
-        );
+        let denied = into_output(
+            exited(
+                1,
+                "",
+                "Failed to open /var/log/journal/abc: Permission denied",
+            ),
+            10,
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(denied, UNREADABLE);
+        let other = into_output(exited(2, "", "Failed to parse /etc/x"), 10)
+            .unwrap_err()
+            .to_string();
+        assert!(!other.contains("/etc/x"), "{other}");
         let empty = into_output(exited(1, "", ""), 10).unwrap();
         assert!(empty.entries.is_empty());
         assert!(empty.notice.is_none());
