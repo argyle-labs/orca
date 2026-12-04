@@ -39,26 +39,46 @@ impl Routes {
     /// `specs` (`[ip:]host_port:container_port[/proto]`, or a bare container
     /// port) with every bind address made explicit. A spec that names an
     /// address keeps it once [`check_publish`] accepts it; one that does not is
-    /// bound to this set's LAN address, never to every interface.
+    /// bound to this set's LAN address, never to every interface. Every
+    /// non-loopback address must be one of `host_addresses`, the target host's
+    /// own interface addresses.
     ///
     /// The `lan_v4` route's port pins the host port of the PRIMARY (first)
     /// spec only. Every other spec keeps its own host port, and a bare
     /// container port gets a runtime-chosen one.
-    pub fn bind_publishes(&self, specs: &[String]) -> Result<Vec<String>, PublishError> {
+    pub fn bind_publishes(
+        &self,
+        specs: &[String],
+        host_addresses: &Routes,
+    ) -> Result<Vec<String>, PublishError> {
+        let own = addresses(host_addresses);
         specs
             .iter()
             .enumerate()
-            .map(|(i, spec)| self.bind_publish(spec, i == 0))
+            .map(|(i, spec)| self.bind_publish(spec, i == 0, &own))
             .collect()
     }
 
-    fn bind_publish(&self, spec: &str, primary: bool) -> Result<String, PublishError> {
+    fn bind_publish(
+        &self,
+        spec: &str,
+        primary: bool,
+        own: &[IpAddr],
+    ) -> Result<String, PublishError> {
         let parts = parse_publish(spec)?;
-        if parts.ip.is_some() {
+        let owned = |ip: IpAddr| {
+            let ip = ip.to_canonical();
+            (ip.is_loopback() || own.contains(&ip))
+                .then_some(ip)
+                .ok_or(PublishError::NotOwnAddress(ip))
+        };
+        if let Some(ip) = parts.ip {
             check_publish(spec)?;
+            owned(ip)?;
             return Ok(spec.trim().to_string());
         }
         let (ip, route_port) = self.lan_bind()?;
+        owned(ip)?;
         let pinned = route_port
             .filter(|_| primary && parts.container.width() == 0)
             .map(PortSpan::single);
@@ -83,8 +103,41 @@ impl Routes {
 /// Where a published port may bind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishScope {
+    /// RFC 1918 or IPv6 ULA, outside the overlay ranges.
     Lan,
+    /// CGNAT `100.64.0.0/10` or the Tailscale ULA /48 ([`TAILSCALE_ULA`]).
+    Overlay,
     Loopback,
+}
+
+/// The first three segments of Tailscale's ULA /48.
+pub const TAILSCALE_ULA: [u16; 3] = [0xfd7a, 0x115c, 0xa1e0];
+
+/// The scope `ip` belongs to, or `None` for an address no publish may use
+/// (public, link-local, unspecified, multicast, broadcast).
+pub fn scope_of(ip: IpAddr) -> Option<PublishScope> {
+    let ip = ip.to_canonical();
+    if ip.is_loopback() {
+        return Some(PublishScope::Loopback);
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            if a == 100 && (b & 0xc0) == 64 {
+                Some(PublishScope::Overlay)
+            } else {
+                v4.is_private().then_some(PublishScope::Lan)
+            }
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            if seg[..3] == TAILSCALE_ULA {
+                Some(PublishScope::Overlay)
+            } else {
+                ((seg[0] & 0xfe00) == 0xfc00).then_some(PublishScope::Lan)
+            }
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -103,6 +156,12 @@ pub enum PublishError {
     NotLoopback(IpAddr),
     #[error("refusing to publish on `{0}`: a LAN bind needs a private address")]
     NotPrivate(IpAddr),
+    #[error("refusing to publish on overlay address `{0}` without an explicit overlay scope")]
+    OverlayNotRequested(IpAddr),
+    #[error("refusing to publish on `{0}`: an overlay scope needs a CGNAT or Tailscale address")]
+    NotOverlay(IpAddr),
+    #[error("refusing to publish on `{0}`: it is not an address of the target host")]
+    NotOwnAddress(IpAddr),
     #[error("`{0}` is not a publish spec (`[ip:]host_port:container_port[/proto]`)")]
     Malformed(String),
     #[error("refusing to publish `{0}`: it names no bind address, so it binds every interface")]
@@ -119,23 +178,17 @@ pub fn publish_bind(ip: IpAddr, scope: PublishScope) -> Result<IpAddr, PublishEr
     if ip.is_multicast() || broadcast {
         return Err(PublishError::NotUnicast(ip));
     }
-    match (scope, ip.is_loopback()) {
-        (PublishScope::Lan, true) => Err(PublishError::LoopbackNotRequested(ip)),
-        (PublishScope::Loopback, false) => Err(PublishError::NotLoopback(ip)),
-        (PublishScope::Lan, false) if !is_private_lan(ip) => Err(PublishError::NotPrivate(ip)),
-        _ => Ok(ip),
-    }
-}
-
-/// RFC 1918, CGNAT `100.64.0.0/10`, or IPv6 ULA `fc00::/7`. Link-local is
-/// excluded: it is not a stable LAN address.
-fn is_private_lan(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            v4.is_private() || (a == 100 && (b & 0xc0) == 64)
+    match (scope, scope_of(ip)) {
+        (want, Some(have)) if want == have => Ok(ip),
+        (PublishScope::Loopback, _) => Err(PublishError::NotLoopback(ip)),
+        (PublishScope::Overlay, _) => Err(PublishError::NotOverlay(ip)),
+        (PublishScope::Lan, Some(PublishScope::Loopback)) => {
+            Err(PublishError::LoopbackNotRequested(ip))
         }
-        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+        (PublishScope::Lan, Some(PublishScope::Overlay)) => {
+            Err(PublishError::OverlayNotRequested(ip))
+        }
+        (PublishScope::Lan, _) => Err(PublishError::NotPrivate(ip)),
     }
 }
 
@@ -228,18 +281,23 @@ fn parse_publish(spec: &str) -> Result<PublishParts, PublishError> {
 }
 
 /// Accept `spec` only when it names its bind address and that address passes
-/// [`publish_bind`]: a loopback address is its own explicit request for
-/// loopback scope; anything else must be a private LAN address.
+/// [`publish_bind`]. Naming a loopback or overlay address literally is the
+/// explicit request for that scope; anything else must be a private LAN
+/// address.
 pub fn check_publish(spec: &str) -> Result<(), PublishError> {
     let ip = parse_publish(spec)?
         .ip
         .ok_or_else(|| PublishError::Unbound(spec.trim().to_string()))?;
-    let scope = if ip.to_canonical().is_loopback() {
-        PublishScope::Loopback
-    } else {
-        PublishScope::Lan
-    };
-    publish_bind(ip, scope).map(|_| ())
+    publish_bind(ip, scope_of(ip).unwrap_or(PublishScope::Lan)).map(|_| ())
+}
+
+/// The parseable IP addresses among `routes`' values.
+fn addresses(routes: &Routes) -> Vec<IpAddr> {
+    routes
+        .iter()
+        .filter_map(|r| r.value.trim_matches(['[', ']']).parse::<IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
+        .collect()
 }
 
 /// True when `host_ip` is an unspecified address (`0.0.0.0`, `::`), which binds
@@ -349,8 +407,14 @@ mod tests {
 
     #[test]
     fn bind_publishes_makes_the_lan_address_explicit() {
+        let own = lan("lan_v4", "10.0.0.15", None);
         let bind = |routes: &Routes, specs: &[&str]| {
-            routes.bind_publishes(&specs.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+            let mut host = own.clone();
+            host.push(Route::new("lan_v6", "http", "fd00::15", None));
+            routes.bind_publishes(
+                &specs.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                &host,
+            )
         };
         let routes = lan("lan_v4", "10.0.0.15", None);
         assert_eq!(
@@ -388,7 +452,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(
-            routes.bind_publishes(&specs).unwrap(),
+            routes.bind_publishes(&specs, &routes).unwrap(),
             vec![
                 "10.0.0.15:18096:8096",
                 "10.0.0.15:8920:8920",
@@ -397,7 +461,7 @@ mod tests {
         );
         let bare: Vec<String> = vec!["8096".into()];
         assert_eq!(
-            routes.bind_publishes(&bare).unwrap(),
+            routes.bind_publishes(&bare, &routes).unwrap(),
             vec!["10.0.0.15:18096:8096"]
         );
     }
@@ -407,7 +471,7 @@ mod tests {
         let routes = lan("lan_v4", "10.0.0.15", None);
         assert_eq!(
             routes
-                .bind_publish("6881-6889:6881-6889/udp", true)
+                .bind_publish("6881-6889:6881-6889/udp", true, &addresses(&routes))
                 .unwrap(),
             "10.0.0.15:6881-6889:6881-6889/udp"
         );
@@ -464,8 +528,6 @@ mod tests {
             v4(10, 0, 0, 15),
             v4(172, 16, 0, 15),
             v4(192, 168, 0, 15),
-            v4(100, 64, 0, 15),
-            v4(100, 127, 0, 15),
             "fd00::15".parse().unwrap(),
             "fc00::15".parse().unwrap(),
         ];
@@ -489,6 +551,67 @@ mod tests {
         }
         let mapped: IpAddr = "::ffff:10.0.0.15".parse().unwrap();
         assert!(publish_bind(mapped, PublishScope::Lan).is_ok());
+    }
+
+    #[test]
+    fn overlay_addresses_need_their_own_scope() {
+        let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
+        let overlay = [
+            v4(100, 64, 0, 15),
+            v4(100, 127, 0, 15),
+            IpAddr::V6(std::net::Ipv6Addr::new(
+                TAILSCALE_ULA[0],
+                TAILSCALE_ULA[1],
+                TAILSCALE_ULA[2],
+                0,
+                0,
+                0,
+                0,
+                0x15,
+            )),
+        ];
+        for ip in overlay {
+            assert_eq!(scope_of(ip), Some(PublishScope::Overlay), "{ip}");
+            assert_eq!(
+                publish_bind(ip, PublishScope::Lan),
+                Err(PublishError::OverlayNotRequested(ip)),
+                "{ip}"
+            );
+            assert_eq!(publish_bind(ip, PublishScope::Overlay), Ok(ip));
+        }
+        let lan_ip = v4(10, 0, 0, 15);
+        assert_eq!(
+            publish_bind(lan_ip, PublishScope::Overlay),
+            Err(PublishError::NotOverlay(lan_ip))
+        );
+        assert_eq!(
+            lan("lan_v4", "100.64.0.15", None).publish_spec(80),
+            Err(PublishError::OverlayNotRequested(v4(100, 64, 0, 15)))
+        );
+        assert!(check_publish("100.64.0.15:80:80").is_ok());
+    }
+
+    #[test]
+    fn the_bind_address_must_belong_to_the_target_host() {
+        let routes = lan("lan_v4", "10.0.0.15", None);
+        let elsewhere = lan("lan_v4", "10.0.0.16", None);
+        let specs = |s: &str| vec![s.to_string()];
+        let ip: IpAddr = "10.0.0.15".parse().unwrap();
+        assert_eq!(
+            routes.bind_publishes(&specs("80:80"), &elsewhere),
+            Err(PublishError::NotOwnAddress(ip))
+        );
+        assert_eq!(
+            routes.bind_publishes(&specs("10.0.0.15:80:80"), &Routes::new()),
+            Err(PublishError::NotOwnAddress(ip))
+        );
+        assert_eq!(
+            routes
+                .bind_publishes(&specs("127.0.0.1:80:80"), &Routes::new())
+                .unwrap(),
+            specs("127.0.0.1:80:80")
+        );
+        assert!(routes.bind_publishes(&specs("80:80"), &routes).is_ok());
     }
 
     #[test]

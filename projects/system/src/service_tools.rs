@@ -216,6 +216,28 @@ pub struct ServiceCreateArgs {
     pub target_id: Option<utils::id::Id>,
 }
 
+/// `host`'s own addresses as the mesh cache knows them: this system's
+/// `host_addressing` rows, or a peer's `mesh_peer_addresses` rows. Empty when
+/// `host` is not a mesh member.
+fn host_addresses(host: &str) -> anyhow::Result<Routes> {
+    let Some(member) = crate::mesh::fleet_update::fleet_targets()?
+        .into_iter()
+        .find(|t| same_host(&t.host, host))
+    else {
+        return Ok(Routes::new());
+    };
+    db::pool::with_pooled_or_open(|conn| {
+        if member.is_local {
+            Ok(db::host_addressing::list_host_addressing(conn)?
+                .into_iter()
+                .map(|r| Route::learned(r.kind, r.value, r.source, r.last_seen_at))
+                .collect())
+        } else {
+            db::host_addressing::list_peer_addresses(conn, &member.peer_id)
+        }
+    })
+}
+
 fn same_host(a: &str, b: &str) -> bool {
     deploy_target::normalize_host(a) == deploy_target::normalize_host(b)
 }
@@ -317,7 +339,6 @@ async fn service_create(
                 let runtime = parse_runtime(&runtime_str)?;
                 let reach = ep.reach()?;
                 let mut spec = backend.workload_spec(runtime, &ep.instance, &reach).await?;
-                spec.ports = reach.bind_publishes(&spec.ports)?;
 
                 let target = select_deploy_target(
                     deploy_target::entries(),
@@ -325,6 +346,7 @@ async fn service_create(
                     &ep.host,
                     runtime,
                 )?;
+                spec.ports = reach.bind_publishes(&spec.ports, &host_addresses(target.host())?)?;
                 spec.validate_for_target(&target.data_roots())?;
                 let key = deploy_target::target_key(&target.id());
                 let launched =
