@@ -94,13 +94,16 @@ PUSHED
   fi
 }
 
-# Run a hook with the pushed ref lines replayed on stdin; exits with its
-# status if it fails (`|| status=$?` keeps `set -e` from masking it).
+# Run a command with the pushed ref lines replayed on stdin; exits with its
+# status if it fails (`|| status=$?` keeps `set -e` from masking it). Stdin
+# comes from a file, not a pipe: under pipefail a hook that never reads stdin
+# would SIGPIPE the writer and block the push.
 replay_to() {
-  hook="$1"
-  shift
+  stdin_file="$(mktemp "${TMPDIR:-/tmp}/prepush-stdin.XXXXXX")"
+  printf '%s' "$stdin_buf" >"$stdin_file"
   status=0
-  printf '%s' "$stdin_buf" | "$hook" "$@" || status=$?
+  "$@" <"$stdin_file" || status=$?
+  rm -f "$stdin_file"
   if [ "$status" -ne 0 ]; then exit "$status"; fi
 }
 
