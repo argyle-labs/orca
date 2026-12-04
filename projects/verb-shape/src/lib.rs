@@ -32,5 +32,18 @@ pub fn is_read_shaped(verb: &str) -> bool {
             | "serve_release"
             | "render"
             | "get"
+            | "inspect"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_is_read_shaped() {
+        assert!(is_read_shaped("inspect"));
+        assert!(is_read_shaped("system.power.inspect"));
+        assert!(!is_read_shaped("update"));
+    }
 }
