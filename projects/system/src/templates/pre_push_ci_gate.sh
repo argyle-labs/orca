@@ -197,8 +197,8 @@ PUSHED
       repo_hook="$(mktemp "${TMPDIR:-/tmp}/prepush-repo-hook.XXXXXX")"
       trap 'rm -f "$repo_hook"' EXIT
       git show "$hook_sha:.githooks/pre-push" >"$repo_hook"
-      chmod +x "$repo_hook"
-      replay_to "$repo_hook" "$@"
+      # Via bash, not exec: $TMPDIR may be mounted noexec.
+      replay_to bash "$repo_hook" "$@"
       chain_local_hook "$@"
       exit 0
     fi
