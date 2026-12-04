@@ -82,10 +82,22 @@ impl LeaseStore {
         self.snapshot().covers(path)
     }
 
-    pub(crate) fn hold_unleased(&self, path: &Path) -> Option<LeaseFreeze> {
-        let lock = std::fs::File::create(self.file(LEASES_LOCK_FILE).ok()?).ok()?;
-        lock.lock_shared().ok()?;
-        (!self.snapshot().covers(path)).then_some(LeaseFreeze { _lock: lock })
+    pub(crate) fn hold_unleased(&self, path: &Path) -> anyhow::Result<Hold> {
+        let lock_path = self.file(LEASES_LOCK_FILE)?;
+        let lock = std::fs::File::create(&lock_path)
+            .and_then(|lock| lock.lock_shared().map(|()| lock))
+            .map_err(|e| anyhow::anyhow!("lease lock unusable: {}: {e}", lock_path.display()))?;
+        let now = now_unix()?;
+        Ok(
+            match self
+                .load()?
+                .into_iter()
+                .find(|l| !l.expired(now) && l.overlaps(path))
+            {
+                Some(lease) => Hold::LeasedBy(lease.holder),
+                None => Hold::Unleased(LeaseFreeze { _lock: lock }),
+            },
+        )
     }
 
     pub(crate) fn expired(&self) -> anyhow::Result<Vec<Lease>> {
@@ -171,6 +183,11 @@ impl LeaseSnapshot {
 /// lives, so a path found unleased stays unleased until it is dropped.
 pub(crate) struct LeaseFreeze {
     _lock: std::fs::File,
+}
+
+pub(crate) enum Hold {
+    Unleased(LeaseFreeze),
+    LeasedBy(String),
 }
 
 /// A lease on a janitor root or anything above it would switch the janitor off.
@@ -331,6 +348,7 @@ mod tests {
         assert!(store.grant(dir.path(), "job", 60, 60).is_err());
         assert!(store.remove_expired().is_err());
         assert!(store.expired().is_err());
+        assert!(store.hold_unleased(dir.path()).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"not json");
     }
 
@@ -339,14 +357,16 @@ mod tests {
         let (_state, store) = own_store();
         let dir = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(dir.path()).unwrap();
-        let freeze = store.hold_unleased(&path).unwrap();
+        let Ok(Hold::Unleased(freeze)) = store.hold_unleased(&path) else {
+            panic!("an unleased path is held");
+        };
         let writer = std::fs::File::create(store.file(LEASES_LOCK_FILE).unwrap()).unwrap();
         assert!(writer.try_lock().is_err());
         drop(freeze);
         writer.try_lock().unwrap();
         writer.unlock().unwrap();
         let lease = store.grant(&path, "job", 60, 60).unwrap();
-        assert!(store.hold_unleased(&path).is_none());
+        assert!(matches!(store.hold_unleased(&path), Ok(Hold::LeasedBy(h)) if h == "job"));
         store.release(lease.id).unwrap();
     }
 

@@ -997,7 +997,7 @@ mod fd_remove {
     use rustix::io::Errno;
     use rustix::path::Arg;
 
-    use crate::storage_lease::LeaseFreeze;
+    use crate::storage_lease::{Hold, LeaseFreeze};
 
     use super::{
         EvictionOutcome, FileId, LOCK_FILES, LOCK_PROBE_DEPTH, RemoveResult, TOMBSTONE_PREFIX,
@@ -1180,7 +1180,7 @@ mod fd_remove {
         name: &OsStr,
         unit_id: FileId,
         used_after: u64,
-        hold_unleased: impl Fn() -> Option<LeaseFreeze>,
+        hold_unleased: impl Fn() -> anyhow::Result<Hold>,
     ) -> RemoveResult {
         let mut freed = 0;
         remove_unit_inner(
@@ -1202,7 +1202,7 @@ mod fd_remove {
         name: &OsStr,
         unit_id: FileId,
         used_after: u64,
-        hold_unleased: impl Fn() -> Option<LeaseFreeze>,
+        hold_unleased: impl Fn() -> anyhow::Result<Hold>,
         freed: &mut u64,
     ) -> Step {
         let rfd = open_dir(CWD, root).map_err(|_| refuse("root is no longer a real directory"))?;
@@ -1220,13 +1220,15 @@ mod fd_remove {
         }
         let mut guards = Vec::new();
         lock_dir(&rfd, &mut guards)?;
-        let hold_unleased = || {
-            hold_unleased().ok_or_else(|| {
-                (
+        let hold_unleased = || -> Result<LeaseFreeze, (EvictionOutcome, String)> {
+            match hold_unleased() {
+                Ok(Hold::Unleased(freeze)) => Ok(freeze),
+                Ok(Hold::LeasedBy(holder)) => Err((
                     EvictionOutcome::SkippedLocked,
-                    "a storage lease holds it".to_string(),
-                )
-            })
+                    format!("leased by {holder}"),
+                )),
+                Err(e) => Err((EvictionOutcome::SkippedLocked, e.to_string())),
+            }
         };
         if !is_dir(&st) {
             let _no_new_leases = hold_unleased()?;
@@ -2859,20 +2861,27 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_unit_that_cannot_be_held_unleased_is_kept() {
+    fn a_unit_that_cannot_be_held_unleased_is_kept_and_says_why() {
         let (_d, base) = tmp_base();
         let unit = base.join("unit");
         write(&unit.join("a"), 1024);
-        let refused = fd_remove::remove_unit(
-            &base,
-            id_of(&base).unwrap(),
-            std::ffi::OsStr::new("unit"),
-            id_of(&unit).unwrap(),
-            u64::MAX,
-            || None,
-        )
-        .unwrap_err();
-        assert_eq!(refused.0, EvictionOutcome::SkippedLocked);
+        let refusal = |hold: fn() -> anyhow::Result<crate::storage_lease::Hold>| {
+            fd_remove::remove_unit(
+                &base,
+                id_of(&base).unwrap(),
+                std::ffi::OsStr::new("unit"),
+                id_of(&unit).unwrap(),
+                u64::MAX,
+                hold,
+            )
+            .unwrap_err()
+        };
+        let leased = refusal(|| Ok(crate::storage_lease::Hold::LeasedBy("job".into())));
+        assert_eq!(leased.0, EvictionOutcome::SkippedLocked);
+        assert_eq!(leased.1, "leased by job");
+        let unreadable = refusal(|| Err(anyhow::anyhow!("lease file unreadable: /s/leases.json")));
+        assert_eq!(unreadable.0, EvictionOutcome::SkippedLocked);
+        assert_eq!(unreadable.1, "lease file unreadable: /s/leases.json");
         assert!(unit.join("a").exists());
     }
 
