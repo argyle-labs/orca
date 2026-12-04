@@ -2821,10 +2821,9 @@ async fn propose(out: &StorageQuotaEnforceOutput) {
             .map(|d| d.reclaimed_bytes)
             .sum::<u64>();
     let body = utils::scrub::scrub_line(&format!(
-        "Storage janitor on {host} proposes removing {} item(s), about {} MiB; nothing was deleted. Apply with storage.quota.enforce, or set autoApply on the policy.\n{}",
+        "Storage janitor on {host} proposes removing {} item(s), freeing about {} MiB; nothing was deleted. Review with `storage.quota.enforce --dry-run`, apply with `storage.quota.enforce`.",
         items.len(),
         reclaimable / 1_048_576,
-        items.join("\n")
     ))
     .into_owned();
     let event = Event::new(
