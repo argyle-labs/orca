@@ -118,6 +118,18 @@ pub fn reorder(peer_id: &str, targets: &mut [String]) {
     targets.sort_by_key(|addr| rank(&g, peer_id, addr, now));
 }
 
+/// The address this host most recently reached `peer_id` on, if within the TTL.
+pub fn last_reached(peer_id: &str) -> Option<String> {
+    let now = now_ms();
+    let g = cache().lock().expect("route_health poisoned");
+    g.iter()
+        .filter(|((p, _), r)| p == peer_id && r.consecutive_failures == 0)
+        .filter_map(|((_, addr), r)| r.last_success_ms.map(|t| (t, addr)))
+        .filter(|(t, _)| now.saturating_sub(*t) <= TTL_MS)
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, addr)| addr.clone())
+}
+
 /// A route that has been failing long enough to warrant an operator alert.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaleRoute {
@@ -495,6 +507,18 @@ mod tests {
         }
         assert_eq!(known_down(p, std::slice::from_ref(&addr)), None);
         assert_eq!(known_down(p, &[]), None);
+    }
+
+    #[test]
+    fn last_reached_is_the_latest_working_address() {
+        let peer = "last-reached-peer";
+        assert_eq!(last_reached(peer), None);
+        record_success(peer, "10.0.0.9");
+        record_failure(peer, "10.0.0.9");
+        assert_eq!(last_reached(peer), None);
+        record_success(peer, "10.0.0.8");
+        assert_eq!(last_reached(peer).as_deref(), Some("10.0.0.8"));
+        forget_peer(peer);
     }
 
     #[test]
