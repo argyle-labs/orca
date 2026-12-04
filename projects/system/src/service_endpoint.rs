@@ -663,6 +663,34 @@ mod tests {
     }
 
     #[test]
+    fn a_corrupt_instance_row_does_not_hide_its_siblings() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
+            endpoint_db::insert(&instance("vllm/broken", "", true)).unwrap();
+            endpoint_db::insert(&instance("lmstudio/old", "", true)).unwrap();
+            conn.execute(
+                "UPDATE endpoints SET config = '{not json' WHERE name = 'vllm/broken'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE endpoints SET config = '{\"host\": 5, \"runtime\": \"docker\"}' WHERE name = 'lmstudio/old'",
+                [],
+            )
+            .unwrap();
+
+            let names: Vec<String> = instances().unwrap().into_iter().map(|i| i.name).collect();
+            assert_eq!(names, vec!["lmstudio/old", "ollama/main"]);
+            let retyped = endpoint_db::get("lmstudio/old").unwrap().unwrap();
+            assert_eq!(
+                (retyped.host.as_str(), retyped.runtime.as_str()),
+                ("", "docker")
+            );
+            assert!(endpoint_db::get("vllm/broken").is_err());
+        });
+    }
+
+    #[test]
     fn endpoints_of_a_vanished_instance_are_not_listed() {
         with_db(|conn| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
