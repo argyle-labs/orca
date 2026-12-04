@@ -90,12 +90,57 @@ async fn containers_on(
     peer: &str,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Vec<crate::Container>> {
+    Ok(every_page_on(peer, ctx).await?.rows)
+}
+
+/// Pages asked of one system before its answer is marked truncated.
+pub const MAX_PAGES_PER_SYSTEM: usize = 50;
+
+/// One system's containers, every page of them unless `truncated`.
+#[derive(Debug, Default)]
+pub struct SystemContainers {
+    pub rows: Vec<crate::Container>,
+    /// True when the system still had pages after [`MAX_PAGES_PER_SYSTEM`].
+    pub truncated: bool,
+}
+
+async fn every_page_on(peer: &str, ctx: &contract::ToolCtx) -> anyhow::Result<SystemContainers> {
+    let mut rows = Vec::new();
+    let mut cursor = None;
+    for _ in 0..MAX_PAGES_PER_SYSTEM {
+        let page = page_on(peer, cursor.take(), ctx).await?;
+        rows.extend(page.containers);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => {
+                return Ok(SystemContainers {
+                    rows,
+                    truncated: false,
+                });
+            }
+        }
+    }
+    Ok(SystemContainers {
+        rows,
+        truncated: true,
+    })
+}
+
+async fn page_on(
+    peer: &str,
+    cursor: Option<String>,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<crate::ContainersListOutput> {
     let svc = ctx.service::<Arc<dyn contract::RemoteExec>>()?;
     // Ask for every container, not just running ones: a stopped container is
     // still owned by its host, and `container.detail --view logs` on a stopped
     // one is a common thing to want.
     #[allow(clippy::disallowed_types)]
-    let args = serde_json::json!({ "all": true });
+    let args = serde_json::json!({
+        "all": true,
+        "limit": contract::paging::MAX_LIMIT,
+        "cursor": cursor,
+    });
     let value = tokio::time::timeout(
         Duration::from_secs(OWNER_SEARCH_TIMEOUT_SECS),
         svc.exec(
@@ -109,8 +154,7 @@ async fn containers_on(
     .await
     .map_err(|_| anyhow::anyhow!("did not answer within {OWNER_SEARCH_TIMEOUT_SECS}s"))??;
     #[allow(clippy::disallowed_types)]
-    let out: crate::ContainersListOutput = serde_json::from_value(value)?;
-    Ok(out.containers)
+    Ok(serde_json::from_value(value)?)
 }
 
 /// Classify a completed search. Pure, so every outcome — including the two
@@ -271,8 +315,8 @@ pub async fn all_systems(ctx: &contract::ToolCtx) -> Vec<(String, String)> {
 /// Ask one system for its containers. Public so `container.list` can fan out
 /// over the same bounded, decoded call the owner search uses — one path, so a
 /// fan-out and a search can never disagree about what a system reported.
-pub async fn list_on(peer: &str, ctx: &contract::ToolCtx) -> anyhow::Result<Vec<crate::Container>> {
-    containers_on(peer, ctx).await
+pub async fn list_on(peer: &str, ctx: &contract::ToolCtx) -> anyhow::Result<SystemContainers> {
+    every_page_on(peer, ctx).await
 }
 
 #[cfg(test)]

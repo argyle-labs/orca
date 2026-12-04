@@ -372,6 +372,10 @@ pub struct ContainersListOutput {
     /// list on a fan-out means every system answered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub system_errors: Vec<String>,
+    /// True when some system's answer was capped, so the fleet view is
+    /// incomplete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// One adapter's `list()` failure, recorded alongside the successful rows
@@ -453,62 +457,75 @@ async fn list_every_system(
     args: ContainersListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainersListOutput> {
-    let local_args = ContainersListArgs {
-        system: None,
-        all_systems: None,
-        // Page the merged set, not each system's slice.
-        limit: None,
-        cursor: None,
-        ..args
-    };
-    let local = list_locally(ContainersListArgs { ..local_args }).await?;
-    let (local, rows, system_errors) = gather_every_system(local, ctx).await;
-
+    let fleet = gather_every_system(&args, ctx).await?;
     let page = contract::paging::Page::from_slice(
-        rows,
+        fleet.rows,
         &contract::paging::PageParams {
             limit: args.limit,
             cursor: args.cursor,
         },
     );
     Ok(ContainersListOutput {
+        runtimes: fleet.runtimes,
         containers: page.items,
+        adapter_errors: fleet.adapter_errors,
         next_cursor: page.next_cursor,
         total: page.total,
-        system_errors,
-        ..local
+        system_errors: fleet.system_errors,
+        truncated: fleet.truncated,
     })
 }
 
-/// Merge `local` with every other system's containers, unpaged and sorted by
-/// `(host, name)`, plus one error per system that could not be asked.
+/// Every system's containers, unpaged.
+struct Fleet {
+    runtimes: Vec<String>,
+    /// Sorted by `(host, name)`.
+    rows: Vec<Container>,
+    adapter_errors: Vec<AdapterListError>,
+    /// One per system that could not be asked, sorted.
+    system_errors: Vec<String>,
+    /// True when some system's answer was capped.
+    truncated: bool,
+}
+
+/// This system's containers (filtered by `args.runtime` / `args.all`) merged
+/// with every other system's, each system read to its last page.
 async fn gather_every_system(
-    mut local: ContainersListOutput,
+    args: &ContainersListArgs,
     ctx: &contract::ToolCtx,
-) -> (ContainersListOutput, Vec<Container>, Vec<String>) {
+) -> anyhow::Result<Fleet> {
+    let (runtimes, mut rows, adapter_errors) = collect_locally(args).await?;
     let systems = owner::all_systems(ctx).await;
     let mut set = tokio::task::JoinSet::new();
     for (id, name) in systems.into_iter().filter(|(id, _)| !id.is_empty()) {
         let ctx = ctx.clone();
         set.spawn(async move {
-            match owner::list_on(&id, &ctx).await {
-                Ok(rows) => Ok(rows),
-                Err(e) => Err(format!("{name}: {e:#}")),
-            }
+            owner::list_on(&id, &ctx)
+                .await
+                .map_err(|e| format!("{name}: {e:#}"))
         });
     }
-    let mut rows = std::mem::take(&mut local.containers);
     let mut system_errors = Vec::new();
+    let mut truncated = false;
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok(Ok(mut got)) => rows.append(&mut got),
+            Ok(Ok(mut got)) => {
+                truncated |= got.truncated;
+                rows.append(&mut got.rows);
+            }
             Ok(Err(why)) => system_errors.push(why),
             Err(e) => system_errors.push(format!("fan-out task failed: {e}")),
         }
     }
     system_errors.sort();
     rows.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.name.cmp(&b.name)));
-    (local, rows, system_errors)
+    Ok(Fleet {
+        runtimes,
+        rows,
+        adapter_errors,
+        system_errors,
+        truncated,
+    })
 }
 
 // ── Tool: container.publish.audit ──────────────────────────────────────────
@@ -543,6 +560,9 @@ pub struct ContainerPublishAuditOutput {
     /// Systems that could not be asked; their ports are unaudited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub system_errors: Vec<String>,
+    /// True when some system's answer was capped, so ports went unaudited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 fn wildcard_publishes(containers: &[Container]) -> Vec<WildcardPublish> {
@@ -579,19 +599,13 @@ async fn container_publish_audit(
     _args: ContainerPublishAuditArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainerPublishAuditOutput> {
-    let (runtimes, rows, adapter_errors) = collect_locally(&ContainersListArgs::default()).await?;
-    let local = ContainersListOutput {
-        runtimes,
-        containers: rows,
-        adapter_errors,
-        ..Default::default()
-    };
-    let (local, rows, system_errors) = gather_every_system(local, ctx).await;
+    let fleet = gather_every_system(&ContainersListArgs::default(), ctx).await?;
     Ok(ContainerPublishAuditOutput {
-        findings: wildcard_publishes(&rows),
-        containers_checked: rows.len(),
-        adapter_errors: local.adapter_errors,
-        system_errors,
+        findings: wildcard_publishes(&fleet.rows),
+        containers_checked: fleet.rows.len(),
+        adapter_errors: fleet.adapter_errors,
+        truncated: fleet.truncated,
+        system_errors: fleet.system_errors,
     })
 }
 
@@ -611,6 +625,7 @@ async fn list_locally(args: ContainersListArgs) -> anyhow::Result<ContainersList
         next_cursor: page.next_cursor,
         total: page.total,
         system_errors: Vec::new(),
+        truncated: false,
     })
 }
 
@@ -975,6 +990,82 @@ mod tests {
             .map(|f| f.host_port)
             .collect();
         assert_eq!(flagged, vec![1, 2, 3]);
+    }
+
+    struct Paged {
+        endless: bool,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for Paged {
+        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
+            Ok(vec![contract::PeerRef {
+                id: "peer-a".into(),
+                name: "alpha".into(),
+                is_local: false,
+            }])
+        }
+
+        #[allow(clippy::disallowed_types)]
+        async fn exec(
+            &self,
+            _peer: &str,
+            _tool: &str,
+            args: serde_json::Value,
+            _caller: Option<contract::CallerIdentity>,
+            _correlation_id: Option<String>,
+        ) -> anyhow::Result<serde_json::Value> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let first = args["cursor"].is_null();
+            let out = super::ContainersListOutput {
+                containers: vec![published(&[("0.0.0.0", if first { 1 } else { 2 })])],
+                next_cursor: (first || self.endless).then(|| "next".to_string()),
+                ..Default::default()
+            };
+            Ok(serde_json::to_value(out)?)
+        }
+    }
+
+    fn paged_ctx(endless: bool) -> (std::sync::Arc<Paged>, contract::ToolCtx) {
+        let remote = std::sync::Arc::new(Paged {
+            endless,
+            calls: Default::default(),
+        });
+        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
+            contract::config::Config::load().unwrap(),
+        ));
+        ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(remote.clone());
+        (remote, ctx)
+    }
+
+    #[tokio::test]
+    async fn the_publish_audit_reads_every_page_of_every_system() {
+        let (remote, ctx) = paged_ctx(false);
+        let out = super::container_publish_audit(Default::default(), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(remote.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(!out.truncated);
+        let ports: Vec<u16> = out.findings.iter().map(|f| f.host_port).collect();
+        assert_eq!(ports, vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_system_that_never_stops_paging_is_marked_truncated() {
+        let (remote, ctx) = paged_ctx(true);
+        let out = super::container_publish_audit(Default::default(), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            remote.calls.load(std::sync::atomic::Ordering::SeqCst),
+            super::owner::MAX_PAGES_PER_SYSTEM
+        );
+        assert!(out.truncated);
+        let listed = super::list_every_system(Default::default(), &ctx)
+            .await
+            .unwrap();
+        assert!(listed.truncated);
     }
 
     struct Recording(std::sync::Mutex<Vec<Option<String>>>);
