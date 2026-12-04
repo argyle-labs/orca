@@ -82,6 +82,8 @@ impl LeaseStore {
         change: impl FnOnce(&mut Vec<Lease>) -> anyhow::Result<R>,
     ) -> anyhow::Result<R> {
         let lock = std::fs::File::create(self.file(LEASES_LOCK_FILE)?)?;
+        // Waiting cannot deadlock: a writer holds no other lock, and an
+        // eviction's shared hold is released after one rename or unlink.
         lock.lock()?;
         let mut leases = self.load()?;
         let result = change(&mut leases)?;
