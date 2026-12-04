@@ -1,17 +1,23 @@
 //! Authorization refusals. A caller never learns which role, grant, or
-//! allowlist entry would have succeeded, nor its own role: unless an admin has
-//! turned on refusal detail, the returned text is a generic denial plus an
-//! opaque correlation id, and the specifics go only to the `audit` tracing
-//! target under that same id.
+//! allowlist entry would have succeeded, nor its own role: unless this is a
+//! development build and an admin has turned on refusal detail, the returned
+//! text is a generic denial plus an opaque correlation id, and the specifics
+//! go only to the `audit` tracing target under that same id.
 //!
 //! The generic text keeps "permission denied" so `probe_error` still classifies
 //! it as permanent, distinct from transport errors.
 
-/// Whether refusals carry detail: only when the admin-set `refusal_detail`
-/// flag file reads `on`. Missing or any other content means off; daemon mode,
-/// env vars, and the build version never enable it.
+/// Whether refusals carry detail: only in a development build, and only when
+/// the admin-set `refusal_detail` flag file reads `on`. The build profile is
+/// compiled into the binary, so daemon mode and env vars cannot fake it.
 pub fn detail_enabled() -> bool {
-    persisted_detail()
+    development_build() && persisted_detail()
+}
+
+/// Debug-profile builds only: a release-mode local dev override or tarball
+/// build is production.
+pub fn development_build() -> bool {
+    cfg!(debug_assertions)
 }
 
 #[cfg(feature = "state")]
@@ -114,7 +120,8 @@ pub fn reason(subject: &str, detail: &str) -> String {
 }
 
 fn render(detailed: bool, subject: &str, detail: &str) -> String {
-    let id = crate::id::new();
+    // Random rather than time-ordered, so the id leaks nothing of the server clock.
+    let id = uuid::Uuid::new_v4().to_string();
     tracing::warn!(target: "audit", correlation_id = %id, subject, detail, "authorization refused");
     if detailed {
         format!("permission denied: {detail} (ref {id})")
@@ -123,13 +130,35 @@ fn render(detailed: bool, subject: &str, detail: &str) -> String {
     }
 }
 
+/// Audit records carry refusal detail, so only an admin may read them. A
+/// journal or syslog prefix before the JSON record is tolerated.
+pub fn is_audit_record(line: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Target<'a> {
+        #[serde(borrow)]
+        target: Option<std::borrow::Cow<'a, str>>,
+    }
+    let Some(json) = line.find('{').map(|start| &line[start..]) else {
+        return false;
+    };
+    json.contains("audit")
+        && serde_json::from_str::<Target>(json).is_ok_and(|t| t.target.as_deref() == Some("audit"))
+}
+
+/// `logs` with every audit record removed.
+pub fn without_audit_records(logs: &str) -> String {
+    logs.split_inclusive('\n')
+        .filter(|line| !is_audit_record(line))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[cfg(feature = "state")]
     #[test]
-    fn only_the_admin_flag_enables_detail() {
+    fn only_the_admin_flag_in_a_development_build_enables_detail() {
         let dir = tempfile::tempdir().unwrap();
         // SAFETY: nextest runs each test in its own process.
         unsafe {
@@ -138,28 +167,24 @@ mod tests {
         }
         flag_cache::invalidate();
         assert!(!detail_enabled(), "no flag must mean no detail");
-        crate::state::write(&crate::state::DaemonState {
-            daemon_pid: 1,
-            active_pid: 1,
-            port: 1,
-            mode: crate::state::DaemonMode::Dev,
-            binary: String::new(),
-            version: "9.9.9-dev+test".into(),
-            started_at: crate::time::Timestamp::now(),
-        })
-        .unwrap();
-        assert!(!detail_enabled(), "dev mode alone must not enable detail");
+        std::fs::create_dir_all(detail_flag_path().parent().unwrap()).unwrap();
         std::fs::write(detail_flag_path(), "yes").unwrap();
         assert!(!detail_enabled(), "unparseable flag must mean off");
         set_detail(true).unwrap();
-        assert!(detail_enabled());
-        assert!(reason("t", DETAIL).contains(DETAIL));
+        assert_eq!(detail_enabled(), development_build());
+        assert_eq!(reason("t", DETAIL).contains(DETAIL), development_build());
         set_detail(false).unwrap();
         assert!(!detail_enabled());
         unsafe {
             std::env::remove_var("ORCA_DEV");
             std::env::remove_var("ORCA_HOME");
         }
+    }
+
+    #[test]
+    fn a_release_profile_build_is_production_whatever_its_version() {
+        crate::build_info::set_version("9.9.9-dev+test");
+        assert_eq!(development_build(), cfg!(debug_assertions));
     }
 
     #[cfg(feature = "state")]
@@ -182,6 +207,21 @@ mod tests {
         assert!(!flag_cache::enabled_at(&path));
     }
 
+    #[test]
+    fn audit_records_are_recognized_by_target_behind_any_prefix() {
+        let record =
+            r#"{"level":"WARN","target":"audit","fields":{"detail":"requires role 'admin'"}}"#;
+        assert!(is_audit_record(record));
+        assert!(is_audit_record(&format!("Dec 03 host orca[1]: {record}")));
+        assert!(!is_audit_record(
+            r#"{"level":"INFO","target":"system","fields":{"message":"audit done"}}"#
+        ));
+        assert!(!is_audit_record("plain audit text"));
+        let logs = format!("a\n{record}\nb\n");
+        assert_eq!(without_audit_records(&logs), "a\nb\n");
+        assert_eq!(without_audit_records("no newline"), "no newline");
+    }
+
     const DETAIL: &str = "requires role 'admin'; caller 'op' has 'user'";
 
     fn deny_with(dev: bool, detail: &str) -> String {
@@ -195,7 +235,11 @@ mod tests {
             assert!(!msg.contains(leak), "{msg}");
         }
         let id = msg.rsplit("(ref ").next().unwrap().trim_end_matches(')');
-        assert!(crate::id::is_valid(id), "{msg}");
+        assert_eq!(
+            uuid::Uuid::parse_str(id).map(|u| u.get_version_num()).ok(),
+            Some(4),
+            "{msg}"
+        );
         assert_eq!(
             crate::probe_error::classify(&msg),
             crate::probe_error::ProbeOutcome::Permanent

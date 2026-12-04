@@ -21,13 +21,17 @@ pub struct RefusalDetailOutput {
 }
 
 /// Read or set whether refusals on this host include their reason. Off by
-/// default; the reason always goes to the audit log.
+/// default and only possible in a development build; the reason always goes
+/// to the audit log.
 #[orca_tool(domain = "system", verb = "refusal_detail", role = "admin")]
 async fn system_refusal_detail(
     args: RefusalDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<RefusalDetailOutput> {
     if let Some(enabled) = args.enabled {
+        if enabled && !utils::refusal::development_build() {
+            anyhow::bail!("refusal detail is only available in development builds");
+        }
         utils::refusal::set_detail(enabled)?;
     }
     Ok(RefusalDetailOutput {

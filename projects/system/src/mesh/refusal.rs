@@ -28,6 +28,24 @@ macro_rules! refuse_unless {
     };
 }
 
+/// An authorization refusal: the peer sees only the generic denial, `detail`
+/// goes to the audit log.
+pub(crate) fn denial(subject: &str, detail: &str) -> PeerRefusal {
+    PeerRefusal(utils::refusal::deny(subject, detail))
+}
+
+macro_rules! deny_unless {
+    ($cond:expr, $subject:expr, $($arg:tt)*) => {
+        if !$cond {
+            return Err(anyhow::Error::new($crate::mesh::refusal::denial(
+                $subject,
+                &format!($($arg)*),
+            )));
+        }
+    };
+}
+
+pub(crate) use deny_unless;
 pub(crate) use refuse;
 pub(crate) use refuse_unless;
 
