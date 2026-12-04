@@ -35,6 +35,12 @@ impl MemberEndpoint {
             .parse::<uuid::Uuid>()
             .context("the system id is not a UUID")?
             .to_string();
+        anyhow::ensure!(
+            path.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/_.-".contains(c))
+                && !path.contains(".."),
+            "the path may hold only letters, digits, `/`, `_`, `.` and `-`, and no `..`"
+        );
         Ok(Self {
             system_id,
             port: port.parse().context("the port is not a number")?,
