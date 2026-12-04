@@ -45,13 +45,25 @@ const ORCA_ERROR_ENVELOPE: &str = "orca_error";
 
 /// A failed backend op as its wire `Value`: the enveloped [`OrcaError`] when
 /// the chain holds one, so the far side can rebuild its kind, else the text.
+/// The anyhow context wrapped around the `OrcaError` rides in its `context`.
 #[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
 pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
-    e.chain()
-        .find_map(|c| c.downcast_ref::<OrcaError>())
-        .and_then(|oe| serde_json::to_value(oe).ok())
-        .map(|oe| serde_json::json!({ ORCA_ERROR_ENVELOPE: oe }))
-        .unwrap_or_else(|| serde_json::Value::String(format!("{e:#}")))
+    let mut outer = Vec::new();
+    for cause in e.chain() {
+        let Some(oe) = cause.downcast_ref::<OrcaError>() else {
+            outer.push(cause.to_string());
+            continue;
+        };
+        let Ok(mut wire) = serde_json::to_value(oe) else {
+            break;
+        };
+        if !outer.is_empty() {
+            outer.extend(oe.context.clone());
+            wire["context"] = serde_json::Value::String(outer.join(": "));
+        }
+        return serde_json::json!({ ORCA_ERROR_ENVELOPE: wire });
+    }
+    serde_json::Value::String(format!("{e:#}"))
 }
 
 /// The [`OrcaError`] a backend op's error `Value` carries, if it carries one,

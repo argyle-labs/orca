@@ -2519,6 +2519,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dispatch_op_keeps_the_context_around_a_typed_invoke_error() {
+        let call = InvokeCall {
+            args: VerbArgs::List(ListArgs::default()),
+        };
+        let err = dispatch_op(
+            &RefusingProvider,
+            INVOKE_OP,
+            serde_json::to_value(&call).unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err["orca_error"]["context"], "docker exec");
+        assert_eq!(err["orca_error"]["kind"], "forbidden");
+    }
+
+    #[tokio::test]
     async fn dispatch_op_encodes_an_untyped_invoke_error_as_text() {
         let call = InvokeCall {
             args: VerbArgs::List(ListArgs::default()),
