@@ -476,6 +476,9 @@ async fn list_every_system(
     })
 }
 
+/// Systems asked at once during a fleet fan-out.
+const FAN_OUT_CONCURRENCY: usize = 8;
+
 /// Every system's containers, unpaged.
 struct Fleet {
     runtimes: Vec<String>,
@@ -496,10 +499,16 @@ async fn gather_every_system(
 ) -> anyhow::Result<Fleet> {
     let (runtimes, mut rows, adapter_errors) = collect_locally(args).await?;
     let systems = owner::all_systems(ctx).await;
+    let permits = Arc::new(tokio::sync::Semaphore::new(FAN_OUT_CONCURRENCY));
     let mut set = tokio::task::JoinSet::new();
     for (id, name) in systems.into_iter().filter(|(id, _)| !id.is_empty()) {
         let ctx = ctx.clone();
+        let permits = permits.clone();
         set.spawn(async move {
+            let _permit = permits
+                .acquire_owned()
+                .await
+                .map_err(|e| format!("{name}: {e}"))?;
             owner::list_on(&id, &ctx)
                 .await
                 .map_err(|e| format!("{name}: {e:#}"))
@@ -532,7 +541,14 @@ async fn gather_every_system(
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ContainerPublishAuditArgs {}
+pub struct ContainerPublishAuditArgs {
+    /// Max findings to return this page (clamped to [1, 200]; default 50).
+    #[arg(long)]
+    pub limit: Option<u32>,
+    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
+    #[arg(long)]
+    pub cursor: Option<String>,
+}
 
 /// How a flagged port is exposed.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -563,7 +579,11 @@ pub struct PublishFinding {
 #[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainerPublishAuditOutput {
+    /// One page of findings, wildcard and unknown binds together.
     pub findings: Vec<PublishFinding>,
+    /// Opaque cursor for the next page of findings, or absent on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     /// Ports confirmed bound to every interface.
     pub wildcard_count: usize,
     /// Ports whose bind address the runtime did not report.
@@ -620,16 +640,28 @@ fn exposed_publishes(containers: &[Container]) -> Vec<PublishFinding> {
     crate = ::macro_runtime
 )]
 async fn container_publish_audit(
-    _args: ContainerPublishAuditArgs,
+    args: ContainerPublishAuditArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainerPublishAuditOutput> {
     let fleet = gather_every_system(&ContainersListArgs::default(), ctx).await?;
     let findings = exposed_publishes(&fleet.rows);
     let count = |kind| findings.iter().filter(|f| f.exposure == kind).count();
-    Ok(ContainerPublishAuditOutput {
-        wildcard_count: count(PublishExposure::Wildcard),
-        bind_unknown_count: count(PublishExposure::BindUnknown),
+    let (wildcard_count, bind_unknown_count) = (
+        count(PublishExposure::Wildcard),
+        count(PublishExposure::BindUnknown),
+    );
+    let page = contract::paging::Page::from_slice(
         findings,
+        &contract::paging::PageParams {
+            limit: args.limit,
+            cursor: args.cursor,
+        },
+    );
+    Ok(ContainerPublishAuditOutput {
+        wildcard_count,
+        bind_unknown_count,
+        findings: page.items,
+        next_cursor: page.next_cursor,
         containers_checked: fleet.rows.len(),
         adapter_errors: fleet.adapter_errors,
         truncated: fleet.truncated,
@@ -1101,6 +1133,86 @@ mod tests {
             .await
             .unwrap();
         assert!(listed.truncated);
+    }
+
+    struct Crowd {
+        in_flight: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for Crowd {
+        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
+            Ok((0..30)
+                .map(|i| contract::PeerRef {
+                    id: format!("peer-{i}"),
+                    name: format!("p{i}"),
+                    is_local: false,
+                })
+                .collect())
+        }
+
+        #[allow(clippy::disallowed_types)]
+        async fn exec(
+            &self,
+            _peer: &str,
+            _tool: &str,
+            _args: serde_json::Value,
+            _caller: Option<contract::CallerIdentity>,
+            _correlation_id: Option<String>,
+        ) -> anyhow::Result<serde_json::Value> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.in_flight.fetch_add(1, SeqCst) + 1;
+            self.peak.fetch_max(now, SeqCst);
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            self.in_flight.fetch_sub(1, SeqCst);
+            let out = super::ContainersListOutput {
+                containers: vec![published(&[("0.0.0.0", 1)])],
+                ..Default::default()
+            };
+            Ok(serde_json::to_value(out)?)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_fan_out_is_bounded_and_findings_are_paged() {
+        let remote = std::sync::Arc::new(Crowd {
+            in_flight: Default::default(),
+            peak: Default::default(),
+        });
+        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
+            contract::config::Config::load().unwrap(),
+        ));
+        ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(remote.clone());
+        let first = super::container_publish_audit(
+            super::ContainerPublishAuditArgs {
+                limit: Some(20),
+                cursor: None,
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let peak = remote.peak.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            (1..=super::FAN_OUT_CONCURRENCY).contains(&peak),
+            "peak {peak}"
+        );
+        assert_eq!(first.findings.len(), 20);
+        assert_eq!(first.wildcard_count, 30);
+        let rest = super::container_publish_audit(
+            super::ContainerPublishAuditArgs {
+                limit: Some(20),
+                cursor: first.next_cursor,
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rest.findings.len(), 10);
+        assert!(rest.next_cursor.is_none());
     }
 
     struct Recording(std::sync::Mutex<Vec<Option<String>>>);
