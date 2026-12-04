@@ -453,7 +453,6 @@ async fn list_every_system(
     args: ContainersListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainersListOutput> {
-    let systems = owner::all_systems(ctx).await;
     let local_args = ContainersListArgs {
         system: None,
         all_systems: None,
@@ -462,8 +461,32 @@ async fn list_every_system(
         cursor: None,
         ..args
     };
-    let mut local = list_locally(ContainersListArgs { ..local_args }).await?;
+    let local = list_locally(ContainersListArgs { ..local_args }).await?;
+    let (local, rows, system_errors) = gather_every_system(local, ctx).await;
 
+    let page = contract::paging::Page::from_slice(
+        rows,
+        &contract::paging::PageParams {
+            limit: args.limit,
+            cursor: args.cursor,
+        },
+    );
+    Ok(ContainersListOutput {
+        containers: page.items,
+        next_cursor: page.next_cursor,
+        total: page.total,
+        system_errors,
+        ..local
+    })
+}
+
+/// Merge `local` with every other system's containers, unpaged and sorted by
+/// `(host, name)`, plus one error per system that could not be asked.
+async fn gather_every_system(
+    mut local: ContainersListOutput,
+    ctx: &contract::ToolCtx,
+) -> (ContainersListOutput, Vec<Container>, Vec<String>) {
+    let systems = owner::all_systems(ctx).await;
     let mut set = tokio::task::JoinSet::new();
     for (id, name) in systems.into_iter().filter(|(id, _)| !id.is_empty()) {
         let ctx = ctx.clone();
@@ -485,26 +508,116 @@ async fn list_every_system(
     }
     system_errors.sort();
     rows.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.name.cmp(&b.name)));
+    (local, rows, system_errors)
+}
 
-    let page = contract::paging::Page::from_slice(
-        rows,
-        &contract::paging::PageParams {
-            limit: args.limit,
-            cursor: args.cursor,
-        },
-    );
-    Ok(ContainersListOutput {
-        containers: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
+// ── Tool: container.publish.audit ──────────────────────────────────────────
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContainerPublishAuditArgs {}
+
+/// One container port published on every host interface.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WildcardPublish {
+    pub host: String,
+    pub container_id: String,
+    pub container_name: String,
+    pub runtime: String,
+    /// The bind address as reported; empty when the runtime reported none.
+    pub host_ip: String,
+    pub host_port: u16,
+    pub container_port: u16,
+    pub protocol: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerPublishAuditOutput {
+    pub findings: Vec<WildcardPublish>,
+    /// Containers inspected across every system that answered.
+    pub containers_checked: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adapter_errors: Vec<AdapterListError>,
+    /// Systems that could not be asked; their ports are unaudited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_errors: Vec<String>,
+}
+
+fn wildcard_publishes(containers: &[Container]) -> Vec<WildcardPublish> {
+    containers
+        .iter()
+        .flat_map(|c| {
+            c.ports
+                .iter()
+                .filter(|p| utils::route::is_wildcard_bind(p.host_ip.as_deref().unwrap_or("")))
+                .map(move |p| WildcardPublish {
+                    host: c.host.clone(),
+                    container_id: c.id.clone(),
+                    container_name: c.name.clone(),
+                    runtime: c.runtime.as_str().to_string(),
+                    host_ip: p.host_ip.clone().unwrap_or_default(),
+                    host_port: p.host_port,
+                    container_port: p.container_port,
+                    protocol: p.protocol.clone(),
+                })
+        })
+        .collect()
+}
+
+/// Report every container port, on every system, published on all host
+/// interfaces (`0.0.0.0`, `::`, or no bind address). Read-only: it never
+/// rebinds anything.
+#[derive::orca_tool(
+    domain = "container.publish",
+    verb = "audit",
+    role = "read",
+    crate = ::macro_runtime
+)]
+async fn container_publish_audit(
+    _args: ContainerPublishAuditArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<ContainerPublishAuditOutput> {
+    let (runtimes, rows, adapter_errors) = collect_locally(&ContainersListArgs::default()).await?;
+    let local = ContainersListOutput {
+        runtimes,
+        containers: rows,
+        adapter_errors,
+        ..Default::default()
+    };
+    let (local, rows, system_errors) = gather_every_system(local, ctx).await;
+    Ok(ContainerPublishAuditOutput {
+        findings: wildcard_publishes(&rows),
+        containers_checked: rows.len(),
+        adapter_errors: local.adapter_errors,
         system_errors,
-        ..local
     })
 }
 
 /// This system's own containers — the termination point every routed path
 /// lands on.
 async fn list_locally(args: ContainersListArgs) -> anyhow::Result<ContainersListOutput> {
+    let (runtimes, rows, errors) = collect_locally(&args).await?;
+    let params = contract::paging::PageParams {
+        limit: args.limit,
+        cursor: args.cursor,
+    };
+    let page = contract::paging::Page::from_slice(rows, &params);
+    Ok(ContainersListOutput {
+        runtimes,
+        containers: page.items,
+        adapter_errors: errors,
+        next_cursor: page.next_cursor,
+        total: page.total,
+        system_errors: Vec::new(),
+    })
+}
+
+/// This system's containers, unpaged and sorted by `(host, name)`.
+async fn collect_locally(
+    args: &ContainersListArgs,
+) -> anyhow::Result<(Vec<String>, Vec<Container>, Vec<AdapterListError>)> {
     let detected = detect_available_runtimes()?;
 
     // Resolve the adapter set. Tests / bootstraps that called
@@ -540,23 +653,11 @@ async fn list_locally(args: ContainersListArgs) -> anyhow::Result<ContainersList
     }
 
     rows.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.name.cmp(&b.name)));
-
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(rows, &params);
-    Ok(ContainersListOutput {
-        runtimes: detected
-            .into_iter()
-            .map(|k| k.as_str().to_string())
-            .collect(),
-        containers: page.items,
-        adapter_errors: errors,
-        next_cursor: page.next_cursor,
-        total: page.total,
-        system_errors: Vec::new(),
-    })
+    let runtimes = detected
+        .into_iter()
+        .map(|k| k.as_str().to_string())
+        .collect();
+    Ok((runtimes, rows, errors))
 }
 
 // ── Tool: container.detail{view=logs} / container.create{action=exec} ──────
@@ -831,6 +932,51 @@ async fn container_create(
 
 #[cfg(test)]
 mod tests {
+    fn published(ports: &[(&str, u16)]) -> super::Container {
+        super::Container {
+            id: "c1".into(),
+            name: "ollama".into(),
+            runtime: super::RuntimeKind::Docker,
+            host: "baldur".into(),
+            state: super::ContainerState::Running,
+            health: contract::health::Health::Unknown,
+            restart_policy: super::RestartPolicy::No,
+            image: None,
+            labels: Vec::new(),
+            mounts: Vec::new(),
+            ports: ports
+                .iter()
+                .map(|(ip, port)| container_runtime::ContainerPort {
+                    host_ip: (!ip.is_empty()).then(|| ip.to_string()),
+                    host_port: *port,
+                    container_port: *port,
+                    protocol: "tcp".into(),
+                })
+                .collect(),
+            started_at: None,
+            finished_at: None,
+            restart_count: 0,
+            exit_code: None,
+            startup: None,
+        }
+    }
+
+    #[test]
+    fn publish_audit_flags_only_wildcard_binds() {
+        let rows = [published(&[
+            ("0.0.0.0", 1),
+            ("::", 2),
+            ("", 3),
+            ("10.0.0.15", 4),
+            ("127.0.0.1", 5),
+        ])];
+        let flagged: Vec<u16> = super::wildcard_publishes(&rows)
+            .iter()
+            .map(|f| f.host_port)
+            .collect();
+        assert_eq!(flagged, vec![1, 2, 3]);
+    }
+
     struct Recording(std::sync::Mutex<Vec<Option<String>>>);
 
     #[async_trait::async_trait]
