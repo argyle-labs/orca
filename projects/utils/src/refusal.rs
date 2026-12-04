@@ -130,6 +130,28 @@ fn render(detailed: bool, subject: &str, detail: &str) -> String {
     }
 }
 
+/// Audit records carry refusal detail, so only an admin may read them. A
+/// journal or syslog prefix before the JSON record is tolerated.
+pub fn is_audit_record(line: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Target<'a> {
+        #[serde(borrow)]
+        target: Option<std::borrow::Cow<'a, str>>,
+    }
+    let Some(json) = line.find('{').map(|start| &line[start..]) else {
+        return false;
+    };
+    json.contains("audit")
+        && serde_json::from_str::<Target>(json).is_ok_and(|t| t.target.as_deref() == Some("audit"))
+}
+
+/// `logs` with every audit record removed.
+pub fn without_audit_records(logs: &str) -> String {
+    logs.split_inclusive('\n')
+        .filter(|line| !is_audit_record(line))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +205,21 @@ mod tests {
             .unwrap();
         std::fs::rename(&tmp, &path).unwrap();
         assert!(!flag_cache::enabled_at(&path));
+    }
+
+    #[test]
+    fn audit_records_are_recognized_by_target_behind_any_prefix() {
+        let record =
+            r#"{"level":"WARN","target":"audit","fields":{"detail":"requires role 'admin'"}}"#;
+        assert!(is_audit_record(record));
+        assert!(is_audit_record(&format!("Dec 03 host orca[1]: {record}")));
+        assert!(!is_audit_record(
+            r#"{"level":"INFO","target":"system","fields":{"message":"audit done"}}"#
+        ));
+        assert!(!is_audit_record("plain audit text"));
+        let logs = format!("a\n{record}\nb\n");
+        assert_eq!(without_audit_records(&logs), "a\nb\n");
+        assert_eq!(without_audit_records("no newline"), "no newline");
     }
 
     const DETAIL: &str = "requires role 'admin'; caller 'op' has 'user'";

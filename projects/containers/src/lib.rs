@@ -668,6 +668,19 @@ async fn container_detail(
     args: ContainerDetailArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainersLogsOutput> {
+    let mut out = tail_container_logs(args, ctx).await?;
+    // An orca daemon in a container writes its audit records to stdout.
+    let may_read_audit = ctx.owner_cli() || ctx.caller().is_some_and(|c| c.satisfies("admin"));
+    if !may_read_audit {
+        out.logs = utils::refusal::without_audit_records(&out.logs);
+    }
+    Ok(out)
+}
+
+async fn tail_container_logs(
+    args: ContainerDetailArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<ContainersLogsOutput> {
     let ContainerDetailView::Logs = args.view;
     // An explicit `--system` is an instruction, not a hint: honor it without
     // looking locally, so naming a system can never be overridden by a local

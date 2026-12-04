@@ -98,18 +98,6 @@ fn parse_level(line: &str) -> Option<Level> {
     None
 }
 
-/// Audit records carry refusal detail (required roles, grants), so only an
-/// admin may read them.
-fn is_audit_record(line: &str) -> bool {
-    #[derive(Deserialize)]
-    struct Target<'a> {
-        #[serde(borrow)]
-        target: Option<std::borrow::Cow<'a, str>>,
-    }
-    line.contains("audit")
-        && serde_json::from_str::<Target>(line).is_ok_and(|t| t.target.as_deref() == Some("audit"))
-}
-
 fn resolve_log_path() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
@@ -303,7 +291,7 @@ async fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<
         .lines
         .into_iter()
         .filter(|line| {
-            if !show_audit && is_audit_record(line) {
+            if !show_audit && utils::refusal::is_audit_record(line) {
                 return false;
             }
             if let Some(g) = &grep
@@ -435,17 +423,6 @@ mod tests {
     #[test]
     fn system_logs_is_admin_only() {
         assert_eq!(dispatch::required_role("system.logs"), Some("admin"));
-    }
-
-    #[test]
-    fn audit_records_are_recognized_by_target() {
-        assert!(is_audit_record(
-            r#"{"level":"WARN","target":"audit","fields":{"detail":"requires role 'admin'"}}"#
-        ));
-        assert!(!is_audit_record(
-            r#"{"level":"INFO","target":"system","fields":{"message":"audit done"}}"#
-        ));
-        assert!(!is_audit_record("plain audit text"));
     }
 
     #[test]
