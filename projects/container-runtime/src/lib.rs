@@ -139,6 +139,9 @@ pub struct ContainerMount {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainerPort {
+    /// Host address the port binds. Absent when the runtime did not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_ip: Option<String>,
     pub host_port: u16,
     pub container_port: u16,
     /// `"tcp"` / `"udp"`. Free-form to admit runtime-specific values without

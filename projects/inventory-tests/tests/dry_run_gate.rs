@@ -12,6 +12,7 @@ use dispatch::ToolRegistration;
 // are pulled into this test binary.
 use agents as _;
 use auth as _;
+use containers as _;
 use files as _;
 use model as _;
 use notifications as _;
@@ -66,6 +67,16 @@ fn profile_is_a_gated_admin_write_and_privilege_audit_is_a_read() {
         dispatch::required_role("identity.privilege.audit"),
         Some("read")
     );
+}
+
+/// The fleet publish audit only reads container ports, but the list maps the
+/// fleet's exposed surface, so it requires `read` and is never gated.
+#[test]
+fn publish_audit_is_an_ungated_read() {
+    let tool = "container.publish.audit";
+    assert!(!dispatch::execute_gated_names().contains(&tool));
+    assert!(!dispatch::data_mutation_names().contains(&tool));
+    assert_eq!(dispatch::required_role(tool), Some("read"));
 }
 
 /// Crontabs routinely carry secrets, so even reading one is admin-only, and

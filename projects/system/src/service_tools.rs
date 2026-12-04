@@ -315,9 +315,13 @@ async fn service_create(
                     .clone()
                     .ok_or_else(|| anyhow::anyhow!("--runtime is required for action=deploy"))?;
                 let runtime = parse_runtime(&runtime_str)?;
-                let spec = backend
-                    .workload_spec(runtime, &ep.instance, &ep.reach()?)
-                    .await?;
+                let reach = ep.reach()?;
+                let mut spec = backend.workload_spec(runtime, &ep.instance, &reach).await?;
+                spec.ports = spec
+                    .ports
+                    .iter()
+                    .map(|p| reach.bind_publish(p))
+                    .collect::<Result<_, _>>()?;
 
                 let target = select_deploy_target(
                     deploy_target::entries(),
