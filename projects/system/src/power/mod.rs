@@ -2,6 +2,7 @@
 //! keep a member awake only while orca has work on it.
 
 pub mod ethtool;
+pub mod keep_awake;
 #[cfg(target_os = "linux")]
 mod linux;
 pub mod magic_packet;

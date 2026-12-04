@@ -177,6 +177,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
     }
 
     crate::mesh::power_state::observe_inbound(peer_cn, &method);
+    crate::power::keep_awake::touch();
 
     match method.as_str() {
         MESH_PING_METHOD => {

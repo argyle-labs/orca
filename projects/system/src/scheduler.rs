@@ -205,6 +205,7 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
         let job_name = parsed.job.clone();
         let started_at = time::now();
         let t0 = std::time::Instant::now();
+        let _awake = crate::power::keep_awake::keep_awake(format!("job {job_name}"));
         let outcome = dispatch_as_owner(&job_name, args, &row, ctx).await;
         let finished_at = time::now();
         let ok = outcome.is_ok();
