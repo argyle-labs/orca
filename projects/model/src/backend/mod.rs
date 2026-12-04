@@ -24,6 +24,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub mod claude;
 pub mod lmstudio;
+pub mod member;
 pub mod ollama;
 pub mod serialize;
 
@@ -130,6 +131,13 @@ pub fn build_backend(config: &Config, model: &Model) -> Result<Box<dyn ModelBack
             } else {
                 url
             };
+            if let Some(ep) = member::MemberEndpoint::parse(base) {
+                return Ok(Box::new(member::MemberBackend::new(
+                    ep?,
+                    id,
+                    member::Wire::LMStudio,
+                )));
+            }
             Ok(Box::new(LMStudioBackend::new(base, id)))
         }
         Model::Ollama { id, url } => {
@@ -138,6 +146,13 @@ pub fn build_backend(config: &Config, model: &Model) -> Result<Box<dyn ModelBack
             } else {
                 url
             };
+            if let Some(ep) = member::MemberEndpoint::parse(base) {
+                return Ok(Box::new(member::MemberBackend::new(
+                    ep?,
+                    id,
+                    member::Wire::Ollama,
+                )));
+            }
             Ok(Box::new(OllamaBackend::new(base, id)))
         }
     }

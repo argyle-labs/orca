@@ -9,6 +9,7 @@ mod linux;
 pub mod magic_packet;
 pub mod policy;
 pub mod provider;
+pub mod wake_on_demand;
 
 use std::sync::Arc;
 
@@ -44,7 +45,11 @@ pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget>
             .map(|r| r.value)
             .collect())
     })?;
-    Ok(WakeTarget { macs, lan_v4 })
+    Ok(WakeTarget {
+        macs,
+        lan_v4,
+        ..WakeTarget::default()
+    })
 }
 
 const ARMED_MACS_KEY: &str = "power.wol.armed_macs";
@@ -75,7 +80,16 @@ pub async fn announce_asleep(provider: &dyn PowerProvider) -> Vec<AnnounceResult
     announce(PowerState::Asleep, wake).await
 }
 
-pub async fn announce(state: PowerState, wake: WakeTarget) -> Vec<AnnounceResult> {
+/// Every announcement carries this member's `wakeFor` and model ports, so
+/// peers know what work may wake it and which ports that work may reach.
+pub async fn announce(state: PowerState, mut wake: WakeTarget) -> Vec<AnnounceResult> {
+    match policy::resolve() {
+        Ok(p) => {
+            wake.wake_for = p.config.wake_for().to_vec();
+            wake.model_ports = p.config.model_ports().to_vec();
+        }
+        Err(e) => tracing::warn!("[power] announcing no wakeFor or model ports: {e:#}"),
+    }
     match power_state::announce(state, wake).await {
         Ok(results) => {
             for r in results.iter().filter(|r| r.error.is_some()) {

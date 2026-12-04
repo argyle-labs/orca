@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub const MESH_POWER_STATE_METHOD: &str = "mesh/power-state";
 const ASLEEP_PREFIX: &str = "mesh.power.asleep.";
 const WAKE_TARGET_PREFIX: &str = "mesh.power.wake.";
+const MODEL_PORTS_PREFIX: &str = "mesh.power.model_ports.";
+const MAX_MODEL_PORTS: usize = 16;
 const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Calls already in flight when a peer announced it is going to sleep arrive
 /// during its suspend window; they prove nothing about it being awake.
@@ -124,6 +126,10 @@ pub struct WakeTarget {
     /// Its LAN IPv4 addresses. The waking member also broadcasts on each of
     /// its own networks that holds one of them.
     pub lan_v4: Vec<String>,
+    /// Work the member agreed to be woken for (its `wakeFor` policy).
+    pub wake_for: Vec<String>,
+    /// Ports the member serves models on.
+    pub model_ports: Vec<u16>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -181,6 +187,7 @@ pub fn is_asleep_error(e: &anyhow::Error) -> bool {
 
 /// Apply a peer's own announcement. Only the announcing peer's state moves.
 pub fn apply_announcement(peer_id: &str, params: &PowerStateParams) -> Result<()> {
+    record_model_ports(peer_id, &params.wake.model_ports)?;
     match params.state {
         PowerState::Asleep => record_asleep(peer_id, &params.wake),
         PowerState::Awake => record_awake(peer_id),
@@ -218,7 +225,48 @@ pub fn sanitize_wake(asserted: &WakeTarget, known_lan_v4: &[String]) -> WakeTarg
         .take(MAX_WAKE_LAN_V4)
         .cloned()
         .collect();
-    WakeTarget { macs, lan_v4 }
+    let wake_for = crate::power::policy::WAKE_ACTIONS
+        .iter()
+        .filter(|a| asserted.wake_for.iter().any(|w| w == *a))
+        .map(|a| (*a).to_string())
+        .collect();
+    WakeTarget {
+        macs,
+        lan_v4,
+        wake_for,
+        model_ports: sanitize_model_ports(&asserted.model_ports),
+    }
+}
+
+pub fn sanitize_model_ports(asserted: &[u16]) -> Vec<u16> {
+    let mut ports: Vec<u16> = Vec::new();
+    for p in asserted.iter().copied().filter(|p| *p != 0) {
+        if !ports.contains(&p) {
+            ports.push(p);
+        }
+        if ports.len() == MAX_MODEL_PORTS {
+            break;
+        }
+    }
+    ports
+}
+
+pub fn record_model_ports(peer_id: &str, asserted: &[u16]) -> Result<()> {
+    let json = serde_json::to_string(&sanitize_model_ports(asserted))?;
+    db::pool::with_pooled_or_open(|conn| {
+        db::settings::set(conn, &format!("{MODEL_PORTS_PREFIX}{peer_id}"), &json)
+    })
+}
+
+/// Ports `peer_id` last announced it serves models on.
+pub fn model_ports(peer_id: &str) -> Result<Vec<u16>> {
+    let raw = db::pool::with_pooled_or_open(|conn| {
+        db::settings::get(conn, &format!("{MODEL_PORTS_PREFIX}{peer_id}"))
+    })?;
+    Ok(raw
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?
+        .unwrap_or_default())
 }
 
 pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
@@ -481,6 +529,8 @@ mod tests {
             let wake = WakeTarget {
                 macs: vec!["AA-BB-CC-DD-EE-01".into()],
                 lan_v4: vec!["10.0.0.9".into()],
+                wake_for: vec!["model".into(), "bitcoin".into()],
+                model_ports: vec![11434],
             };
             record_asleep(&peer, &wake).unwrap();
             record_awake(&peer).unwrap();
@@ -489,6 +539,8 @@ mod tests {
                 Some(WakeTarget {
                     macs: vec!["aa:bb:cc:dd:ee:01".into()],
                     lan_v4: Vec::new(),
+                    wake_for: vec!["model".into()],
+                    model_ports: vec![11434],
                 })
             );
             assert_eq!(asleep_since(&peer).unwrap(), None);
@@ -569,7 +621,7 @@ mod tests {
         let wake = sanitize_wake(
             &WakeTarget {
                 macs,
-                lan_v4: Vec::new(),
+                ..WakeTarget::default()
             },
             &[],
         );
@@ -589,6 +641,7 @@ mod tests {
                 "aa:bb:cc:dd:ee:01".into(),
             ],
             lan_v4: vec!["8.8.8.8".into(), "10.0.7.7".into()],
+            ..WakeTarget::default()
         };
         let known = vec![
             "203.0.113.7".to_string(),
