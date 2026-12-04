@@ -1,17 +1,21 @@
 //! Authorization refusals. A caller never learns which role, grant, or
-//! allowlist entry would have succeeded, nor its own role: unless an admin has
-//! turned on refusal detail, the returned text is a generic denial plus an
-//! opaque correlation id, and the specifics go only to the `audit` tracing
-//! target under that same id.
+//! allowlist entry would have succeeded, nor its own role: unless this is a
+//! development build and an admin has turned on refusal detail, the returned
+//! text is a generic denial plus an opaque correlation id, and the specifics
+//! go only to the `audit` tracing target under that same id.
 //!
 //! The generic text keeps "permission denied" so `probe_error` still classifies
 //! it as permanent, distinct from transport errors.
 
-/// Whether refusals carry detail: only when the admin-set `refusal_detail`
-/// flag file reads `on`. Missing or any other content means off; daemon mode,
-/// env vars, and the build version never enable it.
+/// Whether refusals carry detail: only in a development build, and only when
+/// the admin-set `refusal_detail` flag file reads `on`. The build version is
+/// compiled into the binary, so daemon mode and env vars cannot fake it.
 pub fn detail_enabled() -> bool {
-    persisted_detail()
+    development_build() && persisted_detail()
+}
+
+pub fn development_build() -> bool {
+    crate::build_info::version().contains("-dev+")
 }
 
 #[cfg(feature = "state")]
@@ -129,7 +133,7 @@ mod tests {
 
     #[cfg(feature = "state")]
     #[test]
-    fn only_the_admin_flag_enables_detail() {
+    fn only_the_admin_flag_in_a_development_build_enables_detail() {
         let dir = tempfile::tempdir().unwrap();
         // SAFETY: nextest runs each test in its own process.
         unsafe {
@@ -149,6 +153,9 @@ mod tests {
         })
         .unwrap();
         assert!(!detail_enabled(), "dev mode alone must not enable detail");
+        set_detail(true).unwrap();
+        assert!(!detail_enabled(), "a release build must never carry detail");
+        crate::build_info::set_version("9.9.9-dev+test");
         std::fs::write(detail_flag_path(), "yes").unwrap();
         assert!(!detail_enabled(), "unparseable flag must mean off");
         set_detail(true).unwrap();
