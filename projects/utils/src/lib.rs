@@ -31,6 +31,8 @@ pub mod jsonrpc;
 pub mod mesh_compat;
 pub mod mesh_status;
 pub mod path;
+/// Where a workload's published ports may bind.
+pub mod publish;
 /// Unified per-peer reachability source of truth (class + backoff/dormant state
 /// machine) shared by the mesh liveness refresher, `db` replicate.pull, and
 /// roster-sync so all three agree on which peers to dial. Std-only.

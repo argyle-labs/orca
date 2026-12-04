@@ -247,7 +247,7 @@ pub struct WorkloadSpec {
     #[serde(default)]
     pub mounts: Vec<Mount>,
     /// Published ports (`ip:host_port:container_port[/proto]`). The bind
-    /// address is mandatory; see [`utils::route::check_publish`].
+    /// address is mandatory; see [`utils::publish::check_publish`].
     #[serde(default)]
     pub ports: Vec<String>,
 }
@@ -869,7 +869,7 @@ impl WorkloadSpec {
     pub fn publish_errors(&self) -> Vec<String> {
         self.ports
             .iter()
-            .filter_map(|p| utils::route::check_publish(p).err())
+            .filter_map(|p| utils::publish::check_publish(p).err())
             .map(|e| e.to_string())
             .collect()
     }

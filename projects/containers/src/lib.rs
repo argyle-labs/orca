@@ -603,7 +603,7 @@ pub struct ContainerPublishAuditOutput {
 fn exposure(host_ip: Option<&str>) -> Option<PublishExposure> {
     match host_ip.map(str::trim).filter(|ip| !ip.is_empty()) {
         None => Some(PublishExposure::BindUnknown),
-        Some(ip) if utils::route::is_wildcard_bind(ip) => Some(PublishExposure::Wildcard),
+        Some(ip) if utils::publish::is_wildcard_bind(ip) => Some(PublishExposure::Wildcard),
         Some(_) => None,
     }
 }
