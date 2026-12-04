@@ -1035,10 +1035,13 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 }
 
                 pub fn get_by_id(id: &str) -> Result<::std::option::Option<#row_ident>> {
-                    Ok(list_with_ids()?
-                        .into_iter()
-                        .find(|(row_id, _)| row_id == id)
-                        .map(|(_, row)| row))
+                    let reply = db_op(&DbOp::Get {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                        key_col: ::std::string::String::from("id"),
+                        key: ::std::string::String::from(id),
+                    })?;
+                    reply.rows.iter().find(|r| is_ours(r)).map(from_dbrow).transpose()
                 }
 
                 #require_fn
