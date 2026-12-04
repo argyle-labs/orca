@@ -375,12 +375,13 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
         .filter(|i| i.enabled)
         .map(|i| (i.id.clone(), i))
         .collect();
+    let known = crate::system_id::KnownSystems::load(conn);
     Ok(list(conn, None)?
         .into_iter()
         .filter(Endpoint::is_llm)
         .filter_map(|e| {
             let inst = live.get(&e.instance_id)?;
-            let system_id = crate::system_id::resolve(conn, &inst.host);
+            let system_id = known.resolve(&inst.host);
             if system_id.is_none() && store::is_loopback(&e.url) {
                 return None;
             }
