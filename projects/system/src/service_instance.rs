@@ -92,8 +92,11 @@ pub struct ServiceInstanceView {
 
 fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
     let mut endpoints: HashMap<String, Vec<Endpoint>> = HashMap::new();
-    for e in crate::service_endpoint::list(conn, None)? {
-        endpoints.entry(e.instance_id.clone()).or_default().push(e);
+    for e in db::service_endpoints::list(conn, None)? {
+        endpoints
+            .entry(e.instance_id.clone())
+            .or_default()
+            .push(e.into());
     }
     let mut out: Vec<ServiceInstanceView> = endpoint_db::list_with_ids()?
         .into_iter()
