@@ -2334,7 +2334,11 @@ mod tests {
         let err = dispatch(AWARE_PLUGIN_TOOL, json!({ "dryRun": true }), &member)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("permission denied (ref "), "{err}");
+        let refusal = err.to_string();
+        assert!(refusal.contains("permission denied (ref "), "{refusal}");
+        for leak in ["admin", "member", "requires role"] {
+            assert!(!refusal.contains(leak), "{refusal}");
+        }
         assert!(AWARE_SEEN.lock().unwrap().is_empty());
     }
 
