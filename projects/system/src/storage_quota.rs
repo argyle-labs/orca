@@ -786,15 +786,7 @@ fn scan(
         });
     }
 
-    out.janitor_roots = bases
-        .into_iter()
-        .chain(
-            out.classes
-                .iter()
-                .filter(|c| c.class.rebuildable())
-                .flat_map(|c| c.roots.clone()),
-        )
-        .collect();
+    out.janitor_roots = janitor_roots_of(cfg, home);
     let leases = locks.map(|l| l.snapshot(&out.janitor_roots));
     let next = AtomicUsize::new(0);
     let seen_inodes = Mutex::new(HashSet::new());
@@ -2718,18 +2710,23 @@ pub(crate) fn max_lease_secs() -> anyhow::Result<u64> {
     Ok(configured.unwrap_or(crate::storage_lease::DEFAULT_MAX_LEASE_SECS))
 }
 
-/// Configured bases and class roots resolved on this member.
+/// Bases and the roots of classes the janitor evicts from. A lease at or
+/// above one would switch the janitor off; a root it never evicts from (a VM
+/// disk image) can be leased.
+fn janitor_roots_of(cfg: &QuotaConfig, home: Option<&Path>) -> Vec<PathBuf> {
+    let (bases, _) = resolve_bases(&cfg.bases, home);
+    let mut roots = bases.clone();
+    for b in cfg.budgets.iter().filter(|b| b.class.rebuildable()) {
+        roots.extend(resolve_roots(b.class, &b.roots, &bases, home).0);
+    }
+    roots
+}
+
 pub(crate) fn janitor_roots() -> anyhow::Result<Vec<PathBuf>> {
     let Some(loaded) = load_config()?.0 else {
         return Ok(Vec::new());
     };
-    let home = home_dir();
-    let (bases, _) = resolve_bases(&loaded.config.bases, home.as_deref());
-    let mut roots = bases.clone();
-    for b in &loaded.config.budgets {
-        roots.extend(resolve_roots(b.class, &b.roots, &bases, home.as_deref()).0);
-    }
-    Ok(roots)
+    Ok(janitor_roots_of(&loaded.config, home_dir().as_deref()))
 }
 
 async fn janitor_tick() -> anyhow::Result<()> {
@@ -3194,9 +3191,11 @@ mod tests {
             0,
             vec![disk.display().to_string()],
         );
+        crate::storage_lease::refuse_covering(&disk, &janitor_roots_of(&c, None)).unwrap();
         let (_state, leases) = own_store();
         leases.grant(&disk, "test", 60, 60).unwrap();
         let leased = scan_honouring(&c, None, Some(&leases));
+        assert!(!leased.units.is_empty());
         assert!(leased.units.iter().all(|u| u.locked));
     }
 

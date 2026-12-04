@@ -247,7 +247,7 @@ pub(crate) enum Hold {
 }
 
 /// A lease on a janitor root or anything above it would switch the janitor off.
-fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow::Result<()> {
+pub(crate) fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow::Result<()> {
     let path = std::fs::canonicalize(path)
         .map_err(|e| anyhow::anyhow!("cannot lease {}: {e}", path.display()))?;
     match janitor_roots.iter().find(|r| r.starts_with(&path)) {
