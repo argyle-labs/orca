@@ -1726,6 +1726,8 @@ fn ci_runner_default(paths: &RunnerPaths) -> QuotaConfig {
         budgets,
         build_cache_keep_bytes: Some(20 * GIB),
         prune_dangling_images: Some(true),
+        // Runner caches are rebuildable and every eviction is audited and reported.
+        auto_apply: Some(true),
         ..QuotaConfig::default()
     }
 }
@@ -4533,6 +4535,21 @@ mod tests {
                 .0
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn ci_runner_default_auto_applies_unless_the_member_opts_out() {
+        let classes = vec![CI_RUNNER_CLASS.to_string()];
+        let layers = layers_for(&HashMap::new(), None, None, "m", &classes).0;
+        assert!(merge_layers(&layers).unwrap().auto_apply());
+
+        let member = QuotaConfig {
+            auto_apply: Some(false),
+            ..QuotaConfig::default()
+        };
+        let st = stored(&[("member:m", &member)]);
+        let layers = layers_for(&st, None, None, "m", &classes).0;
+        assert!(!merge_layers(&layers).unwrap().auto_apply());
     }
 
     #[test]
