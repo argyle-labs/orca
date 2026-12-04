@@ -71,6 +71,29 @@ pub struct Command {
     drain_budget: Option<Duration>,
 }
 
+/// No child inherits an ambient capability, whatever the parent holds. A
+/// helper that needs one carries it as a file capability. Kernels before 4.3
+/// have no ambient set, so the call's result is ignored.
+#[cfg(target_os = "linux")]
+fn clear_ambient_capabilities(cmd: &mut tokio::process::Command) {
+    // SAFETY: prctl is async-signal-safe and touches only the child's own state.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(
+                libc::PR_CAP_AMBIENT,
+                libc::PR_CAP_AMBIENT_CLEAR_ALL as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            );
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clear_ambient_capabilities(_cmd: &mut tokio::process::Command) {}
+
 impl Command {
     /// A command that will run `program`.
     pub fn new(program: impl AsRef<OsStr>) -> Self {
@@ -78,6 +101,7 @@ impl Command {
         let name = program.to_string_lossy().into_owned();
         let mut inner = tokio::process::Command::new(program);
         inner.kill_on_drop(true);
+        clear_ambient_capabilities(&mut inner);
         Self {
             inner,
             program: name,
@@ -777,6 +801,20 @@ impl Child {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_child_starts_with_no_ambient_capabilities() {
+        let out = Command::new("sh")
+            .args(["-c", "grep '^CapAmb:' /proc/self/status"])
+            .output()
+            .await
+            .expect("read the child's capability sets");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "CapAmb:\t0000000000000000"
+        );
+    }
 
     #[tokio::test]
     async fn output_captures_stdout_and_success() {
