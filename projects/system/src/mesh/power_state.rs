@@ -36,6 +36,9 @@ pub struct SelfFence {
 }
 
 static SELF_FENCE: Mutex<Option<SelfFence>> = Mutex::new(None);
+/// One announcement at a time, in the order they were made, so a slow
+/// `asleep` cannot raise the fence after a later `awake` lowered it.
+static ANNOUNCE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn fence_holds(fence: SelfFence, now_unix: i64, drift_now_ms: i64) -> bool {
     now_unix.saturating_sub(fence.set_at_unix) < SELF_FENCE_TTL_SECS
@@ -339,6 +342,7 @@ pub struct AnnounceResult {
 // `call_mesh_method_pub` takes the JSON-RPC params opaque at the wire boundary.
 #[allow(clippy::disallowed_types)]
 pub async fn announce(state: PowerState, wake: WakeTarget) -> Result<Vec<AnnounceResult>> {
+    let _turn = ANNOUNCE.lock().await;
     if state == PowerState::Awake {
         lower_self_fence();
     }
@@ -619,5 +623,23 @@ mod tests {
         assert!(self_fenced());
         lower_self_fence();
         assert!(!self_fenced());
+    }
+
+    #[test]
+    fn a_later_awake_wins_over_an_earlier_asleep() {
+        with_db(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let asleep = announce(PowerState::Asleep, WakeTarget::default());
+                let awake = announce(PowerState::Awake, WakeTarget::default());
+                let (a, b) = tokio::join!(asleep, awake);
+                a.unwrap();
+                b.unwrap();
+            });
+            assert!(!self_fenced());
+        });
     }
 }
