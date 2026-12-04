@@ -50,9 +50,12 @@ pub(crate) struct LeaseStore {
 
 impl LeaseStore {
     pub(crate) fn local() -> anyhow::Result<Self> {
-        Ok(Self::at(contract::config::state_dir()?))
+        Ok(Self {
+            dir: contract::config::state_dir()?,
+        })
     }
 
+    #[cfg(test)]
     pub(crate) fn at(dir: PathBuf) -> Self {
         Self { dir }
     }
