@@ -412,6 +412,7 @@ mod tests {
             update_latest: None,
             update_available: None,
             update_checked_secs: None,
+            asleep: false,
             system: None,
             pubkey_fp: None,
         }

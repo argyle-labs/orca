@@ -22,6 +22,8 @@ pub enum UpdateRowStatus {
     /// A newer version exists but this host cannot fetch it.
     Blocked,
     Failed,
+    /// The host announced it is asleep; it was not contacted.
+    Asleep,
     /// The host gave no comparable versions, or a record predates `status`.
     #[default]
     Unknown,

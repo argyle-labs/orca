@@ -191,6 +191,10 @@ pub struct MeshPeerDto {
     /// bootstrap key" forever after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pubkey_fp: Option<String>,
+    /// The system announced it is asleep. Nothing contacts it until it wakes,
+    /// so `reachable` is left unset rather than reported as a failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
 }
 
 /// Unified mesh-membership view. Every row carries a `state` discriminant so
@@ -857,6 +861,8 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         // local health is filled in by the caller via the local probe; default
         // to "unknown" so a stale local row doesn't misreport.
         "unknown".to_string()
+    } else if p.asleep {
+        "asleep".to_string()
     } else if p.status == "active" {
         "up".to_string()
     } else {
@@ -1432,6 +1438,7 @@ mod dto_conversions {
                 update_latest: None,
                 update_available: None,
                 update_checked_secs: None,
+                asleep: false,
                 system: None,
                 pubkey_fp: p.pubkey_fp,
             }
@@ -1752,6 +1759,7 @@ pub async fn collect_mesh_instances() -> anyhow::Result<MeshInstancesOutput> {
             update_latest: None,
             update_available: None,
             update_checked_secs: None,
+            asleep: false,
             system: None,
             pubkey_fp: None,
         };
@@ -3546,6 +3554,7 @@ mod mesh_tests {
                     update_latest: Some("v".into()),
                     update_available: Some(false),
                     update_checked_secs: Some(1),
+                    asleep: false,
                     system: Some(crate::system::TopologyFacts {
                         system_type: Some("vm".into()),
                         parent_kind: Some("proxmox".into()),
@@ -3662,6 +3671,7 @@ mod mesh_snapshot_tests {
             update_latest: None,
             update_available: None,
             update_checked_secs: None,
+            asleep: false,
             system: None,
             pubkey_fp: None,
         }))
@@ -4168,6 +4178,7 @@ mod added_coverage {
             update_latest: None,
             update_available: None,
             update_checked_secs: None,
+            asleep: false,
             system: None,
             pubkey_fp: None,
         }
@@ -5118,6 +5129,7 @@ mod handler_dispatch_tests {
             update_latest: None,
             update_available: None,
             update_checked_secs: None,
+            asleep: false,
             system: None,
             pubkey_fp: None,
         }));
