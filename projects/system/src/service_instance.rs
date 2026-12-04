@@ -190,7 +190,7 @@ async fn service_instance_detail(
 /// `<provider>/<instance>` name), then hard-deletes the instance row. Endpoints
 /// go first so a failure between the two leaves an instance without endpoints
 /// rather than endpoints without an instance.
-pub fn remove(conn: &Connection, key: &str) -> Result<bool> {
+pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
     let key = key.trim();
     let Some((id, row)) = endpoint_db::list_with_ids()?
         .into_iter()
@@ -198,7 +198,7 @@ pub fn remove(conn: &Connection, key: &str) -> Result<bool> {
     else {
         return Ok(false);
     };
-    crate::service_endpoint::delete_for_instance(conn, &id)?;
+    crate::service_endpoint::delete_for_instance(ctx, &id).await?;
     endpoint_db::remove(&row.name)
 }
 
@@ -221,10 +221,9 @@ pub struct ServiceInstanceDeleteOutput {
 #[orca_tool(domain = "service.instance", verb = "delete")]
 async fn service_instance_delete(
     args: ServiceInstanceDeleteArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> Result<ServiceInstanceDeleteOutput> {
-    let conn = db::open_default()?;
-    let changed = remove(&conn, &args.name)?;
+    let changed = remove(ctx, &args.name).await?;
     Ok(ServiceInstanceDeleteOutput {
         name: args.name,
         changed,

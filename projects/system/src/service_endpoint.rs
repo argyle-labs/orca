@@ -185,7 +185,7 @@ pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
     Ok(ep)
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
 pub struct EndpointPatch<'a> {
     pub url: Option<&'a str>,
     pub protocol: Option<&'a str>,
@@ -193,14 +193,86 @@ pub struct EndpointPatch<'a> {
     pub label: Option<&'a str>,
 }
 
-pub fn update(
+impl EndpointPatch<'_> {
+    /// A label is description only, so any member may edit it in place.
+    fn is_label_only(&self) -> bool {
+        self.url.is_none() && self.protocol.is_none() && self.tags.is_none()
+    }
+}
+
+/// The system a change to an endpoint must be applied on.
+enum Owner {
+    Here,
+    Origin(String),
+}
+
+fn owner_of(conn: &Connection, origin_system_id: &str) -> Owner {
+    if origin_system_id == db::config_store::local_system_id(conn) {
+        Owner::Here
+    } else {
+        Owner::Origin(origin_system_id.to_string())
+    }
+}
+
+/// Applies `verb` on the endpoint's origin system, which alone may change it.
+async fn on_origin<T: serde::de::DeserializeOwned>(
+    ctx: &contract::ToolCtx,
+    origin: &str,
+    verb: &str,
+    args: &impl Serialize,
+) -> Result<T> {
+    let out = dispatch::forward_to_peer(origin, verb, serde_json::to_value(args)?, ctx)
+        .await
+        .map_err(|e| {
+            anyhow!("could not apply {verb} on the endpoint's origin system {origin}; nothing was changed here: {e:#}")
+        })?;
+    Ok(serde_json::from_value(out)?)
+}
+
+#[derive(Serialize)]
+struct ForwardedUpdate<'a> {
+    id: &'a str,
+    #[serde(flatten)]
+    patch: &'a EndpointPatch<'a>,
+}
+
+fn find(conn: &Connection, id: &str) -> Result<Endpoint> {
+    Ok(store::get(conn, id)?
+        .ok_or_else(|| anyhow!("service endpoint {id:?} not found"))?
+        .into())
+}
+
+pub async fn update(
+    ctx: &contract::ToolCtx,
+    id: &str,
+    patch: EndpointPatch<'_>,
+) -> Result<(Endpoint, Vec<String>)> {
+    let owner = {
+        let conn = db::open_default()?;
+        let ep = find(&conn, id)?;
+        if patch.is_label_only() {
+            Owner::Here
+        } else {
+            owner_of(&conn, &ep.origin_system_id)
+        }
+    };
+    match owner {
+        Owner::Here => update_here(&db::open_default()?, id, patch),
+        Owner::Origin(origin) => {
+            let args = ForwardedUpdate { id, patch: &patch };
+            let out: EndpointUpdateOutput =
+                on_origin(ctx, &origin, "service.instance.endpoint.update", &args).await?;
+            Ok((out.endpoint, out.applied))
+        }
+    }
+}
+
+fn update_here(
     conn: &Connection,
     id: &str,
     patch: EndpointPatch<'_>,
 ) -> Result<(Endpoint, Vec<String>)> {
-    let mut ep: Endpoint = store::get(conn, id)?
-        .ok_or_else(|| anyhow!("service endpoint {id:?} not found"))?
-        .into();
+    let mut ep = find(conn, id)?;
     let mut applied = Vec::new();
     if let Some(u) = patch.url {
         ep.url = validate_url(u)?;
@@ -228,12 +300,57 @@ pub fn update(
     Ok((ep, applied))
 }
 
-pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
-    store::delete(conn, id)
+pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
+    let owner = {
+        let conn = db::open_default()?;
+        match store::get(&conn, id)? {
+            None => return Ok(false),
+            Some(row) => owner_of(&conn, &row.origin_system_id),
+        }
+    };
+    match owner {
+        Owner::Here => store::delete(&db::open_default()?, id),
+        Owner::Origin(origin) => {
+            let out: EndpointDeleteOutput = on_origin(
+                ctx,
+                &origin,
+                "service.instance.endpoint.delete",
+                &serde_json::json!({ "id": id }),
+            )
+            .await?;
+            Ok(out.changed)
+        }
+    }
 }
 
-pub fn delete_for_instance(conn: &Connection, instance_id: &str) -> Result<usize> {
-    store::delete_for_instance(conn, instance_id)
+/// Deletes every endpoint of `instance_id`, each on its origin system. Foreign
+/// endpoints go first, so an unreachable origin leaves everything in place.
+pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> Result<usize> {
+    let (here, elsewhere): (Vec<_>, Vec<_>) = {
+        let conn = db::open_default()?;
+        store::list(&conn, Some(instance_id))?
+            .into_iter()
+            .map(|row| (owner_of(&conn, &row.origin_system_id), row.id))
+            .partition(|(owner, _)| matches!(owner, Owner::Here))
+    };
+    let mut deleted = 0;
+    for (owner, id) in elsewhere {
+        if let Owner::Origin(origin) = owner {
+            let out: EndpointDeleteOutput = on_origin(
+                ctx,
+                &origin,
+                "service.instance.endpoint.delete",
+                &serde_json::json!({ "id": id }),
+            )
+            .await?;
+            deleted += usize::from(out.changed);
+        }
+    }
+    let conn = db::open_default()?;
+    for (_, id) in here {
+        deleted += usize::from(store::delete(&conn, &id)?);
+    }
+    Ok(deleted)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -389,11 +506,10 @@ pub struct EndpointUpdateOutput {
 #[orca_tool(domain = "service.instance.endpoint", verb = "update")]
 async fn service_instance_endpoint_update(
     args: EndpointUpdateArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> Result<EndpointUpdateOutput> {
-    let conn = db::open_default()?;
     let (endpoint, applied) = update(
-        &conn,
+        ctx,
         args.id.as_str(),
         EndpointPatch {
             url: args.url.as_deref(),
@@ -401,7 +517,8 @@ async fn service_instance_endpoint_update(
             tags: args.tags.as_deref(),
             label: args.label.as_deref(),
         },
-    )?;
+    )
+    .await?;
     Ok(EndpointUpdateOutput { endpoint, applied })
 }
 
@@ -423,10 +540,9 @@ pub struct EndpointDeleteOutput {
 #[orca_tool(domain = "service.instance.endpoint", verb = "delete")]
 async fn service_instance_endpoint_delete(
     args: EndpointDeleteArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> Result<EndpointDeleteOutput> {
-    let conn = db::open_default()?;
-    let changed = delete(&conn, &args.id)?;
+    let changed = delete(ctx, &args.id).await?;
     Ok(EndpointDeleteOutput {
         id: args.id.into_string(),
         changed,
@@ -450,6 +566,99 @@ mod tests {
     }
 
     const HERE: &str = "sys-here";
+    const PEER: &str = "sys-peer";
+
+    fn run<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    fn ctx_at(dir: &std::path::Path) -> contract::ToolCtx {
+        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
+            anthropic_api_key: None,
+            lmstudio_url: String::new(),
+            ollama_url: String::new(),
+            default_model: contract::config::Model::LMStudio {
+                id: String::new(),
+                url: String::new(),
+            },
+            app_dir: dir.to_path_buf(),
+            memory_root: dir.to_path_buf(),
+            db_path: dir.join("t.db"),
+            ports: Default::default(),
+        }))
+    }
+
+    fn ctx() -> contract::ToolCtx {
+        ctx_at(&std::env::temp_dir())
+    }
+
+    /// Stands in for the mesh: records each forwarded call and answers as the
+    /// origin would, or fails at once as an unreachable origin does.
+    // RemoteExec speaks wire JSON.
+    #[allow(clippy::disallowed_types)]
+    #[derive(Default)]
+    struct FakeOrigin {
+        unreachable: bool,
+        calls: std::sync::Mutex<Vec<(String, String, serde_json::Value)>>,
+    }
+
+    #[allow(clippy::disallowed_types)]
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for FakeOrigin {
+        async fn exec(
+            &self,
+            peer: &str,
+            tool: &str,
+            args: serde_json::Value,
+            _caller: Option<contract::CallerIdentity>,
+            _correlation_id: Option<String>,
+        ) -> Result<serde_json::Value> {
+            if self.unreachable {
+                bail!("no route to {peer}");
+            }
+            self.calls
+                .lock()
+                .unwrap()
+                .push((peer.into(), tool.into(), args.clone()));
+            Ok(match tool {
+                "service.instance.endpoint.delete" => {
+                    serde_json::json!({ "id": args["id"], "changed": true })
+                }
+                _ => serde_json::json!({
+                    "endpoint": {
+                        "id": args["id"], "instanceId": "i", "url": args["url"],
+                        "protocol": "http", "tags": [], "originSystemId": peer,
+                    },
+                    "applied": ["url"],
+                }),
+            })
+        }
+    }
+
+    fn ctx_reaching(origin: std::sync::Arc<FakeOrigin>) -> contract::ToolCtx {
+        let mut ctx = ctx();
+        let exec: std::sync::Arc<dyn contract::RemoteExec> = origin;
+        ctx.register_service(exec);
+        ctx
+    }
+
+    fn foreign_endpoint(conn: &Connection, instance: &str) -> Endpoint {
+        let ep = Endpoint {
+            id: utils::id::new(),
+            instance_id: resolve_instance(instance).unwrap().id,
+            url: "https://peer.example".into(),
+            protocol: "http".into(),
+            tags: BTreeSet::new(),
+            label: None,
+            origin_system_id: PEER.into(),
+        };
+        store::upsert(conn, &(&ep).into()).unwrap();
+        ep
+    }
 
     fn stamp_local_system(conn: &Connection) {
         db::settings::set(conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE).unwrap();
@@ -509,34 +718,34 @@ mod tests {
             assert_eq!(ep.label.as_deref(), Some("gpu box"));
             assert_eq!(list(conn, Some(&inst.id)).unwrap(), vec![ep.clone()]);
 
-            let (updated, applied) = update(
-                conn,
+            let (updated, applied) = run(update(
+                &ctx(),
                 &ep.id,
                 EndpointPatch {
                     protocol: Some("openai-compatible"),
                     label: Some(""),
                     ..Default::default()
                 },
-            )
+            ))
             .unwrap();
             assert_eq!(applied, vec!["protocol", "label"]);
             assert_eq!(updated.protocol, "openai-compatible");
             assert_eq!(updated.label, None);
             assert_eq!(list(conn, None).unwrap(), vec![updated]);
 
-            let (cleared, _) = update(
-                conn,
+            let (cleared, _) = run(update(
+                &ctx(),
                 &ep.id,
                 EndpointPatch {
                     tags: Some(&[]),
                     ..Default::default()
                 },
-            )
+            ))
             .unwrap();
             assert!(cleared.tags.is_empty());
 
-            assert!(update(conn, &ep.id, EndpointPatch::default()).is_err());
-            assert!(delete(conn, &ep.id).unwrap());
+            assert!(run(update(&ctx(), &ep.id, EndpointPatch::default())).is_err());
+            assert!(run(delete(&ctx(), &ep.id)).unwrap());
             assert!(list(conn, None).unwrap().is_empty());
         });
     }
@@ -552,6 +761,97 @@ mod tests {
             stamp_local_system(&conn);
             let ep = create(&conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
             assert_eq!(ep.origin_system_id, HERE);
+        });
+    }
+
+    #[test]
+    fn a_foreign_endpoint_change_is_applied_on_its_origin_not_here() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            let ep = foreign_endpoint(conn, "ollama/main");
+            let origin = std::sync::Arc::new(FakeOrigin::default());
+            let ctx = ctx_reaching(origin.clone());
+
+            let (out, _) = run(update(
+                &ctx,
+                &ep.id,
+                EndpointPatch {
+                    url: Some("https://moved.example"),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+            assert_eq!(out.url, "https://moved.example");
+            assert!(run(delete(&ctx, &ep.id)).unwrap());
+
+            let calls = origin.calls.lock().unwrap().clone();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].0, PEER);
+            assert_eq!(calls[0].1, "service.instance.endpoint.update");
+            assert_eq!(calls[0].2["id"], ep.id.as_str());
+            assert_eq!(calls[0].2["url"], "https://moved.example");
+            assert_eq!(
+                (calls[1].1.as_str(), &calls[1].2),
+                (
+                    "service.instance.endpoint.delete",
+                    &serde_json::json!({ "id": ep.id })
+                )
+            );
+            assert_eq!(list(conn, None).unwrap(), vec![ep]);
+        });
+    }
+
+    #[test]
+    fn an_unreachable_origin_refuses_the_change_and_leaves_the_row() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            let ep = foreign_endpoint(conn, "ollama/main");
+            let ctx = ctx_reaching(std::sync::Arc::new(FakeOrigin {
+                unreachable: true,
+                ..Default::default()
+            }));
+
+            let url = EndpointPatch {
+                url: Some("https://moved.example"),
+                ..Default::default()
+            };
+            let err = run(update(&ctx, &ep.id, url)).unwrap_err().to_string();
+            assert!(err.contains("nothing was changed"), "{err}");
+            assert!(run(delete(&ctx, &ep.id)).is_err());
+            assert!(run(crate::service_instance::remove(&ctx, "ollama/main")).is_err());
+            assert_eq!(list(conn, None).unwrap(), vec![ep.clone()]);
+            assert!(resolve_instance("ollama/main").is_ok());
+
+            let label = EndpointPatch {
+                label: Some("mine"),
+                ..Default::default()
+            };
+            let (relabelled, _) = run(update(&ctx, &ep.id, label)).unwrap();
+            assert_eq!(relabelled.label.as_deref(), Some("mine"));
+            assert_eq!(relabelled.url, ep.url);
+        });
+    }
+
+    #[test]
+    fn deleting_an_instance_sends_foreign_endpoints_to_their_origin() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            let mine = create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            let theirs = foreign_endpoint(conn, "ollama/main");
+            let origin = std::sync::Arc::new(FakeOrigin::default());
+
+            assert!(
+                run(crate::service_instance::remove(
+                    &ctx_reaching(origin.clone()),
+                    "ollama/main"
+                ))
+                .unwrap()
+            );
+            let calls = origin.calls.lock().unwrap().clone();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].2["id"], theirs.id.as_str());
+            assert!(store::get(conn, &mine.id).unwrap().is_none());
+            assert!(store::get(conn, &theirs.id).unwrap().is_some());
         });
     }
 
@@ -683,12 +983,13 @@ mod tests {
             create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
             let kept = create(conn, new("vllm/main", "https://b.example", "http", &[])).unwrap();
 
-            assert!(crate::service_instance::remove(conn, "ollama/main").unwrap());
+            let remove = |key: &str| run(crate::service_instance::remove(&ctx(), key)).unwrap();
+            assert!(remove("ollama/main"));
             assert_eq!(list(conn, None).unwrap(), vec![kept.clone()]);
             assert!(store::list(conn, Some(&doomed.id)).unwrap().is_empty());
-            assert!(!crate::service_instance::remove(conn, "ollama/main").unwrap());
+            assert!(!remove("ollama/main"));
 
-            assert!(crate::service_instance::remove(conn, &kept.instance_id).unwrap());
+            assert!(remove(&kept.instance_id));
             assert!(list(conn, None).unwrap().is_empty());
             assert!(resolve_instance("vllm/main").is_err());
         });
@@ -783,19 +1084,7 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
-                anthropic_api_key: None,
-                lmstudio_url: String::new(),
-                ollama_url: String::new(),
-                default_model: contract::config::Model::LMStudio {
-                    id: String::new(),
-                    url: String::new(),
-                },
-                app_dir: dir.path().to_path_buf(),
-                memory_root: dir.path().to_path_buf(),
-                db_path: dir.path().join("t.db"),
-                ports: Default::default(),
-            }));
+            let ctx = ctx_at(dir.path());
             let listed = rt
                 .block_on(dispatch::dispatch(
                     "service.instance.list",

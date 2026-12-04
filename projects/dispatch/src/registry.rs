@@ -796,7 +796,14 @@ async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Resu
     forward_to_peer(&peer, name, args, ctx).await
 }
 
-async fn forward_to_peer(peer: &str, name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Value> {
+/// Runs tool `name` on system `peer` over the mesh as the current caller — the
+/// path an explicit `peer` takes — and returns its output.
+pub async fn forward_to_peer(
+    peer: &str,
+    name: &str,
+    mut args: Value,
+    ctx: &ToolCtx,
+) -> Result<Value> {
     let svc = ctx
         .service::<std::sync::Arc<dyn contract::RemoteExec>>()
         .map_err(|_| {
