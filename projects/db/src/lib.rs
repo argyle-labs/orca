@@ -2481,16 +2481,26 @@ mod registry_tests {
         assert_eq!(applied_count(&conn).unwrap(), applied_before);
     }
 
+    /// Reverts every applied migration down to and including the one named `slug`.
+    fn revert_through(conn: &Connection, slug: &str) {
+        let target = discover_migrations()
+            .iter()
+            .find(|m| m.slug == slug)
+            .unwrap_or_else(|| panic!("no migration named {slug}"))
+            .version;
+        let steps = discover_migrations()
+            .iter()
+            .filter(|m| m.version >= target)
+            .count();
+        migrate(conn, MigrateDirection::Down, steps).unwrap();
+    }
+
     #[test]
     fn service_endpoints_migration_adds_then_drops_the_table() {
         let has_table = |c: &Connection| c.prepare("SELECT id FROM service_endpoints").is_ok();
         let conn = test_conn();
         assert!(has_table(&conn));
-        let steps = discover_migrations()
-            .iter()
-            .filter(|m| m.version >= 20261201000000)
-            .count();
-        migrate(&conn, MigrateDirection::Down, steps).unwrap();
+        revert_through(&conn, "service_endpoints");
         assert!(!has_table(&conn));
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert!(has_table(&conn));
@@ -2501,11 +2511,7 @@ mod registry_tests {
         let has_tool_id = |c: &Connection| c.prepare("SELECT tool_id FROM plugin_tools").is_ok();
         let conn = test_conn();
         assert!(has_tool_id(&conn));
-        let steps = discover_migrations()
-            .iter()
-            .filter(|m| m.version >= 20261106000000)
-            .count();
-        migrate(&conn, MigrateDirection::Down, steps).unwrap();
+        revert_through(&conn, "plugin_tools_id");
         assert!(!has_tool_id(&conn));
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert!(has_tool_id(&conn));
