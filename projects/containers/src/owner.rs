@@ -157,6 +157,21 @@ async fn page_on(
     Ok(serde_json::from_value(value)?)
 }
 
+/// `"{name}: {why}"` for a system that could not be asked. A remote refusal is
+/// re-rendered under this host's refusal policy, so detail a remote attached
+/// (which role or grant was missing) reaches only the audit log.
+pub fn system_error(name: &str, e: &anyhow::Error) -> String {
+    let why = format!("{e:#}");
+    let lower = why.to_ascii_lowercase();
+    if ["permission denied", "forbidden", "unauthorized"]
+        .iter()
+        .any(|m| lower.contains(m))
+    {
+        return utils::refusal::deny(name, &why);
+    }
+    format!("{name}: {why}")
+}
+
 /// Classify a completed search. Pure, so every outcome — including the two
 /// that matter most, a partial search and an ambiguous id — is testable
 /// without a mesh.
@@ -205,7 +220,7 @@ pub async fn find(id: &str, local_rows: &[crate::Container], ctx: &contract::Too
         set.spawn(async move {
             match containers_on(&p.id, &ctx).await {
                 Ok(rows) => (held_locally(&rows, &id)).then_some(Ok(p.id)),
-                Err(e) => Some(Err(format!("{}: {e:#}", p.name))),
+                Err(e) => Some(Err(system_error(&p.name, &e))),
             }
         });
     }
@@ -322,6 +337,22 @@ pub async fn list_on(peer: &str, ctx: &contract::ToolCtx) -> anyhow::Result<Syst
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_refusal_never_names_the_role_it_wanted() {
+        for remote in [
+            "forbidden: permission denied: requires role admin (ref r1)",
+            "Unauthorized: needs the read role",
+        ] {
+            let shown = system_error("alpha", &anyhow::anyhow!("{remote}"));
+            assert!(shown.starts_with("alpha: permission denied"), "{shown}");
+            assert!(!shown.contains("role"), "{shown}");
+        }
+        assert_eq!(
+            system_error("alpha", &anyhow::anyhow!("did not answer within 5s")),
+            "alpha: did not answer within 5s"
+        );
+    }
 
     fn row(id: &str, name: &str) -> crate::Container {
         crate::Container {

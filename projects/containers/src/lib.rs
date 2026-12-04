@@ -511,7 +511,7 @@ async fn gather_every_system(
                 .map_err(|e| format!("{name}: {e}"))?;
             owner::list_on(&id, &ctx)
                 .await
-                .map_err(|e| format!("{name}: {e:#}"))
+                .map_err(|e| owner::system_error(&name, &e))
         });
     }
     let mut system_errors = Vec::new();
