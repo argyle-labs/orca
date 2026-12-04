@@ -184,9 +184,12 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
     }
 
     match validate_service_user(user).and_then(|()| crate::power::grants::install(user)) {
-        Ok(granted) => {
-            for g in granted {
+        Ok(grants) => {
+            for g in grants.granted {
                 println!("{} power: {g}", "✓".green());
+            }
+            for g in grants.not_granted {
+                eprintln!("{} power: {g}", "!".yellow());
             }
         }
         Err(e) => eprintln!(

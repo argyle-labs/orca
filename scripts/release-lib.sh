@@ -433,7 +433,7 @@ cargo_build_target() {
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
         cargo zigbuild --locked --profile "$RELEASE_PROFILE" --jobs "$jobs" ${features_args[@]+"${features_args[@]}"} \
         --target "$target" --manifest-path "$SERVER_TOML"
-      # orca-wol: the wake-on-LAN helper `identity privilege repair` installs
+      # orca-wol: the wake-on-LAN helper root installs by hand and `identity privilege repair` grants
       # with cap_net_admin on Linux workstations. Same release, same version.
       case "$target" in
         *-linux-*)

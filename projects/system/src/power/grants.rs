@@ -96,73 +96,78 @@ pub fn polkit_rule(user: &str) -> String {
     )
 }
 
+pub const WOL_HELPER_ABSENT: &str =
+    "orca-wol not installed: wake-on-LAN must be armed manually (ethtool -s <iface> wol g)";
+
+/// The helper is root's to place: orca only uses one that already exists at
+/// [`WOL_HELPER_PATH`] with root owning it and every directory above it, and
+/// nobody else able to write any of them.
+pub fn wol_helper_ready(path: &std::path::Path) -> anyhow::Result<()> {
+    if std::fs::symlink_metadata(path).is_err() {
+        anyhow::bail!("{WOL_HELPER_ABSENT}");
+    }
+    utils::privileged::check_trusted(path)
+        .map_err(|e| anyhow::anyhow!("refusing {}: {e}", path.display()))
+}
+
+pub struct Grants {
+    pub granted: Vec<String>,
+    pub not_granted: Vec<String>,
+}
+
 /// Grants go only to workstations; every other member has them removed. The
 /// sudoers line follows the same test when sudoers is rendered.
 #[cfg(target_os = "linux")]
-pub fn install(user: &str) -> anyhow::Result<Vec<String>> {
+pub fn install(user: &str) -> anyhow::Result<Grants> {
     use anyhow::Context;
     use std::path::Path;
 
     if !this_is_a_workstation() {
-        return remove_grants(&[Path::new(POLKIT_RULE_PATH), Path::new(WOL_HELPER_PATH)]);
+        return Ok(Grants {
+            granted: remove_grants(&[Path::new(POLKIT_RULE_PATH), Path::new(WOL_HELPER_PATH)])?,
+            not_granted: Vec::new(),
+        });
     }
-    let mut granted = Vec::new();
+    let mut grants = Grants {
+        granted: Vec::new(),
+        not_granted: Vec::new(),
+    };
     let rules_dir = Path::new(POLKIT_RULE_PATH)
         .parent()
         .context("polkit rule path has no parent")?;
     if rules_dir.is_dir() {
         std::fs::write(POLKIT_RULE_PATH, polkit_rule(user))
             .with_context(|| format!("write {POLKIT_RULE_PATH}"))?;
-        granted.push(format!("polkit: {}", POLKIT_ACTIONS.join(", ")));
+        grants
+            .granted
+            .push(format!("polkit: {}", POLKIT_ACTIONS.join(", ")));
     }
-    install_wol_helper(user)?;
-    granted.push(format!(
-        "{WOL_HELPER_PATH}: cap_net_admin+ep, root:{user} 0750"
-    ));
-    Ok(granted)
+    match wol_helper_ready(Path::new(WOL_HELPER_PATH)) {
+        Ok(()) => {
+            grant_wol_helper(user)?;
+            grants.granted.push(format!(
+                "{WOL_HELPER_PATH}: cap_net_admin+ep, root:{user} 0750"
+            ));
+        }
+        Err(e) => grants.not_granted.push(format!("{e:#}")),
+    }
+    Ok(grants)
 }
 
-/// Installs the `orca-wol` beside this binary, or else the one published in
-/// this binary's own release, checksum-verified. The capability is set
-/// after the chown, which would clear it, and before the rename, so the helper
-/// never exists without its owner and mode.
+/// The capability goes on last because a chown clears it.
 #[cfg(target_os = "linux")]
-fn install_wol_helper(user: &str) -> anyhow::Result<()> {
+fn grant_wol_helper(user: &str) -> anyhow::Result<()> {
     use anyhow::Context;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    let beside = crate::update::current_binary_path()?.with_file_name("orca-wol");
-    let bytes = if beside.is_file() {
-        std::fs::read(&beside).with_context(|| format!("read {}", beside.display()))?
-    } else {
-        utils::reactor::block_on(crate::update::fetch_named_release_asset(
-            utils::build_info::version(),
-            "orca-wol",
-            crate::update::build_target(),
-            "",
-        ))
-        .context("fetch orca-wol from this release")?
-        .0
-    };
     let gid = utils::user::primary_gid_for_name(user)?
         .with_context(|| format!("service user '{user}' does not exist"))?;
     let target = Path::new(WOL_HELPER_PATH);
-    let dir = target.parent().context("helper path has no parent")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    let tmp = dir.join(format!(".orca-wol.{}", std::process::id()));
-    let installed = (|| -> anyhow::Result<()> {
-        std::fs::write(&tmp, &bytes).context("write orca-wol")?;
-        std::os::unix::fs::chown(&tmp, Some(0), Some(gid)).context("chown orca-wol")?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o750))
-            .context("chmod orca-wol")?;
-        set_file_capability(&tmp, &net_admin_file_capability())?;
-        std::fs::rename(&tmp, target).with_context(|| format!("install {WOL_HELPER_PATH}"))
-    })();
-    if installed.is_err() {
-        _ = std::fs::remove_file(&tmp);
-    }
-    installed
+    std::os::unix::fs::chown(target, Some(0), Some(gid)).context("chown orca-wol")?;
+    std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o750))
+        .context("chmod orca-wol")?;
+    set_file_capability(target, &net_admin_file_capability())
 }
 
 #[cfg(target_os = "linux")]
@@ -238,6 +243,24 @@ mod tests {
         assert!(!qualifies(&[], graphical));
         assert!(!qualifies(&declared, "IS_SEAT0=1\nCAN_GRAPHICAL=0\n"));
         assert!(!qualifies(&declared, ""));
+    }
+
+    #[test]
+    fn an_absent_helper_says_how_to_arm_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = wol_helper_ready(&dir.path().join("orca-wol")).unwrap_err();
+        assert_eq!(err.to_string(), WOL_HELPER_ABSENT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_root_does_not_own_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("orca-wol");
+        std::fs::write(&helper, "helper").unwrap();
+        let err = wol_helper_ready(&helper).unwrap_err().to_string();
+        assert!(err.starts_with("refusing"), "{err}");
+        assert!(!err.contains("not installed"), "{err}");
     }
 
     #[test]

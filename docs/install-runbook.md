@@ -177,12 +177,24 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
     `orca-wol persist` writes it, run as root through the one sudoers line
     `<user> ALL=(root) NOPASSWD: /usr/local/libexec/orca-wol persist`. It reads
     at most eight MACs from stdin, accepts only the MACs of this host's wired
-    NICs, and renders a fixed template
-    whose only variable is `MACAddress=`, written atomically with mode `0644`.
-  - The daemon holds no capability. On a workstation, `repair` installs `/usr/local/libexec/orca-wol` from
-    the `orca-wol` shipped beside `orca`: owned `root:<service group>`, mode
-    `0750`, with the file capability `cap_net_admin+ep` and nothing else. It
-    takes exactly `arm <iface>`, where the interface must be a wired NIC in
+    NICs, and renders a fixed template whose only variable is `MACAddress=`, written atomically with mode `0644`.
+  - The daemon holds no capability. Root installs the helper by hand; `repair`
+    never copies or downloads it. Each release ships
+    `orca-wol-<version>-<target>` with its `.sha256`. Check the sum, then
+    install it as `/usr/local/libexec/orca-wol`, owned by root with no group or
+    world write, under directories root owns that no one else can write:
+
+    ```sh
+    sha256sum -c orca-wol-<version>-<target>.sha256
+    sudo install -D -m 0750 -o root -g root orca-wol-<version>-<target> /usr/local/libexec/orca-wol
+    sudo orca identity privilege repair
+    ```
+
+    `repair` then sets the group to the service user's, mode `0750`, and the
+    file capability `cap_net_admin+ep` and nothing else. Without the helper,
+    `repair` and `system.power.arm` say `orca-wol not installed: wake-on-LAN
+    must be armed manually (ethtool -s <iface> wol g)`. The helper takes
+    exactly `arm <iface>`, where the interface must be a wired NIC in
     `/sys/class/net`, and sets magic-packet wake-on-LAN. The daemon runs it
     through the core process runner, which clears ambient capabilities in every
     child.

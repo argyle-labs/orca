@@ -68,10 +68,7 @@ fn nic_wol(e: &Ethernet, modes: ethtool::WolModes) -> NicWol {
 /// The daemon holds no capability; `orca-wol` holds CAP_NET_ADMIN as a file
 /// capability and does nothing but set magic-packet wake on a listed NIC.
 async fn arm_through_helper(iface: &str) -> Result<()> {
-    let helper = Path::new(super::grants::WOL_HELPER_PATH);
-    utils::privileged::check_trusted(helper).map_err(|e| {
-        anyhow::anyhow!("{e}; run `sudo orca identity privilege repair` on this workstation")
-    })?;
+    super::grants::wol_helper_ready(Path::new(super::grants::WOL_HELPER_PATH))?;
     plugin_toolkit::process::Command::host(super::grants::WOL_HELPER_PATH)?
         .args(["arm", iface])
         .run_checked_within(HELPER_TIMEOUT)
