@@ -2750,21 +2750,21 @@ async fn janitor_tick() -> anyhow::Result<()> {
         return Ok(());
     }
     let proposal = janitor_pass(loaded.config, enforce, &LAST_PROPOSED_PLAN).await?;
-    if let Some(out) = proposal {
-        propose(&out).await;
+    if let Some((out, items)) = proposal {
+        propose(&out, &items).await;
     }
     Ok(())
 }
 
 static LAST_PROPOSED_PLAN: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
-/// Returns a dry-run plan only when it differs from the last one proposed, so
-/// a standing plan notifies its grant holders once rather than every tick.
+/// Returns a dry-run output and its planned items only when they differ from
+/// the last proposal, so a standing plan notifies grant holders once.
 async fn janitor_pass<F, Fut>(
     cfg: QuotaConfig,
     enforce: F,
     last_proposed: &Mutex<Option<Vec<String>>>,
-) -> anyhow::Result<Option<StorageQuotaEnforceOutput>>
+) -> anyhow::Result<Option<(StorageQuotaEnforceOutput, Vec<String>)>>
 where
     F: FnOnce(QuotaConfig, bool) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<StorageQuotaEnforceOutput>>,
@@ -2784,8 +2784,8 @@ where
     if last.as_ref() == Some(&plan) {
         return Ok(None);
     }
-    *last = Some(plan);
-    Ok(Some(out))
+    *last = Some(plan.clone());
+    Ok(Some((out, plan)))
 }
 
 fn planned_items(out: &StorageQuotaEnforceOutput) -> Vec<String> {
@@ -2807,9 +2807,8 @@ fn planned_items(out: &StorageQuotaEnforceOutput) -> Vec<String> {
     items
 }
 
-async fn propose(out: &StorageQuotaEnforceOutput) {
+async fn propose(out: &StorageQuotaEnforceOutput, items: &[String]) {
     let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_string());
-    let items = planned_items(out);
     let reclaimable = out.freed_bytes
         + out
             .build_cache
@@ -3499,7 +3498,7 @@ mod tests {
         let run = |c| janitor_pass(c, |c, dry| enforce_with(c, None, dry), &last);
 
         let first = run(c.clone()).await.unwrap();
-        assert!(first.is_some_and(|out| out.dry_run && !out.evictions.is_empty()));
+        assert!(first.is_some_and(|(out, _)| out.dry_run && !out.evictions.is_empty()));
         assert!(target.join("release").exists());
         assert!(run(c).await.unwrap().is_none());
         assert!(target.join("release").exists());
@@ -3604,11 +3603,11 @@ mod tests {
         let (_d, base) = tmp_base();
         let (_target, c) = over_budget_target(&base);
         let last = Mutex::new(None);
-        let proposal = janitor_pass(c.clone(), |c, dry| enforce_with(c, None, dry), &last)
+        let plan = janitor_pass(c.clone(), |c, dry| enforce_with(c, None, dry), &last)
             .await
             .unwrap()
-            .unwrap();
-        let plan = planned_items(&proposal);
+            .unwrap()
+            .1;
 
         let mut auto = c.clone();
         auto.auto_apply = Some(true);
@@ -3619,7 +3618,7 @@ mod tests {
         let again = janitor_pass(c, |c, dry| enforce_with(c, None, dry), &last)
             .await
             .unwrap();
-        assert_eq!(again.map(|out| planned_items(&out)), Some(plan));
+        assert_eq!(again.map(|(_, items)| items), Some(plan));
     }
 
     #[tokio::test]
