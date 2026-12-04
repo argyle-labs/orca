@@ -76,9 +76,16 @@ pub const MESH_KEEP_AWAKE_METHOD: &str = "mesh/keep-awake";
 /// A lease the holder stops renewing lapses after this, so a crashed caller
 /// cannot keep the member awake forever.
 pub const LEASE_TTL: Duration = Duration::from_secs(120);
-/// No lease outlives this however often it is renewed.
+/// A peer keeps this member awake for one kind of work at most this long in a
+/// stretch, however many leases it takes in turn.
 pub const LEASE_MAX_LIFETIME: Duration = Duration::from_secs(6 * 3600);
+/// After the cap, or once a peer holds nothing for this long, its stretch for
+/// that work starts over. A cooldown rather than a rolling window: a window
+/// would let a peer resume the moment its oldest hour slid out, keeping the
+/// member awake almost without a break.
+pub const LEASE_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 const MAX_LEASES_PER_PEER: usize = 32;
+pub const MAX_LEASE_ID_LEN: usize = 64;
 
 /// A peer's request to keep this member awake while it works here, renewed
 /// before [`LEASE_TTL`] and released when the work ends.
@@ -93,8 +100,14 @@ pub struct LeaseParams {
 
 struct Lease {
     _guard: KeepAwake,
-    taken: Instant,
+    what: String,
     lapses: Instant,
+}
+
+struct Stretch {
+    began: Instant,
+    last_held: Instant,
+    capped: Option<Instant>,
 }
 
 type LeaseKey = (String, String);
@@ -102,6 +115,7 @@ type LeaseKey = (String, String);
 #[derive(Default)]
 struct Leases {
     held: HashMap<LeaseKey, Lease>,
+    stretches: HashMap<LeaseKey, Stretch>,
     sweeper: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -113,6 +127,10 @@ fn leases() -> &'static Mutex<Leases> {
 /// Take, renew or release a peer's lease. Only work this member's own
 /// `wakeFor` policy names can hold it awake.
 pub fn apply_lease(peer_id: &str, params: &LeaseParams, wake_for: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        params.lease.len() <= MAX_LEASE_ID_LEN,
+        "a keep-awake lease id is at most {MAX_LEASE_ID_LEN} bytes"
+    );
     let key = (peer_id.to_string(), params.lease.clone());
     let mut table = leases().lock().unwrap_or_else(|e| e.into_inner());
     if params.release {
@@ -126,14 +144,29 @@ pub fn apply_lease(peer_id: &str, params: &LeaseParams, wake_for: &[String]) -> 
         params.what
     );
     let now = Instant::now();
+    table
+        .stretches
+        .retain(|_, s| now.duration_since(s.capped.unwrap_or(s.last_held)) < LEASE_COOLDOWN);
+    let budget = (peer_id.to_string(), params.what.clone());
+    let stretch = table.stretches.entry(budget).or_insert(Stretch {
+        began: now,
+        last_held: now,
+        capped: None,
+    });
+    if stretch.capped.is_none() && now.duration_since(stretch.began) >= LEASE_MAX_LIFETIME {
+        stretch.capped = Some(now);
+    }
+    if stretch.capped.is_some() {
+        table
+            .held
+            .retain(|(p, _), l| !(p == peer_id && l.what == params.what));
+        anyhow::bail!(
+            "{peer_id} kept this system awake for `{}` work for its maximum stretch; it may again after a cooldown",
+            params.what
+        );
+    }
+    stretch.last_held = now;
     match table.held.get_mut(&key) {
-        Some(lease) if now.duration_since(lease.taken) >= LEASE_MAX_LIFETIME => {
-            table.held.remove(&key);
-            anyhow::bail!(
-                "keep-awake lease {} reached its maximum lifetime",
-                params.lease
-            );
-        }
         Some(lease) => lease.lapses = now + LEASE_TTL,
         None => {
             let held = table.held.keys().filter(|(p, _)| p == peer_id).count();
@@ -145,7 +178,7 @@ pub fn apply_lease(peer_id: &str, params: &LeaseParams, wake_for: &[String]) -> 
                 key,
                 Lease {
                     _guard: keep_awake(format!("{} for {peer_id}", params.what)),
-                    taken: now,
+                    what: params.what.clone(),
                     lapses: now + LEASE_TTL,
                 },
             );
@@ -334,6 +367,50 @@ mod tests {
             );
             apply_lease(&peer, &lease("l1", true), &model()).unwrap();
         });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fresh_lease_ids_do_not_reset_the_maximum_lifetime() {
+        let peer = uuid::Uuid::now_v7().to_string();
+        let label = format!("model for {peer}");
+        let mut elapsed = Duration::ZERO;
+        let mut n = 0;
+        while elapsed < LEASE_MAX_LIFETIME {
+            apply_lease(&peer, &lease(&n.to_string(), false), &model()).unwrap();
+            apply_lease(&peer, &lease(&n.to_string(), true), &model()).unwrap();
+            n += 1;
+            tokio::time::sleep(LEASE_TTL / 3).await;
+            elapsed += LEASE_TTL / 3;
+        }
+        assert!(apply_lease(&peer, &lease("fresh", false), &model()).is_err());
+        assert!(!work().contains(&label));
+        tokio::time::sleep(LEASE_COOLDOWN - Duration::from_secs(1)).await;
+        assert!(apply_lease(&peer, &lease("fresh", false), &model()).is_err());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        apply_lease(&peer, &lease("fresh", false), &model()).unwrap();
+        assert!(work().contains(&label));
+        apply_lease(&peer, &lease("fresh", true), &model()).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_idle_past_the_cooldown_starts_a_new_stretch() {
+        let peer = uuid::Uuid::now_v7().to_string();
+        apply_lease(&peer, &lease("a", false), &model()).unwrap();
+        apply_lease(&peer, &lease("a", true), &model()).unwrap();
+        tokio::time::sleep(LEASE_MAX_LIFETIME).await;
+        apply_lease(&peer, &lease("b", false), &model()).unwrap();
+        apply_lease(&peer, &lease("b", true), &model()).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_id_longer_than_the_cap_is_refused() {
+        let peer = uuid::Uuid::now_v7().to_string();
+        let at_cap = "x".repeat(MAX_LEASE_ID_LEN);
+        apply_lease(&peer, &lease(&at_cap, false), &model()).unwrap();
+        apply_lease(&peer, &lease(&at_cap, true), &model()).unwrap();
+        let over = "x".repeat(MAX_LEASE_ID_LEN + 1);
+        assert!(apply_lease(&peer, &lease(&over, false), &model()).is_err());
+        assert!(!work().iter().any(|w| w.contains(&peer)));
     }
 
     #[tokio::test(start_paused = true)]

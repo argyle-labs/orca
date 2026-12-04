@@ -128,8 +128,8 @@ pub struct WakeTarget {
     pub lan_v4: Vec<String>,
     /// Work the member agreed to be woken for (its `wakeFor` policy).
     pub wake_for: Vec<String>,
-    /// Ports the member serves models on.
-    pub model_ports: Vec<u16>,
+    /// Ports the member serves models on; absent leaves the recorded ones.
+    pub model_ports: Option<Vec<u16>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,7 +187,9 @@ pub fn is_asleep_error(e: &anyhow::Error) -> bool {
 
 /// Apply a peer's own announcement. Only the announcing peer's state moves.
 pub fn apply_announcement(peer_id: &str, params: &PowerStateParams) -> Result<()> {
-    record_model_ports(peer_id, &params.wake.model_ports)?;
+    if let Some(ports) = &params.wake.model_ports {
+        record_model_ports(peer_id, ports)?;
+    }
     match params.state {
         PowerState::Asleep => record_asleep(peer_id, &params.wake),
         PowerState::Awake => record_awake(peer_id),
@@ -234,7 +236,7 @@ pub fn sanitize_wake(asserted: &WakeTarget, known_lan_v4: &[String]) -> WakeTarg
         macs,
         lan_v4,
         wake_for,
-        model_ports: sanitize_model_ports(&asserted.model_ports),
+        model_ports: asserted.model_ports.as_deref().map(sanitize_model_ports),
     }
 }
 
@@ -530,7 +532,7 @@ mod tests {
                 macs: vec!["AA-BB-CC-DD-EE-01".into()],
                 lan_v4: vec!["10.0.0.9".into()],
                 wake_for: vec!["model".into(), "bitcoin".into()],
-                model_ports: vec![11434],
+                model_ports: Some(vec![11434]),
             };
             record_asleep(&peer, &wake).unwrap();
             record_awake(&peer).unwrap();
@@ -540,7 +542,7 @@ mod tests {
                     macs: vec!["aa:bb:cc:dd:ee:01".into()],
                     lan_v4: Vec::new(),
                     wake_for: vec!["model".into()],
-                    model_ports: vec![11434],
+                    model_ports: Some(vec![11434]),
                 })
             );
             assert_eq!(asleep_since(&peer).unwrap(), None);

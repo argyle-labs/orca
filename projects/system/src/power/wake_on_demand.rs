@@ -308,20 +308,24 @@ impl MemberLink for MeshLink {
     }
 
     fn address(&self, peer_id: &str) -> Result<String> {
-        private_address(Self::peer(peer_id)?.1)
+        let targets = Self::peer(peer_id)?.1;
+        private_address(crate::mesh::route_health::last_reached(peer_id), targets)
             .ok_or_else(|| anyhow::anyhow!("no private LAN address is known for system {peer_id}"))
     }
 }
 
-/// Model traffic leaves this host only for a member's RFC 1918 or ULA address.
-fn private_address(targets: Vec<String>) -> Option<String> {
-    targets
-        .into_iter()
-        .find(|t| match t.parse::<std::net::IpAddr>() {
-            Ok(std::net::IpAddr::V4(v4)) => v4.is_private(),
-            Ok(std::net::IpAddr::V6(v6)) => v6.is_unique_local(),
-            Err(_) => false,
-        })
+/// Model traffic leaves this host only for a member's RFC 1918 or ULA address,
+/// preferring the one the mesh itself last reached it on over those it claims.
+fn private_address(reached: Option<String>, targets: Vec<String>) -> Option<String> {
+    reached.into_iter().chain(targets).find(|t| is_private(t))
+}
+
+fn is_private(addr: &str) -> bool {
+    match addr.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_private(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.is_unique_local(),
+        Err(_) => false,
+    }
 }
 
 /// Open a model server on a member, waking it if its policy allows `model`
@@ -557,7 +561,7 @@ mod tests {
                 &power_state::PowerStateParams {
                     state: power_state::PowerState::Awake,
                     wake: WakeTarget {
-                        model_ports: vec![0, 11434, 11434, 1234],
+                        model_ports: Some(vec![0, 11434, 11434, 1234]),
                         ..WakeTarget::default()
                     },
                 },
@@ -568,16 +572,53 @@ mod tests {
     }
 
     #[test]
+    fn an_announcement_without_model_ports_keeps_the_recorded_ones() {
+        run(async {
+            let peer = uuid::Uuid::now_v7().to_string();
+            power_state::record_model_ports(&peer, &[11434]).unwrap();
+            power_state::apply_announcement(
+                &peer,
+                &power_state::PowerStateParams {
+                    state: power_state::PowerState::Awake,
+                    wake: WakeTarget::default(),
+                },
+            )
+            .unwrap();
+            assert_eq!(power_state::model_ports(&peer).unwrap(), [11434]);
+            let params: power_state::PowerStateParams =
+                serde_json::from_str(r#"{"state":"awake","wake":{"modelPorts":[]}}"#).unwrap();
+            power_state::apply_announcement(&peer, &params).unwrap();
+            assert!(power_state::model_ports(&peer).unwrap().is_empty());
+        });
+    }
+
+    #[test]
     fn only_a_private_address_is_used() {
         let t = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         assert_eq!(
-            private_address(t(&["bragi.example.com", "198.51.100.7", "10.0.0.9"])),
+            private_address(None, t(&["bragi.example.com", "198.51.100.7", "10.0.0.9"])),
             Some("10.0.0.9".into())
         );
-        assert_eq!(private_address(t(&["fd00::9"])), Some("fd00::9".into()));
         assert_eq!(
-            private_address(t(&["100.64.0.9", "2001:db8::1", "host.lan"])),
+            private_address(None, t(&["fd00::9"])),
+            Some("fd00::9".into())
+        );
+        assert_eq!(
+            private_address(None, t(&["100.64.0.9", "2001:db8::1", "host.lan"])),
             None
+        );
+    }
+
+    #[test]
+    fn the_address_the_mesh_reached_wins_over_claimed_ones() {
+        let t = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            private_address(Some("10.0.0.7".into()), t(&["10.0.0.9"])),
+            Some("10.0.0.7".into())
+        );
+        assert_eq!(
+            private_address(Some("198.51.100.7".into()), t(&["10.0.0.9"])),
+            Some("10.0.0.9".into())
         );
     }
 

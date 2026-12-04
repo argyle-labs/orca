@@ -86,7 +86,7 @@ pub async fn announce(state: PowerState, mut wake: WakeTarget) -> Vec<AnnounceRe
     match policy::resolve() {
         Ok(p) => {
             wake.wake_for = p.config.wake_for().to_vec();
-            wake.model_ports = p.config.model_ports().to_vec();
+            wake.model_ports = Some(p.config.model_ports().to_vec());
         }
         Err(e) => tracing::warn!("[power] announcing no wakeFor or model ports: {e:#}"),
     }
