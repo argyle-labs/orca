@@ -35,7 +35,6 @@ Transport-specific domain logic lives in the domain crates;
 ```
 projects/
   agents/          core agents domain: agent/hook/skill/command/fragment registry (the base roster is registered by the external argyle-labs/agents plugin)
-  app-kit/         UniFFI embedding layer (iOS / Android / Linux bindings)
   auth/            credentials, sessions/tokens, PKI (CA + cert mint/rotate)
   contract/        stable contract types + metadata traits (cache-friendly leaf)
   conversation/    REPL/TUI session state + background agent jobs

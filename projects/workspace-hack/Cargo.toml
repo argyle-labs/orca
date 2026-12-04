@@ -10,10 +10,9 @@ publish = false
 [dependencies]
 base64 = { version = "0.23" }
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
-camino = { version = "1", default-features = false, features = ["serde1"] }
 chrono = { version = "0.4", features = ["serde"] }
-clap = { version = "4", features = ["cargo", "derive"] }
-clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", features = ["derive"] }
+clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 crc32fast = { version = "1" }
 derive_more = { version = "2", features = ["display", "error", "from", "is_variant"] }
 digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["mac", "std"] }
@@ -60,7 +59,7 @@ schemars = { version = "1", features = ["uuid1"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", features = ["alloc"] }
-serde_json = { version = "1", features = ["alloc", "preserve_order", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1", features = ["alloc", "preserve_order", "raw_value"] }
 sha2 = { version = "0.10" }
 simd-adler32 = { version = "0.3" }
 slab = { version = "0.4" }
@@ -91,11 +90,10 @@ zerovec = { version = "0.11", default-features = false, features = ["alloc", "de
 [build-dependencies]
 base64 = { version = "0.23" }
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
-camino = { version = "1", default-features = false, features = ["serde1"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 chrono = { version = "0.4", features = ["serde"] }
-clap = { version = "4", features = ["cargo", "derive"] }
-clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "help", "std", "suggestions", "usage"] }
+clap = { version = "4", features = ["derive"] }
+clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 crc32fast = { version = "1" }
 derive_more = { version = "2", features = ["display", "error", "from", "is_variant"] }
 derive_more-impl = { version = "2", features = ["display", "error", "from", "is_variant"] }
@@ -144,7 +142,7 @@ schemars = { version = "1", features = ["uuid1"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", features = ["alloc"] }
-serde_json = { version = "1", features = ["alloc", "preserve_order", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1", features = ["alloc", "preserve_order", "raw_value"] }
 sha2 = { version = "0.10" }
 simd-adler32 = { version = "0.3" }
 slab = { version = "0.4" }

@@ -39,7 +39,6 @@ jobs:
           target: x86_64-unknown-linux-gnu
           tag: ${{ env.TAG }}
           asset-profile: full
-          # The workspace also has a uniffi-bindgen helper bin; ship only orca.
           bins: '["orca"]'
           orca-fetch-token: ${{ secrets.ORCA_FETCH_TOKEN }}
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
@@ -63,7 +62,6 @@ jobs:
           target: x86_64-unknown-linux-musl
           tag: ${{ env.TAG }}
           asset-profile: full
-          # The workspace also has a uniffi-bindgen helper bin; ship only orca.
           bins: '["orca"]'
           orca-fetch-token: ${{ secrets.ORCA_FETCH_TOKEN }}
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
