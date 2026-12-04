@@ -220,7 +220,9 @@ pub fn update(
     if applied.is_empty() {
         bail!("no fields to update; pass at least one flag");
     }
-    store::upsert(conn, &(&ep).into())?;
+    if !store::update(conn, &(&ep).into())? {
+        bail!("service endpoint {id:?} not found");
+    }
     Ok((ep, applied))
 }
 

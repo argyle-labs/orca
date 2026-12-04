@@ -162,6 +162,25 @@ pub fn upsert(conn: &Connection, row: &ServiceEndpointRow) -> Result<()> {
     Ok(())
 }
 
+/// Rewrites a live row in place. A row tombstoned since it was read stays
+/// deleted; returns whether a live row was updated.
+pub fn update(conn: &Connection, row: &ServiceEndpointRow) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE service_endpoints SET instance_id = ?2, url = ?3, protocol = ?4, tags = ?5,
+             label = ?6, updated_at = MAX(?7, updated_at + 1)
+         WHERE id = ?1 AND deleted_at IS NULL",
+        params![
+            row.id,
+            row.instance_id,
+            row.url,
+            row.protocol,
+            serde_json::to_string(&row.tags)?,
+            row.label,
+            utils::time::now_millis_since_epoch(),
+        ],
+    )? > 0)
+}
+
 pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
     let now = utils::time::now_millis_since_epoch();
     Ok(conn.execute(
@@ -360,6 +379,21 @@ mod tests {
         upsert(&origin, &moved).unwrap();
         assert_eq!(merge_from(&replica, HERE, export(&origin).unwrap()), 1);
         assert_eq!(get(&replica, &original.id).unwrap(), Some(moved));
+    }
+
+    #[test]
+    fn an_update_does_not_revive_a_row_deleted_since_it_was_read() {
+        let conn = crate::testing::test_conn();
+        let r = row(&utils::id::new(), "inst-a");
+        upsert(&conn, &r).unwrap();
+        let read = get(&conn, &r.id).unwrap().unwrap();
+        assert!(delete(&conn, &r.id).unwrap());
+        let edited = ServiceEndpointRow {
+            label: Some("edited".into()),
+            ..read
+        };
+        assert!(!update(&conn, &edited).unwrap());
+        assert_eq!(get(&conn, &r.id).unwrap(), None);
     }
 
     #[test]
