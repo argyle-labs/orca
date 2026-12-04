@@ -333,7 +333,12 @@ async fn inspect(root: &Path) -> PowerInspectOutput {
 /// Why this host (or a peer via `--peer`) will or will not sleep: kernel sleep
 /// modes, ACPI and per-device wake sources, wired NIC Wake-on, logind
 /// inhibitors and idle settings, and recent suspend/resume events.
-#[orca_tool(domain = "system.power", verb = "inspect", role = "read")]
+#[orca_tool(
+    domain = "system.power",
+    verb = "inspect",
+    role = "read",
+    execute_gated = false
+)]
 async fn system_power_inspect(
     _args: PowerInspectArgs,
     _ctx: &contract::ToolCtx,
