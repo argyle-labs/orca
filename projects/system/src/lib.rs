@@ -37,6 +37,7 @@ pub mod mount_converge;
 pub mod mount_exec;
 pub mod mounts;
 pub mod owner;
+pub mod power;
 pub mod remediation;
 pub mod replication;
 pub mod security;

@@ -1,0 +1,251 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+
+use super::ethtool;
+use super::provider::{ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, PowerProvider};
+
+const SYS_CLASS_NET: &str = "/sys/class/net";
+const LINK_DIR: &str = "/etc/systemd/network";
+const NM_WIRED: &str = "802-3-ethernet";
+const NM_WAKE_ON_LAN: &str = "wake-on-lan";
+const NM_WOL_MAGIC: u32 = 0x40;
+
+type NmSettings = HashMap<String, HashMap<String, OwnedValue>>;
+
+#[zbus::proxy(
+    interface = "org.freedesktop.login1.Manager",
+    default_service = "org.freedesktop.login1",
+    default_path = "/org/freedesktop/login1"
+)]
+trait Login1Manager {
+    fn suspend(&self, interactive: bool) -> zbus::Result<()>;
+    fn inhibit(
+        &self,
+        what: &str,
+        who: &str,
+        why: &str,
+        mode: &str,
+    ) -> zbus::Result<zbus::zvariant::OwnedFd>;
+    #[zbus(signal)]
+    fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn idle_hint(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn idle_since_hint(&self) -> zbus::Result<u64>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager",
+    default_service = "org.freedesktop.NetworkManager",
+    default_path = "/org/freedesktop/NetworkManager"
+)]
+trait NetworkManager {
+    fn get_device_by_ip_iface(&self, iface: &str) -> zbus::Result<OwnedObjectPath>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager.Device",
+    default_service = "org.freedesktop.NetworkManager"
+)]
+trait NmDevice {
+    #[zbus(property)]
+    fn managed(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn active_connection(&self) -> zbus::Result<OwnedObjectPath>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager.Connection.Active",
+    default_service = "org.freedesktop.NetworkManager"
+)]
+trait NmActiveConnection {
+    #[zbus(property)]
+    fn connection(&self) -> zbus::Result<OwnedObjectPath>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager.Settings.Connection",
+    default_service = "org.freedesktop.NetworkManager"
+)]
+trait NmSettingsConnection {
+    fn get_settings(&self) -> zbus::Result<NmSettings>;
+    fn update(&self, properties: NmSettings) -> zbus::Result<()>;
+}
+
+pub struct LinuxPower;
+
+async fn logind() -> Result<Login1ManagerProxy<'static>> {
+    let bus = zbus::Connection::system()
+        .await
+        .context("connect to the system bus")?;
+    Ok(Login1ManagerProxy::new(&bus).await?)
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f).await?
+}
+
+fn nic_wol(e: &Ethernet, modes: ethtool::WolModes) -> NicWol {
+    NicWol {
+        iface: e.iface.clone(),
+        mac: e.mac.clone(),
+        enabled: ethtool::letters(modes.enabled),
+        supported: ethtool::letters(modes.supported),
+        magic_only: modes.enabled == ethtool::WAKE_MAGIC,
+    }
+}
+
+/// `None` when NetworkManager is absent or does not manage the link.
+async fn nm_connection(iface: &str) -> Result<Option<NmSettingsConnectionProxy<'static>>> {
+    let bus = zbus::Connection::system().await?;
+    let Ok(nm) = NetworkManagerProxy::new(&bus).await else {
+        return Ok(None);
+    };
+    let Ok(device_path) = nm.get_device_by_ip_iface(iface).await else {
+        return Ok(None);
+    };
+    let device = NmDeviceProxy::builder(&bus)
+        .path(device_path)?
+        .build()
+        .await?;
+    if !device.managed().await? {
+        return Ok(None);
+    }
+    let active_path = device.active_connection().await?;
+    anyhow::ensure!(
+        active_path.as_str() != "/",
+        "NetworkManager manages {iface} but has no active connection on it"
+    );
+    let active = NmActiveConnectionProxy::builder(&bus)
+        .path(active_path)?
+        .build()
+        .await?;
+    let settings = NmSettingsConnectionProxy::builder(&bus)
+        .path(active.connection().await?)?
+        .build()
+        .await?;
+    Ok(Some(settings))
+}
+
+async fn persist_with_networkmanager(connection: &NmSettingsConnectionProxy<'_>) -> Result<()> {
+    let mut settings = connection.get_settings().await?;
+    let wired = settings.entry(NM_WIRED.to_string()).or_default();
+    let current = wired
+        .get(NM_WAKE_ON_LAN)
+        .and_then(|v| u32::try_from(v).ok());
+    if current == Some(NM_WOL_MAGIC) {
+        return Ok(());
+    }
+    wired.insert(NM_WAKE_ON_LAN.to_string(), OwnedValue::from(NM_WOL_MAGIC));
+    connection
+        .update(settings)
+        .await
+        .context("NetworkManager refused the wake-on-lan update")
+}
+
+fn persist_with_systemd_link(e: &Ethernet) -> Result<()> {
+    let path = Path::new(LINK_DIR).join(format!("50-orca-wol-{}.link", e.iface));
+    std::fs::write(&path, super::provider::systemd_link_file(e))
+        .with_context(|| format!("write {}", path.display()))
+}
+
+#[async_trait::async_trait]
+impl PowerProvider for LinuxPower {
+    async fn wol(&self) -> Result<Vec<NicWol>> {
+        blocking(|| {
+            super::provider::ethernet_interfaces(Path::new(SYS_CLASS_NET))
+                .iter()
+                .map(|e| Ok(nic_wol(e, ethtool::read_wol(&e.iface)?)))
+                .collect()
+        })
+        .await
+    }
+
+    async fn arm_wol(&self, iface: Option<&str>) -> Result<Vec<ArmReport>> {
+        let mut targets = super::provider::ethernet_interfaces(Path::new(SYS_CLASS_NET));
+        if let Some(only) = iface {
+            targets.retain(|e| e.iface == only);
+            anyhow::ensure!(
+                !targets.is_empty(),
+                "{only} is not a wired interface on this system"
+            );
+        }
+        anyhow::ensure!(
+            !targets.is_empty(),
+            "this system has no wired interface to arm"
+        );
+        let mut out = Vec::new();
+        for e in targets {
+            let mut report = ArmReport {
+                iface: e.iface.clone(),
+                mac: e.mac.clone(),
+                ..ArmReport::default()
+            };
+            let name = e.iface.clone();
+            if let Err(err) = blocking(move || ethtool::set_magic_only(&name)).await {
+                report.live_error = Some(format!("{err:#}"));
+            }
+            let persisted = match nm_connection(&e.iface).await {
+                Ok(Some(connection)) => persist_with_networkmanager(&connection)
+                    .await
+                    .map(|()| "networkmanager"),
+                Ok(None) => persist_with_systemd_link(&e).map(|()| "systemd-link"),
+                Err(err) => Err(err),
+            };
+            match persisted {
+                Ok(by) => report.persisted_by = Some(by.to_string()),
+                Err(err) => report.persist_error = Some(format!("{err:#}")),
+            }
+            let name = e.iface.clone();
+            report.enabled = blocking(move || ethtool::read_wol(&name))
+                .await
+                .map(|m| ethtool::letters(m.enabled))
+                .unwrap_or_else(|err| format!("unknown ({err:#})"));
+            out.push(report);
+        }
+        Ok(out)
+    }
+
+    async fn suspend(&self) -> Result<()> {
+        logind()
+            .await?
+            .suspend(false)
+            .await
+            .context("logind refused to suspend")
+    }
+
+    async fn inhibit(&self, why: &str, mode: InhibitMode) -> Result<Inhibitor> {
+        let mode = match mode {
+            InhibitMode::Block => "block",
+            InhibitMode::Delay => "delay",
+        };
+        let fd = logind()
+            .await?
+            .inhibit("sleep", "orca", why, mode)
+            .await
+            .with_context(|| format!("logind refused a {mode} sleep inhibitor"))?;
+        Ok(Inhibitor::new(std::os::fd::OwnedFd::from(fd)))
+    }
+
+    async fn idle_since(&self) -> Result<Option<SystemTime>> {
+        let manager = logind().await?;
+        if !manager.idle_hint().await? {
+            return Ok(None);
+        }
+        let usec = manager.idle_since_hint().await?;
+        Ok(Some(UNIX_EPOCH + Duration::from_micros(usec)))
+    }
+
+    async fn sleep_events(&self) -> Result<BoxStream<'static, bool>> {
+        let signals = logind().await?.receive_prepare_for_sleep().await?;
+        Ok(signals
+            .filter_map(|s| async move { s.args().ok().map(|a| a.start) })
+            .boxed())
+    }
+}

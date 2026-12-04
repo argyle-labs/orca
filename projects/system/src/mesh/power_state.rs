@@ -153,9 +153,10 @@ pub struct AnnounceResult {
 
 /// Tell every member this one is going to sleep or has woken. Members already
 /// asleep are not contacted.
+// `call_mesh_method_pub` takes the JSON-RPC params opaque at the wire boundary.
 #[allow(clippy::disallowed_types)]
 pub async fn announce(state: PowerState, wake: WakeTarget) -> Result<Vec<AnnounceResult>> {
-    let own = crate::host_identity::machine_id().to_string();
+    let own = crate::host_identity::try_machine_id().unwrap_or_default();
     let params = serde_json::to_value(PowerStateParams { state, wake })?;
     let peers = db::pool::with_pooled_or_open(|conn| {
         let mut out = Vec::new();
