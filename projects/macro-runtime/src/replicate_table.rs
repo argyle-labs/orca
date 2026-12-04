@@ -300,9 +300,9 @@ fn merge_rows(
         if let (Some((owned, check)), Some(sql)) = (origin_gate, origin_sql.as_deref()) {
             let verdict = match check(&obj) {
                 Ok(()) => enforce_origin(conn, sql, owned, &pk_val, &mut obj)?,
-                Err(reason) => Err(reason),
+                Err(reason) => Verdict::Reject(reason),
             };
-            if let Err(reason) = verdict {
+            if let Verdict::Reject(reason) = verdict {
                 audit_reject(table, &pk_json, reason);
                 continue;
             }
@@ -502,6 +502,11 @@ pub fn merge_table_natural(
     Ok(merged)
 }
 
+enum Verdict {
+    Accept,
+    Reject(&'static str),
+}
+
 /// Pins `obj`'s origin to the local copy's and refuses an owned-column change
 /// from any peer but the origin; a new row must name the sending peer as origin.
 fn enforce_origin(
@@ -510,9 +515,9 @@ fn enforce_origin(
     owned: &OriginOwned<'_>,
     pk_val: &SqlValue,
     obj: &mut Map<String, Value>,
-) -> Result<Result<(), &'static str>> {
+) -> Result<Verdict> {
     let Some(peer) = current_merge_peer() else {
-        return Ok(Err("row from an unidentified peer"));
+        return Ok(Verdict::Reject("row from an unidentified peer"));
     };
     let local: Option<Vec<Value>> = {
         let mut stmt = conn.prepare(sql)?;
@@ -528,8 +533,8 @@ fn enforce_origin(
     };
     let Some(local) = local else {
         return Ok(match obj.get(owned.origin) {
-            Some(Value::String(origin)) if *origin == peer => Ok(()),
-            _ => Err("new row not originated by the sending peer"),
+            Some(Value::String(origin)) if *origin == peer => Verdict::Accept,
+            _ => Verdict::Reject("new row not originated by the sending peer"),
         });
     };
     let (origin, owned_values) = local.split_first().expect("origin column selected");
@@ -540,11 +545,13 @@ fn enforce_origin(
             .zip(owned_values)
             .any(|(col, lv)| obj.get(*col).unwrap_or(&Value::Null) != lv);
         if changed {
-            return Ok(Err("peer change to fields owned by the row's origin"));
+            return Ok(Verdict::Reject(
+                "peer change to fields owned by the row's origin",
+            ));
         }
     }
     obj.insert(owned.origin.to_string(), origin.clone());
-    Ok(Ok(()))
+    Ok(Verdict::Accept)
 }
 
 struct Protection<'a> {
