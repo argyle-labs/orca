@@ -685,21 +685,22 @@ fn stale_uploads(uploads: &Path) -> Vec<PathBuf> {
 type VolumeOf<'a> = &'a mut dyn FnMut(&Path) -> Option<(String, Volume)>;
 
 /// Looks up each path's own volume with one statvfs, remembering it per
-/// filesystem so a scan never enumerates every mount (network mounts stall that).
+/// device so a scan never enumerates every mount (network mounts stall that).
 #[cfg(unix)]
 fn local_volumes() -> impl FnMut(&Path) -> Option<(String, Volume)> {
-    let mut by_filesystem: HashMap<FilesystemId, (String, Volume)> = HashMap::new();
+    let mut by_device: HashMap<u64, (String, Volume)> = HashMap::new();
     move |path| {
-        let (st, filesystem) = filesystem_of(path)?;
-        if let Some(known) = by_filesystem.get(&filesystem) {
+        let device = dev_of(&std::fs::metadata(path).ok()?)?;
+        if let Some(known) = by_device.get(&device) {
             return Some(known.clone());
         }
+        let st = rustix::fs::statvfs(path).ok()?;
         let volume = Volume {
             total: st.f_blocks.saturating_mul(st.f_frsize),
             avail: st.f_bavail.saturating_mul(st.f_frsize),
         };
-        let mount = mount_point_of(path, filesystem).display().to_string();
-        by_filesystem.insert(filesystem, (mount.clone(), volume));
+        let mount = mount_point_of(path, device).display().to_string();
+        by_device.insert(device, (mount.clone(), volume));
         Some((mount, volume))
     }
 }
@@ -710,29 +711,10 @@ fn local_volumes() -> impl FnMut(&Path) -> Option<(String, Volume)> {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum FilesystemId {
-    Fsid(u64),
-    Device(u64),
-}
-
-/// `f_fsid` groups datasets that share one pool's free space where `st_dev`
-/// would split them; a zero fsid means the platform does not report one.
-#[cfg(unix)]
-fn filesystem_of(path: &Path) -> Option<(rustix::fs::StatVfs, FilesystemId)> {
-    let st = rustix::fs::statvfs(path).ok()?;
-    let id = match st.f_fsid {
-        0 => FilesystemId::Device(dev_of(&std::fs::metadata(path).ok()?)?),
-        fsid => FilesystemId::Fsid(fsid),
-    };
-    Some((st, id))
-}
-
-#[cfg(unix)]
-fn mount_point_of(path: &Path, filesystem: FilesystemId) -> PathBuf {
-    let on_filesystem = |p: &Path| filesystem_of(p).map(|(_, id)| id) == Some(filesystem);
+fn mount_point_of(path: &Path, device: u64) -> PathBuf {
+    let on_device = |p: &Path| std::fs::metadata(p).ok().and_then(|m| dev_of(&m)) == Some(device);
     let mut mount = path;
-    while let Some(parent) = mount.parent().filter(|p| on_filesystem(p)) {
+    while let Some(parent) = mount.parent().filter(|p| on_device(p)) {
         mount = parent;
     }
     mount.to_path_buf()
