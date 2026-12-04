@@ -236,7 +236,6 @@ pub fn delete_for_instance(conn: &Connection, instance_id: &str) -> Result<usize
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmProvider {
-    /// The endpoint id; stable across url/protocol edits.
     pub provider_id: String,
     pub instance_id: String,
     /// `None` when the instance's host is unset or names no single known system.
@@ -269,8 +268,6 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
         })
         .collect())
 }
-
-// ── Tools ────────────────────────────────────────────────────────
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
