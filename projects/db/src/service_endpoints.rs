@@ -93,6 +93,16 @@ pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
     )? > 0)
 }
 
+/// Tombstones every live endpoint of `instance_id`; returns how many.
+pub fn delete_for_instance(conn: &Connection, instance_id: &str) -> Result<usize> {
+    let now = utils::time::now_millis_since_epoch();
+    Ok(conn.execute(
+        "UPDATE service_endpoints SET deleted_at = ?2, updated_at = MAX(?2, updated_at + 1)
+         WHERE instance_id = ?1 AND deleted_at IS NULL",
+        params![instance_id, now],
+    )?)
+}
+
 fn export(conn: &Connection) -> Result<Value> {
     macro_runtime::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
 }

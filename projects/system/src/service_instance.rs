@@ -34,7 +34,11 @@ use crate::service_endpoint::Endpoint;
 /// One registered service instance. `routes` is supplied by the macro as the
 /// first-class ordered set — index 0 is primary — so nothing here is a scalar
 /// URL.
-#[endpoint_resource(plugin = "service.instance", lww = "updated_at", skip = "list, detail")]
+#[endpoint_resource(
+    plugin = "service.instance",
+    lww = "updated_at",
+    skip = "list, detail, delete"
+)]
 pub struct ServiceInstanceRow {
     /// `<backend>/<instance>` — e.g. `syncthing/willow`.
     pub name: String,
@@ -175,6 +179,47 @@ async fn service_instance_detail(
             plugin_toolkit::runtime::missing_row_error("service.instance", &args.name)
         })?;
     Ok(ServiceInstanceDetailOutput { endpoint })
+}
+
+/// Removes the instance named `name` and tombstones its endpoints.
+pub fn remove(conn: &Connection, name: &str) -> Result<bool> {
+    let Some((id, _)) = endpoint_db::list_with_ids()?
+        .into_iter()
+        .find(|(_, row)| row.name == name)
+    else {
+        return Ok(false);
+    };
+    let removed = endpoint_db::remove(name)?;
+    crate::service_endpoint::delete_for_instance(conn, &id)?;
+    Ok(removed)
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceInstanceDeleteArgs {
+    #[arg(long)]
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceInstanceDeleteOutput {
+    pub name: String,
+    pub changed: bool,
+}
+
+/// Remove a service instance and its typed endpoints.
+#[orca_tool(domain = "service.instance", verb = "delete")]
+async fn service_instance_delete(
+    args: ServiceInstanceDeleteArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<ServiceInstanceDeleteOutput> {
+    let conn = db::open_default()?;
+    let changed = remove(&conn, &args.name)?;
+    Ok(ServiceInstanceDeleteOutput {
+        name: args.name,
+        changed,
+    })
 }
 
 #[cfg(test)]

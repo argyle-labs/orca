@@ -2,7 +2,7 @@
 //! from them. Every caller that needs "which LLM backends exist" reads
 //! [`llm_providers`] rather than re-filtering endpoints itself.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use anyhow::{Result, anyhow, bail};
 use db::service_endpoints::{self as store, ServiceEndpointRow};
@@ -149,9 +149,13 @@ pub fn resolve_instance(key: &str) -> Result<InstanceRef> {
         .ok_or_else(|| anyhow!("service instance {key:?} not found"))
 }
 
+/// Endpoints whose instance still exists; rows orphaned by a missed cascade are
+/// left out.
 pub fn list(conn: &Connection, instance_id: Option<&str>) -> Result<Vec<Endpoint>> {
+    let live: HashSet<String> = instances()?.into_iter().map(|i| i.id).collect();
     Ok(store::list(conn, instance_id)?
         .into_iter()
+        .filter(|e| live.contains(&e.instance_id))
         .map(Endpoint::from)
         .collect())
 }
@@ -220,6 +224,10 @@ pub fn update(
 
 pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
     store::delete(conn, id)
+}
+
+pub fn delete_for_instance(conn: &Connection, instance_id: &str) -> Result<usize> {
+    store::delete_for_instance(conn, instance_id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -607,6 +615,32 @@ mod tests {
                     },
                 ]
             );
+        });
+    }
+
+    #[test]
+    fn deleting_an_instance_takes_its_endpoints_with_it() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            endpoint_db::insert(&instance("vllm/main", "", true)).unwrap();
+            let doomed = resolve_instance("ollama/main").unwrap();
+            create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            let kept = create(conn, new("vllm/main", "https://b.example", "http", &[])).unwrap();
+
+            assert!(crate::service_instance::remove(conn, "ollama/main").unwrap());
+            assert_eq!(list(conn, None).unwrap(), vec![kept]);
+            assert!(store::list(conn, Some(&doomed.id)).unwrap().is_empty());
+            assert!(!crate::service_instance::remove(conn, "ollama/main").unwrap());
+        });
+    }
+
+    #[test]
+    fn endpoints_of_a_vanished_instance_are_not_listed() {
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            endpoint_db::remove("ollama/main").unwrap();
+            assert!(list(conn, None).unwrap().is_empty());
         });
     }
 
