@@ -2770,6 +2770,7 @@ where
     Fut: std::future::Future<Output = anyhow::Result<StorageQuotaEnforceOutput>>,
 {
     if cfg.auto_apply() {
+        *last_proposed.lock().unwrap_or_else(|p| p.into_inner()) = None;
         enforce(cfg, false).await?;
         return Ok(None);
     }
@@ -3515,6 +3516,29 @@ mod tests {
             .unwrap();
         assert!(proposal.is_none());
         assert!(!target.join("release").exists());
+    }
+
+    #[tokio::test]
+    async fn turning_auto_apply_off_proposes_the_same_plan_again() {
+        let (_d, base) = tmp_base();
+        let (_target, c) = over_budget_target(&base);
+        let last = Mutex::new(None);
+        let proposal = janitor_pass(c.clone(), |c, dry| enforce_with(c, None, dry), &last)
+            .await
+            .unwrap()
+            .unwrap();
+        let plan = planned_items(&proposal);
+
+        let mut auto = c.clone();
+        auto.auto_apply = Some(true);
+        let deletes_nothing = |c, _| enforce_with(c, None, true);
+        janitor_pass(auto, deletes_nothing, &last).await.unwrap();
+        assert!(last.lock().unwrap().is_none());
+
+        let again = janitor_pass(c, |c, dry| enforce_with(c, None, dry), &last)
+            .await
+            .unwrap();
+        assert_eq!(again.map(|out| planned_items(&out)), Some(plan));
     }
 
     #[tokio::test]
