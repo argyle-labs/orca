@@ -1006,6 +1006,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     system::maintenance::spawn_periodic();
     system::storage_quota::spawn_periodic();
     system::power::idle::spawn();
+    model::backend::member::set_member_opener(std::sync::Arc::new(MemberModelServers));
     spawn_mesh_runtime(pki_dir).await;
     spawn_scheduler_runtime();
     // Migration: the version-pin feature was removed (hosts always track
@@ -1980,6 +1981,28 @@ fn write_orca_spec_to_disk() {
             }
         }
         Err(e) => tracing::warn!("could not serialize orca spec: {e}"),
+    }
+}
+
+struct MemberModelServers;
+
+impl model::backend::member::MemberOpener for MemberModelServers {
+    fn open<'a>(
+        &'a self,
+        endpoint: &'a model::backend::member::MemberEndpoint,
+    ) -> model::backend::BoxFuture<'a, anyhow::Result<model::backend::member::MemberLease>> {
+        Box::pin(async move {
+            let work = system::power::wake_on_demand::open_model_server(
+                &endpoint.system_id,
+                endpoint.port,
+                &endpoint.path,
+            )
+            .await?;
+            Ok(model::backend::member::MemberLease {
+                base_url: work.base_url.clone(),
+                hold: Box::new(work),
+            })
+        })
     }
 }
 

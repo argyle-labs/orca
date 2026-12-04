@@ -2,9 +2,12 @@
 //! holds a [`KeepAwake`] guard, and while any guard lives one logind block
 //! inhibitor names them all, so `systemd-inhibit --list` shows why.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::provider::{InhibitMode, Inhibitor, PowerProvider};
@@ -65,6 +68,79 @@ pub fn subscribe() -> watch::Receiver<u64> {
 
 pub fn inhibitor_reason(work: &[String]) -> Option<String> {
     (!work.is_empty()).then(|| format!("orca: {}", work.join(", ")))
+}
+
+pub const MESH_KEEP_AWAKE_METHOD: &str = "mesh/keep-awake";
+/// A lease the holder stops renewing lapses after this, so a crashed caller
+/// cannot keep the member awake forever.
+pub const LEASE_TTL: Duration = Duration::from_secs(120);
+const MAX_LEASES_PER_PEER: usize = 32;
+const MAX_WHAT_CHARS: usize = 64;
+
+/// A peer's request to keep this member awake while it works here, renewed
+/// before [`LEASE_TTL`] and released when the work ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseParams {
+    pub lease: String,
+    pub what: String,
+    #[serde(default)]
+    pub release: bool,
+}
+
+struct Lease {
+    _guard: KeepAwake,
+    renewals: u64,
+}
+
+type LeaseKey = (String, String);
+
+fn leases() -> &'static Mutex<HashMap<LeaseKey, Lease>> {
+    static LEASES: OnceLock<Mutex<HashMap<LeaseKey, Lease>>> = OnceLock::new();
+    LEASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Take, renew or release a peer's lease. Each take or renewal arms a lapse
+/// after [`LEASE_TTL`] that only fires if no later renewal arrived.
+pub fn apply_lease(peer_id: &str, params: &LeaseParams) -> anyhow::Result<()> {
+    let key = (peer_id.to_string(), params.lease.clone());
+    let mut map = leases().lock().unwrap_or_else(|e| e.into_inner());
+    if params.release {
+        map.remove(&key);
+        return Ok(());
+    }
+    let renewals = match map.get_mut(&key) {
+        Some(lease) => {
+            lease.renewals += 1;
+            lease.renewals
+        }
+        None => {
+            let held = map.keys().filter(|(p, _)| p == peer_id).count();
+            anyhow::ensure!(
+                held < MAX_LEASES_PER_PEER,
+                "{peer_id} already holds {held} keep-awake leases"
+            );
+            let what: String = params.what.chars().take(MAX_WHAT_CHARS).collect();
+            map.insert(
+                key.clone(),
+                Lease {
+                    _guard: keep_awake(format!("{what} for {peer_id}")),
+                    renewals: 0,
+                },
+            );
+            0
+        }
+    };
+    drop(map);
+    touch();
+    tokio::spawn(async move {
+        tokio::time::sleep(LEASE_TTL).await;
+        let mut map = leases().lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(&key).is_some_and(|l| l.renewals == renewals) {
+            map.remove(&key);
+        }
+    });
+    Ok(())
 }
 
 pub struct Held {
@@ -132,6 +208,49 @@ mod tests {
         let held = reconcile(&power, None, &["backup".into()]).await;
         let _held = reconcile(&power, held, &["backup".into()]).await;
         assert_eq!(power.inhibitors.lock().unwrap().len(), 1);
+    }
+
+    fn lease(id: &str, release: bool) -> LeaseParams {
+        LeaseParams {
+            lease: id.into(),
+            what: "model".into(),
+            release,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_keeps_the_member_awake_until_released() {
+        let peer = uuid::Uuid::now_v7().to_string();
+        let label = format!("model for {peer}");
+        apply_lease(&peer, &lease("l1", false)).unwrap();
+        assert!(work().contains(&label));
+        apply_lease(&peer, &lease("l1", true)).unwrap();
+        assert!(!work().contains(&label));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_renewed_lease_outlives_its_first_ttl_and_an_abandoned_one_lapses() {
+        let peer = uuid::Uuid::now_v7().to_string();
+        let label = format!("model for {peer}");
+        apply_lease(&peer, &lease("l1", false)).unwrap();
+        tokio::time::sleep(LEASE_TTL / 2).await;
+        apply_lease(&peer, &lease("l1", false)).unwrap();
+        tokio::time::sleep(LEASE_TTL / 2 + Duration::from_secs(1)).await;
+        assert!(work().contains(&label));
+        tokio::time::sleep(LEASE_TTL).await;
+        assert!(!work().contains(&label));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_peer_cannot_take_unbounded_leases() {
+        let peer = uuid::Uuid::now_v7().to_string();
+        for i in 0..MAX_LEASES_PER_PEER {
+            apply_lease(&peer, &lease(&i.to_string(), false)).unwrap();
+        }
+        assert!(apply_lease(&peer, &lease("one more", false)).is_err());
+        for i in 0..MAX_LEASES_PER_PEER {
+            apply_lease(&peer, &lease(&i.to_string(), true)).unwrap();
+        }
     }
 
     #[test]

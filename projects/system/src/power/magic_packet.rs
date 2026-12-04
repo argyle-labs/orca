@@ -205,6 +205,7 @@ mod tests {
         let target = WakeTarget {
             macs: vec!["aa:bb:cc:dd:ee:01".into(), "aa:bb:cc:dd:ee:02".into()],
             lan_v4: vec!["10.0.0.9".into()],
+            ..WakeTarget::default()
         };
         let sent = send_wake(&target, &[net("10.0.0.4", "255.255.255.0")], &sender).unwrap();
         assert_eq!(sent.macs.len(), 2);

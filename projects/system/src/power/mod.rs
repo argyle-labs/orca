@@ -9,6 +9,7 @@ mod linux;
 pub mod magic_packet;
 pub mod policy;
 pub mod provider;
+pub mod wake_on_demand;
 
 use std::sync::Arc;
 
@@ -44,7 +45,11 @@ pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget>
             .map(|r| r.value)
             .collect())
     })?;
-    Ok(WakeTarget { macs, lan_v4 })
+    Ok(WakeTarget {
+        macs,
+        lan_v4,
+        ..WakeTarget::default()
+    })
 }
 
 const ARMED_MACS_KEY: &str = "power.wol.armed_macs";
@@ -68,10 +73,14 @@ fn record_armed_macs(reports: &[ArmReport]) -> Result<()> {
 }
 
 pub async fn announce_asleep(provider: &dyn PowerProvider) -> Vec<AnnounceResult> {
-    let wake = own_wake_target(provider).await.unwrap_or_else(|e| {
+    let mut wake = own_wake_target(provider).await.unwrap_or_else(|e| {
         tracing::warn!("[power] no wake target to announce: {e:#}");
         WakeTarget::default()
     });
+    match policy::resolve() {
+        Ok(p) => wake.wake_for = p.config.wake_for().to_vec(),
+        Err(e) => tracing::warn!("[power] announcing no wakeFor: {e:#}"),
+    }
     announce(PowerState::Asleep, wake).await
 }
 

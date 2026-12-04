@@ -59,6 +59,9 @@ fn validate_provider(provider: &str, endpoint: Option<&str>) -> anyhow::Result<(
             if endpoint.is_none_or(str::is_empty) {
                 anyhow::bail!("provider '{provider}' requires endpoint URL");
             }
+            if let Some(member) = endpoint.and_then(crate::backend::member::MemberEndpoint::parse) {
+                member?;
+            }
         }
         other => anyhow::bail!(
             "unknown provider '{other}' (want: anthropic|lmstudio|ollama|claude-code)"
@@ -166,7 +169,9 @@ pub struct ModelCreateArgs {
     /// One of: anthropic, lmstudio, ollama, claude-code.
     #[arg(long)]
     pub provider: String,
-    /// Required for lmstudio/ollama; rejected for anthropic/claude-code.
+    /// Required for lmstudio/ollama; rejected for anthropic/claude-code. A URL,
+    /// or `member://<system-id>:<port>[/<path>]` for a server on a mesh member,
+    /// which is woken for the request when its `wakeFor` policy allows `model`.
     #[arg(long)]
     pub endpoint: Option<String>,
     /// Provider-specific model name (e.g. "claude-opus-4-7", "llama3:70b").

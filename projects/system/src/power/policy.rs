@@ -20,9 +20,48 @@ pub struct PowerConfig {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sleep_after_idle_secs: Option<u64>,
+    /// Work another member may wake this system for while it sleeps, e.g.
+    /// `model`. Absent inherits the broader scope; empty wakes for nothing.
+    /// Default: nothing.
+    #[arg(long, value_delimiter = ',')]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_for: Option<Vec<String>>,
+    /// How long this member waits for a system it woke to say it is awake.
+    /// Default: 90.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_wait_secs: Option<u64>,
 }
 
+/// Work a sleeping member can be woken for.
+pub const WAKE_ACTIONS: &[&str] = &["model"];
+pub const WAKE_FOR_MODEL: &str = "model";
+const DEFAULT_WAKE_WAIT: Duration = Duration::from_secs(90);
+
 impl PowerConfig {
+    pub fn wake_for(&self) -> &[String] {
+        self.wake_for.as_deref().unwrap_or_default()
+    }
+
+    pub fn wake_wait(&self) -> Duration {
+        self.wake_wait_secs
+            .map_or(DEFAULT_WAKE_WAIT, Duration::from_secs)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if let Some(unknown) = self
+            .wake_for()
+            .iter()
+            .find(|a| !WAKE_ACTIONS.contains(&a.as_str()))
+        {
+            anyhow::bail!(
+                "wakeFor `{unknown}` is not a kind of work; want one of: {}",
+                WAKE_ACTIONS.join(", ")
+            );
+        }
+        Ok(())
+    }
+
     pub fn sleep_after_idle(&self) -> Option<Duration> {
         self.sleep_after_idle_secs
             .filter(|s| *s > 0)
@@ -60,6 +99,8 @@ fn merge_layers(layers: &[(String, PowerConfig)]) -> PowerConfig {
         .iter()
         .fold(PowerConfig::default(), |acc, (_, l)| PowerConfig {
             sleep_after_idle_secs: l.sleep_after_idle_secs.or(acc.sleep_after_idle_secs),
+            wake_for: l.wake_for.clone().or(acc.wake_for),
+            wake_wait_secs: l.wake_wait_secs.or(acc.wake_wait_secs),
         })
 }
 
@@ -74,7 +115,9 @@ pub struct ResolvedPolicy {
 }
 
 pub fn resolve() -> Result<ResolvedPolicy> {
-    let local = crate::host_identity::machine_id().to_string();
+    let local = crate::host_identity::try_machine_id()
+        .ok_or_else(|| anyhow::anyhow!("this system has no identity yet"))?
+        .to_string();
     let classes = member_classes(files::ops::orca_home().as_deref());
     let (stored, mut ignored) = db::pool::with_pooled_or_open(|conn| {
         let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
@@ -114,7 +157,8 @@ pub struct PowerConfigUpsertOutput {
 /// [MUTATES STATE] Replace the power policy at one scope. Setting
 /// `sleepAfterIdleSecs` is the opt-in to automatic sleep: once the person at
 /// the machine and orca's own work have both been idle that long, the system
-/// tells the mesh it is going and suspends.
+/// tells the mesh it is going and suspends. `wakeFor` lets other members wake
+/// it for the named work and is announced with every sleep.
 #[orca_tool(
     domain = "system.power.config",
     verb = "upsert",
@@ -131,6 +175,7 @@ async fn system_power_config_upsert(
         None => Scope::Member(local.clone()),
     };
     let warning = scope_write_check(&scope, &local)?;
+    args.config.validate()?;
     let json = serde_json::to_string(&args.config)?;
     let token = scope.token();
     let updated_by = ctx
@@ -161,6 +206,7 @@ mod tests {
     fn secs(n: u64) -> PowerConfig {
         PowerConfig {
             sleep_after_idle_secs: Some(n),
+            ..PowerConfig::default()
         }
     }
 
@@ -208,6 +254,31 @@ mod tests {
         ]);
         let (layers, _) = layers_for(&rows, member, &[]);
         assert_eq!(merge_layers(&layers).sleep_after_idle(), None);
+    }
+
+    #[test]
+    fn wake_for_is_off_by_default_and_the_most_specific_scope_wins() {
+        let member = "0190a000-0000-7000-8000-000000000004";
+        assert!(merge_layers(&[]).wake_for().is_empty());
+        assert_eq!(merge_layers(&[]).wake_wait(), Duration::from_secs(90));
+        let rows = stored(&[
+            ("fleet", r#"{"wakeFor":["model"],"wakeWaitSecs":30}"#),
+            (&format!("member:{member}"), r#"{"wakeFor":[]}"#),
+        ]);
+        let (layers, _) = layers_for(&rows, member, &[]);
+        let merged = merge_layers(&layers);
+        assert!(merged.wake_for().is_empty());
+        assert_eq!(merged.wake_wait(), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn an_unknown_wake_action_is_refused() {
+        let cfg = PowerConfig {
+            wake_for: Some(vec!["model".into(), "mine-crypto".into()]),
+            ..PowerConfig::default()
+        };
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("mine-crypto"), "{err}");
     }
 
     #[test]

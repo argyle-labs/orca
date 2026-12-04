@@ -257,6 +257,12 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
                 Err(e) => Response::err(id, peer_facing_error(&method, &e)),
             }
         }
+        crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD => {
+            match handle_keep_awake(peer_cn, request) {
+                Ok(()) => Response::ok(id, Value::Null),
+                Err(e) => Response::err(id, peer_facing_error(&method, &e)),
+            }
+        }
         MESH_PEER_LEAVING_METHOD => match handle_peer_leaving(peer_cn) {
             Ok(()) => Response::ok(id, Value::Null),
             Err(e) => Response::err(id, peer_facing_error(&method, &e)),
@@ -376,6 +382,14 @@ fn handle_power_state(peer_cn: &str, request: Request) -> Result<()> {
         None => refuse!("mesh/power-state requires params"),
     };
     crate::mesh::power_state::apply_announcement(peer_cn, &params)
+}
+
+fn handle_keep_awake(peer_cn: &str, request: Request) -> Result<()> {
+    let params: crate::power::keep_awake::LeaseParams = match request.params {
+        Some(v) => serde_json::from_value(v).context("parse mesh/keep-awake params")?,
+        None => refuse!("mesh/keep-awake requires params"),
+    };
+    crate::power::keep_awake::apply_lease(peer_cn, &params)
 }
 
 fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
@@ -533,13 +547,14 @@ const MESH_ANY_ROLE_DENY: &[&str] = &["auth.login"];
 
 /// Peers poll every member in the background (ping, liveness reads, roster,
 /// replication, power state). Only a call that changes something is work that
-/// should hold off idle sleep.
+/// should hold off idle sleep, as does a peer asking it to stay awake.
 fn inbound_is_work(method: &str, params: Option<&Value>) -> bool {
-    method == MESH_EXEC_METHOD
-        && params
-            .and_then(|p| p.get("tool"))
-            .and_then(Value::as_str)
-            .is_some_and(is_mutating_tool)
+    method == crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD
+        || method == MESH_EXEC_METHOD
+            && params
+                .and_then(|p| p.get("tool"))
+                .and_then(Value::as_str)
+                .is_some_and(is_mutating_tool)
 }
 
 fn is_mutating_tool(tool: &str) -> bool {
@@ -1518,6 +1533,10 @@ mod tests {
             Some(&exec("system.detail"))
         ));
         assert!(!inbound_is_work(MESH_PING_METHOD, None));
+        assert!(inbound_is_work(
+            crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD,
+            None
+        ));
     }
 
     #[test]

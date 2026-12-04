@@ -124,6 +124,8 @@ pub struct WakeTarget {
     /// Its LAN IPv4 addresses. The waking member also broadcasts on each of
     /// its own networks that holds one of them.
     pub lan_v4: Vec<String>,
+    /// Work the member agreed to be woken for (its `wakeFor` policy).
+    pub wake_for: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -218,7 +220,16 @@ pub fn sanitize_wake(asserted: &WakeTarget, known_lan_v4: &[String]) -> WakeTarg
         .take(MAX_WAKE_LAN_V4)
         .cloned()
         .collect();
-    WakeTarget { macs, lan_v4 }
+    let wake_for = crate::power::policy::WAKE_ACTIONS
+        .iter()
+        .filter(|a| asserted.wake_for.iter().any(|w| w == *a))
+        .map(|a| (*a).to_string())
+        .collect();
+    WakeTarget {
+        macs,
+        lan_v4,
+        wake_for,
+    }
 }
 
 pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
@@ -481,6 +492,7 @@ mod tests {
             let wake = WakeTarget {
                 macs: vec!["AA-BB-CC-DD-EE-01".into()],
                 lan_v4: vec!["10.0.0.9".into()],
+                wake_for: vec!["model".into(), "bitcoin".into()],
             };
             record_asleep(&peer, &wake).unwrap();
             record_awake(&peer).unwrap();
@@ -489,6 +501,7 @@ mod tests {
                 Some(WakeTarget {
                     macs: vec!["aa:bb:cc:dd:ee:01".into()],
                     lan_v4: Vec::new(),
+                    wake_for: vec!["model".into()],
                 })
             );
             assert_eq!(asleep_since(&peer).unwrap(), None);
@@ -569,7 +582,7 @@ mod tests {
         let wake = sanitize_wake(
             &WakeTarget {
                 macs,
-                lan_v4: Vec::new(),
+                ..WakeTarget::default()
             },
             &[],
         );
@@ -589,6 +602,7 @@ mod tests {
                 "aa:bb:cc:dd:ee:01".into(),
             ],
             lan_v4: vec!["8.8.8.8".into(), "10.0.7.7".into()],
+            ..WakeTarget::default()
         };
         let known = vec![
             "203.0.113.7".to_string(),
