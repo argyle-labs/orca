@@ -798,6 +798,9 @@ async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Resu
 
 /// Runs `verb` on system `system_id` over the mesh as the current caller. For
 /// core crates only: plugins reach other systems through the toolkit.
+///
+/// A call that arrived relayed from a peer is never forwarded again, so two
+/// systems that each think the other owns something cannot bounce it forever.
 #[cfg(feature = "in-process")]
 pub async fn run_on_system(
     system_id: &str,
@@ -805,6 +808,13 @@ pub async fn run_on_system(
     args: Value,
     ctx: &ToolCtx,
 ) -> Result<Value> {
+    if let Ok(contract::mesh_relay::RelayingPeer(from)) =
+        ctx.service::<contract::mesh_relay::RelayingPeer>()
+    {
+        anyhow::bail!(
+            "{verb} was relayed here from {from}; refusing to relay it on to {system_id}"
+        );
+    }
     forward_to_peer(system_id, verb, args, ctx).await
 }
 
@@ -2573,6 +2583,23 @@ mod tests {
                 .push((peer.into(), tool.into(), args));
             Ok(json!({ "forwarded": true }))
         }
+    }
+
+    #[tokio::test]
+    async fn a_relayed_call_is_not_relayed_again() {
+        let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
+        let mut ctx = make_ctx();
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
+        run_on_system("peer-a", "x.y", json!({}), &ctx)
+            .await
+            .unwrap();
+        ctx.register_service(contract::mesh_relay::RelayingPeer("peer-a".into()));
+        let err = run_on_system("peer-b", "x.y", json!({}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("relayed here from peer-a"), "{err}");
+        assert_eq!(remote.0.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
