@@ -27,13 +27,16 @@ fn required_provider() -> Result<Arc<dyn PowerProvider>> {
 /// What another member needs to wake this one: the MACs armed for magic packet
 /// and this member's LAN addresses.
 pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget> {
-    let macs = provider
-        .wol()
-        .await?
-        .into_iter()
-        .filter(|n| n.enabled.contains('g'))
-        .map(|n| n.mac)
-        .collect();
+    let macs = match armed_macs()? {
+        Some(macs) if !macs.is_empty() => macs,
+        _ => provider
+            .wol()
+            .await?
+            .into_iter()
+            .filter(|n| n.enabled.contains('g'))
+            .map(|n| n.mac)
+            .collect(),
+    };
     let lan_v4 = db::pool::with_pooled_or_open(|conn| {
         Ok(db::host_addressing::list_host_addressing(conn)?
             .into_iter()
@@ -42,6 +45,26 @@ pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget>
             .collect())
     })?;
     Ok(WakeTarget { macs, lan_v4 })
+}
+
+const ARMED_MACS_KEY: &str = "power.wol.armed_macs";
+
+/// MACs this member armed with `system.power.arm`. They are what it announces,
+/// so a renamed or hot-plugged NIC cannot change the wake target unnoticed.
+fn armed_macs() -> Result<Option<Vec<String>>> {
+    let raw = db::pool::with_pooled_or_open(|conn| db::settings::get(conn, ARMED_MACS_KEY))?;
+    raw.map(|s| serde_json::from_str(&s).map_err(Into::into))
+        .transpose()
+}
+
+fn record_armed_macs(reports: &[ArmReport]) -> Result<()> {
+    let macs: Vec<&str> = reports
+        .iter()
+        .filter(|r| r.enabled.contains('g'))
+        .map(|r| r.mac.as_str())
+        .collect();
+    let json = serde_json::to_string(&macs)?;
+    db::pool::with_pooled_or_open(|conn| db::settings::set(conn, ARMED_MACS_KEY, &json))
 }
 
 pub async fn announce_asleep(provider: &dyn PowerProvider) -> Vec<AnnounceResult> {
@@ -155,6 +178,7 @@ pub struct PowerArmOutput {
 )]
 async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Result<PowerArmOutput> {
     let interfaces = required_provider()?.arm_wol(args.iface.as_deref()).await?;
+    record_armed_macs(&interfaces)?;
     Ok(PowerArmOutput { interfaces })
 }
 
@@ -332,6 +356,29 @@ mod tests {
         })
         .unwrap();
         assert_eq!(target.macs, ["aa:bb:cc:dd:ee:01"]);
+    }
+
+    #[test]
+    fn macs_recorded_at_arm_time_win_over_a_live_read() {
+        with_db(|| {
+            let armed = ArmReport {
+                mac: "aa:bb:cc:dd:ee:09".into(),
+                enabled: "g".into(),
+                ..ArmReport::default()
+            };
+            let unarmed = ArmReport {
+                mac: "aa:bb:cc:dd:ee:0a".into(),
+                enabled: "d".into(),
+                ..ArmReport::default()
+            };
+            record_armed_macs(&[armed, unarmed]).unwrap();
+            let power = FakePower {
+                nics: vec![nic("aa:bb:cc:dd:ee:01", "g")],
+                ..FakePower::default()
+            };
+            let target = futures::executor::block_on(own_wake_target(&power)).unwrap();
+            assert_eq!(target.macs, ["aa:bb:cc:dd:ee:09"]);
+        });
     }
 
     #[test]

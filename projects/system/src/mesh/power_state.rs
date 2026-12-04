@@ -16,6 +16,8 @@ const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Calls already in flight when a peer announced it is going to sleep arrive
 /// during its suspend window; they prove nothing about it being awake.
 const AWAKE_PROOF_GRACE_SECS: i64 = 120;
+const MAX_WAKE_MACS: usize = 8;
+const MAX_WAKE_LAN_V4: usize = 4;
 
 static SELF_ASLEEP: AtomicBool = AtomicBool::new(false);
 
@@ -97,10 +99,50 @@ pub fn apply_announcement(peer_id: &str, params: &PowerStateParams) -> Result<()
     }
 }
 
-pub fn record_asleep(peer_id: &str, wake: &WakeTarget) -> Result<()> {
+/// The announcing peer controls its MAC list, so it is parsed and capped. Its
+/// broadcast addresses come from what this host already knows of the peer's
+/// private LAN, never from the announcement: a peer must not steer this host's
+/// magic packets at another network.
+pub fn sanitize_wake(asserted: &WakeTarget, known_lan_v4: &[String]) -> WakeTarget {
+    let mut macs: Vec<String> = Vec::new();
+    for mac in &asserted.macs {
+        let Ok(octets) = crate::power::magic_packet::parse_mac(mac) else {
+            continue;
+        };
+        let canonical = octets
+            .iter()
+            .map(|o| format!("{o:02x}"))
+            .collect::<Vec<_>>()
+            .join(":");
+        if !macs.contains(&canonical) {
+            macs.push(canonical);
+        }
+        if macs.len() == MAX_WAKE_MACS {
+            break;
+        }
+    }
+    let lan_v4 = known_lan_v4
+        .iter()
+        .filter(|a| {
+            a.parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| ip.is_private())
+        })
+        .take(MAX_WAKE_LAN_V4)
+        .cloned()
+        .collect();
+    WakeTarget { macs, lan_v4 }
+}
+
+pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
     let since = utils::time::now().unix_seconds().to_string();
-    let wake_json = serde_json::to_string(wake)?;
     db::pool::with_pooled_or_open(|conn| {
+        let known_lan_v4: Vec<String> = db::host_addressing::list_peer_addresses(conn, peer_id)?
+            .iter()
+            .filter(|r| r.kind == crate::mesh::dialer::LAN_V4)
+            .map(|r| r.value.clone())
+            .collect();
+        let wake = sanitize_wake(asserted, &known_lan_v4);
+        let wake_json = serde_json::to_string(&wake)?;
         db::settings::set(conn, &format!("{ASLEEP_PREFIX}{peer_id}"), &since)?;
         if !wake.macs.is_empty() {
             db::settings::set(conn, &format!("{WAKE_TARGET_PREFIX}{peer_id}"), &wake_json)?;
@@ -283,12 +325,18 @@ mod tests {
         with_db(|| {
             let peer = id();
             let wake = WakeTarget {
-                macs: vec!["aa:bb:cc:dd:ee:ff".into()],
+                macs: vec!["AA-BB-CC-DD-EE-01".into()],
                 lan_v4: vec!["10.0.0.9".into()],
             };
             record_asleep(&peer, &wake).unwrap();
             record_awake(&peer).unwrap();
-            assert_eq!(wake_target(&peer).unwrap(), Some(wake));
+            assert_eq!(
+                wake_target(&peer).unwrap(),
+                Some(WakeTarget {
+                    macs: vec!["aa:bb:cc:dd:ee:01".into()],
+                    lan_v4: Vec::new(),
+                })
+            );
             assert_eq!(asleep_since(&peer).unwrap(), None);
         });
     }
@@ -352,5 +400,51 @@ mod tests {
             rt.block_on(dial()).unwrap();
             assert_eq!(dialed.load(Ordering::SeqCst), 1);
         });
+    }
+
+    #[test]
+    fn an_oversized_mac_list_is_capped_and_deduplicated() {
+        let macs = (0..100u8)
+            .map(|i| format!("aa:bb:cc:dd:ee:{:02x}", i / 2 + 1))
+            .collect();
+        let wake = sanitize_wake(
+            &WakeTarget {
+                macs,
+                lan_v4: Vec::new(),
+            },
+            &[],
+        );
+        assert_eq!(wake.macs.len(), MAX_WAKE_MACS);
+        assert_eq!(wake.macs[0], "aa:bb:cc:dd:ee:01");
+        assert_eq!(wake.macs[1], "aa:bb:cc:dd:ee:02");
+    }
+
+    #[test]
+    fn malicious_wake_targets_are_dropped() {
+        let asserted = WakeTarget {
+            macs: vec![
+                "ff:ff:ff:ff:ff:ff".into(),
+                "00:00:00:00:00:00".into(),
+                "aa:bb:cc:dd:ee:ff:00".into(),
+                "<script>".into(),
+                "aa:bb:cc:dd:ee:01".into(),
+            ],
+            lan_v4: vec!["8.8.8.8".into(), "10.0.7.7".into()],
+        };
+        let known = vec![
+            "203.0.113.7".to_string(),
+            "10.0.0.9".to_string(),
+            "not an ip".to_string(),
+        ];
+        let wake = sanitize_wake(&asserted, &known);
+        assert_eq!(wake.macs, ["aa:bb:cc:dd:ee:01"]);
+        assert_eq!(wake.lan_v4, ["10.0.0.9"]);
+    }
+
+    #[test]
+    fn known_lan_addresses_are_capped() {
+        let known: Vec<String> = (1..=20).map(|i| format!("10.0.{i}.9")).collect();
+        let wake = sanitize_wake(&WakeTarget::default(), &known);
+        assert_eq!(wake.lan_v4.len(), MAX_WAKE_LAN_V4);
     }
 }
