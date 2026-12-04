@@ -63,6 +63,8 @@ pub trait PowerProvider: Send + Sync {
     async fn idle_since(&self) -> Result<Option<SystemTime>>;
     /// `true` just before the machine suspends, `false` once it resumes.
     async fn sleep_events(&self) -> Result<BoxStream<'static, bool>>;
+    /// logind's inhibitors and idle settings, for `system.power.inspect`.
+    async fn logind_state(&self) -> Result<crate::power_inspect_tools::LogindState>;
 }
 
 pub fn provider() -> Option<Arc<dyn PowerProvider>> {

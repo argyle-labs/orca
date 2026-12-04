@@ -364,6 +364,28 @@ pub(crate) mod fake {
             *self.sleep_event_calls.lock().unwrap() += 1;
             Ok(Box::pin(futures::stream::iter(self.sleep_events.clone())))
         }
+        async fn logind_state(&self) -> anyhow::Result<crate::power_inspect_tools::LogindState> {
+            Ok(crate::power_inspect_tools::LogindState {
+                inhibitors: self
+                    .inhibitors
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|why| {
+                        crate::power_inspect_tools::inhibitor((
+                            "sleep".into(),
+                            "orca".into(),
+                            why.clone(),
+                            "block".into(),
+                            0,
+                            0,
+                        ))
+                    })
+                    .collect(),
+                idle_hint: self.idle_since.is_some(),
+                ..Default::default()
+            })
+        }
     }
 }
 

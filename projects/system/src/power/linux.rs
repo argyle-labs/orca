@@ -6,6 +6,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 
 use super::provider::{ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, PowerProvider};
+use crate::power_inspect_tools::LogindState;
 use wol::ethtool;
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,6 +31,15 @@ trait Login1Manager {
     fn idle_hint(&self) -> zbus::Result<bool>;
     #[zbus(property)]
     fn idle_since_hint(&self) -> zbus::Result<u64>;
+    fn list_inhibitors(&self) -> zbus::Result<Vec<(String, String, String, String, u32, u32)>>;
+    #[zbus(property)]
+    fn block_inhibited(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn delay_inhibited(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn idle_action(&self) -> zbus::Result<String>;
+    #[zbus(property, name = "IdleActionUSec")]
+    fn idle_action_usec(&self) -> zbus::Result<u64>;
 }
 
 pub struct LinuxPower;
@@ -177,5 +187,23 @@ impl PowerProvider for LinuxPower {
         Ok(signals
             .filter_map(|s| async move { s.args().ok().map(|a| a.start) })
             .boxed())
+    }
+
+    async fn logind_state(&self) -> Result<LogindState> {
+        let manager = logind().await?;
+        Ok(LogindState {
+            inhibitors: manager
+                .list_inhibitors()
+                .await?
+                .into_iter()
+                .map(crate::power_inspect_tools::inhibitor)
+                .collect(),
+            block_inhibited: manager.block_inhibited().await?,
+            delay_inhibited: manager.delay_inhibited().await?,
+            idle_hint: manager.idle_hint().await?,
+            idle_since_hint_usec: manager.idle_since_hint().await?,
+            idle_action: manager.idle_action().await?,
+            idle_action_usec: manager.idle_action_usec().await?,
+        })
     }
 }
