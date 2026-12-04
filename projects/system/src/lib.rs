@@ -82,6 +82,7 @@ pub mod system_detail_view;
 pub mod system_info_tool;
 
 pub mod periodic;
+pub mod policy_scope;
 pub use periodic::init;
 
 pub mod maintenance;
