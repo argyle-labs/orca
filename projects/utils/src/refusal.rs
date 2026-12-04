@@ -8,14 +8,16 @@
 //! it as permanent, distinct from transport errors.
 
 /// Whether refusals carry detail: only in a development build, and only when
-/// the admin-set `refusal_detail` flag file reads `on`. The build version is
+/// the admin-set `refusal_detail` flag file reads `on`. The build profile is
 /// compiled into the binary, so daemon mode and env vars cannot fake it.
 pub fn detail_enabled() -> bool {
     development_build() && persisted_detail()
 }
 
+/// Debug-profile builds only: a release-mode local dev override or tarball
+/// build is production.
 pub fn development_build() -> bool {
-    crate::build_info::version().contains("-dev+")
+    cfg!(debug_assertions)
 }
 
 #[cfg(feature = "state")]
@@ -142,31 +144,24 @@ mod tests {
         }
         flag_cache::invalidate();
         assert!(!detail_enabled(), "no flag must mean no detail");
-        crate::state::write(&crate::state::DaemonState {
-            daemon_pid: 1,
-            active_pid: 1,
-            port: 1,
-            mode: crate::state::DaemonMode::Dev,
-            binary: String::new(),
-            version: "9.9.9-dev+test".into(),
-            started_at: crate::time::Timestamp::now(),
-        })
-        .unwrap();
-        assert!(!detail_enabled(), "dev mode alone must not enable detail");
-        set_detail(true).unwrap();
-        assert!(!detail_enabled(), "a release build must never carry detail");
-        crate::build_info::set_version("9.9.9-dev+test");
+        std::fs::create_dir_all(detail_flag_path().parent().unwrap()).unwrap();
         std::fs::write(detail_flag_path(), "yes").unwrap();
         assert!(!detail_enabled(), "unparseable flag must mean off");
         set_detail(true).unwrap();
-        assert!(detail_enabled());
-        assert!(reason("t", DETAIL).contains(DETAIL));
+        assert_eq!(detail_enabled(), development_build());
+        assert_eq!(reason("t", DETAIL).contains(DETAIL), development_build());
         set_detail(false).unwrap();
         assert!(!detail_enabled());
         unsafe {
             std::env::remove_var("ORCA_DEV");
             std::env::remove_var("ORCA_HOME");
         }
+    }
+
+    #[test]
+    fn a_release_profile_build_is_production_whatever_its_version() {
+        crate::build_info::set_version("9.9.9-dev+test");
+        assert_eq!(development_build(), cfg!(debug_assertions));
     }
 
     #[cfg(feature = "state")]
