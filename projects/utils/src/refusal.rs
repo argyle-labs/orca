@@ -120,7 +120,8 @@ pub fn reason(subject: &str, detail: &str) -> String {
 }
 
 fn render(detailed: bool, subject: &str, detail: &str) -> String {
-    let id = crate::id::new();
+    // Random rather than time-ordered, so the id leaks nothing of the server clock.
+    let id = uuid::Uuid::new_v4().to_string();
     tracing::warn!(target: "audit", correlation_id = %id, subject, detail, "authorization refused");
     if detailed {
         format!("permission denied: {detail} (ref {id})")
@@ -197,7 +198,11 @@ mod tests {
             assert!(!msg.contains(leak), "{msg}");
         }
         let id = msg.rsplit("(ref ").next().unwrap().trim_end_matches(')');
-        assert!(crate::id::is_valid(id), "{msg}");
+        assert_eq!(
+            uuid::Uuid::parse_str(id).map(|u| u.get_version_num()).ok(),
+            Some(4),
+            "{msg}"
+        );
         assert_eq!(
             crate::probe_error::classify(&msg),
             crate::probe_error::ProbeOutcome::Permanent
