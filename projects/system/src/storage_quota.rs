@@ -238,6 +238,7 @@ struct Scan {
     classes: Vec<ClassScan>,
     units: Vec<Unit>,
     volumes: HashMap<String, Volume>,
+    janitor_roots: Vec<PathBuf>,
 }
 
 fn temp_roots() -> Vec<PathBuf> {
@@ -785,7 +786,11 @@ fn scan(
         });
     }
 
-    let leases = locks.map(LeaseStore::snapshot);
+    out.janitor_roots = bases
+        .into_iter()
+        .chain(out.classes.iter().flat_map(|c| c.roots.clone()))
+        .collect();
+    let leases = locks.map(|l| l.snapshot(&out.janitor_roots));
     let next = AtomicUsize::new(0);
     let seen_inodes = Mutex::new(HashSet::new());
     let results = Mutex::new(Vec::with_capacity(pending.len()));
@@ -1367,7 +1372,12 @@ mod fd_remove {
 }
 
 #[cfg(unix)]
-fn remove_unit(unit: &Unit, used_after: u64, leases: &LeaseStore) -> RemoveResult {
+fn remove_unit(
+    unit: &Unit,
+    used_after: u64,
+    leases: &LeaseStore,
+    janitor_roots: &[PathBuf],
+) -> RemoveResult {
     match (unit.root_id, unit.id) {
         (Some(root_id), Some(_))
             if used_after != u64::MAX
@@ -1381,7 +1391,7 @@ fn remove_unit(unit: &Unit, used_after: u64, leases: &LeaseStore) -> RemoveResul
         }
         (Some(root_id), Some(id)) => {
             fd_remove::remove_unit(&unit.root, root_id, &unit.name, id, used_after, || {
-                leases.hold_unleased(&unit.path)
+                leases.hold_unleased(&unit.path, janitor_roots)
             })
         }
         _ => Err((
@@ -1393,7 +1403,12 @@ fn remove_unit(unit: &Unit, used_after: u64, leases: &LeaseStore) -> RemoveResul
 }
 
 #[cfg(not(unix))]
-fn remove_unit(_unit: &Unit, _used_after: u64, _leases: &LeaseStore) -> RemoveResult {
+fn remove_unit(
+    _unit: &Unit,
+    _used_after: u64,
+    _leases: &LeaseStore,
+    _janitor_roots: &[PathBuf],
+) -> RemoveResult {
     Err((
         EvictionOutcome::SkippedUnsafe,
         "eviction is supported on unix only".to_string(),
@@ -1465,8 +1480,9 @@ fn evict(
     unit: &Unit,
     used_after: u64,
     leases: &LeaseStore,
+    janitor_roots: &[PathBuf],
 ) -> (EvictionOutcome, Option<String>, u64) {
-    outcome_of(remove_unit(unit, used_after, leases))
+    outcome_of(remove_unit(unit, used_after, leases, janitor_roots))
 }
 
 fn apply(
@@ -1482,7 +1498,12 @@ fn apply(
             let (outcome, error, freed_bytes) = if dry_run {
                 (EvictionOutcome::Planned, None, 0)
             } else {
-                evict(u, used_after.get(&i).copied().unwrap_or(u64::MAX), leases)
+                evict(
+                    u,
+                    used_after.get(&i).copied().unwrap_or(u64::MAX),
+                    leases,
+                    &scan.janitor_roots,
+                )
             };
             eviction(
                 &u.path,
@@ -2852,7 +2873,7 @@ mod tests {
             std::ffi::OsStr::new("unit"),
             id_of(&unit).unwrap(),
             u64::MAX,
-            || leases.hold_unleased(&unit),
+            || leases.hold_unleased(&unit, &[]),
         )
         .unwrap();
         assert_eq!(freed, 0);
@@ -3136,6 +3157,25 @@ mod tests {
         let r = report(&c, Vec::new(), Vec::new(), &s);
         assert_eq!(r.classes[0].used_bytes, 100);
         assert_eq!(r.classes[0].crossing, vec!["/b/r/mnt".to_string()]);
+    }
+
+    #[test]
+    fn a_lease_above_a_root_configured_after_it_locks_nothing() {
+        let (_d, base) = tmp_base();
+        let root = std::fs::canonicalize(&base).unwrap().join("ci");
+        opted_in(&root);
+        write(&root.join("unit/data"), 1024);
+        let c = cfg(
+            &base,
+            PathClass::CiCache,
+            0,
+            vec![root.display().to_string()],
+        );
+        let (_state, leases) = own_store();
+        leases.grant(&base, "test", 60, 60).unwrap();
+        let s = scan_honouring(&c, None, Some(&leases));
+        assert_eq!(names_of(&s), vec!["unit"]);
+        assert!(s.units.iter().all(|u| !u.locked));
     }
 
     #[test]

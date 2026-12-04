@@ -29,6 +29,17 @@ impl Lease {
         let leased = Path::new(&self.path);
         path.starts_with(leased) || leased.starts_with(path)
     }
+
+    fn covers_a_root(&self, janitor_roots: &[PathBuf]) -> bool {
+        janitor_roots.iter().any(|r| r.starts_with(&self.path))
+    }
+
+    /// A lease at or above a janitor root (only possible when the root was
+    /// configured after the grant) protects nothing: honouring it would switch
+    /// the janitor off for that root.
+    fn shields(&self, path: &Path, now: u64, janitor_roots: &[PathBuf]) -> bool {
+        !self.expired(now) && self.overlaps(path) && !self.covers_a_root(janitor_roots)
+    }
 }
 
 /// The lease file and its lock, kept in one directory.
@@ -78,16 +89,24 @@ impl LeaseStore {
         Ok(result)
     }
 
-    pub(crate) fn snapshot(&self) -> LeaseSnapshot {
-        LeaseSnapshot(now_unix().and_then(|now| Ok((now, self.load()?))).ok())
+    pub(crate) fn snapshot(&self, janitor_roots: &[PathBuf]) -> LeaseSnapshot {
+        LeaseSnapshot(
+            now_unix()
+                .and_then(|now| Ok((now, self.load()?, janitor_roots.to_vec())))
+                .ok(),
+        )
     }
 
     #[cfg(test)]
     fn is_leased(&self, path: &Path) -> bool {
-        self.snapshot().covers(path)
+        self.snapshot(&[]).covers(path)
     }
 
-    pub(crate) fn hold_unleased(&self, path: &Path) -> anyhow::Result<Hold> {
+    pub(crate) fn hold_unleased(
+        &self,
+        path: &Path,
+        janitor_roots: &[PathBuf],
+    ) -> anyhow::Result<Hold> {
         let lock_path = self.file(LEASES_LOCK_FILE)?;
         let lock = std::fs::File::create(&lock_path)
             .and_then(|lock| lock.lock_shared().map(|()| lock))
@@ -97,7 +116,7 @@ impl LeaseStore {
             match self
                 .load()?
                 .into_iter()
-                .find(|l| !l.expired(now) && l.overlaps(path))
+                .find(|l| l.shields(path, now, janitor_roots))
             {
                 Some(lease) => Hold::LeasedBy(lease.holder),
                 None => Hold::Unleased(LeaseFreeze { _lock: lock }),
@@ -174,13 +193,13 @@ fn write_durably(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 /// Leases as of one read; an unreadable lease file or clock covers every path.
-pub(crate) struct LeaseSnapshot(Option<(u64, Vec<Lease>)>);
+pub(crate) struct LeaseSnapshot(Option<(u64, Vec<Lease>, Vec<PathBuf>)>);
 
 impl LeaseSnapshot {
     pub(crate) fn covers(&self, path: &Path) -> bool {
         self.0
             .as_ref()
-            .is_none_or(|(now, leases)| leases.iter().any(|l| !l.expired(*now) && l.overlaps(path)))
+            .is_none_or(|(now, leases, roots)| leases.iter().any(|l| l.shields(path, *now, roots)))
     }
 }
 
@@ -267,6 +286,24 @@ pub struct StorageLockListOutput {
     /// Leases past their expiry; they protect nothing and are dropped by the
     /// next executing quota run.
     pub expired: Vec<Lease>,
+    /// Active leases at or above a quota root; they protect nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covering_root: Vec<Lease>,
+}
+
+fn listing(leases: Vec<Lease>, now: u64, janitor_roots: &[PathBuf]) -> StorageLockListOutput {
+    let (expired, active): (Vec<Lease>, Vec<Lease>) =
+        leases.into_iter().partition(|l| l.expired(now));
+    let covering_root = active
+        .iter()
+        .filter(|l| l.covers_a_root(janitor_roots))
+        .cloned()
+        .collect();
+    StorageLockListOutput {
+        active,
+        expired,
+        covering_root,
+    }
 }
 
 /// Storage leases on this member.
@@ -275,12 +312,15 @@ async fn storage_lock_list(
     _args: StorageLockListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageLockListOutput> {
-    let now = now_unix()?;
-    let (expired, active) = tokio::task::spawn_blocking(|| LeaseStore::local()?.load())
-        .await??
-        .into_iter()
-        .partition(|l| l.expired(now));
-    Ok(StorageLockListOutput { active, expired })
+    tokio::task::spawn_blocking(|| {
+        let leases = LeaseStore::local()?.load()?;
+        Ok(listing(
+            leases,
+            now_unix()?,
+            &crate::storage_quota::janitor_roots()?,
+        ))
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -355,7 +395,7 @@ mod tests {
         assert!(store.expired().is_err());
         let named = store.release(uuid::Uuid::now_v7()).unwrap_err().to_string();
         assert!(named.contains(&file.display().to_string()), "{named}");
-        assert!(store.hold_unleased(dir.path()).is_err());
+        assert!(store.hold_unleased(dir.path(), &[]).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"not json");
     }
 
@@ -364,7 +404,7 @@ mod tests {
         let (_state, store) = own_store();
         let dir = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(dir.path()).unwrap();
-        let Ok(Hold::Unleased(freeze)) = store.hold_unleased(&path) else {
+        let Ok(Hold::Unleased(freeze)) = store.hold_unleased(&path, &[]) else {
             panic!("an unleased path is held");
         };
         let writer = std::fs::File::create(store.file(LEASES_LOCK_FILE).unwrap()).unwrap();
@@ -373,8 +413,27 @@ mod tests {
         writer.try_lock().unwrap();
         writer.unlock().unwrap();
         let lease = store.grant(&path, "job", 60, 60).unwrap();
-        assert!(matches!(store.hold_unleased(&path), Ok(Hold::LeasedBy(h)) if h == "job"));
+        assert!(matches!(store.hold_unleased(&path, &[]), Ok(Hold::LeasedBy(h)) if h == "job"));
         store.release(lease.id).unwrap();
+    }
+
+    #[test]
+    fn a_lease_covering_a_root_shields_nothing_and_is_listed() {
+        let root = PathBuf::from("/srv/ci");
+        let lease = |path: &str| Lease {
+            id: uuid::Uuid::now_v7(),
+            path: path.into(),
+            holder: "job".into(),
+            expires_unix: 100,
+        };
+        let above = lease("/srv");
+        let inside = lease("/srv/ci/unit");
+        let roots = [root.clone()];
+        assert!(!above.shields(&root.join("unit"), 0, &roots));
+        assert!(inside.shields(&root.join("unit"), 0, &roots));
+        let listed = listing(vec![above.clone(), inside], 0, &roots);
+        assert_eq!(listed.active.len(), 2);
+        assert_eq!(listed.covering_root, vec![above]);
     }
 
     #[test]
