@@ -1,4 +1,4 @@
-.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release rc promote audit lint format format-check test test-changed coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install \
+.PHONY: build install install-hooks deploy dev run watch watch-server watch-test watch-wasm clean prune docker-usage docker-prune docker-clean check release rc promote audit lint format format-check test test-changed coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install \
   ci release-build release-build-host release-sdk-ts release-sdk-kotlin release-checksums release-stage release-publish release-clean
 
 INSTALL_PATH := $(HOME)/.local/bin/orca
@@ -31,6 +31,7 @@ HOST_TARGET := $(shell rustc -vV | awk '/^host:/ {print $$2}')
 # `--target` doesn't thrash the incremental cache. CI is unaffected — each
 # matrix job builds a single target into the default target/.
 TARGET_DIR_NATIVE  := target/native
+TARGET_DIR_WASM    := target/wasm
 TARGET_DIR_IOS     := target/ios
 TARGET_DIR_ANDROID := target/android
 
@@ -141,6 +142,10 @@ watch-server:
 watch-test:
 	CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) \
 	  cargo watch -x 'nextest run --workspace --no-fail-fast'
+
+watch-wasm:
+	CARGO_TARGET_DIR=$(TARGET_DIR_WASM) \
+	  cargo watch -C projects/app-kit -x 'build --target wasm32-unknown-unknown'
 
 # Just check for compile errors without linking
 check:

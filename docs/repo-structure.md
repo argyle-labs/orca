@@ -53,7 +53,8 @@ pointer:
   domains), `containers/`, `storage/`, `graphql/`, `openapi/`,
   `spec/`, `namespace/`, `conversation/`, `notifications/`,
   `orca-inventory/`. Full responsibilities: `CRATE_RESPONSIBILITIES.md`.
-- **Transport** — `server/` (thin HTTP+MCP, binary `orca`). The SvelteKit web UI ships as the
+- **Transport** — `server/` (thin HTTP+MCP, binary `orca`),
+  `app-kit/` (UniFFI bindings). The SvelteKit web UI ships as the
   out-of-process `peacock` plugin
   ([argyle-labs/peacock](https://github.com/argyle-labs/peacock),
   SvelteKit project at `peacock/ui/`), which owns the root route

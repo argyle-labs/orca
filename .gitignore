@@ -52,6 +52,9 @@ cmake-build-*/
 # SwiftPM
 .swiftpm/
 
+# UniFFI / bindgen output
+bindings/
+*.uniffi.cache
 # macOS finder cruft
 .DS_Store
 **/.DS_Store

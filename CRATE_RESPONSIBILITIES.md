@@ -81,7 +81,8 @@ type, and the generic **namespacing seam** any crate uses to group its resources
 The **universal tool-authoring + dev** crate. Every tool-defining crate (core or
 plugin) depends on it. Absorbs: the `#[orca_tool]` proc-macros + registration
 runtime (⟵ `derive` + `macro-runtime`), the toolkit facade, plugin wire types
-(⟵ `plugin-abi` + `plugin-proto`), codegen (⟵ `plugin-toolkit-build`), and the **dev-overlay** (⟵ `dev`, see
+(⟵ `plugin-abi` + `plugin-proto`), codegen (⟵ `plugin-toolkit-build`), native
+FFI/UniFFI bindings (⟵ `app-kit`), and the **dev-overlay** (⟵ `dev`, see
 Cross-cutting).
 
 ---
@@ -282,7 +283,7 @@ notifications, mcp, media.
 - **Dissolved:** the mesh crate → `systems` (a peer is another system); `namespace` →
   generic seam in `contracts` (sharing → `authorization`, membership per-crate);
   `dispatch` routing → `utils`, its role table → `identities`; `macros`
-  (`derive` + `macro-runtime`) → `sdk`; `dev` → `sdk`.
+  (`derive` + `macro-runtime`) → `sdk`; `app-kit` → `sdk`; `dev` → `sdk`.
 - **Merges:** `service` + `deploy-target` + `containers` → `deployments`;
   `agents` + `conversation` → `agents`; `config_store` + `config-source` →
   `configs`; `plugin-abi` + `plugin-proto` + `plugin-toolkit` +
@@ -301,7 +302,7 @@ notifications, mcp, media.
 
 1. **Db data-access seam + reader-pool concurrency fix** — ✅ merged, PR #436.
 2. **Foundation renames/folds** — `db`→`database`, `contract`→`contracts`;
-   `dispatch` + files-helpers + spec-parsers → `utils`; `macros`/`dev`
+   `dispatch` + files-helpers + spec-parsers → `utils`; `macros`/`app-kit`/`dev`
    → `sdk`.
 3. **IAM triad** — split `auth` → `identities` / `authentication` /
    `authorization`; re-home `claim_identity` to `identities`.
