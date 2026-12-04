@@ -353,20 +353,18 @@ fn gate(
         }
         .into())
     };
+    let refuse = |detail: &str| deny(utils::refusal::reason(&op.tool, detail));
     if inv.system && (required != SYSTEM_ROLE || surface.execute_gated(op)) {
-        return deny("system callers may only read".into());
+        return refuse("system callers may only read");
     }
     if !dispatch::tool_roles::satisfies(&inv.caller.role, required) {
-        return deny(utils::refusal::reason(
-            &op.tool,
-            &format!("requires role `{required}`"),
-        ));
+        return refuse(&format!("requires role `{required}`"));
     }
     if op.policy.local_only && !inv.local {
-        return deny("local callers only".into());
+        return refuse("local callers only");
     }
     if required == "super-admin" && !inv.second_factor {
-        return deny("requires a verified second factor".into());
+        return refuse("requires a verified second factor");
     }
     if surface.execute_gated(op) && !dry_run && !execute_confirmed {
         return deny("requires explicit execute confirmation".into());
@@ -862,6 +860,22 @@ mod tests {
         assert!(gate(&s, &sensitive, &verified, true, false).is_ok());
         let admin_2fa = Invocation::from_ctx(&ctx(&admin, true, true, true)).unwrap();
         assert!(gate(&s, &sensitive, &admin_2fa, true, false).is_err());
+    }
+
+    #[test]
+    fn local_only_and_role_refusals_look_the_same_to_a_remote_caller() {
+        let s = surface("g", "g.{endpoint}.token");
+        let admin = caller("admin", false);
+        let remote = Invocation::from_ctx(&ctx(&admin, false, false, false)).unwrap();
+        let mut local = op("GET", "read", false);
+        local.policy.local_only = true;
+        let above = op("POST", "super-admin", false);
+        let shape = |op: &ApiOp| {
+            let msg = gate(&s, op, &remote, false, false).unwrap_err().to_string();
+            msg.split(" (ref ").next().unwrap().to_string()
+        };
+        assert_eq!(shape(&local), shape(&above));
+        assert!(!shape(&local).contains("local"));
     }
 
     #[test]
