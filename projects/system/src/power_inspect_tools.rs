@@ -6,6 +6,7 @@
 //! named in `errors` and the rest still returns.
 
 use std::path::Path;
+use std::time::Duration;
 
 use derive::orca_tool;
 use plugin_toolkit::process::Command;
@@ -18,6 +19,9 @@ const RECENT_SLEEP_EVENTS: usize = 20;
 const SLEEP_EVENT_PATTERN: &str = "PM: suspend (entry|exit)";
 const WAKEUP_BUSES: [&str; 2] = ["usb", "pci"];
 const ARPHRD_ETHER: &str = "1";
+const IFNAMSIZ_MAX: usize = 15;
+const ETHTOOL_BUDGET: Duration = Duration::from_secs(3);
+const LOGIND_BUDGET: Duration = Duration::from_secs(3);
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -67,7 +71,6 @@ pub struct LogindInhibitor {
     /// `block` or `delay`.
     pub mode: String,
     pub uid: u32,
-    pub pid: u32,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone, PartialEq, Eq)]
@@ -222,13 +225,30 @@ pub fn read_sysfs(root: &Path, out: &mut PowerInspectOutput) {
     out.device_wakeup = device_wakeups(root);
 }
 
+pub fn valid_iface(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= IFNAMSIZ_MAX
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.@-".contains(c))
+}
+
 async fn nic_wake(iface: String, device_wakeup: Option<bool>) -> NicWake {
     let mut nic = NicWake {
         iface,
         device_wakeup,
         ..Default::default()
     };
-    match Command::new("ethtool").arg(&nic.iface).run_checked().await {
+    if !valid_iface(&nic.iface) {
+        nic.error = Some("interface name is not safe to pass to ethtool".to_string());
+        return nic;
+    }
+    match Command::new("ethtool")
+        .arg(&nic.iface)
+        .run_checked_within(ETHTOOL_BUDGET)
+        .await
+    {
         Ok(stdout) => {
             (nic.wake_on, nic.supports_wake_on) = parse_ethtool(&String::from_utf8_lossy(&stdout))
         }
@@ -242,7 +262,12 @@ mod logind {
     use super::LogindState;
     use anyhow::Context;
 
+    use std::collections::HashMap;
+    use zbus::zvariant::OwnedValue;
+
     type InhibitorRow = (String, String, String, String, u32, u32);
+
+    const MANAGER: &str = "org.freedesktop.login1.Manager";
 
     #[zbus::proxy(
         interface = "org.freedesktop.login1.Manager",
@@ -251,38 +276,45 @@ mod logind {
     )]
     trait Login1Manager {
         fn list_inhibitors(&self) -> zbus::Result<Vec<InhibitorRow>>;
-        #[zbus(property)]
-        fn block_inhibited(&self) -> zbus::Result<String>;
-        #[zbus(property)]
-        fn delay_inhibited(&self) -> zbus::Result<String>;
-        #[zbus(property)]
-        fn idle_hint(&self) -> zbus::Result<bool>;
-        #[zbus(property)]
-        fn idle_since_hint(&self) -> zbus::Result<u64>;
-        #[zbus(property)]
-        fn idle_action(&self) -> zbus::Result<String>;
-        #[zbus(property, name = "IdleActionUSec")]
-        fn idle_action_usec(&self) -> zbus::Result<u64>;
+    }
+
+    fn prop<T>(props: &HashMap<String, OwnedValue>, name: &str) -> anyhow::Result<T>
+    where
+        T: TryFrom<OwnedValue>,
+        T::Error: std::error::Error + Send + Sync + 'static,
+    {
+        let value = props
+            .get(name)
+            .with_context(|| format!("logind has no {name}"))?
+            .try_clone()?;
+        Ok(T::try_from(value)?)
     }
 
     pub async fn read() -> anyhow::Result<LogindState> {
         let bus = zbus::Connection::system()
             .await
             .context("connect to the system bus")?;
-        let m = Login1ManagerProxy::new(&bus).await?;
+        let manager = Login1ManagerProxy::new(&bus).await?;
+        let props = zbus::fdo::PropertiesProxy::builder(&bus)
+            .destination("org.freedesktop.login1")?
+            .path("/org/freedesktop/login1")?
+            .build()
+            .await?
+            .get_all(zbus::names::InterfaceName::try_from(MANAGER)?)
+            .await?;
         Ok(LogindState {
-            inhibitors: m
+            inhibitors: manager
                 .list_inhibitors()
                 .await?
                 .into_iter()
                 .map(super::inhibitor)
                 .collect(),
-            block_inhibited: m.block_inhibited().await?,
-            delay_inhibited: m.delay_inhibited().await?,
-            idle_hint: m.idle_hint().await?,
-            idle_since_hint_usec: m.idle_since_hint().await?,
-            idle_action: m.idle_action().await?,
-            idle_action_usec: m.idle_action_usec().await?,
+            block_inhibited: prop(&props, "BlockInhibited")?,
+            delay_inhibited: prop(&props, "DelayInhibited")?,
+            idle_hint: prop(&props, "IdleHint")?,
+            idle_since_hint_usec: prop(&props, "IdleSinceHint")?,
+            idle_action: prop(&props, "IdleAction")?,
+            idle_action_usec: prop(&props, "IdleActionUSec")?,
         })
     }
 }
@@ -295,27 +327,32 @@ mod logind {
 }
 
 pub fn inhibitor(
-    (what, who, why, mode, uid, pid): (String, String, String, String, u32, u32),
+    (what, who, why, mode, uid, _pid): (String, String, String, String, u32, u32),
 ) -> LogindInhibitor {
     LogindInhibitor {
         what,
         who,
-        why,
+        why: utils::scrub::redact_text(&why),
         mode,
         uid,
-        pid,
     }
 }
 
 async fn inspect(root: &Path) -> PowerInspectOutput {
     let mut out = PowerInspectOutput::default();
     read_sysfs(root, &mut out);
-    for (iface, device_wakeup) in wired_interfaces(root) {
-        out.nics.push(nic_wake(iface, device_wakeup).await);
-    }
-    match logind::read().await {
-        Ok(state) => out.logind = Some(state),
-        Err(e) => out.errors.push(format!("logind: {e:#}")),
+    out.nics = futures::future::join_all(
+        wired_interfaces(root)
+            .into_iter()
+            .map(|(iface, device_wakeup)| nic_wake(iface, device_wakeup)),
+    )
+    .await;
+    match tokio::time::timeout(LOGIND_BUDGET, logind::read()).await {
+        Ok(Ok(state)) => out.logind = Some(state),
+        Ok(Err(e)) => out.errors.push(format!("logind: {e:#}")),
+        Err(_) => out
+            .errors
+            .push(format!("logind: no answer within {LOGIND_BUDGET:?}")),
     }
     let events = JournalReadArgs {
         grep: Some(SLEEP_EVENT_PATTERN.to_string()),
@@ -333,12 +370,7 @@ async fn inspect(root: &Path) -> PowerInspectOutput {
 /// Why this host (or a peer via `--peer`) will or will not sleep: kernel sleep
 /// modes, ACPI and per-device wake sources, wired NIC Wake-on, logind
 /// inhibitors and idle settings, and recent suspend/resume events.
-#[orca_tool(
-    domain = "system.power",
-    verb = "inspect",
-    role = "read",
-    execute_gated = false
-)]
+#[orca_tool(domain = "system.power", verb = "inspect", role = "read")]
 async fn system_power_inspect(
     _args: PowerInspectArgs,
     _ctx: &contract::ToolCtx,
@@ -422,7 +454,45 @@ mod tests {
         ));
         assert_eq!(row.who, "Steam");
         assert_eq!(row.mode, "block");
-        assert_eq!(row.pid, 4242);
+        assert_eq!(row.uid, 1000);
+    }
+
+    #[test]
+    fn inhibitor_reasons_are_redacted() {
+        let row = inhibitor((
+            "sleep".into(),
+            "x".into(),
+            "token=abc123secret".into(),
+            "block".into(),
+            0,
+            1,
+        ));
+        assert!(!row.why.contains("abc123secret"), "{}", row.why);
+    }
+
+    #[test]
+    fn interface_names_are_checked_before_ethtool() {
+        for ok in ["enp5s0", "eth0.100", "br-lan", "veth@if3", "a_b"] {
+            assert!(valid_iface(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "-s",
+            "--change",
+            "eth0 wol g",
+            "eth0;x",
+            "averyveryverylong0",
+            "ëth0",
+        ] {
+            assert!(!valid_iface(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unsafe_interface_name_is_reported_not_run() {
+        let nic = nic_wake("-s".into(), Some(true)).await;
+        assert!(nic.error.is_some());
+        assert!(nic.wake_on.is_none());
     }
 
     #[cfg(unix)]
