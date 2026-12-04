@@ -31,6 +31,11 @@ pub struct PowerConfig {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wake_wait_secs: Option<u64>,
+    /// Ports this system serves models on. Other members send model requests
+    /// only to these. Absent inherits the broader scope. Default: none.
+    #[arg(long, value_delimiter = ',')]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_ports: Option<Vec<u16>>,
 }
 
 /// Work a sleeping member can be woken for.
@@ -41,6 +46,10 @@ const DEFAULT_WAKE_WAIT: Duration = Duration::from_secs(90);
 impl PowerConfig {
     pub fn wake_for(&self) -> &[String] {
         self.wake_for.as_deref().unwrap_or_default()
+    }
+
+    pub fn model_ports(&self) -> &[u16] {
+        self.model_ports.as_deref().unwrap_or_default()
     }
 
     pub fn wake_wait(&self) -> Duration {
@@ -101,6 +110,7 @@ fn merge_layers(layers: &[(String, PowerConfig)]) -> PowerConfig {
             sleep_after_idle_secs: l.sleep_after_idle_secs.or(acc.sleep_after_idle_secs),
             wake_for: l.wake_for.clone().or(acc.wake_for),
             wake_wait_secs: l.wake_wait_secs.or(acc.wake_wait_secs),
+            model_ports: l.model_ports.clone().or(acc.model_ports),
         })
 }
 

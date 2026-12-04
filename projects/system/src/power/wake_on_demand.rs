@@ -231,6 +231,10 @@ pub async fn open(
     action: &str,
     wait: Duration,
 ) -> Result<MemberWork> {
+    anyhow::ensure!(
+        power_state::model_ports(peer_id)?.contains(&port),
+        "system {peer_id} does not serve models on port {port}; it lists its ports with system.power.config.upsert --model-ports"
+    );
     ensure_awake(link.clone(), peer_id, action, wait).await?;
     power_state::refuse_if_asleep(peer_id)?;
     let host = link.address(peer_id)?;
@@ -381,6 +385,7 @@ mod tests {
 
     fn asleep_member(wake_for: &[&str]) -> String {
         let peer = uuid::Uuid::now_v7().to_string();
+        power_state::record_model_ports(&peer, &[11434]).unwrap();
         power_state::record_asleep(
             &peer,
             &WakeTarget {
@@ -525,6 +530,40 @@ mod tests {
             };
             assert!(matches!(decide(&after(60)), Decision::Stay(_)));
             assert_eq!(decide(&after(601)), Decision::Sleep);
+        });
+    }
+
+    #[test]
+    fn a_port_the_member_did_not_announce_is_refused() {
+        run(async {
+            let link = link();
+            let peer = asleep_member(&["model"]);
+            let link_dyn: Arc<dyn MemberLink> = link.clone();
+            let err = open(link_dyn, &peer, 22, "", "model", WAIT)
+                .await
+                .err()
+                .unwrap();
+            assert!(err.to_string().contains("port 22"), "{err:#}");
+            assert_eq!(*link.wakes.lock().unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn announced_model_ports_are_recorded_and_sanitized() {
+        run(async {
+            let peer = uuid::Uuid::now_v7().to_string();
+            power_state::apply_announcement(
+                &peer,
+                &power_state::PowerStateParams {
+                    state: power_state::PowerState::Awake,
+                    wake: WakeTarget {
+                        model_ports: vec![0, 11434, 11434, 1234],
+                        ..WakeTarget::default()
+                    },
+                },
+            )
+            .unwrap();
+            assert_eq!(power_state::model_ports(&peer).unwrap(), [11434, 1234]);
         });
     }
 

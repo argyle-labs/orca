@@ -73,18 +73,23 @@ fn record_armed_macs(reports: &[ArmReport]) -> Result<()> {
 }
 
 pub async fn announce_asleep(provider: &dyn PowerProvider) -> Vec<AnnounceResult> {
-    let mut wake = own_wake_target(provider).await.unwrap_or_else(|e| {
+    let wake = own_wake_target(provider).await.unwrap_or_else(|e| {
         tracing::warn!("[power] no wake target to announce: {e:#}");
         WakeTarget::default()
     });
-    match policy::resolve() {
-        Ok(p) => wake.wake_for = p.config.wake_for().to_vec(),
-        Err(e) => tracing::warn!("[power] announcing no wakeFor: {e:#}"),
-    }
     announce(PowerState::Asleep, wake).await
 }
 
-pub async fn announce(state: PowerState, wake: WakeTarget) -> Vec<AnnounceResult> {
+/// Every announcement carries this member's `wakeFor` and model ports, so
+/// peers know what work may wake it and which ports that work may reach.
+pub async fn announce(state: PowerState, mut wake: WakeTarget) -> Vec<AnnounceResult> {
+    match policy::resolve() {
+        Ok(p) => {
+            wake.wake_for = p.config.wake_for().to_vec();
+            wake.model_ports = p.config.model_ports().to_vec();
+        }
+        Err(e) => tracing::warn!("[power] announcing no wakeFor or model ports: {e:#}"),
+    }
     match power_state::announce(state, wake).await {
         Ok(results) => {
             for r in results.iter().filter(|r| r.error.is_some()) {
