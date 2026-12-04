@@ -174,7 +174,10 @@ pub fn split_reply(mut buf: &[u8]) -> Result<(Vec<Vec<u8>>, bool)> {
                         .try_into()?,
                 );
                 if code != 0 {
-                    return Err(std::io::Error::from_raw_os_error(-code).into());
+                    let errno = code
+                        .checked_neg()
+                        .context("netlink error code out of range")?;
+                    return Err(std::io::Error::from_raw_os_error(errno).into());
                 }
                 return Ok((data, true));
             }
@@ -245,14 +248,18 @@ mod linux {
                 tv_usec: 0,
             };
             // SAFETY: valid fd, option value points at a live timeval of the stated size.
-            unsafe {
+            let set = unsafe {
                 libc::setsockopt(
                     fd.as_raw_fd(),
                     libc::SOL_SOCKET,
                     libc::SO_RCVTIMEO,
                     (&timeout as *const libc::timeval).cast(),
                     std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-                );
+                )
+            };
+            if set != 0 {
+                return Err(std::io::Error::last_os_error())
+                    .context("set a receive timeout on the netlink socket");
             }
             Ok(Self { fd, seq: 1 })
         }
@@ -402,6 +409,11 @@ mod tests {
         let err = split_reply(&ack(-1)).unwrap_err();
         let io = err.downcast_ref::<std::io::Error>().unwrap();
         assert_eq!(io.raw_os_error(), Some(1));
+    }
+
+    #[test]
+    fn an_unnegatable_error_code_is_refused_not_overflowed() {
+        assert!(split_reply(&ack(i32::MIN)).is_err());
     }
 
     #[test]
