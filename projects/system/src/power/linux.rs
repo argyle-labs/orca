@@ -8,13 +8,17 @@ use futures::stream::BoxStream;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use super::ethtool;
-use super::provider::{ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, PowerProvider};
+use super::provider::{
+    ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, NmConnection, PowerProvider,
+    persist_wake_on_lan,
+};
 
 const SYS_CLASS_NET: &str = "/sys/class/net";
 const LINK_DIR: &str = "/etc/systemd/network";
 const NM_WIRED: &str = "802-3-ethernet";
 const NM_WAKE_ON_LAN: &str = "wake-on-lan";
-const NM_WOL_MAGIC: u32 = 0x40;
+/// `NM_SETTINGS_UPDATE2_FLAG_TO_DISK`.
+const NM_UPDATE2_TO_DISK: u32 = 0x1;
 
 type NmSettings = HashMap<String, HashMap<String, OwnedValue>>;
 
@@ -75,7 +79,12 @@ trait NmActiveConnection {
 )]
 trait NmSettingsConnection {
     fn get_settings(&self) -> zbus::Result<NmSettings>;
-    fn update(&self, properties: NmSettings) -> zbus::Result<()>;
+    fn update2(
+        &self,
+        settings: NmSettings,
+        flags: u32,
+        args: HashMap<String, OwnedValue>,
+    ) -> zbus::Result<HashMap<String, OwnedValue>>;
 }
 
 pub struct LinuxPower;
@@ -133,20 +142,30 @@ async fn nm_connection(iface: &str) -> Result<Option<NmSettingsConnectionProxy<'
     Ok(Some(settings))
 }
 
-async fn persist_with_networkmanager(connection: &NmSettingsConnectionProxy<'_>) -> Result<()> {
-    let mut settings = connection.get_settings().await?;
-    let wired = settings.entry(NM_WIRED.to_string()).or_default();
-    let current = wired
-        .get(NM_WAKE_ON_LAN)
-        .and_then(|v| u32::try_from(v).ok());
-    if current == Some(NM_WOL_MAGIC) {
-        return Ok(());
+#[async_trait::async_trait]
+impl NmConnection for NmSettingsConnectionProxy<'static> {
+    async fn wake_on_lan(&self) -> Result<Option<u32>> {
+        let settings = self.get_settings().await?;
+        Ok(settings
+            .get(NM_WIRED)
+            .and_then(|w| w.get(NM_WAKE_ON_LAN))
+            .and_then(|v| u32::try_from(v).ok()))
     }
-    wired.insert(NM_WAKE_ON_LAN.to_string(), OwnedValue::from(NM_WOL_MAGIC));
-    connection
-        .update(settings)
-        .await
-        .context("NetworkManager refused the wake-on-lan update")
+
+    /// Update2 writes back the settings NetworkManager just returned with the
+    /// one key changed. Secrets are not part of GetSettings and are not sent,
+    /// so NetworkManager keeps the stored ones.
+    async fn set_wake_on_lan(&self, mode: u32) -> Result<()> {
+        let mut settings = self.get_settings().await?;
+        settings
+            .entry(NM_WIRED.to_string())
+            .or_default()
+            .insert(NM_WAKE_ON_LAN.to_string(), OwnedValue::from(mode));
+        self.update2(settings, NM_UPDATE2_TO_DISK, HashMap::new())
+            .await
+            .context("NetworkManager refused the wake-on-lan update")?;
+        Ok(())
+    }
 }
 
 fn persist_with_systemd_link(e: &Ethernet) -> Result<()> {
@@ -192,10 +211,12 @@ impl PowerProvider for LinuxPower {
                 report.live_error = Some(format!("{err:#}"));
             }
             let persisted = match nm_connection(&e.iface).await {
-                Ok(Some(connection)) => persist_with_networkmanager(&connection)
+                Ok(nm) => {
+                    persist_wake_on_lan(nm.as_ref().map(|c| c as &dyn NmConnection), || {
+                        persist_with_systemd_link(&e)
+                    })
                     .await
-                    .map(|()| "networkmanager"),
-                Ok(None) => persist_with_systemd_link(&e).map(|()| "systemd-link"),
+                }
                 Err(err) => Err(err),
             };
             match persisted {
