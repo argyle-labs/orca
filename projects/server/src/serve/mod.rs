@@ -3065,13 +3065,11 @@ mod tests {
         std::fs::remove_file(cleanup).ok();
     }
 
-    // ── publish_http_port ───────────────────────────────────────────────────────
-    // The CLI reads `$ORCA_HOME/http.port` to dial a non-default per-instance
-    // port. Under nextest each test is its own process, so mutating ORCA_HOME
-    // here is isolated. Assert the hint file lands with the exact bound port.
-
     #[test]
     fn publish_http_port_writes_port_hint_file() {
+        let _home_guard = crate::ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "orca-httpport-{}-{:?}",
             std::process::id(),
@@ -3080,8 +3078,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        // SAFETY: nextest isolates each test in its own process — no other
-        // thread races this env mutation.
+        // SAFETY: ORCA_HOME_LOCK serializes every test that mutates this env.
         unsafe { std::env::set_var("ORCA_HOME", &dir) };
         publish_http_port(54321);
         let contents = std::fs::read_to_string(dir.join("http.port"))
