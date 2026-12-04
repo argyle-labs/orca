@@ -87,16 +87,19 @@ impl LeaseStore {
         lock.lock()?;
         let mut leases = self.load()?;
         let result = change(&mut leases)?;
-        write_durably(&self.file(LEASES_FILE)?, &serde_json::to_vec(&leases)?)?;
+        write_json_durably(&self.file(LEASES_FILE)?, &leases)?;
         Ok(result)
     }
 
     pub(crate) fn snapshot(&self, janitor_roots: &[PathBuf]) -> LeaseSnapshot {
-        LeaseSnapshot(
-            now_unix()
-                .and_then(|now| Ok((now, self.load()?, janitor_roots.to_vec())))
-                .ok(),
-        )
+        match now_unix().and_then(|now| Ok((now, self.load()?))) {
+            Ok((now, leases)) => LeaseSnapshot::Known {
+                now,
+                leases,
+                janitor_roots: janitor_roots.to_vec(),
+            },
+            Err(_) => LeaseSnapshot::Unreadable,
+        }
     }
 
     #[cfg(test)]
@@ -182,10 +185,10 @@ impl LeaseStore {
     }
 }
 
-fn write_durably(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+fn write_json_durably(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
     let tmp = path.with_extension("json.tmp");
     let mut file = std::fs::File::create(&tmp)?;
-    std::io::Write::write_all(&mut file, bytes)?;
+    std::io::Write::write_all(&mut file, &serde_json::to_vec(value)?)?;
     file.sync_all()?;
     std::fs::rename(&tmp, path)?;
     if let Some(dir) = path.parent() {
@@ -195,13 +198,25 @@ fn write_durably(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 /// Leases as of one read; an unreadable lease file or clock covers every path.
-pub(crate) struct LeaseSnapshot(Option<(u64, Vec<Lease>, Vec<PathBuf>)>);
+pub(crate) enum LeaseSnapshot {
+    Known {
+        now: u64,
+        leases: Vec<Lease>,
+        janitor_roots: Vec<PathBuf>,
+    },
+    Unreadable,
+}
 
 impl LeaseSnapshot {
     pub(crate) fn covers(&self, path: &Path) -> bool {
-        self.0
-            .as_ref()
-            .is_none_or(|(now, leases, roots)| leases.iter().any(|l| l.shields(path, *now, roots)))
+        match self {
+            Self::Known {
+                now,
+                leases,
+                janitor_roots,
+            } => leases.iter().any(|l| l.shields(path, *now, janitor_roots)),
+            Self::Unreadable => true,
+        }
     }
 }
 
