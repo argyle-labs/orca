@@ -9,6 +9,9 @@ pub const POLKIT_RULE_PATH: &str = "/etc/polkit-1/rules.d/50-orca-power.rules";
 pub const WOL_HELPER_PATH: &str = "/usr/local/libexec/orca-wol";
 pub const SEAT0_PATH: &str = "/run/systemd/seats/seat0";
 pub const WORKSTATION_CLASS: &str = "workstation";
+/// Root-owned, one class per line: a member is a workstation only when root
+/// declared it here, so no service-user write can earn it the power grants.
+pub const MEMBER_CLASSES_PATH: &str = "/etc/orca/member-classes";
 
 const CAP_NET_ADMIN: u32 = 12;
 const VFS_CAP_REVISION_2: u32 = 0x0200_0000;
@@ -28,8 +31,37 @@ pub fn seat_is_graphical(seat0: &str) -> bool {
     seat0.lines().any(|l| l.trim() == "CAN_GRAPHICAL=1")
 }
 
+pub fn qualifies(declared: &[String], seat0: &str) -> bool {
+    declared.iter().any(|c| c == WORKSTATION_CLASS) && seat_is_graphical(seat0)
+}
+
+#[cfg(unix)]
 pub fn this_is_a_workstation() -> bool {
-    std::fs::read_to_string(SEAT0_PATH).is_ok_and(|s| seat_is_graphical(&s))
+    let declared = crate::cron::load_root_owned_list(MEMBER_CLASSES_PATH).unwrap_or_default();
+    qualifies(
+        &declared,
+        &std::fs::read_to_string(SEAT0_PATH).unwrap_or_default(),
+    )
+}
+
+#[cfg(not(unix))]
+pub fn this_is_a_workstation() -> bool {
+    false
+}
+
+/// Removes whichever of `paths` exist, naming each one removed.
+pub fn remove_grants(paths: &[&std::path::Path]) -> anyhow::Result<Vec<String>> {
+    let mut removed = Vec::new();
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Ok(()) => removed.push(format!("removed {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(format!("remove {}", path.display())));
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// polkit actions the daemon uses: suspending, and holding block/delay sleep
@@ -64,14 +96,15 @@ pub fn polkit_rule(user: &str) -> String {
     )
 }
 
-/// Grants go only to workstations; every other member gets none of them.
+/// Grants go only to workstations; every other member has them removed. The
+/// sudoers line follows the same test when sudoers is rendered.
 #[cfg(target_os = "linux")]
 pub fn install(user: &str) -> anyhow::Result<Vec<String>> {
     use anyhow::Context;
     use std::path::Path;
 
     if !this_is_a_workstation() {
-        return Ok(Vec::new());
+        return remove_grants(&[Path::new(POLKIT_RULE_PATH), Path::new(WOL_HELPER_PATH)]);
     }
     let mut granted = Vec::new();
     let rules_dir = Path::new(POLKIT_RULE_PATH)
@@ -194,5 +227,29 @@ mod tests {
             "IS_SEAT0=1\nCAN_GRAPHICAL=0\nCAN_TTY=1\n"
         ));
         assert!(!seat_is_graphical(""));
+    }
+
+    #[test]
+    fn a_workstation_is_declared_by_root_and_has_a_graphical_seat() {
+        let graphical = "IS_SEAT0=1\nCAN_GRAPHICAL=1\n";
+        let declared = vec!["ci-runner".to_string(), "workstation".to_string()];
+        assert!(qualifies(&declared, graphical));
+        assert!(!qualifies(&["ci-runner".to_string()], graphical));
+        assert!(!qualifies(&[], graphical));
+        assert!(!qualifies(&declared, "IS_SEAT0=1\nCAN_GRAPHICAL=0\n"));
+        assert!(!qualifies(&declared, ""));
+    }
+
+    #[test]
+    fn a_member_that_no_longer_qualifies_has_every_grant_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let rule = dir.path().join("50-orca-power.rules");
+        let helper = dir.path().join("orca-wol");
+        std::fs::write(&rule, "rule").unwrap();
+        std::fs::write(&helper, "helper").unwrap();
+        let removed = remove_grants(&[&rule, &helper]).unwrap();
+        assert_eq!(removed.len(), 2);
+        assert!(!rule.exists() && !helper.exists());
+        assert!(remove_grants(&[&rule, &helper]).unwrap().is_empty());
     }
 }

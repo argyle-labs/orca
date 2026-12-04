@@ -161,10 +161,12 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   names the variable or path. The generated systemd units
   (`UnsetEnvironment=`) and the launchd agent (`/usr/bin/env -u …`) clear those
   variables so a daemon never inherits them.
-- **Workstation power grants.** On a workstation only (logind's `seat0`
-  reports `CAN_GRAPHICAL=1`), `orca identity privilege repair` grants the
-  service user exactly what wake-on-LAN and idle sleep need. Other members get
-  none of these.
+- **Workstation power grants.** A member is a workstation only when root lists
+  `workstation` in `/etc/orca/member-classes` (root-owned, not group- or
+  world-writable, one class per line) and logind's `seat0` reports
+  `CAN_GRAPHICAL=1`. On a workstation, `orca identity privilege repair` grants
+  the service user exactly what wake-on-LAN and idle sleep need. On any other
+  member, `repair` removes the polkit rule, the helper and the sudoers line.
   - `/etc/polkit-1/rules.d/50-orca-power.rules` answers `yes` for the service
     user only, for these logind actions only: `org.freedesktop.login1.suspend`
     and `suspend-multiple-sessions` (`system.power.sleep` and idle sleep), and
@@ -174,10 +176,10 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   - `/etc/systemd/network/50-orca-wol.link` stays root-owned. Only
     `orca-wol persist` writes it, run as root through the one sudoers line
     `<user> ALL=(root) NOPASSWD: /usr/local/libexec/orca-wol persist`. It reads
-    at most eight MACs from stdin, parses each, and renders a fixed template
-    whose only variable is `MACAddress=`, written atomically.
-  - The daemon holds no capability. On a workstation (logind's `seat0` reports
-    `CAN_GRAPHICAL=1`), `repair` installs `/usr/local/libexec/orca-wol` from
+    at most eight MACs from stdin, accepts only the MACs of this host's wired
+    NICs, and renders a fixed template
+    whose only variable is `MACAddress=`, written atomically with mode `0644`.
+  - The daemon holds no capability. On a workstation, `repair` installs `/usr/local/libexec/orca-wol` from
     the `orca-wol` shipped beside `orca`: owned `root:<service group>`, mode
     `0750`, with the file capability `cap_net_admin+ep` and nothing else. It
     takes exactly `arm <iface>`, where the interface must be a wired NIC in
