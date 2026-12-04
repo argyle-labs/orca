@@ -133,11 +133,20 @@ pub struct QuotaConfig {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_lease_secs: Option<u64>,
+    /// Let the scheduled janitor delete on its own. Default false: it proposes
+    /// the plan to a grant holder, who applies it with `storage.quota.enforce`.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_apply: Option<bool>,
 }
 
 impl QuotaConfig {
     pub fn enabled(&self) -> bool {
         self.enabled.unwrap_or(false)
+    }
+
+    pub fn auto_apply(&self) -> bool {
+        self.auto_apply.unwrap_or(false)
     }
 
     pub fn floor_pct(&self) -> u8 {
@@ -1811,6 +1820,7 @@ fn merge_layers(layers: &[(String, QuotaConfig)]) -> Option<QuotaConfig> {
         acc.build_cache_keep_bytes = l.build_cache_keep_bytes.or(acc.build_cache_keep_bytes);
         acc.prune_dangling_images = l.prune_dangling_images.or(acc.prune_dangling_images);
         acc.max_lease_secs = l.max_lease_secs.or(acc.max_lease_secs);
+        acc.auto_apply = l.auto_apply.or(acc.auto_apply);
         let overridden: HashSet<PathClass> = l.budgets.iter().map(|b| b.class).collect();
         acc.budgets.retain(|b| !overridden.contains(&b.class));
         acc.budgets.extend(l.budgets.iter().cloned());
@@ -2737,7 +2747,97 @@ async fn janitor_tick() -> anyhow::Result<()> {
     if !loaded.config.enabled() {
         return Ok(());
     }
-    enforce(loaded.config, false).await.map(|_| ())
+    let proposal = janitor_pass(loaded.config, enforce, &LAST_PROPOSED_PLAN).await?;
+    if let Some(out) = proposal {
+        propose(&out).await;
+    }
+    Ok(())
+}
+
+static LAST_PROPOSED_PLAN: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// Returns a dry-run plan only when it differs from the last one proposed, so
+/// a standing plan notifies its grant holders once rather than every tick.
+async fn janitor_pass<F, Fut>(
+    cfg: QuotaConfig,
+    enforce: F,
+    last_proposed: &Mutex<Option<Vec<String>>>,
+) -> anyhow::Result<Option<StorageQuotaEnforceOutput>>
+where
+    F: FnOnce(QuotaConfig, bool) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<StorageQuotaEnforceOutput>>,
+{
+    if cfg.auto_apply() {
+        enforce(cfg, false).await?;
+        return Ok(None);
+    }
+    let out = enforce(cfg, true).await?;
+    let plan = planned_items(&out);
+    let mut last = last_proposed.lock().unwrap_or_else(|p| p.into_inner());
+    if plan.is_empty() {
+        *last = None;
+        return Ok(None);
+    }
+    if last.as_ref() == Some(&plan) {
+        return Ok(None);
+    }
+    *last = Some(plan);
+    Ok(Some(out))
+}
+
+fn planned_items(out: &StorageQuotaEnforceOutput) -> Vec<String> {
+    let mut items: Vec<String> = out
+        .evictions
+        .iter()
+        .filter(|e| e.outcome == EvictionOutcome::Planned)
+        .map(|e| e.path.clone())
+        .collect();
+    for b in &out.build_cache {
+        let runtime = b.runtime.as_deref().unwrap_or("-");
+        items.extend(b.items.iter().map(|i| format!("{runtime} build cache {i}")));
+    }
+    for d in &out.dangling_images {
+        let runtime = d.runtime.as_deref().unwrap_or("-");
+        items.extend(d.items.iter().map(|i| format!("{runtime} image {i}")));
+    }
+    items.sort();
+    items
+}
+
+async fn propose(out: &StorageQuotaEnforceOutput) {
+    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_string());
+    let items = planned_items(out);
+    let reclaimable = out.freed_bytes
+        + out
+            .build_cache
+            .iter()
+            .map(|b| b.reclaimed_bytes)
+            .sum::<u64>()
+        + out
+            .dangling_images
+            .iter()
+            .map(|d| d.reclaimed_bytes)
+            .sum::<u64>();
+    let body = utils::scrub::scrub_line(&format!(
+        "Storage janitor on {host} proposes removing {} item(s), about {} MiB; nothing was deleted. Apply with storage.quota.enforce, or set autoApply on the policy.\n{}",
+        items.len(),
+        reclaimable / 1_048_576,
+        items.join("\n")
+    ))
+    .into_owned();
+    let event = Event::new(
+        EventClass::Alert,
+        Severity::Warn,
+        format!("storage quota janitor proposes a cleanup on {host}"),
+        "storage.quota.enforce",
+    )
+    .with_host(host)
+    .with_body(body);
+    for outcome in notifications::emit(&event).await {
+        if let Err(e) = outcome.result {
+            tracing::warn!(backend = %outcome.backend, error = %e, "storage quota proposal notification failed");
+        }
+    }
 }
 
 pub fn spawn_periodic() {
@@ -3376,6 +3476,44 @@ mod tests {
         assert!(check_base(runner_cache, None, &[], &with).is_ok());
         assert!(check_base(&runner_cache.join("x"), None, &[], &with).is_err());
         assert!(check_base(runner_cache, None, &[], &AllowedBases::default()).is_err());
+    }
+
+    fn over_budget_target(base: &Path) -> (PathBuf, QuotaConfig) {
+        let target = target_with_profiles(base);
+        let c = cfg(
+            base,
+            PathClass::CargoTarget,
+            0,
+            vec![target.display().to_string()],
+        );
+        (target, c)
+    }
+
+    #[tokio::test]
+    async fn janitor_proposes_once_and_deletes_nothing_by_default() {
+        let (_d, base) = tmp_base();
+        let (target, c) = over_budget_target(&base);
+        let last = Mutex::new(None);
+        let run = |c| janitor_pass(c, |c, dry| enforce_with(c, None, dry), &last);
+
+        let first = run(c.clone()).await.unwrap();
+        assert!(first.is_some_and(|out| out.dry_run && !out.evictions.is_empty()));
+        assert!(target.join("release").exists());
+        assert!(run(c).await.unwrap().is_none());
+        assert!(target.join("release").exists());
+    }
+
+    #[tokio::test]
+    async fn janitor_with_auto_apply_evicts_without_proposing() {
+        let (_d, base) = tmp_base();
+        let (target, mut c) = over_budget_target(&base);
+        c.auto_apply = Some(true);
+        let last = Mutex::new(None);
+        let proposal = janitor_pass(c, |c, dry| enforce_with(c, None, dry), &last)
+            .await
+            .unwrap();
+        assert!(proposal.is_none());
+        assert!(!target.join("release").exists());
     }
 
     #[tokio::test]
