@@ -66,7 +66,7 @@ impl LeaseStore {
         let path = self.dir.join(LEASES_FILE);
         let unreadable = |e: &dyn std::fmt::Display| {
             anyhow::anyhow!(
-                "lease file unreadable: {}: {e}; repair or remove that file",
+                "lease file unreadable: {}: {e}; `orca storage lock reset` moves it aside",
                 path.display()
             )
         };
@@ -172,6 +172,21 @@ impl LeaseStore {
             leases.push(lease.clone());
             Ok(lease)
         })
+    }
+
+    /// Moves an unreadable lease file aside so leasing starts empty.
+    pub(crate) fn reset(&self) -> anyhow::Result<PathBuf> {
+        let lock = std::fs::File::create(self.file(LEASES_LOCK_FILE)?)?;
+        lock.lock()?;
+        if self.load().is_ok() {
+            anyhow::bail!("the lease file is readable; nothing to reset");
+        }
+        let file = self.dir.join(LEASES_FILE);
+        let aside = self
+            .dir
+            .join(format!("{LEASES_FILE}.{}.corrupt", now_unix()?));
+        std::fs::rename(&file, &aside)?;
+        Ok(aside)
     }
 
     pub(crate) fn release(&self, id: uuid::Uuid) -> anyhow::Result<Lease> {
@@ -290,6 +305,30 @@ async fn storage_unlock(
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Lease> {
     tokio::task::spawn_blocking(move || LeaseStore::local()?.release(args.id)).await?
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StorageLockResetArgs {}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageLockResetOutput {
+    /// Where the unreadable lease file now lives.
+    pub moved_to: String,
+}
+
+/// [MUTATES STATE] Move an unreadable lease file aside (as a timestamped
+/// `.corrupt` file) and start with no leases. Every lease it held is dropped.
+#[orca_tool(domain = "storage.lock", verb = "reset", role = "admin", risk = "high")]
+async fn storage_lock_reset(
+    _args: StorageLockResetArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<StorageLockResetOutput> {
+    let aside = tokio::task::spawn_blocking(|| LeaseStore::local()?.reset()).await??;
+    Ok(StorageLockResetOutput {
+        moved_to: aside.display().to_string(),
+    })
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
@@ -432,6 +471,20 @@ mod tests {
         let lease = store.grant(&path, "job", 60, 60).unwrap();
         assert!(matches!(store.hold_unleased(&path, &[]), Ok(Hold::LeasedBy(h)) if h == "job"));
         store.release(lease.id).unwrap();
+    }
+
+    #[test]
+    fn reset_moves_only_an_unreadable_lease_file_aside() {
+        let (_state, store) = own_store();
+        let dir = tempfile::tempdir().unwrap();
+        store.grant(dir.path(), "job", 60, 60).unwrap();
+        assert!(store.reset().is_err());
+        std::fs::write(store.file(LEASES_FILE).unwrap(), b"not json").unwrap();
+        let aside = store.reset().unwrap();
+        assert_eq!(std::fs::read(&aside).unwrap(), b"not json");
+        assert!(aside.to_string_lossy().ends_with(".corrupt"));
+        assert!(store.load().unwrap().is_empty());
+        store.grant(dir.path(), "job", 60, 60).unwrap();
     }
 
     #[test]
