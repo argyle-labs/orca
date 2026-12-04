@@ -758,7 +758,7 @@ fn relayed_tool_error(tool: &str, e: anyhow::Error) -> anyhow::Error {
     {
         return e;
     }
-    let reference = utils::id::new();
+    let reference = uuid::Uuid::new_v4().to_string();
     warn!(
         correlation_id = %reference,
         tool,
