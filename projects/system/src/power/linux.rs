@@ -1,25 +1,14 @@
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
-use super::provider::{
-    ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, NmConnection, PowerProvider,
-    networkmanager_persists, persist_wake_on_lan,
-};
+use super::provider::{ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, PowerProvider};
 use wol::ethtool;
 
-const NM_WIRED: &str = "802-3-ethernet";
-const NM_WAKE_ON_LAN: &str = "wake-on-lan";
 const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
-/// `NM_SETTINGS_UPDATE2_FLAG_TO_DISK`.
-const NM_UPDATE2_TO_DISK: u32 = 0x1;
-
-type NmSettings = HashMap<String, HashMap<String, OwnedValue>>;
 
 #[zbus::proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -43,49 +32,6 @@ trait Login1Manager {
     fn idle_since_hint(&self) -> zbus::Result<u64>;
 }
 
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager",
-    default_service = "org.freedesktop.NetworkManager",
-    default_path = "/org/freedesktop/NetworkManager"
-)]
-trait NetworkManager {
-    fn get_device_by_ip_iface(&self, iface: &str) -> zbus::Result<OwnedObjectPath>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.Device",
-    default_service = "org.freedesktop.NetworkManager"
-)]
-trait NmDevice {
-    #[zbus(property)]
-    fn managed(&self) -> zbus::Result<bool>;
-    #[zbus(property)]
-    fn active_connection(&self) -> zbus::Result<OwnedObjectPath>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.Connection.Active",
-    default_service = "org.freedesktop.NetworkManager"
-)]
-trait NmActiveConnection {
-    #[zbus(property)]
-    fn connection(&self) -> zbus::Result<OwnedObjectPath>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.Settings.Connection",
-    default_service = "org.freedesktop.NetworkManager"
-)]
-trait NmSettingsConnection {
-    fn get_settings(&self) -> zbus::Result<NmSettings>;
-    fn update2(
-        &self,
-        settings: NmSettings,
-        flags: u32,
-        args: HashMap<String, OwnedValue>,
-    ) -> zbus::Result<HashMap<String, OwnedValue>>;
-}
-
 pub struct LinuxPower;
 
 async fn logind() -> Result<Login1ManagerProxy<'static>> {
@@ -106,61 +52,6 @@ fn nic_wol(e: &Ethernet, modes: ethtool::WolModes) -> NicWol {
         enabled: ethtool::letters(modes.enabled),
         supported: ethtool::letters(modes.supported),
         magic_only: modes.enabled == ethtool::WAKE_MAGIC,
-    }
-}
-
-/// `None` when NetworkManager is absent, does not manage the link, or has no
-/// connection active on it.
-async fn nm_connection(iface: &str) -> Result<Option<NmSettingsConnectionProxy<'static>>> {
-    let bus = zbus::Connection::system().await?;
-    let Ok(nm) = NetworkManagerProxy::new(&bus).await else {
-        return Ok(None);
-    };
-    let Ok(device_path) = nm.get_device_by_ip_iface(iface).await else {
-        return Ok(None);
-    };
-    let device = NmDeviceProxy::builder(&bus)
-        .path(device_path)?
-        .build()
-        .await?;
-    let active_path = device.active_connection().await?;
-    if !networkmanager_persists(device.managed().await?, active_path.as_str()) {
-        return Ok(None);
-    }
-    let active = NmActiveConnectionProxy::builder(&bus)
-        .path(active_path)?
-        .build()
-        .await?;
-    let settings = NmSettingsConnectionProxy::builder(&bus)
-        .path(active.connection().await?)?
-        .build()
-        .await?;
-    Ok(Some(settings))
-}
-
-#[async_trait::async_trait]
-impl NmConnection for NmSettingsConnectionProxy<'static> {
-    async fn wake_on_lan(&self) -> Result<Option<u32>> {
-        let settings = self.get_settings().await?;
-        Ok(settings
-            .get(NM_WIRED)
-            .and_then(|w| w.get(NM_WAKE_ON_LAN))
-            .and_then(|v| u32::try_from(v).ok()))
-    }
-
-    /// Update2 writes back the settings NetworkManager just returned with the
-    /// one key changed. Secrets are not part of GetSettings and are not sent,
-    /// so NetworkManager keeps the stored ones.
-    async fn set_wake_on_lan(&self, mode: u32) -> Result<()> {
-        let mut settings = self.get_settings().await?;
-        settings
-            .entry(NM_WIRED.to_string())
-            .or_default()
-            .insert(NM_WAKE_ON_LAN.to_string(), OwnedValue::from(mode));
-        self.update2(settings, NM_UPDATE2_TO_DISK, HashMap::new())
-            .await
-            .context("NetworkManager refused the wake-on-lan update")?;
-        Ok(())
     }
 }
 
@@ -226,6 +117,7 @@ impl PowerProvider for LinuxPower {
             !targets.is_empty(),
             "this system has no wired interface to arm"
         );
+        let persisted = persist_with_systemd_link(&targets).await;
         let mut out = Vec::new();
         for e in &targets {
             let mut report = ArmReport {
@@ -236,17 +128,8 @@ impl PowerProvider for LinuxPower {
             if let Err(err) = arm_through_helper(&e.iface).await {
                 report.live_error = Some(format!("{err:#}"));
             }
-            let persisted = match nm_connection(&e.iface).await {
-                Ok(Some(nm)) => {
-                    persist_wake_on_lan(Some(&nm as &dyn NmConnection), || Ok(())).await
-                }
-                Ok(None) => persist_with_systemd_link(&targets)
-                    .await
-                    .map(|()| "systemd-link"),
-                Err(err) => Err(err),
-            };
-            match persisted {
-                Ok(by) => report.persisted_by = Some(by.to_string()),
+            match &persisted {
+                Ok(()) => report.persisted_by = Some("systemd-link".to_string()),
                 Err(err) => report.persist_error = Some(format!("{err:#}")),
             }
             let name = e.iface.clone();

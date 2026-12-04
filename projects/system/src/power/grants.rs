@@ -32,10 +32,9 @@ pub fn this_is_a_workstation() -> bool {
     std::fs::read_to_string(SEAT0_PATH).is_ok_and(|s| seat_is_graphical(&s))
 }
 
-/// polkit actions the daemon uses: persisting wake-on-LAN through
-/// NetworkManager, suspending, and holding block/delay sleep inhibitors.
+/// polkit actions the daemon uses: suspending, and holding block/delay sleep
+/// inhibitors.
 pub const POLKIT_ACTIONS: &[&str] = &[
-    "org.freedesktop.NetworkManager.settings.modify.system",
     "org.freedesktop.login1.suspend",
     "org.freedesktop.login1.suspend-multiple-sessions",
     "org.freedesktop.login1.inhibit-block-sleep",
@@ -65,11 +64,15 @@ pub fn polkit_rule(user: &str) -> String {
     )
 }
 
+/// Grants go only to workstations; every other member gets none of them.
 #[cfg(target_os = "linux")]
 pub fn install(user: &str) -> anyhow::Result<Vec<String>> {
     use anyhow::Context;
     use std::path::Path;
 
+    if !this_is_a_workstation() {
+        return Ok(Vec::new());
+    }
     let mut granted = Vec::new();
     let rules_dir = Path::new(POLKIT_RULE_PATH)
         .parent()
@@ -79,13 +82,10 @@ pub fn install(user: &str) -> anyhow::Result<Vec<String>> {
             .with_context(|| format!("write {POLKIT_RULE_PATH}"))?;
         granted.push(format!("polkit: {}", POLKIT_ACTIONS.join(", ")));
     }
-
-    if this_is_a_workstation() {
-        install_wol_helper(user)?;
-        granted.push(format!(
-            "{WOL_HELPER_PATH}: cap_net_admin+ep, root:{user} 0750"
-        ));
-    }
+    install_wol_helper(user)?;
+    granted.push(format!(
+        "{WOL_HELPER_PATH}: cap_net_admin+ep, root:{user} 0750"
+    ));
     Ok(granted)
 }
 
@@ -157,6 +157,12 @@ mod tests {
             assert!(rule.contains(&format!("case \"{action}\":")), "{action}");
         }
         assert_eq!(rule.matches("polkit.Result.YES").count(), 1);
+        assert!(!rule.contains("NetworkManager"));
+        assert!(
+            POLKIT_ACTIONS
+                .iter()
+                .all(|a| a.starts_with("org.freedesktop.login1."))
+        );
         assert!(!rule.contains("subject.isInGroup"));
     }
 
