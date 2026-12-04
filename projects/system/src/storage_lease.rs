@@ -62,18 +62,15 @@ impl LeaseStore {
         Ok(self.dir.join(name))
     }
 
-    fn load(&self) -> anyhow::Result<Vec<Lease>> {
+    fn load(&self) -> Result<Vec<Lease>, LoadError> {
         let path = self.dir.join(LEASES_FILE);
-        let unreadable = |e: &dyn std::fmt::Display| {
-            anyhow::anyhow!(
-                "lease file unreadable: {}: {e}; `orca storage lock reset` moves it aside",
-                path.display()
-            )
-        };
         match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| unreadable(&e)),
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| LoadError::Corrupt {
+                path,
+                reason: e.to_string(),
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(unreadable(&e)),
+            Err(error) => Err(LoadError::Io { path, error }),
         }
     }
 
@@ -178,13 +175,18 @@ impl LeaseStore {
     pub(crate) fn reset(&self) -> anyhow::Result<PathBuf> {
         let lock = std::fs::File::create(self.file(LEASES_LOCK_FILE)?)?;
         lock.lock()?;
-        if self.load().is_ok() {
-            anyhow::bail!("the lease file is readable; nothing to reset");
+        match self.load() {
+            Ok(_) => anyhow::bail!("the lease file is readable; nothing to reset"),
+            Err(LoadError::Io { path, error }) => anyhow::bail!(
+                "cannot read {}: {error}; fix access to it rather than drop its leases",
+                path.display()
+            ),
+            Err(LoadError::Corrupt { .. }) => {}
         }
         let file = self.dir.join(LEASES_FILE);
         let aside = self
             .dir
-            .join(format!("{LEASES_FILE}.{}.corrupt", now_unix()?));
+            .join(format!("{LEASES_FILE}.{}.corrupt", uuid::Uuid::now_v7()));
         std::fs::rename(&file, &aside)?;
         Ok(aside)
     }
@@ -199,6 +201,33 @@ impl LeaseStore {
         })
     }
 }
+
+#[derive(Debug)]
+enum LoadError {
+    /// Read, but not a lease list: only `reset` recovers it.
+    Corrupt { path: PathBuf, reason: String },
+    Io {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Corrupt { path, reason } => write!(
+                f,
+                "lease file unreadable: {}: {reason}; `orca storage lock reset` moves it aside",
+                path.display()
+            ),
+            Self::Io { path, error } => {
+                write!(f, "lease file unreadable: {}: {error}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
 
 fn write_json_durably(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
     let tmp = path.with_extension("json.tmp");
@@ -318,7 +347,7 @@ pub struct StorageLockResetOutput {
     pub moved_to: String,
 }
 
-/// [MUTATES STATE] Move an unreadable lease file aside (as a timestamped
+/// [MUTATES STATE] Move a corrupt lease file aside (as a uniquely named
 /// `.corrupt` file) and start with no leases. Every lease it held is dropped.
 #[orca_tool(domain = "storage.lock", verb = "reset", role = "admin", risk = "high")]
 async fn storage_lock_reset(
@@ -485,6 +514,15 @@ mod tests {
         assert!(aside.to_string_lossy().ends_with(".corrupt"));
         assert!(store.load().unwrap().is_empty());
         store.grant(dir.path(), "job", 60, 60).unwrap();
+    }
+
+    #[test]
+    fn reset_refuses_a_lease_file_it_cannot_read() {
+        let (_state, store) = own_store();
+        std::fs::create_dir_all(store.file(LEASES_FILE).unwrap()).unwrap();
+        let refused = store.reset().unwrap_err().to_string();
+        assert!(refused.contains(LEASES_FILE), "{refused}");
+        assert!(store.file(LEASES_FILE).unwrap().is_dir());
     }
 
     #[test]
