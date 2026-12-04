@@ -315,6 +315,8 @@ pub enum PublishError {
     LoopbackNotRequested(IpAddr),
     #[error("refusing to publish on `{0}`: a loopback scope needs a loopback address")]
     NotLoopback(IpAddr),
+    #[error("refusing to publish on `{0}`: a LAN bind needs a private address")]
+    NotPrivate(IpAddr),
 }
 
 /// Validate `ip` as a publish bind address for `scope`.
@@ -330,7 +332,20 @@ pub fn publish_bind(ip: IpAddr, scope: PublishScope) -> Result<IpAddr, PublishEr
     match (scope, ip.is_loopback()) {
         (PublishScope::Lan, true) => Err(PublishError::LoopbackNotRequested(ip)),
         (PublishScope::Loopback, false) => Err(PublishError::NotLoopback(ip)),
+        (PublishScope::Lan, false) if !is_private_lan(ip) => Err(PublishError::NotPrivate(ip)),
         _ => Ok(ip),
+    }
+}
+
+/// RFC 1918, CGNAT `100.64.0.0/10`, or IPv6 ULA `fc00::/7`. Link-local is
+/// excluded: it is not a stable LAN address.
+fn is_private_lan(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private() || (a == 100 && (b & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
     }
 }
 
@@ -569,6 +584,40 @@ mod tests {
             publish_bind(lan_ip, PublishScope::Loopback),
             Err(PublishError::NotLoopback(lan_ip))
         );
+    }
+
+    #[test]
+    fn lan_scope_allows_only_private_addresses() {
+        let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
+        let private = [
+            v4(10, 0, 0, 15),
+            v4(172, 16, 0, 15),
+            v4(192, 168, 0, 15),
+            v4(100, 64, 0, 15),
+            v4(100, 127, 0, 15),
+            "fd00::15".parse().unwrap(),
+            "fc00::15".parse().unwrap(),
+        ];
+        for ip in private {
+            assert!(publish_bind(ip, PublishScope::Lan).is_ok(), "{ip}");
+        }
+        let public = [
+            v4(8, 8, 8, 8),
+            v4(100, 128, 0, 15),
+            v4(172, 32, 0, 15),
+            v4(169, 254, 0, 15),
+            "fe80::15".parse().unwrap(),
+            "2001:db8::15".parse().unwrap(),
+        ];
+        for ip in public {
+            assert_eq!(
+                publish_bind(ip, PublishScope::Lan),
+                Err(PublishError::NotPrivate(ip)),
+                "{ip}"
+            );
+        }
+        let mapped: IpAddr = "::ffff:10.0.0.15".parse().unwrap();
+        assert!(publish_bind(mapped, PublishScope::Lan).is_ok());
     }
 
     #[test]
