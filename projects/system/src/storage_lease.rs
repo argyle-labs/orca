@@ -98,7 +98,7 @@ impl LeaseStore {
                 leases,
                 janitor_roots: janitor_roots.to_vec(),
             },
-            Err(_) => LeaseSnapshot::Unreadable,
+            Err(_) => LeaseSnapshot::Unknown,
         }
     }
 
@@ -244,14 +244,15 @@ fn write_json_durably(path: &Path, value: &impl Serialize) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Leases as of one read; an unreadable lease file or clock covers every path.
+/// Leases as of one read; when the lease file or the clock cannot be read the
+/// leases are unknown and every path is covered.
 pub(crate) enum LeaseSnapshot {
     Known {
         now: u64,
         leases: Vec<Lease>,
         janitor_roots: Vec<PathBuf>,
     },
-    Unreadable,
+    Unknown,
 }
 
 impl LeaseSnapshot {
@@ -262,7 +263,7 @@ impl LeaseSnapshot {
                 leases,
                 janitor_roots,
             } => leases.iter().any(|l| l.shields(path, *now, janitor_roots)),
-            Self::Unreadable => true,
+            Self::Unknown => true,
         }
     }
 }
