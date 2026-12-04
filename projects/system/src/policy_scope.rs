@@ -77,11 +77,14 @@ pub(crate) fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> 
 }
 
 pub(crate) fn member_classes(orca_home: Option<&Path>) -> Vec<String> {
+    let mut classes = Vec::new();
     if crate::ci_runner::is_installed(orca_home) {
-        vec![crate::storage_quota::CI_RUNNER_CLASS.to_string()]
-    } else {
-        Vec::new()
+        classes.push(crate::storage_quota::CI_RUNNER_CLASS.to_string());
     }
+    if crate::power::grants::this_is_a_workstation() {
+        classes.push(crate::power::grants::WORKSTATION_CLASS.to_string());
+    }
+    classes
 }
 
 pub(crate) const LOCAL_WRITER: &str = "cli";

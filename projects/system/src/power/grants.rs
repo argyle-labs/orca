@@ -2,15 +2,37 @@
 //! by `orca identity privilege repair` (root). The daemon itself never runs as
 //! root.
 
-use contract::config::APP_SYSTEMD_SERVICE;
-
 pub const POLKIT_RULE_PATH: &str = "/etc/polkit-1/rules.d/50-orca-power.rules";
 /// The one `.link` file the daemon may rewrite, pre-created and handed to the
 /// service user so it needs no write access to `/etc/systemd/network`.
 pub const WOL_LINK_PATH: &str = "/etc/systemd/network/50-orca-wol.link";
 
-pub fn unit_dropin_path() -> String {
-    format!("/etc/systemd/system/{APP_SYSTEMD_SERVICE}.service.d/50-orca-power.conf")
+/// The only binary on the host holding CAP_NET_ADMIN for orca: a file
+/// capability on `orca-wol`, runnable by root and the service user's group.
+pub const WOL_HELPER_PATH: &str = "/usr/local/libexec/orca-wol";
+pub const SEAT0_PATH: &str = "/run/systemd/seats/seat0";
+pub const WORKSTATION_CLASS: &str = "workstation";
+
+const CAP_NET_ADMIN: u32 = 12;
+const VFS_CAP_REVISION_2: u32 = 0x0200_0000;
+const VFS_CAP_FLAGS_EFFECTIVE: u32 = 0x1;
+
+/// The `security.capability` xattr for `cap_net_admin+ep`.
+pub fn net_admin_file_capability() -> [u8; 20] {
+    let mut v = [0u8; 20];
+    v[0..4].copy_from_slice(&(VFS_CAP_REVISION_2 | VFS_CAP_FLAGS_EFFECTIVE).to_le_bytes());
+    v[4..8].copy_from_slice(&(1u32 << CAP_NET_ADMIN).to_le_bytes());
+    v
+}
+
+/// A member whose logind seat drives a display is a workstation: someone sits
+/// at it, and it is the kind of machine that sleeps.
+pub fn seat_is_graphical(seat0: &str) -> bool {
+    seat0.lines().any(|l| l.trim() == "CAN_GRAPHICAL=1")
+}
+
+pub fn this_is_a_workstation() -> bool {
+    std::fs::read_to_string(SEAT0_PATH).is_ok_and(|s| seat_is_graphical(&s))
 }
 
 /// polkit actions the daemon uses: persisting wake-on-LAN through
@@ -46,12 +68,6 @@ pub fn polkit_rule(user: &str) -> String {
     )
 }
 
-/// Setting wake-on-LAN live needs CAP_NET_ADMIN. Only a system unit can hold an
-/// ambient capability; a user unit relies on NetworkManager to apply it.
-pub const UNIT_DROPIN: &str = "# Managed by orca — do not edit.\n\
-     [Service]\n\
-     AmbientCapabilities=CAP_NET_ADMIN\n";
-
 pub const WOL_LINK_PLACEHOLDER: &str = "# Managed by orca: written by system.power.arm when NetworkManager does not manage the link.\n";
 
 #[cfg(target_os = "linux")]
@@ -84,18 +100,69 @@ pub fn install(user: &str) -> anyhow::Result<Vec<String>> {
         granted.push(format!("{user} owns {WOL_LINK_PATH}"));
     }
 
-    let unit = format!("/etc/systemd/system/{APP_SYSTEMD_SERVICE}.service");
-    if Path::new(&unit).exists() {
-        let dropin = unit_dropin_path();
-        if let Some(dir) = Path::new(&dropin).parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-        }
-        std::fs::write(&dropin, UNIT_DROPIN).with_context(|| format!("write {dropin}"))?;
+    if this_is_a_workstation() {
+        install_wol_helper(user)?;
         granted.push(format!(
-            "{APP_SYSTEMD_SERVICE}.service: AmbientCapabilities=CAP_NET_ADMIN"
+            "{WOL_HELPER_PATH}: cap_net_admin+ep, root:{user} 0750"
         ));
     }
     Ok(granted)
+}
+
+/// Copies the `orca-wol` shipped beside this binary. The capability is set
+/// after the chown, which would clear it, and before the rename, so the helper
+/// never exists without its owner and mode.
+#[cfg(target_os = "linux")]
+fn install_wol_helper(user: &str) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let source = crate::update::current_binary_path()?.with_file_name("orca-wol");
+    anyhow::ensure!(
+        source.is_file(),
+        "{} is missing; it ships in the same release as orca",
+        source.display()
+    );
+    let gid = utils::user::primary_gid_for_name(user)?
+        .with_context(|| format!("service user '{user}' does not exist"))?;
+    let target = Path::new(WOL_HELPER_PATH);
+    let dir = target.parent().context("helper path has no parent")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    let tmp = dir.join(format!(".orca-wol.{}", std::process::id()));
+    let installed = (|| -> anyhow::Result<()> {
+        std::fs::copy(&source, &tmp).with_context(|| format!("copy {}", source.display()))?;
+        std::os::unix::fs::chown(&tmp, Some(0), Some(gid)).context("chown orca-wol")?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o750))
+            .context("chmod orca-wol")?;
+        set_file_capability(&tmp, &net_admin_file_capability())?;
+        std::fs::rename(&tmp, target).with_context(|| format!("install {WOL_HELPER_PATH}"))
+    })();
+    if installed.is_err() {
+        _ = std::fs::remove_file(&tmp);
+    }
+    installed
+}
+
+#[cfg(target_os = "linux")]
+fn set_file_capability(path: &std::path::Path, value: &[u8]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: both strings are NUL-terminated and `value` is valid for its length.
+    let set = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            c"security.capability".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if set != 0 {
+        return Err(std::io::Error::last_os_error()).context("set cap_net_admin on orca-wol");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -114,12 +181,24 @@ mod tests {
     }
 
     #[test]
-    fn the_unit_dropin_adds_exactly_cap_net_admin() {
-        let caps: Vec<&str> = UNIT_DROPIN
-            .lines()
-            .filter(|l| l.contains("Capabilit"))
-            .collect();
-        assert_eq!(caps, ["AmbientCapabilities=CAP_NET_ADMIN"]);
-        assert!(unit_dropin_path().ends_with(".service.d/50-orca-power.conf"));
+    fn the_file_capability_is_cap_net_admin_effective_and_permitted_only() {
+        let v = net_admin_file_capability();
+        assert_eq!(u32::from_le_bytes(v[0..4].try_into().unwrap()), 0x0200_0001);
+        assert_eq!(u32::from_le_bytes(v[4..8].try_into().unwrap()), 1 << 12);
+        assert!(
+            v[8..].iter().all(|b| *b == 0),
+            "nothing inheritable, no high caps"
+        );
+    }
+
+    #[test]
+    fn only_a_graphical_seat_makes_a_workstation() {
+        assert!(seat_is_graphical(
+            "IS_SEAT0=1\nCAN_GRAPHICAL=1\nCAN_TTY=1\n"
+        ));
+        assert!(!seat_is_graphical(
+            "IS_SEAT0=1\nCAN_GRAPHICAL=0\nCAN_TTY=1\n"
+        ));
+        assert!(!seat_is_graphical(""));
     }
 }

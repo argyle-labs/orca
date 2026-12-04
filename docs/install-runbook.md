@@ -176,12 +176,14 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
     service user. It is the only `.link` file orca writes, used when
     NetworkManager does not manage the link; orca gets no write access to
     `/etc/systemd/network` itself.
-  - When orca runs as the system unit, the drop-in
-    `/etc/systemd/system/orca-daemon.service.d/50-orca-power.conf` sets
-    `AmbientCapabilities=CAP_NET_ADMIN`, which setting wake-on-LAN live through
-    ethtool netlink needs. A user unit cannot hold a capability; there the live
-    set is refused and NetworkManager applies the persisted flag when the link
-    next comes up.
+  - The daemon holds no capability. On a workstation (logind's `seat0` reports
+    `CAN_GRAPHICAL=1`), `repair` installs `/usr/local/libexec/orca-wol` from
+    the `orca-wol` shipped beside `orca`: owned `root:<service group>`, mode
+    `0750`, with the file capability `cap_net_admin+ep` and nothing else. It
+    takes exactly `arm <iface>`, where the interface must be a wired NIC in
+    `/sys/class/net`, and sets magic-packet wake-on-LAN. The daemon runs it
+    through the core process runner, which clears ambient capabilities in every
+    child.
 - **`test-scope` never ships.** A binary built with the `orca-utils`
   `test-scope` feature refuses to start outside a test harness, an optimized
   build with it fails to compile, and CI and release run

@@ -15,6 +15,7 @@ use wol::ethtool;
 
 const NM_WIRED: &str = "802-3-ethernet";
 const NM_WAKE_ON_LAN: &str = "wake-on-lan";
+const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
 /// `NM_SETTINGS_UPDATE2_FLAG_TO_DISK`.
 const NM_UPDATE2_TO_DISK: u32 = 0x1;
 
@@ -163,6 +164,20 @@ impl NmConnection for NmSettingsConnectionProxy<'static> {
     }
 }
 
+/// The daemon holds no capability; `orca-wol` holds CAP_NET_ADMIN as a file
+/// capability and does nothing but set magic-packet wake on a listed NIC.
+async fn arm_through_helper(iface: &str) -> Result<()> {
+    let helper = Path::new(super::grants::WOL_HELPER_PATH);
+    utils::privileged::check_trusted(helper).map_err(|e| {
+        anyhow::anyhow!("{e}; run `sudo orca identity privilege repair` on this workstation")
+    })?;
+    plugin_toolkit::process::Command::host(super::grants::WOL_HELPER_PATH)?
+        .args(["arm", iface])
+        .run_checked_within(HELPER_TIMEOUT)
+        .await?;
+    Ok(())
+}
+
 /// Rewrites the one `.link` file the installer handed to the service user.
 fn persist_with_systemd_link(nics: &[Ethernet]) -> Result<()> {
     let path = super::grants::WOL_LINK_PATH;
@@ -207,8 +222,7 @@ impl PowerProvider for LinuxPower {
                 mac: e.mac.clone(),
                 ..ArmReport::default()
             };
-            let name = e.iface.clone();
-            if let Err(err) = blocking(move || ethtool::set_magic_only(&name)).await {
+            if let Err(err) = arm_through_helper(&e.iface).await {
                 report.live_error = Some(format!("{err:#}"));
             }
             let persisted = match nm_connection(&e.iface).await {
