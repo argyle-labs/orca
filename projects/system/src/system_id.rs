@@ -100,12 +100,20 @@ struct KnownSystem {
 /// cannot be read just means no hint. Rows whose id is not a UUID are skipped:
 /// naming one in a hint would point at an id the caller cannot pass.
 fn known_systems() -> Vec<KnownSystem> {
-    let db = db::pool::Db::is_process_initialized().then(db::pool::Db::process);
+    if db::pool::Db::is_process_initialized()
+        && let Ok(known) = db::pool::Db::process().read(|c| Ok(known_systems_in(Some(c))))
+    {
+        return known;
+    }
+    known_systems_in(None)
+}
+
+fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
     let mut known = Vec::new();
     if let Some(id) = crate::host_identity::try_machine_id() {
         let mut labels = vec![(HOSTNAME, crate::host_identity::hostname().to_string())];
-        if let Some(db) = &db
-            && let Ok(rows) = db.read(db::host_addressing::list_host_addressing)
+        if let Some(c) = conn
+            && let Ok(rows) = db::host_addressing::list_host_addressing(c)
         {
             labels.extend(
                 rows.into_iter()
@@ -119,32 +127,43 @@ fn known_systems() -> Vec<KnownSystem> {
             last_seen_at: None,
         });
     }
-    let peers = db.as_ref().map(|db| {
-        db.read(|c| {
-            let mut out = Vec::new();
-            for p in db::mesh::list_peers(c)? {
-                if p.departed_at.is_some() {
-                    continue;
-                }
-                let mut labels = vec![(HOSTNAME, p.peer_hostname)];
-                for addr in db::host_addressing::list_peer_addresses(c, &p.peer_id)? {
-                    labels.push((ADDRESS, addr.value));
-                }
-                labels.push((ADDRESS, p.peer_addr));
-                out.push(KnownSystem {
-                    id: p.peer_id,
-                    labels,
-                    last_seen_at: Some(p.last_seen_at),
-                });
+    let peers = conn.map(|c| -> anyhow::Result<Vec<KnownSystem>> {
+        let mut out = Vec::new();
+        for p in db::mesh::list_peers(c)? {
+            if p.departed_at.is_some() {
+                continue;
             }
-            Ok(out)
-        })
+            let mut labels = vec![(HOSTNAME, p.peer_hostname)];
+            for addr in db::host_addressing::list_peer_addresses(c, &p.peer_id)? {
+                labels.push((ADDRESS, addr.value));
+            }
+            labels.push((ADDRESS, p.peer_addr));
+            out.push(KnownSystem {
+                id: p.peer_id,
+                labels,
+                last_seen_at: Some(p.last_seen_at),
+            });
+        }
+        Ok(out)
     });
     if let Some(Ok(peers)) = peers {
         known.extend(peers);
     }
     known.retain(|s| s.id.parse::<Id>().is_ok());
     known
+}
+
+/// The id of the one known system `name` is, or names by hostname, display
+/// name or address. `None` when it names no system or several.
+pub fn resolve(conn: &rusqlite::Connection, name: &str) -> Option<SystemId> {
+    let name = name.trim();
+    if let Ok(id) = name.parse::<SystemId>() {
+        return Some(id);
+    }
+    match name_match(name, &known_systems_in(Some(conn)))? {
+        Hint::One { id, .. } => id.parse().ok(),
+        Hint::Several(_) => None,
+    }
 }
 
 /// The system(s) `input` names by hostname, display name or address. Several

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 use crate::service_instance::endpoint_db;
+use crate::system_id::SystemId;
 
 pub const LLM_TAG: &str = "llm";
 pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
@@ -236,9 +237,8 @@ pub struct LlmProvider {
     /// The endpoint id; stable across url/protocol edits.
     pub provider_id: String,
     pub instance_id: String,
-    /// The instance's deploy-target host; `None` when it was registered as
-    /// already-running without one.
-    pub system_id: Option<String>,
+    /// `None` when the instance's host is unset or names no single known system.
+    pub system_id: Option<SystemId>,
     pub base_url: String,
     pub protocol: String,
 }
@@ -260,7 +260,7 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
             Some(LlmProvider {
                 provider_id: e.id,
                 instance_id: e.instance_id,
-                system_id: (!inst.host.is_empty()).then(|| inst.host.clone()),
+                system_id: crate::system_id::resolve(conn, &inst.host),
                 base_url: e.url,
                 protocol: e.protocol,
             })
@@ -557,8 +557,12 @@ mod tests {
     #[test]
     fn llm_providers_are_llm_tagged_or_openai_compatible_on_live_instances() {
         with_db(|conn| {
+            let freyr = utils::id::new();
+            db::mesh::peerdb::upsert_peer(conn, &freyr, "freyr", "freyr.example", 8099, None, "")
+                .unwrap();
             endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
             endpoint_db::insert(&instance("vllm/off", "baldur", false)).unwrap();
+            endpoint_db::insert(&instance("unknown/main", "no-such-host", true)).unwrap();
             endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
             let llm = vec!["llm".to_string()];
             let tagged = create(
@@ -591,18 +595,29 @@ mod tests {
                 ),
             )
             .unwrap();
+            let unresolved = create(
+                conn,
+                new(
+                    "unknown/main",
+                    "https://unknown.example.com/v1",
+                    OPENAI_COMPATIBLE,
+                    &[],
+                ),
+            )
+            .unwrap();
 
             let mut got = llm_providers(conn).unwrap();
             got.sort_by(|a, b| a.base_url.cmp(&b.base_url));
             let ollama = resolve_instance("ollama/main").unwrap();
             let sync = resolve_instance("syncthing/main").unwrap();
+            let unknown = resolve_instance("unknown/main").unwrap();
             assert_eq!(
                 got,
                 vec![
                     LlmProvider {
                         provider_id: tagged.id,
                         instance_id: ollama.id,
-                        system_id: Some("freyr".into()),
+                        system_id: Some(freyr.parse().unwrap()),
                         base_url: "http://ollama.lan:11434".into(),
                         protocol: "ollama".into(),
                     },
@@ -611,6 +626,13 @@ mod tests {
                         instance_id: sync.id,
                         system_id: None,
                         base_url: "https://ai.example.com/v1".into(),
+                        protocol: OPENAI_COMPATIBLE.into(),
+                    },
+                    LlmProvider {
+                        provider_id: unresolved.id,
+                        instance_id: unknown.id,
+                        system_id: None,
+                        base_url: "https://unknown.example.com/v1".into(),
                         protocol: OPENAI_COMPATIBLE.into(),
                     },
                 ]
