@@ -1196,7 +1196,11 @@ mod tests {
         ));
         let e = backend_error("unit.__backend.docker.invoke", wire);
         assert_eq!(error_kind(&e).as_deref(), Some("forbidden"));
-        assert_eq!(structured_error(&e)["message"], "exec refused");
+        let message = structured_error(&e)["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(message.starts_with("permission denied"), "{message}");
     }
 
     #[test]

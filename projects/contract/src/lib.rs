@@ -50,7 +50,8 @@ pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
 }
 
 /// The [`OrcaError`] a backend op's error `Value` carries, if it carries one,
-/// secret-scrubbed like [`render_invoke_error`].
+/// secret-scrubbed like [`render_invoke_error`]. A plugin's refusal text goes
+/// to the audit log; the caller gets the generic [`utils::refusal`] denial.
 #[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
 pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
     if !err.is_object() {
@@ -60,6 +61,13 @@ pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
     oe.message = redact_error_text(oe.message);
     oe.code = oe.code.map(redact_error_text);
     oe.context = oe.context.map(redact_error_text);
+    if matches!(oe.kind, ErrorKind::Forbidden | ErrorKind::Unauthorized) {
+        let detail = match oe.context.take() {
+            Some(context) => format!("{context}: {}", oe.message),
+            None => oe.message.clone(),
+        };
+        oe.message = utils::refusal::reason("plugin backend", &detail);
+    }
     Some(oe)
 }
 
@@ -122,6 +130,18 @@ mod render_invoke_error_tests {
             assert!(!shown.contains(leak), "{shown}");
         }
         assert!(back.message.contains("lookup at"), "{shown}");
+    }
+
+    #[test]
+    fn a_plugin_refusal_reaches_caller_as_a_generic_denial() {
+        let oe = crate::OrcaError::forbidden("requires role admin");
+        let wire = crate::invoke_error_value(&anyhow::Error::from(oe));
+        let back = crate::invoke_error_kind(&wire).expect("typed");
+        assert_eq!(back.kind, crate::ErrorKind::Forbidden);
+        assert!(back.message.contains("(ref "), "{}", back.message);
+        if !utils::refusal::detail_enabled() {
+            assert!(!back.message.contains("admin"), "{}", back.message);
+        }
     }
 
     #[test]

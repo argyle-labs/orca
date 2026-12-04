@@ -2510,7 +2510,11 @@ mod tests {
             .downcast_ref::<crate::OrcaError>()
             .unwrap_or_else(|| panic!("kind lost: {err:#}"));
         assert_eq!(oe.kind, crate::ErrorKind::Forbidden);
-        assert_eq!(oe.message, "exec in garage refused: config-hash mismatch");
+        assert!(
+            oe.message.starts_with("permission denied"),
+            "{}",
+            oe.message
+        );
         assert!(deregister_provider("ffi-refuse"));
     }
 
