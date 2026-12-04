@@ -99,21 +99,16 @@ Process entrypoints, not tools:
 
 | Command | What |
 |---|---|
-| `orca` | interactive session (the default) |
-| `orca run -a <agent> "…"` | one-shot: send a prompt to an agent, print the response |
-| `orca escalate "…"` | ask a hosted model directly (non-interactive escalation) |
-| `orca audit [path]` | run the audit agent (deps + code review) on a dir (default `.`) |
-| `orca log` | search / manage session logs |
+| `orca` | print help |
+| `orca logs` | interactive viewer for the daemon log |
 | `orca serve` | web UI + REST + MCP-over-HTTP on `:12000` / `:12443` |
 | `orca mcp-serve` | MCP stdio server (register with Claude Code) |
-| `orca daemon` | run as the managed daemon (cooperative port handoff) |
-| `orca dev` / `orca dev-serve` | dev-mode daemon + fleet hot-reload |
-| `orca hook` | Claude Code hook handlers |
-| `orca openapi` | emit orca's own OpenAPI 3 spec to stdout |
-| `orca admin` | local-only admin commands (never exposed over REST/MCP) |
+| `orca daemon` | run the orca daemon in the foreground (SIGUSR1 park / SIGUSR2 reclaim) |
+| `orca dev` | isolated dev daemon from the working checkout |
+| `orca dev-serve` | serve a locally built linux binary for fleet hot-reload |
+| `orca hook` | handlers invoked by Claude Code hooks |
+| `orca openapi emit` | print orca's OpenAPI 3 spec to stdout |
+| `orca admin` | local-only user recovery and privileged appliers (never exposed over REST/MCP) |
 
-> **Target agent surface** (see `docs/planned/` §1.9): `orca agents` will
-> launch the interactive agent surface, `orca agents fox "…"` will run a
-> named agent, and `orca agents "…"` will route through the top-level orca
-> agent. This activates once agents and model backends are supplied by
-> plugins. Today, `orca run` / `orca escalate` are the agent entrypoints.
+An unknown first argument fails with `unknown command '<name>'`. Plugin verbs
+run as `orca <domain> <verb>` once the plugin is loaded on the daemon.

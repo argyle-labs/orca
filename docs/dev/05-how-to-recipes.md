@@ -68,7 +68,7 @@ curl http://localhost:12000/api/my-thing
 
 ## Recipe 3: Add a CLI Subcommand
 
-Most CLI verbs come for free from `#[orca_tool]` — they surface as `orca <domain> <verb>` through the `dispatch::cli` inventory. Add a hand-written subcommand for a top-level verb that stands on its own outside the tool surface (like `escalate`, `run`, or `log`).
+Most CLI verbs come for free from `#[orca_tool]` — they surface as `orca <domain> <verb>` through the `dispatch::cli` inventory. Add a hand-written subcommand for a top-level verb that stands on its own outside the tool surface (like `logs`, `daemon`, or `openapi`).
 
 ### Step 1: Add a variant to `Command`
 

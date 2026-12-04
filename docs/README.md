@@ -24,7 +24,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 
 ## Concepts & architecture
 
-- [`architecture.md`](architecture.md) — the four-role binary, three-surface tool model, ports, identity, state ownership.
+- [`architecture.md`](architecture.md) — the three-role binary, three-surface tool model, ports, identity, state ownership.
 - [`single-binary.md`](single-binary.md) — why one binary per host, and the build sequence.
 - [`CAPABILITY-REGISTRIES.md`](CAPABILITY-REGISTRIES.md) — canonical repo-wide capability-registry architecture.
 - [`MANAGED-UNIT.md`](MANAGED-UNIT.md) — the universal `contract::unit` capability surface.

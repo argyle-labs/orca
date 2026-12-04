@@ -120,9 +120,8 @@ enum Result<T, E> { Ok(T), Err(E) }
 ```
 
 You have already seen `cli.command: Option<Command>`. The `None` arm at the end
-of the dispatch handles "no subcommand": it resolves a project context and
-starts an interactive `Session` (`session.run_tui()`, or `session.run()` under
-`--classic`). Simple extractions don't need a full `match` — `.as_deref()`,
+of the dispatch is unreachable: `arg_required_else_help` prints help when no
+subcommand is given. Simple extractions don't need a full `match` — `.as_deref()`,
 `.unwrap_or("")`, and `.unwrap_or_default()` pull the inner value or a fallback
 in one call.
 

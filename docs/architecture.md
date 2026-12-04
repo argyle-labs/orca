@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: **Living doc.** The four-role binary, three-surface tool model, ports, identity, and state ownership.
+> Status: **Living doc.** The three-role binary, three-surface tool model, ports, identity, and state ownership.
 
 Orca is a single Rust binary that runs on every system in the mesh and
 exposes one tool surface (CLI / REST / MCP) via the
@@ -38,7 +38,7 @@ projects/
   app-kit/         UniFFI embedding layer (iOS / Android / Linux bindings)
   auth/            credentials, sessions/tokens, PKI (CA + cert mint/rotate)
   contract/        stable contract types + metadata traits (cache-friendly leaf)
-  conversation/    REPL/TUI session state + background agent jobs
+  conversation/    agent session state + background agent jobs
   containers/      runtime-agnostic container model + adapter trait
   db/              encrypted SQLite: config rows, migrations, registries, manifest parser
   deploy-target/   generic deploy-target domain (one model, one adapter trait, one registry)

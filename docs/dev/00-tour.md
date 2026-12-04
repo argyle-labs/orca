@@ -1,6 +1,6 @@
 # Codebase Tour
 
-Orca is a Rust binary that wears four hats simultaneously: CLI, TUI, HTTP web server, and MCP (Model Context Protocol) server. One binary, one `cargo build --release`, four modes of operation. This document orients you in the codebase before you write a single line. For the same binary traced from the angle of a live request's lifecycle, read [`03-hot-paths.md`](03-hot-paths.md).
+Orca is a Rust binary that wears three hats: CLI, HTTP web server, and MCP (Model Context Protocol) server. One binary, one `cargo build --release`, three modes of operation. This document orients you in the codebase before you write a single line. For the same binary traced from the angle of a live request's lifecycle, read [`03-hot-paths.md`](03-hot-paths.md).
 
 ---
 
@@ -23,30 +23,26 @@ plugins contribute most concrete functionality. It:
   `agents.register` capability, and the `agents` crate holds the registry those
   plugins register into.
 
-When you type `orca` with no arguments, you get the TUI chat session. When you type `orca serve`, you get the web server. When Claude Code talks to the `orca` MCP server, it is talking to the running daemon over HTTP at `/api/mcp` — not a subprocess.
+When you type `orca` with no arguments, you get help. When you type `orca serve`, you get the web server. When Claude Code talks to the `orca` MCP server, it is talking to the running daemon over HTTP at `/api/mcp` — not a subprocess.
 
 ---
 
-## The Four-Role Architecture
+## The Three-Role Architecture
 
 ### 1. CLI
 Every command is a `clap` subcommand. The command surface is the `Command` enum
 in [`projects/server/src/main.rs`](../../projects/server/src/main.rs) — one
 variant per subcommand. A handful of hard-coded variants cover the
-lifecycle/built-in commands (`Serve`, `McpServe`, `Daemon`, `Dev`, `Mesh`,
-`Run`, `Escalate`, `Audit`, `Log`, `Hook`, `Admin`, `Openapi`, `DevServe`),
-and a final `#[command(external_subcommand)]` variant (`Op`) captures anything
-else.
+lifecycle/built-in commands (`Logs`, `Serve`, `McpServe`, `Daemon`, `Dev`, `DevServe`, `Mesh`, `Hook`,
+`Openapi`, `Admin`). Registered `<domain> <verb>` ops are routed before clap
+parses; a first argument that is neither fails with `unknown command`.
 
 The hard-coded variants are the lifecycle/built-in commands. Everything else —
-`orca docker list`, `orca model list`, `orca plugin add`, … — routes through
-the `Op` external subcommand to the macro-generated tool CLI, so each tool's
+`orca docker list`, `orca model list`, `orca plugin add`, … — routes to the
+macro-generated tool CLI, so each tool's
 CLI handler comes from its `#[orca_tool]` declaration.
 
-### 2. TUI (Split-Pane Chat)
-When you run `orca` with no subcommand, `main.rs` builds a `Session` and calls either `session.run_tui()` (default) or `session.run()` (classic readline mode with `--classic`). The `Session` type lives in the `conversation` crate (`projects/conversation/src/sessions/session/mod.rs`) and manages conversation history, tool dispatch, and output routing.
-
-### 3. Web Server (axum)
+### 2. Web Server (axum)
 `orca serve` calls `serve::run()` in `projects/server/src/serve/mod.rs`. It builds an axum `Router`, binds a TCP listener, and serves:
 - `/api/*` — JSON REST endpoints for all registered features
 - `/docs` — Scalar API reference (sign-in shell); `/docs.json` — the OpenAPI spec (auth required)
@@ -55,7 +51,7 @@ When you run `orca` with no subcommand, `main.rs` builds a `Session` and calls e
   which owns the root route `/`. If no web plugin is registered the build is
   simply headless.
 
-### 4. MCP Server (JSON-RPC over stdio)
+### 3. MCP Server (JSON-RPC over stdio)
 `orca mcp-serve` calls `mcp::serve()` in `projects/server/src/mcp/mod.rs`. It reads JSON-RPC lines from stdin, dispatches to handlers, and writes responses to stdout. Claude Code communicates over this pipe. The server also acts as a federation hub — it proxies tool calls to other registered MCP servers.
 
 ---
@@ -76,7 +72,7 @@ touch most often:
 | `db` | `projects/db/` | Encrypted SQLite: config rows, migrations, registries, `orca-plugin.toml` parser |
 | `model` | `projects/model/` | Model registry + provider backends — Claude / Ollama / LM Studio (`model.*`) (core) |
 | _(agents)_ | `~/.claude/agents/` | Agent prompts live as `.md` files (YAML frontmatter + prompt body) under `~/.claude/agents/`. `orca agents install` (a verb the external `argyle-labs/agents` plugin provides) materializes the registered roster there. |
-| `conversation` | `projects/conversation/` | REPL/TUI session state + background agent jobs |
+| `conversation` | `projects/conversation/` | agent session state + background agent jobs (`agent.run`) |
 | `utils` | `projects/utils/` | Shared helpers: ids/time, hashing, pki, jsonrpc, framing, git |
 
 Tools live in their domain crate, not in `server`; the `server` crate is the

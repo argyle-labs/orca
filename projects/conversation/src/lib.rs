@@ -4,6 +4,5 @@
 //! can embed the session loop directly.
 
 pub mod jobs;
-pub mod log_cmd;
 pub mod run;
 pub mod sessions;
