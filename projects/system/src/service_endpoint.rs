@@ -358,7 +358,7 @@ pub struct EndpointUpdateArgs {
     #[arg(long)]
     #[serde(default)]
     pub protocol: Option<String>,
-    /// Replaces the tag set. Repeatable.
+    /// Replaces the whole tag set. Repeatable; `tags: []` clears every tag.
     #[arg(long = "tag", action = clap::ArgAction::Append)]
     #[serde(default)]
     pub tags: Option<Vec<String>>,
@@ -532,6 +532,17 @@ mod tests {
             assert_eq!(updated.protocol, "openai-compatible");
             assert_eq!(updated.label, None);
             assert_eq!(list(conn, None).unwrap(), vec![updated]);
+
+            let (cleared, _) = update(
+                conn,
+                &ep.id,
+                EndpointPatch {
+                    tags: Some(&[]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(cleared.tags.is_empty());
 
             assert!(update(conn, &ep.id, EndpointPatch::default()).is_err());
             assert!(delete(conn, &ep.id).unwrap());
