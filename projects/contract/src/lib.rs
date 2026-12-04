@@ -30,6 +30,10 @@ pub fn render_invoke_error(err: &serde_json::Value) -> String {
         serde_json::Value::String(s) => s.clone(),
         other => utils::scrub::redact_json(other.clone()).to_string(),
     };
+    redact_error_text(text)
+}
+
+fn redact_error_text(text: String) -> String {
     #[cfg(feature = "in-process")]
     let text = utils::scrub::redact_text(&text);
     text
@@ -45,13 +49,18 @@ pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::Value::String(format!("{e:#}")))
 }
 
-/// The [`OrcaError`] a backend op's error `Value` carries, if it carries one.
+/// The [`OrcaError`] a backend op's error `Value` carries, if it carries one,
+/// secret-scrubbed like [`render_invoke_error`].
 #[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
 pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
     if !err.is_object() {
         return None;
     }
-    serde_json::from_value(err.clone()).ok()
+    let mut oe: OrcaError = serde_json::from_value(utils::scrub::redact_json(err.clone())).ok()?;
+    oe.message = redact_error_text(oe.message);
+    oe.code = oe.code.map(redact_error_text);
+    oe.context = oe.context.map(redact_error_text);
+    Some(oe)
 }
 
 mod def;
@@ -99,6 +108,20 @@ mod render_invoke_error_tests {
             assert!(!out.contains(leak), "{out}");
         }
         assert!(out.contains("upstream 401"), "{out}");
+    }
+
+    #[test]
+    fn a_typed_provider_error_reaches_caller_redacted() {
+        let oe =
+            crate::OrcaError::not_found("lookup at https://api.example/v1?apikey=zz9988 failed")
+                .with_code("Authorization: Bearer eyJhbGciOi.eyJzdWIi.c2ln");
+        let wire = crate::invoke_error_value(&anyhow::Error::from(oe));
+        let back = crate::invoke_error_kind(&wire).expect("typed");
+        let shown = format!("{} {:?}", back.message, back.code);
+        for leak in ["zz9988", "eyJhbGciOi"] {
+            assert!(!shown.contains(leak), "{shown}");
+        }
+        assert!(back.message.contains("lookup at"), "{shown}");
     }
 
     #[test]
