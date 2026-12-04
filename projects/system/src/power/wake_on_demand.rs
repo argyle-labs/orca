@@ -304,12 +304,20 @@ impl MemberLink for MeshLink {
     }
 
     fn address(&self, peer_id: &str) -> Result<String> {
-        Self::peer(peer_id)?
-            .1
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("no address is known for system {peer_id}"))
+        private_address(Self::peer(peer_id)?.1)
+            .ok_or_else(|| anyhow::anyhow!("no private LAN address is known for system {peer_id}"))
     }
+}
+
+/// Model traffic leaves this host only for a member's RFC 1918 or ULA address.
+fn private_address(targets: Vec<String>) -> Option<String> {
+    targets
+        .into_iter()
+        .find(|t| match t.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(v4)) => v4.is_private(),
+            Ok(std::net::IpAddr::V6(v6)) => v6.is_unique_local(),
+            Err(_) => false,
+        })
 }
 
 /// Open a model server on a member, waking it if its policy allows `model`
@@ -518,6 +526,20 @@ mod tests {
             assert!(matches!(decide(&after(60)), Decision::Stay(_)));
             assert_eq!(decide(&after(601)), Decision::Sleep);
         });
+    }
+
+    #[test]
+    fn only_a_private_address_is_used() {
+        let t = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            private_address(t(&["bragi.example.com", "198.51.100.7", "10.0.0.9"])),
+            Some("10.0.0.9".into())
+        );
+        assert_eq!(private_address(t(&["fd00::9"])), Some("fd00::9".into()));
+        assert_eq!(
+            private_address(t(&["100.64.0.9", "2001:db8::1", "host.lan"])),
+            None
+        );
     }
 
     #[test]
