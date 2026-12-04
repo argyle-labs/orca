@@ -2052,6 +2052,12 @@ mod tests {
             "stale branch must be blocked"
         );
         assert!(
+            run(format!(
+                "refs/heads/archive/feat {old} refs/heads/archive/feat {zero}\n"
+            )),
+            "archive push behind main must pass"
+        );
+        assert!(
             run(format!("(delete) {zero} refs/heads/feat {old}\n")),
             "branch delete must pass"
         );
