@@ -75,11 +75,13 @@ fn arm(_iface: &str) -> Result<()> {
 }
 
 /// Write through a fresh sibling file and rename, so a crash never leaves a
-/// half-written `.link` for udev to read.
+/// half-written `.link` for udev to read. The mode is set outright because
+/// the umask can narrow the one given at open, and the directory is synced so
+/// the rename itself survives a crash.
 #[cfg(unix)]
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let dir = path.parent().context("target has no parent directory")?;
     let name = path
         .file_name()
@@ -92,6 +94,7 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
         .mode(0o644)
         .open(&tmp)
         .and_then(|mut f| {
+            f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
             f.write_all(contents)?;
             f.sync_all()
         })
@@ -100,7 +103,9 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
         _ = std::fs::remove_file(&tmp);
         return Err(e).with_context(|| format!("write {}", path.display()));
     }
-    Ok(())
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .with_context(|| format!("sync {}", dir.display()))
 }
 
 #[cfg(test)]
@@ -185,6 +190,9 @@ mod tests {
         std::fs::write(&path, "old").unwrap();
         write_atomic(&path, b"new").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
