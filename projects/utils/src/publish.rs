@@ -36,24 +36,35 @@ impl Routes {
         Ok((publish_bind(ip, PublishScope::Lan)?, route.port))
     }
 
-    /// `spec` (`[ip:]host_port:container_port[/proto]`, or a bare container
-    /// port) with its bind address made explicit. A spec that names an address
-    /// keeps it once [`check_publish`] accepts it; one that does not is bound
-    /// to this set's LAN address, never to every interface.
-    pub fn bind_publish(&self, spec: &str) -> Result<String, PublishError> {
+    /// `specs` (`[ip:]host_port:container_port[/proto]`, or a bare container
+    /// port) with every bind address made explicit. A spec that names an
+    /// address keeps it once [`check_publish`] accepts it; one that does not is
+    /// bound to this set's LAN address, never to every interface.
+    ///
+    /// The `lan_v4` route's port pins the host port of the PRIMARY (first)
+    /// spec only. Every other spec keeps its own host port, and a bare
+    /// container port gets a runtime-chosen one.
+    pub fn bind_publishes(&self, specs: &[String]) -> Result<Vec<String>, PublishError> {
+        specs
+            .iter()
+            .enumerate()
+            .map(|(i, spec)| self.bind_publish(spec, i == 0))
+            .collect()
+    }
+
+    fn bind_publish(&self, spec: &str, primary: bool) -> Result<String, PublishError> {
         let parts = parse_publish(spec)?;
         if parts.ip.is_some() {
             check_publish(spec)?;
             return Ok(spec.trim().to_string());
         }
-        let (ip, port) = self.lan_bind()?;
-        let host = parts
-            .host
-            .or(port.map(PortSpan::single))
-            .unwrap_or(parts.container);
+        let (ip, route_port) = self.lan_bind()?;
+        let pinned = route_port
+            .filter(|_| primary && parts.container.width() == 0)
+            .map(PortSpan::single);
         Ok(format!(
             "{}{}",
-            publish_spec_for(ip, Some(host), parts.container),
+            publish_spec_for(ip, pinned.or(parts.host), parts.container),
             parts.protocol
         ))
     }
@@ -337,34 +348,57 @@ mod tests {
     }
 
     #[test]
-    fn bind_publish_makes_the_lan_address_explicit() {
+    fn bind_publishes_makes_the_lan_address_explicit() {
+        let bind = |routes: &Routes, specs: &[&str]| {
+            routes.bind_publishes(&specs.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
         let routes = lan("lan_v4", "10.0.0.15", None);
         assert_eq!(
-            routes.bind_publish("8096:8096").unwrap(),
-            "10.0.0.15:8096:8096"
+            bind(
+                &routes,
+                &["8096:8096", "9000", "53:53/udp", "127.0.0.1:80:80"]
+            )
+            .unwrap(),
+            vec![
+                "10.0.0.15:8096:8096",
+                "10.0.0.15::9000",
+                "10.0.0.15:53:53/udp",
+                "127.0.0.1:80:80",
+            ]
         );
-        assert_eq!(routes.bind_publish("9000").unwrap(), "10.0.0.15:9000:9000");
         assert_eq!(
-            routes.bind_publish("53:53/udp").unwrap(),
-            "10.0.0.15:53:53/udp"
-        );
-        assert_eq!(
-            routes.bind_publish("127.0.0.1:80:80").unwrap(),
-            "127.0.0.1:80:80"
-        );
-        assert_eq!(
-            routes.bind_publish("0.0.0.0:80:80"),
+            bind(&routes, &["0.0.0.0:80:80"]),
             Err(PublishError::Wildcard("0.0.0.0".parse().unwrap()))
         );
         assert_eq!(
-            Routes::new().bind_publish("80:80"),
+            bind(&Routes::new(), &["80:80"]),
             Err(PublishError::NoLanRoute)
         );
         assert_eq!(
-            lan("lan_v6", "fd00::15", None)
-                .bind_publish("80:80")
-                .unwrap(),
-            "[fd00::15]:80:80"
+            bind(&lan("lan_v6", "fd00::15", None), &["80:80"]).unwrap(),
+            vec!["[fd00::15]:80:80"]
+        );
+    }
+
+    #[test]
+    fn the_route_port_pins_only_the_primary_publish() {
+        let routes = lan("lan_v4", "10.0.0.15", Some(18096));
+        let specs: Vec<String> = ["8096:8096", "8920:8920", "1900"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            routes.bind_publishes(&specs).unwrap(),
+            vec![
+                "10.0.0.15:18096:8096",
+                "10.0.0.15:8920:8920",
+                "10.0.0.15::1900"
+            ]
+        );
+        let bare: Vec<String> = vec!["8096".into()];
+        assert_eq!(
+            routes.bind_publishes(&bare).unwrap(),
+            vec!["10.0.0.15:18096:8096"]
         );
     }
 
@@ -372,7 +406,9 @@ mod tests {
     fn port_ranges_parse_and_must_match_in_width() {
         let routes = lan("lan_v4", "10.0.0.15", None);
         assert_eq!(
-            routes.bind_publish("6881-6889:6881-6889/udp").unwrap(),
+            routes
+                .bind_publish("6881-6889:6881-6889/udp", true)
+                .unwrap(),
             "10.0.0.15:6881-6889:6881-6889/udp"
         );
         assert!(check_publish("10.0.0.15:7000-7002:8000-8002").is_ok());

@@ -317,11 +317,7 @@ async fn service_create(
                 let runtime = parse_runtime(&runtime_str)?;
                 let reach = ep.reach()?;
                 let mut spec = backend.workload_spec(runtime, &ep.instance, &reach).await?;
-                spec.ports = spec
-                    .ports
-                    .iter()
-                    .map(|p| reach.bind_publish(p))
-                    .collect::<Result<_, _>>()?;
+                spec.ports = reach.bind_publishes(&spec.ports)?;
 
                 let target = select_deploy_target(
                     deploy_target::entries(),
