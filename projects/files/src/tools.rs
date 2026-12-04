@@ -76,6 +76,7 @@ pub struct FsRootEntry {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct FsListArgs {
     /// Named root alias (e.g. "orca", "docs"). Omit to address path absolutely.
+    #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
     /// Path within root, or absolute / `~/`-prefixed when no root.
@@ -112,6 +113,7 @@ pub struct FsListOutput {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct FsTreeArgs {
     /// Named root alias. When omitted, `path` must be absolute or `~/`-prefixed.
+    #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
     /// Subpath within root, or absolute path. Empty means the root itself.
@@ -130,12 +132,14 @@ pub struct FsTreeOutput {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct FsReadArgs {
     /// Named root alias. Omit to read by absolute path.
+    #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
     /// Path within root, or absolute path.
     pub path: String,
     /// `"llm"` strips decorative markdown to reduce tokens. `"raw"` returns
     /// bytes as base64 (binary support is v2). Default: plain text.
+    #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
 }
@@ -165,6 +169,7 @@ pub struct FsSearchOutput {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct FsStatArgs {
+    #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
     pub path: String,
@@ -406,6 +411,23 @@ mod tests {
     use contract::config::{Config, Model};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+
+    #[derive(clap::Parser)]
+    struct ReadCli {
+        #[command(flatten)]
+        args: FsReadArgs,
+    }
+
+    #[test]
+    fn read_takes_a_bare_path_when_no_root_is_given() {
+        use clap::Parser;
+        let cli = ReadCli::try_parse_from(["read", "/etc/hostname"]).unwrap();
+        assert!(cli.args.root.is_none());
+        assert_eq!(cli.args.path, "/etc/hostname");
+        let cli = ReadCli::try_parse_from(["read", "--root", "docs", "a.md"]).unwrap();
+        assert_eq!(cli.args.root.as_deref(), Some("docs"));
+        assert_eq!(cli.args.path, "a.md");
+    }
 
     // ── ctx / scratch helpers (mirrors lib.rs test style) ────────────────────
 
