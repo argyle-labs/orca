@@ -162,19 +162,32 @@ async fn page_on(
     Ok(serde_json::from_value(value)?)
 }
 
+/// The remote's own message when `e` is a typed refusal.
+fn refusal_message(e: &anyhow::Error) -> Option<&str> {
+    e.downcast_ref::<contract::OrcaError>()
+        .filter(|oe| {
+            matches!(
+                oe.kind,
+                contract::ErrorKind::Forbidden | contract::ErrorKind::Unauthorized
+            )
+        })
+        .map(|oe| oe.message.as_str())
+}
+
 /// `"{name}: {class}"` for a system that could not be asked. Only the error
 /// class crosses back: a remote's body is untrusted and may name the role it
 /// wanted, so it goes to the log, and a typed refusal is re-rendered under
-/// this host's refusal policy.
+/// this host's refusal policy from the remote's own message, never the
+/// local context chain.
 pub fn system_error(name: &str, e: &anyhow::Error) -> String {
     let detail = format!("{e:#}");
-    match e.downcast_ref::<contract::OrcaError>().map(|oe| oe.kind) {
-        Some(contract::ErrorKind::Forbidden | contract::ErrorKind::Unauthorized) => {
-            utils::refusal::deny(name, &detail)
-        }
-        Some(kind) => {
+    if let Some(message) = refusal_message(e) {
+        return utils::refusal::deny(name, message);
+    }
+    match e.downcast_ref::<contract::OrcaError>() {
+        Some(oe) => {
             tracing::warn!(system = name, error = %detail, "system could not be asked");
-            format!("{name}: {}", kind.as_str())
+            format!("{name}: {}", oe.kind.as_str())
         }
         None => {
             tracing::warn!(system = name, error = %detail, "system could not be asked");
@@ -356,6 +369,7 @@ mod tests {
         let shown = system_error("alpha", &forbidden);
         assert!(shown.starts_with("alpha: permission denied"), "{shown}");
         assert!(!shown.contains("role"), "{shown}");
+        assert_eq!(refusal_message(&forbidden), Some("requires role admin"));
 
         let internal = anyhow::Error::new(contract::OrcaError::new(
             contract::ErrorKind::Internal,
