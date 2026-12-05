@@ -1538,12 +1538,7 @@ mod tests {
             _routes: &'a Routes,
         ) -> service::BoxFuture<'a, Result<deploy_target::WorkloadSpec, service::ServiceError>>
         {
-            Box::pin(async move {
-                Ok(deploy_target::WorkloadSpec {
-                    name: "wl".into(),
-                    ..Default::default()
-                })
-            })
+            Box::pin(async move { Ok(deploy_target::WorkloadSpec::new("wl")) })
         }
         fn backup<'a>(
             &'a self,
