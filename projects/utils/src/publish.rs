@@ -74,14 +74,26 @@ impl Routes {
         let parts = parse_publish(spec)?;
         let owned = |ip: IpAddr| {
             let ip = ip.to_canonical();
-            (ip.is_loopback() || own.contains(&ip))
-                .then_some(ip)
-                .ok_or(PublishError::NotOwnAddress(ip))
+            if ip.is_loopback() || own.contains(&ip) {
+                return Ok(ip);
+            }
+            if own.is_empty() {
+                tracing::warn!(
+                    bind = %ip,
+                    "the mesh address cache holds no addresses for the target host; \
+                     binding the explicitly named address unverified"
+                );
+                return Ok(ip);
+            }
+            Err(PublishError::NotOwnAddress(ip))
         };
         if let Some(ip) = parts.ip {
             check_publish(spec)?;
             owned(ip)?;
             return Ok(spec.trim().to_string());
+        }
+        if own.is_empty() && self.explicit_lan_ip().is_none() {
+            return Err(PublishError::HostAddressesUnknown);
         }
         let (ip, route_port) = self.lan_bind(host_addresses)?;
         owned(ip)?;
@@ -93,6 +105,13 @@ impl Routes {
             publish_spec_for(ip, pinned.or(parts.host), parts.container),
             parts.protocol
         ))
+    }
+
+    /// The IP a `lan_v4` (else `lan_v6`) route names, when it names one.
+    fn explicit_lan_ip(&self) -> Option<IpAddr> {
+        self.find_kind("lan_v4")
+            .or_else(|| self.find_kind("lan_v6"))
+            .and_then(|r| r.value.trim_matches(['[', ']']).parse().ok())
     }
 
     /// The loopback-only publish spec, for a service that is reached solely
@@ -172,6 +191,12 @@ pub enum PublishError {
     OverlayNotRequested(IpAddr),
     #[error("refusing to publish on `{0}`: an overlay scope needs a CGNAT or Tailscale address")]
     NotOverlay(IpAddr),
+    #[error(
+        "the mesh address cache holds no addresses for the target host, so no bind \
+         address can be chosen; run `host.refresh` on that host, or pass \
+         `--route lan_v4:<scheme>://<ip>:<port>`"
+    )]
+    HostAddressesUnknown,
     #[error("refusing to publish on `{0}`: it is not an address of the target host")]
     NotOwnAddress(IpAddr),
     #[error("`{0}` is not a publish spec (`[ip:]host_port:container_port[/proto]`)")]
@@ -652,7 +677,34 @@ mod tests {
         assert_eq!(err, PublishError::NoLanRoute);
         assert!(err.to_string().contains("--route lan_v4:"), "{err}");
         let err = by_name.bind_publishes(&specs, &Routes::new()).unwrap_err();
+        assert_eq!(err, PublishError::HostAddressesUnknown);
+        assert!(err.to_string().contains("host.refresh"), "{err}");
         assert!(err.to_string().contains("--route lan_v4:"), "{err}");
+    }
+
+    #[test]
+    fn an_uncached_host_binds_an_explicit_lan_address_unverified() {
+        let unknown = Routes::new();
+        let specs = |s: &str| vec![s.to_string()];
+        let routes = lan("lan_v4", "10.0.0.15", Some(18096));
+        assert_eq!(
+            routes.bind_publishes(&specs("8096"), &unknown).unwrap(),
+            specs("10.0.0.15:18096:8096")
+        );
+        assert_eq!(
+            Routes::new()
+                .bind_publishes(&specs("10.0.0.16:80:80"), &unknown)
+                .unwrap(),
+            specs("10.0.0.16:80:80")
+        );
+        assert_eq!(
+            Routes::new().bind_publishes(&specs("80:80"), &unknown),
+            Err(PublishError::HostAddressesUnknown)
+        );
+        assert_eq!(
+            Routes::new().bind_publishes(&specs("0.0.0.0:80:80"), &unknown),
+            Err(PublishError::Wildcard("0.0.0.0".parse().unwrap()))
+        );
     }
 
     #[test]
@@ -689,7 +741,7 @@ mod tests {
             Err(PublishError::NotOwnAddress(ip))
         );
         assert_eq!(
-            routes.bind_publishes(&specs("10.0.0.15:80:80"), &Routes::new()),
+            routes.bind_publishes(&specs("10.0.0.15:80:80"), &elsewhere),
             Err(PublishError::NotOwnAddress(ip))
         );
         assert_eq!(

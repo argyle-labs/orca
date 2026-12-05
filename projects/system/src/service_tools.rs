@@ -218,24 +218,55 @@ pub struct ServiceCreateArgs {
 
 /// `host`'s own addresses as the mesh cache knows them: this system's
 /// `host_addressing` rows, or a peer's `mesh_peer_addresses` rows. Empty when
-/// `host` is not a mesh member.
+/// no mesh member answers to `host`.
 fn host_addresses(host: &str) -> anyhow::Result<Routes> {
-    let Some(member) = crate::mesh::fleet_update::fleet_targets()?
-        .into_iter()
-        .find(|t| same_host(&t.host, host))
-    else {
-        return Ok(Routes::new());
-    };
+    let members = crate::mesh::fleet_update::fleet_targets()?;
     db::pool::with_pooled_or_open(|conn| {
-        if member.is_local {
-            Ok(db::host_addressing::list_host_addressing(conn)?
-                .into_iter()
-                .map(|r| Route::learned(r.kind, r.value, r.source, r.last_seen_at))
-                .collect())
-        } else {
-            db::host_addressing::list_peer_addresses(conn, &member.peer_id)
+        for member in members {
+            let routes = if member.is_local {
+                db::host_addressing::list_host_addressing(conn)?
+                    .into_iter()
+                    .map(|r| Route::learned(r.kind, r.value, r.source, r.last_seen_at))
+                    .collect()
+            } else {
+                db::host_addressing::list_peer_addresses(conn, &member.peer_id)?
+            };
+            let aliases: Vec<&str> = routes
+                .iter()
+                .filter(|r| r.kind == "fqdn" || r.kind == "display_name")
+                .map(|r| r.value.as_str())
+                .collect();
+            if names_member(host, &member.host, &aliases, member.is_local) {
+                return Ok(routes);
+            }
         }
+        Ok(Routes::new())
     })
+}
+
+/// Whether `host` names the member called `member_host` (also known by
+/// `aliases`): the same name, the same short name of an FQDN, or a
+/// local-target spelling when the member is this system.
+fn names_member(host: &str, member_host: &str, aliases: &[&str], is_local: bool) -> bool {
+    let wanted = deploy_target::normalize_host(host);
+    if is_local
+        && matches!(
+            wanted.as_str(),
+            "" | "local" | "localhost" | "127.0.0.1" | "::1"
+        )
+    {
+        return true;
+    }
+    let short = |name: &str| {
+        let name = deploy_target::normalize_host(name);
+        match name.parse::<std::net::IpAddr>() {
+            Ok(_) => name,
+            Err(_) => name.split('.').next().unwrap_or_default().to_string(),
+        }
+    };
+    std::iter::once(member_host)
+        .chain(aliases.iter().copied())
+        .any(|name| !name.trim().is_empty() && short(name) == short(&wanted))
 }
 
 fn same_host(a: &str, b: &str) -> bool {
@@ -817,6 +848,29 @@ mod tests {
             caps: caps.to_vec(),
             endpoint: "",
         })
+    }
+
+    #[test]
+    fn names_member_matches_short_fqdn_alias_and_local_spellings() {
+        assert!(names_member("baldur", "baldur", &[], false));
+        assert!(names_member("Baldur.lan.", "baldur", &[], false));
+        assert!(names_member("baldur", "baldur.lan", &[], false));
+        assert!(names_member(
+            "media",
+            "baldur",
+            &["media.example.com"],
+            false
+        ));
+        assert!(names_member("localhost", "baldur", &[], true));
+        assert!(names_member("127.0.0.1", "baldur", &[], true));
+        assert!(!names_member("localhost", "baldur", &[], false));
+        assert!(!names_member(
+            "freyr",
+            "baldur",
+            &["", "media.example.com"],
+            false
+        ));
+        assert!(!names_member("10.0.0.15", "10.0.0.16", &[], false));
     }
 
     #[test]
