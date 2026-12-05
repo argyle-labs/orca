@@ -5329,6 +5329,26 @@ mod handler_dispatch_tests {
             "a locally trusted relaying peer without a grant cannot promote"
         );
         let grant = exec::issue_promotion_grant(mesh.path(), true, OWN, TARGET, now).unwrap();
+        for err in [
+            exec::verify_promotion_grant(mesh.path(), TARGET, None, Some(&grant), now),
+            exec::verify_promotion_grant(
+                mesh.path(),
+                TARGET,
+                Some(RELAY),
+                Some(&grant),
+                grant.expires_at,
+            ),
+        ]
+        .map(|r| r.unwrap_err())
+        {
+            let oe = err
+                .downcast_ref::<contract::OrcaError>()
+                .expect("typed refusal");
+            assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+            let text = format!("{err:#}");
+            assert!(!text.contains("grant") && !text.contains("admin"), "{text}");
+        }
+        let grant = exec::issue_promotion_grant(mesh.path(), true, OWN, TARGET, now).unwrap();
         assert!(verify(TARGET, RELAY, &grant, now));
         assert!(
             !verify(RELAY, TARGET, &grant, now),

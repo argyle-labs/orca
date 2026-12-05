@@ -1044,6 +1044,10 @@ pub(crate) fn issue_promotion_grant(
     Ok(grant)
 }
 
+pub(crate) fn promotion_refused(detail: &str) -> anyhow::Error {
+    contract::OrcaError::forbidden(utils::refusal::deny("mesh.promote", detail)).into()
+}
+
 pub(crate) fn verify_promotion_grant<'a>(
     pki: &std::path::Path,
     own_id: &str,
@@ -1052,7 +1056,7 @@ pub(crate) fn verify_promotion_grant<'a>(
     now: i64,
 ) -> Result<&'a crate::mesh::PromotionGrant> {
     let Some(relaying_peer) = relaying_peer else {
-        anyhow::bail!("promotion to secure refused: a grant must be relayed by the secure member");
+        return Err(promotion_refused("not relayed by a secure member"));
     };
     if relaying_peer == own_id {
         anyhow::bail!("promotion to secure refused: a member cannot relay its own promotion");
@@ -1068,7 +1072,7 @@ pub(crate) fn verify_promotion_grant<'a>(
         || grant.expires_at != grant.issued_at + PROMOTION_GRANT_TTL_SECS
         || grant.nonce.is_empty()
     {
-        anyhow::bail!("promotion to secure refused: the grant is expired or not yet valid");
+        return Err(promotion_refused("expired or not yet valid"));
     }
     let ca_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(pki))
         .context("promotion to secure refused: this member has no mesh CA cert")?;
