@@ -231,16 +231,7 @@ pub struct Target {
 /// to its native form (compose service, LXC config, qm/cloud-init, quadlet).
 /// This is the seed of the Stage-4 portable workload spec — kept intentionally
 /// small for Stage 1 (launch round-trips it; richer fields land with migrate).
-///
-/// Build it with [`WorkloadSpec::new`] and the `with_*` setters; a struct
-/// literal outside this crate does not compile, so new fields never break a
-/// plugin:
-///
-/// ```compile_fail
-/// let _ = orca_deploy_target::WorkloadSpec { name: "x".into(), ..Default::default() };
-/// ```
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[non_exhaustive]
 pub struct WorkloadSpec {
     /// Stable workload name within the target.
     pub name: String,
@@ -266,7 +257,6 @@ pub struct WorkloadSpec {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[non_exhaustive]
 pub struct EnvVar {
     pub key: String,
     pub value: String,
@@ -304,7 +294,6 @@ pub enum MountKind {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[non_exhaustive]
 pub struct Mount {
     /// Bind or tmpfs. Defaults to [`MountKind::Bind`], so a spec written before
     /// tmpfs existed deserializes unchanged.
