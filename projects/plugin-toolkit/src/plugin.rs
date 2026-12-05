@@ -498,7 +498,7 @@ impl Plugin {
         let prefix = format!("security.__backend.{}", scanner.name());
         self.defs.push(BackendDef {
             domain: "security".to_string(),
-            name: scanner.name().to_string(),
+            name: format!("{}/{}", self.name, scanner.name()),
             invoke_prefix: prefix.clone(),
             ..Default::default()
         });
@@ -905,6 +905,7 @@ mod tests {
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].domain, "security");
+        assert_eq!(defs[0].name, "trivy/trivy");
         assert_eq!(defs[0].invoke_prefix, "security.__backend.trivy");
         let dispatch = spec.backend_dispatch.expect("has a dispatcher");
         let out = dispatch(

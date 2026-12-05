@@ -5,7 +5,9 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail};
 use contract::paging::{Page, PageParams};
-use contract::security::{ScanReport, ScanRequest, ScannedFinding, Severity, scanners};
+use contract::security::{
+    ScanReport, ScanRequest, ScannedFinding, Severity, scanner_matches, scanners,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::id::Id;
@@ -252,7 +254,11 @@ impl FindingsStore {
             .iter()
             .filter(|f| q.include_resolved || f.resolved_ms.is_none())
             .filter(|f| q.unit_id.as_ref().is_none_or(|u| &f.unit_id == u))
-            .filter(|f| q.scanner.as_deref().is_none_or(|s| f.scanner == s))
+            .filter(|f| {
+                q.scanner
+                    .as_deref()
+                    .is_none_or(|s| scanner_matches(&f.scanner, s))
+            })
             .filter(|f| q.min_severity.is_none_or(|m| f.finding.severity >= m))
             .cloned()
             .collect();
@@ -346,7 +352,7 @@ pub async fn scan_into(
 ) -> Result<ScanSummary> {
     let selected: Vec<_> = scanners()
         .into_iter()
-        .filter(|s| scanner.is_none_or(|n| s.name() == n))
+        .filter(|s| scanner.is_none_or(|n| scanner_matches(s.name(), n)))
         .collect();
     if selected.is_empty() {
         match scanner {
@@ -838,6 +844,39 @@ mod tests {
                     true,
                 ))
             })
+        }
+    }
+
+    #[tokio::test]
+    async fn scan_selects_namespaced_scanners_by_bare_or_plugin_name() {
+        for name in ["sec-ns/image", "sec-ns/os-pkg"] {
+            register_scanner(Arc::new(FakeScanner { name, fail: false }));
+        }
+        let (_dir, path) = temp_store();
+        let unit = u(4);
+
+        let bare = scan_into(&path, M, &unit, Some("os-pkg"), Retention::default())
+            .await
+            .unwrap();
+        let picked: Vec<_> = bare.scanners.iter().map(|o| o.scanner.as_str()).collect();
+        assert!(picked.contains(&"sec-ns/os-pkg") && !picked.contains(&"sec-ns/image"));
+
+        let plugin = scan_into(&path, M, &unit, Some("sec-ns"), Retention::default())
+            .await
+            .unwrap();
+        assert_eq!(plugin.scanners.len(), 2);
+
+        let store = FindingsStore::load(&path).unwrap();
+        let q = ListQuery {
+            scanner: Some("image".into()),
+            ..Default::default()
+        };
+        let page = store.list(&q);
+        assert!(!page.items.is_empty());
+        assert!(page.items.iter().all(|f| f.scanner == "sec-ns/image"));
+
+        for name in ["sec-ns/image", "sec-ns/os-pkg"] {
+            deregister_scanner(name);
         }
     }
 

@@ -712,6 +712,8 @@ pub enum NameScope {
     Own,
     /// `agents`: the plugin id, or `<owner>/<id>`.
     Agent,
+    /// One plugin registers several backends: the plugin id, or `<id>/<item>`.
+    Namespaced,
     /// The name is a domain key (notify endpoint, deploy host, backup kind)
     /// that legitimately differs from the plugin id; the first plugin to
     /// register it owns it until unload.
@@ -721,6 +723,7 @@ pub enum NameScope {
 fn name_scope(domain: &str) -> NameScope {
     match domain {
         "agents" => NameScope::Agent,
+        "security" => NameScope::Namespaced,
         "notifications" | "deploy_target" => NameScope::Claimed,
         d if BUILTIN_BACKEND_DOMAINS.contains(&d) => NameScope::Own,
         other => EXTRA_DOMAINS
@@ -786,6 +789,9 @@ fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
         NameScope::Agent if !capability::agent_provider_owned(name, software) => bail!(
             "plugin '{software}' may not register {domain} backend '{name}'; the name must be '{software}' or '<owner>/{software}'"
         ),
+        NameScope::Namespaced if !namespaced_name_owned(name, software) => bail!(
+            "plugin '{software}' may not register {domain} backend '{name}'; the name must be '{software}' or '{software}/<name>'"
+        ),
         NameScope::Claimed => {
             let claims = BACKEND_CLAIMS.read().unwrap_or_else(|e| e.into_inner());
             if let Some(owner) = claims.get(&claim_key(domain, name))
@@ -807,6 +813,13 @@ fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn namespaced_name_owned(name: &str, software: &str) -> bool {
+    name == software
+        || name
+            .split_once('/')
+            .is_some_and(|(id, item)| id == software && !item.is_empty() && !item.contains('/'))
 }
 
 fn claim_backend(software: &str, domain: &str, name: &str) {
@@ -2701,11 +2714,34 @@ mod loader_tests {
     }
 
     #[test]
+    fn security_scanners_register_under_their_plugin_id() {
+        assert_eq!(name_scope("security"), NameScope::Namespaced);
+        for name in ["security", "security/trivy-image", "security/os-pkg"] {
+            check_backend_owner("security", &def("security", name))
+                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        }
+        for name in [
+            "trivy-image",
+            "other/trivy-image",
+            "security/",
+            "security/a/b",
+            "securityx/a",
+        ] {
+            let err = check_backend_owner("security", &def("security", name))
+                .expect_err("foreign or malformed name refused")
+                .to_string();
+            assert!(err.contains("security/<name>"), "{name}: {err}");
+        }
+    }
+
+    #[test]
     fn no_two_plugins_share_a_domain_name_pair() {
         for domain in BUILTIN_DOMAINS {
             let mut names = vec!["dup-a".to_string()];
-            if name_scope(domain) == NameScope::Agent {
-                names.push("acme/dup-a".to_string());
+            match name_scope(domain) {
+                NameScope::Agent => names.push("acme/dup-a".to_string()),
+                NameScope::Namespaced => names.push("dup-a/item".to_string()),
+                _ => {}
             }
             for name in names {
                 let mut d = def(domain, &name);

@@ -127,6 +127,15 @@ pub fn scanners() -> Vec<Arc<dyn SecurityScanner>> {
     GLOBAL.read().expect("security registry poisoned").clone()
 }
 
+/// Whether a `<plugin>/<scanner>` name answers to `query`: the full name, the
+/// plugin id (all its scanners), or the bare scanner name.
+pub fn scanner_matches(name: &str, query: &str) -> bool {
+    name == query
+        || name
+            .split_once('/')
+            .is_some_and(|(plugin, scanner)| plugin == query || scanner == query)
+}
+
 pub fn deregister_scanner(name: &str) -> bool {
     let mut g = GLOBAL.write().expect("security registry poisoned");
     let before = g.len();
@@ -209,6 +218,20 @@ impl SecurityScanner for ScannerProxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scanner_matches_full_plugin_or_bare_name() {
+        assert!(scanner_matches(
+            "security/trivy-image",
+            "security/trivy-image"
+        ));
+        assert!(scanner_matches("security/trivy-image", "security"));
+        assert!(scanner_matches("security/trivy-image", "trivy-image"));
+        assert!(scanner_matches("trivy", "trivy"));
+        assert!(!scanner_matches("security/trivy-image", "trivy"));
+        assert!(!scanner_matches("security/trivy-image", "security/os-pkg"));
+        assert!(!scanner_matches("trivy", "security"));
+    }
 
     struct Fake;
 
