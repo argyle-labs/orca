@@ -43,6 +43,8 @@ pub mod route;
 /// Secret scrubbing — the one keyword list the whole stack redacts against.
 pub mod scrub;
 pub mod secret;
+/// Shell argument quoting.
+pub mod shell;
 pub mod slug;
 pub mod time;
 #[cfg(unix)]

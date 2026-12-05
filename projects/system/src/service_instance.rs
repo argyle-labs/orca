@@ -242,16 +242,22 @@ pub struct LoopbackUpstream {
     pub route_value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_port: Option<u16>,
-    pub fix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
 }
 
-/// The redeploy that adds a loopback publish for `instance`.
-fn loopback_fix(instance: &str, host: &str) -> String {
-    let (service, name) = split_key(instance).unwrap_or((instance, ""));
-    format!(
-        "service.create --action deploy --service {service} --instance {name} --host {host} \
-         --loopback-publish"
-    )
+/// The redeploy that adds a loopback publish for `instance`, every argument
+/// shell-quoted. `None` when `instance` is not a `<provider>/<instance>` key.
+fn loopback_fix(instance: &str, host: &str) -> Option<String> {
+    let (service, name) = split_key(instance)?;
+    let q = utils::shell::quote;
+    Some(format!(
+        "orca service create --action deploy --service {} --instance {} --host {} \
+         --loopback-publish",
+        q(service),
+        q(name),
+        q(host)
+    ))
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Default)]
@@ -354,17 +360,19 @@ mod tests {
 
     #[test]
     fn each_loopback_upstream_names_the_redeploy_flag() {
-        let views = [view(
-            "jellyfin/main",
-            "host-a",
-            &[("upstream", "127.0.0.1")],
-        )];
+        let views = [
+            view("jellyfin/main", "host a;x", &[("upstream", "127.0.0.1")]),
+            view("orphan", "host-b", &[("upstream", "127.0.0.1")]),
+        ];
         let found = loopback_upstreams(&views);
         assert_eq!(
-            found[0].fix,
-            "service.create --action deploy --service jellyfin --instance main --host host-a \
-             --loopback-publish"
+            found[0].fix.as_deref(),
+            Some(
+                "orca service create --action deploy --service 'jellyfin' --instance 'main' \
+                 --host 'host a;x' --loopback-publish"
+            )
         );
+        assert_eq!(found[1].fix, None);
     }
 
     #[test]

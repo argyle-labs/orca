@@ -1052,16 +1052,6 @@ impl TarMethod {
         }
     }
 
-    /// Single-quote a path for the `sh -c` the tar runs inside.
-    ///
-    /// These paths come from a backend's declared spec and are interpolated
-    /// into a shell string. A path containing a space silently split into two
-    /// arguments before this — tarring the wrong things and skipping the right
-    /// ones, with a zero exit code either way.
-    fn shell_quote(p: &str) -> String {
-        format!("'{}'", p.replace('\'', r#"'\''"#))
-    }
-
     /// Unpack the backup tarball into a temporary directory on the HOST.
     ///
     /// The extract has to happen somewhere a stopped container can be fed
@@ -1118,11 +1108,11 @@ impl TarMethod {
         let mut cmd = format!("tar czf {IN_GUEST_TARBALL}");
         for e in exclude.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
             cmd.push_str(" --exclude=");
-            cmd.push_str(&Self::shell_quote(e));
+            cmd.push_str(&utils::shell::quote(e));
         }
         for p in paths.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
             cmd.push(' ');
-            cmd.push_str(&Self::shell_quote(p));
+            cmd.push_str(&utils::shell::quote(p));
         }
         cmd
     }
