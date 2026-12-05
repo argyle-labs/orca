@@ -1000,7 +1000,7 @@ async fn http_dispatch(
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             return (status, Json(body));
         }
-        let oe = contract::OrcaError::internal(e.to_string());
+        let oe = contract::OrcaError::internal(contract::render_error_chain(&e));
         orca_error_response(oe)
     })
 }
