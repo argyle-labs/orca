@@ -220,47 +220,56 @@ pub struct ServiceCreateArgs {
     pub loopback_publish: bool,
 }
 
-/// `host`'s own interface addresses as the mesh cache knows them: the
-/// autodetected rows of this system's `host_addressing`, or of a peer's
-/// `mesh_peer_addresses`. Empty when no mesh member answers to `host`.
-fn host_addresses(host: &str) -> anyhow::Result<Routes> {
+/// A mesh member as `--host` may name it.
+struct MemberNames {
+    host: String,
+    aliases: Vec<String>,
+    is_local: bool,
+}
+
+/// The autodetected interface addresses the mesh cache holds for the member
+/// `host` names, or `None` when no member answers to it.
+fn host_addresses(host: &str) -> anyhow::Result<Option<Routes>> {
     let members = crate::mesh::fleet_update::fleet_targets()?;
     db::pool::with_pooled_or_open(|conn| {
-        for member in members {
-            let routes = if member.is_local {
+        let mut names = Vec::with_capacity(members.len());
+        let mut routes = Vec::with_capacity(members.len());
+        for member in &members {
+            let rows: Routes = if member.is_local {
                 db::host_addressing::list_host_addressing(conn)?
-                    .into_iter()
-                    .map(|r| Route::learned(r.kind, r.value, r.source, r.last_seen_at))
+                    .iter()
+                    .map(Route::from)
                     .collect()
             } else {
                 db::host_addressing::list_peer_addresses(conn, &member.peer_id)?
             };
-            let aliases: Vec<&str> = routes
-                .iter()
-                .filter(|r| r.kind == "fqdn" || r.kind == "display_name")
-                .map(|r| r.value.as_str())
-                .collect();
-            if names_member(host, &member.host, &aliases, member.is_local) {
-                return Ok(db::host_addressing::autodetected(&routes));
-            }
+            names.push(MemberNames {
+                host: member.host.clone(),
+                aliases: rows
+                    .iter()
+                    .filter(|r| r.kind == "fqdn" || r.kind == "display_name")
+                    .map(|r| r.value.clone())
+                    .collect(),
+                is_local: member.is_local,
+            });
+            routes.push(rows);
         }
-        Ok(Routes::new())
+        Ok(resolve_member(host, &names)?.map(|i| db::host_addressing::autodetected(&routes[i])))
     })
 }
 
-/// Whether `host` names the member called `member_host` (also known by
-/// `aliases`): the same name, the same short name of an FQDN, or a
-/// local-target spelling when the member is this system.
-fn names_member(host: &str, member_host: &str, aliases: &[&str], is_local: bool) -> bool {
+/// The index of the member `host` names. An exact normalised name (or a
+/// local-target spelling for this system) wins; a short name or alias counts
+/// only when exactly one member answers to it. Several matches is an error.
+fn resolve_member(host: &str, members: &[MemberNames]) -> anyhow::Result<Option<usize>> {
     let wanted = deploy_target::normalize_host(host);
-    if is_local
-        && matches!(
-            wanted.as_str(),
-            "" | "local" | "localhost" | "127.0.0.1" | "::1"
-        )
-    {
-        return true;
-    }
+    let local_spelling = matches!(
+        wanted.as_str(),
+        "" | "local" | "localhost" | "127.0.0.1" | "::1"
+    );
+    let exact = |m: &MemberNames| {
+        (m.is_local && local_spelling) || deploy_target::normalize_host(&m.host) == wanted
+    };
     let short = |name: &str| {
         let name = deploy_target::normalize_host(name);
         match name.parse::<std::net::IpAddr>() {
@@ -268,13 +277,34 @@ fn names_member(host: &str, member_host: &str, aliases: &[&str], is_local: bool)
             Err(_) => name.split('.').next().unwrap_or_default().to_string(),
         }
     };
-    std::iter::once(member_host)
-        .chain(aliases.iter().copied())
-        .any(|name| !name.trim().is_empty() && short(name) == short(&wanted))
+    let loose = |m: &MemberNames| {
+        std::iter::once(&m.host)
+            .chain(&m.aliases)
+            .any(|name| !name.trim().is_empty() && short(name) == short(&wanted))
+    };
+    for matches in [&exact as &dyn Fn(&MemberNames) -> bool, &loose] {
+        let found: Vec<usize> = (0..members.len())
+            .filter(|&i| matches(&members[i]))
+            .collect();
+        match found.as_slice() {
+            [] => continue,
+            [only] => return Ok(Some(*only)),
+            _ => anyhow::bail!("host `{host}` names more than one mesh member; use its exact name"),
+        }
+    }
+    Ok(None)
 }
 
 fn same_host(a: &str, b: &str) -> bool {
     deploy_target::normalize_host(a) == deploy_target::normalize_host(b)
+}
+
+/// `detail` with `warning` appended.
+fn with_warning(detail: Option<String>, warning: &str) -> String {
+    match detail.filter(|d| !d.trim().is_empty()) {
+        Some(d) => format!("{d}; warning: {warning}"),
+        None => format!("warning: {warning}"),
+    }
 }
 
 fn select_deploy_target(
@@ -382,16 +412,38 @@ async fn service_create(
                     &ep.host,
                     runtime,
                 )?;
-                spec.ports = reach.bind_publishes(&spec.ports, &host_addresses(target.host())?)?;
+                let unverified = match host_addresses(target.host())? {
+                    None => anyhow::bail!(
+                        "deploy target host `{}` matches no mesh member, so its addresses \
+                         cannot be checked",
+                        target.host()
+                    ),
+                    Some(own) if own.is_empty() => {
+                        spec.ports = reach.bind_publishes_unverified(&spec.ports)?;
+                        Some(format!(
+                            "the mesh address cache holds no addresses for `{}`; the LAN route \
+                             address was bound unverified (run `host.refresh` on it)",
+                            target.host()
+                        ))
+                    }
+                    Some(own) => {
+                        spec.ports = reach.bind_publishes(&spec.ports, &own)?;
+                        None
+                    }
+                };
                 if spec.loopback_publish {
                     let twins = utils::publish::loopback_twins(&spec.ports)?;
                     spec.ports.extend(twins);
                 }
                 spec.validate_for_target(&target.data_roots())?;
                 let key = deploy_target::target_key(&target.id());
-                let launched =
+                let mut launched =
                     utils::invocation_scope::targeting("deploy_target", &key, target.launch(&spec))
                         .await?;
+                if let Some(warning) = unverified {
+                    tracing::warn!(host = target.host(), "{warning}");
+                    launched.detail = Some(with_warning(launched.detail.take(), &warning));
+                }
                 Ok(ServiceCreateOutput::Deploy(launched))
             }
             ServiceCreateAction::Backup => Ok(ServiceCreateOutput::Backup(BackupOutput {
@@ -855,27 +907,45 @@ mod tests {
         })
     }
 
+    fn member(host: &str, aliases: &[&str], is_local: bool) -> MemberNames {
+        MemberNames {
+            host: host.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            is_local,
+        }
+    }
+
     #[test]
-    fn names_member_matches_short_fqdn_alias_and_local_spellings() {
-        assert!(names_member("baldur", "baldur", &[], false));
-        assert!(names_member("Baldur.lan.", "baldur", &[], false));
-        assert!(names_member("baldur", "baldur.lan", &[], false));
-        assert!(names_member(
-            "media",
-            "baldur",
-            &["media.example.com"],
-            false
-        ));
-        assert!(names_member("localhost", "baldur", &[], true));
-        assert!(names_member("127.0.0.1", "baldur", &[], true));
-        assert!(!names_member("localhost", "baldur", &[], false));
-        assert!(!names_member(
-            "freyr",
-            "baldur",
-            &["", "media.example.com"],
-            false
-        ));
-        assert!(!names_member("10.0.0.15", "10.0.0.16", &[], false));
+    fn resolve_member_prefers_exact_names_and_refuses_ambiguity() {
+        let fleet = [
+            member("baldur.lan", &["media.example.com"], false),
+            member("baldur", &[], false),
+            member("freyr", &[], true),
+        ];
+        assert_eq!(resolve_member("Baldur.", &fleet).unwrap(), Some(1));
+        assert_eq!(resolve_member("baldur.lan", &fleet).unwrap(), Some(0));
+        assert_eq!(resolve_member("media", &fleet).unwrap(), Some(0));
+        assert_eq!(resolve_member("localhost", &fleet).unwrap(), Some(2));
+        assert_eq!(resolve_member("freyr.lan", &fleet).unwrap(), Some(2));
+        assert_eq!(resolve_member("loki", &fleet).unwrap(), None);
+        let twins = [
+            member("baldur.a.lan", &[], false),
+            member("baldur.b.lan", &[], false),
+        ];
+        assert!(resolve_member("baldur", &twins).is_err());
+        assert_eq!(
+            resolve_member("10.0.0.15", &[member("10.0.0.16", &[], false)]).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unverified_bind_warning_reaches_the_deploy_detail() {
+        assert_eq!(with_warning(None, "w"), "warning: w");
+        assert_eq!(
+            with_warning(Some("started".into()), "w"),
+            "started; warning: w"
+        );
     }
 
     #[test]
