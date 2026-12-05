@@ -2772,6 +2772,46 @@ mod loader_tests {
     }
 
     #[test]
+    fn media_facets_sharing_a_name_unload_together_and_spare_other_plugins() {
+        use plugin_toolkit::media::{MediaType, backend};
+        let media = |name: &str, kind: &str| BackendDef {
+            kind: kind.into(),
+            ..def("media", name)
+        };
+        let other =
+            register_backends_with("media-other", &[media("media-other", "audiobooks")], |_| {
+                noop_invoke()
+            })
+            .expect("registers");
+        let two = register_backends_with(
+            "media-two",
+            &[
+                media("media-two", "audiobooks"),
+                media("media-two", "podcasts"),
+            ],
+            |_| noop_invoke(),
+        )
+        .expect("both facets register");
+        assert!(backend("media-two", MediaType::Audiobooks).is_some());
+        assert!(backend("media-two", MediaType::Podcasts).is_some());
+
+        rollback_domain_backends("media-two", &two);
+        assert!(backend("media-two", MediaType::Audiobooks).is_none());
+        assert!(backend("media-two", MediaType::Podcasts).is_none());
+        assert!(backend("media-other", MediaType::Audiobooks).is_some());
+
+        let err = register_backends_with(
+            "media-two",
+            &[media("media-two", "audiobooks"), media("media-two", "nope")],
+            |_| noop_invoke(),
+        );
+        assert!(err.is_err());
+        assert!(backend("media-two", MediaType::Audiobooks).is_none());
+        assert!(backend("media-other", MediaType::Audiobooks).is_some());
+        rollback_domain_backends("media-other", &other);
+    }
+
+    #[test]
     fn own_name_registration_works_and_unload_spares_other_plugins() {
         let b = register_backends_with("owner-own-b", &[def("host_facts", "owner-own-b")], |_| {
             noop_invoke()
