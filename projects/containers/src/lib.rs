@@ -606,8 +606,9 @@ pub enum PublishExposure {
     Wildcard,
     /// The runtime reported no bind address, so the exposure is unconfirmed.
     BindUnknown,
-    /// Bound to an address the host no longer has.
-    StaleBind,
+    /// Bound to an address outside the host's autodetected set: a removed
+    /// interface, or one autodetect skips (container bridge, overlay).
+    AddressUnknown,
 }
 
 /// One container port that is, or may be, published on every host interface.
@@ -638,8 +639,8 @@ pub struct ContainerPublishAuditOutput {
     pub wildcard_count: usize,
     /// Ports whose bind address the runtime did not report.
     pub bind_unknown_count: usize,
-    /// Ports bound to an address that is not a current address of the host.
-    pub stale_bind_count: usize,
+    /// Ports bound to an address outside the host's autodetected set.
+    pub address_unknown_count: usize,
     /// Containers inspected across every system that answered.
     pub containers_checked: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -653,7 +654,7 @@ pub struct ContainerPublishAuditOutput {
 }
 
 /// How `host_ip` is exposed on a host whose current addresses are `current`.
-/// An empty `current` means the addresses are unknown, so staleness is not
+/// An empty `current` means the addresses are unknown, so membership is not
 /// judged.
 fn exposure(host_ip: Option<&str>, current: &[std::net::IpAddr]) -> Option<PublishExposure> {
     let ip = host_ip.map(str::trim).filter(|ip| !ip.is_empty());
@@ -668,10 +669,10 @@ fn exposure(host_ip: Option<&str>, current: &[std::net::IpAddr]) -> Option<Publi
         .parse::<std::net::IpAddr>()
         .ok()?
         .to_canonical();
-    let stale = !parsed.is_loopback()
+    let unlisted = !parsed.is_loopback()
         && !current.is_empty()
         && !current.iter().any(|c| c.to_canonical() == parsed);
-    stale.then_some(PublishExposure::StaleBind)
+    unlisted.then_some(PublishExposure::AddressUnknown)
 }
 
 /// Every flagged port of `containers`, each judged against the addresses of
@@ -723,10 +724,10 @@ async fn container_publish_audit(
     let fleet = gather_every_system(&ContainersListArgs::default(), ctx).await?;
     let findings = exposed_publishes(&fleet.rows, &fleet.row_systems, &fleet.host_addresses);
     let count = |kind| findings.iter().filter(|f| f.exposure == kind).count();
-    let (wildcard_count, bind_unknown_count, stale_bind_count) = (
+    let (wildcard_count, bind_unknown_count, address_unknown_count) = (
         count(PublishExposure::Wildcard),
         count(PublishExposure::BindUnknown),
-        count(PublishExposure::StaleBind),
+        count(PublishExposure::AddressUnknown),
     );
     let page = contract::paging::Page::from_slice(
         findings,
@@ -738,7 +739,7 @@ async fn container_publish_audit(
     Ok(ContainerPublishAuditOutput {
         wildcard_count,
         bind_unknown_count,
-        stale_bind_count,
+        address_unknown_count,
         findings: page.items,
         next_cursor: page.next_cursor,
         containers_checked: fleet.rows.len(),
@@ -1140,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn publish_audit_flags_binds_on_addresses_the_host_no_longer_has() {
+    fn publish_audit_flags_binds_outside_the_hosts_known_addresses_as_unknown() {
         let rows = [published(&[
             ("10.0.0.15", 1),
             ("10.0.0.99", 2),
@@ -1155,7 +1156,11 @@ mod tests {
                 .iter()
                 .map(|f| (f.host_port, f.exposure))
                 .collect();
-        assert_eq!(flagged, vec![(2, super::PublishExposure::StaleBind)]);
+        assert_eq!(flagged, vec![(2, super::PublishExposure::AddressUnknown)]);
+        assert_eq!(
+            serde_json::to_value(super::PublishExposure::AddressUnknown).unwrap(),
+            "addressUnknown"
+        );
         assert!(super::exposed_publishes(&rows, &systems, &Default::default()).is_empty());
     }
 
