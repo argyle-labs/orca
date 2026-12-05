@@ -489,8 +489,11 @@ struct Fleet {
     system_errors: Vec<String>,
     /// True when some system's answer was capped.
     truncated: bool,
-    /// Each row host's current addresses from the mesh cache. Absent or empty
-    /// when the cache knows none.
+    /// The id of the system that reported each row, parallel to `rows`; empty
+    /// for this system.
+    row_systems: Vec<String>,
+    /// Each system's current addresses from the mesh cache, by system id.
+    /// Absent or empty when the cache knows none.
     host_addresses: std::collections::HashMap<String, Vec<std::net::IpAddr>>,
 }
 
@@ -520,12 +523,13 @@ async fn gather_within(
     ctx: &contract::ToolCtx,
     deadline: std::time::Duration,
 ) -> anyhow::Result<Fleet> {
-    let (runtimes, mut rows, adapter_errors) = collect_locally(args).await?;
+    let (runtimes, local_rows, adapter_errors) = collect_locally(args).await?;
     let mut host_addresses = std::collections::HashMap::new();
-    let local = cached_addresses(ctx, None).await;
-    for row in &rows {
-        host_addresses.insert(row.host.clone(), local.clone());
-    }
+    host_addresses.insert(String::new(), cached_addresses(ctx, None).await);
+    let mut tagged: Vec<(String, Container)> = local_rows
+        .into_iter()
+        .map(|row| (String::new(), row))
+        .collect();
     let systems = owner::all_systems(ctx).await;
     let permits = Arc::new(tokio::sync::Semaphore::new(FAN_OUT_CONCURRENCY));
     let mut set = tokio::task::JoinSet::new();
@@ -539,7 +543,8 @@ async fn gather_within(
                 .map_err(|e| format!("{name}: {e}"))?;
             let answer = async {
                 let got = owner::list_on(&id, &ctx).await?;
-                Ok::<_, anyhow::Error>((got, cached_addresses(&ctx, Some(&id)).await))
+                let addresses = cached_addresses(&ctx, Some(&id)).await;
+                Ok::<_, anyhow::Error>((id.clone(), got, addresses))
             };
             tokio::time::timeout(deadline, answer)
                 .await
@@ -557,25 +562,25 @@ async fn gather_within(
     let mut truncated = false;
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok(Ok((mut got, addresses))) => {
+            Ok(Ok((id, got, addresses))) => {
                 truncated |= got.truncated;
-                for row in &got.rows {
-                    host_addresses.insert(row.host.clone(), addresses.clone());
-                }
-                rows.append(&mut got.rows);
+                tagged.extend(got.rows.into_iter().map(|row| (id.clone(), row)));
+                host_addresses.insert(id, addresses);
             }
             Ok(Err(why)) => system_errors.push(why),
             Err(e) => system_errors.push(format!("fan-out task failed: {e}")),
         }
     }
     system_errors.sort();
-    rows.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.name.cmp(&b.name)));
+    tagged.sort_by(|(_, a), (_, b)| a.host.cmp(&b.host).then_with(|| a.name.cmp(&b.name)));
+    let (row_systems, rows) = tagged.into_iter().unzip();
     Ok(Fleet {
         runtimes,
         rows,
         adapter_errors,
         system_errors,
         truncated,
+        row_systems,
         host_addresses,
     })
 }
@@ -669,15 +674,19 @@ fn exposure(host_ip: Option<&str>, current: &[std::net::IpAddr]) -> Option<Publi
     stale.then_some(PublishExposure::StaleBind)
 }
 
+/// Every flagged port of `containers`, each judged against the addresses of
+/// the system that reported it (`row_systems`, parallel to `containers`).
 fn exposed_publishes(
     containers: &[Container],
+    row_systems: &[String],
     host_addresses: &std::collections::HashMap<String, Vec<std::net::IpAddr>>,
 ) -> Vec<PublishFinding> {
     containers
         .iter()
-        .flat_map(|c| {
+        .zip(row_systems)
+        .flat_map(|(c, system)| {
             let current = host_addresses
-                .get(&c.host)
+                .get(system)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             c.ports.iter().filter_map(move |p| {
@@ -712,7 +721,7 @@ async fn container_publish_audit(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainerPublishAuditOutput> {
     let fleet = gather_every_system(&ContainersListArgs::default(), ctx).await?;
-    let findings = exposed_publishes(&fleet.rows, &fleet.host_addresses);
+    let findings = exposed_publishes(&fleet.rows, &fleet.row_systems, &fleet.host_addresses);
     let count = |kind| findings.iter().filter(|f| f.exposure == kind).count();
     let (wildcard_count, bind_unknown_count, stale_bind_count) = (
         count(PublishExposure::Wildcard),
@@ -1116,7 +1125,7 @@ mod tests {
             ("127.0.0.1", 5),
         ])];
         let flagged: Vec<(u16, super::PublishExposure)> =
-            super::exposed_publishes(&rows, &Default::default())
+            super::exposed_publishes(&rows, &["".to_string()], &Default::default())
                 .iter()
                 .map(|f| (f.host_port, f.exposure))
                 .collect();
@@ -1138,14 +1147,35 @@ mod tests {
             ("127.0.0.1", 3),
             ("::ffff:10.0.0.15", 4),
         ])];
+        let systems = ["peer-a".to_string()];
         let current: std::collections::HashMap<String, Vec<std::net::IpAddr>> =
-            [("baldur".to_string(), vec!["10.0.0.15".parse().unwrap()])].into();
-        let flagged: Vec<(u16, super::PublishExposure)> = super::exposed_publishes(&rows, &current)
-            .iter()
-            .map(|f| (f.host_port, f.exposure))
-            .collect();
+            [("peer-a".to_string(), vec!["10.0.0.15".parse().unwrap()])].into();
+        let flagged: Vec<(u16, super::PublishExposure)> =
+            super::exposed_publishes(&rows, &systems, &current)
+                .iter()
+                .map(|f| (f.host_port, f.exposure))
+                .collect();
         assert_eq!(flagged, vec![(2, super::PublishExposure::StaleBind)]);
-        assert!(super::exposed_publishes(&rows, &Default::default()).is_empty());
+        assert!(super::exposed_publishes(&rows, &systems, &Default::default()).is_empty());
+    }
+
+    #[test]
+    fn publish_audit_judges_each_row_by_its_system_not_its_reported_host() {
+        let rows = [
+            published(&[("10.0.0.15", 1)]),
+            published(&[("10.0.0.15", 2)]),
+        ];
+        let systems = ["peer-a".to_string(), "peer-b".to_string()];
+        let current: std::collections::HashMap<String, Vec<std::net::IpAddr>> = [
+            ("peer-a".to_string(), vec!["10.0.0.15".parse().unwrap()]),
+            ("peer-b".to_string(), vec!["10.0.0.16".parse().unwrap()]),
+        ]
+        .into();
+        let flagged: Vec<u16> = super::exposed_publishes(&rows, &systems, &current)
+            .iter()
+            .map(|f| f.host_port)
+            .collect();
+        assert_eq!(flagged, vec![2]);
     }
 
     struct Silent;
