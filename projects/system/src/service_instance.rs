@@ -290,7 +290,7 @@ fn loopback_upstreams(views: &[ServiceInstanceView]) -> Vec<LoopbackUpstream> {
 
 /// Report the routes of orca-deployed service instances that point at
 /// loopback. Read-only: it changes no route and no workload.
-#[orca_tool(domain = "service.instance", verb = "audit", role = "read")]
+#[orca_tool(domain = "service.instance", verb = "audit", role = "any")]
 async fn service_instance_audit(
     _args: ServiceInstanceAuditArgs,
     _ctx: &contract::ToolCtx,

@@ -79,13 +79,16 @@ fn publish_audit_is_an_ungated_read() {
     assert_eq!(dispatch::required_role(tool), Some("read"));
 }
 
-/// The loopback-upstream audit only reads instance routes.
+/// The loopback-upstream audit reads the same instance routes as
+/// `service.instance.list` and `detail`, so it requires the same role.
 #[test]
 fn service_instance_audit_is_an_ungated_read() {
     let tool = "service.instance.audit";
     assert!(!dispatch::execute_gated_names().contains(&tool));
     assert!(!dispatch::data_mutation_names().contains(&tool));
-    assert_eq!(dispatch::required_role(tool), Some("read"));
+    for peer in ["service.instance.list", "service.instance.detail"] {
+        assert_eq!(dispatch::required_role(tool), dispatch::required_role(peer));
+    }
 }
 
 /// Crontabs routinely carry secrets, so even reading one is admin-only, and
