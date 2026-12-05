@@ -297,7 +297,7 @@ const KEY_TAILSCALE_V4: &str = "tailscale_v4";
 const KEY_TAILSCALE_V6: &str = "tailscale_v6";
 
 const SOURCE_MANUAL: &str = "manual";
-const SOURCE_AUTODETECT: &str = "autodetect";
+use db::host_addressing::SOURCE_AUTODETECT;
 
 /// Names commonly applied to virtual/container interfaces we want to skip
 /// when picking LAN addresses. Substring match.

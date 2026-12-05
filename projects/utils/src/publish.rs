@@ -60,7 +60,19 @@ impl Routes {
         specs
             .iter()
             .enumerate()
-            .map(|(i, spec)| self.bind_publish(spec, i == 0, host_addresses))
+            .map(|(i, spec)| self.bind_publish(spec, i == 0, Some(host_addresses)))
+            .collect()
+    }
+
+    /// [`Self::bind_publishes`] for a known target host whose addresses the
+    /// mesh cache does not hold. Only this set's explicit `lan_v4`/`lan_v6`
+    /// route IP may bind, unverified; a spec naming any non-loopback address,
+    /// or no route IP at all, is [`PublishError::HostAddressesUnknown`].
+    pub fn bind_publishes_unverified(&self, specs: &[String]) -> Result<Vec<String>, PublishError> {
+        specs
+            .iter()
+            .enumerate()
+            .map(|(i, spec)| self.bind_publish(spec, i == 0, None))
             .collect()
     }
 
@@ -68,10 +80,23 @@ impl Routes {
         &self,
         spec: &str,
         primary: bool,
-        host_addresses: &Routes,
+        host_addresses: Option<&Routes>,
     ) -> Result<String, PublishError> {
-        let own = addresses(host_addresses);
         let parts = parse_publish(spec)?;
+        let Some(host_addresses) = host_addresses else {
+            if let Some(ip) = parts.ip {
+                check_publish(spec)?;
+                if !ip.to_canonical().is_loopback() {
+                    return Err(PublishError::HostAddressesUnknown);
+                }
+                return Ok(spec.trim().to_string());
+            }
+            self.explicit_lan_ip()
+                .ok_or(PublishError::HostAddressesUnknown)?;
+            let (ip, route_port) = self.lan_bind(&Routes::new())?;
+            return Ok(bound_spec(ip, route_port, primary, &parts));
+        };
+        let own = addresses(host_addresses);
         let owned = |ip: IpAddr| {
             let ip = ip.to_canonical();
             (ip.is_loopback() || own.contains(&ip))
@@ -85,14 +110,14 @@ impl Routes {
         }
         let (ip, route_port) = self.lan_bind(host_addresses)?;
         owned(ip)?;
-        let pinned = route_port
-            .filter(|_| primary && parts.container.width() == 0)
-            .map(PortSpan::single);
-        Ok(format!(
-            "{}{}",
-            publish_spec_for(ip, pinned.or(parts.host), parts.container),
-            parts.protocol
-        ))
+        Ok(bound_spec(ip, route_port, primary, &parts))
+    }
+
+    /// The IP a `lan_v4` (else `lan_v6`) route names, when it names one.
+    fn explicit_lan_ip(&self) -> Option<IpAddr> {
+        self.find_kind("lan_v4")
+            .or_else(|| self.find_kind("lan_v6"))
+            .and_then(|r| r.value.trim_matches(['[', ']']).parse().ok())
     }
 
     /// The loopback-only publish spec, for a service that is reached solely
@@ -172,6 +197,12 @@ pub enum PublishError {
     OverlayNotRequested(IpAddr),
     #[error("refusing to publish on `{0}`: an overlay scope needs a CGNAT or Tailscale address")]
     NotOverlay(IpAddr),
+    #[error(
+        "the mesh address cache holds no addresses for the target host, so no bind \
+         address can be chosen; run `host.refresh` on that host, or pass \
+         `--route lan_v4:<scheme>://<ip>:<port>`"
+    )]
+    HostAddressesUnknown,
     #[error("refusing to publish on `{0}`: it is not an address of the target host")]
     NotOwnAddress(IpAddr),
     #[error("`{0}` is not a publish spec (`[ip:]host_port:container_port[/proto]`)")]
@@ -355,6 +386,17 @@ pub fn is_wildcard_bind(host_ip: &str) -> bool {
         .is_ok_and(|ip| ip.to_canonical().is_unspecified())
 }
 
+fn bound_spec(ip: IpAddr, route_port: Option<u16>, primary: bool, parts: &PublishParts) -> String {
+    let pinned = route_port
+        .filter(|_| primary && parts.container.width() == 0)
+        .map(PortSpan::single);
+    format!(
+        "{}{}",
+        publish_spec_for(ip, pinned.or(parts.host), parts.container),
+        parts.protocol
+    )
+}
+
 fn publish_spec_for(ip: IpAddr, host: Option<PortSpan>, container: PortSpan) -> String {
     let host = host.map(|h| h.to_string()).unwrap_or_default();
     match ip {
@@ -512,7 +554,7 @@ mod tests {
         let routes = lan("lan_v4", "10.0.0.15", None);
         assert_eq!(
             routes
-                .bind_publish("6881-6889:6881-6889/udp", true, &routes)
+                .bind_publish("6881-6889:6881-6889/udp", true, Some(&routes))
                 .unwrap(),
             "10.0.0.15:6881-6889:6881-6889/udp"
         );
@@ -653,6 +695,43 @@ mod tests {
         assert!(err.to_string().contains("--route lan_v4:"), "{err}");
         let err = by_name.bind_publishes(&specs, &Routes::new()).unwrap_err();
         assert!(err.to_string().contains("--route lan_v4:"), "{err}");
+    }
+
+    #[test]
+    fn an_uncached_member_binds_only_its_explicit_route_ip_unverified() {
+        let specs = |s: &str| vec![s.to_string()];
+        let routes = lan("lan_v4", "10.0.0.15", Some(18096));
+        assert_eq!(
+            routes.bind_publishes_unverified(&specs("8096")).unwrap(),
+            specs("10.0.0.15:18096:8096")
+        );
+        assert_eq!(
+            routes
+                .bind_publishes_unverified(&specs("127.0.0.1:80:80"))
+                .unwrap(),
+            specs("127.0.0.1:80:80")
+        );
+        assert_eq!(
+            routes.bind_publishes_unverified(&specs("10.0.0.16:80:80")),
+            Err(PublishError::HostAddressesUnknown)
+        );
+        assert_eq!(
+            routes.bind_publishes_unverified(&specs("10.0.0.15:80:80")),
+            Err(PublishError::HostAddressesUnknown)
+        );
+        let err = lan("lan_v4", "jellyfin.lan", None)
+            .bind_publishes_unverified(&specs("80:80"))
+            .unwrap_err();
+        assert_eq!(err, PublishError::HostAddressesUnknown);
+        assert!(err.to_string().contains("host.refresh"), "{err}");
+        assert_eq!(
+            lan("lan_v4", "8.8.8.8", None).bind_publishes_unverified(&specs("80:80")),
+            Err(PublishError::NotPrivate("8.8.8.8".parse().unwrap()))
+        );
+        assert_eq!(
+            routes.bind_publishes_unverified(&specs("0.0.0.0:80:80")),
+            Err(PublishError::Wildcard("0.0.0.0".parse().unwrap()))
+        );
     }
 
     #[test]

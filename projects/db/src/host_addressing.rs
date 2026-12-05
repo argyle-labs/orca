@@ -34,6 +34,20 @@ impl From<&HostAddressingRow> for Route {
 
 pub use utils::route::{Route, Routes};
 
+/// The source of rows read from the host's own interfaces.
+pub const SOURCE_AUTODETECT: &str = "autodetect";
+
+/// The rows of `routes` the host reported from its own interfaces. Manual
+/// and proxy-learned rows are never pruned, so they cannot prove a host still
+/// holds an address.
+pub fn autodetected(routes: &Routes) -> Routes {
+    routes
+        .iter()
+        .filter(|r| r.source.as_deref() == Some(SOURCE_AUTODETECT))
+        .cloned()
+        .collect()
+}
+
 use utils::time::now_secs_since_epoch as now_secs;
 
 pub fn upsert_host_addressing(
@@ -176,6 +190,24 @@ pub fn list_peer_addresses(conn: &Connection, peer_id: &str) -> Result<Routes> {
 mod tests {
     use super::*;
     use crate::testing::test_conn;
+
+    #[test]
+    fn only_autodetected_rows_prove_address_ownership() {
+        let conn = test_conn();
+        upsert_host_addressing(&conn, "lan_v4", "10.0.0.5", SOURCE_AUTODETECT).unwrap();
+        upsert_host_addressing(&conn, "lan_v4", "10.0.0.9", "manual").unwrap();
+        upsert_host_addressing(&conn, "lan_v4", "10.0.0.7", "caddy:x").unwrap();
+        let routes: Routes = list_host_addressing(&conn)
+            .unwrap()
+            .iter()
+            .map(Route::from)
+            .collect();
+        let owned: Vec<String> = autodetected(&routes)
+            .iter()
+            .map(|r| r.value.clone())
+            .collect();
+        assert_eq!(owned, vec!["10.0.0.5".to_string()]);
+    }
 
     #[test]
     fn host_addressing_roundtrip() {

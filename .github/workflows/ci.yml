@@ -4,6 +4,8 @@ name: CI
 # here. CI runs on Gitea, on our self-hosted act_runner.
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       force:

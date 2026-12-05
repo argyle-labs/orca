@@ -1274,6 +1274,16 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_refusal_keeps_its_kind_and_only_its_message_across_the_wire() {
+        let e = anyhow::Error::from(contract::OrcaError::forbidden("requires role admin"))
+            .context("dispatch mesh-relayed tool 'container.list'");
+        let back = crate::mesh::peer_error("10.0.0.1", exec_error_object(&e));
+        let oe = back.downcast_ref::<contract::OrcaError>().unwrap();
+        assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+        assert_eq!(oe.message, "requires role admin");
+    }
+
+    #[test]
     fn a_classified_relayed_tool_failure_reaches_the_caller() {
         let e = relayed_tool_error(
             "container.exec",

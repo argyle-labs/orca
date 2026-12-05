@@ -214,32 +214,97 @@ pub struct ServiceCreateArgs {
     /// Absent = the single target matching `--host` + `--runtime`.
     #[arg(long)]
     pub target_id: Option<utils::id::Id>,
+    /// `deploy`: also publish every port on `127.0.0.1`, for same-host clients
+    /// such as a reverse proxy whose upstream is loopback.
+    #[arg(long)]
+    pub loopback_publish: bool,
 }
 
-/// `host`'s own addresses as the mesh cache knows them: this system's
-/// `host_addressing` rows, or a peer's `mesh_peer_addresses` rows. Empty when
-/// `host` is not a mesh member.
-fn host_addresses(host: &str) -> anyhow::Result<Routes> {
-    let Some(member) = crate::mesh::fleet_update::fleet_targets()?
-        .into_iter()
-        .find(|t| same_host(&t.host, host))
-    else {
-        return Ok(Routes::new());
-    };
+/// A mesh member as `--host` may name it.
+struct MemberNames {
+    host: String,
+    aliases: Vec<String>,
+    is_local: bool,
+}
+
+/// The autodetected interface addresses the mesh cache holds for the member
+/// `host` names, or `None` when no member answers to it.
+fn host_addresses(host: &str) -> anyhow::Result<Option<Routes>> {
+    let members = crate::mesh::fleet_update::fleet_targets()?;
     db::pool::with_pooled_or_open(|conn| {
-        if member.is_local {
-            Ok(db::host_addressing::list_host_addressing(conn)?
-                .into_iter()
-                .map(|r| Route::learned(r.kind, r.value, r.source, r.last_seen_at))
-                .collect())
-        } else {
-            db::host_addressing::list_peer_addresses(conn, &member.peer_id)
+        let mut names = Vec::with_capacity(members.len());
+        let mut routes = Vec::with_capacity(members.len());
+        for member in &members {
+            let rows: Routes = if member.is_local {
+                db::host_addressing::list_host_addressing(conn)?
+                    .iter()
+                    .map(Route::from)
+                    .collect()
+            } else {
+                db::host_addressing::list_peer_addresses(conn, &member.peer_id)?
+            };
+            names.push(MemberNames {
+                host: member.host.clone(),
+                aliases: rows
+                    .iter()
+                    .filter(|r| r.kind == "fqdn" || r.kind == "display_name")
+                    .map(|r| r.value.clone())
+                    .collect(),
+                is_local: member.is_local,
+            });
+            routes.push(rows);
         }
+        Ok(resolve_member(host, &names)?.map(|i| db::host_addressing::autodetected(&routes[i])))
     })
+}
+
+/// The index of the member `host` names. An exact normalised name (or a
+/// local-target spelling for this system) wins; a short name or alias counts
+/// only when exactly one member answers to it. Several matches is an error.
+fn resolve_member(host: &str, members: &[MemberNames]) -> anyhow::Result<Option<usize>> {
+    let wanted = deploy_target::normalize_host(host);
+    let local_spelling = matches!(
+        wanted.as_str(),
+        "" | "local" | "localhost" | "127.0.0.1" | "::1"
+    );
+    let exact = |m: &MemberNames| {
+        (m.is_local && local_spelling) || deploy_target::normalize_host(&m.host) == wanted
+    };
+    let short = |name: &str| {
+        let name = deploy_target::normalize_host(name);
+        match name.parse::<std::net::IpAddr>() {
+            Ok(_) => name,
+            Err(_) => name.split('.').next().unwrap_or_default().to_string(),
+        }
+    };
+    let loose = |m: &MemberNames| {
+        std::iter::once(&m.host)
+            .chain(&m.aliases)
+            .any(|name| !name.trim().is_empty() && short(name) == short(&wanted))
+    };
+    for matches in [&exact as &dyn Fn(&MemberNames) -> bool, &loose] {
+        let found: Vec<usize> = (0..members.len())
+            .filter(|&i| matches(&members[i]))
+            .collect();
+        match found.as_slice() {
+            [] => continue,
+            [only] => return Ok(Some(*only)),
+            _ => anyhow::bail!("host `{host}` names more than one mesh member; use its exact name"),
+        }
+    }
+    Ok(None)
 }
 
 fn same_host(a: &str, b: &str) -> bool {
     deploy_target::normalize_host(a) == deploy_target::normalize_host(b)
+}
+
+/// `detail` with `warning` appended.
+fn with_warning(detail: Option<String>, warning: &str) -> String {
+    match detail.filter(|d| !d.trim().is_empty()) {
+        Some(d) => format!("{d}; warning: {warning}"),
+        None => format!("warning: {warning}"),
+    }
 }
 
 fn select_deploy_target(
@@ -339,6 +404,7 @@ async fn service_create(
                 let runtime = parse_runtime(&runtime_str)?;
                 let reach = ep.reach()?;
                 let mut spec = backend.workload_spec(runtime, &ep.instance, &reach).await?;
+                spec.loopback_publish |= args.loopback_publish;
 
                 let target = select_deploy_target(
                     deploy_target::entries(),
@@ -346,16 +412,38 @@ async fn service_create(
                     &ep.host,
                     runtime,
                 )?;
-                spec.ports = reach.bind_publishes(&spec.ports, &host_addresses(target.host())?)?;
+                let unverified = match host_addresses(target.host())? {
+                    None => anyhow::bail!(
+                        "deploy target host `{}` matches no mesh member, so its addresses \
+                         cannot be checked",
+                        target.host()
+                    ),
+                    Some(own) if own.is_empty() => {
+                        spec.ports = reach.bind_publishes_unverified(&spec.ports)?;
+                        Some(format!(
+                            "the mesh address cache holds no addresses for `{}`; the LAN route \
+                             address was bound unverified (run `host.refresh` on it)",
+                            target.host()
+                        ))
+                    }
+                    Some(own) => {
+                        spec.ports = reach.bind_publishes(&spec.ports, &own)?;
+                        None
+                    }
+                };
                 if spec.loopback_publish {
                     let twins = utils::publish::loopback_twins(&spec.ports)?;
                     spec.ports.extend(twins);
                 }
                 spec.validate_for_target(&target.data_roots())?;
                 let key = deploy_target::target_key(&target.id());
-                let launched =
+                let mut launched =
                     utils::invocation_scope::targeting("deploy_target", &key, target.launch(&spec))
                         .await?;
+                if let Some(warning) = unverified {
+                    tracing::warn!(host = target.host(), "{warning}");
+                    launched.detail = Some(with_warning(launched.detail.take(), &warning));
+                }
                 Ok(ServiceCreateOutput::Deploy(launched))
             }
             ServiceCreateAction::Backup => Ok(ServiceCreateOutput::Backup(BackupOutput {
@@ -819,6 +907,47 @@ mod tests {
         })
     }
 
+    fn member(host: &str, aliases: &[&str], is_local: bool) -> MemberNames {
+        MemberNames {
+            host: host.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            is_local,
+        }
+    }
+
+    #[test]
+    fn resolve_member_prefers_exact_names_and_refuses_ambiguity() {
+        let fleet = [
+            member("baldur.lan", &["media.example.com"], false),
+            member("baldur", &[], false),
+            member("freyr", &[], true),
+        ];
+        assert_eq!(resolve_member("Baldur.", &fleet).unwrap(), Some(1));
+        assert_eq!(resolve_member("baldur.lan", &fleet).unwrap(), Some(0));
+        assert_eq!(resolve_member("media", &fleet).unwrap(), Some(0));
+        assert_eq!(resolve_member("localhost", &fleet).unwrap(), Some(2));
+        assert_eq!(resolve_member("freyr.lan", &fleet).unwrap(), Some(2));
+        assert_eq!(resolve_member("loki", &fleet).unwrap(), None);
+        let twins = [
+            member("baldur.a.lan", &[], false),
+            member("baldur.b.lan", &[], false),
+        ];
+        assert!(resolve_member("baldur", &twins).is_err());
+        assert_eq!(
+            resolve_member("10.0.0.15", &[member("10.0.0.16", &[], false)]).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unverified_bind_warning_reaches_the_deploy_detail() {
+        assert_eq!(with_warning(None, "w"), "warning: w");
+        assert_eq!(
+            with_warning(Some("started".into()), "w"),
+            "started; warning: w"
+        );
+    }
+
     #[test]
     fn deploy_list_scrubs_endpoint_credentials() {
         let t: Arc<dyn DeployTarget> = Arc::new(FakeTarget {
@@ -1059,6 +1188,16 @@ mod tests {
             serde_json::from_str(r#"{"endpoint":{"service":"svc","instance":"i"}}"#).unwrap();
         assert!(args.action.is_none());
         assert_eq!(args.endpoint.service, "svc");
+        assert!(!args.loopback_publish);
+    }
+
+    #[test]
+    fn create_args_take_an_explicit_loopback_publish_opt_in() {
+        let args: ServiceCreateArgs = serde_json::from_str(
+            r#"{"endpoint":{"service":"svc","instance":"i"},"loopbackPublish":true}"#,
+        )
+        .unwrap();
+        assert!(args.loopback_publish);
     }
 
     #[test]
@@ -1249,6 +1388,7 @@ mod tests {
             action: None,
             endpoint: sample_args(),
             target_id: None,
+            loopback_publish: false,
         };
         // ServiceCreateOutput is not Debug, so unwrap the error via a match.
         let err = match rt().block_on(service_create(args, &test_ctx())) {
@@ -1269,6 +1409,7 @@ mod tests {
             action: Some(ServiceCreateAction::Backup),
             endpoint: sample_args(),
             target_id: None,
+            loopback_publish: false,
         };
         let err = match rt().block_on(service_create(args, &test_ctx())) {
             Ok(_) => panic!("expected an error for an unregistered backend"),
@@ -1495,6 +1636,7 @@ mod tests {
             action: Some(ServiceCreateAction::Backup),
             endpoint: args_for("lc-backup"),
             target_id: None,
+            loopback_publish: false,
         };
         let out = rt().block_on(service_create(args, &test_ctx())).unwrap();
         match out {
@@ -1517,6 +1659,7 @@ mod tests {
             action: Some(ServiceCreateAction::Deploy),
             endpoint: ep,
             target_id: None,
+            loopback_publish: false,
         };
         let err = match rt().block_on(service_create(args, &test_ctx())) {
             Ok(_) => panic!("expected error when runtime is absent for deploy"),
@@ -1538,6 +1681,7 @@ mod tests {
             action: Some(ServiceCreateAction::Deploy),
             endpoint: args_for("lc-notarget"),
             target_id: None,
+            loopback_publish: false,
         };
         let err = match rt().block_on(service_create(args, &test_ctx())) {
             Ok(_) => panic!("expected error when no deploy target exists"),

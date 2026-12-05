@@ -1501,19 +1501,16 @@ impl contract::RemoteExec for MeshRemoteExec {
     }
 
     async fn host_addresses(&self, peer: Option<&str>) -> anyhow::Result<Vec<std::net::IpAddr>> {
-        let values: Vec<String> = db::pool::with_pooled_or_open(|conn| match peer {
+        let routes = db::pool::with_pooled_or_open(|conn| match peer {
             None => Ok(db::host_addressing::list_host_addressing(conn)?
-                .into_iter()
-                .map(|r| r.value)
+                .iter()
+                .map(db::host_addressing::Route::from)
                 .collect()),
-            Some(id) => Ok(db::host_addressing::list_peer_addresses(conn, id)?
-                .into_iter()
-                .map(|r| r.value)
-                .collect()),
+            Some(id) => db::host_addressing::list_peer_addresses(conn, id),
         })?;
-        Ok(values
+        Ok(db::host_addressing::autodetected(&routes)
             .iter()
-            .filter_map(|v| v.trim_matches(['[', ']']).parse().ok())
+            .filter_map(|r| r.value.trim_matches(['[', ']']).parse().ok())
             .collect())
     }
 
