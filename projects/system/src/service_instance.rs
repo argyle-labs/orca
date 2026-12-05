@@ -230,8 +230,9 @@ async fn service_instance_delete(
 #[serde(rename_all = "camelCase", default)]
 pub struct ServiceInstanceAuditArgs {}
 
-/// A route of an orca-deployed instance that reaches it over loopback. Its
-/// workload needs `loopbackPublish`, since core binds publishes to the LAN.
+/// A route of an orca-deployed instance that reaches it over loopback. Core
+/// binds publishes to the LAN, so its workload must be redeployed with
+/// `fix`.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LoopbackUpstream {
@@ -241,6 +242,16 @@ pub struct LoopbackUpstream {
     pub route_value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_port: Option<u16>,
+    pub fix: String,
+}
+
+/// The redeploy that adds a loopback publish for `instance`.
+fn loopback_fix(instance: &str, host: &str) -> String {
+    let (service, name) = split_key(instance).unwrap_or((instance, ""));
+    format!(
+        "service.create --action deploy --service {service} --instance {name} --host {host} \
+         --loopback-publish"
+    )
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Default)]
@@ -271,6 +282,7 @@ fn loopback_upstreams(views: &[ServiceInstanceView]) -> Vec<LoopbackUpstream> {
                     route_kind: r.kind.clone(),
                     route_value: r.value.clone(),
                     route_port: r.port,
+                    fix: loopback_fix(&v.name, &v.host),
                 })
         })
         .collect()
@@ -337,6 +349,21 @@ mod tests {
                 ("plex/main".to_string(), "localhost".to_string()),
                 ("plex/main".to_string(), "::1".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn each_loopback_upstream_names_the_redeploy_flag() {
+        let views = [view(
+            "jellyfin/main",
+            "host-a",
+            &[("upstream", "127.0.0.1")],
+        )];
+        let found = loopback_upstreams(&views);
+        assert_eq!(
+            found[0].fix,
+            "service.create --action deploy --service jellyfin --instance main --host host-a \
+             --loopback-publish"
         );
     }
 

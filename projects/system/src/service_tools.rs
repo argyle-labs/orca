@@ -214,6 +214,10 @@ pub struct ServiceCreateArgs {
     /// Absent = the single target matching `--host` + `--runtime`.
     #[arg(long)]
     pub target_id: Option<utils::id::Id>,
+    /// `deploy`: also publish every port on `127.0.0.1`, for same-host clients
+    /// such as a reverse proxy whose upstream is loopback.
+    #[arg(long)]
+    pub loopback_publish: bool,
 }
 
 /// `host`'s own addresses as the mesh cache knows them: this system's
@@ -370,6 +374,7 @@ async fn service_create(
                 let runtime = parse_runtime(&runtime_str)?;
                 let reach = ep.reach()?;
                 let mut spec = backend.workload_spec(runtime, &ep.instance, &reach).await?;
+                spec.loopback_publish |= args.loopback_publish;
 
                 let target = select_deploy_target(
                     deploy_target::entries(),
@@ -1113,6 +1118,16 @@ mod tests {
             serde_json::from_str(r#"{"endpoint":{"service":"svc","instance":"i"}}"#).unwrap();
         assert!(args.action.is_none());
         assert_eq!(args.endpoint.service, "svc");
+        assert!(!args.loopback_publish);
+    }
+
+    #[test]
+    fn create_args_take_an_explicit_loopback_publish_opt_in() {
+        let args: ServiceCreateArgs = serde_json::from_str(
+            r#"{"endpoint":{"service":"svc","instance":"i"},"loopbackPublish":true}"#,
+        )
+        .unwrap();
+        assert!(args.loopback_publish);
     }
 
     #[test]
@@ -1303,6 +1318,7 @@ mod tests {
             action: None,
             endpoint: sample_args(),
             target_id: None,
+            loopback_publish: false,
         };
         // ServiceCreateOutput is not Debug, so unwrap the error via a match.
         let err = match rt().block_on(service_create(args, &test_ctx())) {
@@ -1323,6 +1339,7 @@ mod tests {
             action: Some(ServiceCreateAction::Backup),
             endpoint: sample_args(),
             target_id: None,
+            loopback_publish: false,
         };
         let err = match rt().block_on(service_create(args, &test_ctx())) {
             Ok(_) => panic!("expected an error for an unregistered backend"),
@@ -1549,6 +1566,7 @@ mod tests {
             action: Some(ServiceCreateAction::Backup),
             endpoint: args_for("lc-backup"),
             target_id: None,
+            loopback_publish: false,
         };
         let out = rt().block_on(service_create(args, &test_ctx())).unwrap();
         match out {
@@ -1571,6 +1589,7 @@ mod tests {
             action: Some(ServiceCreateAction::Deploy),
             endpoint: ep,
             target_id: None,
+            loopback_publish: false,
         };
         let err = match rt().block_on(service_create(args, &test_ctx())) {
             Ok(_) => panic!("expected error when runtime is absent for deploy"),
@@ -1592,6 +1611,7 @@ mod tests {
             action: Some(ServiceCreateAction::Deploy),
             endpoint: args_for("lc-notarget"),
             target_id: None,
+            loopback_publish: false,
         };
         let err = match rt().block_on(service_create(args, &test_ctx())) {
             Ok(_) => panic!("expected error when no deploy target exists"),
