@@ -220,9 +220,9 @@ pub struct ServiceCreateArgs {
     pub loopback_publish: bool,
 }
 
-/// `host`'s own addresses as the mesh cache knows them: this system's
-/// `host_addressing` rows, or a peer's `mesh_peer_addresses` rows. Empty when
-/// no mesh member answers to `host`.
+/// `host`'s own interface addresses as the mesh cache knows them: the
+/// autodetected rows of this system's `host_addressing`, or of a peer's
+/// `mesh_peer_addresses`. Empty when no mesh member answers to `host`.
 fn host_addresses(host: &str) -> anyhow::Result<Routes> {
     let members = crate::mesh::fleet_update::fleet_targets()?;
     db::pool::with_pooled_or_open(|conn| {
@@ -241,7 +241,7 @@ fn host_addresses(host: &str) -> anyhow::Result<Routes> {
                 .map(|r| r.value.as_str())
                 .collect();
             if names_member(host, &member.host, &aliases, member.is_local) {
-                return Ok(routes);
+                return Ok(db::host_addressing::autodetected(&routes));
             }
         }
         Ok(Routes::new())
