@@ -398,6 +398,35 @@ pub fn scan_and_load() -> (Vec<String>, Vec<String>) {
     (loaded, failed)
 }
 
+/// A handshake error whose top-level message names its cause, so a caller that
+/// sees only the top message still learns why. The full chain goes to the log
+/// under a correlation id. A typed auth refusal is re-raised alone, without
+/// the context wrapped around it.
+fn handshake_failure(stage: &str, e: anyhow::Error) -> anyhow::Error {
+    let refusal = e
+        .chain()
+        .filter_map(|c| c.downcast_ref::<contract::OrcaError>())
+        .find(|oe| {
+            matches!(
+                oe.kind,
+                contract::ErrorKind::Forbidden | contract::ErrorKind::Unauthorized
+            )
+        });
+    if let Some(oe) = refusal {
+        return contract::OrcaError::new(oe.kind, oe.message.clone()).into();
+    }
+    let reference = uuid::Uuid::new_v4();
+    tracing::warn!(
+        correlation_id = %reference,
+        "{}",
+        utils::scrub::scrub_line(&format!("{stage}: plugin handshake failed: {e:#}"))
+    );
+    anyhow::anyhow!(
+        "{stage}: failed the plugin handshake: {} (ref {reference})",
+        utils::scrub::scrub_line(&e.root_cause().to_string())
+    )
+}
+
 /// A regular, executable file in the install dir — the shape of an
 /// out-of-process plugin binary. Non-executable files (READMEs, icons, stray
 /// configs) and directories are ignored so the scan stays tolerant of unrelated
@@ -1005,7 +1034,7 @@ async fn plugin_install(args: PluginInstallArgs, _ctx: &ToolCtx) -> Result<Plugi
     {
         let Some(name) = args.name.as_deref() else {
             let (declared, version) = plugin_loader::probe_plugin(src)
-                .with_context(|| format!("probing {file}: plugin handshake failed"))?;
+                .map_err(|e| handshake_failure(&format!("probing {file}"), e))?;
             bail!(
                 "sideload requires an explicit plugin name; nothing was installed. \
                  {file} declares name '{declared}' version {version} (probed with no \
@@ -1020,7 +1049,7 @@ async fn plugin_install(args: PluginInstallArgs, _ctx: &ToolCtx) -> Result<Plugi
         //    name other than `name`) returns the loader's clean error and
         //    installs nothing.
         let report = plugin_loader::spawn_plugin_for_install(src, name)
-            .with_context(|| format!("refusing to install {file}: plugin handshake failed"))?;
+            .map_err(|e| handshake_failure(&format!("refusing to install {file}"), e))?;
         apply_plugin_schema(&report);
 
         // ── Handshake passed: the plugin is registered live. Persist it so the
@@ -1219,10 +1248,10 @@ pub(crate) async fn install_from_catalog(
                     restore_incumbent(incumbent.as_deref(), &dest, &entry.target_software);
                 // Say what is installed NOW, not only what isn't: "not installed"
                 // alone reads as "nothing changed" and hid a real uninstall.
-                return Err(e.context(format!(
-                    "downloaded {} but it failed the plugin handshake; not installed ({})",
-                    fetched.asset, restored
-                )));
+                return Err(handshake_failure(
+                    &format!("downloaded {}; not installed ({restored})", fetched.asset),
+                    e,
+                ));
             }
         };
         // The signature must sit beside the binary it signs, so it is written
@@ -1829,6 +1858,28 @@ async fn plugin_file_fetch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn handshake_failure_states_its_cause_and_keeps_refusals_typed() {
+        let e = anyhow::anyhow!("backend name 'x' not allowed for plugin 'y'")
+            .context("plugin 'y' backend registration failed");
+        let msg = super::handshake_failure("refusing to install y", e).to_string();
+        assert!(
+            msg.starts_with(
+                "refusing to install y: failed the plugin handshake: backend name 'x' not allowed for plugin 'y' (ref "
+            ),
+            "{msg}"
+        );
+
+        let denied = anyhow::Error::from(contract::OrcaError::forbidden("permission denied"))
+            .context("needs grant plugin.install");
+        let out = super::handshake_failure("refusing to install y", denied);
+        assert!(!format!("{out:#}").contains("grant"), "{out:#}");
+        assert_eq!(
+            out.downcast_ref::<contract::OrcaError>().map(|oe| oe.kind),
+            Some(contract::ErrorKind::Forbidden)
+        );
+    }
+
     use super::*;
 
     #[test]

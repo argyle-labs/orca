@@ -725,15 +725,14 @@ fn tool_error_result(e: &anyhow::Error) -> Value {
         .find_map(|c| c.downcast_ref::<contract::OrcaError>())
         .filter(|oe| oe.remediation.is_some())
         .and_then(|oe| serde_json::to_value(oe).ok());
-    let text = format!("Error: {}", contract::render_error_chain(e));
     match structured {
         Some(sc) => json!({
-            "content": [{ "type": "text", "text": text }],
+            "content": [{ "type": "text", "text": format!("Error: {e}") }],
             "isError": true,
             "structuredContent": sc,
         }),
         None => {
-            json!({ "content": [{ "type": "text", "text": text }], "isError": true })
+            json!({ "content": [{ "type": "text", "text": format!("Error: {e}") }], "isError": true })
         }
     }
 }
@@ -820,14 +819,6 @@ mod tests {
 
         let plain = super::tool_error_result(&anyhow::anyhow!("boom"));
         assert!(plain.get("structuredContent").is_none());
-
-        let chained = super::tool_error_result(
-            &anyhow::anyhow!("name mismatch").context("failed the plugin handshake"),
-        );
-        assert_eq!(
-            chained["content"][0]["text"],
-            "Error: failed the plugin handshake: name mismatch"
-        );
     }
 
     #[test]

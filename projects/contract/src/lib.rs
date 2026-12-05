@@ -91,7 +91,7 @@ mod def;
 pub use def::{OrcaOp, OrcaToolDef};
 
 mod error;
-pub use error::{ErrorKind, OrcaError, OrcaResult, render_error_chain};
+pub use error::{ErrorKind, OrcaError, OrcaResult};
 
 pub mod json_any;
 

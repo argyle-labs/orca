@@ -174,20 +174,6 @@ impl fmt::Display for OrcaError {
 
 impl std::error::Error for OrcaError {}
 
-/// `e` with its whole cause chain, for a caller-facing error. An auth refusal
-/// anywhere in the chain renders alone, so wrapping context never adds detail
-/// to a denial.
-pub fn render_error_chain(e: &anyhow::Error) -> String {
-    let refusal = e
-        .chain()
-        .filter_map(|c| c.downcast_ref::<OrcaError>())
-        .find(|oe| matches!(oe.kind, ErrorKind::Forbidden | ErrorKind::Unauthorized));
-    match refusal {
-        Some(oe) => oe.to_string(),
-        None => format!("{e:#}"),
-    }
-}
-
 impl From<anyhow::Error> for OrcaError {
     fn from(e: anyhow::Error) -> Self {
         // anyhow::Error has no kind info — default to Internal. Tools that
@@ -241,21 +227,6 @@ pub type OrcaResult<T> = std::result::Result<T, OrcaError>;
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn render_error_chain_keeps_causes_but_not_around_refusals() {
-        let e = anyhow::anyhow!("name mismatch").context("failed the plugin handshake");
-        assert_eq!(
-            super::render_error_chain(&e),
-            "failed the plugin handshake: name mismatch"
-        );
-        let denied = anyhow::Error::from(super::OrcaError::forbidden("permission denied"))
-            .context("needs grant plugin.install on host-a");
-        assert_eq!(
-            super::render_error_chain(&denied),
-            "forbidden: permission denied"
-        );
-    }
-
     use super::*;
 
     #[test]
