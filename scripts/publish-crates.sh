@@ -6,10 +6,13 @@
 # version is skipped, so a rerun after a partial failure resumes where it
 # stopped.
 #
-# Requires CARGO_REGISTRIES_GITEA_TOKEN ("Bearer <token>") and
-# ORCA_RELEASE_VERSION (the tag version); fails if the workspace version
+# Requires CARGO_REGISTRIES_GITEA_TOKEN ("Bearer <token>", used by cargo and the
+# packages API) and ORCA_RELEASE_VERSION (the tag version); fails if the workspace version
 # differs, so an unbumped tree can't skip every crate as already published.
 # `--dry-run` prints the order and each crate's index state without publishing.
+# After each publish the index is polled with exponential backoff:
+# PUBLISH_INDEX_WAIT_SECS (default 1200) total, starting at
+# PUBLISH_INDEX_WAIT_INITIAL_SECS (5), capped at PUBLISH_INDEX_WAIT_CAP_SECS (120).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -74,21 +77,72 @@ index_path() {
   esac
 }
 
-published() {
-  local name="$1" version="$2" body code
+# Sets $index_code and $index_versions. The index is public (config.json has
+# "auth-required": false), so it is read anonymously.
+index_lookup() {
+  local name="$1" body
   body="$(mktemp)"
-  trap 'rm -f "$body"; trap - RETURN' RETURN
-  # Header on stdin keeps the token out of the process list.
-  code="$(printf '%s\n' "${CARGO_REGISTRIES_GITEA_TOKEN:+Authorization: $CARGO_REGISTRIES_GITEA_TOKEN}" \
-    | curl -sS -o "$body" -w '%{http_code}' -H @- \
-    "${index%/}/$(index_path "$name")")"
-  case "$code" in
-    200) jq -e --arg v "$version" 'select(.vers == $v)' "$body" >/dev/null && return 0 ;;
-    404) ;;
-    *) echo "index lookup for $name returned HTTP $code" >&2; exit 1 ;;
-  esac
-  return 1
+  index_code="$(curl -sS -o "$body" -w '%{http_code}' "${index%/}/$(index_path "$name")" || true)"
+  index_code="${index_code:-000}"
+  index_versions=""
+  if [ "$index_code" = 200 ]; then
+    # Slurp: jq 1.6 (Debian bookworm, the CI image) bases `-e` on the LAST
+    # input line only, so a per-line select misses any version not listed last.
+    index_versions="$(jq -rs 'map(.vers) | join(" ")' "$body" || true)"
+  fi
+  rm -f "$body"
 }
+
+published() {
+  local name="$1" version="$2"
+  index_lookup "$name"
+  case "$index_code" in
+    200) [[ " $index_versions " == *" $version "* ]] ;;
+    404) return 1 ;;
+    *) echo "index lookup for $name returned HTTP $index_code" >&2; exit 1 ;;
+  esac
+}
+
+# HTTP status of the Gitea packages API for name/version; informational only,
+# since dependents resolve against the index.
+package_api_code() {
+  local api="${index%/}" code
+  api="${api%%/api/packages/*}/api/v1/packages/${api##*/api/packages/}"
+  api="${api%/cargo}/cargo/$1/$2"
+  code="$(printf '%s\n' "${CARGO_REGISTRIES_GITEA_TOKEN:+Authorization: $CARGO_REGISTRIES_GITEA_TOKEN}" \
+    | curl -sS -o /dev/null -w '%{http_code}' -H @- "$api" || true)"
+  echo "${code:-000}"
+}
+
+matching_versions() {
+  local v out=""
+  for v in $index_versions; do
+    [[ "$v" == "$1"* ]] && out+="${out:+ }$v"
+  done
+  echo "${out:-none}"
+}
+
+# Exponential backoff until the version is in the index or the budget runs out.
+wait_for_index() {
+  local name="$1" version="$2" waited=0 delay="$index_wait_initial" attempt=0
+  while :; do
+    attempt=$((attempt + 1))
+    if published "$name" "$version"; then
+      echo "index   $name $version visible (attempt $attempt, ${waited}s)"
+      return 0
+    fi
+    echo "wait    $name $version attempt $attempt ${waited}s: index HTTP $index_code, matching [$(matching_versions "$version")]; packages API HTTP $(package_api_code "$name" "$version")"
+    [ "$waited" -ge "$index_wait_max" ] && return 1
+    sleep "$delay"
+    waited=$((waited + delay))
+    delay=$((delay * 2))
+    [ "$delay" -gt "$index_wait_cap" ] && delay="$index_wait_cap"
+  done
+}
+
+index_wait_max="${PUBLISH_INDEX_WAIT_SECS:-1200}"
+index_wait_initial="${PUBLISH_INDEX_WAIT_INITIAL_SECS:-5}"
+index_wait_cap="${PUBLISH_INDEX_WAIT_CAP_SECS:-120}"
 
 while IFS=$'\t' read -r name version; do
   if published "$name" "$version"; then
@@ -106,10 +160,7 @@ while IFS=$'\t' read -r name version; do
       echo "skip    $name $version (registry has it; waiting for the index)"
     fi
     # Dependents resolve against the index; wait until this version is visible.
-    for attempt in $(seq 1 30); do
-      published "$name" "$version" && break
-      [ "$attempt" -eq 30 ] && { echo "$name $version not in index after publish" >&2; exit 1; }
-      sleep 10
-    done
+    wait_for_index "$name" "$version" \
+      || { echo "$name $version not in index after ${index_wait_max}s" >&2; exit 1; }
   fi
 done <<<"$order"
