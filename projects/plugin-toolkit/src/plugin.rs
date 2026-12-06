@@ -943,9 +943,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "duplicate security scanner 'sec/img'")]
     fn a_duplicate_scanner_name_is_refused() {
-        let _ = Plugin::named("sec")
-            .security(DemoScanner("img"))
-            .security(DemoScanner("img"));
+        drop(
+            Plugin::named("sec")
+                .security(DemoScanner("img"))
+                .security(DemoScanner("img")),
+        );
     }
 
     #[test]
