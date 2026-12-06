@@ -5329,8 +5329,12 @@ mod handler_dispatch_tests {
             "a locally trusted relaying peer without a grant cannot promote"
         );
         let grant = exec::issue_promotion_grant(mesh.path(), true, OWN, TARGET, now).unwrap();
+        let forged = exec::issue_promotion_grant(rogue.path(), true, OWN, TARGET, now).unwrap();
+        let no_ca = tempfile::tempdir().unwrap();
         for err in [
             exec::verify_promotion_grant(mesh.path(), TARGET, None, Some(&grant), now),
+            exec::verify_promotion_grant(mesh.path(), TARGET, Some(TARGET), Some(&grant), now),
+            exec::verify_promotion_grant(mesh.path(), TARGET, Some(RELAY), None, now),
             exec::verify_promotion_grant(
                 mesh.path(),
                 TARGET,
@@ -5338,6 +5342,8 @@ mod handler_dispatch_tests {
                 Some(&grant),
                 grant.expires_at,
             ),
+            exec::verify_promotion_grant(no_ca.path(), TARGET, Some(RELAY), Some(&grant), now),
+            exec::verify_promotion_grant(mesh.path(), TARGET, Some(RELAY), Some(&forged), now),
         ]
         .map(|r| r.unwrap_err())
         {
