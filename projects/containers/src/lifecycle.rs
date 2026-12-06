@@ -1,86 +1,49 @@
 //! The one core path to a runtime adapter's `start`/`stop`/`restart`. Every
-//! caller-bearing request is authorized here, the verified caller is handed to
-//! the adapter, and the attempt is written to the `audit` target.
+//! request is authorized here, the principal is handed to the adapter for
+//! attribution, and the attempt is written to the `audit` target.
 
 use container_runtime::RuntimeAdapter;
-use contract::CallerIdentity;
+pub use contract::container_lifecycle::{LifecycleOp, Principal, authorize, record};
 
-pub const REQUIRED_ROLE: &str = "admin";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LifecycleOp {
-    Start,
-    Stop,
-    Restart,
-}
-
-impl LifecycleOp {
-    pub fn verb(self) -> &'static str {
-        match self {
-            Self::Start => "container.start",
-            Self::Stop => "container.stop",
-            Self::Restart => "container.restart",
-        }
-    }
-}
-
-/// `caller: None` is orca's own daemon acting under its remediation policy.
 pub async fn run(
     adapter: &dyn RuntimeAdapter,
     op: LifecycleOp,
     id: &str,
-    caller: Option<&CallerIdentity>,
+    principal: &Principal,
 ) -> anyhow::Result<()> {
-    let verb = op.verb();
-    if let Some(c) = caller
-        && !c.satisfies(REQUIRED_ROLE)
-    {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
-            verb,
-            &format!(
-                "requires role '{REQUIRED_ROLE}'; caller '{}' has '{}'",
-                c.username, c.role
-            ),
-        ))
-        .into());
-    }
+    let runtime = adapter.kind().as_str();
+    authorize(op, principal, runtime, id)?;
     let result = match op {
-        LifecycleOp::Start => adapter.start(id, caller).await,
-        LifecycleOp::Stop => adapter.stop(id, caller).await,
-        LifecycleOp::Restart => adapter.restart(id, caller).await,
+        LifecycleOp::Start => adapter.start_as(id, principal).await,
+        LifecycleOp::Stop => adapter.stop_as(id, principal).await,
+        LifecycleOp::Restart => adapter.restart_as(id, principal).await,
+        LifecycleOp::Unwedge | LifecycleOp::Update => {
+            anyhow::bail!("{} is not an adapter lifecycle call", op.verb())
+        }
     };
-    tracing::info!(
-        target: "audit",
-        caller = caller.map_or("orca", |c| c.username.as_str()),
-        caller_id = caller.map_or("", |c| c.user_id.as_str()),
-        verb,
-        runtime = adapter.kind().as_str(),
-        container = id,
-        ok = result.is_ok(),
-        "container lifecycle"
-    );
-    result.map_err(|e| anyhow::anyhow!("{verb} {id}: {e}"))
+    record(op, principal, runtime, id, result.is_ok(), false);
+    result.map_err(|e| anyhow::anyhow!("{} {id}: {e}", op.verb()))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use container_runtime::{AdapterError, Container, ListFilter, LogTail, RuntimeKind};
+    use contract::CallerIdentity;
     use derive::orca_async;
     use std::sync::Mutex;
 
     #[derive(Default)]
     struct Recorder {
-        calls: Mutex<Vec<(&'static str, String, Option<String>)>>,
+        calls: Mutex<Vec<(&'static str, String, Principal)>>,
     }
 
     impl Recorder {
-        fn record(&self, op: &'static str, id: &str, caller: Option<&CallerIdentity>) {
-            self.calls.lock().unwrap().push((
-                op,
-                id.to_string(),
-                caller.map(|c| c.username.clone()),
-            ));
+        fn record(&self, op: &'static str, id: &str, principal: &Principal) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((op, id.to_string(), principal.clone()));
         }
     }
 
@@ -95,28 +58,28 @@ mod tests {
         async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound(id.into()))
         }
-        async fn start(
-            &self,
-            id: &str,
-            caller: Option<&CallerIdentity>,
-        ) -> Result<(), AdapterError> {
-            self.record("start", id, caller);
+        async fn start(&self, id: &str) -> Result<(), AdapterError> {
+            self.record("start", id, &Principal::Unknown);
             Ok(())
         }
-        async fn stop(
-            &self,
-            id: &str,
-            caller: Option<&CallerIdentity>,
-        ) -> Result<(), AdapterError> {
-            self.record("stop", id, caller);
+        async fn stop(&self, id: &str) -> Result<(), AdapterError> {
+            self.record("stop", id, &Principal::Unknown);
             Ok(())
         }
-        async fn restart(
-            &self,
-            id: &str,
-            caller: Option<&CallerIdentity>,
-        ) -> Result<(), AdapterError> {
-            self.record("restart", id, caller);
+        async fn restart(&self, id: &str) -> Result<(), AdapterError> {
+            self.record("restart", id, &Principal::Unknown);
+            Ok(())
+        }
+        async fn start_as(&self, id: &str, p: &Principal) -> Result<(), AdapterError> {
+            self.record("start", id, p);
+            Ok(())
+        }
+        async fn stop_as(&self, id: &str, p: &Principal) -> Result<(), AdapterError> {
+            self.record("stop", id, p);
+            Ok(())
+        }
+        async fn restart_as(&self, id: &str, p: &Principal) -> Result<(), AdapterError> {
+            self.record("restart", id, p);
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
@@ -124,7 +87,40 @@ mod tests {
         }
     }
 
-    fn who(name: &str, role: &str) -> CallerIdentity {
+    /// Implements only the original methods, as a plugin built before
+    /// `*_as` existed does.
+    #[derive(Default)]
+    struct Legacy {
+        starts: Mutex<Vec<String>>,
+    }
+
+    #[orca_async]
+    impl RuntimeAdapter for Legacy {
+        fn kind(&self) -> RuntimeKind {
+            RuntimeKind::Docker
+        }
+        async fn list(&self, _filter: &ListFilter) -> Result<Vec<Container>, AdapterError> {
+            Ok(Vec::new())
+        }
+        async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
+            Err(AdapterError::NotFound(id.into()))
+        }
+        async fn start(&self, id: &str) -> Result<(), AdapterError> {
+            self.starts.lock().unwrap().push(id.to_string());
+            Ok(())
+        }
+        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+            Ok(())
+        }
+        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+            Ok(())
+        }
+        async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
+            Ok(String::new())
+        }
+    }
+
+    pub(crate) fn who(name: &str, role: &str) -> CallerIdentity {
         CallerIdentity {
             user_id: format!("{name}-id"),
             username: name.into(),
@@ -136,51 +132,61 @@ mod tests {
     const OPS: [LifecycleOp; 3] = [LifecycleOp::Start, LifecycleOp::Stop, LifecycleOp::Restart];
 
     #[tokio::test]
-    async fn a_non_admin_caller_is_refused_and_never_reaches_the_adapter() {
+    async fn a_non_admin_or_unknown_principal_is_refused_and_never_reaches_the_adapter() {
         let adapter = Recorder::default();
-        let mallory = who("mallory", "member");
-        for op in OPS {
-            let err = run(&adapter, op, "web", Some(&mallory))
-                .await
-                .expect_err("member must be refused");
-            let oe = err
-                .downcast_ref::<contract::OrcaError>()
-                .expect("typed refusal");
-            assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
-            let text = err.to_string();
-            assert!(
-                !text.contains("admin") && !text.contains("member"),
-                "{text}"
-            );
+        let mallory = Principal::User(who("mallory", "member"));
+        for principal in [&mallory, &Principal::Unknown] {
+            for op in OPS {
+                let err = run(&adapter, op, "web", principal)
+                    .await
+                    .expect_err("must be refused");
+                let oe = err
+                    .downcast_ref::<contract::OrcaError>()
+                    .expect("typed refusal");
+                assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+                let text = err.to_string();
+                assert!(
+                    !text.contains("admin") && !text.contains("member"),
+                    "{text}"
+                );
+            }
         }
         assert!(adapter.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn the_verified_caller_reaches_the_adapter() {
+    async fn the_principal_reaches_the_adapter() {
         let adapter = Recorder::default();
-        let alice = who("alice", "admin");
+        let alice = Principal::User(who("alice", "admin"));
         for op in OPS {
-            run(&adapter, op, "web", Some(&alice)).await.expect("admin");
+            run(&adapter, op, "web", &alice).await.expect("admin");
         }
-        run(&adapter, LifecycleOp::Start, "db", None)
+        run(&adapter, LifecycleOp::Start, "db", &Principal::Daemon)
             .await
             .expect("daemon");
         let calls = adapter.calls.lock().unwrap().clone();
-        let alice = Some("alice".to_string());
         assert_eq!(
             calls,
             vec![
                 ("start", "web".to_string(), alice.clone()),
                 ("stop", "web".to_string(), alice.clone()),
                 ("restart", "web".to_string(), alice),
-                ("start", "db".to_string(), None),
+                ("start", "db".to_string(), Principal::Daemon),
             ]
         );
     }
 
+    #[tokio::test]
+    async fn an_adapter_without_the_as_methods_still_runs() {
+        let adapter = Legacy::default();
+        run(&adapter, LifecycleOp::Start, "web", &Principal::Daemon)
+            .await
+            .expect("default start_as reaches start");
+        assert_eq!(*adapter.starts.lock().unwrap(), vec!["web".to_string()]);
+    }
+
     #[derive(Clone, Default)]
-    struct Sink(std::sync::Arc<Mutex<Vec<u8>>>);
+    pub(crate) struct Sink(std::sync::Arc<Mutex<Vec<u8>>>);
 
     impl std::io::Write for Sink {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -192,33 +198,98 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_lifecycle_call_writes_an_audit_record() {
+    /// Run `fut` on a fresh runtime with a subscriber capturing every line.
+    pub(crate) fn audit_log<F: std::future::Future>(fut: impl FnOnce() -> F) -> String {
         let sink = Sink::default();
         let writer = sink.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || writer.clone())
             .with_ansi(false)
             .finish();
-        let adapter = Recorder::default();
         tracing::subscriber::with_default(subscriber, || {
-            // Another test thread may have cached this callsite as uninterested.
-            tracing::callsite::rebuild_interest_cache();
-            let rt = tokio::runtime::Builder::new_current_thread()
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
                 .build()
-                .unwrap();
-            rt.block_on(run(
+                .unwrap()
+                .block_on(async {
+                    // Concurrent tests register the audit callsite with no
+                    // subscriber; re-evaluate its interest right before use.
+                    tracing::callsite::rebuild_interest_cache();
+                    fut().await;
+                });
+        });
+        String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn every_lifecycle_call_writes_an_audit_record() {
+        let adapter = Recorder::default();
+        let log = audit_log(|| async {
+            run(
                 &adapter,
                 LifecycleOp::Restart,
                 "web",
-                Some(&who("alice", "admin")),
-            ))
+                &Principal::User(who("alice", "admin")),
+            )
+            .await
             .expect("admin");
         });
-        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-        assert!(log.contains("audit"), "{log}");
         assert!(log.contains("container lifecycle"), "{log}");
         assert!(log.contains("container.restart"), "{log}");
         assert!(log.contains("alice"), "{log}");
+        assert!(
+            log.contains("ok=true") && log.contains("refused=false"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_writes_an_audit_record_naming_the_role() {
+        let adapter = Recorder::default();
+        let log = audit_log(|| async {
+            run(
+                &adapter,
+                LifecycleOp::Stop,
+                "web",
+                &Principal::User(who("mallory", "member")),
+            )
+            .await
+            .expect_err("refused");
+        });
+        assert!(log.contains("container lifecycle"), "{log}");
+        assert!(log.contains("container.stop"), "{log}");
+        assert!(log.contains("mallory") && log.contains("member"), "{log}");
+        assert!(
+            log.contains("ok=false") && log.contains("refused=true"),
+            "{log}"
+        );
+        let refusal = log
+            .lines()
+            .find(|l| l.contains("authorization refused"))
+            .expect("refusal logged");
+        assert!(
+            !refusal.contains("admin") && !refusal.contains("member"),
+            "the refusal detail, which dev mode shows the caller, names a role: {refusal}"
+        );
+    }
+
+    #[test]
+    fn a_newline_in_a_field_cannot_forge_an_audit_record() {
+        let adapter = Recorder::default();
+        let log = audit_log(|| async {
+            run(
+                &adapter,
+                LifecycleOp::Start,
+                "web\nINFO audit: container lifecycle caller=\"root\"",
+                &Principal::User(who("alice", "admin")),
+            )
+            .await
+            .expect("admin");
+        });
+        let records = log
+            .lines()
+            .filter(|l| l.contains("container lifecycle"))
+            .count();
+        assert_eq!(records, 1, "{log}");
     }
 }

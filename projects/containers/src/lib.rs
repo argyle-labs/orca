@@ -1524,25 +1524,13 @@ mod tests {
         async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound(id.into()))
         }
-        async fn start(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn stop(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError> {
@@ -1635,25 +1623,13 @@ mod tests {
         async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound(id.into()))
         }
-        async fn start(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn stop(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
@@ -1877,25 +1853,13 @@ mod tests {
         async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound(id.into()))
         }
-        async fn start(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn stop(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {

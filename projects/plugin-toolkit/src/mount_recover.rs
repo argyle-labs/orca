@@ -205,6 +205,21 @@ pub trait ContainerRuntime: Send + Sync {
     }
 }
 
+/// The mount-recover sweep is orca's own remediation, so it is audited as the
+/// daemon principal.
+fn audit_daemon_lifecycle(verb: &str, runtime: &str, container: &str, ok: bool) {
+    utils::lifecycle_audit::record(&utils::lifecycle_audit::LifecycleRecord {
+        verb,
+        caller: "orca",
+        caller_id: "",
+        role: "",
+        runtime,
+        container,
+        ok,
+        refused: false,
+    });
+}
+
 /// Is `bin` on `PATH`? Used to pick which container runtimes to sweep — a host
 /// may run Docker, Proxmox (`pct`), both, or neither.
 async fn have_binary(bin: &str) -> bool {
@@ -295,6 +310,12 @@ where
                     continue;
                 }
                 let restarted = runtime.restart(&bind.container_id).await;
+                audit_daemon_lifecycle(
+                    "container.restart",
+                    runtime.name(),
+                    &bind.container_id,
+                    restarted.is_ok(),
+                );
                 // `docker restart` stops before it starts; a start refused by a
                 // vanished bind source leaves the consumer down for good. Checked
                 // after every restart because the exit status alone does not say
@@ -731,7 +752,14 @@ async fn restore_stopped(
             keep.push(e);
             continue;
         }
-        match rt.start(&e.container_id).await {
+        let started = rt.start(&e.container_id).await;
+        audit_daemon_lifecycle(
+            "container.start",
+            rt.name(),
+            &e.container_id,
+            started.is_ok(),
+        );
+        match started {
             Ok(()) => result
                 .recovered
                 .push(format!("restored:{}", e.container_name)),
@@ -1079,9 +1107,12 @@ impl ContainerRuntime for PctCli {
             let binds = parse_pct_config_binds(&g.vmid, &g.name, &cfg, watch);
             // Start only when a managed bind's covering host mount is healthy —
             // never start a guest against a stale/absent mount.
-            if binds.iter().any(|b| host_healthy(&b.host_source))
-                && pct_start(&g.vmid).await.is_ok()
-            {
+            if !binds.iter().any(|b| host_healthy(&b.host_source)) {
+                continue;
+            }
+            let ok = pct_start(&g.vmid).await.is_ok();
+            audit_daemon_lifecycle("container.start", self.name(), &g.vmid, ok);
+            if ok {
                 started.push(g.name.clone());
             }
         }
@@ -1554,6 +1585,64 @@ mod tests {
         assert_eq!(started.lock().unwrap().as_slice(), ["c1"]);
         assert!(res.recovered.contains(&"restored:c1".to_string()));
         assert!(load(path, OWNER).is_empty());
+    }
+
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn every_restart_and_restore_writes_a_lifecycle_audit_record_as_orca() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let (rts, started) = two_consumers_one_breaks();
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    for _ in 0..=RESTORE_CONFIRM_SWEEPS {
+                        // Concurrent sweeps in other tests register this callsite
+                        // with no subscriber; re-evaluate its interest each time.
+                        tracing::callsite::rebuild_interest_cache();
+                        sweep(&rts, true, path).await;
+                    }
+                });
+        });
+        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(started.lock().unwrap().as_slice(), ["c1"], "{log}");
+        let records: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains("container lifecycle") && l.contains("caller=\"orca\""))
+            .collect();
+        assert!(
+            records
+                .iter()
+                .any(|l| l.contains("container.restart") && l.contains("\"c1\"")),
+            "{log}"
+        );
+        assert!(
+            records
+                .iter()
+                .any(|l| l.contains("container.start") && l.contains("\"c1\"")),
+            "{log}"
+        );
     }
 
     #[tokio::test]

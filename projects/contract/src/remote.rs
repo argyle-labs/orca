@@ -12,7 +12,7 @@ use anyhow::Result;
 /// derive the effective role from its own replicated `users` table. On the
 /// CLI/daemon path this is the host admin operator; on REST it is the
 /// authenticated session user.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CallerIdentity {
     pub user_id: String,
     pub username: String,

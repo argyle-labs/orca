@@ -41,6 +41,7 @@
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
+use contract::container_lifecycle::{LifecycleOp, Principal, REQUIRED_ROLE, authorize, record};
 use contract::unit::{
     self, CreateArgs, DeleteArgs, DetailArgs, ListArgs, QueryArgs, UnitId, UpdateArgs, UpsertArgs,
     Verb, VerbArgs,
@@ -168,13 +169,24 @@ pub fn unit_owns(name: &str) -> bool {
 /// `(required_role, data_mutation)` for a live unit op, or `None` if `name` is
 /// not one. Providers declare no per-action roles, so this follows the
 /// `#[orca_tool]` default: reads are `any`, every create/update/upsert/delete
-/// is an `admin` data mutation.
+/// is an `admin` data mutation. Container start/stop/restart is control
+/// plane, not data, so `can_mutate` never stands in for admin there.
 pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
     let spec = resolve(name)?;
+    if container_lifecycle_op(&spec).is_some() {
+        return Some((REQUIRED_ROLE, false));
+    }
     Some(match spec.verb {
         Verb::List | Verb::Detail => ("any", false),
         Verb::Create | Verb::Update | Verb::Upsert | Verb::Delete => ("admin", true),
     })
+}
+
+fn container_lifecycle_op(spec: &OpSpec) -> Option<LifecycleOp> {
+    if spec.kind != "container" || spec.verb != Verb::Update {
+        return None;
+    }
+    LifecycleOp::from_action(spec.action.as_deref()?)
 }
 
 pub fn unit_dry_run_ok(name: &str) -> bool {
@@ -629,19 +641,39 @@ pub async fn unit_dispatch(
     caller: Option<&contract::CallerIdentity>,
 ) -> Option<Result<Value>> {
     let spec = resolve(name)?;
+    if let Some(op) = container_lifecycle_op(&spec) {
+        return Some(run_container_lifecycle(op, spec, args, caller).await);
+    }
     let mutates = !matches!(spec.verb, Verb::List | Verb::Detail);
     let out = run(spec, args, caller.cloned()).await;
     if mutates {
         tracing::info!(
             target: "audit",
-            caller = caller.map_or("orca", |c| c.username.as_str()),
-            caller_id = caller.map_or("", |c| c.user_id.as_str()),
-            verb = name,
+            caller = ?caller.map_or("orca", |c| c.username.as_str()),
+            caller_id = ?caller.map_or("", |c| c.user_id.as_str()),
+            verb = ?name,
             ok = out.is_ok(),
             "unit mutation"
         );
     }
     Some(out)
+}
+
+/// Gate and audit a unit-provider container start/stop/restart exactly as
+/// core's own adapter calls are.
+async fn run_container_lifecycle(
+    op: LifecycleOp,
+    spec: OpSpec,
+    args: &Value,
+    caller: Option<&contract::CallerIdentity>,
+) -> Result<Value> {
+    let principal = Principal::from_verified(caller);
+    let container = args.get("id").map(Value::to_string).unwrap_or_default();
+    let runtime = spec.providers.join(",");
+    authorize(op, &principal, &runtime, &container)?;
+    let out = run(spec, args, caller.cloned()).await;
+    record(op, &principal, &runtime, &container, out.is_ok(), false);
+    out
 }
 
 async fn run(
@@ -1587,6 +1619,9 @@ pub(crate) mod tests {
 
     // ── Owner resolution: a bare name/id picks the manager that owns it ──
 
+    /// Updates any [`OwnerProvider`] received; read under `UNIT_REGISTRY_LOCK`.
+    static OWNER_UPDATES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
     struct OwnerProvider {
         name: String,
         kind: String,
@@ -1607,7 +1642,7 @@ pub(crate) mod tests {
                 verbs: vec![
                     VerbDecl::list(),
                     VerbDecl::detail(),
-                    VerbDecl::update(vec![ActionDecl::new("start")]),
+                    VerbDecl::update(vec![ActionDecl::new("start"), ActionDecl::new("stop")]),
                     VerbDecl::delete(),
                 ],
             }]
@@ -1616,6 +1651,9 @@ pub(crate) mod tests {
             Box::pin(async { Ok(vec![]) })
         }
         fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+            if matches!(&args, VerbArgs::Update(_)) {
+                OWNER_UPDATES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             let (units, deleted, name) =
                 (self.units.clone(), self.deleted.clone(), self.name.clone());
             let (fail, page) = (self.fail, self.page);
@@ -1690,6 +1728,53 @@ pub(crate) mod tests {
     pub(crate) fn owner(base: &str, scope: &str, kind: &str, units: &[(&str, &str)]) -> Deleted {
         let manager = UnitId::scoped_manager(base, scope);
         owner_with(base, kind, units_of(&manager, kind, units), false, None)
+    }
+
+    #[tokio::test]
+    async fn a_can_mutate_member_is_refused_container_stop() {
+        use std::sync::atomic::Ordering;
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        crate::init().unwrap();
+        owner("docker-lc", "willow", "container", &[("abc", "plex")]);
+        let who = |n: &str, role: &str| contract::CallerIdentity {
+            user_id: format!("u_{n}"),
+            username: n.into(),
+            role: role.into(),
+            can_mutate: true,
+        };
+        let tool = "container.stop";
+        assert!(!crate::tool_roles::is_data_mutation(tool));
+        assert_eq!(crate::tool_roles::required_role(tool), "admin");
+        assert!(!crate::tool_roles::authorize(
+            "member",
+            true,
+            crate::tool_roles::required_role(tool),
+            crate::tool_roles::is_data_mutation(tool),
+        ));
+
+        let before = OWNER_UPDATES.load(Ordering::SeqCst);
+        let mut ctx = test_ctx().with_auth(who("host_admin", "admin"));
+        ctx.set_verified_caller(Some(who("mallory", "member")));
+        crate::dispatch(tool, json!({ "id": "plex" }), &ctx)
+            .await
+            .expect_err("member refused at the tool gate");
+        let mallory = who("mallory", "member");
+        for caller in [Some(&mallory), None] {
+            let err = unit_dispatch(tool, &json!({ "id": "plex" }), caller)
+                .await
+                .expect("is a unit op")
+                .expect_err("refused by the lifecycle gate");
+            let oe = err.downcast_ref::<contract::OrcaError>().expect("typed");
+            assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+        }
+        assert_eq!(OWNER_UPDATES.load(Ordering::SeqCst), before);
+
+        let out = unit_dispatch(tool, &json!({ "id": "plex" }), Some(&who("alice", "admin")))
+            .await
+            .expect("is a unit op")
+            .expect("admin may stop");
+        assert_eq!(out["message"], "docker-lc:stop:docker-lc@willow");
+        assert!(unit::deregister_provider("docker-lc"));
     }
 
     #[tokio::test]

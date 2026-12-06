@@ -54,12 +54,11 @@
 //! ([[feedback-notifications-backend-agnostic]]).
 
 use crate::breaker::{self, ArmRequest, BreakerDecision, BreakerStore, HoldReason, MemoryStore};
-use crate::lifecycle::LifecycleOp;
+use crate::lifecycle::{self, LifecycleOp, Principal};
 use crate::{
     Container, ContainerState, ListFilter, RestartPolicy, RuntimeAdapter, RuntimeKind,
     registered_adapters,
 };
-use contract::CallerIdentity;
 use notifications::{Dispatcher, EmitOutcome, Event, EventClass, Severity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -348,15 +347,23 @@ pub struct ReconcileInput<'a> {
     /// db-backed impl takes its place.
     pub breaker_store: &'a dyn BreakerStore,
     pub dry_run: bool,
-    /// Principal every start is authorized and audited as; `None` is orca's
-    /// own daemon tick.
-    pub caller: Option<&'a CallerIdentity>,
+    /// Principal the pass is authorized and every start/unwedge audited as.
+    pub principal: &'a Principal,
 }
 
 /// One reconcile pass. Walks every adapter, classifies every container
 /// per the decision table, executes the action (when not dry), and
 /// emits typed events through the dispatcher when one is supplied.
+///
+/// A principal that may not run the pass gets an empty output: nothing is
+/// listed, armed, persisted or started.
 pub async fn reconcile(input: ReconcileInput<'_>) -> ReconcileOutput {
+    if lifecycle::authorize(LifecycleOp::Update, input.principal, "*", "*").is_err() {
+        return ReconcileOutput {
+            dry_run: input.dry_run,
+            ..ReconcileOutput::default()
+        };
+    }
     let filter = ListFilter {
         all: true,
         labels: Vec::new(),
@@ -465,6 +472,7 @@ pub async fn reconcile(input: ReconcileInput<'_>) -> ReconcileOutput {
                             &container,
                             store,
                             input.dispatcher,
+                            input.principal,
                         )
                         .await;
                     }
@@ -540,6 +548,7 @@ async fn handle_wedge_observation(
     container: &Container,
     store: &dyn crate::wedge::WedgeStore,
     dispatcher: Option<&Dispatcher>,
+    principal: &Principal,
 ) {
     use crate::wedge::{self, NextAction};
 
@@ -603,7 +612,7 @@ async fn handle_wedge_observation(
                 );
                 return;
             }
-            let outcome = match wedge::attempt_unwedge(adapter, container).await {
+            let outcome = match wedge::attempt_unwedge(adapter, container, principal).await {
                 Ok(o) => o,
                 Err(e) => {
                     // Refused = no recoverer; defensively clear the
@@ -944,7 +953,7 @@ async fn run_start_pipeline(
         breaker_store,
         dispatcher,
         dry_run,
-        caller,
+        principal,
         ..
     } = *input;
     // Stale-mount gate — runs BEFORE the breaker gate, intentionally:
@@ -1039,8 +1048,7 @@ async fn run_start_pipeline(
     // Execute the start (unless dry).
     let mut start_failed = false;
     if !dry_run
-        && let Err(e) =
-            crate::lifecycle::run(adapter, LifecycleOp::Start, &container.id, caller).await
+        && let Err(e) = lifecycle::run(adapter, LifecycleOp::Start, &container.id, principal).await
     {
         start_failed = true;
         start_errors.push(StartFailure {
@@ -1472,10 +1480,12 @@ async fn container_update(
             "`action` is required for container.update (reconcile|reconcile_dry|unhold|unwedge)"
         )
     })?;
+    let principal = Principal::from_verified(ctx.verified_caller());
+    let target = args.container_id.as_deref().unwrap_or("*");
+    lifecycle::authorize(LifecycleOp::Update, &principal, "*", target)?;
     match action {
         ContainerUpdateAction::Reconcile | ContainerUpdateAction::ReconcileDry => {
             let dry_run = matches!(action, ContainerUpdateAction::ReconcileDry);
-            let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
             let adapters = filtered_adapters(args.runtime.as_deref());
             let probe = RealMountProbe;
             let dispatcher: Option<&Dispatcher> = None;
@@ -1487,7 +1497,7 @@ async fn container_update(
                     dispatcher,
                     breaker_store: breaker_store.as_ref(),
                     dry_run,
-                    caller: caller.as_ref(),
+                    principal: &principal,
                 })
                 .await,
             ))
@@ -1515,7 +1525,16 @@ async fn container_update(
             if let crate::owner::Answers::Owner(peer) =
                 crate::owner::resolve_system(host, ctx).await?
             {
-                return tell_owner_update(&peer, &args, ctx).await;
+                let out = tell_owner_update(&peer, &args, ctx).await;
+                lifecycle::record(
+                    LifecycleOp::Unwedge,
+                    &principal,
+                    &format!("mesh:{peer}"),
+                    container_id,
+                    out.is_ok(),
+                    false,
+                );
+                return out;
             }
             let runtime = parse_runtime_kind(runtime_s)?;
             let adapters = registered_adapters();
@@ -1530,7 +1549,7 @@ async fn container_update(
                 .inspect(container_id)
                 .await
                 .map_err(|e| anyhow::anyhow!("inspect {container_id}: {e}"))?;
-            let outcome = crate::wedge::attempt_unwedge(adapter.as_ref(), &container)
+            let outcome = crate::wedge::attempt_unwedge(adapter.as_ref(), &container, &principal)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(ContainerUpdateOutput::Unwedge(ContainersUnwedgeOutput {
@@ -1716,7 +1735,7 @@ mod tests {
         kind: RuntimeKind,
         containers: Mutex<Vec<Container>>,
         started: Mutex<Vec<String>>,
-        start_callers: Mutex<Vec<Option<String>>>,
+        start_callers: Mutex<Vec<Principal>>,
         list_err: Mutex<Option<AdapterError>>,
         start_err: Mutex<HashMap<String, AdapterError>>,
         observation: Mutex<crate::HostObservation>,
@@ -1778,15 +1797,14 @@ mod tests {
         async fn inspect(&self, _id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound("inspect not used in tests".into()))
         }
-        async fn start(
-            &self,
-            id: &str,
-            caller: Option<&CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn start_as(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
             self.start_callers
                 .lock()
                 .expect("mutex poisoned")
-                .push(caller.map(|c| c.username.clone()));
+                .push(principal.clone());
+            self.start(id).await
+        }
+        async fn start(&self, id: &str) -> Result<(), AdapterError> {
             if let Some(e) = self.start_err.lock().expect("mutex poisoned").remove(id) {
                 return Err(e);
             }
@@ -1796,10 +1814,10 @@ mod tests {
                 .push(id.to_string());
             Ok(())
         }
-        async fn stop(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
@@ -1891,41 +1909,45 @@ mod tests {
             dispatcher: None,
             dry_run,
             breaker_store: &breaker_store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await
     }
 
-    async fn run_as(adapter: Arc<FakeAdapter>, caller: &CallerIdentity) -> ReconcileOutput {
+    async fn run_as(
+        adapter: Arc<FakeAdapter>,
+        principal: &Principal,
+        breaker_store: &MemoryStore,
+    ) -> ReconcileOutput {
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter as Arc<dyn RuntimeAdapter>];
-        let breaker_store = MemoryStore::new();
         reconcile(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
             dispatcher: None,
             dry_run: false,
-            breaker_store: &breaker_store,
-            caller: Some(caller),
+            breaker_store,
+            principal,
         })
         .await
     }
 
+    /// A crashlooped container: starting it arms the breaker first.
     fn startable() -> Arc<FakeAdapter> {
         Arc::new(FakeAdapter::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
                 RestartPolicy::UnlessStopped,
-                ContainerState::Created,
-                None,
+                ContainerState::Exited,
+                Some(1),
                 vec![],
                 vec![],
             )],
         ))
     }
 
-    fn caller(name: &str, role: &str) -> CallerIdentity {
-        CallerIdentity {
+    fn caller(name: &str, role: &str) -> contract::CallerIdentity {
+        contract::CallerIdentity {
             user_id: format!("{name}-id"),
             username: name.into(),
             role: role.into(),
@@ -1934,28 +1956,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reconcile_start_carries_the_caller_to_the_adapter() {
+    async fn a_reconcile_start_carries_the_principal_to_the_adapter() {
         let a = startable();
-        let out = run_as(a.clone(), &caller("alice", "admin")).await;
+        let alice = Principal::User(caller("alice", "admin"));
+        let out = run_as(a.clone(), &alice, &MemoryStore::new()).await;
         assert!(out.start_errors.is_empty(), "{:?}", out.start_errors);
         assert_eq!(a.started_ids(), vec!["id-c1"]);
-        assert_eq!(
-            *a.start_callers.lock().unwrap(),
-            vec![Some("alice".to_string())]
-        );
+        assert_eq!(*a.start_callers.lock().unwrap(), vec![alice]);
     }
 
     #[tokio::test]
-    async fn a_reconcile_by_a_non_admin_starts_nothing() {
-        let a = startable();
-        let out = run_as(a.clone(), &caller("mallory", "member")).await;
-        assert!(a.start_callers.lock().unwrap().is_empty());
-        assert_eq!(out.start_errors.len(), 1);
-        assert!(
-            out.start_errors[0].message.contains("permission denied"),
-            "{}",
-            out.start_errors[0].message
-        );
+    async fn a_refused_reconcile_reports_nothing_started_and_touches_no_breaker() {
+        let mallory = Principal::User(caller("mallory", "member"));
+        for principal in [&mallory, &Principal::Unknown] {
+            let a = startable();
+            let store = MemoryStore::new();
+            let out = run_as(a.clone(), principal, &store).await;
+            assert!(a.start_callers.lock().unwrap().is_empty());
+            assert!(out.rows.is_empty(), "{:?}", out.rows);
+            assert!(store.list().unwrap().is_empty());
+        }
     }
 
     fn one_row(out: &ReconcileOutput) -> &ReconcileRow {
@@ -2521,7 +2541,7 @@ mod tests {
             dispatcher: None,
             dry_run: false,
             breaker_store: &breaker_store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await;
         assert_eq!(out.rows.len(), 1);
@@ -2638,7 +2658,7 @@ mod tests {
             dispatcher: Some(&dispatcher),
             dry_run: false,
             breaker_store: &breaker_store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await;
 
@@ -2786,7 +2806,7 @@ mod tests {
             dispatcher: None,
             dry_run: false,
             breaker_store: &breaker_store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await;
 
@@ -2843,7 +2863,7 @@ mod tests {
             dispatcher: Some(&dispatcher),
             dry_run: false,
             breaker_store: &breaker_store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await;
 
@@ -2930,7 +2950,7 @@ mod tests {
             dispatcher,
             dry_run: false,
             breaker_store: store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await;
     }
@@ -3115,7 +3135,7 @@ mod tests {
             dispatcher: None,
             dry_run: false,
             breaker_store: store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await
     }
@@ -3188,7 +3208,7 @@ mod tests {
             dispatcher: None,
             dry_run: true,
             breaker_store: &store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await;
 
@@ -3232,7 +3252,7 @@ mod tests {
             dispatcher: Some(&dispatcher),
             dry_run: false,
             breaker_store: &store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await;
         // Tick 2: suppress.
@@ -3242,7 +3262,7 @@ mod tests {
             dispatcher: Some(&dispatcher),
             dry_run: false,
             breaker_store: &store,
-            caller: None,
+            principal: &Principal::Daemon,
         })
         .await;
 
@@ -3532,13 +3552,13 @@ mod tests {
         async fn inspect(&self, _id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound("unused".into()))
         }
-        async fn start(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
+        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn stop(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
@@ -3585,7 +3605,7 @@ mod tests {
         let adapter = WedgeAdapter::new(vec![crate::Liveness::Live], None);
         let c = wedge_container("wlive");
         let store = FakeWedgeStore::new();
-        handle_wedge_observation(&adapter, &c, &store, None).await;
+        handle_wedge_observation(&adapter, &c, &store, None, &Principal::Daemon).await;
         assert_eq!(store.count(), 0, "Live with no prior must not persist");
     }
 
@@ -3599,7 +3619,7 @@ mod tests {
         let store = FakeWedgeStore::new();
         let (dispatcher, captured) = wedge_dispatcher();
 
-        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher)).await;
+        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher), &Principal::Daemon).await;
 
         let rec = store
             .load(&c.host, c.runtime, &c.id)
@@ -3633,7 +3653,7 @@ mod tests {
         store.seed(seed_wedge_record(&c, 1, 0, true));
         let (dispatcher, captured) = wedge_dispatcher();
 
-        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher)).await;
+        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher), &Principal::Daemon).await;
 
         assert_eq!(store.count(), 0, "successful recovery deletes the record");
         let titles: Vec<String> = captured
@@ -3663,7 +3683,7 @@ mod tests {
         store.seed(seed_wedge_record(&c, 1, 0, true));
         let (dispatcher, captured) = wedge_dispatcher();
 
-        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher)).await;
+        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher), &Principal::Daemon).await;
 
         let rec = store
             .load(&c.host, c.runtime, &c.id)
@@ -3704,7 +3724,7 @@ mod tests {
         ));
         let (dispatcher, captured) = wedge_dispatcher();
 
-        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher)).await;
+        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher), &Principal::Daemon).await;
 
         let rec = store
             .load(&c.host, c.runtime, &c.id)
@@ -3733,7 +3753,7 @@ mod tests {
         store.seed(seed_wedge_record(&c, 2, 1, true));
         let (dispatcher, captured) = wedge_dispatcher();
 
-        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher)).await;
+        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher), &Principal::Daemon).await;
 
         assert_eq!(store.count(), 0, "spontaneous recovery deletes the record");
         let titles: Vec<String> = captured
@@ -3759,7 +3779,7 @@ mod tests {
             load_err: true,
             save_err: false,
         };
-        handle_wedge_observation(&adapter, &c, &store, None).await;
+        handle_wedge_observation(&adapter, &c, &store, None, &Principal::Daemon).await;
         assert_eq!(store.count(), 0, "load error aborts before any write");
     }
 
@@ -3774,7 +3794,7 @@ mod tests {
             load_err: false,
             save_err: true,
         };
-        handle_wedge_observation(&adapter, &c, &store, None).await;
+        handle_wedge_observation(&adapter, &c, &store, None, &Principal::Daemon).await;
         assert_eq!(store.count(), 0, "save error leaves nothing persisted");
     }
 
@@ -4428,7 +4448,7 @@ mod tests {
     // empty-registry behaviour) without a live runtime or touching the
     // real breaker/wedge state files.
 
-    fn test_ctx() -> contract::ToolCtx {
+    fn bare_ctx() -> contract::ToolCtx {
         use contract::config::{Config, Model};
         contract::ToolCtx::new(Arc::new(Config {
             anthropic_api_key: None,
@@ -4443,6 +4463,107 @@ mod tests {
             db_path: std::path::PathBuf::from("/tmp/orca-containers-reconciler-test.db"),
             ports: Default::default(),
         }))
+    }
+
+    fn test_ctx() -> contract::ToolCtx {
+        ctx_as(Some(caller("alice", "admin")))
+    }
+
+    fn ctx_as(verified: Option<contract::CallerIdentity>) -> contract::ToolCtx {
+        let mut ctx = bare_ctx().with_auth(caller("host_admin", "admin"));
+        ctx.set_verified_caller(verified);
+        ctx
+    }
+
+    fn unwedge_on(host: &str) -> ContainerUpdateArgs {
+        ContainerUpdateArgs {
+            action: Some(ContainerUpdateAction::Unwedge),
+            runtime: Some("docker".into()),
+            host: Some(host.into()),
+            container_id: Some("id1".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn container_update_never_falls_back_to_the_ambient_operator() {
+        let err = container_update(unwedge_on("hostA"), &ctx_as(None))
+            .await
+            .err()
+            .expect("no verified caller is refused");
+        let oe = err.downcast_ref::<contract::OrcaError>().expect("typed");
+        assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn container_update_refuses_a_member_for_every_action() {
+        let ctx = ctx_as(Some(caller("mallory", "member")));
+        let mut unhold = unwedge_on("hostA");
+        unhold.action = Some(ContainerUpdateAction::Unhold);
+        let reconcile = ContainerUpdateArgs {
+            action: Some(ContainerUpdateAction::ReconcileDry),
+            ..Default::default()
+        };
+        for args in [unwedge_on("hostA"), unhold, reconcile] {
+            let err = container_update(args, &ctx).await.err().expect("refused");
+            let oe = err.downcast_ref::<contract::OrcaError>().expect("typed");
+            assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+        }
+    }
+
+    fn spy_ctx(
+        verified: contract::CallerIdentity,
+        calls: Arc<Mutex<Vec<String>>>,
+    ) -> contract::ToolCtx {
+        let mut ctx = ctx_as(Some(verified));
+        ctx.register_service(Arc::new(RoutingSpy {
+            peers: vec![
+                contract::PeerRef {
+                    id: String::new(),
+                    name: "thor".into(),
+                    is_local: true,
+                },
+                contract::PeerRef {
+                    id: "mid-freyr".into(),
+                    name: "freyr".into(),
+                    is_local: false,
+                },
+            ],
+            calls,
+        }) as Arc<dyn contract::RemoteExec>);
+        ctx
+    }
+
+    #[tokio::test]
+    async fn a_members_unwedge_is_never_forwarded() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let ctx = spy_ctx(caller("mallory", "member"), Arc::clone(&calls));
+        container_update(unwedge_on("freyr"), &ctx)
+            .await
+            .err()
+            .expect("refused");
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_forwarded_unwedge_writes_a_lifecycle_audit_record() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let ctx = spy_ctx(caller("alice", "admin"), Arc::clone(&calls));
+        let log = crate::lifecycle::tests::audit_log(|| async {
+            container_update(unwedge_on("freyr"), &ctx)
+                .await
+                .err()
+                .expect("peer refused");
+        });
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert!(log.contains("container lifecycle"), "{log}");
+        assert!(
+            log.contains("container.unwedge") && log.contains("alice"),
+            "{log}"
+        );
+        assert!(
+            log.contains("mid-freyr") && log.contains("ok=false"),
+            "{log}"
+        );
     }
 
     #[tokio::test]
@@ -4661,7 +4782,7 @@ mod tests {
         store.seed(seed_wedge_record(&c, 1, 0, true));
         let (dispatcher, captured) = wedge_dispatcher();
 
-        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher)).await;
+        handle_wedge_observation(&adapter, &c, &store, Some(&dispatcher), &Principal::Daemon).await;
 
         let titles: Vec<String> = captured
             .lock()

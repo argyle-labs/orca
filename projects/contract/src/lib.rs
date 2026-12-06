@@ -183,6 +183,7 @@ pub mod arg_hint;
 pub use arg_hint::ArgRefusalHint;
 
 pub mod cluster_roster;
+pub mod container_lifecycle;
 mod ctx;
 /// Ask every system the same question and merge the answers. `in-process`
 /// only: it spawns, and a thin plugin links no tokio.

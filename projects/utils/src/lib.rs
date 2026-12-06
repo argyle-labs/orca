@@ -72,6 +72,9 @@ pub mod probe_error;
 /// Generic caller-facing authorization refusals; specifics go to the audit log.
 pub mod refusal;
 
+/// The one audit record shape for a container start/stop/restart/unwedge.
+pub mod lifecycle_audit;
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod procs;
 

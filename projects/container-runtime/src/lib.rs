@@ -1,6 +1,6 @@
 #![allow(clippy::disallowed_types)]
 
-use contract::CallerIdentity;
+pub use contract::container_lifecycle::Principal;
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -372,16 +372,33 @@ pub trait RuntimeAdapter: Send + Sync {
     async fn inspect(&self, id: &str) -> Result<Container, AdapterError>;
 
     /// Start a stopped container. Idempotent against `Running` (return Ok).
-    /// `caller` is the verified principal core already authorized; `None` is
-    /// orca's own daemon (the reconciler tick).
-    async fn start(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError>;
+    async fn start(&self, id: &str) -> Result<(), AdapterError>;
 
     /// Stop a running container. Idempotent against `Exited` / `Dead`.
-    async fn stop(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError>;
+    async fn stop(&self, id: &str) -> Result<(), AdapterError>;
 
     /// Restart in place. Adapters MAY implement this as `stop` then `start`
     /// when the runtime has no native restart primitive.
-    async fn restart(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError>;
+    async fn restart(&self, id: &str) -> Result<(), AdapterError>;
+
+    /// [`RuntimeAdapter::start`] on behalf of `principal`. Core has already
+    /// authorized the call and is the sole gate: `principal` is for
+    /// attribution only and must never be used to allow or refuse.
+    async fn start_as(&self, id: &str, _principal: &Principal) -> Result<(), AdapterError> {
+        self.start(id).await
+    }
+
+    /// [`RuntimeAdapter::stop`] on behalf of `principal`; attribution only, as
+    /// for [`RuntimeAdapter::start_as`].
+    async fn stop_as(&self, id: &str, _principal: &Principal) -> Result<(), AdapterError> {
+        self.stop(id).await
+    }
+
+    /// [`RuntimeAdapter::restart`] on behalf of `principal`; attribution only,
+    /// as for [`RuntimeAdapter::start_as`].
+    async fn restart_as(&self, id: &str, _principal: &Principal) -> Result<(), AdapterError> {
+        self.restart(id).await
+    }
 
     /// Return up to `tail.0` recent log lines for `id`. Adapters that
     /// can't honor `tail` cheaply (e.g. lxc) MAY return more, but never less
@@ -531,6 +548,17 @@ pub trait WedgeRecoverer: Send + Sync {
     /// Attempt to bring `container` back to a live state. Idempotent
     /// against an already-live container (return `Ok(())`).
     async fn attempt_unwedge(&self, container: &Container) -> Result<(), AdapterError>;
+
+    /// [`WedgeRecoverer::attempt_unwedge`] on behalf of `principal`. Core has
+    /// already authorized the call and is the sole gate: `principal` is for
+    /// attribution only.
+    async fn attempt_unwedge_as(
+        &self,
+        container: &Container,
+        _principal: &Principal,
+    ) -> Result<(), AdapterError> {
+        self.attempt_unwedge(container).await
+    }
 }
 
 // ── Hostname capture ───────────────────────────────────────────────────────
@@ -606,13 +634,24 @@ pub struct IdArg {
     pub id: String,
 }
 
-/// Args for `start`/`stop`/`restart`. A plugin built before `caller` existed
-/// decodes this as [`IdArg`] and ignores the field.
+/// Args for `start`/`stop`/`restart`. A plugin built before `principal`
+/// existed decodes this as [`IdArg`] and ignores the field; an absent field
+/// decodes to [`Principal::Unknown`].
 #[derive(Serialize, Deserialize)]
 pub struct LifecycleArg {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<CallerIdentity>,
+    #[serde(default)]
+    pub principal: Principal,
+}
+
+/// Args for `attempt_unwedge`: the container's own fields plus `principal`,
+/// so a plugin built before `principal` existed decodes it as [`Container`].
+#[derive(Serialize, Deserialize)]
+pub struct UnwedgeArg {
+    #[serde(flatten)]
+    pub container: Container,
+    #[serde(default)]
+    pub principal: Principal,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -683,7 +722,7 @@ pub async fn dispatch_op(
         "start" => {
             let a: LifecycleArg = dec(op, args)?;
             adapter
-                .start(&a.id, a.caller.as_ref())
+                .start_as(&a.id, &a.principal)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
@@ -691,7 +730,7 @@ pub async fn dispatch_op(
         "stop" => {
             let a: LifecycleArg = dec(op, args)?;
             adapter
-                .stop(&a.id, a.caller.as_ref())
+                .stop_as(&a.id, &a.principal)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
@@ -699,7 +738,7 @@ pub async fn dispatch_op(
         "restart" => {
             let a: LifecycleArg = dec(op, args)?;
             adapter
-                .restart(&a.id, a.caller.as_ref())
+                .restart_as(&a.id, &a.principal)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
@@ -745,10 +784,10 @@ pub async fn dispatch_op(
             enc(&adapter.probe_liveness(&c).await)
         }
         "attempt_unwedge" => {
-            let c: Container = dec(op, args)?;
+            let a: UnwedgeArg = dec(op, args)?;
             match adapter.wedge_recoverer() {
                 Some(r) => r
-                    .attempt_unwedge(&c)
+                    .attempt_unwedge_as(&a.container, &a.principal)
                     .await
                     .map_err(|e| enc_err(&e))
                     .and_then(|()| enc(&())),
@@ -859,5 +898,60 @@ mod tests {
         assert!(!h.is_empty());
         assert!(!h.ends_with('.'));
         assert!(!h.ends_with('\n'));
+    }
+
+    fn wire_container() -> Container {
+        Container {
+            id: "c1".into(),
+            name: "web".into(),
+            runtime: RuntimeKind::Docker,
+            host: "h".into(),
+            state: ContainerState::Running,
+            health: Default::default(),
+            restart_policy: RestartPolicy::Always,
+            image: None,
+            labels: Vec::new(),
+            mounts: Vec::new(),
+            ports: Vec::new(),
+            started_at: None,
+            finished_at: None,
+            restart_count: 0,
+            exit_code: None,
+            startup: None,
+        }
+    }
+
+    #[test]
+    fn lifecycle_args_stay_readable_by_plugins_built_before_principal() {
+        let alice = Principal::User(contract::CallerIdentity {
+            user_id: "u1".into(),
+            username: "alice".into(),
+            role: "admin".into(),
+            can_mutate: false,
+        });
+        let wire = serde_json::to_value(LifecycleArg {
+            id: "c1".into(),
+            principal: alice.clone(),
+        })
+        .unwrap();
+        let old: IdArg = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(old.id, "c1");
+        let new: LifecycleArg = serde_json::from_value(wire).unwrap();
+        assert_eq!(new.principal, alice);
+        let bare: LifecycleArg = serde_json::from_value(serde_json::json!({ "id": "c1" })).unwrap();
+        assert_eq!(bare.principal, Principal::Unknown);
+
+        let wire = serde_json::to_value(UnwedgeArg {
+            container: wire_container(),
+            principal: alice.clone(),
+        })
+        .unwrap();
+        let old: Container = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(old.id, "c1");
+        let new: UnwedgeArg = serde_json::from_value(wire).unwrap();
+        assert_eq!(new.principal, alice);
+        let bare: UnwedgeArg =
+            serde_json::from_value(serde_json::to_value(wire_container()).unwrap()).unwrap();
+        assert_eq!(bare.principal, Principal::Unknown);
     }
 }

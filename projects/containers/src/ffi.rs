@@ -23,10 +23,9 @@ use std::sync::Arc;
 use container_runtime::{
     AdapterError, CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER, Container,
     ContainerExecOutput, ExecArg, HostObservation, IdArg, LifecycleArg, ListFilter, Liveness,
-    LogTail, LogsArg, PruneBuildCacheArg, PruneDanglingImagesArg, PruneReport, RuntimeAdapter,
-    RuntimeKind, WedgeRecoverer,
+    LogTail, LogsArg, Principal, PruneBuildCacheArg, PruneDanglingImagesArg, PruneReport,
+    RuntimeAdapter, RuntimeKind, UnwedgeArg, WedgeRecoverer,
 };
-use contract::CallerIdentity;
 use derive::orca_async;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -91,10 +90,10 @@ impl ContainerRuntimeProxy {
     }
 }
 
-fn lifecycle_arg(id: &str, caller: Option<&CallerIdentity>) -> LifecycleArg {
+fn lifecycle_arg(id: &str, principal: &Principal) -> LifecycleArg {
     LifecycleArg {
         id: id.to_string(),
-        caller: caller.cloned(),
+        principal: principal.clone(),
     }
 }
 
@@ -112,16 +111,28 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
         self.call("inspect", IdArg { id: id.to_string() }).await
     }
 
-    async fn start(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError> {
-        self.call("start", lifecycle_arg(id, caller)).await
+    async fn start(&self, id: &str) -> Result<(), AdapterError> {
+        self.start_as(id, &Principal::Unknown).await
     }
 
-    async fn stop(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError> {
-        self.call("stop", lifecycle_arg(id, caller)).await
+    async fn stop(&self, id: &str) -> Result<(), AdapterError> {
+        self.stop_as(id, &Principal::Unknown).await
     }
 
-    async fn restart(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError> {
-        self.call("restart", lifecycle_arg(id, caller)).await
+    async fn restart(&self, id: &str) -> Result<(), AdapterError> {
+        self.restart_as(id, &Principal::Unknown).await
+    }
+
+    async fn start_as(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
+        self.call("start", lifecycle_arg(id, principal)).await
+    }
+
+    async fn stop_as(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
+        self.call("stop", lifecycle_arg(id, principal)).await
+    }
+
+    async fn restart_as(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
+        self.call("restart", lifecycle_arg(id, principal)).await
     }
 
     async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError> {
@@ -211,7 +222,20 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
 #[orca_async]
 impl WedgeRecoverer for ContainerRuntimeProxy {
     async fn attempt_unwedge(&self, container: &Container) -> Result<(), AdapterError> {
-        self.call("attempt_unwedge", container).await
+        self.attempt_unwedge_as(container, &Principal::Unknown)
+            .await
+    }
+
+    async fn attempt_unwedge_as(
+        &self,
+        container: &Container,
+        principal: &Principal,
+    ) -> Result<(), AdapterError> {
+        let arg = UnwedgeArg {
+            container: container.clone(),
+            principal: principal.clone(),
+        };
+        self.call("attempt_unwedge", arg).await
     }
 }
 

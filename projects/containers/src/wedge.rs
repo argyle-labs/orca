@@ -45,6 +45,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use utils::time::Timestamp;
 
+use crate::lifecycle::{self, LifecycleOp, Principal};
 use crate::{AdapterError, Container, Liveness, RuntimeAdapter, RuntimeKind};
 
 // ── Tunables ──────────────────────────────────────────────────────────────
@@ -504,16 +505,25 @@ pub struct UnwedgeOutcome {
 pub async fn attempt_unwedge(
     adapter: &dyn RuntimeAdapter,
     container: &Container,
+    principal: &Principal,
 ) -> Result<UnwedgeOutcome, AdapterError> {
+    let runtime = adapter.kind().as_str();
+    lifecycle::authorize(LifecycleOp::Unwedge, principal, runtime, &container.id)
+        .map_err(|e| AdapterError::Refused(e.to_string()))?;
     let recoverer = adapter.wedge_recoverer().ok_or_else(|| {
-        AdapterError::Refused(format!(
-            "runtime {} does not support unwedge",
-            adapter.kind().as_str()
-        ))
+        AdapterError::Refused(format!("runtime {runtime} does not support unwedge"))
     })?;
 
     let started = std::time::Instant::now();
-    let call_result = recoverer.attempt_unwedge(container).await;
+    let call_result = recoverer.attempt_unwedge_as(container, principal).await;
+    lifecycle::record(
+        LifecycleOp::Unwedge,
+        principal,
+        runtime,
+        &container.id,
+        call_result.is_ok(),
+        false,
+    );
     let post_probe = adapter.probe_liveness(container).await;
     let elapsed = started.elapsed().as_secs_f64();
 
@@ -947,27 +957,15 @@ mod tests {
             Ok(sample_container())
         }
 
-        async fn start(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
 
-        async fn stop(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
 
-        async fn restart(
-            &self,
-            _id: &str,
-            _: Option<&contract::CallerIdentity>,
-        ) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
 
@@ -1014,7 +1012,7 @@ mod tests {
     #[tokio::test]
     async fn attempt_unwedge_succeeds_when_recovery_and_probe_agree() {
         let adapter = MockAdapter::new(Ok(()), Liveness::Live);
-        let outcome = attempt_unwedge(&adapter, &sample_container())
+        let outcome = attempt_unwedge(&adapter, &sample_container(), &Principal::Daemon)
             .await
             .unwrap();
         assert!(outcome.recovered);
@@ -1026,7 +1024,7 @@ mod tests {
     #[tokio::test]
     async fn attempt_unwedge_returns_not_recovered_when_probe_still_wedged() {
         let adapter = MockAdapter::new(Ok(()), Liveness::Wedged);
-        let outcome = attempt_unwedge(&adapter, &sample_container())
+        let outcome = attempt_unwedge(&adapter, &sample_container(), &Principal::Daemon)
             .await
             .unwrap();
         assert!(!outcome.recovered);
@@ -1040,7 +1038,7 @@ mod tests {
             Err(AdapterError::Refused("forceStop timed out".to_string())),
             Liveness::Wedged,
         );
-        let outcome = attempt_unwedge(&adapter, &sample_container())
+        let outcome = attempt_unwedge(&adapter, &sample_container(), &Principal::Daemon)
             .await
             .unwrap();
         assert!(!outcome.recovered);
@@ -1050,13 +1048,42 @@ mod tests {
     #[tokio::test]
     async fn attempt_unwedge_errors_when_adapter_has_no_recoverer() {
         let adapter = MockAdapter::without_recoverer();
-        let err = attempt_unwedge(&adapter, &sample_container())
+        let err = attempt_unwedge(&adapter, &sample_container(), &Principal::Daemon)
             .await
             .unwrap_err();
         match err {
             AdapterError::Refused(msg) => assert!(msg.contains("does not support unwedge")),
             other => panic!("expected Refused, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn attempt_unwedge_refuses_a_non_admin_before_the_recoverer() {
+        let adapter = MockAdapter::new(Ok(()), Liveness::Live);
+        let mallory = Principal::User(crate::lifecycle::tests::who("mallory", "member"));
+        for principal in [&mallory, &Principal::Unknown] {
+            let err = attempt_unwedge(&adapter, &sample_container(), principal)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AdapterError::Refused(_)), "{err:?}");
+        }
+        assert_eq!(*adapter.recover_calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn attempt_unwedge_writes_a_lifecycle_audit_record() {
+        let adapter = MockAdapter::new(Ok(()), Liveness::Live);
+        let alice = Principal::User(crate::lifecycle::tests::who("alice", "admin"));
+        let log = crate::lifecycle::tests::audit_log(|| async {
+            attempt_unwedge(&adapter, &sample_container(), &alice)
+                .await
+                .unwrap();
+        });
+        assert!(log.contains("container lifecycle"), "{log}");
+        assert!(
+            log.contains("container.unwedge") && log.contains("alice"),
+            "{log}"
+        );
     }
 
     #[test]
