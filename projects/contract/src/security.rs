@@ -127,13 +127,44 @@ pub fn scanners() -> Vec<Arc<dyn SecurityScanner>> {
     GLOBAL.read().expect("security registry poisoned").clone()
 }
 
-/// Whether a `<plugin>/<scanner>` name answers to `query`: the full name, the
-/// plugin id (all its scanners), or the bare scanner name.
-pub fn scanner_matches(name: &str, query: &str) -> bool {
-    name == query
-        || name
-            .split_once('/')
-            .is_some_and(|(plugin, scanner)| plugin == query || scanner == query)
+/// The `<plugin>/<scanner>` names in `names` that `query` selects. A full
+/// name or a plugin id wins; a bare scanner name selects only when exactly one
+/// plugin has it, and is refused as ambiguous otherwise. An empty result means
+/// nothing matched.
+pub fn resolve_scanners<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    query: &str,
+) -> Result<Vec<&'a str>> {
+    let mut names: Vec<&str> = names.into_iter().collect();
+    names.sort_unstable();
+    names.dedup();
+    if let Some(exact) = names.iter().copied().find(|n| *n == query) {
+        return Ok(vec![exact]);
+    }
+    let by_plugin: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| n.split_once('/').is_some_and(|(plugin, _)| plugin == query))
+        .collect();
+    if !by_plugin.is_empty() {
+        return Ok(by_plugin);
+    }
+    let bare: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| {
+            n.split_once('/')
+                .is_some_and(|(_, scanner)| scanner == query)
+        })
+        .collect();
+    if bare.len() > 1 {
+        return Err(crate::OrcaError::invalid(format!(
+            "security scanner '{query}' is ambiguous; use one of: {}",
+            bare.join(", ")
+        ))
+        .into());
+    }
+    Ok(bare)
 }
 
 pub fn deregister_scanner(name: &str) -> bool {
@@ -220,17 +251,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scanner_matches_full_plugin_or_bare_name() {
-        assert!(scanner_matches(
+    fn resolve_scanners_prefers_full_name_then_plugin_then_unique_bare_name() {
+        let names = [
             "security/trivy-image",
-            "security/trivy-image"
-        ));
-        assert!(scanner_matches("security/trivy-image", "security"));
-        assert!(scanner_matches("security/trivy-image", "trivy-image"));
-        assert!(scanner_matches("trivy", "trivy"));
-        assert!(!scanner_matches("security/trivy-image", "trivy"));
-        assert!(!scanner_matches("security/trivy-image", "security/os-pkg"));
-        assert!(!scanner_matches("trivy", "security"));
+            "security/os-pkg",
+            "acme/os-pkg",
+            "trivy",
+        ];
+        let r = |q| resolve_scanners(names, q);
+        assert_eq!(r("security/os-pkg").unwrap(), ["security/os-pkg"]);
+        assert_eq!(r("trivy").unwrap(), ["trivy"]);
+        assert_eq!(
+            r("security").unwrap(),
+            ["security/os-pkg", "security/trivy-image"]
+        );
+        assert_eq!(r("trivy-image").unwrap(), ["security/trivy-image"]);
+        assert!(r("nope").unwrap().is_empty());
+        let err = r("os-pkg").unwrap_err().to_string();
+        assert!(
+            err.contains("ambiguous")
+                && err.contains("acme/os-pkg")
+                && err.contains("security/os-pkg"),
+            "{err}"
+        );
     }
 
     struct Fake;

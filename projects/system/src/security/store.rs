@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, anyhow, bail};
 use contract::paging::{Page, PageParams};
 use contract::security::{
-    ScanReport, ScanRequest, ScannedFinding, Severity, scanner_matches, scanners,
+    ScanReport, ScanRequest, ScannedFinding, Severity, resolve_scanners, scanners,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -248,16 +248,23 @@ impl FindingsStore {
         });
     }
 
-    pub fn list(&self, q: &ListQuery) -> Page<Finding> {
+    pub fn list(&self, q: &ListQuery) -> Result<Page<Finding>> {
+        let selected = match q.scanner.as_deref() {
+            Some(query) => Some(resolve_scanners(
+                self.findings.iter().map(|f| f.scanner.as_str()),
+                query,
+            )?),
+            None => None,
+        };
         let mut rows: Vec<Finding> = self
             .findings
             .iter()
             .filter(|f| q.include_resolved || f.resolved_ms.is_none())
             .filter(|f| q.unit_id.as_ref().is_none_or(|u| &f.unit_id == u))
             .filter(|f| {
-                q.scanner
-                    .as_deref()
-                    .is_none_or(|s| scanner_matches(&f.scanner, s))
+                selected
+                    .as_ref()
+                    .is_none_or(|s| s.contains(&f.scanner.as_str()))
             })
             .filter(|f| q.min_severity.is_none_or(|m| f.finding.severity >= m))
             .cloned()
@@ -268,7 +275,7 @@ impl FindingsStore {
                 .cmp(&a.finding.severity)
                 .then_with(|| b.last_seen_ms.cmp(&a.last_seen_ms))
         });
-        Page::from_slice(rows, &q.page)
+        Ok(Page::from_slice(rows, &q.page))
     }
 
     pub fn detail(&self, q: &DetailQuery) -> Option<&Finding> {
@@ -350,10 +357,18 @@ pub async fn scan_into(
     scanner: Option<&str>,
     retention: Retention,
 ) -> Result<ScanSummary> {
-    let selected: Vec<_> = scanners()
-        .into_iter()
-        .filter(|s| scanner.is_none_or(|n| scanner_matches(s.name(), n)))
-        .collect();
+    let registered = scanners();
+    let selected: Vec<_> = match scanner {
+        Some(query) => {
+            let names = resolve_scanners(registered.iter().map(|s| s.name()), query)?;
+            registered
+                .iter()
+                .filter(|s| names.contains(&s.name()))
+                .cloned()
+                .collect()
+        }
+        None => registered.clone(),
+    };
     if selected.is_empty() {
         match scanner {
             Some(n) => bail!("no security scanner named '{n}'"),
@@ -613,7 +628,7 @@ mod tests {
             30,
         );
         assert_eq!(c, counts(0, 1, 1, 0));
-        let open = s.list(&ListQuery::default()).items;
+        let open = s.list(&ListQuery::default()).unwrap().items;
         assert_eq!(open.len(), 3);
 
         let c = merge(
@@ -683,6 +698,7 @@ mod tests {
         assert_eq!(c.resolved, 2);
         let open: Vec<_> = s
             .list(&ListQuery::default())
+            .unwrap()
             .items
             .into_iter()
             .map(|f| f.finding.id)
@@ -734,10 +750,12 @@ mod tests {
             ),
             1,
         );
-        let page = s.list(&ListQuery {
-            min_severity: Some(Severity::Medium),
-            ..Default::default()
-        });
+        let page = s
+            .list(&ListQuery {
+                min_severity: Some(Severity::Medium),
+                ..Default::default()
+            })
+            .unwrap();
         let ids: Vec<_> = page.items.iter().map(|f| f.finding.id.as_str()).collect();
         assert_eq!(ids, ["crit", "med"]);
         assert!(
@@ -745,6 +763,7 @@ mod tests {
                 unit_id: Some(u(9)),
                 ..Default::default()
             })
+            .unwrap()
             .items
             .is_empty()
         );
@@ -765,7 +784,7 @@ mod tests {
         .unwrap();
         let loaded = FindingsStore::load(&path).unwrap();
         assert_eq!(loaded.findings().len(), 1);
-        assert_eq!(loaded.list(&ListQuery::default()).items.len(), 1);
+        assert_eq!(loaded.list(&ListQuery::default()).unwrap().items.len(), 1);
     }
 
     #[test]
@@ -871,7 +890,7 @@ mod tests {
             scanner: Some("image".into()),
             ..Default::default()
         };
-        let page = store.list(&q);
+        let page = store.list(&q).unwrap();
         assert!(!page.items.is_empty());
         assert!(page.items.iter().all(|f| f.scanner == "sec-ns/image"));
 
