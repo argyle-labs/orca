@@ -22,10 +22,11 @@ use std::sync::Arc;
 
 use container_runtime::{
     AdapterError, CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER, Container,
-    ContainerExecOutput, ExecArg, HostObservation, IdArg, ListFilter, Liveness, LogTail, LogsArg,
-    PruneBuildCacheArg, PruneDanglingImagesArg, PruneReport, RuntimeAdapter, RuntimeKind,
-    WedgeRecoverer,
+    ContainerExecOutput, ExecArg, HostObservation, IdArg, LifecycleArg, ListFilter, Liveness,
+    LogTail, LogsArg, PruneBuildCacheArg, PruneDanglingImagesArg, PruneReport, RuntimeAdapter,
+    RuntimeKind, WedgeRecoverer,
 };
+use contract::CallerIdentity;
 use derive::orca_async;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -90,6 +91,13 @@ impl ContainerRuntimeProxy {
     }
 }
 
+fn lifecycle_arg(id: &str, caller: Option<&CallerIdentity>) -> LifecycleArg {
+    LifecycleArg {
+        id: id.to_string(),
+        caller: caller.cloned(),
+    }
+}
+
 #[orca_async]
 impl RuntimeAdapter for ContainerRuntimeProxy {
     fn kind(&self) -> RuntimeKind {
@@ -104,16 +112,16 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
         self.call("inspect", IdArg { id: id.to_string() }).await
     }
 
-    async fn start(&self, id: &str) -> Result<(), AdapterError> {
-        self.call("start", IdArg { id: id.to_string() }).await
+    async fn start(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError> {
+        self.call("start", lifecycle_arg(id, caller)).await
     }
 
-    async fn stop(&self, id: &str) -> Result<(), AdapterError> {
-        self.call("stop", IdArg { id: id.to_string() }).await
+    async fn stop(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError> {
+        self.call("stop", lifecycle_arg(id, caller)).await
     }
 
-    async fn restart(&self, id: &str) -> Result<(), AdapterError> {
-        self.call("restart", IdArg { id: id.to_string() }).await
+    async fn restart(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError> {
+        self.call("restart", lifecycle_arg(id, caller)).await
     }
 
     async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError> {

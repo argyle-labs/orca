@@ -54,10 +54,12 @@
 //! ([[feedback-notifications-backend-agnostic]]).
 
 use crate::breaker::{self, ArmRequest, BreakerDecision, BreakerStore, HoldReason, MemoryStore};
+use crate::lifecycle::LifecycleOp;
 use crate::{
     Container, ContainerState, ListFilter, RestartPolicy, RuntimeAdapter, RuntimeKind,
     registered_adapters,
 };
+use contract::CallerIdentity;
 use notifications::{Dispatcher, EmitOutcome, Event, EventClass, Severity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -346,6 +348,9 @@ pub struct ReconcileInput<'a> {
     /// db-backed impl takes its place.
     pub breaker_store: &'a dyn BreakerStore,
     pub dry_run: bool,
+    /// Principal every start is authorized and audited as; `None` is orca's
+    /// own daemon tick.
+    pub caller: Option<&'a CallerIdentity>,
 }
 
 /// One reconcile pass. Walks every adapter, classifies every container
@@ -472,16 +477,9 @@ pub async fn reconcile(input: ReconcileInput<'_>) -> ReconcileOutput {
                     // `Started` for candidates; we still have to run
                     // the stale-mount gate + breaker here, which may
                     // downgrade the row.
-                    let resolved = run_start_pipeline(
-                        adapter.as_ref(),
-                        &container,
-                        input.probe,
-                        input.breaker_store,
-                        input.dispatcher,
-                        input.dry_run,
-                        &mut start_errors,
-                    )
-                    .await;
+                    let resolved =
+                        run_start_pipeline(adapter.as_ref(), &container, &input, &mut start_errors)
+                            .await;
                     rows.push(resolved);
                 }
             }
@@ -938,12 +936,17 @@ fn classify(c: &Container) -> ReconcileRow {
 async fn run_start_pipeline(
     adapter: &dyn RuntimeAdapter,
     container: &Container,
-    probe: &dyn MountProbe,
-    breaker_store: &dyn BreakerStore,
-    dispatcher: Option<&Dispatcher>,
-    dry_run: bool,
+    input: &ReconcileInput<'_>,
     start_errors: &mut Vec<StartFailure>,
 ) -> ReconcileRow {
+    let ReconcileInput {
+        probe,
+        breaker_store,
+        dispatcher,
+        dry_run,
+        caller,
+        ..
+    } = *input;
     // Stale-mount gate — runs BEFORE the breaker gate, intentionally:
     // a container with a stale bind source can never start successfully,
     // and arming the breaker on every such tick would burn the
@@ -1035,7 +1038,10 @@ async fn run_start_pipeline(
 
     // Execute the start (unless dry).
     let mut start_failed = false;
-    if !dry_run && let Err(e) = adapter.start(&container.id).await {
+    if !dry_run
+        && let Err(e) =
+            crate::lifecycle::run(adapter, LifecycleOp::Start, &container.id, caller).await
+    {
         start_failed = true;
         start_errors.push(StartFailure {
             host: container.host.clone(),
@@ -1469,6 +1475,7 @@ async fn container_update(
     match action {
         ContainerUpdateAction::Reconcile | ContainerUpdateAction::ReconcileDry => {
             let dry_run = matches!(action, ContainerUpdateAction::ReconcileDry);
+            let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
             let adapters = filtered_adapters(args.runtime.as_deref());
             let probe = RealMountProbe;
             let dispatcher: Option<&Dispatcher> = None;
@@ -1480,6 +1487,7 @@ async fn container_update(
                     dispatcher,
                     breaker_store: breaker_store.as_ref(),
                     dry_run,
+                    caller: caller.as_ref(),
                 })
                 .await,
             ))
@@ -1708,6 +1716,7 @@ mod tests {
         kind: RuntimeKind,
         containers: Mutex<Vec<Container>>,
         started: Mutex<Vec<String>>,
+        start_callers: Mutex<Vec<Option<String>>>,
         list_err: Mutex<Option<AdapterError>>,
         start_err: Mutex<HashMap<String, AdapterError>>,
         observation: Mutex<crate::HostObservation>,
@@ -1719,6 +1728,7 @@ mod tests {
                 kind,
                 containers: Mutex::new(containers),
                 started: Mutex::new(Vec::new()),
+                start_callers: Mutex::new(Vec::new()),
                 list_err: Mutex::new(None),
                 start_err: Mutex::new(HashMap::new()),
                 observation: Mutex::new(crate::HostObservation::default()),
@@ -1768,7 +1778,15 @@ mod tests {
         async fn inspect(&self, _id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound("inspect not used in tests".into()))
         }
-        async fn start(&self, id: &str) -> Result<(), AdapterError> {
+        async fn start(
+            &self,
+            id: &str,
+            caller: Option<&CallerIdentity>,
+        ) -> Result<(), AdapterError> {
+            self.start_callers
+                .lock()
+                .expect("mutex poisoned")
+                .push(caller.map(|c| c.username.clone()));
             if let Some(e) = self.start_err.lock().expect("mutex poisoned").remove(id) {
                 return Err(e);
             }
@@ -1778,10 +1796,10 @@ mod tests {
                 .push(id.to_string());
             Ok(())
         }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
@@ -1873,8 +1891,71 @@ mod tests {
             dispatcher: None,
             dry_run,
             breaker_store: &breaker_store,
+            caller: None,
         })
         .await
+    }
+
+    async fn run_as(adapter: Arc<FakeAdapter>, caller: &CallerIdentity) -> ReconcileOutput {
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter as Arc<dyn RuntimeAdapter>];
+        let breaker_store = MemoryStore::new();
+        reconcile(ReconcileInput {
+            adapters,
+            probe: &FakeMountProbe::all_ok(),
+            dispatcher: None,
+            dry_run: false,
+            breaker_store: &breaker_store,
+            caller: Some(caller),
+        })
+        .await
+    }
+
+    fn startable() -> Arc<FakeAdapter> {
+        Arc::new(FakeAdapter::new(
+            RuntimeKind::Docker,
+            vec![mk(
+                "c1",
+                RestartPolicy::UnlessStopped,
+                ContainerState::Created,
+                None,
+                vec![],
+                vec![],
+            )],
+        ))
+    }
+
+    fn caller(name: &str, role: &str) -> CallerIdentity {
+        CallerIdentity {
+            user_id: format!("{name}-id"),
+            username: name.into(),
+            role: role.into(),
+            can_mutate: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reconcile_start_carries_the_caller_to_the_adapter() {
+        let a = startable();
+        let out = run_as(a.clone(), &caller("alice", "admin")).await;
+        assert!(out.start_errors.is_empty(), "{:?}", out.start_errors);
+        assert_eq!(a.started_ids(), vec!["id-c1"]);
+        assert_eq!(
+            *a.start_callers.lock().unwrap(),
+            vec![Some("alice".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reconcile_by_a_non_admin_starts_nothing() {
+        let a = startable();
+        let out = run_as(a.clone(), &caller("mallory", "member")).await;
+        assert!(a.start_callers.lock().unwrap().is_empty());
+        assert_eq!(out.start_errors.len(), 1);
+        assert!(
+            out.start_errors[0].message.contains("permission denied"),
+            "{}",
+            out.start_errors[0].message
+        );
     }
 
     fn one_row(out: &ReconcileOutput) -> &ReconcileRow {
@@ -2440,6 +2521,7 @@ mod tests {
             dispatcher: None,
             dry_run: false,
             breaker_store: &breaker_store,
+            caller: None,
         })
         .await;
         assert_eq!(out.rows.len(), 1);
@@ -2556,6 +2638,7 @@ mod tests {
             dispatcher: Some(&dispatcher),
             dry_run: false,
             breaker_store: &breaker_store,
+            caller: None,
         })
         .await;
 
@@ -2703,6 +2786,7 @@ mod tests {
             dispatcher: None,
             dry_run: false,
             breaker_store: &breaker_store,
+            caller: None,
         })
         .await;
 
@@ -2759,6 +2843,7 @@ mod tests {
             dispatcher: Some(&dispatcher),
             dry_run: false,
             breaker_store: &breaker_store,
+            caller: None,
         })
         .await;
 
@@ -2845,6 +2930,7 @@ mod tests {
             dispatcher,
             dry_run: false,
             breaker_store: store,
+            caller: None,
         })
         .await;
     }
@@ -3029,6 +3115,7 @@ mod tests {
             dispatcher: None,
             dry_run: false,
             breaker_store: store,
+            caller: None,
         })
         .await
     }
@@ -3101,6 +3188,7 @@ mod tests {
             dispatcher: None,
             dry_run: true,
             breaker_store: &store,
+            caller: None,
         })
         .await;
 
@@ -3144,6 +3232,7 @@ mod tests {
             dispatcher: Some(&dispatcher),
             dry_run: false,
             breaker_store: &store,
+            caller: None,
         })
         .await;
         // Tick 2: suppress.
@@ -3153,6 +3242,7 @@ mod tests {
             dispatcher: Some(&dispatcher),
             dry_run: false,
             breaker_store: &store,
+            caller: None,
         })
         .await;
 
@@ -3442,13 +3532,13 @@ mod tests {
         async fn inspect(&self, _id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound("unused".into()))
         }
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn start(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str, _: Option<&CallerIdentity>) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {

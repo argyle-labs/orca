@@ -1,5 +1,6 @@
 #![allow(clippy::disallowed_types)]
 
+use contract::CallerIdentity;
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -371,14 +372,16 @@ pub trait RuntimeAdapter: Send + Sync {
     async fn inspect(&self, id: &str) -> Result<Container, AdapterError>;
 
     /// Start a stopped container. Idempotent against `Running` (return Ok).
-    async fn start(&self, id: &str) -> Result<(), AdapterError>;
+    /// `caller` is the verified principal core already authorized; `None` is
+    /// orca's own daemon (the reconciler tick).
+    async fn start(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError>;
 
     /// Stop a running container. Idempotent against `Exited` / `Dead`.
-    async fn stop(&self, id: &str) -> Result<(), AdapterError>;
+    async fn stop(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError>;
 
     /// Restart in place. Adapters MAY implement this as `stop` then `start`
     /// when the runtime has no native restart primitive.
-    async fn restart(&self, id: &str) -> Result<(), AdapterError>;
+    async fn restart(&self, id: &str, caller: Option<&CallerIdentity>) -> Result<(), AdapterError>;
 
     /// Return up to `tail.0` recent log lines for `id`. Adapters that
     /// can't honor `tail` cheaply (e.g. lxc) MAY return more, but never less
@@ -603,6 +606,15 @@ pub struct IdArg {
     pub id: String,
 }
 
+/// Args for `start`/`stop`/`restart`. A plugin built before `caller` existed
+/// decodes this as [`IdArg`] and ignores the field.
+#[derive(Serialize, Deserialize)]
+pub struct LifecycleArg {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<CallerIdentity>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct LogsArg {
     pub id: String,
@@ -669,25 +681,25 @@ pub async fn dispatch_op(
                 .and_then(|v| enc(&v))
         }
         "start" => {
-            let a: IdArg = dec(op, args)?;
+            let a: LifecycleArg = dec(op, args)?;
             adapter
-                .start(&a.id)
+                .start(&a.id, a.caller.as_ref())
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
         }
         "stop" => {
-            let a: IdArg = dec(op, args)?;
+            let a: LifecycleArg = dec(op, args)?;
             adapter
-                .stop(&a.id)
+                .stop(&a.id, a.caller.as_ref())
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
         }
         "restart" => {
-            let a: IdArg = dec(op, args)?;
+            let a: LifecycleArg = dec(op, args)?;
             adapter
-                .restart(&a.id)
+                .restart(&a.id, a.caller.as_ref())
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))

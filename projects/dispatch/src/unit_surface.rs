@@ -629,7 +629,19 @@ pub async fn unit_dispatch(
     caller: Option<&contract::CallerIdentity>,
 ) -> Option<Result<Value>> {
     let spec = resolve(name)?;
-    Some(run(spec, args, caller.cloned()).await)
+    let mutates = !matches!(spec.verb, Verb::List | Verb::Detail);
+    let out = run(spec, args, caller.cloned()).await;
+    if mutates {
+        tracing::info!(
+            target: "audit",
+            caller = caller.map_or("orca", |c| c.username.as_str()),
+            caller_id = caller.map_or("", |c| c.user_id.as_str()),
+            verb = name,
+            ok = out.is_ok(),
+            "unit mutation"
+        );
+    }
+    Some(out)
 }
 
 async fn run(
@@ -1086,6 +1098,60 @@ pub(crate) mod tests {
         assert_eq!(out["changed"], true);
         assert_eq!(out["message"], "spin:w1:-");
         assert!(unit::deregister_provider(&name));
+    }
+
+    #[derive(Clone, Default)]
+    struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_unit_mutation_writes_an_audit_record_naming_the_caller() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
+        let (name, kind) = setup("audit");
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let alice = contract::CallerIdentity {
+            user_id: "u_alice".into(),
+            username: "alice".into(),
+            role: "admin".into(),
+            can_mutate: false,
+        };
+        let tool = format!("{kind}.spin");
+        tracing::subscriber::with_default(subscriber, || {
+            // Another test thread may have cached this callsite as uninterested.
+            tracing::callsite::rebuild_interest_cache();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(unit_dispatch(
+                &tool,
+                &json!({ "id": uid(&name, &kind, "w1") }),
+                Some(&alice),
+            ))
+            .expect("is a unit op")
+            .expect("ok");
+        });
+        assert!(unit::deregister_provider(&name));
+        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            log.contains("audit") && log.contains("unit mutation"),
+            "{log}"
+        );
+        assert!(log.contains(&tool) && log.contains("alice"), "{log}");
     }
 
     #[test]

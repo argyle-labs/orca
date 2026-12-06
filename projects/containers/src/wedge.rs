@@ -947,15 +947,27 @@ mod tests {
             Ok(sample_container())
         }
 
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn start(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
 
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
 
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
 

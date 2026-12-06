@@ -51,6 +51,7 @@ use container_runtime::{
 pub mod ffi;
 pub use ffi::{InvokeThunk, register_from_def};
 pub mod breaker;
+pub mod lifecycle;
 pub mod owner;
 pub mod reconciler;
 pub mod wedge;
@@ -1523,13 +1524,25 @@ mod tests {
         async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound(id.into()))
         }
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn start(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError> {
@@ -1622,13 +1635,25 @@ mod tests {
         async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound(id.into()))
         }
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn start(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
@@ -1852,13 +1877,25 @@ mod tests {
         async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound(id.into()))
         }
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn start(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(
+            &self,
+            _id: &str,
+            _: Option<&contract::CallerIdentity>,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
