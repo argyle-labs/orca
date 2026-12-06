@@ -77,7 +77,7 @@ index_path() {
   esac
 }
 
-# Sets $index_code and $index_versions. The index is public (config.json has
+# Sets $index_code, $index_versions and $index_parse_ok. The index is public (config.json has
 # "auth-required": false), so it is read anonymously.
 index_lookup() {
   local name="$1" body
@@ -85,21 +85,29 @@ index_lookup() {
   index_code="$(curl -sS -o "$body" -w '%{http_code}' "${index%/}/$(index_path "$name")" || true)"
   index_code="${index_code:-000}"
   index_versions=""
+  index_parse_ok=true
   if [ "$index_code" = 200 ]; then
     # Slurp: jq 1.6 (Debian bookworm, the CI image) bases `-e` on the LAST
     # input line only, so a per-line select misses any version not listed last.
-    index_versions="$(jq -rs 'map(.vers) | join(" ")' "$body" || true)"
+    if ! index_versions="$(jq -rs 'map(.vers) | join(" ")' "$body" 2>&1)"; then
+      echo "index entry for $name is not valid JSON: $index_versions" >&2
+      index_versions=""
+      index_parse_ok=false
+    fi
   fi
   rm -f "$body"
 }
 
+# Returns 0 = listed, 1 = not listed, 2 = unknown (other HTTP code or bad JSON).
 published() {
   local name="$1" version="$2"
   index_lookup "$name"
   case "$index_code" in
-    200) [[ " $index_versions " == *" $version "* ]] ;;
+    200)
+      $index_parse_ok || return 2
+      [[ " $index_versions " == *" $version "* ]] ;;
     404) return 1 ;;
-    *) echo "index lookup for $name returned HTTP $index_code" >&2; exit 1 ;;
+    *) return 2 ;;
   esac
 }
 
@@ -127,7 +135,9 @@ wait_for_index() {
   local name="$1" version="$2" waited=0 delay="$index_wait_initial" attempt=0
   while :; do
     attempt=$((attempt + 1))
-    if published "$name" "$version"; then
+    local status=0
+    published "$name" "$version" || status=$?
+    if [ "$status" -eq 0 ]; then
       echo "index   $name $version visible (attempt $attempt, ${waited}s)"
       return 0
     fi
@@ -140,12 +150,20 @@ wait_for_index() {
   done
 }
 
-index_wait_max="${PUBLISH_INDEX_WAIT_SECS:-1200}"
-index_wait_initial="${PUBLISH_INDEX_WAIT_INITIAL_SECS:-5}"
-index_wait_cap="${PUBLISH_INDEX_WAIT_CAP_SECS:-120}"
+positive_int() {
+  [[ "$2" =~ ^[0-9]+$ && $((10#$2)) -gt 0 ]] || { echo "$1 must be a positive integer, got '$2'" >&2; exit 1; }
+  echo "$((10#$2))"
+}
+index_wait_max="$(positive_int PUBLISH_INDEX_WAIT_SECS "${PUBLISH_INDEX_WAIT_SECS:-1200}")"
+index_wait_initial="$(positive_int PUBLISH_INDEX_WAIT_INITIAL_SECS "${PUBLISH_INDEX_WAIT_INITIAL_SECS:-5}")"
+index_wait_cap="$(positive_int PUBLISH_INDEX_WAIT_CAP_SECS "${PUBLISH_INDEX_WAIT_CAP_SECS:-120}")"
 
 while IFS=$'\t' read -r name version; do
-  if published "$name" "$version"; then
+  status=0
+  published "$name" "$version" || status=$?
+  if [ "$status" -eq 2 ]; then
+    echo "index lookup for $name failed (HTTP $index_code)" >&2; exit 1
+  elif [ "$status" -eq 0 ]; then
     echo "skip    $name $version (already in registry)"
   elif $dry_run; then
     echo "would   $name $version"
