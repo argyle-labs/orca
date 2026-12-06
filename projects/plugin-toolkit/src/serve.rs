@@ -110,6 +110,42 @@ fn derive_manifest(prefixes: &[String]) -> Result<Vec<ToolDef>> {
     serde_json::from_str(&manifest_for_prefixes(&prefixes)).context("parse tool manifest")
 }
 
+/// Linked `#[orca_tool]`s that none of the plugin's declared prefixes cover.
+/// Serving would silently advertise fewer tools than the binary carries.
+#[derive(Debug, thiserror::Error)]
+#[error("plugin '{plugin}' links tools no declared prefix {prefixes:?} covers: {tools:?}")]
+pub struct UncoveredTools {
+    pub plugin: String,
+    pub prefixes: Vec<String>,
+    pub tools: Vec<String>,
+}
+
+fn linked_tool_names() -> Vec<String> {
+    let all: Vec<ToolDef> =
+        serde_json::from_str(&crate::dispatch::tool_manifest_json()).unwrap_or_default();
+    all.into_iter().map(|d| d.name).collect()
+}
+
+fn check_tool_coverage(
+    plugin: &str,
+    prefixes: &[String],
+    linked: &[String],
+) -> std::result::Result<(), UncoveredTools> {
+    let tools: Vec<String> = linked
+        .iter()
+        .filter(|t| !prefixes.iter().any(|p| t.starts_with(p.as_str())))
+        .cloned()
+        .collect();
+    if tools.is_empty() {
+        return Ok(());
+    }
+    Err(UncoveredTools {
+        plugin: plugin.to_string(),
+        prefixes: prefixes.to_vec(),
+        tools,
+    })
+}
+
 /// The plugin's declared surface, as a release gate needs to see it: identity,
 /// tools, and the backends whose `capabilities` the daemon must implement.
 ///
@@ -176,6 +212,7 @@ fn surface_reply(surfaces: &[(String, &'static [u8])], id: u64, name: &str) -> F
 pub fn serve(spec: PluginSpec) -> Result<()> {
     utils::privileged::ensure_shippable()?;
     check_shared_endpoint_providers(&spec.name)?;
+    check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names())?;
     #[cfg(feature = "in-process")]
     crate::dispatch::init()?;
     // Off-orca introspection: dump the manifest and exit before touching a
@@ -204,6 +241,7 @@ pub fn serve(spec: PluginSpec) -> Result<()> {
 /// testable over an in-memory `UnixStream` pair.
 pub fn serve_on<S: Read + Write + 'static>(stream: S, spec: PluginSpec) -> Result<()> {
     check_shared_endpoint_providers(&spec.name)?;
+    check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names())?;
     #[cfg(feature = "in-process")]
     crate::dispatch::init()?;
     serve_session(stream, spec, None)
@@ -270,6 +308,7 @@ fn serve_session<S: Read + Write + 'static>(
         backends,
         schema,
         api_surfaces: surface_refs(&spec.api_surfaces)?,
+        inventory_count: Some(linked_tool_names().len()),
     };
     write_frame(&mut *stream.borrow_mut(), &hello)?;
 
@@ -714,6 +753,14 @@ mod tests {
         assert_eq!(frame, Frame::heartbeat());
         drop(busy);
         drop(hb);
+    }
+
+    #[test]
+    fn uncovered_linked_tools_are_refused() {
+        let linked = ["navi.ping".to_string(), "navi.scan".to_string()];
+        let err = check_tool_coverage("navidrome", &["navidrome.".into()], &linked).unwrap_err();
+        assert_eq!(err.tools, linked);
+        check_tool_coverage("navidrome", &["navi.".into()], &linked).unwrap();
     }
 
     fn spec() -> PluginSpec {

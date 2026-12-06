@@ -95,7 +95,8 @@ impl Plugin {
     /// Declare tool namespaces this plugin owns (each trailing-dot included, e.g.
     /// `"audiobookshelf."`). The manifest is derived from the linked
     /// `#[orca_tool]` inventory filtered to these prefixes. Call once with all
-    /// prefixes, or repeatedly — they accumulate.
+    /// prefixes, or repeatedly — they accumulate. Without a call the plugin owns
+    /// `"<name>."`.
     #[must_use]
     pub fn tools<I, S>(mut self, prefixes: I) -> Self
     where
@@ -720,37 +721,18 @@ impl Plugin {
     /// falls through to `#[orca_tool]` dispatch) and serializes all facet defs
     /// into one `backends_json`.
     pub fn serve(self) -> crate::anyhow::Result<()> {
-        let dispatchers = self.dispatchers;
-        let backend_dispatch: Option<BackendDispatch> = if dispatchers.is_empty() {
-            None
-        } else {
-            Some(Box::new(move |tool: &str, args: Value| {
-                for d in &dispatchers {
-                    if let Some(res) = d(tool, args.clone()) {
-                        return Some(res);
-                    }
-                }
-                None
-            }))
-        };
-        serve(PluginSpec {
-            name: self.name,
-            version: self.version,
-            prefixes: self.prefixes,
-            backends_json: crate::backend_def::backends_json(with_tool_calls(
-                self.defs,
-                &self.tool_calls,
-            )),
-            schema_json: self.schema_json,
-            backend_dispatch,
-            api_surfaces: self.api_surfaces,
-        })
+        serve(self.into_spec())
     }
 
     /// Build the [`PluginSpec`] without serving — the composed dispatch + merged
     /// backends. Split out so a test can drive facet routing over an in-memory
     /// socket pair (see [`crate::serve::serve_on`]).
     pub fn into_spec(self) -> PluginSpec {
+        let prefixes = if self.prefixes.is_empty() {
+            vec![format!("{}.", self.name)]
+        } else {
+            self.prefixes
+        };
         let dispatchers = self.dispatchers;
         let backend_dispatch: Option<BackendDispatch> = if dispatchers.is_empty() {
             None
@@ -767,7 +749,7 @@ impl Plugin {
         PluginSpec {
             name: self.name,
             version: self.version,
-            prefixes: self.prefixes,
+            prefixes,
             backends_json: crate::backend_def::backends_json(with_tool_calls(
                 self.defs,
                 &self.tool_calls,
@@ -828,6 +810,19 @@ mod tests {
         fn endpoint(&self) -> String {
             "http://abs:13378".into()
         }
+    }
+
+    #[test]
+    fn prefixes_default_to_the_plugin_name() {
+        assert_eq!(Plugin::named("agents").into_spec().prefixes, ["agents."]);
+    }
+
+    #[test]
+    fn explicit_tools_override_the_default_prefix() {
+        let spec = Plugin::named("arr")
+            .tools(["sonarr.", "radarr."])
+            .into_spec();
+        assert_eq!(spec.prefixes, ["sonarr.", "radarr."]);
     }
 
     #[test]
