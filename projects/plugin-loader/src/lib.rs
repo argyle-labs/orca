@@ -819,7 +819,16 @@ fn namespaced_name_owned(name: &str, software: &str) -> bool {
     name == software
         || name
             .split_once('/')
-            .is_some_and(|(id, item)| id == software && !item.is_empty() && !item.contains('/'))
+            .is_some_and(|(id, item)| id == software && valid_namespaced_item(item))
+}
+
+fn valid_namespaced_item(item: &str) -> bool {
+    !item.is_empty()
+        && item != "."
+        && item != ".."
+        && item
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
 fn claim_backend(software: &str, domain: &str, name: &str) {
@@ -2716,7 +2725,12 @@ mod loader_tests {
     #[test]
     fn security_scanners_register_under_their_plugin_id() {
         assert_eq!(name_scope("security"), NameScope::Namespaced);
-        for name in ["security", "security/trivy-image", "security/os-pkg"] {
+        for name in [
+            "security",
+            "security/trivy-image",
+            "security/os-pkg",
+            "security/v1.2_x",
+        ] {
             check_backend_owner("security", &def("security", name))
                 .unwrap_or_else(|e| panic!("{name}: {e:#}"));
         }
@@ -2726,6 +2740,12 @@ mod loader_tests {
             "security/",
             "security/a/b",
             "securityx/a",
+            "security/.",
+            "security/..",
+            "security/Trivy",
+            "security/a b",
+            "security/a:b",
+            "security/é",
         ] {
             let err = check_backend_owner("security", &def("security", name))
                 .expect_err("foreign or malformed name refused")
