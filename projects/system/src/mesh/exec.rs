@@ -1029,10 +1029,10 @@ pub(crate) fn issue_promotion_grant(
     now: i64,
 ) -> Result<crate::mesh::PromotionGrant> {
     if !issuer_secure || !utils::pki::has_mesh_ca_key(pki) {
-        anyhow::bail!("only a secure member holding the mesh CA key can promote a member");
+        return Err(promotion_refused("issuer not secure or lacks CA key"));
     }
     if target == own_id {
-        anyhow::bail!("a member cannot promote itself to secure");
+        return Err(promotion_refused("self-promotion"));
     }
     let mut grant = crate::mesh::PromotionGrant {
         signature: String::new(),

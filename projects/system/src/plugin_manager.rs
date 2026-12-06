@@ -387,7 +387,7 @@ pub fn scan_and_load() -> (Vec<String>, Vec<String>) {
                 Err(e) => {
                     tracing::warn!(
                         path = %path.display(),
-                        error = %format!("{e:#}"),
+                        error = %utils::scrub::scrub_line(&format!("{e:#}")),
                         "skipping failed subprocess plugin on startup"
                     );
                     failed.push(fname.to_string());

@@ -138,17 +138,14 @@ pub fn resolve_scanners<'a>(
     let mut names: Vec<&str> = names.into_iter().collect();
     names.sort_unstable();
     names.dedup();
-    if let Some(exact) = names.iter().copied().find(|n| *n == query) {
-        return Ok(vec![exact]);
+    if query.contains('/') {
+        return Ok(names.into_iter().filter(|n| *n == query).collect());
     }
     let by_plugin: Vec<&str> = names
         .iter()
         .copied()
         .filter(|n| n.split_once('/').is_some_and(|(plugin, _)| plugin == query))
         .collect();
-    if !by_plugin.is_empty() {
-        return Ok(by_plugin);
-    }
     let bare: Vec<&str> = names
         .iter()
         .copied()
@@ -157,10 +154,12 @@ pub fn resolve_scanners<'a>(
                 .is_some_and(|(_, scanner)| scanner == query)
         })
         .collect();
-    if bare.len() > 1 {
+    if bare.is_empty() {
+        return Ok(by_plugin);
+    }
+    if bare.len() > 1 || !by_plugin.is_empty() {
         return Err(crate::OrcaError::invalid(format!(
-            "security scanner '{query}' is ambiguous; use one of: {}",
-            bare.join(", ")
+            "security scanner '{query}' is ambiguous; qualify as <plugin>/<scanner>"
         ))
         .into());
     }
@@ -252,15 +251,10 @@ mod tests {
 
     #[test]
     fn resolve_scanners_prefers_full_name_then_plugin_then_unique_bare_name() {
-        let names = [
-            "security/trivy-image",
-            "security/os-pkg",
-            "acme/os-pkg",
-            "trivy",
-        ];
+        let names = ["security/trivy-image", "security/os-pkg", "acme/os-pkg"];
         let r = |q| resolve_scanners(names, q);
         assert_eq!(r("security/os-pkg").unwrap(), ["security/os-pkg"]);
-        assert_eq!(r("trivy").unwrap(), ["trivy"]);
+        assert!(r("acme/trivy-image").unwrap().is_empty());
         assert_eq!(
             r("security").unwrap(),
             ["security/os-pkg", "security/trivy-image"]
@@ -268,11 +262,20 @@ mod tests {
         assert_eq!(r("trivy-image").unwrap(), ["security/trivy-image"]);
         assert!(r("nope").unwrap().is_empty());
         let err = r("os-pkg").unwrap_err().to_string();
-        assert!(
-            err.contains("ambiguous")
-                && err.contains("acme/os-pkg")
-                && err.contains("security/os-pkg"),
-            "{err}"
+        assert!(err.contains("qualify as <plugin>/<scanner>"), "{err}");
+        assert!(!err.contains("acme"), "{err}");
+    }
+
+    #[test]
+    fn resolve_scanners_refuses_a_plugin_id_shadowing_a_bare_scanner_name() {
+        let names = ["security/trivy-image", "trivy-image/x", "trivy-image"];
+        let err = resolve_scanners(names, "trivy-image")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ambiguous"), "{err}");
+        assert_eq!(
+            resolve_scanners(names, "security/trivy-image").unwrap(),
+            ["security/trivy-image"]
         );
     }
 

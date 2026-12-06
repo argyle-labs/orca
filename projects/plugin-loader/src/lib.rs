@@ -823,7 +823,7 @@ fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
             "plugin '{software}' may not register {domain} backend '{name}'; the name must be '{software}' or '<owner>/{software}'"
         ),
         NameScope::Namespaced if !namespaced_name_owned(name, software) => bail!(
-            "plugin '{software}' may not register {domain} backend '{name}'; the name must be '{software}' or '{software}/<name>'"
+            "plugin '{software}' may not register {domain} backend '{name}'; the name must be '{software}/<name>'"
         ),
         NameScope::Claimed => {
             let claims = BACKEND_CLAIMS.read().unwrap_or_else(|e| e.into_inner());
@@ -849,10 +849,8 @@ fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
 }
 
 fn namespaced_name_owned(name: &str, software: &str) -> bool {
-    name == software
-        || name
-            .split_once('/')
-            .is_some_and(|(id, item)| id == software && valid_namespaced_item(item))
+    name.split_once('/')
+        .is_some_and(|(id, item)| id == software && valid_namespaced_item(item))
 }
 
 fn valid_namespaced_item(item: &str) -> bool {
@@ -2758,16 +2756,12 @@ mod loader_tests {
     #[test]
     fn security_scanners_register_under_their_plugin_id() {
         assert_eq!(name_scope("security"), NameScope::Namespaced);
-        for name in [
-            "security",
-            "security/trivy-image",
-            "security/os-pkg",
-            "security/v1.2_x",
-        ] {
+        for name in ["security/trivy-image", "security/os-pkg", "security/v1.2_x"] {
             check_backend_owner("security", &def("security", name))
                 .unwrap_or_else(|e| panic!("{name}: {e:#}"));
         }
         for name in [
+            "security",
             "trivy-image",
             "other/trivy-image",
             "security/",
@@ -2790,12 +2784,11 @@ mod loader_tests {
     #[test]
     fn no_two_plugins_share_a_domain_name_pair() {
         for domain in BUILTIN_DOMAINS {
-            let mut names = vec!["dup-a".to_string()];
-            match name_scope(domain) {
-                NameScope::Agent => names.push("acme/dup-a".to_string()),
-                NameScope::Namespaced => names.push("dup-a/item".to_string()),
-                _ => {}
-            }
+            let names = match name_scope(domain) {
+                NameScope::Agent => vec!["dup-a".to_string(), "acme/dup-a".to_string()],
+                NameScope::Namespaced => vec!["dup-a/item".to_string()],
+                _ => vec!["dup-a".to_string()],
+            };
             for name in names {
                 let mut d = def(domain, &name);
                 d.endpoint = "/plugins/dup-a/x".into();

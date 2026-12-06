@@ -770,6 +770,29 @@ mod tests {
     }
 
     #[test]
+    fn list_refuses_a_plugin_id_shadowing_a_bare_scanner_name() {
+        let mut s = FindingsStore::default();
+        for scanner in ["security/image", "image/x"] {
+            merge(
+                &mut s,
+                1,
+                scanner,
+                report(vec![sf("CVE-1", None, Severity::High)], true),
+                1,
+            );
+        }
+        let q = |scanner: &str| ListQuery {
+            scanner: Some(scanner.into()),
+            ..Default::default()
+        };
+        let err = s.list(&q("image")).unwrap_err().to_string();
+        assert!(err.contains("ambiguous"), "{err}");
+        let page = s.list(&q("security/image")).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].scanner, "security/image");
+    }
+
+    #[test]
     fn store_round_trips_through_file() {
         let (_dir, path) = temp_store();
         assert!(FindingsStore::load(&path).unwrap().findings().is_empty());
@@ -902,17 +925,17 @@ mod tests {
     #[tokio::test]
     async fn scan_dispatches_to_registered_scanners_and_isolates_failures() {
         register_scanner(Arc::new(FakeScanner {
-            name: "sec-store-ok",
+            name: "sec-store/ok",
             fail: false,
         }));
         register_scanner(Arc::new(FakeScanner {
-            name: "sec-store-bad",
+            name: "sec-store/bad",
             fail: true,
         }));
         let (_dir, path) = temp_store();
         let unit = u(3);
 
-        let one = scan_into(&path, M, &unit, Some("sec-store-ok"), Retention::default())
+        let one = scan_into(&path, M, &unit, Some("sec-store/ok"), Retention::default())
             .await
             .unwrap();
         assert_eq!(one.scanners.len(), 1);
@@ -925,12 +948,12 @@ mod tests {
         let ok = all
             .scanners
             .iter()
-            .find(|o| o.scanner == "sec-store-ok")
+            .find(|o| o.scanner == "sec-store/ok")
             .unwrap();
         let bad = all
             .scanners
             .iter()
-            .find(|o| o.scanner == "sec-store-bad")
+            .find(|o| o.scanner == "sec-store/bad")
             .unwrap();
         assert!(ok.ok && ok.counts.updated == 1);
         assert!(!bad.ok);
@@ -941,13 +964,13 @@ mod tests {
             stored
                 .findings()
                 .iter()
-                .all(|f| f.scanner != "sec-store-bad")
+                .all(|f| f.scanner != "sec-store/bad")
         );
         assert!(
             stored
                 .findings()
                 .iter()
-                .any(|f| f.scanner == "sec-store-ok" && f.unit_id == unit)
+                .any(|f| f.scanner == "sec-store/ok" && f.unit_id == unit)
         );
 
         assert!(
@@ -955,7 +978,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(deregister_scanner("sec-store-ok"));
-        assert!(deregister_scanner("sec-store-bad"));
+        assert!(deregister_scanner("sec-store/ok"));
+        assert!(deregister_scanner("sec-store/bad"));
     }
 }
