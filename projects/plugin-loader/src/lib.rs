@@ -705,6 +705,39 @@ fn rollback_domain_backends(software: &str, pairs: &[(String, String)]) {
     }
 }
 
+/// Why a plugin handshake failed, as a fixed set safe to show any caller. It
+/// rides as the root of the loader's error so callers can name the cause
+/// without echoing free text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeReason {
+    BackendNameRefused,
+    ProtocolMismatch,
+    IdMismatch,
+    SchemaInvalid,
+    CrashedOnStart,
+}
+
+impl std::fmt::Display for HandshakeReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BackendNameRefused => "backend name not allowed",
+            Self::ProtocolMismatch => "protocol mismatch",
+            Self::IdMismatch => "plugin id mismatch",
+            Self::SchemaInvalid => "invalid schema declaration",
+            Self::CrashedOnStart => "plugin exited before completing the handshake",
+        })
+    }
+}
+
+impl std::error::Error for HandshakeReason {}
+
+impl HandshakeReason {
+    /// Tag `e` with this reason, keeping its text as the top message.
+    pub fn tag(self, e: anyhow::Error) -> anyhow::Error {
+        anyhow::Error::new(self).context(format!("{e:#}"))
+    }
+}
+
 /// How a domain's backend `name` is bound to the plugin registering it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameScope {
@@ -940,7 +973,7 @@ fn register_backends_with(
         };
         if let Err(e) = check_backend_owner(software, def) {
             rollback_domain_backends(software, &registered);
-            return Err(e);
+            return Err(HandshakeReason::BackendNameRefused.tag(e));
         }
         if let Err(e) = register(def, make_invoke(def)) {
             rollback_domain_backends(software, &registered);
@@ -1154,9 +1187,9 @@ fn spawn_plugin_with(
     let declared_schema: SchemaDecl = if proc.schema.is_null() {
         SchemaDecl::default()
     } else {
-        sj::from_value(proc.schema.clone()).with_context(|| {
-            format!("plugin '{software}' returned an invalid schema declaration")
-        })?
+        sj::from_value(proc.schema.clone())
+            .with_context(|| format!("plugin '{software}' returned an invalid schema declaration"))
+            .map_err(|e| HandshakeReason::SchemaInvalid.tag(e))?
     };
 
     let backing = Backing::Process(Arc::new(proc));

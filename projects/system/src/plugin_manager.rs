@@ -398,8 +398,8 @@ pub fn scan_and_load() -> (Vec<String>, Vec<String>) {
     (loaded, failed)
 }
 
-/// A handshake error whose top-level message names its cause, so a caller that
-/// sees only the top message still learns why. The full chain goes to the log
+/// A handshake error whose top-level message names its cause from the fixed
+/// [`plugin_loader::HandshakeReason`] set, never the error's own text. The full chain goes to the log
 /// under a correlation id. A typed auth refusal is re-raised alone, without
 /// the context wrapped around it.
 fn handshake_failure(stage: &str, e: anyhow::Error) -> anyhow::Error {
@@ -421,10 +421,12 @@ fn handshake_failure(stage: &str, e: anyhow::Error) -> anyhow::Error {
         "{}",
         utils::scrub::scrub_line(&format!("{stage}: plugin handshake failed: {e:#}"))
     );
-    anyhow::anyhow!(
-        "{stage}: failed the plugin handshake: {} (ref {reference})",
-        utils::scrub::scrub_line(&e.root_cause().to_string())
-    )
+    match e.downcast_ref::<plugin_loader::HandshakeReason>() {
+        Some(reason) => {
+            anyhow::anyhow!("{stage}: failed the plugin handshake: {reason} (ref {reference})")
+        }
+        None => anyhow::anyhow!("{stage}: failed the plugin handshake: see log ref {reference}"),
+    }
 }
 
 /// A regular, executable file in the install dir — the shape of an
@@ -1860,15 +1862,25 @@ async fn plugin_file_fetch(
 mod tests {
     #[test]
     fn handshake_failure_states_its_cause_and_keeps_refusals_typed() {
-        let e = anyhow::anyhow!("backend name 'x' not allowed for plugin 'y'")
+        let tagged = plugin_loader::HandshakeReason::BackendNameRefused
+            .tag(anyhow::anyhow!("secret-ish free text 'x'"))
             .context("plugin 'y' backend registration failed");
-        let msg = super::handshake_failure("refusing to install y", e).to_string();
+        let msg = super::handshake_failure("refusing to install y", tagged).to_string();
         assert!(
             msg.starts_with(
-                "refusing to install y: failed the plugin handshake: backend name 'x' not allowed for plugin 'y' (ref "
+                "refusing to install y: failed the plugin handshake: backend name not allowed (ref "
             ),
             "{msg}"
         );
+        assert!(!msg.contains("free text"), "{msg}");
+
+        let untagged = anyhow::anyhow!("free text from the plugin");
+        let msg = super::handshake_failure("refusing to install y", untagged).to_string();
+        assert!(
+            msg.starts_with("refusing to install y: failed the plugin handshake: see log ref "),
+            "{msg}"
+        );
+        assert!(!msg.contains("free text"), "{msg}");
 
         let denied = anyhow::Error::from(contract::OrcaError::forbidden("permission denied"))
             .context("needs grant plugin.install");

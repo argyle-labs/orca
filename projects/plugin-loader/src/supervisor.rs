@@ -125,7 +125,10 @@ pub struct Handshake {
 pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Result<Handshake> {
     let hello = read_frame(stream)
         .context("reading plugin Hello")?
-        .ok_or_else(|| anyhow!("plugin closed the socket before Hello"))?;
+        .ok_or_else(|| {
+            crate::HandshakeReason::CrashedOnStart
+                .tag(anyhow!("plugin closed the socket before Hello"))
+        })?;
     let Frame::Hello {
         protocol,
         plugin,
@@ -136,12 +139,13 @@ pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Resu
         api_surfaces,
     } = hello
     else {
-        bail!("first plugin frame was not Hello");
+        return Err(crate::HandshakeReason::ProtocolMismatch
+            .tag(anyhow!("first plugin frame was not Hello")));
     };
     if !protocol_compatible(&protocol, PROTOCOL_VERSION) {
-        bail!(
+        return Err(crate::HandshakeReason::ProtocolMismatch.tag(anyhow!(
             "plugin '{plugin}' speaks protocol {protocol}, daemon speaks {PROTOCOL_VERSION} (incompatible major)"
-        );
+        )));
     }
     write_frame(
         stream,
@@ -404,10 +408,10 @@ fn resolve_principal(expected_id: &str, declared: &str) -> Result<String> {
         bail!("refusing to load plugin as '{expected_id}': id is reserved for orca core");
     }
     if declared != expected_id {
-        bail!(
+        return Err(crate::HandshakeReason::IdMismatch.tag(anyhow!(
             "plugin declared id '{declared}' but orca is loading it as '{expected_id}' \
              — refusing (id mismatch or tampering)"
-        );
+        )));
     }
     Ok(expected_id.to_string())
 }
@@ -1663,6 +1667,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("id mismatch or tampering"), "got: {err}");
+        assert_eq!(
+            resolve_principal("jellyfin", "evil")
+                .unwrap_err()
+                .downcast_ref::<crate::HandshakeReason>(),
+            Some(&crate::HandshakeReason::IdMismatch)
+        );
         assert!(resolve_principal("", "jellyfin").is_err());
     }
 
