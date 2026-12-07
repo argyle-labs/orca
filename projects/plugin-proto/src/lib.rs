@@ -181,6 +181,10 @@ pub enum Frame {
         schema: Value,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         api_surfaces: Vec<ApiSurfaceRef>,
+        /// Count of `#[orca_tool]`s linked into the plugin binary. Absent from
+        /// plugins built before it existed, so the daemon skips the check then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inventory_count: Option<usize>,
     },
     /// orca → plugin, accepts the handshake. Lists capabilities the daemon offers.
     Welcome {
@@ -436,6 +440,7 @@ mod tests {
                 sha256: "ab".repeat(32),
                 format: "orca.api-surface/v1".into(),
             }],
+            inventory_count: Some(3),
         });
         roundtrip(&Frame::SurfaceGet {
             id: 7,
@@ -577,6 +582,7 @@ mod tests {
             backends: vec![],
             schema: Value::Null,
             api_surfaces: vec![],
+            inventory_count: None,
         })
         .unwrap();
         assert!(body.get("api_surfaces").is_none(), "{body}");
@@ -604,6 +610,7 @@ mod tests {
                 sha256: "00".into(),
                 format: "f".into(),
             }],
+            inventory_count: None,
         })
         .unwrap();
         let OldFrame::Hello { plugin, manifest } = serde_json::from_slice(&bytes).unwrap();

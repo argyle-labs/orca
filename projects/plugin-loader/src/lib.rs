@@ -3533,6 +3533,7 @@ mod loader_tests {
             ],
             schema: sj::Value::Null,
             api_surfaces: Vec::new(),
+            inventory_count: None,
         };
         // Serve until the daemon sends Shutdown (on unload/drop). The tool echoes
         // its args so the driver can assert the round-trip; anything else errors.
