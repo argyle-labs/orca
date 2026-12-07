@@ -3,7 +3,7 @@
 //! attribution, and the attempt is written to the `audit` target.
 
 use container_runtime::RuntimeAdapter;
-pub use contract::container_lifecycle::{LifecycleOp, Principal, authorize, record};
+pub use contract::container_lifecycle::{LifecycleOp, Outcome, Principal, authorize, record};
 
 pub async fn run(
     adapter: &dyn RuntimeAdapter,
@@ -12,16 +12,14 @@ pub async fn run(
     principal: &Principal,
 ) -> anyhow::Result<()> {
     let runtime = adapter.kind().as_str();
-    authorize(op, principal, runtime, id)?;
+    authorize(&op, principal, runtime, id)?;
     let result = match op {
         LifecycleOp::Start => adapter.start_as(id, principal).await,
         LifecycleOp::Stop => adapter.stop_as(id, principal).await,
         LifecycleOp::Restart => adapter.restart_as(id, principal).await,
-        LifecycleOp::Unwedge | LifecycleOp::Update => {
-            anyhow::bail!("{} is not an adapter lifecycle call", op.verb())
-        }
+        _ => anyhow::bail!("{} is not an adapter lifecycle call", op.verb()),
     };
-    record(op, principal, runtime, id, result.is_ok(), false);
+    record(&op, principal, runtime, id, Outcome::of(&result));
     result.map_err(|e| anyhow::anyhow!("{} {id}: {e}", op.verb()))
 }
 
@@ -135,7 +133,10 @@ pub(crate) mod tests {
     async fn a_non_admin_or_unknown_principal_is_refused_and_never_reaches_the_adapter() {
         let adapter = Recorder::default();
         let mallory = Principal::User(who("mallory", "member"));
-        for principal in [&mallory, &Principal::Unknown] {
+        for (principal, kind) in [
+            (&mallory, contract::ErrorKind::Forbidden),
+            (&Principal::Unknown, contract::ErrorKind::Unauthorized),
+        ] {
             for op in OPS {
                 let err = run(&adapter, op, "web", principal)
                     .await
@@ -143,7 +144,7 @@ pub(crate) mod tests {
                 let oe = err
                     .downcast_ref::<contract::OrcaError>()
                     .expect("typed refusal");
-                assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+                assert_eq!(oe.kind, kind);
                 let text = err.to_string();
                 assert!(
                     !text.contains("admin") && !text.contains("member"),

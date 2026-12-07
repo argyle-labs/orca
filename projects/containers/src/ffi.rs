@@ -90,6 +90,8 @@ impl ContainerRuntimeProxy {
     }
 }
 
+const UNGATED: &str = "container lifecycle must go through containers::lifecycle::run";
+
 fn lifecycle_arg(id: &str, principal: &Principal) -> LifecycleArg {
     LifecycleArg {
         id: id.to_string(),
@@ -111,16 +113,18 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
         self.call("inspect", IdArg { id: id.to_string() }).await
     }
 
-    async fn start(&self, id: &str) -> Result<(), AdapterError> {
-        self.start_as(id, &Principal::Unknown).await
+    // Core reaches a plugin's lifecycle only through `lifecycle::run`, which
+    // calls the `_as` variants; a bare call would bypass the gate and audit.
+    async fn start(&self, _id: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Refused(UNGATED.into()))
     }
 
-    async fn stop(&self, id: &str) -> Result<(), AdapterError> {
-        self.stop_as(id, &Principal::Unknown).await
+    async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Refused(UNGATED.into()))
     }
 
-    async fn restart(&self, id: &str) -> Result<(), AdapterError> {
-        self.restart_as(id, &Principal::Unknown).await
+    async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Refused(UNGATED.into()))
     }
 
     async fn start_as(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
@@ -221,9 +225,8 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
 
 #[orca_async]
 impl WedgeRecoverer for ContainerRuntimeProxy {
-    async fn attempt_unwedge(&self, container: &Container) -> Result<(), AdapterError> {
-        self.attempt_unwedge_as(container, &Principal::Unknown)
-            .await
+    async fn attempt_unwedge(&self, _container: &Container) -> Result<(), AdapterError> {
+        Err(AdapterError::Refused(UNGATED.into()))
     }
 
     async fn attempt_unwedge_as(
@@ -265,4 +268,47 @@ pub fn register_from_def(
         }),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn the_proxy_sends_lifecycle_only_through_the_principal_variants() {
+        let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = sent.clone();
+        let proxy = ContainerRuntimeProxy {
+            kind: RuntimeKind::Docker,
+            wedge_capable: true,
+            build_cache_prune: false,
+            dangling_image_prune: false,
+            invoke: Arc::new(move |op, _args, _call| {
+                log.lock().unwrap().push(op.to_string());
+                Ok(serde_json::Value::Null)
+            }),
+        };
+        for r in [
+            proxy.start("c1").await,
+            proxy.stop("c1").await,
+            proxy.restart("c1").await,
+            proxy
+                .attempt_unwedge(
+                    &serde_json::from_value(serde_json::json!({
+                        "id": "c1", "name": "c1", "runtime": "docker", "host": "h",
+                        "state": "running", "restartPolicy": "always", "image": null,
+                        "labels": [], "mounts": [], "ports": [], "startedAt": null,
+                        "finishedAt": null, "restartCount": 0, "exitCode": null, "startup": null
+                    }))
+                    .unwrap(),
+                )
+                .await,
+        ] {
+            assert!(matches!(r, Err(AdapterError::Refused(_))), "{r:?}");
+        }
+        assert!(sent.lock().unwrap().is_empty());
+        proxy.stop_as("c1", &Principal::Daemon).await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), vec!["stop".to_string()]);
+    }
 }

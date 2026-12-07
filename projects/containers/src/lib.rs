@@ -1428,8 +1428,9 @@ mod tests {
         let update: crate::reconciler::ContainerUpdateArgs =
             serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(
-            crate::reconciler::tell_owner_update("peer-a", &update, &ctx)
+            crate::reconciler::forward_update("peer-a", &update, &ctx)
                 .await
+                .1
                 .is_err()
         );
         assert_eq!(

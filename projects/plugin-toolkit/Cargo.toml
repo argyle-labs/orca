@@ -18,13 +18,13 @@ full = ["in-process", "tools", "endpoints", "containers", "notify", "graphql", "
 # backends. A THIN (out-of-process / subprocess) plugin does NOT enable it — it
 # advertises its backends and serves ops over the wire, so none of those
 # host-side proxies compile into it.
-# `contract?`/`dispatch?` propagate only when `tools` pulls them in.
+# `dispatch?` propagates only when `tools` pulls it in.
 in-process = [
     "storage/in-process",
     "media/in-process",
     "service/in-process",
     "deploy-target/in-process",
-    "contract?/in-process",
+    "contract/in-process",
     "dispatch?/in-process",
 ]
 # Data-driven endpoint executor (`plugin_toolkit::descriptor`): an embedded
@@ -40,7 +40,7 @@ descriptor = []
 # `futures-executor` rides `tools` so the thin `serve.rs` socket loop (gated
 # `tools`+`db`, `in-process` OFF) has a reactor-free `block_on`. Harmless on the
 # in-process profile, where `serve` uses tokio instead.
-tools = ["dep:contract", "dep:dispatch"]
+tools = ["dep:dispatch"]
 # `endpoint_resource!` registry layer — the PLUGIN-facing (thin) form. A plugin
 # declares tables + typed CRUD; the generated code routes every op through
 # `runtime::db_op` → the `db.op` capability (subprocess) or the host FFI channel
@@ -91,7 +91,7 @@ jemalloc = ["dep:tikv-jemallocator"]
 jemalloc-stats = ["jemalloc", "dep:tikv-jemalloc-ctl"]
 # Serve an embedded built site (`plugin_toolkit::ui`) on a claimed web prefix,
 # plus the typed `web` BackendDef builder.
-ui = ["dep:contract", "dep:rust-embed", "dep:mime_guess"]
+ui = ["dep:rust-embed", "dep:mime_guess"]
 testing = []
 
 [dependencies]
@@ -144,7 +144,9 @@ tikv-jemalloc-ctl = { workspace = true, optional = true }
 # here. Plugins never dep it directly.
 graphql_client = { workspace = true, optional = true }
 # Internal infra re-exported (trait anchors, macro definitions, db).
-contract    = { workspace = true, optional = true }
+# Always on (thin, `default-features = false`): `mount_recover` audits every
+# restart it issues as a `container_lifecycle::Principal`.
+contract    = { workspace = true }
 db          = { workspace = true, default-features = true, optional = true }
 secrets = { workspace = true, optional = true }
 # `default-features = false` sheds dispatch's `full`→`in-process`→`contract/

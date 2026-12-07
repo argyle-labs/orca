@@ -28,6 +28,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use contract::container_lifecycle::Principal;
+use contract::container_lifecycle::{LifecycleOp, Outcome, record};
 use derive::{orca_async, orca_error};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -179,11 +181,12 @@ pub trait ContainerRuntime: Send + Sync {
     /// like the restart path, so a host-wide outage never starts a fleet of
     /// guests against a dead mount. Returns the names started. Runtimes with no
     /// notion of a stopped-but-configured consumer (e.g. Docker) keep the
-    /// default no-op.
+    /// default no-op. Each start is audited as `principal`.
     async fn start_gated(
         &self,
         _watch: &[String],
         _host_healthy: &(dyn Fn(&str) -> bool + Sync),
+        _principal: &Principal,
     ) -> Vec<String> {
         Vec::new()
     }
@@ -205,19 +208,9 @@ pub trait ContainerRuntime: Send + Sync {
     }
 }
 
-/// The mount-recover sweep is orca's own remediation, so it is audited as the
-/// daemon principal.
-fn audit_daemon_lifecycle(verb: &str, runtime: &str, container: &str, ok: bool) {
-    utils::lifecycle_audit::record(&utils::lifecycle_audit::LifecycleRecord {
-        verb,
-        caller: "orca",
-        caller_id: "",
-        role: "",
-        runtime,
-        container,
-        ok,
-        refused: false,
-    });
+fn audit(principal: &Principal, op: LifecycleOp, runtime: &str, container: &str, ok: bool) {
+    let outcome = if ok { Outcome::Ok } else { Outcome::Failed };
+    record(&op, principal, runtime, container, outcome);
 }
 
 /// Is `bin` on `PATH`? Used to pick which container runtimes to sweep — a host
@@ -249,11 +242,34 @@ pub async fn detect_runtimes() -> Vec<Box<dyn ContainerRuntime>> {
 /// bind ROOT inside its container, and — only when the covering host mount is
 /// healthy — restart any consumer that is ESTALE. Guarded so a host-wide outage
 /// never triggers a restart storm.
+/// Audited as the daemon: this is the background sweep.
 pub async fn recover_stale_consumers<F>(
     runtime: &dyn ContainerRuntime,
     watch: &[String],
     health_timeout: Duration,
     host_healthy: F,
+) -> ConsumerRecoverResult
+where
+    F: Fn(&str) -> bool,
+{
+    recover_stale_consumers_as(
+        runtime,
+        watch,
+        health_timeout,
+        host_healthy,
+        &Principal::Daemon,
+    )
+    .await
+}
+
+/// [`recover_stale_consumers`] on behalf of `principal`, whom every restart is
+/// audited as.
+pub async fn recover_stale_consumers_as<F>(
+    runtime: &dyn ContainerRuntime,
+    watch: &[String],
+    health_timeout: Duration,
+    host_healthy: F,
+    principal: &Principal,
 ) -> ConsumerRecoverResult
 where
     F: Fn(&str) -> bool,
@@ -264,6 +280,7 @@ where
         health_timeout,
         host_healthy,
         &mut Vec::new(),
+        principal,
     )
     .await
 }
@@ -276,6 +293,7 @@ async fn sweep_runtime<F>(
     health_timeout: Duration,
     host_healthy: F,
     stopped: &mut Vec<StoppedConsumer>,
+    principal: &Principal,
 ) -> ConsumerRecoverResult
 where
     F: Fn(&str) -> bool,
@@ -310,8 +328,9 @@ where
                     continue;
                 }
                 let restarted = runtime.restart(&bind.container_id).await;
-                audit_daemon_lifecycle(
-                    "container.restart",
+                audit(
+                    principal,
+                    LifecycleOp::Restart,
                     runtime.name(),
                     &bind.container_id,
                     restarted.is_ok(),
@@ -389,6 +408,31 @@ pub async fn recover_consumers_for_owner<F>(
 where
     F: Fn(&str) -> Option<bool> + Sync,
 {
+    recover_consumers_for_owner_as(
+        owner,
+        runtimes,
+        watch,
+        health_timeout,
+        host_healthy,
+        &Principal::Daemon,
+    )
+    .await
+}
+
+/// [`recover_consumers_for_owner`] on behalf of `principal`, whom every
+/// restart and start is audited as. The plain form is the background sweep and
+/// runs as the daemon.
+pub async fn recover_consumers_for_owner_as<F>(
+    owner: &str,
+    runtimes: &[Box<dyn ContainerRuntime>],
+    watch: &[String],
+    health_timeout: Duration,
+    host_healthy: F,
+    principal: &Principal,
+) -> ConsumerRecoverResult
+where
+    F: Fn(&str) -> Option<bool> + Sync,
+{
     let home = utils::home::orca_home();
     recover_consumers_for_owner_at(
         owner,
@@ -397,6 +441,7 @@ where
         health_timeout,
         host_healthy,
         home.as_deref(),
+        principal,
     )
     .await
 }
@@ -434,6 +479,7 @@ async fn recover_consumers_for_owner_at<F>(
     health_timeout: Duration,
     host_healthy: F,
     home: Option<&Path>,
+    principal: &Principal,
 ) -> ConsumerRecoverResult
 where
     F: Fn(&str) -> Option<bool> + Sync,
@@ -478,7 +524,14 @@ where
     let before = ledger.clone();
     let healthy_bool = |s: &str| host_healthy(s) == Some(true);
     for rt in runtimes {
-        restore_stopped(rt.as_ref(), &mut ledger, &host_healthy, &mut merged).await;
+        restore_stopped(
+            rt.as_ref(),
+            &mut ledger,
+            &host_healthy,
+            &mut merged,
+            principal,
+        )
+        .await;
         let mut stopped = Vec::new();
         let c = sweep_runtime(
             rt.as_ref(),
@@ -486,6 +539,7 @@ where
             health_timeout,
             healthy_bool,
             &mut stopped,
+            principal,
         )
         .await;
         for s in stopped {
@@ -503,7 +557,7 @@ where
 
         // Hook replacement: start stopped guests whose managed bind's host mount
         // is now healthy. Reported as `started:<name>` in `recovered`.
-        let started = rt.start_gated(watch, &healthy_bool).await;
+        let started = rt.start_gated(watch, &healthy_bool, principal).await;
         if !started.is_empty() {
             merged.no_consumers_found = false;
             merged
@@ -695,6 +749,7 @@ async fn restore_stopped(
     ledger: &mut Vec<StoppedConsumer>,
     host_healthy: &(dyn Fn(&str) -> Option<bool> + Sync),
     result: &mut ConsumerRecoverResult,
+    principal: &Principal,
 ) {
     let mut keep = Vec::with_capacity(ledger.len());
     for mut e in std::mem::take(ledger) {
@@ -753,8 +808,9 @@ async fn restore_stopped(
             continue;
         }
         let started = rt.start(&e.container_id).await;
-        audit_daemon_lifecycle(
-            "container.start",
+        audit(
+            principal,
+            LifecycleOp::Start,
             rt.name(),
             &e.container_id,
             started.is_ok(),
@@ -1094,6 +1150,7 @@ impl ContainerRuntime for PctCli {
         &self,
         watch: &[String],
         host_healthy: &(dyn Fn(&str) -> bool + Sync),
+        principal: &Principal,
     ) -> Vec<String> {
         let guests = match pct_list().await {
             Ok(g) => g,
@@ -1111,7 +1168,7 @@ impl ContainerRuntime for PctCli {
                 continue;
             }
             let ok = pct_start(&g.vmid).await.is_ok();
-            audit_daemon_lifecycle("container.start", self.name(), &g.vmid, ok);
+            audit(principal, LifecycleOp::Start, self.name(), &g.vmid, ok);
             if ok {
                 started.push(g.name.clone());
             }
@@ -1545,6 +1602,7 @@ mod tests {
             Duration::from_secs(1),
             |_| healthy,
             Some(home),
+            &Principal::Daemon,
         )
         .await
     }
@@ -1642,6 +1700,58 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("container.start") && l.contains("\"c1\"")),
             "{log}"
+        );
+    }
+
+    #[test]
+    fn a_sweep_on_behalf_of_a_user_is_audited_as_that_user() {
+        let mut probes = std::collections::HashMap::new();
+        probes.insert(
+            "/data".to_string(),
+            vec![ConsumerProbe::Stale, ConsumerProbe::Ok],
+        );
+        let rt = FakeRuntime {
+            binds: vec![bind("c1", "/data")],
+            probes: std::sync::Mutex::new(probes),
+            restarted: std::sync::Mutex::new(Vec::new()),
+        };
+        let alice = Principal::User(contract::CallerIdentity {
+            user_id: "u_alice".into(),
+            username: "alice".into(),
+            role: "admin".into(),
+            can_mutate: false,
+        });
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    tracing::callsite::rebuild_interest_cache();
+                    recover_stale_consumers_as(
+                        &rt,
+                        &["/mnt/data".to_string()],
+                        Duration::from_secs(1),
+                        |_| true,
+                        &alice,
+                    )
+                    .await;
+                });
+        });
+        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        let line = log
+            .lines()
+            .find(|l| l.contains("container.restart"))
+            .unwrap_or_else(|| panic!("{log}"));
+        assert!(
+            line.contains("caller=\"alice\"") && !line.contains("caller=\"orca\""),
+            "{line}"
         );
     }
 
@@ -1852,6 +1962,7 @@ mod tests {
             Duration::from_secs(1),
             |_| Some(true),
             None,
+            &Principal::Daemon,
         )
         .await;
         assert!(res.errors.iter().any(|e| e.contains("no orca home")));

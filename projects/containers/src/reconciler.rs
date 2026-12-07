@@ -54,7 +54,7 @@
 //! ([[feedback-notifications-backend-agnostic]]).
 
 use crate::breaker::{self, ArmRequest, BreakerDecision, BreakerStore, HoldReason, MemoryStore};
-use crate::lifecycle::{self, LifecycleOp, Principal};
+use crate::lifecycle::{self, LifecycleOp, Outcome, Principal};
 use crate::{
     Container, ContainerState, ListFilter, RestartPolicy, RuntimeAdapter, RuntimeKind,
     registered_adapters,
@@ -355,15 +355,14 @@ pub struct ReconcileInput<'a> {
 /// per the decision table, executes the action (when not dry), and
 /// emits typed events through the dispatcher when one is supplied.
 ///
-/// A principal that may not run the pass gets an empty output: nothing is
+/// A principal that may not run the pass is refused before anything is
 /// listed, armed, persisted or started.
-pub async fn reconcile(input: ReconcileInput<'_>) -> ReconcileOutput {
-    if lifecycle::authorize(LifecycleOp::Update, input.principal, "*", "*").is_err() {
-        return ReconcileOutput {
-            dry_run: input.dry_run,
-            ..ReconcileOutput::default()
-        };
-    }
+pub async fn reconcile(input: ReconcileInput<'_>) -> Result<ReconcileOutput, contract::OrcaError> {
+    lifecycle::authorize(&LifecycleOp::Update, input.principal, "*", "*")?;
+    Ok(reconcile_authorized(input).await)
+}
+
+async fn reconcile_authorized(input: ReconcileInput<'_>) -> ReconcileOutput {
     let filter = ListFilter {
         all: true,
         labels: Vec::new(),
@@ -1482,7 +1481,7 @@ async fn container_update(
     })?;
     let principal = Principal::from_verified(ctx.verified_caller());
     let target = args.container_id.as_deref().unwrap_or("*");
-    lifecycle::authorize(LifecycleOp::Update, &principal, "*", target)?;
+    lifecycle::authorize(&LifecycleOp::Update, &principal, "*", target)?;
     match action {
         ContainerUpdateAction::Reconcile | ContainerUpdateAction::ReconcileDry => {
             let dry_run = matches!(action, ContainerUpdateAction::ReconcileDry);
@@ -1499,14 +1498,14 @@ async fn container_update(
                     dry_run,
                     principal: &principal,
                 })
-                .await,
+                .await?,
             ))
         }
         ContainerUpdateAction::Unhold => {
             let (host, runtime, container_id) = require_record_keys(&args, "unhold")?;
             let runtime = parse_runtime_kind(runtime)?;
             let store = default_breaker_store();
-            let record = breaker::unhold(store.as_ref(), host, runtime, container_id)?;
+            let record = unhold_as(store.as_ref(), &principal, host, runtime, container_id)?;
             Ok(ContainerUpdateOutput::Unhold(ContainersUnholdOutput {
                 host: record.host,
                 runtime: record.runtime.as_str().to_string(),
@@ -1525,14 +1524,13 @@ async fn container_update(
             if let crate::owner::Answers::Owner(peer) =
                 crate::owner::resolve_system(host, ctx).await?
             {
-                let out = tell_owner_update(&peer, &args, ctx).await;
+                let (outcome, out) = forward_update(&peer, &args, ctx).await;
                 lifecycle::record(
-                    LifecycleOp::Unwedge,
+                    &LifecycleOp::Unwedge,
                     &principal,
                     &format!("mesh:{peer}"),
                     container_id,
-                    out.is_ok(),
-                    false,
+                    outcome,
                 );
                 return out;
             }
@@ -1571,19 +1569,50 @@ async fn container_update(
 /// that is precisely how an action aimed at one host lands on another. The
 /// error says the call did not complete; it does NOT say nothing happened,
 /// because a lost reply and an undelivered call look identical from here.
-pub(crate) async fn tell_owner_update(
+/// Clear a `Held` breaker record and audit it as `principal`.
+fn unhold_as(
+    store: &dyn BreakerStore,
+    principal: &Principal,
+    host: &str,
+    runtime: RuntimeKind,
+    container_id: &str,
+) -> Result<breaker::BreakerRecord, breaker::BreakerError> {
+    let out = breaker::unhold(store, host, runtime, container_id);
+    lifecycle::record(
+        &LifecycleOp::Unhold,
+        principal,
+        runtime.as_str(),
+        container_id,
+        Outcome::of(&out),
+    );
+    out
+}
+
+/// Run `container.update` at `peer`, with what is known of whether it ran:
+/// `Failed` when the call never left this host, `Unknown` when it left and no
+/// usable answer came back.
+pub(crate) async fn forward_update(
     peer: &str,
     args: &ContainerUpdateArgs,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainerUpdateOutput> {
-    let svc = ctx
-        .service::<Arc<dyn contract::RemoteExec>>()
-        .map_err(|e| {
-            anyhow::anyhow!("cannot reach system `{peer}`: no mesh transport on this call: {e}")
-        })?;
+) -> (Outcome, anyhow::Result<ContainerUpdateOutput>) {
+    let svc = match ctx.service::<Arc<dyn contract::RemoteExec>>() {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                Outcome::Failed,
+                Err(anyhow::anyhow!(
+                    "cannot reach system `{peer}`: no mesh transport on this call: {e}"
+                )),
+            );
+        }
+    };
     #[allow(clippy::disallowed_types)]
-    let payload = serde_json::to_value(args)?;
-    let value = svc
+    let payload = match serde_json::to_value(args) {
+        Ok(p) => p,
+        Err(e) => return (Outcome::Failed, Err(e.into())),
+    };
+    let value = match svc
         .exec(
             peer,
             <ContainerUpdate as contract::OrcaToolDef>::NAME,
@@ -1592,13 +1621,22 @@ pub(crate) async fn tell_owner_update(
             ctx.correlation_id().map(str::to_string),
         )
         .await
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "container.update on `{peer}` did not complete: {e}.                  Whether it ran there is UNKNOWN — re-read the container before retrying."
-            )
-        })?;
+    {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                Outcome::Unknown,
+                Err(anyhow::anyhow!(
+                    "container.update on `{peer}` did not complete: {e}.                  Whether it ran there is UNKNOWN — re-read the container before retrying."
+                )),
+            );
+        }
+    };
     #[allow(clippy::disallowed_types)]
-    Ok(serde_json::from_value(value)?)
+    match serde_json::from_value(value) {
+        Ok(out) => (Outcome::Ok, Ok(out)),
+        Err(e) => (Outcome::Unknown, Err(e.into())),
+    }
 }
 
 /// The breaker keys on `(host, runtime, container_id)`; unhold/unwedge require
@@ -1903,7 +1941,7 @@ mod tests {
     ) -> ReconcileOutput {
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter as Arc<dyn RuntimeAdapter>];
         let breaker_store = MemoryStore::new();
-        reconcile(ReconcileInput {
+        reconcile_authorized(ReconcileInput {
             adapters,
             probe,
             dispatcher: None,
@@ -1918,7 +1956,7 @@ mod tests {
         adapter: Arc<FakeAdapter>,
         principal: &Principal,
         breaker_store: &MemoryStore,
-    ) -> ReconcileOutput {
+    ) -> Result<ReconcileOutput, contract::OrcaError> {
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter as Arc<dyn RuntimeAdapter>];
         reconcile(ReconcileInput {
             adapters,
@@ -1959,7 +1997,9 @@ mod tests {
     async fn a_reconcile_start_carries_the_principal_to_the_adapter() {
         let a = startable();
         let alice = Principal::User(caller("alice", "admin"));
-        let out = run_as(a.clone(), &alice, &MemoryStore::new()).await;
+        let out = run_as(a.clone(), &alice, &MemoryStore::new())
+            .await
+            .expect("admin");
         assert!(out.start_errors.is_empty(), "{:?}", out.start_errors);
         assert_eq!(a.started_ids(), vec!["id-c1"]);
         assert_eq!(*a.start_callers.lock().unwrap(), vec![alice]);
@@ -1968,12 +2008,17 @@ mod tests {
     #[tokio::test]
     async fn a_refused_reconcile_reports_nothing_started_and_touches_no_breaker() {
         let mallory = Principal::User(caller("mallory", "member"));
-        for principal in [&mallory, &Principal::Unknown] {
+        for (principal, kind) in [
+            (&mallory, contract::ErrorKind::Forbidden),
+            (&Principal::Unknown, contract::ErrorKind::Unauthorized),
+        ] {
             let a = startable();
             let store = MemoryStore::new();
-            let out = run_as(a.clone(), principal, &store).await;
+            let err = run_as(a.clone(), principal, &store)
+                .await
+                .expect_err("refused, not an empty pass");
+            assert_eq!(err.kind, kind);
             assert!(a.start_callers.lock().unwrap().is_empty());
-            assert!(out.rows.is_empty(), "{:?}", out.rows);
             assert!(store.list().unwrap().is_empty());
         }
     }
@@ -2535,7 +2580,7 @@ mod tests {
 
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![docker.clone() as _, lxc.clone() as _];
         let breaker_store = MemoryStore::new();
-        let out = reconcile(ReconcileInput {
+        let out = reconcile_authorized(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
             dispatcher: None,
@@ -2652,7 +2697,7 @@ mod tests {
         let dispatcher = Dispatcher::new().with_backend(Box::new(Forward(backend.clone())));
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![a.clone() as Arc<dyn RuntimeAdapter>];
         let breaker_store = MemoryStore::new();
-        let out = reconcile(ReconcileInput {
+        let out = reconcile_authorized(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
             dispatcher: Some(&dispatcher),
@@ -2800,7 +2845,7 @@ mod tests {
         );
 
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
-        let out = reconcile(ReconcileInput {
+        let out = reconcile_authorized(ReconcileInput {
             adapters,
             probe: &probe,
             dispatcher: None,
@@ -2857,7 +2902,7 @@ mod tests {
         }));
 
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter as _];
-        let _out = reconcile(ReconcileInput {
+        let _out = reconcile_authorized(ReconcileInput {
             adapters,
             probe: &probe,
             dispatcher: Some(&dispatcher),
@@ -2944,7 +2989,7 @@ mod tests {
     ) {
         let probe = FakeMountProbe::all_ok();
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
-        let _ = reconcile(ReconcileInput {
+        let _ = reconcile_authorized(ReconcileInput {
             adapters,
             probe: &probe,
             dispatcher,
@@ -3129,7 +3174,7 @@ mod tests {
         probe: &dyn MountProbe,
     ) -> ReconcileOutput {
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
-        reconcile(ReconcileInput {
+        reconcile_authorized(ReconcileInput {
             adapters,
             probe,
             dispatcher: None,
@@ -3202,7 +3247,7 @@ mod tests {
         let store = MemoryStore::new();
 
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
-        let _ = reconcile(ReconcileInput {
+        let _ = reconcile_authorized(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
             dispatcher: None,
@@ -3246,7 +3291,7 @@ mod tests {
 
         // Tick 1: emit + stamp.
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
-        let _ = reconcile(ReconcileInput {
+        let _ = reconcile_authorized(ReconcileInput {
             adapters: adapters.clone(),
             probe: &FakeMountProbe::all_ok(),
             dispatcher: Some(&dispatcher),
@@ -3256,7 +3301,7 @@ mod tests {
         })
         .await;
         // Tick 2: suppress.
-        let _ = reconcile(ReconcileInput {
+        let _ = reconcile_authorized(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
             dispatcher: Some(&dispatcher),
@@ -4491,7 +4536,8 @@ mod tests {
             .err()
             .expect("no verified caller is refused");
         let oe = err.downcast_ref::<contract::OrcaError>().expect("typed");
-        assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+        assert_eq!(oe.kind, contract::ErrorKind::Unauthorized);
+        assert!(contract::container_lifecycle::is_sign_in_required(&err));
     }
 
     #[tokio::test]
@@ -4561,9 +4607,46 @@ mod tests {
             "{log}"
         );
         assert!(
-            log.contains("mid-freyr") && log.contains("ok=false"),
+            log.contains("mid-freyr") && log.contains("outcome=\"unknown\""),
+            "a call that left and got no answer may have run: {log}"
+        );
+    }
+
+    #[test]
+    fn an_unhold_writes_a_lifecycle_audit_record() {
+        let store = MemoryStore::new();
+        let c = mk(
+            "held",
+            RestartPolicy::UnlessStopped,
+            ContainerState::Exited,
+            Some(1),
+            vec![],
+            vec![],
+        );
+        seed_held(
+            &store,
+            &c,
+            HoldReason::FastReexitAfterOrcaStart {
+                within_secs: 5,
+                exit_code: 1,
+            },
+        );
+        let alice = Principal::User(caller("alice", "admin"));
+        let log = crate::lifecycle::tests::audit_log(|| async {
+            unhold_as(&store, &alice, &c.host, c.runtime, &c.id).expect("held record cleared");
+        });
+        assert!(
+            log.contains("container.unhold") && log.contains("alice"),
             "{log}"
         );
+        assert!(log.contains("outcome=\"ok\""), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_forward_that_never_left_is_failed_not_unknown() {
+        let (outcome, out) = forward_update("freyr", &unwedge_on("freyr"), &test_ctx()).await;
+        assert!(out.is_err());
+        assert_eq!(outcome, Outcome::Failed);
     }
 
     #[tokio::test]

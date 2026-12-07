@@ -383,7 +383,8 @@ pub trait RuntimeAdapter: Send + Sync {
 
     /// [`RuntimeAdapter::start`] on behalf of `principal`. Core has already
     /// authorized the call and is the sole gate: `principal` is for
-    /// attribution only and must never be used to allow or refuse.
+    /// attribution only and must never be used to allow or refuse. No adapter
+    /// may branch on [`Principal::Daemon`]: it grants nothing at this layer.
     async fn start_as(&self, id: &str, _principal: &Principal) -> Result<(), AdapterError> {
         self.start(id).await
     }
@@ -551,7 +552,8 @@ pub trait WedgeRecoverer: Send + Sync {
 
     /// [`WedgeRecoverer::attempt_unwedge`] on behalf of `principal`. Core has
     /// already authorized the call and is the sole gate: `principal` is for
-    /// attribution only.
+    /// attribution only, and no implementation may branch on
+    /// [`Principal::Daemon`].
     async fn attempt_unwedge_as(
         &self,
         container: &Container,

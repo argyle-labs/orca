@@ -508,7 +508,7 @@ pub async fn attempt_unwedge(
     principal: &Principal,
 ) -> Result<UnwedgeOutcome, AdapterError> {
     let runtime = adapter.kind().as_str();
-    lifecycle::authorize(LifecycleOp::Unwedge, principal, runtime, &container.id)
+    lifecycle::authorize(&LifecycleOp::Unwedge, principal, runtime, &container.id)
         .map_err(|e| AdapterError::Refused(e.to_string()))?;
     let recoverer = adapter.wedge_recoverer().ok_or_else(|| {
         AdapterError::Refused(format!("runtime {runtime} does not support unwedge"))
@@ -517,12 +517,11 @@ pub async fn attempt_unwedge(
     let started = std::time::Instant::now();
     let call_result = recoverer.attempt_unwedge_as(container, principal).await;
     lifecycle::record(
-        LifecycleOp::Unwedge,
+        &LifecycleOp::Unwedge,
         principal,
         runtime,
         &container.id,
-        call_result.is_ok(),
-        false,
+        lifecycle::Outcome::of(&call_result),
     );
     let post_probe = adapter.probe_liveness(container).await;
     let elapsed = started.elapsed().as_secs_f64();

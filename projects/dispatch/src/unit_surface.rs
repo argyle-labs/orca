@@ -41,7 +41,9 @@
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
-use contract::container_lifecycle::{LifecycleOp, Principal, REQUIRED_ROLE, authorize, record};
+use contract::container_lifecycle::{
+    LifecycleOp, Outcome, Principal, REQUIRED_ROLE, authorize, record,
+};
 use contract::unit::{
     self, CreateArgs, DeleteArgs, DetailArgs, ListArgs, QueryArgs, UnitId, UpdateArgs, UpsertArgs,
     Verb, VerbArgs,
@@ -182,11 +184,33 @@ pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+/// Kinds whose units are running workloads. Every update or delete on one is a
+/// control-plane action, whatever the provider calls it.
+const RUNTIME_UNIT_KINDS: &[&str] = &["container", "lxc", "vm", "guest"];
+
 fn container_lifecycle_op(spec: &OpSpec) -> Option<LifecycleOp> {
-    if spec.kind != "container" || spec.verb != Verb::Update {
+    if !RUNTIME_UNIT_KINDS.contains(&spec.kind.as_str()) {
         return None;
     }
-    LifecycleOp::from_action(spec.action.as_deref()?)
+    match spec.verb {
+        Verb::Update => Some(LifecycleOp::for_unit_op(
+            &spec.name,
+            spec.action.as_deref().unwrap_or_default(),
+        )),
+        Verb::Delete => Some(LifecycleOp::Other(spec.name.clone())),
+        Verb::List | Verb::Detail | Verb::Create | Verb::Upsert => None,
+    }
+}
+
+/// The target a lifecycle audit record names.
+fn audit_target(args: &Value) -> &str {
+    ["id", "name", "container_id"]
+        .iter()
+        .find_map(|k| {
+            let v = args.get(k)?;
+            v.as_str().or_else(|| v.get("id")?.as_str())
+        })
+        .unwrap_or("?")
 }
 
 pub fn unit_dry_run_ok(name: &str) -> bool {
@@ -668,11 +692,11 @@ async fn run_container_lifecycle(
     caller: Option<&contract::CallerIdentity>,
 ) -> Result<Value> {
     let principal = Principal::from_verified(caller);
-    let container = args.get("id").map(Value::to_string).unwrap_or_default();
+    let container = audit_target(args);
     let runtime = spec.providers.join(",");
-    authorize(op, &principal, &runtime, &container)?;
+    authorize(&op, &principal, &runtime, container)?;
     let out = run(spec, args, caller.cloned()).await;
-    record(op, &principal, &runtime, &container, out.is_ok(), false);
+    record(&op, &principal, &runtime, container, Outcome::of(&out));
     out
 }
 
@@ -1642,7 +1666,11 @@ pub(crate) mod tests {
                 verbs: vec![
                     VerbDecl::list(),
                     VerbDecl::detail(),
-                    VerbDecl::update(vec![ActionDecl::new("start"), ActionDecl::new("stop")]),
+                    VerbDecl::update(vec![
+                        ActionDecl::new("start"),
+                        ActionDecl::new("stop"),
+                        ActionDecl::new("kill"),
+                    ]),
                     VerbDecl::delete(),
                 ],
             }]
@@ -1735,46 +1763,71 @@ pub(crate) mod tests {
         use std::sync::atomic::Ordering;
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         crate::init().unwrap();
-        owner("docker-lc", "willow", "container", &[("abc", "plex")]);
+        let deleted = owner("docker-lc", "willow", "container", &[("abc", "plex")]);
+        let lxc_deleted = owner("pve-lc", "loki", "lxc", &[("101", "plex")]);
         let who = |n: &str, role: &str| contract::CallerIdentity {
             user_id: format!("u_{n}"),
             username: n.into(),
             role: role.into(),
             can_mutate: true,
         };
-        let tool = "container.stop";
-        assert!(!crate::tool_roles::is_data_mutation(tool));
-        assert_eq!(crate::tool_roles::required_role(tool), "admin");
-        assert!(!crate::tool_roles::authorize(
-            "member",
-            true,
-            crate::tool_roles::required_role(tool),
-            crate::tool_roles::is_data_mutation(tool),
-        ));
-
+        let kind_of = |err: &anyhow::Error| {
+            err.downcast_ref::<contract::OrcaError>()
+                .expect("typed")
+                .kind
+        };
         let before = OWNER_UPDATES.load(Ordering::SeqCst);
         let mut ctx = test_ctx().with_auth(who("host_admin", "admin"));
         ctx.set_verified_caller(Some(who("mallory", "member")));
-        crate::dispatch(tool, json!({ "id": "plex" }), &ctx)
-            .await
-            .expect_err("member refused at the tool gate");
         let mallory = who("mallory", "member");
-        for caller in [Some(&mallory), None] {
-            let err = unit_dispatch(tool, &json!({ "id": "plex" }), caller)
+        for tool in [
+            "container.stop",
+            "container.kill",
+            "container.delete",
+            "lxc.kill",
+            "lxc.delete",
+        ] {
+            assert!(!crate::tool_roles::is_data_mutation(tool), "{tool}");
+            assert_eq!(crate::tool_roles::required_role(tool), "admin", "{tool}");
+            assert!(!crate::tool_roles::authorize(
+                "member",
+                true,
+                crate::tool_roles::required_role(tool),
+                crate::tool_roles::is_data_mutation(tool),
+            ));
+            let err = crate::dispatch(tool, json!({ "id": "plex" }), &ctx)
+                .await
+                .expect_err("member refused at the tool gate");
+            assert_eq!(
+                kind_of(&err),
+                contract::ErrorKind::Forbidden,
+                "{tool}: {err}"
+            );
+            let err = unit_dispatch(tool, &json!({ "id": "plex" }), Some(&mallory))
                 .await
                 .expect("is a unit op")
                 .expect_err("refused by the lifecycle gate");
-            let oe = err.downcast_ref::<contract::OrcaError>().expect("typed");
-            assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+            assert_eq!(kind_of(&err), contract::ErrorKind::Forbidden, "{tool}");
+            let err = unit_dispatch(tool, &json!({ "id": "plex" }), None)
+                .await
+                .expect("is a unit op")
+                .expect_err("no caller");
+            assert_eq!(kind_of(&err), contract::ErrorKind::Unauthorized, "{tool}");
         }
         assert_eq!(OWNER_UPDATES.load(Ordering::SeqCst), before);
+        assert!(deleted.lock().unwrap().is_empty() && lxc_deleted.lock().unwrap().is_empty());
 
-        let out = unit_dispatch(tool, &json!({ "id": "plex" }), Some(&who("alice", "admin")))
-            .await
-            .expect("is a unit op")
-            .expect("admin may stop");
+        let out = unit_dispatch(
+            "container.stop",
+            &json!({ "id": "plex" }),
+            Some(&who("alice", "admin")),
+        )
+        .await
+        .expect("is a unit op")
+        .expect("admin may stop");
         assert_eq!(out["message"], "docker-lc:stop:docker-lc@willow");
         assert!(unit::deregister_provider("docker-lc"));
+        assert!(unit::deregister_provider("pve-lc"));
     }
 
     #[tokio::test]

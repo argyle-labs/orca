@@ -139,10 +139,10 @@ pub async fn reconcile_pass(
     policy: RemediationPolicy,
     adapters: Vec<Arc<dyn container_runtime::RuntimeAdapter>>,
     breaker_store: &dyn BreakerStore,
-) -> ReconcileOutput {
+) -> anyhow::Result<ReconcileOutput> {
     let plan = plan_from_policy(policy);
     let probe = RealMountProbe;
-    reconciler::reconcile(ReconcileInput {
+    Ok(reconciler::reconcile(ReconcileInput {
         adapters,
         probe: &probe,
         dispatcher: None,
@@ -150,7 +150,7 @@ pub async fn reconcile_pass(
         dry_run: plan.dry_run,
         principal: &container_runtime::Principal::Daemon,
     })
-    .await
+    .await?)
 }
 
 /// The sync half of a pass: when `policy` notifies and the reconcile produced
@@ -177,7 +177,7 @@ pub async fn run_pass(
     adapters: Vec<Arc<dyn container_runtime::RuntimeAdapter>>,
     breaker_store: &dyn BreakerStore,
 ) -> anyhow::Result<PassOutcome> {
-    let reconcile = reconcile_pass(policy, adapters, breaker_store).await;
+    let reconcile = reconcile_pass(policy, adapters, breaker_store).await?;
     let notified = notify_pass(policy, &reconcile);
     Ok(PassOutcome {
         reconcile,
@@ -227,7 +227,7 @@ async fn tick() -> anyhow::Result<()> {
         }))
     })?;
     let breaker_store = reconciler::default_breaker_store();
-    let out = reconcile_pass(policy, adapters, breaker_store.as_ref()).await;
+    let out = reconcile_pass(policy, adapters, breaker_store.as_ref()).await?;
 
     // Only notify when the policy notifies AND the pass produced actionable
     // rows. In steady state (nothing actionable) this is a no-op, the common
