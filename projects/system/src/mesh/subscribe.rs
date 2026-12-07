@@ -92,6 +92,30 @@ pub fn subscribe_fleet_update() -> broadcast::Receiver<FleetUpdateEvent> {
     fleet_update_bus().subscribe()
 }
 
+/// A system's power lifecycle changed: this one's, or one a peer announced.
+#[derive(Debug, Clone)]
+pub struct PowerEvent {
+    pub peer_id: String,
+    /// JSON-serialized `power::lifecycle::LifecycleReport`.
+    pub payload: String,
+}
+
+fn power_bus() -> &'static broadcast::Sender<PowerEvent> {
+    static BUS: OnceLock<broadcast::Sender<PowerEvent>> = OnceLock::new();
+    BUS.get_or_init(|| {
+        let (tx, _rx) = broadcast::channel(CAPACITY);
+        tx
+    })
+}
+
+pub fn publish_power(event: PowerEvent) -> usize {
+    publish_to(power_bus(), event)
+}
+
+pub fn subscribe_power() -> broadcast::Receiver<PowerEvent> {
+    power_bus().subscribe()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -826,6 +826,11 @@ pub struct MeshInstance {
     /// Full version list from a `system.update {}` probe. Always empty on
     /// this endpoint — the page-level probe overlay populates it client-side.
     pub available_versions: Vec<crate::update::VersionEntry>,
+
+    /// The system's power lifecycle: this system's own, or the last one a peer
+    /// reported — off after a clean shutdown, sleeping since a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<crate::power::lifecycle::LifecycleReport>,
 }
 
 #[derive::camel_aliases]
@@ -907,6 +912,7 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         system: p.system.clone(),
         reachable_addrs,
         available_versions: Vec::new(),
+        power: None,
     }
 }
 
@@ -1746,7 +1752,9 @@ pub async fn collect_mesh_instances() -> anyhow::Result<MeshInstancesOutput> {
         if let MeshMember::Joined(p) = m
             && p.local
         {
-            instances.push(build_instance(p, true, now_secs));
+            let mut inst = build_instance(p, true, now_secs);
+            inst.power = Some(crate::power::lifecycle::current(now_secs));
+            instances.push(inst);
             local_seen = true;
             break;
         }
@@ -1781,14 +1789,22 @@ pub async fn collect_mesh_instances() -> anyhow::Result<MeshInstancesOutput> {
             system: None,
             pubkey_fp: None,
         };
-        instances.push(build_instance(&synthetic, true, now_secs));
+        let mut inst = build_instance(&synthetic, true, now_secs);
+        inst.power = Some(crate::power::lifecycle::current(now_secs));
+        instances.push(inst);
     }
     for m in &members_classified {
         if let MeshMember::Joined(p) = m
             && !p.local
             && p.status == "active"
         {
-            instances.push(build_instance(p, false, now_secs));
+            let mut inst = build_instance(p, false, now_secs);
+            inst.power = crate::power::lifecycle::of_peer(
+                &p.peer_id,
+                !p.asleep && p.reachable != Some(false),
+                now_secs,
+            );
+            instances.push(inst);
         }
     }
 

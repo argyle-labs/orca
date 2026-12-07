@@ -564,6 +564,7 @@ mod tests {
                         model_ports: Some(vec![0, 11434, 11434, 1234]),
                         ..WakeTarget::default()
                     },
+                    lifecycle: None,
                 },
             )
             .unwrap();
@@ -581,6 +582,7 @@ mod tests {
                 &power_state::PowerStateParams {
                     state: power_state::PowerState::Awake,
                     wake: WakeTarget::default(),
+                    lifecycle: None,
                 },
             )
             .unwrap();

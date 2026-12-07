@@ -64,11 +64,17 @@ pub fn remove_grants(paths: &[&std::path::Path]) -> anyhow::Result<Vec<String>> 
     Ok(removed)
 }
 
-/// polkit actions the daemon uses: suspending, and holding block/delay sleep
+/// polkit actions the daemon uses: suspending, powering off and rebooting
+/// (`system.power`), and holding block sleep and delay shutdown/sleep
 /// inhibitors.
 pub const POLKIT_ACTIONS: &[&str] = &[
     "org.freedesktop.login1.suspend",
     "org.freedesktop.login1.suspend-multiple-sessions",
+    "org.freedesktop.login1.power-off",
+    "org.freedesktop.login1.power-off-multiple-sessions",
+    "org.freedesktop.login1.reboot",
+    "org.freedesktop.login1.reboot-multiple-sessions",
+    "org.freedesktop.login1.inhibit-delay-shutdown",
     "org.freedesktop.login1.inhibit-block-sleep",
     "org.freedesktop.login1.inhibit-delay-sleep",
 ];

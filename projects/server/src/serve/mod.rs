@@ -1812,6 +1812,42 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
     _ = socket.close().await;
 }
 
+/// Push each system's power lifecycle as it changes: this one's, and every one a
+/// peer announces. One text frame per change, `{"id", "power"}`.
+async fn power_ws_handler(ws: axum::extract::ws::WebSocketUpgrade) -> axum::response::Response {
+    ws.on_upgrade(power_ws)
+}
+
+async fn power_ws(mut socket: axum::extract::ws::WebSocket) {
+    use axum::extract::ws::Message;
+    use futures_util::SinkExt;
+    use tokio::sync::broadcast::error::RecvError;
+
+    let mut rx = system::mesh::subscribe::subscribe_power();
+    loop {
+        let event = tokio::select! {
+            ev = rx.recv() => ev,
+            incoming = socket.recv() => match incoming {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                _ => continue,
+            },
+        };
+        let frame = match event {
+            Ok(ev) => format!(
+                r#"{{"id":{},"power":{}}}"#,
+                serde_json::Value::String(ev.peer_id),
+                ev.payload
+            ),
+            Err(RecvError::Lagged(n)) => serde_json::json!({"gap": true, "dropped": n}).to_string(),
+            Err(RecvError::Closed) => break,
+        };
+        if socket.send(Message::Text(frame.into())).await.is_err() {
+            break;
+        }
+    }
+    _ = socket.close().await;
+}
+
 /// Build the axum `Router` — exposed so integration tests can call it directly.
 pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
     use std::sync::Arc;
@@ -1876,6 +1912,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
         // the same data as `system.update.status`, so `require_tool_role` gates
         // it to `admin` via `EXTRA_PATH_ROLES`, not just `require_auth`.
         .route("/api/subscribe/fleet-update", get(fleet_update_ws_handler))
+        .route("/api/subscribe/power", get(power_ws_handler))
         .route("/docs", get(docs_handler))
         .route("/docs/auth.js", get(docs_auth_js_handler))
         // Open probe: lets the browser TokenGate decide which UI to show

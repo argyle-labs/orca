@@ -12,11 +12,13 @@ use anyhow::Result;
 use futures::StreamExt;
 
 use super::keep_awake;
-use super::provider::{InhibitMode, PowerProvider};
+use super::lifecycle;
+use super::provider::{InhibitMode, PowerEvent, PowerProvider};
 use crate::mesh::power_state::{PowerState, WakeTarget};
 use crate::periodic::{self, PeriodicSpec};
 
 const TICK_INTERVAL: Duration = Duration::from_secs(60);
+const LIFECYCLE_INTERVAL: Duration = Duration::from_secs(30);
 const ANNOUNCER_RESTART: Duration = Duration::from_secs(5);
 const DELAY_REASON: &str = "orca: tell the mesh";
 
@@ -145,30 +147,52 @@ async fn sleep_if_idle(
     Ok(())
 }
 
-/// Announce every sleep, including ones the user or the OS started. The delay
-/// inhibitor gives the announcement time to leave before the machine stops; it
-/// is released for the sleep and taken again on resume. Returns when the
-/// event stream ends.
+/// Record and announce every sleep and shutdown, including ones the user or
+/// the OS started. The delay inhibitor gives the announcement time to leave
+/// before the machine stops; it is released for the transition and taken
+/// again on resume or a cancelled shutdown. Returns when the event stream ends.
 async fn announce_around_sleep(provider: &dyn PowerProvider) -> Result<()> {
-    let mut events = provider.sleep_events().await?;
+    let mut events = provider.power_events().await?;
     let mut delay = Some(provider.inhibit(DELAY_REASON, InhibitMode::Delay).await?);
     set_announcer_alive(true);
-    while let Some(going) = events.next().await {
-        if going {
-            super::announce_asleep(provider).await;
-            delay = None;
-        } else {
-            AWAKE_SINCE_UNIX.store(utils::time::now().unix_seconds(), Ordering::Relaxed);
-            super::announce(PowerState::Awake, WakeTarget::default()).await;
-            delay = provider
-                .inhibit(DELAY_REASON, InhibitMode::Delay)
-                .await
-                .inspect_err(|e| tracing::warn!("[power] no delay inhibitor after resume: {e:#}"))
-                .ok();
+    while let Some(event) = events.next().await {
+        let now = utils::time::now().unix_seconds();
+        lifecycle::set(lifecycle::after_event(event), now);
+        match event {
+            PowerEvent::Sleep(true) => {
+                super::announce_asleep(provider).await;
+                delay = None;
+            }
+            PowerEvent::Shutdown(true) => {
+                super::announce(PowerState::Awake, WakeTarget::default()).await;
+                delay = None;
+            }
+            PowerEvent::Sleep(false) | PowerEvent::Shutdown(false) => {
+                AWAKE_SINCE_UNIX.store(now, Ordering::Relaxed);
+                super::announce(PowerState::Awake, WakeTarget::default()).await;
+                delay = provider
+                    .inhibit(DELAY_REASON, InhibitMode::Delay)
+                    .await
+                    .inspect_err(|e| {
+                        tracing::warn!("[power] no delay inhibitor after resume: {e:#}")
+                    })
+                    .ok();
+            }
         }
     }
     drop(delay);
     Ok(())
+}
+
+/// Scheduled shutdowns and their blockers change without a signal, so they
+/// are read; a change is announced.
+async fn refresh_lifecycle(provider: &dyn PowerProvider, now: i64) -> Result<bool> {
+    let view = provider.shutdown_view().await?;
+    let changed = lifecycle::set(lifecycle::from_view(&view), now).is_some();
+    if changed {
+        super::announce(PowerState::Awake, WakeTarget::default()).await;
+    }
+    Ok(changed)
 }
 
 /// Keeps the announcer running. Whenever it stops, this member cannot be
@@ -219,7 +243,24 @@ pub fn spawn() {
             initial_delay: TICK_INTERVAL,
             interval: TICK_INTERVAL,
         },
-        periodic::boxed(move || tick(provider.clone())),
+        periodic::boxed({
+            let provider = provider.clone();
+            move || tick(provider.clone())
+        }),
+    ));
+    std::mem::drop(periodic::spawn(
+        PeriodicSpec {
+            name: "system.power.lifecycle",
+            initial_delay: Duration::ZERO,
+            interval: LIFECYCLE_INTERVAL,
+        },
+        periodic::boxed(move || {
+            let provider = provider.clone();
+            async move {
+                refresh_lifecycle(provider.as_ref(), utils::time::now().unix_seconds()).await?;
+                Ok(())
+            }
+        }),
     ));
 }
 
@@ -336,13 +377,51 @@ mod tests {
     fn an_ended_event_stream_lowers_the_fence_and_restarts_the_announcer() {
         with_db(|rt| {
             let power = Arc::new(FakePower {
-                sleep_events: vec![true],
+                events: vec![PowerEvent::Sleep(true)],
                 ..FakePower::default()
             });
             rt.block_on(supervise_announcer(power.clone(), Duration::ZERO, Some(2)));
-            assert_eq!(*power.sleep_event_calls.lock().unwrap(), 2);
+            assert_eq!(*power.event_calls.lock().unwrap(), 2);
             assert!(!crate::mesh::power_state::self_fenced());
             assert!(!announcer_alive());
+        });
+    }
+
+    #[test]
+    fn a_shutdown_signal_is_recorded_before_the_delay_is_released() {
+        with_db(|rt| {
+            let power = Arc::new(FakePower {
+                events: vec![PowerEvent::Shutdown(true)],
+                ..FakePower::default()
+            });
+            rt.block_on(announce_around_sleep(power.as_ref())).unwrap();
+            assert_eq!(
+                lifecycle::current(0).state,
+                lifecycle::Lifecycle::ShuttingDown
+            );
+            assert_eq!(
+                *power.delay_released_in.lock().unwrap(),
+                [lifecycle::Lifecycle::ShuttingDown]
+            );
+        });
+    }
+
+    #[test]
+    fn a_held_off_scheduled_shutdown_is_reported_as_blocked_by_its_holder() {
+        with_db(|rt| {
+            let power = FakePower {
+                view: crate::power::provider::ShutdownView {
+                    scheduled_at: Some(1_700_000_000),
+                    blockers: vec![("gdm".into(), "user session".into())],
+                    ..Default::default()
+                },
+                ..FakePower::default()
+            };
+            assert!(rt.block_on(refresh_lifecycle(&power, 10)).unwrap());
+            assert!(!rt.block_on(refresh_lifecycle(&power, 20)).unwrap());
+            let now = lifecycle::current(0);
+            assert_eq!(now.since, 10);
+            assert!(now.describe().contains("gdm (user session)"));
         });
     }
 

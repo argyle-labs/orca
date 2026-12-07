@@ -488,3 +488,40 @@ fn dry_run_query_parameter_is_documented_exactly_where_it_is_honoured() {
         );
     }
 }
+
+/// `system.power` is one admin, high-risk, previewable verb addressed by
+/// system id, and the per-action verbs it replaced are gone.
+#[test]
+fn system_power_is_one_high_risk_admin_verb_addressed_by_id() {
+    let mut spec = serde_json::json!({});
+    dispatch::openapi::inject_tool_paths(&mut spec);
+    let op = &spec["paths"]["/api/v1/system.power"]["post"];
+    assert!(op.is_object(), "system.power has no REST path");
+    let args = inventory::iter::<OpenApiToolRegistration>
+        .into_iter()
+        .find(|e| e.name == "system.power")
+        .map(|e| (e.args_schema)())
+        .expect("system.power is registered");
+    let props = &args["properties"];
+    assert_eq!(props["id"]["format"], "uuid");
+    for key in ["action", "self", "fromHere"] {
+        assert!(props[key].is_object(), "missing {key}: {props}");
+    }
+    let action = serde_json::to_string(&args).unwrap();
+    for name in ["sleep", "wake", "shutdown", "reboot"] {
+        assert!(action.contains(&format!("\"{name}\"")), "{name}");
+    }
+    assert_eq!(dispatch::required_role("system.power"), Some("admin"));
+    assert!(dispatch::execute_gated_names().contains(&"system.power"));
+    let manifest: Value = serde_json::from_str(&dispatch::tool_manifest_json()).unwrap();
+    let entry = manifest
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "system.power")
+        .unwrap();
+    assert_eq!(entry["risk"], "high");
+    for gone in ["system.power.sleep", "system.power.wake"] {
+        assert!(spec["paths"][format!("/api/v1/{gone}")].is_null(), "{gone}");
+    }
+}

@@ -140,6 +140,9 @@ pub async fn peer_detail(peer_id: &str, force: bool) -> Result<SystemStatusRepor
         let res = crate::mesh::exec_peer(peer_id, "system.detail", serde_json::json!({})).await?;
         let report: SystemStatusReport =
             serde_json::from_value(res.result).context("decode system.detail response")?;
+        if let Err(e) = crate::mesh::power_state::record_seen_macs(peer_id, &report.topology.macs) {
+            tracing::warn!("[power] keep wake MACs for {peer_id}: {e:#}");
+        }
         Ok(report)
     })
     .await

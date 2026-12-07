@@ -5,7 +5,10 @@ use anyhow::{Context, Result};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
-use super::provider::{ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, PowerProvider};
+use super::control::PowerAction;
+use super::provider::{
+    ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, PowerEvent, PowerProvider, ShutdownView,
+};
 use crate::power_inspect_tools::LogindState;
 use wol::ethtool;
 
@@ -18,6 +21,8 @@ const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
 )]
 trait Login1Manager {
     fn suspend(&self, interactive: bool) -> zbus::Result<()>;
+    fn power_off(&self, interactive: bool) -> zbus::Result<()>;
+    fn reboot(&self, interactive: bool) -> zbus::Result<()>;
     fn inhibit(
         &self,
         what: &str,
@@ -27,6 +32,14 @@ trait Login1Manager {
     ) -> zbus::Result<zbus::zvariant::OwnedFd>;
     #[zbus(signal)]
     fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
+    #[zbus(signal)]
+    fn prepare_for_shutdown(&self, start: bool) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn preparing_for_shutdown(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn preparing_for_sleep(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn scheduled_shutdown(&self) -> zbus::Result<(String, u64)>;
     #[zbus(property)]
     fn idle_hint(&self) -> zbus::Result<bool>;
     #[zbus(property)]
@@ -49,6 +62,17 @@ async fn logind() -> Result<Login1ManagerProxy<'static>> {
         .await
         .context("connect to the system bus")?;
     Ok(Login1ManagerProxy::new(&bus).await?)
+}
+
+/// A polkit refusal names the rule the host is missing; anything else is
+/// logind's own error.
+fn logind_refusal(e: zbus::Error, action: PowerAction) -> anyhow::Error {
+    if let zbus::Error::MethodError(name, _, _) = &e
+        && super::control::polkit_denied(name.as_str())
+    {
+        return super::control::polkit_refusal(action).into();
+    }
+    anyhow::Error::new(e).context(format!("logind refused to {}", action.as_str()))
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
@@ -154,17 +178,33 @@ impl PowerProvider for LinuxPower {
             .await?
             .suspend(false)
             .await
-            .context("logind refused to suspend")
+            .map_err(|e| logind_refusal(e, PowerAction::Sleep))
+    }
+
+    async fn power_off(&self) -> Result<()> {
+        logind()
+            .await?
+            .power_off(false)
+            .await
+            .map_err(|e| logind_refusal(e, PowerAction::Shutdown))
+    }
+
+    async fn reboot(&self) -> Result<()> {
+        logind()
+            .await?
+            .reboot(false)
+            .await
+            .map_err(|e| logind_refusal(e, PowerAction::Reboot))
     }
 
     async fn inhibit(&self, why: &str, mode: InhibitMode) -> Result<Inhibitor> {
-        let mode = match mode {
-            InhibitMode::Block => "block",
-            InhibitMode::Delay => "delay",
+        let (what, mode) = match mode {
+            InhibitMode::Block => ("sleep", "block"),
+            InhibitMode::Delay => ("shutdown:sleep", "delay"),
         };
         let fd = logind()
             .await?
-            .inhibit("sleep", "orca", why, mode)
+            .inhibit(what, "orca", why, mode)
             .await
             .with_context(|| format!("logind refused a {mode} sleep inhibitor"))?;
         Ok(Inhibitor::new(std::os::fd::OwnedFd::from(fd)))
@@ -179,11 +219,37 @@ impl PowerProvider for LinuxPower {
         Ok(Some(UNIX_EPOCH + Duration::from_micros(usec)))
     }
 
-    async fn sleep_events(&self) -> Result<BoxStream<'static, bool>> {
-        let signals = logind().await?.receive_prepare_for_sleep().await?;
-        Ok(signals
-            .filter_map(|s| async move { s.args().ok().map(|a| a.start) })
-            .boxed())
+    async fn power_events(&self) -> Result<BoxStream<'static, PowerEvent>> {
+        let manager = logind().await?;
+        let sleep = manager
+            .receive_prepare_for_sleep()
+            .await?
+            .filter_map(|s| async move { s.args().ok().map(|a| PowerEvent::Sleep(a.start)) });
+        let shutdown = manager
+            .receive_prepare_for_shutdown()
+            .await?
+            .filter_map(|s| async move { s.args().ok().map(|a| PowerEvent::Shutdown(a.start)) });
+        Ok(futures::stream::select(sleep, shutdown).boxed())
+    }
+
+    async fn shutdown_view(&self) -> Result<ShutdownView> {
+        let manager = logind().await?;
+        let (_, usec) = manager.scheduled_shutdown().await?;
+        let blockers = manager
+            .list_inhibitors()
+            .await?
+            .into_iter()
+            .filter(|(what, _, _, mode, _, _)| {
+                mode == "block" && what.split(':').any(|w| w == "shutdown" || w == "sleep")
+            })
+            .map(|(_, who, why, _, _, _)| (who, why))
+            .collect();
+        Ok(ShutdownView {
+            preparing_for_shutdown: manager.preparing_for_shutdown().await?,
+            preparing_for_sleep: manager.preparing_for_sleep().await?,
+            scheduled_at: (usec > 0).then_some((usec / 1_000_000) as i64),
+            blockers,
+        })
     }
 
     async fn logind_state(&self) -> Result<LogindState> {

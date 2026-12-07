@@ -1030,6 +1030,7 @@ mod tests {
             system: Some(sys),
             reachable_addrs: vec![],
             available_versions: vec![],
+            power: None,
         }
     }
 

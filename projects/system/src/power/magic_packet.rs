@@ -43,7 +43,7 @@ pub struct LocalNet {
 }
 
 impl LocalNet {
-    fn contains(&self, addr: Ipv4Addr) -> bool {
+    pub fn contains(&self, addr: Ipv4Addr) -> bool {
         let mask = u32::from(self.netmask);
         u32::from(self.ip) & mask == u32::from(addr) & mask
     }

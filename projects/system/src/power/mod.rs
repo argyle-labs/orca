@@ -1,11 +1,16 @@
-//! The `host.power` seam: wake-on-LAN, suspend, and the sleep inhibitors that
-//! keep a member awake only while orca has work on it.
+//! The `host.power` seam: wake-on-LAN, sleep, shutdown and reboot, the power
+//! lifecycle each member reports, and the sleep inhibitors that keep a member
+//! awake only while orca has work on it.
 
+pub mod control;
 pub mod grants;
 pub mod idle;
 pub mod keep_awake;
+pub mod lifecycle;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 pub mod magic_packet;
 pub mod policy;
 pub mod provider;
@@ -117,60 +122,6 @@ pub async fn go_to_sleep(provider: &dyn PowerProvider) -> Result<Vec<AnnounceRes
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct PowerWakeArgs {
-    /// The system to wake.
-    #[arg(long)]
-    pub id: crate::system_id::SystemId,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct PowerWakeOutput {
-    pub id: String,
-    #[serde(flatten)]
-    pub sent: magic_packet::WakeSent,
-}
-
-/// [MUTATES STATE] Wake a sleeping system with a magic packet broadcast on this
-/// member's LAN, to the MACs that system recorded as armed when it last went
-/// to sleep. Run it on a member on the same LAN; `--peer` picks one.
-#[orca_tool(
-    domain = "system.power",
-    verb = "wake",
-    role = "admin",
-    execute_gated = true
-)]
-async fn system_power_wake(
-    args: PowerWakeArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<PowerWakeOutput> {
-    let id = args.id.to_string();
-    let known = db::pool::with_pooled_or_open(db::mesh::list_peers)?
-        .into_iter()
-        .any(|p| p.peer_id == id && p.departed_at.is_none());
-    anyhow::ensure!(known, "no system with id {id} in this mesh");
-    anyhow::ensure!(
-        id != crate::host_identity::machine_id(),
-        "{id} is this system; it is already awake"
-    );
-    let target = power_state::wake_target(&id)?.ok_or_else(|| {
-        anyhow::anyhow!(
-            "no wake MAC is recorded for {id}; it records one when it goes to sleep with wake-on-LAN armed (system.power.arm)"
-        )
-    })?;
-    let sent = tokio::task::spawn_blocking(move || {
-        magic_packet::send_wake(
-            &target,
-            &magic_packet::local_nets(),
-            &magic_packet::UdpBroadcast,
-        )
-    })
-    .await??;
-    Ok(PowerWakeOutput { id, sent })
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct PowerForgetAsleepArgs {
     /// The system to stop treating as asleep.
     #[arg(long)]
@@ -231,33 +182,6 @@ async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Resul
     let interfaces = required_provider()?.arm_wol(args.iface.as_deref()).await?;
     record_armed_macs(&interfaces)?;
     Ok(PowerArmOutput { interfaces })
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct PowerSleepArgs {}
-
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct PowerSleepOutput {
-    pub announced_to: Vec<AnnounceResult>,
-}
-
-/// [MUTATES STATE] Tell every member this system is going to sleep, then
-/// suspend it. Members send it nothing until it wakes.
-#[orca_tool(
-    domain = "system.power",
-    verb = "sleep",
-    role = "admin",
-    execute_gated = true
-)]
-async fn system_power_sleep(
-    _args: PowerSleepArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<PowerSleepOutput> {
-    let provider = required_provider()?;
-    let announced_to = go_to_sleep(provider.as_ref()).await?;
-    Ok(PowerSleepOutput { announced_to })
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
@@ -328,18 +252,38 @@ pub(crate) mod fake {
 
     use futures::stream::BoxStream;
 
-    use super::provider::{ArmReport, InhibitMode, Inhibitor, NicWol, PowerProvider};
+    use super::lifecycle::Lifecycle;
+    use super::provider::{
+        ArmReport, InhibitMode, Inhibitor, NicWol, PowerEvent, PowerProvider, ShutdownView,
+    };
 
     #[derive(Default)]
     pub struct FakePower {
         pub nics: Vec<NicWol>,
         pub refuse_suspend: bool,
+        pub refuse_power_off: bool,
         pub idle_since: Option<SystemTime>,
         pub suspended: Mutex<u32>,
+        pub powered_off: Mutex<u32>,
+        pub rebooted: Mutex<u32>,
         pub inhibitors: std::sync::Arc<Mutex<Vec<String>>>,
         pub refuse_inhibit: bool,
-        pub sleep_events: Vec<bool>,
-        pub sleep_event_calls: Mutex<u32>,
+        pub events: Vec<PowerEvent>,
+        pub event_calls: Mutex<u32>,
+        pub view: ShutdownView,
+        /// This member's lifecycle each time a delay inhibitor was released.
+        pub delay_released_in: std::sync::Arc<Mutex<Vec<Lifecycle>>>,
+    }
+
+    struct DelayRelease(std::sync::Arc<Mutex<Vec<Lifecycle>>>);
+
+    impl Drop for DelayRelease {
+        fn drop(&mut self) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(super::lifecycle::current(0).state);
+        }
     }
 
     struct Release(String, std::sync::Arc<Mutex<Vec<String>>>);
@@ -363,8 +307,24 @@ pub(crate) mod fake {
             *self.suspended.lock().unwrap() += 1;
             Ok(())
         }
-        async fn inhibit(&self, why: &str, _mode: InhibitMode) -> anyhow::Result<Inhibitor> {
+        async fn power_off(&self) -> anyhow::Result<()> {
+            if self.refuse_power_off {
+                return Err(
+                    super::control::polkit_refusal(super::control::PowerAction::Shutdown).into(),
+                );
+            }
+            *self.powered_off.lock().unwrap() += 1;
+            Ok(())
+        }
+        async fn reboot(&self) -> anyhow::Result<()> {
+            *self.rebooted.lock().unwrap() += 1;
+            Ok(())
+        }
+        async fn inhibit(&self, why: &str, mode: InhibitMode) -> anyhow::Result<Inhibitor> {
             anyhow::ensure!(!self.refuse_inhibit, "logind refused the inhibitor");
+            if mode == InhibitMode::Delay {
+                return Ok(Inhibitor::new(DelayRelease(self.delay_released_in.clone())));
+            }
             self.inhibitors.lock().unwrap().push(why.to_string());
             Ok(Inhibitor::new(Release(
                 why.to_string(),
@@ -374,9 +334,12 @@ pub(crate) mod fake {
         async fn idle_since(&self) -> anyhow::Result<Option<SystemTime>> {
             Ok(self.idle_since)
         }
-        async fn sleep_events(&self) -> anyhow::Result<BoxStream<'static, bool>> {
-            *self.sleep_event_calls.lock().unwrap() += 1;
-            Ok(Box::pin(futures::stream::iter(self.sleep_events.clone())))
+        async fn power_events(&self) -> anyhow::Result<BoxStream<'static, PowerEvent>> {
+            *self.event_calls.lock().unwrap() += 1;
+            Ok(Box::pin(futures::stream::iter(self.events.clone())))
+        }
+        async fn shutdown_view(&self) -> anyhow::Result<ShutdownView> {
+            Ok(self.view.clone())
         }
         async fn logind_state(&self) -> anyhow::Result<crate::power_inspect_tools::LogindState> {
             Ok(crate::power_inspect_tools::LogindState {

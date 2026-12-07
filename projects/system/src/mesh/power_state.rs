@@ -14,6 +14,7 @@ pub const MESH_POWER_STATE_METHOD: &str = "mesh/power-state";
 const ASLEEP_PREFIX: &str = "mesh.power.asleep.";
 const WAKE_TARGET_PREFIX: &str = "mesh.power.wake.";
 const MODEL_PORTS_PREFIX: &str = "mesh.power.model_ports.";
+const SEEN_MACS_PREFIX: &str = "mesh.power.macs.";
 const MAX_MODEL_PORTS: usize = 16;
 const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Calls already in flight when a peer announced it is going to sleep arrive
@@ -138,6 +139,8 @@ pub struct PowerStateParams {
     pub state: PowerState,
     #[serde(default)]
     pub wake: WakeTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<crate::power::lifecycle::LifecycleReport>,
 }
 
 #[derive(Debug)]
@@ -149,7 +152,7 @@ impl std::fmt::Display for PeerAsleep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "system {} is asleep; wake it with system.power.wake",
+            "system {} is asleep; wake it with system.power --action wake",
             self.peer_id
         )
     }
@@ -189,6 +192,9 @@ pub fn is_asleep_error(e: &anyhow::Error) -> bool {
 pub fn apply_announcement(peer_id: &str, params: &PowerStateParams) -> Result<()> {
     if let Some(ports) = &params.wake.model_ports {
         record_model_ports(peer_id, ports)?;
+    }
+    if let Some(lifecycle) = &params.lifecycle {
+        crate::power::lifecycle::record_peer(peer_id, lifecycle.clone())?;
     }
     match params.state {
         PowerState::Asleep => record_asleep(peer_id, &params.wake),
@@ -409,6 +415,72 @@ pub fn wake_target(peer_id: &str) -> Result<Option<WakeTarget>> {
         .transpose()
 }
 
+/// Burned-in MACs a wake can reach. Locally administered addresses belong to
+/// bridges, veths and VPN links, which no NIC wakes on.
+pub fn wakeable_macs(seen: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in seen {
+        let Ok(mac) = crate::power::magic_packet::parse_mac(raw) else {
+            continue;
+        };
+        if mac[0] & 0x03 != 0 {
+            continue;
+        }
+        let canonical = wol::format_mac(&mac);
+        if !out.contains(&canonical) {
+            out.push(canonical);
+        }
+        if out.len() == MAX_WAKE_MACS {
+            break;
+        }
+    }
+    out
+}
+
+/// Keep the MACs a peer last reported in its facts, so it can be woken after
+/// it has gone where its facts cannot be read.
+pub fn record_seen_macs(peer_id: &str, seen: &[String]) -> Result<()> {
+    let macs = wakeable_macs(seen);
+    if macs.is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_string(&macs)?;
+    let key = format!("{SEEN_MACS_PREFIX}{peer_id}");
+    db::pool::with_pooled_or_open(|conn| {
+        if db::settings::get(conn, &key)?.as_deref() != Some(json.as_str()) {
+            db::settings::set(conn, &key, &json)?;
+        }
+        Ok(())
+    })
+}
+
+/// What to wake `peer_id` with: the target it announced going to sleep, else
+/// the MACs last seen in its facts with its known LAN addresses.
+pub fn last_known_wake_target(peer_id: &str) -> Result<Option<WakeTarget>> {
+    if let Some(t) = wake_target(peer_id)?.filter(|t| !t.macs.is_empty()) {
+        return Ok(Some(t));
+    }
+    db::pool::with_pooled_or_open(|conn| {
+        let Some(raw) = db::settings::get(conn, &format!("{SEEN_MACS_PREFIX}{peer_id}"))? else {
+            return Ok(None);
+        };
+        let macs: Vec<String> = serde_json::from_str(&raw)?;
+        let known_lan_v4: Vec<String> = db::host_addressing::list_peer_addresses(conn, peer_id)?
+            .iter()
+            .filter(|r| r.kind == crate::mesh::dialer::LAN_V4)
+            .map(|r| r.value.clone())
+            .collect();
+        let target = sanitize_wake(
+            &WakeTarget {
+                macs,
+                ..WakeTarget::default()
+            },
+            &known_lan_v4,
+        );
+        Ok((!target.macs.is_empty()).then_some(target))
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AnnounceResult {
@@ -436,7 +508,13 @@ pub async fn announce(state: PowerState, wake: WakeTarget) -> Result<Vec<Announc
 #[allow(clippy::disallowed_types)]
 async fn send_announcement(state: PowerState, wake: WakeTarget) -> Result<Vec<AnnounceResult>> {
     let own = crate::host_identity::try_machine_id().unwrap_or_default();
-    let params = serde_json::to_value(PowerStateParams { state, wake })?;
+    let params = serde_json::to_value(PowerStateParams {
+        state,
+        wake,
+        lifecycle: Some(crate::power::lifecycle::current(
+            utils::time::now().unix_seconds(),
+        )),
+    })?;
     let peers = db::pool::with_pooled_or_open(|conn| {
         let mut out = Vec::new();
         for p in db::mesh::list_peers(conn)? {
@@ -498,6 +576,72 @@ mod tests {
     }
 
     #[test]
+    fn only_burned_in_macs_are_kept_for_waking() {
+        let seen = vec![
+            "00:1B:21:DD:EE:01".to_string(),
+            "02:42:ac:11:00:02".to_string(),
+            "00:1b:21:dd:ee:01".to_string(),
+            "not-a-mac".to_string(),
+            "00:00:00:00:00:00".to_string(),
+        ];
+        assert_eq!(wakeable_macs(&seen), ["00:1b:21:dd:ee:01"]);
+    }
+
+    #[test]
+    fn macs_seen_in_facts_wake_a_peer_that_never_announced_sleep() {
+        with_db(|| {
+            let peer = id();
+            assert!(last_known_wake_target(&peer).unwrap().is_none());
+            record_seen_macs(&peer, &["00:1b:21:dd:ee:01".into()]).unwrap();
+            record_seen_macs(&peer, &[]).unwrap();
+            let target = last_known_wake_target(&peer).unwrap().unwrap();
+            assert_eq!(target.macs, ["00:1b:21:dd:ee:01"]);
+        });
+    }
+
+    #[test]
+    fn the_announced_wake_target_wins_over_seen_macs() {
+        with_db(|| {
+            let peer = id();
+            record_seen_macs(&peer, &["00:1b:21:dd:ee:01".into()]).unwrap();
+            record_asleep(
+                &peer,
+                &WakeTarget {
+                    macs: vec!["aa:bb:cc:dd:ee:09".into()],
+                    ..WakeTarget::default()
+                },
+            )
+            .unwrap();
+            let target = last_known_wake_target(&peer).unwrap().unwrap();
+            assert_eq!(target.macs, ["aa:bb:cc:dd:ee:09"]);
+        });
+    }
+
+    #[test]
+    fn an_announced_lifecycle_is_kept_for_when_the_peer_is_gone() {
+        with_db(|| {
+            let peer = id();
+            let params = PowerStateParams {
+                state: PowerState::Awake,
+                wake: WakeTarget::default(),
+                lifecycle: Some(crate::power::lifecycle::LifecycleReport {
+                    state: crate::power::lifecycle::Lifecycle::ShuttingDown,
+                    since: 100,
+                }),
+            };
+            apply_announcement(&peer, &params).unwrap();
+            assert!(
+                crate::power::lifecycle::unreachable_peer(&peer, 900)
+                    .describe()
+                    .starts_with("off (clean shutdown at ")
+            );
+            let old: PowerStateParams =
+                serde_json::from_value(serde_json::json!({"state": "awake"})).unwrap();
+            assert!(old.lifecycle.is_none());
+        });
+    }
+
+    #[test]
     fn an_asleep_peer_is_refused_before_any_dial() {
         with_db(|| {
             let peer = id();
@@ -505,7 +649,7 @@ mod tests {
             record_asleep(&peer, &WakeTarget::default()).unwrap();
             let err = refuse_if_asleep(&peer).unwrap_err();
             assert!(is_asleep_error(&err));
-            assert!(err.to_string().contains("system.power.wake"));
+            assert!(err.to_string().contains("system.power --action wake"));
             record_awake(&peer).unwrap();
             refuse_if_asleep(&peer).unwrap();
         });

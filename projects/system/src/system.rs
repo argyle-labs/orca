@@ -245,6 +245,9 @@ pub struct HealthReport {
     /// fails or no mount matches — a disk probe error never fails the health
     /// call, and older decoders ignore the field.
     pub disk: Option<DiskHealth>,
+    /// This system's power lifecycle. `None` from older systems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<crate::power::lifecycle::LifecycleReport>,
 }
 
 /// Disk headroom for the filesystem hosting `~/.orca`, so a near-full host or
@@ -342,6 +345,10 @@ pub struct MeshHealthRow {
     /// The system's own health report. `None` when it could not be reached.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<HealthReport>,
+    /// The last power state this system reported, when it could not be
+    /// reached: off after a clean shutdown, or sleeping since a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<crate::power::lifecycle::LifecycleReport>,
     /// Why this system could not be reported on. The sweep continues past it,
     /// so one unreachable system never hides the health of the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -416,6 +423,7 @@ async fn system_health(
             let mut systems = vec![MeshHealthRow {
                 host: local.display_name.clone(),
                 id: local.machine_id.clone(),
+                power: None,
                 health: Some(local),
                 error: None,
             }];
@@ -424,6 +432,7 @@ async fn system_health(
                 systems.push(MeshHealthRow {
                     host: String::new(),
                     id: String::new(),
+                    power: None,
                     health: None,
                     error: Some(error),
                 });
@@ -441,6 +450,7 @@ fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
     MeshHealthRow {
         host: host.to_string(),
         id: id.to_string(),
+        power: None,
         health: None,
         error: Some(format!(
             "not probed: roster row `{id}` is not a UUID, so it cannot be addressed by id; \
@@ -496,6 +506,7 @@ fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
     Some(MeshHealthRow {
         host: host.to_string(),
         id: id.to_string(),
+        power: None,
         health: None,
         error: Some(format!(
             "not probed: known unreachable for {down_secs}s as of the last heartbeat \
@@ -509,6 +520,25 @@ fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
 /// surrounding sweep. Consults the route-health heartbeat cache first so an
 /// already-known-down peer never costs a fresh connect timeout.
 async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> MeshHealthRow {
+    with_last_power(probe_live(id, host, ctx).await)
+}
+
+/// An unreachable system is described by the last power state it reported,
+/// so a clean shutdown or a sleep reads as that rather than a probe failure.
+fn with_last_power(mut row: MeshHealthRow) -> MeshHealthRow {
+    use crate::power::lifecycle::{self, Lifecycle};
+    if row.health.is_some() || row.id.is_empty() {
+        return row;
+    }
+    let power = lifecycle::unreachable_peer(&row.id, utils::time::now().unix_seconds());
+    if power.state != Lifecycle::Unreachable {
+        row.error = Some(power.describe());
+    }
+    row.power = Some(power);
+    row
+}
+
+async fn probe_live(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> MeshHealthRow {
     if let Some(row) = cached_row_for(id, host) {
         return row;
     }
@@ -519,6 +549,7 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
         Ok(SystemHealthResult::One(h)) => MeshHealthRow {
             host: host.to_string(),
             id: id.to_string(),
+            power: None,
             health: Some(*h),
             error: None,
         },
@@ -527,12 +558,14 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
         Ok(SystemHealthResult::Mesh(_)) => MeshHealthRow {
             host: host.to_string(),
             id: id.to_string(),
+            power: None,
             health: None,
             error: Some("system answered with a mesh-wide report to a single-system probe".into()),
         },
         Err(e) => MeshHealthRow {
             host: host.to_string(),
             id: id.to_string(),
+            power: None,
             health: None,
             error: Some(format!("{e:#}")),
         },
@@ -561,6 +594,9 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         daemon,
         checked_at_ms: utils::time::now_millis_since_epoch(),
         disk: probe_orca_disk(&ctx.config.app_dir),
+        power: Some(crate::power::lifecycle::current(
+            utils::time::now().unix_seconds(),
+        )),
     })
 }
 

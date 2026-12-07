@@ -168,11 +168,36 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   the service user exactly what wake-on-LAN and idle sleep need. On any other
   member, `repair` removes the polkit rule, the helper and the sudoers line.
   - `/etc/polkit-1/rules.d/50-orca-power.rules` answers `yes` for the service
-    user only, for these logind actions only: `org.freedesktop.login1.suspend`
-    and `suspend-multiple-sessions` (`system.power.sleep` and idle sleep), and
-    `org.freedesktop.login1.inhibit-block-sleep` and `inhibit-delay-sleep`
-    (hold sleep off while orca works; announce sleep to the mesh). orca gets no
-    NetworkManager permission.
+    user only, for these logind actions only: `org.freedesktop.login1.suspend`,
+    `power-off` and `reboot`, each with its `-multiple-sessions` variant
+    (`system.power` and idle sleep), and
+    `org.freedesktop.login1.inhibit-block-sleep`, `inhibit-delay-sleep` and
+    `inhibit-delay-shutdown` (hold sleep off while orca works; record and
+    announce a sleep or shutdown before it happens). orca gets no
+    NetworkManager permission. Without the rule, `system.power` returns
+    `power.polkit_denied` naming the action it is missing. On a member that is
+    not a workstation, write the same rule by hand:
+
+    ```js
+    polkit.addRule(function(action, subject) {
+      if (subject.user !== "orca") {
+        return polkit.Result.NOT_HANDLED;
+      }
+      switch (action.id) {
+        case "org.freedesktop.login1.suspend":
+        case "org.freedesktop.login1.suspend-multiple-sessions":
+        case "org.freedesktop.login1.power-off":
+        case "org.freedesktop.login1.power-off-multiple-sessions":
+        case "org.freedesktop.login1.reboot":
+        case "org.freedesktop.login1.reboot-multiple-sessions":
+        case "org.freedesktop.login1.inhibit-delay-shutdown":
+        case "org.freedesktop.login1.inhibit-block-sleep":
+        case "org.freedesktop.login1.inhibit-delay-sleep":
+          return polkit.Result.YES;
+      }
+      return polkit.Result.NOT_HANDLED;
+    });
+    ```
   - `/etc/systemd/network/50-orca-wol.link` stays root-owned. Only
     `orca-wol persist` writes it, run as root through the one sudoers line
     `<user> ALL=(root) NOPASSWD: /usr/local/libexec/orca-wol persist`. It reads
