@@ -202,6 +202,7 @@ fn domain_register(domain: &str) -> Option<DomainRegister> {
         "ups" => Some(register_ups_backend),
         "tunnel" => Some(register_tunnel_backend),
         "vpn" => Some(register_vpn_backend),
+        "network_access" => Some(register_network_access_backend),
         "security" => Some(register_security_backend),
         "guest_exec" => Some(register_guest_exec_backend),
         "agents" => Some(register_agent_provider_backend),
@@ -394,6 +395,11 @@ fn register_tunnel_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()
 fn register_vpn_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::vpn::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register vpn backend '{}': {e}", def.name))
+}
+
+fn register_network_access_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+    contract::network_access::register_from_def(def.name.clone(), invoke)
+        .map_err(|e| anyhow!("register network_access backend '{}': {e}", def.name))
 }
 
 fn register_security_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
@@ -649,6 +655,9 @@ fn domain_deregister(domain: &str, name: &str) {
         "vpn" => {
             contract::vpn::deregister_provider(name);
         }
+        "network_access" => {
+            contract::network_access::deregister_provider(name);
+        }
         "security" => {
             contract::security::deregister_scanner(name);
         }
@@ -787,6 +796,7 @@ const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
     "ups",
     "tunnel",
     "vpn",
+    "network_access",
     "security",
     "guest_exec",
     "agents",
@@ -2570,6 +2580,23 @@ mod loader_tests {
                 .iter()
                 .any(|p| p.name() == name)
         );
+    }
+
+    #[test]
+    fn network_access_domain_registers_and_deregisters() {
+        let name = "loader-test-network-access-roundtrip";
+        let def = BackendDef {
+            domain: "network_access".to_string(),
+            name: name.to_string(),
+            invoke_prefix: name.to_string(),
+            ..Default::default()
+        };
+        let ctor = domain_register("network_access").expect("network_access resolves");
+        ctor(&def, noop_invoke()).expect("network_access registers");
+        assert!(contract::network_access::provider_named(name).is_ok());
+        assert_eq!(name_scope("network_access"), NameScope::Own);
+        domain_deregister("network_access", name);
+        assert!(contract::network_access::provider_named(name).is_err());
     }
 
     #[test]

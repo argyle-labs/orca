@@ -36,6 +36,7 @@ pub mod mesh;
 pub mod mount_converge;
 pub mod mount_exec;
 pub mod mounts;
+pub mod network_access;
 pub mod owner;
 pub mod power;
 pub mod remediation;

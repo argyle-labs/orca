@@ -286,6 +286,17 @@ pub fn vpn_backend_def(name: &str) -> crate::abi::BackendDef {
     }
 }
 
+/// Build the `network_access`-domain [`BackendDef`](crate::abi::BackendDef);
+/// ops route as `network_access.__backend.{name}.{op}`.
+pub fn network_access_backend_def(name: &str) -> crate::abi::BackendDef {
+    crate::abi::BackendDef {
+        domain: "network_access".to_string(),
+        name: name.to_string(),
+        invoke_prefix: format!("network_access.__backend.{name}"),
+        ..Default::default()
+    }
+}
+
 /// Build the `host_facts`-domain [`BackendDef`](crate::abi::BackendDef) a plugin
 /// advertises so orca folds its [`HostFacts`](crate::contract::HostFacts) about
 /// the local host into that host's mesh-propagated `system` snapshot.
@@ -495,6 +506,9 @@ mod tests {
         let d = vpn_backend_def("pia");
         assert_eq!(d.domain, "vpn");
         assert_eq!(d.invoke_prefix, "vpn.__backend.pia");
+        let d = network_access_backend_def("tailscale");
+        assert_eq!(d.domain, "network_access");
+        assert_eq!(d.invoke_prefix, "network_access.__backend.tailscale");
     }
 
     #[test]

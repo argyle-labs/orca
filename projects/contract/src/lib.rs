@@ -237,6 +237,7 @@ pub use template_kind::{
 
 pub mod security;
 
+pub mod network_access;
 pub mod tunnel;
 pub mod vpn;
 

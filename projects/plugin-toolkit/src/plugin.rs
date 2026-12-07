@@ -493,6 +493,29 @@ impl Plugin {
 
     /// Register a **security** scanner as `<plugin>/<scanner>`. Scanner names
     /// must be unique within the plugin; a duplicate panics at startup.
+    /// Register a **network access** facet: this plugin puts people on a
+    /// private network with reach to only their granted targets. Implements
+    /// [`NetworkAccessProvider`](crate::contract::network_access::NetworkAccessProvider).
+    #[must_use]
+    pub fn network_access<P: crate::contract::network_access::NetworkAccessProvider + 'static>(
+        mut self,
+        provider: P,
+    ) -> Self {
+        let def = crate::backend_def::network_access_backend_def(provider.name());
+        let prefix = def.invoke_prefix.clone();
+        self.defs.push(def);
+        self.dispatchers
+            .push(Box::new(move |tool: &str, args: Value| {
+                let op = tool
+                    .strip_prefix(&prefix)
+                    .and_then(|r| r.strip_prefix('.'))?;
+                Some(crate::reactor::block_on(
+                    crate::contract::network_access::dispatch_op(&provider, op, args),
+                ))
+            }));
+        self
+    }
+
     #[must_use]
     pub fn security<S: crate::contract::security::SecurityScanner + 'static>(
         mut self,
