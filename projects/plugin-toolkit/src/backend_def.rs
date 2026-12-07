@@ -998,10 +998,7 @@ mod tests {
         let proxy = lookup_target(&id).expect("registered target is retrievable");
         assert!(proxy.supports(DeployCapability::Launch));
 
-        let spec = WorkloadSpec {
-            name: "web".into(),
-            ..Default::default()
-        };
+        let spec = WorkloadSpec::new("web");
         let launched =
             crate::reactor::block_on(async { proxy.launch(&spec).await }).expect("launch");
         assert_eq!(launched.workload, "web");
@@ -1157,10 +1154,7 @@ mod tests {
         assert_eq!(p.memory_mb, 8192);
 
         // …and it reaches the launch path: the target consulted its own config.
-        let spec = WorkloadSpec {
-            name: "ct".into(),
-            ..Default::default()
-        };
+        let spec = WorkloadSpec::new("ct");
         let launched =
             crate::reactor::block_on(async { proxy.launch(&spec).await }).expect("launch");
         assert_eq!(launched.detail.as_deref(), Some("node=pve cores=4"));

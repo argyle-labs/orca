@@ -1161,7 +1161,11 @@ pub fn consume_promotion_grant(
         expires_at,
         now,
     )? {
-        anyhow::bail!("promotion to secure refused: the grant was already used");
+        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+            "mesh.promote",
+            "already used",
+        ))
+        .into());
     }
     tx.execute(
         "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 1, ?1)
@@ -1736,7 +1740,11 @@ mod tests {
         assert!(consumed_promotion_from(&c, "issuer", &n(1)).unwrap());
         assert!(!consumed_promotion_from(&c, "other", &n(1)).unwrap());
         let err = consume_promotion_grant(&c, "issuer", &n(1), 100, 700, 120).unwrap_err();
-        assert!(err.to_string().contains("already used"), "{err}");
+        let oe = err
+            .downcast_ref::<contract::OrcaError>()
+            .expect("typed refusal");
+        assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+        assert!(!format!("{err:#}").contains("grant"), "{err:#}");
     }
 
     #[test]
