@@ -52,7 +52,14 @@ async fn non_admins_are_refused_every_invite_verb() {
 async fn an_invited_user_holds_exactly_the_invite_grant() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
-    db::open_unencrypted(&path).unwrap();
+    db::open_unencrypted(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO users (id, username, username_lower, password_hash, role, created_at, password_updated_at, updated_at)
+             VALUES ('u_admin', 'u_admin', 'u_admin', 'h', 'admin', 't', 't', 't')",
+            [],
+        )
+        .unwrap();
     let (created, listed) = db::with_db_path(path.clone(), async {
         let admin = ctx("u_admin", "admin");
         let created = dispatch::dispatch(
@@ -70,7 +77,7 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
     .await;
 
     let link = created["link"].as_str().unwrap();
-    let token = link.split("invite=").nth(1).unwrap().to_string();
+    let token = link.split("#invite=").nth(1).unwrap().to_string();
     assert!(token.len() >= 64, "{link}");
     assert_eq!(created["grants"][0]["id"], "role:read-only");
     assert!(created["grants"][0]["preview"].as_str().is_some());

@@ -143,6 +143,14 @@ pub fn set_password_hash(conn: &Connection, id: &str, new_hash: &str, now: &str)
     Ok(n > 0)
 }
 
+/// 1 to 64 ASCII letters, digits, `.`, `_` or `-`. ASCII only, so no control
+/// characters and no look-alike Unicode.
+pub fn is_valid_username(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Minimal, pure sanity check for a contact address: exactly one `@` with a
 /// non-empty local part and a domain that contains a `.`. Deliberately not a
 /// full RFC validator — it only rejects obviously-unroutable input.
@@ -328,6 +336,26 @@ fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
 mod tests {
     use super::*;
     use db::testing::test_conn;
+
+    #[test]
+    fn usernames_are_ascii_letters_digits_and_dot_dash_underscore() {
+        for ok in ["alice", "a", "Bob.Smith_2-x", &"a".repeat(64)] {
+            assert!(is_valid_username(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            &"a".repeat(65),
+            "al ice",
+            "alice\n",
+            "al\u{7}ice",
+            "\u{430}lice",
+            "alice\u{200b}",
+            "al/ice",
+            "al@ice",
+        ] {
+            assert!(!is_valid_username(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn case_insensitive_unique_and_lookup() {

@@ -17,6 +17,7 @@ const DEFAULT_EXPIRES_IN: &str = "7d";
 const MAX_EXPIRES_IN: Duration = Duration::from_secs(30 * 86_400);
 const MAX_USES: u32 = 100;
 const PUBLIC_URL_SETTING: &str = "web.public_url";
+const MAX_NOTE_CHARS: usize = 500;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -222,7 +223,7 @@ pub fn token_hash(token: &str) -> String {
 
 fn signup_link(base: Option<&str>, token: &str) -> String {
     let base = base.map(|b| b.trim().trim_end_matches('/')).unwrap_or("");
-    format!("{base}/signup?invite={token}")
+    format!("{base}/signup#invite={token}")
 }
 
 fn rfc3339_from_millis(ms: i64) -> String {
@@ -406,8 +407,9 @@ impl From<anyhow::Error> for RedeemError {
     }
 }
 
-/// `(id, grants, device_access, send_to_kind, send_to)` of the use just taken.
+/// `(id, created_by, grants, device_access, send_to_kind, send_to)` of the use just taken.
 type ConsumedInvite = (
+    String,
     String,
     String,
     Option<String>,
@@ -438,16 +440,31 @@ pub fn redeem(
         .query_row(
             "UPDATE invites SET uses = uses + 1
              WHERE token_hash = ?1 AND revoked_at IS NULL AND expires_at > ?2 AND uses < max_uses
-             RETURNING id, grants, device_access, send_to_kind, send_to",
+             RETURNING id, created_by, grants, device_access, send_to_kind, send_to",
             params![token_hash(token), now_ms],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((invite_id, grants, device, send_kind, send_to)) = consumed else {
+    let Some((invite_id, created_by, grants, device, send_kind, send_to)) = consumed else {
         return Err(RedeemError::Invalid);
     };
     let grants: Vec<String> = serde_json::from_str(&grants).map_err(anyhow::Error::from)?;
     let role = role_of(&grants).ok_or(RedeemError::Invalid)?;
+    let creator_role = identities::users::find_by_id(&tx, &created_by)?.map(|u| u.role);
+    if creator_role
+        .is_none_or(|r| contract::roles::role_rank(&r) < contract::roles::role_rank(role))
+    {
+        return Err(RedeemError::Invalid);
+    }
     if identities::users::find_auth_by_username(&tx, username)?.is_some() {
         return Err(RedeemError::UsernameTaken);
     }
@@ -526,7 +543,8 @@ pub struct InviteCreateArgs {
 #[serde(rename_all = "camelCase")]
 pub struct InviteCreateOutput {
     pub id: String,
-    /// `<web.public_url>/signup?invite=<token>`, returned exactly once. A bare
+    /// `<web.public_url>/signup#invite=<token>`, returned exactly once. The
+    /// token rides in the fragment so it never reaches a server log. A bare
     /// path when `web.public_url` is unset.
     pub link: String,
     pub expires_at: String,
@@ -594,6 +612,17 @@ pub struct InviteDeleteOutput {
     pub revoked: bool,
 }
 
+/// Control characters removed and whitespace trimmed; `None` when nothing is
+/// left. Longer than 500 characters is refused rather than truncated.
+fn clean_note(raw: &str) -> Result<Option<String>> {
+    let note: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let note = note.trim();
+    if note.chars().count() > MAX_NOTE_CHARS {
+        bail!("note must be at most {MAX_NOTE_CHARS} characters");
+    }
+    Ok((!note.is_empty()).then(|| note.to_string()))
+}
+
 fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
     let Some(provider) = args.device_provider.as_deref().map(str::trim) else {
         if !args.device_tags.is_empty() {
@@ -640,11 +669,7 @@ async fn auth_invite_create(
     }
     let send_to = args.send_to.as_deref().map(SendTo::parse).transpose()?;
     let device_access = device_access_from(&args)?;
-    let note = args
-        .note
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty());
+    let note = args.note.as_deref().map(clean_note).transpose()?.flatten();
 
     let mut raw = [0u8; 32];
     rand::rng().fill_bytes(&mut raw);
@@ -662,7 +687,7 @@ async fn auth_invite_create(
             token_hash: &token_hash,
             created_by: &caller.user_id,
             created_by_name: &caller.username,
-            note,
+            note: note.as_deref(),
             grants: &grants,
             send_to: send_to.as_ref(),
             device_access: device_access.as_ref(),
@@ -767,6 +792,12 @@ mod tests {
     }
 
     fn seed(conn: &Connection, grants: &[&str], max_uses: u32, expires_at_ms: i64) -> String {
+        if identities::users::find_by_id(conn, "u_admin")
+            .unwrap()
+            .is_none()
+        {
+            identities::users::insert(conn, "u_admin", "admin", "h", "admin", "t").unwrap();
+        }
         let mut raw = [0u8; 32];
         rand::rng().fill_bytes(&mut raw);
         let (token, hash) = mint_token(&raw);
@@ -793,6 +824,65 @@ mod tests {
 
     fn now() -> i64 {
         utils::time::now_millis_since_epoch()
+    }
+
+    #[test]
+    fn note_is_stripped_of_control_characters_and_capped() {
+        assert_eq!(
+            clean_note("  for\u{7} al\nice\u{1b}[31m ")
+                .unwrap()
+                .as_deref(),
+            Some("for alice[31m")
+        );
+        assert_eq!(clean_note("\n\t ").unwrap(), None);
+        assert!(clean_note(&"é".repeat(500)).unwrap().is_some());
+        assert!(clean_note(&"é".repeat(501)).is_err());
+    }
+
+    #[test]
+    fn a_deleted_inviter_voids_the_invite() {
+        let (_d, path) = file_db();
+        let mut conn = db::open_unencrypted(&path).unwrap();
+        let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
+        identities::users::delete_by_id(&conn, "u_admin").unwrap();
+        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
+        conn.execute("UPDATE invites SET revoked_at = NULL", [])
+            .unwrap();
+        assert!(matches!(
+            redeem(&mut conn, &token, "kim", now()),
+            Err(RedeemError::Invalid)
+        ));
+        assert_eq!(list(&conn).unwrap()[0].uses, 0);
+    }
+
+    #[test]
+    fn a_demoted_inviter_voids_invites_above_their_new_rank() {
+        let (_d, path) = file_db();
+        let mut conn = db::open_unencrypted(&path).unwrap();
+        let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
+        identities::users::set_role(&conn, "u_admin", "user", "t2").unwrap();
+        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
+        conn.execute("UPDATE invites SET revoked_at = NULL", [])
+            .unwrap();
+        assert!(matches!(
+            redeem(&mut conn, &token, "lee", now()),
+            Err(RedeemError::Invalid)
+        ));
+        assert_eq!(list(&conn).unwrap()[0].uses, 0);
+        assert!(
+            identities::users::find_auth_by_username(&conn, "lee")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn promotion_leaves_invites_open() {
+        let (_d, path) = file_db();
+        let conn = db::open_unencrypted(&path).unwrap();
+        seed(&conn, &["role:user"], 1, now() + HOUR_MS);
+        identities::users::set_role(&conn, "u_admin", "super-admin", "t2").unwrap();
+        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Pending);
     }
 
     #[test]
@@ -926,7 +1016,7 @@ mod tests {
             "{results:?}"
         );
         let conn = db::open_unencrypted(&path).unwrap();
-        assert_eq!(identities::users::count(&conn).unwrap(), 1);
+        assert_eq!(identities::users::count(&conn).unwrap(), 2);
         assert_eq!(list(&conn).unwrap()[0].uses, 1);
     }
 
@@ -1033,8 +1123,8 @@ mod tests {
     fn signup_link_joins_base_and_token() {
         assert_eq!(
             signup_link(Some("https://orca.example/"), "t"),
-            "https://orca.example/signup?invite=t"
+            "https://orca.example/signup#invite=t"
         );
-        assert_eq!(signup_link(None, "t"), "/signup?invite=t");
+        assert_eq!(signup_link(None, "t"), "/signup#invite=t");
     }
 }

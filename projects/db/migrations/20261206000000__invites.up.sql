@@ -25,3 +25,26 @@ CREATE TABLE IF NOT EXISTS invite_redemptions (
     redeemed_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_invite_redemptions_invite ON invite_redemptions(invite_id);
+
+-- An inviter's open invites die with their account or any drop in rank, so an
+-- invite never carries more than its creator still holds.
+CREATE TRIGGER IF NOT EXISTS users_delete_revokes_invites
+    AFTER DELETE ON users BEGIN
+        UPDATE invites
+           SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+         WHERE created_by = old.id AND revoked_at IS NULL;
+    END;
+
+CREATE TRIGGER IF NOT EXISTS users_demotion_revokes_invites
+    AFTER UPDATE OF role ON users
+    WHEN (CASE new.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+       < (CASE old.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+    BEGIN
+        UPDATE invites
+           SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+         WHERE created_by = old.id AND revoked_at IS NULL;
+    END;
