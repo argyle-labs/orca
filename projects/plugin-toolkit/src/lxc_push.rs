@@ -4,7 +4,6 @@ use crate::lxc_exec::ORCA_BIN_ENV;
 #[serde(crate = "crate::serde")]
 pub struct LxcPushResult {
     pub ok: bool,
-    #[serde(default)]
     pub error: String,
 }
 

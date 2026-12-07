@@ -107,7 +107,7 @@ pub const DUMP_SURFACE_ENV: &str = "ORCA_PLUGIN_DUMP_SURFACE";
 /// introspection path so both see exactly the same surface.
 fn derive_manifest(prefixes: &[String]) -> Result<Vec<ToolDef>> {
     let prefixes: Vec<&str> = prefixes.iter().map(String::as_str).collect();
-    serde_json::from_str(&manifest_for_prefixes(&prefixes)).context("parse tool manifest")
+    serde_json::from_str(&manifest_for_prefixes(&prefixes)?).context("parse tool manifest")
 }
 
 /// Linked `#[orca_tool]`s that none of the plugin's declared prefixes cover.

@@ -36,35 +36,22 @@ pub struct LxcExecResult {
     pub stderr: String,
     /// Set when the op was refused or could not run; empty on a clean run.
     pub error: String,
-    #[serde(default)]
     pub stdout_b64: String,
-    #[serde(default)]
     pub stderr_b64: String,
-    #[serde(default)]
     pub stdout_len: usize,
-    #[serde(default)]
     pub stderr_len: usize,
-    #[serde(default)]
     pub stdout_truncated: bool,
-    #[serde(default)]
     pub stderr_truncated: bool,
 }
 
 impl LxcExecResult {
     pub fn stdout_bytes(&self) -> anyhow::Result<Vec<u8>> {
-        exact(&self.stdout_b64, &self.stdout)
+        utils::encoding::base64_decode(&self.stdout_b64)
     }
 
     pub fn stderr_bytes(&self) -> anyhow::Result<Vec<u8>> {
-        exact(&self.stderr_b64, &self.stderr)
+        utils::encoding::base64_decode(&self.stderr_b64)
     }
-}
-
-fn exact(b64: &str, lossy: &str) -> anyhow::Result<Vec<u8>> {
-    if b64.is_empty() {
-        return Ok(lossy.as_bytes().to_vec());
-    }
-    utils::encoding::base64_decode(b64)
 }
 
 /// Run `argv` inside LXC `vmid` through the privileged seam. `Ok` means the
@@ -160,18 +147,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_bytes_come_from_b64_and_fall_back_for_older_orca() {
+    fn exact_bytes_come_from_b64() {
         let r: LxcExecResult = crate::serde_json::from_str(
-            r#"{"success":true,"exit_code":0,"stdout":"a\ufffd","stderr":"","error":"","stdout_b64":"Yf8K","stdout_len":3}"#,
+            r#"{"success":true,"exit_code":0,"stdout":"a\ufffd","stderr":"","error":"","stdout_b64":"Yf8K","stderr_b64":"","stdout_len":3,"stderr_len":0,"stdout_truncated":false,"stderr_truncated":false}"#,
         )
         .unwrap();
         assert_eq!(r.stdout_bytes().unwrap(), b"a\xff\n");
-        let old: LxcExecResult = crate::serde_json::from_str(
+        assert!(r.stderr_bytes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_result_without_b64_fields_is_refused() {
+        let err = crate::serde_json::from_str::<LxcExecResult>(
             r#"{"success":true,"exit_code":0,"stdout":"hi","stderr":"","error":""}"#,
         )
-        .unwrap();
-        assert_eq!(old.stdout_bytes().unwrap(), b"hi");
-        assert!(!old.stdout_truncated);
+        .unwrap_err();
+        assert!(err.to_string().contains("stdout_b64"), "{err}");
     }
 
     #[test]
@@ -182,7 +173,7 @@ mod tests {
         let out = crate::capsink::with_cap_sink(
             Box::new(move |cap: &str, json: &str| {
                 *seen.borrow_mut() = format!("{cap} {json}");
-                Ok(r#"{"success":true,"code":0,"stdout":"{\"success\":true,\"exit_code\":0,\"stdout\":\"hi\",\"stderr\":\"\",\"error\":\"\"}","stderr":""}"#.into())
+                Ok(r#"{"success":true,"code":0,"stdout":"{\"success\":true,\"exit_code\":0,\"stdout\":\"hi\",\"stderr\":\"\",\"error\":\"\",\"stdout_b64\":\"aGk=\",\"stderr_b64\":\"\",\"stdout_len\":2,\"stderr_len\":0,\"stdout_truncated\":false,\"stderr_truncated\":false}","stderr":""}"#.into())
             }),
             || crate::reactor::block_on(lxc_exec(7, &["true"])),
         );

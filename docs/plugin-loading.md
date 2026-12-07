@@ -29,14 +29,14 @@ Schema.
 
 | Frame | Direction | Meaning |
 |---|---|---|
-| `Hello` | plugin → orca | first frame: protocol version, name, plugin version, `manifest` (`ToolDef[]`), `backends`, optional SQL `schema` |
+| `Hello` | plugin → orca | first frame: `{protocol, plugin, version, manifest, backends, schema, api_surfaces, inventory_count}`; `schema` is `null` for none |
 | `Welcome` | orca → plugin | accepts handshake; lists host `capabilities` |
-| `Invoke` | orca → plugin | run tool `{id, tool, args}` |
-| `Result` | plugin → orca | answer an `Invoke` `{id, ok, value?, error?}` |
-| `Cap` | plugin → orca | call a host capability `{id, cap, args}` |
-| `CapResult` | orca → plugin | answer a one-shot `Cap` `{id, ok, value?, error?}` |
+| `Invoke` | orca → plugin | run tool `{id, tool, args, caller, call_chain}`; `caller` is `null` without a verified identity |
+| `Result` | plugin → orca | answer an `Invoke` `{id, ok, value, error, error_kind}` |
+| `Cap` | plugin → orca | call a host capability `{id, cap, args, invoke}` |
+| `CapResult` | orca → plugin | answer a one-shot `Cap` `{id, ok, value, error, error_kind}` |
 | `CapStreamChunk` | orca → plugin | one chunk of a *streaming* `Cap` reply `{id, seq, data}` (`seq` 0 = head, ≥1 = body) |
-| `CapStreamEnd` | orca → plugin | terminate a streaming `Cap` `{id, ok, error?}` |
+| `CapStreamEnd` | orca → plugin | terminate a streaming `Cap` `{id, ok, error}` |
 | `Log` | plugin → orca | structured log line (fire-and-forget) |
 | `Shutdown` | orca → plugin | begin graceful shutdown |
 

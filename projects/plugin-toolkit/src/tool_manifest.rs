@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use anyhow::{Context, Result};
 use serde_json as sj;
 
 use crate::abi::ToolDef;
@@ -40,7 +41,7 @@ pub fn minimal_ctx() -> ToolCtx {
 /// `prefix` (trailing dot included) and return the manifest JSON. The
 /// single-prefix case; see [`manifest_for_prefixes`] for a plugin (like `arr`)
 /// that hosts several app namespaces.
-pub fn manifest_for(prefix: &str) -> String {
+pub fn manifest_for(prefix: &str) -> Result<String> {
     manifest_for_prefixes(&[prefix])
 }
 
@@ -48,12 +49,12 @@ pub fn manifest_for(prefix: &str) -> String {
 /// `prefixes` (each trailing-dot included) and return the manifest JSON. A
 /// multi-app plugin — `arr` hosting `sonarr.`/`radarr.`/`prowlarr.`/`lidarr.` —
 /// exposes every app it owns through one plugin by listing all their prefixes.
-pub fn manifest_for_prefixes(prefixes: &[&str]) -> String {
-    let all: Vec<ToolDef> =
-        sj::from_str(&crate::dispatch::tool_manifest_json()).unwrap_or_default();
+pub fn manifest_for_prefixes(prefixes: &[&str]) -> Result<String> {
+    let all: Vec<ToolDef> = sj::from_str(&crate::dispatch::tool_manifest_json())
+        .context("parse linked tool manifest")?;
     let mine: Vec<ToolDef> = all
         .into_iter()
         .filter(|d| prefixes.iter().any(|p| d.name.starts_with(p)))
         .collect();
-    sj::to_string(&mine).unwrap_or_else(|_| "[]".to_string())
+    sj::to_string(&mine).context("serialize tool manifest")
 }

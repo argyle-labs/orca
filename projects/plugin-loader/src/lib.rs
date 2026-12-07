@@ -1399,8 +1399,14 @@ fn surface_tools(
                 "output_schema": output,
                 "role": role,
                 "execute_gated": surface.execute_gated(op),
+                "risk": contract::Risk::default(),
+                "dry_run_aware": false,
                 "data_mutation": false,
                 "local_only": op.policy.local_only,
+                "reaches": [],
+                "tool_calls": [],
+                "tool_callable": false,
+                "remote_admin": false,
             }))
             .with_context(|| format!("plugin '{software}' api surface tool '{}'", op.tool))?;
             tools.insert(op.tool.clone(), def);
@@ -1436,13 +1442,9 @@ fn register_surfaces(software: &str, surfaces: &[openapi::surface::ApiSurface]) 
 }
 
 fn check_remote_admin(software: &str, tools: &HashMap<String, ToolDef>) -> Result<()> {
-    for d in tools.values().filter(|d| d.remote_admin == Some(true)) {
-        let read_role = matches!(d.role.as_deref(), Some("any" | "read"));
-        if !read_role
-            || d.data_mutation == Some(true)
-            || d.execute_gated == Some(true)
-            || d.dry_run_aware
-        {
+    for d in tools.values().filter(|d| d.remote_admin) {
+        let read_role = matches!(d.role.as_str(), "any" | "read");
+        if !read_role || d.data_mutation || d.execute_gated || d.dry_run_aware {
             bail!(
                 "plugin '{software}' tool '{}' is marked remote_admin but mutates or needs a role \
                  above read",
@@ -1456,27 +1458,9 @@ fn check_remote_admin(software: &str, tools: &HashMap<String, ToolDef>) -> Resul
 /// Install each tool's declared role into [`dispatch::tool_roles`], so REST,
 /// MCP and mesh gate plugin tools exactly like core ones.
 fn install_tool_policies(software: &str, tools: &HashMap<String, ToolDef>) {
-    let mut undeclared: Vec<&str> = tools
-        .values()
-        .filter(|d| d.role.is_none())
-        .map(|d| d.name.as_str())
-        .collect();
-    if !undeclared.is_empty() {
-        undeclared.sort_unstable();
-        tracing::warn!(
-            plugin = %software,
-            tools = ?undeclared,
-            "plugin manifest declares no role for these tools; they are admin-only \
-             until the plugin is rebuilt against a toolkit that emits roles"
-        );
-    }
     let mut ungated_writes: Vec<&str> = tools
         .values()
-        .filter(|d| {
-            d.role.as_deref() == Some("any")
-                && d.execute_gated == Some(false)
-                && !verb_shape::is_read_shaped(&d.name)
-        })
+        .filter(|d| d.role == "any" && !d.execute_gated && !verb_shape::is_read_shaped(&d.name))
         .map(|d| d.name.as_str())
         .collect();
     if !ungated_writes.is_empty() {
@@ -1493,13 +1477,13 @@ fn install_tool_policies(software: &str, tools: &HashMap<String, ToolDef>) {
             d.name.clone(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 &d.name,
-                d.role.as_deref(),
-                d.execute_gated,
-                d.data_mutation,
+                Some(&d.role),
+                Some(d.execute_gated),
+                Some(d.data_mutation),
             )
-            .local_only(d.local_only)
-            .tool_callable(d.tool_callable)
-            .remote_admin(d.remote_admin)
+            .local_only(Some(d.local_only))
+            .tool_callable(Some(d.tool_callable))
+            .remote_admin(Some(d.remote_admin))
             .dry_run_aware(d.dry_run_aware),
         )
     }));
@@ -1516,7 +1500,7 @@ fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>) {
         .values()
         .map(|d| {
             let schema = serde_json::to_string(&d.input_schema).unwrap_or_else(|_| "{}".into());
-            let sensitivity = if d.data_mutation == Some(true) {
+            let sensitivity = if d.data_mutation {
                 "sensitive"
             } else {
                 "general"
@@ -1917,6 +1901,31 @@ pub fn invoke_plugin(name: &str, args: &sj::Value, ctx: &ToolCtx) -> Option<Resu
 #[cfg(test)]
 static FAKE_PLUGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// A complete admin-only manifest entry for `name`, with `overrides` applied.
+#[cfg(test)]
+fn test_tool_def(name: &str, overrides: sj::Value) -> ToolDef {
+    let mut def = sj::json!({
+        "name": name,
+        "description": "",
+        "input_schema": { "type": "object" },
+        "output_schema": { "type": "object" },
+        "role": "admin",
+        "execute_gated": false,
+        "risk": "medium",
+        "dry_run_aware": false,
+        "data_mutation": false,
+        "local_only": false,
+        "reaches": [],
+        "tool_calls": [],
+        "tool_callable": false,
+        "remote_admin": false,
+    });
+    def.as_object_mut()
+        .unwrap()
+        .extend(overrides.as_object().unwrap().clone());
+    sj::from_value(def).unwrap()
+}
+
 #[cfg(test)]
 mod surface_tests {
     use super::*;
@@ -2016,14 +2025,7 @@ mod surface_tests {
     fn reaches_must_name_an_op_in_the_plugins_own_surfaces() {
         let surface = openapi::surface::ApiSurface::parse(&surface_json("main", "reachp")).unwrap();
         let tool = |reaches: &[&str]| -> HashMap<String, ToolDef> {
-            let def: ToolDef = sj::from_value(sj::json!({
-                "name": "reachp.outer",
-                "description": "",
-                "input_schema": {},
-                "output_schema": {},
-                "reaches": reaches,
-            }))
-            .unwrap();
+            let def = test_tool_def("reachp.outer", sj::json!({ "reaches": reaches }));
             HashMap::from([(def.name.clone(), def)])
         };
         let surfaces = std::slice::from_ref(&surface);
@@ -2119,13 +2121,7 @@ mod surface_tests {
             .to_string();
         assert!(err.contains("collides"), "{err}");
 
-        let def: ToolDef = sj::from_value(sj::json!({
-            "name": "security.__backend.os-pkg",
-            "description": "",
-            "input_schema": {},
-            "output_schema": {},
-        }))
-        .unwrap();
+        let def = test_tool_def("security.__backend.os-pkg", sj::json!({}));
         let tools = HashMap::from([(def.name.clone(), def)]);
         let err = check_tool_calls("p", &tools, &[security_backend(&["guest.*"])])
             .unwrap_err()
@@ -2320,16 +2316,7 @@ mod extra_domain_tests {
     #[test]
     fn install_tool_policies_copies_dry_run_aware_and_raises_role() {
         let name = "policyprobe.aware";
-        let def: ToolDef = sj::from_value(sj::json!({
-            "name": name,
-            "description": "",
-            "input_schema": { "type": "object" },
-            "output_schema": { "type": "object" },
-            "role": "any",
-            "execute_gated": false,
-            "dry_run_aware": true,
-        }))
-        .unwrap();
+        let def = test_tool_def(name, sj::json!({ "role": "any", "dry_run_aware": true }));
         install_tool_policies("policyprobe", &HashMap::from([(name.to_string(), def)]));
         assert!(dispatch::tool_roles::plugin_dry_run_aware(name));
         assert_eq!(dispatch::tool_roles::known_role(name), Some("admin"));
@@ -2338,24 +2325,14 @@ mod extra_domain_tests {
 
     #[test]
     fn a_mutating_tool_marked_remote_admin_is_refused_at_install() {
-        let def = |extra: sj::Value| -> ToolDef {
-            let mut v = sj::json!({
-                "name": "policyprobe.thing",
-                "description": "",
-                "input_schema": { "type": "object" },
-                "output_schema": { "type": "object" },
-                "remote_admin": true,
-            });
-            v.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            sj::from_value(v).unwrap()
+        let def = |mut extra: sj::Value| -> ToolDef {
+            extra["remote_admin"] = sj::json!(true);
+            test_tool_def("policyprobe.thing", extra)
         };
         let check =
             |d: ToolDef| check_remote_admin("policyprobe", &HashMap::from([(d.name.clone(), d)]));
         for bad in [
             sj::json!({ "role": "admin" }),
-            sj::json!({}),
             sj::json!({ "role": "read", "data_mutation": true }),
             sj::json!({ "role": "read", "execute_gated": true }),
             sj::json!({ "role": "any", "dry_run_aware": true }),
@@ -2368,16 +2345,7 @@ mod extra_domain_tests {
     #[test]
     fn data_mutation_gates_even_a_read_shaped_any_tool() {
         let name = "policyprobe.list";
-        let def: ToolDef = sj::from_value(sj::json!({
-            "name": name,
-            "description": "",
-            "input_schema": { "type": "object" },
-            "output_schema": { "type": "object" },
-            "role": "any",
-            "execute_gated": false,
-            "data_mutation": true,
-        }))
-        .unwrap();
+        let def = test_tool_def(name, sj::json!({ "role": "any", "data_mutation": true }));
         install_tool_policies("policyprobe", &HashMap::from([(name.to_string(), def)]));
         assert!(dispatch::tool_roles::is_data_mutation(name));
         assert!(dispatch::tool_roles::plugin_read_unconfirmed(name));
@@ -3493,16 +3461,16 @@ mod loader_tests {
                     description: "echo the args back".into(),
                     input_schema: sj::json!({ "type": "object" }),
                     output_schema: sj::json!({ "type": "object" }),
-                    role: Some("admin".into()),
-                    execute_gated: Some(false),
-                    risk: None,
+                    role: "admin".into(),
+                    execute_gated: false,
+                    risk: "medium".into(),
                     dry_run_aware: false,
-                    data_mutation: Some(true),
-                    local_only: Some(true),
+                    data_mutation: true,
+                    local_only: true,
                     reaches: Vec::new(),
                     tool_calls: Vec::new(),
-                    tool_callable: None,
-                    remote_admin: None,
+                    tool_callable: false,
+                    remote_admin: false,
                 },
                 plugin_proto::ToolDef {
                     id: None,
@@ -3510,16 +3478,16 @@ mod loader_tests {
                     description: "relay an http.request capability call".into(),
                     input_schema: sj::json!({ "type": "object" }),
                     output_schema: sj::json!({ "type": "object" }),
-                    role: None,
-                    execute_gated: None,
-                    risk: None,
+                    role: "admin".into(),
+                    execute_gated: false,
+                    risk: "medium".into(),
                     dry_run_aware: false,
-                    data_mutation: None,
-                    local_only: None,
+                    data_mutation: false,
+                    local_only: false,
                     reaches: Vec::new(),
                     tool_calls: Vec::new(),
-                    tool_callable: None,
-                    remote_admin: None,
+                    tool_callable: false,
+                    remote_admin: false,
                 },
             ],
             backends: vec![

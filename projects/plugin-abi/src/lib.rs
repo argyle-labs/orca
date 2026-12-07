@@ -31,8 +31,8 @@ use schemars::{JsonSchema, Schema};
 /// `schemars::schema_for!` produces.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct ToolDef {
-    /// Stable UUIDv7 committed in the plugin's source; `None` from a plugin
-    /// that has not adopted tool ids.
+    /// Stable UUIDv7 committed in the tool's source; `None` for a tool that
+    /// declares no id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Fully-qualified tool name, e.g. `"jellyfin.server_info"`.
@@ -43,34 +43,22 @@ pub struct ToolDef {
     pub input_schema: Schema,
     /// JSON Schema for the tool's output.
     pub output_schema: Schema,
-    /// Role required to invoke the tool (`any`/`read`/`admin`); `None` from a
-    /// plugin built before the manifest carried it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
+    /// Role required to invoke the tool (`any`/`read`/`admin`).
+    pub role: String,
     /// Whether the tool executes by default and plans under `dryRun: true`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execute_gated: Option<bool>,
-    /// Declared risk (`low`/`medium`/`high`); `None` from a plugin built before
-    /// the manifest carried it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub risk: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub execute_gated: bool,
+    /// Declared risk (`low`/`medium`/`high`).
+    pub risk: String,
     pub dry_run_aware: bool,
     /// Whether the tool writes to an external managed system.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data_mutation: Option<bool>,
+    pub data_mutation: bool,
     /// Whether the tool is refused over `mesh/exec`, so a paired peer cannot
     /// run it on this host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_only: Option<bool>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_only: bool,
     pub reaches: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_callable: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_admin: Option<bool>,
+    pub tool_callable: bool,
+    pub remote_admin: bool,
 }
 
 /// JSON shape of a single domain backend a plugin contributes, in the plugin's
@@ -854,33 +842,46 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn tool_def() -> ToolDef {
+        ToolDef {
+            id: None,
+            name: "p.x".into(),
+            description: "d".into(),
+            input_schema: Schema::default(),
+            output_schema: Schema::default(),
+            role: "admin".into(),
+            execute_gated: false,
+            risk: "medium".into(),
+            dry_run_aware: false,
+            data_mutation: false,
+            local_only: false,
+            reaches: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_callable: false,
+            remote_admin: false,
+        }
+    }
+
     #[test]
-    fn tool_def_dry_run_aware_round_trips_and_defaults_off() {
-        let base =
-            json!({"name": "p.x", "description": "d", "input_schema": {}, "output_schema": {}});
-        let old: ToolDef = serde_json::from_value(base.clone()).unwrap();
-        assert!(!old.dry_run_aware);
-        assert!(
-            serde_json::to_value(&old)
-                .unwrap()
-                .get("dry_run_aware")
-                .is_none()
-        );
-        let mut aware = base;
-        aware["dry_run_aware"] = json!(true);
-        let def: ToolDef = serde_json::from_value(aware).unwrap();
-        assert!(def.dry_run_aware);
-        let back: ToolDef = serde_json::from_value(serde_json::to_value(&def).unwrap()).unwrap();
-        assert!(back.dry_run_aware);
+    fn tool_def_missing_policy_field_is_refused() {
+        for field in [
+            "role",
+            "execute_gated",
+            "risk",
+            "dry_run_aware",
+            "local_only",
+        ] {
+            let mut body = serde_json::to_value(tool_def()).unwrap();
+            body.as_object_mut().unwrap().remove(field);
+            let err = serde_json::from_value::<ToolDef>(body).unwrap_err();
+            assert!(err.to_string().contains(field), "{field}: {err}");
+        }
     }
 
     #[test]
     fn tool_def_id_round_trips_and_is_optional() {
-        let base =
-            json!({"name": "p.x", "description": "d", "input_schema": {}, "output_schema": {}});
-        let old: ToolDef = serde_json::from_value(base.clone()).unwrap();
-        assert_eq!(old.id, None);
-        assert!(serde_json::to_value(&old).unwrap().get("id").is_none());
+        let base = serde_json::to_value(tool_def()).unwrap();
+        assert!(base.get("id").is_none());
         let mut with_id = base;
         with_id["id"] = json!("019a5c1e-7b3a-7c4d-8e2f-0123456789ab");
         let def: ToolDef = serde_json::from_value(with_id).unwrap();

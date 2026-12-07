@@ -68,7 +68,11 @@ tabulated in [`plugin-loading.md`](plugin-loading.md).
 ### Handshake
 
 On connect the plugin sends a `Hello` (its protocol semver, plugin name and
-version, tool `manifest`, `backends`, and declared SQL `schema`); orca replies
+version, tool `manifest`, `backends`, declared SQL `schema`, `api_surfaces`,
+and `inventory_count`, the number of `#[orca_tool]`s linked into the binary);
+orca refuses a `Hello` whose `inventory_count` differs from its manifest
+length. Every frame field is always sent: empty lists as `[]`, absent values
+as `null`, and a frame missing a field is refused. orca replies
 `Welcome` with the host capability list, or refuses on a **protocol**
 major-version mismatch. Compatibility is a wire-protocol semver negotiated at
 runtime: a plugin connects to any daemon whose protocol major matches its own,
@@ -77,23 +81,22 @@ independent of the daemon's build or libc.
 ### Roles and the caller
 
 Each manifest entry carries the tool's `role` (`any`/`read`/`admin`),
-`execute_gated` and `data_mutation`, as `#[orca_tool]` declared them. The daemon
-installs these into `dispatch::tool_roles` at load, so REST, MCP and `mesh/exec`
-gate plugin tools exactly like core ones. A manifest from an older toolkit
-omits them and its tools stay at `any`; the daemon logs a warning.
+`execute_gated`, `risk`, `dry_run_aware`, `data_mutation`, `local_only`,
+`reaches`, `tool_calls`, `tool_callable` and `remote_admin`, as `#[orca_tool]`
+declared them; all are required. The daemon installs these into
+`dispatch::tool_roles` at load, so REST, MCP and `mesh/exec` gate plugin tools
+exactly like core ones.
 
 Unit-surface ops (`<kind>.<action>` from a plugin's unit provider) declare no
 role. They follow the `#[orca_tool]` default: `list`/`detail` are `any`, and
 every create, update, upsert and delete is an `admin` data mutation. Update,
 upsert and delete args carry the same verified `caller`.
 
-`Invoke` carries an optional `caller` (`user_id`, `username`, `role`,
-`can_mutate`): the identity the daemon verified for that request (REST session
-or token user, MCP authenticated user, or the user re-resolved locally from a
-mesh caller token). It is never the daemon's own operator identity, and is
-omitted when the request had none. The toolkit's serve loop exposes it as
-`ctx.caller()`. Both additions are serde-defaulted, so old plugins and old
-daemons interoperate.
+`Invoke` carries a `caller` (`user_id`, `username`, `role`, `can_mutate`): the
+identity the daemon verified for that request (REST session or token user, MCP
+authenticated user, or the user re-resolved locally from a mesh caller token).
+It is never the daemon's own operator identity, and is `null` when the request
+had none. The toolkit's serve loop exposes it as `ctx.caller()`.
 
 ## Host capability surface
 
