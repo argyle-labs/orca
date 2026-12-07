@@ -241,30 +241,9 @@ pub async fn detect_runtimes() -> Vec<Box<dyn ContainerRuntime>> {
 /// Sweep one runtime's consumers: enumerate binds of watched paths, probe each
 /// bind ROOT inside its container, and — only when the covering host mount is
 /// healthy — restart any consumer that is ESTALE. Guarded so a host-wide outage
-/// never triggers a restart storm.
-/// Audited as the daemon: this is the background sweep.
+/// never triggers a restart storm. Every restart is audited as `principal`; a
+/// background sweep passes [`Principal::Daemon`].
 pub async fn recover_stale_consumers<F>(
-    runtime: &dyn ContainerRuntime,
-    watch: &[String],
-    health_timeout: Duration,
-    host_healthy: F,
-) -> ConsumerRecoverResult
-where
-    F: Fn(&str) -> bool,
-{
-    recover_stale_consumers_as(
-        runtime,
-        watch,
-        health_timeout,
-        host_healthy,
-        &Principal::Daemon,
-    )
-    .await
-}
-
-/// [`recover_stale_consumers`] on behalf of `principal`, whom every restart is
-/// audited as.
-pub async fn recover_stale_consumers_as<F>(
     runtime: &dyn ContainerRuntime,
     watch: &[String],
     health_timeout: Duration,
@@ -398,31 +377,10 @@ where
 /// started, or counted for it.
 ///
 /// `owner` must match `[a-z0-9_-]{1,32}`; anything else is rejected with an error.
+///
+/// Every restart and start is audited as `principal`; a background sweep
+/// passes [`Principal::Daemon`].
 pub async fn recover_consumers_for_owner<F>(
-    owner: &str,
-    runtimes: &[Box<dyn ContainerRuntime>],
-    watch: &[String],
-    health_timeout: Duration,
-    host_healthy: F,
-) -> ConsumerRecoverResult
-where
-    F: Fn(&str) -> Option<bool> + Sync,
-{
-    recover_consumers_for_owner_as(
-        owner,
-        runtimes,
-        watch,
-        health_timeout,
-        host_healthy,
-        &Principal::Daemon,
-    )
-    .await
-}
-
-/// [`recover_consumers_for_owner`] on behalf of `principal`, whom every
-/// restart and start is audited as. The plain form is the background sweep and
-/// runs as the daemon.
-pub async fn recover_consumers_for_owner_as<F>(
     owner: &str,
     runtimes: &[Box<dyn ContainerRuntime>],
     watch: &[String],
@@ -445,25 +403,6 @@ where
     )
     .await
 }
-
-/// Single-ledger form of [`recover_consumers_for_owner`] under owner `"legacy"`.
-#[deprecated(note = "use recover_consumers_for_owner")]
-pub async fn recover_consumers_multi<F>(
-    runtimes: &[Box<dyn ContainerRuntime>],
-    watch: &[String],
-    health_timeout: Duration,
-    host_healthy: F,
-) -> ConsumerRecoverResult
-where
-    F: Fn(&str) -> bool + Sync,
-{
-    recover_consumers_for_owner(LEGACY_OWNER, runtimes, watch, health_timeout, |s| {
-        Some(host_healthy(s))
-    })
-    .await
-}
-
-const LEGACY_OWNER: &str = "legacy";
 
 fn valid_owner(owner: &str) -> bool {
     (1..=32).contains(&owner.len())
@@ -1408,6 +1347,7 @@ mod tests {
             &["/mnt/data".to_string()],
             Duration::from_secs(1),
             |_| true,
+            &Principal::Daemon,
         )
         .await;
         assert_eq!(res.recovered, vec!["c1"]);
@@ -1430,6 +1370,7 @@ mod tests {
             &["/mnt/data".to_string()],
             Duration::from_secs(1),
             |_| false,
+            &Principal::Daemon,
         )
         .await;
         assert_eq!(res.skipped_host_stale, vec!["c1"]);
@@ -1450,6 +1391,7 @@ mod tests {
             &["/mnt/data".to_string()],
             Duration::from_secs(1),
             |_| true,
+            &Principal::Daemon,
         )
         .await;
         assert_eq!(res.healthy, vec!["c1"]);
@@ -1468,6 +1410,7 @@ mod tests {
             &["/mnt/data".to_string()],
             Duration::from_secs(1),
             |_| true,
+            &Principal::Daemon,
         )
         .await;
         assert!(res.no_consumers_found);
@@ -1734,7 +1677,7 @@ mod tests {
                 .unwrap()
                 .block_on(async {
                     tracing::callsite::rebuild_interest_cache();
-                    recover_stale_consumers_as(
+                    recover_stale_consumers(
                         &rt,
                         &["/mnt/data".to_string()],
                         Duration::from_secs(1),
@@ -1966,20 +1909,6 @@ mod tests {
         )
         .await;
         assert!(res.errors.iter().any(|e| e.contains("no orca home")));
-    }
-
-    #[tokio::test]
-    #[allow(deprecated)]
-    async fn deprecated_multi_wrapper_still_runs() {
-        let (rts, _) = boxed(StatefulRuntime::default());
-        let res = recover_consumers_multi(
-            &rts,
-            &["/mnt/data".to_string()],
-            Duration::from_secs(1),
-            |_| true,
-        )
-        .await;
-        assert!(!res.errors.iter().any(|e| e.contains("invalid owner")));
     }
 
     #[tokio::test]

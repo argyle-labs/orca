@@ -14,9 +14,9 @@ pub async fn run(
     let runtime = adapter.kind().as_str();
     authorize(&op, principal, runtime, id)?;
     let result = match op {
-        LifecycleOp::Start => adapter.start_as(id, principal).await,
-        LifecycleOp::Stop => adapter.stop_as(id, principal).await,
-        LifecycleOp::Restart => adapter.restart_as(id, principal).await,
+        LifecycleOp::Start => adapter.start(id, principal).await,
+        LifecycleOp::Stop => adapter.stop(id, principal).await,
+        LifecycleOp::Restart => adapter.restart(id, principal).await,
         _ => anyhow::bail!("{} is not an adapter lifecycle call", op.verb()),
     };
     record(&op, principal, runtime, id, Outcome::of(&result));
@@ -56,61 +56,16 @@ pub(crate) mod tests {
         async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound(id.into()))
         }
-        async fn start(&self, id: &str) -> Result<(), AdapterError> {
-            self.record("start", id, &Principal::Unknown);
-            Ok(())
-        }
-        async fn stop(&self, id: &str) -> Result<(), AdapterError> {
-            self.record("stop", id, &Principal::Unknown);
-            Ok(())
-        }
-        async fn restart(&self, id: &str) -> Result<(), AdapterError> {
-            self.record("restart", id, &Principal::Unknown);
-            Ok(())
-        }
-        async fn start_as(&self, id: &str, p: &Principal) -> Result<(), AdapterError> {
+        async fn start(&self, id: &str, p: &Principal) -> Result<(), AdapterError> {
             self.record("start", id, p);
             Ok(())
         }
-        async fn stop_as(&self, id: &str, p: &Principal) -> Result<(), AdapterError> {
+        async fn stop(&self, id: &str, p: &Principal) -> Result<(), AdapterError> {
             self.record("stop", id, p);
             Ok(())
         }
-        async fn restart_as(&self, id: &str, p: &Principal) -> Result<(), AdapterError> {
+        async fn restart(&self, id: &str, p: &Principal) -> Result<(), AdapterError> {
             self.record("restart", id, p);
-            Ok(())
-        }
-        async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
-            Ok(String::new())
-        }
-    }
-
-    /// Implements only the original methods, as a plugin built before
-    /// `*_as` existed does.
-    #[derive(Default)]
-    struct Legacy {
-        starts: Mutex<Vec<String>>,
-    }
-
-    #[orca_async]
-    impl RuntimeAdapter for Legacy {
-        fn kind(&self) -> RuntimeKind {
-            RuntimeKind::Docker
-        }
-        async fn list(&self, _filter: &ListFilter) -> Result<Vec<Container>, AdapterError> {
-            Ok(Vec::new())
-        }
-        async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
-            Err(AdapterError::NotFound(id.into()))
-        }
-        async fn start(&self, id: &str) -> Result<(), AdapterError> {
-            self.starts.lock().unwrap().push(id.to_string());
-            Ok(())
-        }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
@@ -175,15 +130,6 @@ pub(crate) mod tests {
                 ("start", "db".to_string(), Principal::Daemon),
             ]
         );
-    }
-
-    #[tokio::test]
-    async fn an_adapter_without_the_as_methods_still_runs() {
-        let adapter = Legacy::default();
-        run(&adapter, LifecycleOp::Start, "web", &Principal::Daemon)
-            .await
-            .expect("default start_as reaches start");
-        assert_eq!(*adapter.starts.lock().unwrap(), vec!["web".to_string()]);
     }
 
     #[derive(Clone, Default)]

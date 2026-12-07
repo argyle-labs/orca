@@ -515,7 +515,7 @@ pub async fn attempt_unwedge(
     })?;
 
     let started = std::time::Instant::now();
-    let call_result = recoverer.attempt_unwedge_as(container, principal).await;
+    let call_result = recoverer.attempt_unwedge(container, principal).await;
     lifecycle::record(
         &LifecycleOp::Unwedge,
         principal,
@@ -956,15 +956,15 @@ mod tests {
             Ok(sample_container())
         }
 
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn start(&self, _id: &str, _: &Principal) -> Result<(), AdapterError> {
             Ok(())
         }
 
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str, _: &Principal) -> Result<(), AdapterError> {
             Ok(())
         }
 
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str, _: &Principal) -> Result<(), AdapterError> {
             Ok(())
         }
 
@@ -991,7 +991,7 @@ mod tests {
 
     #[orca_async]
     impl WedgeRecoverer for MockAdapter {
-        async fn attempt_unwedge(&self, _c: &Container) -> Result<(), AdapterError> {
+        async fn attempt_unwedge(&self, _c: &Container, _: &Principal) -> Result<(), AdapterError> {
             *self.recover_calls.lock().unwrap() += 1;
             self.recover_result
                 .lock()

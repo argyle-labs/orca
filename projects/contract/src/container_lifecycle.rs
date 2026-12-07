@@ -8,16 +8,15 @@ use crate::CallerIdentity;
 
 pub const REQUIRED_ROLE: &str = "admin";
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "identity", rename_all = "snake_case")]
 pub enum Principal {
     /// orca's own remediation loop. Constructed only by the daemon reconcile
     /// tick; never from a request.
     Daemon,
     User(CallerIdentity),
-    /// No principal on the wire, or one this build does not recognise. Fails
-    /// closed.
-    #[default]
+    /// No verified identity, or a principal kind this build does not
+    /// recognise. Fails closed.
     #[serde(other)]
     Unknown,
 }
@@ -169,16 +168,9 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_or_unrecognised_principal_decodes_to_unknown() {
-        #[derive(Deserialize)]
-        struct Arg {
-            #[serde(default)]
-            principal: Principal,
-        }
-        let a: Arg = serde_json::from_str(r#"{"id":"web"}"#).unwrap();
-        assert_eq!(a.principal, Principal::Unknown);
-        let a: Arg = serde_json::from_str(r#"{"principal":{"kind":"robot"}}"#).unwrap();
-        assert_eq!(a.principal, Principal::Unknown);
+    fn an_unrecognised_principal_decodes_to_unknown() {
+        let p: Principal = serde_json::from_str(r#"{"kind":"robot"}"#).unwrap();
+        assert_eq!(p, Principal::Unknown);
         let user = Principal::User(who("admin"));
         let back: Principal = serde_json::from_value(serde_json::to_value(&user).unwrap()).unwrap();
         assert_eq!(back, user);

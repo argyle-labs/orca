@@ -1835,14 +1835,11 @@ mod tests {
         async fn inspect(&self, _id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound("inspect not used in tests".into()))
         }
-        async fn start_as(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
+        async fn start(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
             self.start_callers
                 .lock()
                 .expect("mutex poisoned")
                 .push(principal.clone());
-            self.start(id).await
-        }
-        async fn start(&self, id: &str) -> Result<(), AdapterError> {
             if let Some(e) = self.start_err.lock().expect("mutex poisoned").remove(id) {
                 return Err(e);
             }
@@ -1852,10 +1849,10 @@ mod tests {
                 .push(id.to_string());
             Ok(())
         }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str, _: &Principal) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str, _: &Principal) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
@@ -3560,7 +3557,7 @@ mod tests {
 
     #[orca_async]
     impl WedgeRecoverer for FakeRecoverer {
-        async fn attempt_unwedge(&self, _c: &Container) -> Result<(), AdapterError> {
+        async fn attempt_unwedge(&self, _c: &Container, _: &Principal) -> Result<(), AdapterError> {
             if self.fail {
                 Err(AdapterError::Refused("recovery call failed".into()))
             } else {
@@ -3597,13 +3594,13 @@ mod tests {
         async fn inspect(&self, _id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound("unused".into()))
         }
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn start(&self, _id: &str, _: &Principal) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(&self, _id: &str, _: &Principal) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(&self, _id: &str, _: &Principal) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {

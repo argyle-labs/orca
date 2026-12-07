@@ -317,14 +317,26 @@ mod tests {
         async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
             Err(AdapterError::NotFound(id.into()))
         }
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn start(
+            &self,
+            _id: &str,
+            _: &container_runtime::Principal,
+        ) -> Result<(), AdapterError> {
             self.starts.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn stop(
+            &self,
+            _id: &str,
+            _: &container_runtime::Principal,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
+        async fn restart(
+            &self,
+            _id: &str,
+            _: &container_runtime::Principal,
+        ) -> Result<(), AdapterError> {
             Ok(())
         }
         async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {

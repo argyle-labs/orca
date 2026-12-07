@@ -371,35 +371,21 @@ pub trait RuntimeAdapter: Send + Sync {
     /// Fetch a single container by its runtime-native id.
     async fn inspect(&self, id: &str) -> Result<Container, AdapterError>;
 
-    /// Start a stopped container. Idempotent against `Running` (return Ok).
-    async fn start(&self, id: &str) -> Result<(), AdapterError>;
+    /// Start a stopped container on behalf of `principal`. Idempotent against
+    /// `Running` (return Ok).
+    ///
+    /// Core has already authorized every lifecycle call and is the sole gate:
+    /// `principal` is for attribution only and must never be used to allow or
+    /// refuse. No adapter may branch on [`Principal::Daemon`]: it grants
+    /// nothing at this layer.
+    async fn start(&self, id: &str, principal: &Principal) -> Result<(), AdapterError>;
 
     /// Stop a running container. Idempotent against `Exited` / `Dead`.
-    async fn stop(&self, id: &str) -> Result<(), AdapterError>;
+    async fn stop(&self, id: &str, principal: &Principal) -> Result<(), AdapterError>;
 
     /// Restart in place. Adapters MAY implement this as `stop` then `start`
     /// when the runtime has no native restart primitive.
-    async fn restart(&self, id: &str) -> Result<(), AdapterError>;
-
-    /// [`RuntimeAdapter::start`] on behalf of `principal`. Core has already
-    /// authorized the call and is the sole gate: `principal` is for
-    /// attribution only and must never be used to allow or refuse. No adapter
-    /// may branch on [`Principal::Daemon`]: it grants nothing at this layer.
-    async fn start_as(&self, id: &str, _principal: &Principal) -> Result<(), AdapterError> {
-        self.start(id).await
-    }
-
-    /// [`RuntimeAdapter::stop`] on behalf of `principal`; attribution only, as
-    /// for [`RuntimeAdapter::start_as`].
-    async fn stop_as(&self, id: &str, _principal: &Principal) -> Result<(), AdapterError> {
-        self.stop(id).await
-    }
-
-    /// [`RuntimeAdapter::restart`] on behalf of `principal`; attribution only,
-    /// as for [`RuntimeAdapter::start_as`].
-    async fn restart_as(&self, id: &str, _principal: &Principal) -> Result<(), AdapterError> {
-        self.restart(id).await
-    }
+    async fn restart(&self, id: &str, principal: &Principal) -> Result<(), AdapterError>;
 
     /// Return up to `tail.0` recent log lines for `id`. Adapters that
     /// can't honor `tail` cheaply (e.g. lxc) MAY return more, but never less
@@ -546,21 +532,16 @@ impl Liveness {
 /// that didn't unstick the container.
 #[orca_async]
 pub trait WedgeRecoverer: Send + Sync {
-    /// Attempt to bring `container` back to a live state. Idempotent
-    /// against an already-live container (return `Ok(())`).
-    async fn attempt_unwedge(&self, container: &Container) -> Result<(), AdapterError>;
-
-    /// [`WedgeRecoverer::attempt_unwedge`] on behalf of `principal`. Core has
-    /// already authorized the call and is the sole gate: `principal` is for
-    /// attribution only, and no implementation may branch on
+    /// Attempt to bring `container` back to a live state on behalf of
+    /// `principal`. Idempotent against an already-live container (return
+    /// `Ok(())`). Core has already authorized the call and is the sole gate:
+    /// `principal` is for attribution only, and no implementation may branch on
     /// [`Principal::Daemon`].
-    async fn attempt_unwedge_as(
+    async fn attempt_unwedge(
         &self,
         container: &Container,
-        _principal: &Principal,
-    ) -> Result<(), AdapterError> {
-        self.attempt_unwedge(container).await
-    }
+        principal: &Principal,
+    ) -> Result<(), AdapterError>;
 }
 
 // ── Hostname capture ───────────────────────────────────────────────────────
@@ -636,23 +617,17 @@ pub struct IdArg {
     pub id: String,
 }
 
-/// Args for `start`/`stop`/`restart`. A plugin built before `principal`
-/// existed decodes this as [`IdArg`] and ignores the field; an absent field
-/// decodes to [`Principal::Unknown`].
+/// Args for `start`/`stop`/`restart`; `principal` is required.
 #[derive(Serialize, Deserialize)]
 pub struct LifecycleArg {
     pub id: String,
-    #[serde(default)]
     pub principal: Principal,
 }
 
-/// Args for `attempt_unwedge`: the container's own fields plus `principal`,
-/// so a plugin built before `principal` existed decodes it as [`Container`].
+/// Args for `attempt_unwedge`; `principal` is required.
 #[derive(Serialize, Deserialize)]
 pub struct UnwedgeArg {
-    #[serde(flatten)]
     pub container: Container,
-    #[serde(default)]
     pub principal: Principal,
 }
 
@@ -724,7 +699,7 @@ pub async fn dispatch_op(
         "start" => {
             let a: LifecycleArg = dec(op, args)?;
             adapter
-                .start_as(&a.id, &a.principal)
+                .start(&a.id, &a.principal)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
@@ -732,7 +707,7 @@ pub async fn dispatch_op(
         "stop" => {
             let a: LifecycleArg = dec(op, args)?;
             adapter
-                .stop_as(&a.id, &a.principal)
+                .stop(&a.id, &a.principal)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
@@ -740,7 +715,7 @@ pub async fn dispatch_op(
         "restart" => {
             let a: LifecycleArg = dec(op, args)?;
             adapter
-                .restart_as(&a.id, &a.principal)
+                .restart(&a.id, &a.principal)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
@@ -789,7 +764,7 @@ pub async fn dispatch_op(
             let a: UnwedgeArg = dec(op, args)?;
             match adapter.wedge_recoverer() {
                 Some(r) => r
-                    .attempt_unwedge_as(&a.container, &a.principal)
+                    .attempt_unwedge(&a.container, &a.principal)
                     .await
                     .map_err(|e| enc_err(&e))
                     .and_then(|()| enc(&())),
@@ -924,7 +899,7 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_args_stay_readable_by_plugins_built_before_principal() {
+    fn lifecycle_args_carry_the_principal_and_require_it() {
         let alice = Principal::User(contract::CallerIdentity {
             user_id: "u1".into(),
             username: "alice".into(),
@@ -936,24 +911,19 @@ mod tests {
             principal: alice.clone(),
         })
         .unwrap();
-        let old: IdArg = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(old.id, "c1");
-        let new: LifecycleArg = serde_json::from_value(wire).unwrap();
-        assert_eq!(new.principal, alice);
-        let bare: LifecycleArg = serde_json::from_value(serde_json::json!({ "id": "c1" })).unwrap();
-        assert_eq!(bare.principal, Principal::Unknown);
+        let back: LifecycleArg = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.principal, alice);
+        assert!(serde_json::from_value::<LifecycleArg>(serde_json::json!({ "id": "c1" })).is_err());
 
         let wire = serde_json::to_value(UnwedgeArg {
             container: wire_container(),
             principal: alice.clone(),
         })
         .unwrap();
-        let old: Container = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(old.id, "c1");
-        let new: UnwedgeArg = serde_json::from_value(wire).unwrap();
-        assert_eq!(new.principal, alice);
-        let bare: UnwedgeArg =
-            serde_json::from_value(serde_json::to_value(wire_container()).unwrap()).unwrap();
-        assert_eq!(bare.principal, Principal::Unknown);
+        let back: UnwedgeArg = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.principal, alice);
+        let bare =
+            serde_json::json!({ "container": serde_json::to_value(wire_container()).unwrap() });
+        assert!(serde_json::from_value::<UnwedgeArg>(bare).is_err());
     }
 }

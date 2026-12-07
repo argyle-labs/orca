@@ -90,8 +90,6 @@ impl ContainerRuntimeProxy {
     }
 }
 
-const UNGATED: &str = "container lifecycle must go through containers::lifecycle::run";
-
 fn lifecycle_arg(id: &str, principal: &Principal) -> LifecycleArg {
     LifecycleArg {
         id: id.to_string(),
@@ -113,29 +111,15 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
         self.call("inspect", IdArg { id: id.to_string() }).await
     }
 
-    // Core reaches a plugin's lifecycle only through `lifecycle::run`, which
-    // calls the `_as` variants; a bare call would bypass the gate and audit.
-    async fn start(&self, _id: &str) -> Result<(), AdapterError> {
-        Err(AdapterError::Refused(UNGATED.into()))
-    }
-
-    async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
-        Err(AdapterError::Refused(UNGATED.into()))
-    }
-
-    async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
-        Err(AdapterError::Refused(UNGATED.into()))
-    }
-
-    async fn start_as(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
+    async fn start(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
         self.call("start", lifecycle_arg(id, principal)).await
     }
 
-    async fn stop_as(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
+    async fn stop(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
         self.call("stop", lifecycle_arg(id, principal)).await
     }
 
-    async fn restart_as(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
+    async fn restart(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
         self.call("restart", lifecycle_arg(id, principal)).await
     }
 
@@ -225,11 +209,7 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
 
 #[orca_async]
 impl WedgeRecoverer for ContainerRuntimeProxy {
-    async fn attempt_unwedge(&self, _container: &Container) -> Result<(), AdapterError> {
-        Err(AdapterError::Refused(UNGATED.into()))
-    }
-
-    async fn attempt_unwedge_as(
+    async fn attempt_unwedge(
         &self,
         container: &Container,
         principal: &Principal,
@@ -276,39 +256,36 @@ mod tests {
     use std::sync::Mutex;
 
     #[tokio::test]
-    async fn the_proxy_sends_lifecycle_only_through_the_principal_variants() {
-        let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+    async fn the_proxy_ships_the_principal_with_every_lifecycle_call() {
+        let sent: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
         let log = sent.clone();
         let proxy = ContainerRuntimeProxy {
             kind: RuntimeKind::Docker,
             wedge_capable: true,
             build_cache_prune: false,
             dangling_image_prune: false,
-            invoke: Arc::new(move |op, _args, _call| {
-                log.lock().unwrap().push(op.to_string());
+            invoke: Arc::new(move |op, args, _call| {
+                log.lock().unwrap().push((op.to_string(), args));
                 Ok(serde_json::Value::Null)
             }),
         };
-        for r in [
-            proxy.start("c1").await,
-            proxy.stop("c1").await,
-            proxy.restart("c1").await,
-            proxy
-                .attempt_unwedge(
-                    &serde_json::from_value(serde_json::json!({
-                        "id": "c1", "name": "c1", "runtime": "docker", "host": "h",
-                        "state": "running", "restartPolicy": "always", "image": null,
-                        "labels": [], "mounts": [], "ports": [], "startedAt": null,
-                        "finishedAt": null, "restartCount": 0, "exitCode": null, "startup": null
-                    }))
-                    .unwrap(),
-                )
-                .await,
-        ] {
-            assert!(matches!(r, Err(AdapterError::Refused(_))), "{r:?}");
+        let p = Principal::Daemon;
+        proxy.start("c1", &p).await.unwrap();
+        proxy.stop("c1", &p).await.unwrap();
+        proxy.restart("c1", &p).await.unwrap();
+        let container = serde_json::from_value(serde_json::json!({
+            "id": "c1", "name": "c1", "runtime": "docker", "host": "h",
+            "state": "running", "restartPolicy": "always", "image": null,
+            "labels": [], "mounts": [], "ports": [], "startedAt": null,
+            "finishedAt": null, "restartCount": 0, "exitCode": null, "startup": null
+        }))
+        .unwrap();
+        proxy.attempt_unwedge(&container, &p).await.unwrap();
+        let sent = sent.lock().unwrap();
+        let ops: Vec<&str> = sent.iter().map(|(op, _)| op.as_str()).collect();
+        assert_eq!(ops, ["start", "stop", "restart", "attempt_unwedge"]);
+        for (_, args) in sent.iter() {
+            assert_eq!(args["principal"]["kind"], "daemon", "{args}");
         }
-        assert!(sent.lock().unwrap().is_empty());
-        proxy.stop_as("c1", &Principal::Daemon).await.unwrap();
-        assert_eq!(*sent.lock().unwrap(), vec!["stop".to_string()]);
     }
 }

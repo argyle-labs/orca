@@ -4869,13 +4869,25 @@ mod tests {
         ) -> Result<container_runtime::Container, container_runtime::AdapterError> {
             Err(container_runtime::AdapterError::NotFound(id.into()))
         }
-        async fn start(&self, _id: &str) -> Result<(), container_runtime::AdapterError> {
+        async fn start(
+            &self,
+            _id: &str,
+            _: &container_runtime::Principal,
+        ) -> Result<(), container_runtime::AdapterError> {
             Ok(())
         }
-        async fn stop(&self, _id: &str) -> Result<(), container_runtime::AdapterError> {
+        async fn stop(
+            &self,
+            _id: &str,
+            _: &container_runtime::Principal,
+        ) -> Result<(), container_runtime::AdapterError> {
             Ok(())
         }
-        async fn restart(&self, _id: &str) -> Result<(), container_runtime::AdapterError> {
+        async fn restart(
+            &self,
+            _id: &str,
+            _: &container_runtime::Principal,
+        ) -> Result<(), container_runtime::AdapterError> {
             Ok(())
         }
         async fn logs(
