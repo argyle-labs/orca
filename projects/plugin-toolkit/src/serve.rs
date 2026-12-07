@@ -120,10 +120,10 @@ pub struct UncoveredTools {
     pub tools: Vec<String>,
 }
 
-fn linked_tool_names() -> Vec<String> {
-    let all: Vec<ToolDef> =
-        serde_json::from_str(&crate::dispatch::tool_manifest_json()).unwrap_or_default();
-    all.into_iter().map(|d| d.name).collect()
+fn linked_tool_names() -> Result<Vec<String>> {
+    let all: Vec<ToolDef> = serde_json::from_str(&crate::dispatch::tool_manifest_json())
+        .context("parse linked tool manifest")?;
+    Ok(all.into_iter().map(|d| d.name).collect())
 }
 
 fn check_tool_coverage(
@@ -212,7 +212,7 @@ fn surface_reply(surfaces: &[(String, &'static [u8])], id: u64, name: &str) -> F
 pub fn serve(spec: PluginSpec) -> Result<()> {
     utils::privileged::ensure_shippable()?;
     check_shared_endpoint_providers(&spec.name)?;
-    check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names())?;
+    check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names()?)?;
     #[cfg(feature = "in-process")]
     crate::dispatch::init()?;
     // Off-orca introspection: dump the manifest and exit before touching a
@@ -241,7 +241,7 @@ pub fn serve(spec: PluginSpec) -> Result<()> {
 /// testable over an in-memory `UnixStream` pair.
 pub fn serve_on<S: Read + Write + 'static>(stream: S, spec: PluginSpec) -> Result<()> {
     check_shared_endpoint_providers(&spec.name)?;
-    check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names())?;
+    check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names()?)?;
     #[cfg(feature = "in-process")]
     crate::dispatch::init()?;
     serve_session(stream, spec, None)
@@ -308,7 +308,7 @@ fn serve_session<S: Read + Write + 'static>(
         backends,
         schema,
         api_surfaces: surface_refs(&spec.api_surfaces)?,
-        inventory_count: Some(linked_tool_names().len()),
+        inventory_count: linked_tool_names()?.len(),
     };
     write_frame(&mut *stream.borrow_mut(), &hello)?;
 

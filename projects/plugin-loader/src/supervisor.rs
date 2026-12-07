@@ -144,11 +144,9 @@ pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Resu
             "plugin '{plugin}' speaks protocol {protocol}, daemon speaks {PROTOCOL_VERSION} (incompatible major)"
         );
     }
-    if let Some(linked) = inventory_count
-        && linked != manifest.len()
-    {
+    if inventory_count != manifest.len() {
         bail!(
-            "plugin '{plugin}' links {linked} tools but advertises {}; refusing to load",
+            "plugin '{plugin}' links {inventory_count} tools but advertises {}; refusing to load",
             manifest.len()
         );
     }
@@ -1050,7 +1048,7 @@ mod tests {
             backends: vec![],
             schema: Value::Null,
             api_surfaces: Vec::new(),
-            inventory_count: None,
+            inventory_count: 0,
         }
     }
 
@@ -1239,7 +1237,7 @@ mod tests {
                     backends,
                     schema,
                     api_surfaces: refs,
-                    inventory_count: None,
+                    inventory_count: 0,
                 },
             )
             .unwrap();
@@ -1265,7 +1263,7 @@ mod tests {
                     backends: vec![],
                     schema: Value::Null,
                     api_surfaces: Vec::new(),
-                    inventory_count: None,
+                    inventory_count: 0,
                 },
             )
             .unwrap();
@@ -1276,7 +1274,7 @@ mod tests {
         assert!(err.contains("incompatible major"), "got: {err}");
     }
 
-    fn handshake_with_inventory(inventory_count: Option<usize>) -> Result<Handshake> {
+    fn handshake_with_inventory(inventory_count: usize) -> Result<Handshake> {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         thread::spawn(move || {
             let mut s = plugin_end;
@@ -1296,14 +1294,30 @@ mod tests {
 
     #[test]
     fn handshake_refuses_linked_tools_missing_from_manifest() {
-        let err = handshake_with_inventory(Some(5)).unwrap_err().to_string();
+        let err = handshake_with_inventory(5).unwrap_err().to_string();
         assert!(err.contains("links 5 tools but advertises 0"), "got: {err}");
     }
 
     #[test]
-    fn handshake_accepts_matching_or_absent_inventory_count() {
-        handshake_with_inventory(Some(0)).unwrap();
-        handshake_with_inventory(None).unwrap();
+    fn handshake_accepts_matching_inventory_count() {
+        handshake_with_inventory(0).unwrap();
+    }
+
+    #[test]
+    fn handshake_refuses_hello_without_inventory_count() {
+        let (mut plugin_end, mut orca_end) = UnixStream::pair().unwrap();
+        let mut hello = serde_json::to_value(fake_hello()).unwrap();
+        hello.as_object_mut().unwrap().remove("inventory_count");
+        let body = serde_json::to_vec(&hello).unwrap();
+        plugin_end
+            .write_all(&(body.len() as u32).to_le_bytes())
+            .unwrap();
+        plugin_end.write_all(&body).unwrap();
+        let err = handshake(&mut orca_end, CAPABILITIES).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("inventory_count"),
+            "got: {err:#}"
+        );
     }
 
     #[test]

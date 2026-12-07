@@ -181,10 +181,9 @@ pub enum Frame {
         schema: Value,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         api_surfaces: Vec<ApiSurfaceRef>,
-        /// Count of `#[orca_tool]`s linked into the plugin binary. Absent from
-        /// plugins built before it existed, so the daemon skips the check then.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        inventory_count: Option<usize>,
+        /// Count of `#[orca_tool]`s linked into the plugin binary; the daemon
+        /// refuses a plugin whose manifest length differs.
+        inventory_count: usize,
     },
     /// orca → plugin, accepts the handshake. Lists capabilities the daemon offers.
     Welcome {
@@ -440,7 +439,7 @@ mod tests {
                 sha256: "ab".repeat(32),
                 format: "orca.api-surface/v1".into(),
             }],
-            inventory_count: Some(3),
+            inventory_count: 3,
         });
         roundtrip(&Frame::SurfaceGet {
             id: 7,
@@ -564,15 +563,6 @@ mod tests {
     }
 
     #[test]
-    fn old_hello_decodes_with_no_api_surfaces() {
-        let old = br#"{"kind":"hello","protocol":"1.0","plugin":"p","version":"1","manifest":[],"backends":[]}"#;
-        let Frame::Hello { api_surfaces, .. } = serde_json::from_slice(old).unwrap() else {
-            panic!("not a hello")
-        };
-        assert!(api_surfaces.is_empty());
-    }
-
-    #[test]
     fn hello_without_api_surfaces_omits_the_field() {
         let body = serde_json::to_value(Frame::Hello {
             protocol: "1.0".into(),
@@ -582,39 +572,10 @@ mod tests {
             backends: vec![],
             schema: Value::Null,
             api_surfaces: vec![],
-            inventory_count: None,
+            inventory_count: 0,
         })
         .unwrap();
         assert!(body.get("api_surfaces").is_none(), "{body}");
-    }
-
-    #[test]
-    fn hello_with_api_surfaces_decodes_in_an_old_shape() {
-        #[derive(Deserialize)]
-        #[serde(tag = "kind", rename_all = "snake_case")]
-        enum OldFrame {
-            Hello {
-                plugin: String,
-                manifest: Vec<ToolDef>,
-            },
-        }
-        let bytes = serde_json::to_vec(&Frame::Hello {
-            protocol: "1.0".into(),
-            plugin: "p".into(),
-            version: "1".into(),
-            manifest: vec![],
-            backends: vec![],
-            schema: Value::Null,
-            api_surfaces: vec![ApiSurfaceRef {
-                name: "s".into(),
-                sha256: "00".into(),
-                format: "f".into(),
-            }],
-            inventory_count: None,
-        })
-        .unwrap();
-        let OldFrame::Hello { plugin, manifest } = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!((plugin.as_str(), manifest.len()), ("p", 0));
     }
 
     #[test]

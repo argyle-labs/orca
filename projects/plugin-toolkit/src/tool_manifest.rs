@@ -47,9 +47,7 @@ pub fn manifest_for(prefix: &str) -> String {
 /// Filter the linked `#[orca_tool]` inventory down to ANY of this plugin's
 /// `prefixes` (each trailing-dot included) and return the manifest JSON. A
 /// multi-app plugin — `arr` hosting `sonarr.`/`radarr.`/`prowlarr.`/`lidarr.` —
-/// exposes every app it owns through one plugin by listing all their prefixes;
-/// the plugin also links the toolkit's domain crates, whose inventory entries
-/// the raw walk returns, so the filter keeps only the plugin's own namespaces.
+/// exposes every app it owns through one plugin by listing all their prefixes.
 pub fn manifest_for_prefixes(prefixes: &[&str]) -> String {
     let all: Vec<ToolDef> =
         sj::from_str(&crate::dispatch::tool_manifest_json()).unwrap_or_default();

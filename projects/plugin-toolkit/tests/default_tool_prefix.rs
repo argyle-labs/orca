@@ -39,7 +39,7 @@ fn hello_from(plugin: fn() -> Plugin) -> Frame {
     hello
 }
 
-fn tool_names(hello: &Frame) -> (Vec<String>, Option<usize>) {
+fn tool_names(hello: &Frame) -> (Vec<String>, usize) {
     let Frame::Hello {
         manifest,
         inventory_count,
@@ -58,7 +58,7 @@ fn tool_names(hello: &Frame) -> (Vec<String>, Option<usize>) {
 fn plugin_without_tools_call_advertises_its_own_namespace() {
     let (names, count) = tool_names(&hello_from(|| Plugin::named("dflt")));
     assert_eq!(names, ["dflt.ping"]);
-    assert_eq!(count, Some(1));
+    assert_eq!(count, 1);
 }
 
 #[test]
