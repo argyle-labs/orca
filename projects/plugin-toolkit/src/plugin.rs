@@ -491,15 +491,25 @@ impl Plugin {
         self
     }
 
+    /// Register a **security** scanner as `<plugin>/<scanner>`. Scanner names
+    /// must be unique within the plugin; a duplicate panics at startup.
     #[must_use]
     pub fn security<S: crate::contract::security::SecurityScanner + 'static>(
         mut self,
         scanner: S,
     ) -> Self {
-        let prefix = format!("security.__backend.{}", scanner.name());
+        let name = format!("{}/{}", self.name, scanner.name());
+        assert!(
+            !self
+                .defs
+                .iter()
+                .any(|d| d.domain == "security" && d.name == name),
+            "duplicate security scanner '{name}'"
+        );
+        let prefix = format!("security.__backend.{name}");
         self.defs.push(BackendDef {
             domain: "security".to_string(),
-            name: scanner.name().to_string(),
+            name,
             invoke_prefix: prefix.clone(),
             ..Default::default()
         });
@@ -507,7 +517,8 @@ impl Plugin {
             .push(Box::new(move |tool: &str, args: Value| {
                 let op = tool
                     .strip_prefix(&prefix)
-                    .and_then(|r| r.strip_prefix('.'))?;
+                    .and_then(|r| r.strip_prefix('.'))
+                    .filter(|op| !op.contains('.'))?;
                 Some(crate::reactor::block_on(
                     crate::contract::security::dispatch_op(&scanner, op, args),
                 ))
@@ -873,10 +884,10 @@ mod tests {
         assert!(dispatch("audiobookshelf.some_tool", serde_json::json!({})).is_none());
     }
 
-    struct DemoScanner;
+    struct DemoScanner(&'static str);
     impl crate::contract::security::SecurityScanner for DemoScanner {
         fn name(&self) -> &str {
-            "trivy"
+            self.0
         }
         fn scan(
             &self,
@@ -896,28 +907,49 @@ mod tests {
 
     #[test]
     fn security_facet_advertises_and_routes_its_prefix() {
-        let spec = Plugin::named("trivy").security(DemoScanner).into_spec();
+        let spec = Plugin::named("sec")
+            .security(DemoScanner("img"))
+            .security(DemoScanner("img.x"))
+            .into_spec();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
-        assert_eq!(defs.len(), 1);
+        assert_eq!(defs.len(), 2);
         assert_eq!(defs[0].domain, "security");
-        assert_eq!(defs[0].invoke_prefix, "security.__backend.trivy");
+        assert_eq!(defs[0].name, "sec/img");
+        assert_eq!(defs[0].invoke_prefix, "security.__backend.sec/img");
         let dispatch = spec.backend_dispatch.expect("has a dispatcher");
         let out = dispatch(
-            "security.__backend.trivy.scan",
+            "security.__backend.sec/img.x.scan",
+            serde_json::json!({ "unitId": crate::id::new() }),
+        )
+        .expect("the img.x facet matched, not img")
+        .expect("op ok");
+        assert_eq!(out["complete"], true);
+        let out = dispatch(
+            "security.__backend.sec/img.scan",
             serde_json::json!({ "unitId": crate::id::new() }),
         )
         .expect("facet matched")
         .expect("op ok");
         assert_eq!(out["complete"], true);
-        assert!(dispatch("security.__backend.other.scan", serde_json::json!({})).is_none());
-        assert!(dispatch("security.__backend.trivyx.scan", serde_json::json!({})).is_none());
+        assert!(dispatch("security.__backend.other/img.scan", serde_json::json!({})).is_none());
+        assert!(dispatch("security.__backend.sec/imgx.scan", serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate security scanner 'sec/img'")]
+    fn a_duplicate_scanner_name_is_refused() {
+        drop(
+            Plugin::named("sec")
+                .security(DemoScanner("img"))
+                .security(DemoScanner("img")),
+        );
     }
 
     #[test]
     fn tool_calls_apply_to_backends_added_after_them() {
         let spec = Plugin::named("security")
             .tool_calls(&["guest.read_packages"])
-            .security(DemoScanner)
+            .security(DemoScanner("img"))
             .into_spec();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 1);
@@ -927,8 +959,8 @@ mod tests {
     #[test]
     fn tool_calls_are_declared_on_every_backend_def() {
         let spec = Plugin::named("security")
-            .security(DemoScanner)
-            .security(DemoScanner)
+            .security(DemoScanner("img"))
+            .security(DemoScanner("os-pkg"))
             .tool_calls(&["system.topology", "guest.read_packages"])
             .into_spec();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();

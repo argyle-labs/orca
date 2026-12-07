@@ -2067,12 +2067,7 @@ mod tests {
             _routes: &'a Routes,
         ) -> BoxFuture<'a, Result<WorkloadSpec, ServiceError>> {
             let name = format!("{}-{}", instance, runtime_str(runtime));
-            Box::pin(async move {
-                Ok(WorkloadSpec {
-                    name,
-                    ..Default::default()
-                })
-            })
+            Box::pin(async move { Ok(WorkloadSpec::new(name)) })
         }
         fn configure<'a>(
             &'a self,
@@ -2465,10 +2460,7 @@ mod tests {
             "workload_spec" => {
                 let a: RuntimeArgs = serde_json::from_str(&args_json).unwrap();
                 // Echo the runtime + instance name back through the WorkloadSpec.
-                let spec = WorkloadSpec {
-                    name: format!("{}-{}", a.instance, runtime_str(a.runtime)),
-                    ..Default::default()
-                };
+                let spec = WorkloadSpec::new(format!("{}-{}", a.instance, runtime_str(a.runtime)));
                 Ok(serde_json::to_string(&spec).unwrap())
             }
             "backup" => {

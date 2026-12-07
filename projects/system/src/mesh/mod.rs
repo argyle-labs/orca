@@ -1968,7 +1968,7 @@ async fn mesh_tier_update(
                 .service::<RelayingPeer>()
                 .is_ok_and(|p| p.0 == target.as_str())
             {
-                anyhow::bail!("a member cannot relay its own promotion to secure");
+                return Err(exec::promotion_refused("relayed by the member itself"));
             }
             let secure = exec::promote(target.as_str(), ctx.relay_caller()).await?;
             Ok(MeshTierOutput::Settings(MeshSettingsOutput { secure }))
@@ -5329,6 +5329,38 @@ mod handler_dispatch_tests {
             "a locally trusted relaying peer without a grant cannot promote"
         );
         let grant = exec::issue_promotion_grant(mesh.path(), true, OWN, TARGET, now).unwrap();
+        let forged = exec::issue_promotion_grant(rogue.path(), true, OWN, TARGET, now).unwrap();
+        let no_ca = tempfile::tempdir().unwrap();
+        let issue_errs = [
+            exec::issue_promotion_grant(insecure.path(), true, OWN, TARGET, now),
+            exec::issue_promotion_grant(mesh.path(), false, OWN, TARGET, now),
+            exec::issue_promotion_grant(mesh.path(), true, OWN, OWN, now),
+        ]
+        .map(|r| r.unwrap_err());
+        let verify_errs = [
+            exec::verify_promotion_grant(mesh.path(), TARGET, None, Some(&grant), now),
+            exec::verify_promotion_grant(mesh.path(), TARGET, Some(TARGET), Some(&grant), now),
+            exec::verify_promotion_grant(mesh.path(), TARGET, Some(RELAY), None, now),
+            exec::verify_promotion_grant(
+                mesh.path(),
+                TARGET,
+                Some(RELAY),
+                Some(&grant),
+                grant.expires_at,
+            ),
+            exec::verify_promotion_grant(no_ca.path(), TARGET, Some(RELAY), Some(&grant), now),
+            exec::verify_promotion_grant(mesh.path(), TARGET, Some(RELAY), Some(&forged), now),
+        ]
+        .map(|r| r.unwrap_err());
+        for err in issue_errs.into_iter().chain(verify_errs) {
+            let oe = err
+                .downcast_ref::<contract::OrcaError>()
+                .expect("typed refusal");
+            assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+            let text = format!("{err:#}");
+            assert!(!text.contains("grant") && !text.contains("admin"), "{text}");
+        }
+        let grant = exec::issue_promotion_grant(mesh.path(), true, OWN, TARGET, now).unwrap();
         assert!(verify(TARGET, RELAY, &grant, now));
         assert!(
             !verify(RELAY, TARGET, &grant, now),
@@ -5459,7 +5491,15 @@ mod handler_dispatch_tests {
         else {
             panic!("a self-relayed promotion must be refused");
         };
-        assert!(err.to_string().contains("its own promotion"), "got: {err}");
+        let oe = err
+            .downcast_ref::<contract::OrcaError>()
+            .expect("typed refusal");
+        assert_eq!(oe.kind, contract::ErrorKind::Forbidden);
+        let text = format!("{err:#}");
+        assert!(
+            !text.contains("promotion") && !text.contains("relay"),
+            "{text}"
+        );
     }
 
     #[serial_test::serial(env)]
