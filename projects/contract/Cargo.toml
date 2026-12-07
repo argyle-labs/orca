@@ -31,6 +31,8 @@ path = "src/lib.rs"
 default = ["full"]
 full = ["in-process"]
 in-process = ["dep:tokio", "utils/reactor", "utils/scrub_text"]
+# Test builds of dependent crates: lets a test provider's kind count as data.
+test-scope = []
 
 [dependencies]
 # Light core only (`utils::{encoding,route,scrub}` — the sole modules this crate uses).

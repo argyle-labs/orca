@@ -3517,10 +3517,13 @@ mod loader_tests {
             kind: TargetKind::Cli,
         };
         let target = deploy_target::target_by_triple(&id).expect("target is registered");
-        let outcome = target
-            .stop("ct-100", &deploy_target::Principal::Daemon)
-            .await
-            .expect("stop succeeds through the thunk");
+        let outcome = deploy_target::run(
+            &*target,
+            deploy_target::DeployCall::Stop("ct-100"),
+            &deploy_target::Principal::Daemon,
+        )
+        .await
+        .expect("stop succeeds through the thunk");
         assert_eq!(outcome.workload, "ct-100");
         assert_eq!(outcome.state.as_deref(), Some("stopped"));
 
@@ -3556,10 +3559,13 @@ mod loader_tests {
             kind: TargetKind::Cli,
         };
         let target = deploy_target::target_by_triple(&id).expect("target is registered");
-        let err = target
-            .stop("ct-1", &deploy_target::Principal::Daemon)
-            .await
-            .expect_err("stop fails through the thunk");
+        let err = deploy_target::run(
+            &*target,
+            deploy_target::DeployCall::Stop("ct-1"),
+            &deploy_target::Principal::Daemon,
+        )
+        .await
+        .expect_err("stop fails through the thunk");
         assert!(
             err.to_string().contains("node-offline"),
             "renders the invoke error: {err}"

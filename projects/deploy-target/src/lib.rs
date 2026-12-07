@@ -1538,31 +1538,52 @@ impl LifecycleWorkloadArg {
     }
 }
 
-/// The one core path to a target's `stop`/`restart`: authorize `principal`,
-/// call the target, and write the lifecycle audit record either way.
+/// A workload-changing call on a deploy target.
+#[derive(Debug, Clone, Copy)]
+pub enum DeployCall<'a> {
+    Launch(&'a WorkloadSpec),
+    Stop(&'a str),
+    Restart(&'a str),
+    Provision(&'a WorkloadSpec),
+    Destroy(&'a str),
+}
+
+impl DeployCall<'_> {
+    fn op(&self) -> LifecycleOp {
+        match self {
+            Self::Stop(_) => LifecycleOp::Stop,
+            Self::Restart(_) => LifecycleOp::Restart,
+            Self::Launch(_) => LifecycleOp::Other("deploy.launch".into()),
+            Self::Provision(_) => LifecycleOp::Other("deploy.provision".into()),
+            Self::Destroy(_) => LifecycleOp::Other("deploy.destroy".into()),
+        }
+    }
+
+    fn workload(&self) -> &str {
+        match self {
+            Self::Launch(spec) | Self::Provision(spec) => &spec.name,
+            Self::Stop(w) | Self::Restart(w) | Self::Destroy(w) => w,
+        }
+    }
+}
+
+/// The one core path to a target's launch/stop/restart/provision/destroy:
+/// authorize `principal`, call the target, and audit the call.
+#[allow(clippy::disallowed_methods)]
 pub async fn run(
     target: &dyn DeployTarget,
-    op: LifecycleOp,
-    workload: &str,
+    call: DeployCall<'_>,
     principal: &Principal,
 ) -> Result<DeployOutcome, DeployError> {
-    if !matches!(op, LifecycleOp::Stop | LifecycleOp::Restart) {
-        return Err(DeployError::Refused(Box::new(
-            contract::OrcaError::invalid(format!(
-                "{} is not a deploy-target lifecycle call",
-                op.verb()
-            )),
-        )));
-    }
     let runtime = format!("{:?}", target.runtime());
-    let stop = op == LifecycleOp::Stop;
-    let audit = container_lifecycle::begin(op, principal, &runtime, workload)
+    let audit = container_lifecycle::begin(call.op(), principal, &runtime, call.workload())
         .map_err(|e| DeployError::Refused(Box::new(e)))?;
-    #[allow(clippy::disallowed_methods)]
-    let out = if stop {
-        target.stop(workload, principal).await
-    } else {
-        target.restart(workload, principal).await
+    let out = match call {
+        DeployCall::Launch(spec) => target.launch(spec).await,
+        DeployCall::Stop(w) => target.stop(w, principal).await,
+        DeployCall::Restart(w) => target.restart(w, principal).await,
+        DeployCall::Provision(spec) => target.provision(spec).await,
+        DeployCall::Destroy(w) => target.destroy(w).await,
     };
     audit.finish(Outcome::of(&out));
     out
@@ -1885,10 +1906,19 @@ mod tests {
 
     #[test]
     fn run_refuses_a_non_admin_and_an_unknown_caller_before_the_target() {
+        let spec = WorkloadSpec {
+            name: "web".into(),
+            ..Default::default()
+        };
         for p in [caller("member"), Principal::Unknown] {
-            for op in [LifecycleOp::Stop, LifecycleOp::Restart] {
-                let Err(DeployError::Refused(e)) =
-                    futures_block(run(&FakeLifecycle, op, "web", &p))
+            for call in [
+                DeployCall::Launch(&spec),
+                DeployCall::Stop("web"),
+                DeployCall::Restart("web"),
+                DeployCall::Provision(&spec),
+                DeployCall::Destroy("web"),
+            ] {
+                let Err(DeployError::Refused(e)) = futures_block(run(&FakeLifecycle, call, &p))
                 else {
                     panic!("{p:?} must be refused");
                 };
@@ -1904,8 +1934,7 @@ mod tests {
     fn a_refusal_keeps_the_typed_kind_code_and_remediation() {
         let Err(DeployError::Refused(unsigned)) = futures_block(run(
             &FakeLifecycle,
-            LifecycleOp::Stop,
-            "web",
+            DeployCall::Stop("web"),
             &Principal::Unknown,
         )) else {
             panic!("refused");
@@ -1918,8 +1947,7 @@ mod tests {
         assert!(unsigned.remediation.is_some());
         let Err(DeployError::Refused(member)) = futures_block(run(
             &FakeLifecycle,
-            LifecycleOp::Stop,
-            "web",
+            DeployCall::Stop("web"),
             &caller("member"),
         )) else {
             panic!("refused");
@@ -1930,20 +1958,21 @@ mod tests {
     #[test]
     fn run_lets_an_admin_and_the_daemon_stop_and_carries_the_principal() {
         let admin = caller("admin");
-        let out = futures_block(run(&FakeLifecycle, LifecycleOp::Stop, "web", &admin))
+        let out = futures_block(run(&FakeLifecycle, DeployCall::Stop("web"), &admin))
             .expect("admin may stop");
         assert_eq!(out.detail, Some(format!("{admin:?}")));
         futures_block(run(
             &FakeLifecycle,
-            LifecycleOp::Restart,
-            "web",
+            DeployCall::Restart("web"),
             &Principal::Daemon,
         ))
         .expect("daemon may restart");
-        assert!(matches!(
-            futures_block(run(&FakeLifecycle, LifecycleOp::Unwedge, "web", &admin)),
-            Err(DeployError::Refused(_))
-        ));
+        let spec = WorkloadSpec {
+            name: "web".into(),
+            ..Default::default()
+        };
+        futures_block(run(&FakeLifecycle, DeployCall::Launch(&spec), &admin))
+            .expect("admin may launch");
     }
 
     #[test]
@@ -1969,15 +1998,13 @@ mod tests {
             tracing::callsite::rebuild_interest_cache();
             futures_block(run(
                 &FakeLifecycle,
-                LifecycleOp::Stop,
-                "web",
+                DeployCall::Stop("web"),
                 &caller("admin"),
             ))
             .expect("admin may stop");
             futures_block(run(
                 &FakeLifecycle,
-                LifecycleOp::Restart,
-                "web",
+                DeployCall::Restart("web"),
                 &caller("member"),
             ))
             .expect_err("a member is refused");

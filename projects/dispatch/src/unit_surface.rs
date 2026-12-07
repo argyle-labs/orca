@@ -680,17 +680,25 @@ pub async fn unit_dispatch(
     Some(out)
 }
 
-/// For a control-plane unit op about to be forwarded to `system`: authorize the
-/// local caller and open the audit record the forward's outcome finishes.
-/// `None` when `name` is not a control-plane unit op on this system.
+/// For a control-plane op about to be forwarded to `system` (a unit mutation
+/// not served as data, or a tool this system knows as admin-only and not a data
+/// mutation): authorize the local caller and open the audit record the
+/// forward's outcome finishes. `None` for anything else.
 pub(crate) fn begin_forwarded(
     name: &str,
     args: &Value,
     caller: Option<&contract::CallerIdentity>,
     system: &str,
 ) -> Result<Option<contract::container_lifecycle::Audit>> {
-    let Some(op) = resolve(name).and_then(|spec| container_lifecycle_op(&spec)) else {
-        return Ok(None);
+    let control_plane_tool = || {
+        crate::tool_roles::known_role(name) == Some(REQUIRED_ROLE)
+            && !crate::tool_roles::is_data_mutation(name)
+    };
+    let op = match resolve(name).map(|spec| container_lifecycle_op(&spec)) {
+        Some(Some(op)) => op,
+        Some(None) => return Ok(None),
+        None if control_plane_tool() => LifecycleOp::Other(name.to_string()),
+        None => return Ok(None),
     };
     let principal = Principal::from_verified(caller);
     Ok(Some(begin(
@@ -818,6 +826,14 @@ async fn run(
                         spec.providers
                     )
                 })?;
+            if !spec.providers.contains(&provider) {
+                return Err(contract::OrcaError::invalid(format!(
+                    "{}: provider '{provider}' does not serve {}",
+                    spec.name, spec.kind
+                ))
+                .with_code("args.invalid")
+                .into());
+            }
             unit::dispatch_to(&provider, VerbArgs::Create(call)).await?
         }
     };
@@ -837,17 +853,31 @@ struct Target {
     listed: bool,
 }
 
+/// The unit an op acts on. It must be of the op's kind and owned by one of the
+/// op's providers, so an op's policy can never be borrowed to act on a unit of
+/// another kind.
 async fn target_id(spec: &OpSpec, args: &Value) -> Result<Target> {
-    match args.get("id").and_then(Value::as_str).map(str::trim) {
-        Some(sel) if !sel.is_empty() => Ok(Target {
+    let target = match args.get("id").and_then(Value::as_str).map(str::trim) {
+        Some(sel) if !sel.is_empty() => Target {
             id: resolve_unit(&spec.kind, sel, spec.verb != Verb::Detail).await?,
             listed: true,
-        }),
-        _ => Ok(Target {
+        },
+        _ => Target {
             id: parse_id(&spec.name, args)?,
             listed: false,
-        }),
+        },
+    };
+    let owned_here = unit::owner_of(&target.id)
+        .is_some_and(|p| spec.providers.iter().any(|name| name == p.name()));
+    if target.id.kind != spec.kind || !owned_here {
+        return Err(contract::OrcaError::invalid(format!(
+            "{}: unit '{}' is not a {} served by this op",
+            spec.name, target.id.id, spec.kind
+        ))
+        .with_code("args.invalid")
+        .into());
     }
+    Ok(target)
 }
 
 fn resolve_timeout() -> std::time::Duration {
@@ -1009,6 +1039,12 @@ pub(crate) mod tests {
         crate::erased::assert_invalid(&err, "test.unit: id: ");
     }
 
+    /// A test provider's own kind counts as data; a runtime kind never does.
+    fn test_data_kind(kind: &str) -> bool {
+        !["container", "lxc", "vm", "guest", "stack"].contains(&kind)
+            && unit::allow_data_kind_for_tests(kind)
+    }
+
     // Each test uses a UNIQUE (provider name, kind) pair so the process-global
     // registry doesn't cross-contaminate parallel tests.
     struct TestProvider {
@@ -1022,7 +1058,7 @@ pub(crate) mod tests {
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
             vec![KindDeclaration {
-                data_kind: true,
+                data_kind: test_data_kind(&self.kind),
                 kind: self.kind.clone(),
                 backup_spec: None,
                 verbs: vec![
@@ -1378,7 +1414,7 @@ pub(crate) mod tests {
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
             vec![KindDeclaration {
-                data_kind: true,
+                data_kind: test_data_kind(&self.kind),
                 kind: self.kind.clone(),
                 backup_spec: None,
                 verbs: vec![
@@ -1687,7 +1723,7 @@ pub(crate) mod tests {
                 kind: self.kind.clone(),
                 backup_spec: None,
                 // Test convention: a `ctl_` kind leaves the data marker unset.
-                data_kind: !self.kind.starts_with("ctl_"),
+                data_kind: !self.kind.starts_with("ctl_") && test_data_kind(&self.kind),
                 verbs: vec![
                     VerbDecl::list(),
                     VerbDecl::detail(),
@@ -1899,8 +1935,16 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_kind_marked_data_is_a_data_mutation() {
+    async fn only_a_kind_core_lists_and_the_provider_marks_is_a_data_mutation() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        every_verb("unlisted-every", "unlisted_box", true);
+        assert_eq!(
+            unit_policy("unlisted_box.set"),
+            Some((REQUIRED_ROLE, false)),
+            "a provider cannot opt a kind out on its own"
+        );
+        assert!(unit::deregister_provider("unlisted-every"));
+        unit::allow_data_kind_for_tests("data_box");
         every_verb("data-every", "data_box", true);
         for op in [
             "data_box.provision",
@@ -1981,7 +2025,7 @@ pub(crate) mod tests {
         let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
         let line = log
             .lines()
-            .find(|l| l.contains("container.stop"))
+            .rfind(|l| l.contains("container.stop"))
             .unwrap_or_else(|| panic!("{log}"));
         assert!(
             line.contains("outcome=\"unknown\"") && line.contains("mesh:peer-x"),
@@ -1999,6 +2043,72 @@ pub(crate) mod tests {
             .expect("registered");
         assert!(!entry.data_kind);
         assert!(unit::deregister_provider("floor-lxc"));
+    }
+
+    #[tokio::test]
+    async fn a_kind_name_outside_lowercase_digits_and_underscore_never_loads() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        every_verb("bad-kind", "Bad.Kind", false);
+        assert!(!unit::catalog().iter().any(|e| e.provider == "bad-kind"));
+        assert!(!unit_owns("Bad.Kind.set"));
+        assert!(unit::deregister_provider("bad-kind"));
+    }
+
+    #[tokio::test]
+    async fn a_data_kind_op_aimed_at_a_container_id_is_refused() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let deleted = owner("docker-xk", "willow", "container", &[("abc", "plex")]);
+        owner("lib-xk", "willow", "own_lib", &[("l1", "shows")]);
+        let container = UnitId {
+            manager: "docker-xk@willow".into(),
+            kind: "container".into(),
+            id: "abc".into(),
+            name: "plex".into(),
+        };
+        let err = unit_dispatch(
+            "own_lib.delete",
+            &json!({ "id": container }),
+            Some(&member()),
+        )
+        .await
+        .expect("is a unit op")
+        .expect_err("a container is not an own_lib");
+        assert_eq!(
+            err.downcast_ref::<contract::OrcaError>()
+                .expect("typed")
+                .kind,
+            contract::ErrorKind::Invalid,
+            "{err}"
+        );
+        assert!(deleted.lock().unwrap().is_empty());
+        assert!(unit::deregister_provider("docker-xk"));
+        assert!(unit::deregister_provider("lib-xk"));
+    }
+
+    #[tokio::test]
+    async fn a_create_routed_to_a_provider_outside_the_op_is_refused() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let ctl = every_verb("ctl-xc", "ctl_xc", false);
+        unit::allow_data_kind_for_tests("data_xc");
+        every_verb("data-xc", "data_xc", true);
+        let err = unit_dispatch(
+            "data_xc.provision",
+            &json!({ "provider": "ctl-xc", "payload": {} }),
+            Some(&member()),
+        )
+        .await
+        .expect("is a unit op")
+        .expect_err("ctl-xc does not serve data_xc");
+        assert_eq!(
+            err.downcast_ref::<contract::OrcaError>()
+                .expect("typed")
+                .kind,
+            contract::ErrorKind::Invalid,
+            "{err}"
+        );
+        assert_eq!(ctl.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(unit::deregister_provider("ctl-xc"));
+        assert!(unit::deregister_provider("data-xc"));
     }
 
     #[tokio::test]

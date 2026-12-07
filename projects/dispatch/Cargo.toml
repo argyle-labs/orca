@@ -55,6 +55,7 @@ clap          = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 async-trait = { workspace = true }
 tracing-subscriber = { workspace = true }
+contract = { workspace = true, features = ["test-scope"] }
 
 [lints]
 workspace = true

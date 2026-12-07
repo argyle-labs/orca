@@ -335,6 +335,7 @@ domain example.com
                 provider: PROVIDER_NAME.to_string(),
                 repair_id: "dns-resolver-drift::loki".to_string(),
                 confirm: true,
+                caller: None,
             })
             .await;
         assert!(r.is_err(), "no repair path implemented yet");

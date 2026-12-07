@@ -999,20 +999,22 @@ mod tests {
         assert!(proxy.supports(DeployCapability::Launch));
 
         let spec = WorkloadSpec::new("web");
-        let launched =
-            crate::reactor::block_on(async { proxy.launch(&spec).await }).expect("launch");
+        let daemon = deploy_target::Principal::Daemon;
+        let launched = crate::reactor::block_on(async {
+            deploy_target::run(&*proxy, deploy_target::DeployCall::Launch(&spec), &daemon).await
+        })
+        .expect("launch");
         assert_eq!(launched.workload, "web");
         assert_eq!(launched.id.as_deref(), Some("42"));
         assert_eq!(launched.state.as_deref(), Some("running"));
 
-        let daemon = deploy_target::Principal::Daemon;
         let stopped = crate::reactor::block_on(async {
-            deploy_target::run(&*proxy, deploy_target::LifecycleOp::Stop, "web", &daemon).await
+            deploy_target::run(&*proxy, deploy_target::DeployCall::Stop("web"), &daemon).await
         })
         .expect("stop");
         assert_eq!(stopped.state.as_deref(), Some("stopped"));
         let restarted = crate::reactor::block_on(async {
-            deploy_target::run(&*proxy, deploy_target::LifecycleOp::Restart, "web", &daemon).await
+            deploy_target::run(&*proxy, deploy_target::DeployCall::Restart("web"), &daemon).await
         })
         .expect("restart");
         assert_eq!(restarted.state.as_deref(), Some("running"));
@@ -1155,8 +1157,15 @@ mod tests {
 
         // …and it reaches the launch path: the target consulted its own config.
         let spec = WorkloadSpec::new("ct");
-        let launched =
-            crate::reactor::block_on(async { proxy.launch(&spec).await }).expect("launch");
+        let launched = crate::reactor::block_on(async {
+            deploy_target::run(
+                &*proxy,
+                deploy_target::DeployCall::Launch(&spec),
+                &deploy_target::Principal::Daemon,
+            )
+            .await
+        })
+        .expect("launch");
         assert_eq!(launched.detail.as_deref(), Some("node=pve cores=4"));
 
         assert!(deploy_target::deregister_target(&id));

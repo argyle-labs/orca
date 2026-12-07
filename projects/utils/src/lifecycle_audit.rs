@@ -1,5 +1,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
+    /// Authorized and about to run; a later record carries the result.
+    Started,
     Ok,
     Failed,
     /// The call left this host and no answer came back: it may or may not
@@ -15,6 +17,7 @@ impl Outcome {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Started => "started",
             Self::Ok => "ok",
             Self::Failed => "failed",
             Self::Unknown => "unknown",

@@ -190,7 +190,13 @@ mod tests {
                     severity: Severity::Warn,
                     title: "A drifted".into(),
                     detail: "detail".into(),
-                    repair: None,
+                    repair: Some(contract::diagnostics::RepairSpec {
+                        id: "check-a".into(),
+                        description: "fix A".into(),
+                        automatic: true,
+                        privileged: false,
+                        delegate: None,
+                    }),
                 }])
             })
         }
@@ -242,7 +248,12 @@ mod tests {
         let r = diagnostics_dispatch(
             REPAIR_TOOL,
             &json!({ "provider": "dsurf-test", "repair_id": "check-a" }),
-            None,
+            Some(&contract::CallerIdentity {
+                user_id: "u_alice".into(),
+                username: "alice".into(),
+                role: "admin".into(),
+                can_mutate: false,
+            }),
         )
         .await
         .expect("is a diagnostics op")

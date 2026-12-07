@@ -142,13 +142,15 @@ pub fn begin(
     container: &str,
 ) -> Result<Audit, crate::OrcaError> {
     authorize(&op, principal, runtime, container)?;
-    Ok(Audit {
+    let audit = Audit {
         op,
         principal: principal.clone(),
         runtime: runtime.to_string(),
         container: container.to_string(),
         finished: false,
-    })
+    };
+    audit.write(Outcome::Started);
+    Ok(audit)
 }
 
 /// The audit record for one allowed call. Dropped unfinished (the caller's
@@ -301,15 +303,14 @@ mod tests {
                 .finish(Outcome::Ok);
         });
         let log = String::from_utf8(lines.lock().unwrap().clone()).unwrap();
-        let line = |c: &str| {
+        let outcomes = |c: &str| -> Vec<&str> {
             log.lines()
-                .find(|l| l.contains(&format!("container=\"{c}\"")))
-                .unwrap_or_else(|| panic!("no record for {c}: {log}"))
-                .to_string()
+                .filter(|l| l.contains(&format!("container=\"{c}\"")))
+                .filter_map(|l| l.split("outcome=\"").nth(1)?.split('"').next())
+                .collect()
         };
-        assert!(line("a").contains("outcome=\"unknown\""), "{log}");
-        assert!(line("b").contains("outcome=\"ok\""), "{log}");
-        assert_eq!(log.matches("container=\"b\"").count(), 1, "{log}");
+        assert_eq!(outcomes("a"), ["started", "unknown"], "{log}");
+        assert_eq!(outcomes("b"), ["started", "ok"], "{log}");
     }
 
     struct Writer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);

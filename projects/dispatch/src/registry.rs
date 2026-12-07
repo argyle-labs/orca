@@ -1480,6 +1480,14 @@ mod tests {
         let mut ctx = make_ctx();
         let exec: Arc<dyn contract::RemoteExec> = Arc::new(RosterExec);
         ctx.register_service(exec);
+        // A forwarded admin tool is authorized here before it leaves.
+        crate::init().unwrap();
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "u_op".into(),
+            username: "op".into(),
+            role: "admin".into(),
+            can_mutate: false,
+        }));
         ctx
     }
 
@@ -2405,7 +2413,7 @@ mod tests {
         assert_eq!(out["peer"], REMOTE_ID);
         assert_eq!(out["args"], json!({ "id": "a", "dryRun": true }));
         let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
-        let mut ctx = make_ctx();
+        let mut ctx = roster_ctx();
         ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
         forward_to_peer("peer-a", AWARE_PLUGIN_TOOL, json!({ "id": "a" }), &ctx)
             .await
@@ -2609,6 +2617,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_forwarded_admin_tool_is_authorized_here_before_it_leaves() {
+        crate::tool_roles::install_plugin_tools([(
+            "fwd_gate.reboot".to_string(),
+            crate::tool_roles::PluginToolPolicy::from_manifest(
+                "fwd_gate.reboot",
+                Some("admin"),
+                Some(false),
+                Some(false),
+            ),
+        )]);
+        let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
+        let mut ctx = make_ctx();
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "u_m".into(),
+            username: "mallory".into(),
+            role: "member".into(),
+            can_mutate: true,
+        }));
+        let err = forward_to_peer("peer-a", "fwd_gate.reboot", json!({}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(find_orca_error(&err).is_some(), "{err}");
+        assert!(remote.0.lock().unwrap().is_empty(), "never sent");
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "u_a".into(),
+            username: "alice".into(),
+            role: "admin".into(),
+            can_mutate: false,
+        }));
+        forward_to_peer("peer-a", "fwd_gate.reboot", json!({}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(remote.0.lock().unwrap().len(), 1);
+        crate::tool_roles::remove_plugin_tools(["fwd_gate.reboot"]);
+    }
+
+    #[tokio::test]
     async fn a_relayed_call_is_not_relayed_again() {
         let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
         let mut ctx = make_ctx();
@@ -2654,6 +2700,12 @@ mod tests {
         let mut ctx = make_ctx();
         ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
         ctx.set_peer(Some("peer-a".into()));
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "u_op".into(),
+            username: "op".into(),
+            role: "admin".into(),
+            can_mutate: false,
+        }));
         dispatch("ghost.tool", json!({ "id": "a" }), &ctx)
             .await
             .unwrap();

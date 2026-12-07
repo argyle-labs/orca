@@ -386,11 +386,12 @@ pub enum ServiceCreateOutput {
 #[orca_tool(domain = "service", verb = "create", tool_callable = true)]
 async fn service_create(
     args: ServiceCreateArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ServiceCreateOutput> {
     let action = args.action.ok_or_else(|| {
         anyhow::anyhow!("`action` is required for service.create (deploy|backup)")
     })?;
+    let principal = deploy_target::Principal::from_verified(ctx.verified_caller());
     let target = args.endpoint.service.clone();
     utils::invocation_scope::targeting("service", &target, async move {
         let backend = backend_for(&args.endpoint.service)?;
@@ -437,9 +438,16 @@ async fn service_create(
                 }
                 spec.validate_for_target(&target.data_roots())?;
                 let key = deploy_target::target_key(&target.id());
-                let mut launched =
-                    utils::invocation_scope::targeting("deploy_target", &key, target.launch(&spec))
-                        .await?;
+                let mut launched = utils::invocation_scope::targeting(
+                    "deploy_target",
+                    &key,
+                    deploy_target::run(
+                        target.as_ref(),
+                        deploy_target::DeployCall::Launch(&spec),
+                        &principal,
+                    ),
+                )
+                .await?;
                 if let Some(warning) = unverified {
                     tracing::warn!(host = target.host(), "{warning}");
                     launched.detail = Some(with_warning(launched.detail.take(), &warning));

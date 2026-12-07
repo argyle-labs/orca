@@ -405,6 +405,7 @@ mod tests {
                 provider: PROVIDER_NAME.to_string(),
                 repair_id: "fs-filling-fast".to_string(),
                 confirm: true,
+                caller: None,
             })
             .await;
         assert!(r.is_err(), "must not claim to have reclaimed space");

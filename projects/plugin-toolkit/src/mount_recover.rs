@@ -211,18 +211,33 @@ pub trait ContainerRuntime: Send + Sync {
     }
 }
 
-/// Authorize `op` for `principal`, run `act`, and audit it. A refused call never
-/// runs `act`.
-async fn gated<T>(
+/// What a sweep does to one consumer.
+enum Act<'a> {
+    Restart(&'a dyn ContainerRuntime),
+    Start(&'a dyn ContainerRuntime),
+    PctStart,
+}
+
+/// The only place the sweep restarts or starts a consumer: authorize it for
+/// `principal`, run it, and audit it. A refused call never runs.
+#[allow(clippy::disallowed_methods)]
+async fn gated(
     principal: &Principal,
-    op: LifecycleOp,
     runtime: &str,
     container: &str,
-    act: impl std::future::Future<Output = Result<T, RecoverError>>,
-) -> Result<T, RecoverError> {
+    act: Act<'_>,
+) -> Result<(), RecoverError> {
+    let op = match act {
+        Act::Restart(_) => LifecycleOp::Restart,
+        Act::Start(_) | Act::PctStart => LifecycleOp::Start,
+    };
     let audit = begin(op, principal, runtime, container)
         .map_err(|e| RecoverError::Refused(e.to_string()))?;
-    let out = act.await;
+    let out = match act {
+        Act::Restart(rt) => rt.restart(container).await,
+        Act::Start(rt) => rt.start(container).await,
+        Act::PctStart => pct_start(container).await,
+    };
     audit.finish(if out.is_ok() {
         Outcome::Ok
     } else {
@@ -326,10 +341,9 @@ where
                 }
                 let restarted = gated(
                     principal,
-                    LifecycleOp::Restart,
                     runtime.name(),
                     &bind.container_id,
-                    runtime.restart(&bind.container_id),
+                    Act::Restart(runtime),
                 )
                 .await;
                 if let Err(e @ RecoverError::Refused(_)) = &restarted {
@@ -771,14 +785,7 @@ async fn restore_stopped(
             keep.push(e);
             continue;
         }
-        let started = gated(
-            principal,
-            LifecycleOp::Start,
-            rt.name(),
-            &e.container_id,
-            rt.start(&e.container_id),
-        )
-        .await;
+        let started = gated(principal, rt.name(), &e.container_id, Act::Start(rt)).await;
         match started {
             Ok(()) => result
                 .recovered
@@ -1131,15 +1138,9 @@ impl ContainerRuntime for PctCli {
             if !binds.iter().any(|b| host_healthy(&b.host_source)) {
                 continue;
             }
-            let ok = gated(
-                principal,
-                LifecycleOp::Start,
-                self.name(),
-                &g.vmid,
-                pct_start(&g.vmid),
-            )
-            .await
-            .is_ok();
+            let ok = gated(principal, self.name(), &g.vmid, Act::PctStart)
+                .await
+                .is_ok();
             if ok {
                 started.push(g.name.clone());
             }
@@ -1229,6 +1230,8 @@ fn parse_pct_config_binds(
 }
 
 #[cfg(test)]
+// The runtime implementations themselves are under test here.
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 

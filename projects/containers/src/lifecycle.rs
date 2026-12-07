@@ -247,6 +247,9 @@ pub(crate) mod tests {
             .lines()
             .filter(|l| l.contains("container lifecycle"))
             .count();
-        assert_eq!(records, 1, "{log}");
+        assert_eq!(
+            records, 2,
+            "one started and one ok record, nothing forged: {log}"
+        );
     }
 }

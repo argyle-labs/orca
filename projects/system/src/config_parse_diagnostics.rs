@@ -227,6 +227,7 @@ mod tests {
                 provider: PROVIDER_NAME.to_string(),
                 repair_id: "dotnet-config-load:/etc/a.xml".to_string(),
                 confirm: true,
+                caller: None,
             })
             .await;
         assert!(

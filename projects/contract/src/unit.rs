@@ -704,16 +704,55 @@ pub struct KindDeclaration {
     /// backup-target layer. See [`crate::backup::BackupSpec`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_spec: Option<crate::backup::BackupSpec>,
-    /// Mutations on this kind's units change data, not running workloads, so
-    /// core treats them as data mutations instead of control-plane actions.
-    /// Unset (the default) is control plane: every create/update/upsert/delete
-    /// is admin-only, gated and audited. Ignored for [`CONTROL_PLANE_KINDS`].
+    /// The provider asks core to treat mutations on this kind as data
+    /// mutations instead of control-plane actions. Honoured only for a kind
+    /// core lists in [`DATA_KINDS`]; anything else is control plane: every
+    /// create/update/upsert/delete is admin-only, gated and audited.
     #[serde(default)]
     pub data_kind: bool,
 }
 
-/// Kinds that are control plane no matter how a provider declares them.
-pub const CONTROL_PLANE_KINDS: &[&str] = &["container", "lxc", "vm", "guest", "stack"];
+/// The only kinds whose mutations may be data mutations. Core owns this list;
+/// a provider cannot widen it.
+pub const DATA_KINDS: &[&str] = &[
+    "tv_show", "season", "episode", "movie", "book", "author", "series", "issue", "comic", "album",
+    "artist", "track", "playlist",
+];
+
+#[cfg(any(test, feature = "test-scope"))]
+static TEST_DATA_KINDS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Test builds only: treat `kind` as if core listed it in [`DATA_KINDS`].
+#[cfg(any(test, feature = "test-scope"))]
+pub fn allow_data_kind_for_tests(kind: &str) -> bool {
+    let mut kinds = TEST_DATA_KINDS.write().unwrap_or_else(|e| e.into_inner());
+    if !kinds.iter().any(|k| k == kind) {
+        kinds.push(kind.to_string());
+    }
+    true
+}
+
+fn core_lists_as_data(kind: &str) -> bool {
+    #[cfg(any(test, feature = "test-scope"))]
+    if TEST_DATA_KINDS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|k| k == kind)
+    {
+        return true;
+    }
+    DATA_KINDS.contains(&kind)
+}
+
+/// A kind name is `[a-z0-9_]+`, so it can never smuggle a dot or a path into
+/// an op name.
+pub fn is_valid_kind_name(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
 
 impl KindDeclaration {
     /// A kind declaring `verbs` and no backup spec. Use [`Self::with_backup_spec`]
@@ -736,7 +775,7 @@ impl KindDeclaration {
 
     /// Whether core treats this kind's mutations as data mutations.
     pub fn is_data_kind(&self) -> bool {
-        self.data_kind && !CONTROL_PLANE_KINDS.contains(&self.kind.as_str())
+        self.data_kind && core_lists_as_data(&self.kind)
     }
 
     /// Declare this kind's minimal state.
@@ -833,8 +872,7 @@ pub struct CatalogEntry {
     pub kind: String,
     /// Every verb this provider implements for this kind, with typed schemas.
     pub verbs: Vec<VerbDecl>,
-    /// [`KindDeclaration::is_data_kind`]: false for [`CONTROL_PLANE_KINDS`]
-    /// whatever the provider declared.
+    /// [`KindDeclaration::is_data_kind`]: false unless core lists the kind.
     pub data_kind: bool,
 }
 
@@ -845,6 +883,10 @@ pub fn catalog() -> Vec<CatalogEntry> {
     for p in providers() {
         let provider = p.name().to_string();
         for decl in p.declarations() {
+            if !is_valid_kind_name(&decl.kind) {
+                tracing::warn!(provider = %provider, kind = ?decl.kind, "unit catalog: invalid kind name skipped");
+                continue;
+            }
             out.push(CatalogEntry {
                 provider: provider.clone(),
                 data_kind: decl.is_data_kind(),
@@ -854,13 +896,6 @@ pub fn catalog() -> Vec<CatalogEntry> {
         }
     }
     out
-}
-
-/// True only when `kind` is declared and every provider of it marks it data
-/// (see [`KindDeclaration::data_kind`]). Fails closed: unknown is control plane.
-pub fn kind_is_data(kind: &str) -> bool {
-    let mut entries = catalog().into_iter().filter(|e| e.kind == kind).peekable();
-    entries.peek().is_some() && entries.all(|e| e.data_kind)
 }
 
 /// Providers that declare a given kind. Empty when nothing exposes it.

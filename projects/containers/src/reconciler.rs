@@ -4654,7 +4654,7 @@ mod tests {
         });
         let line = log
             .lines()
-            .find(|l| l.contains("container.unwedge"))
+            .rfind(|l| l.contains("container.unwedge"))
             .unwrap_or_else(|| panic!("{log}"));
         assert!(line.contains("outcome=\"refused\""), "{line}");
     }

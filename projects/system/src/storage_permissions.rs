@@ -271,6 +271,7 @@ mod tests {
             provider: PROVIDER.to_string(),
             repair_id: "write-denied:/mnt/data/photos".to_string(),
             confirm: true,
+            caller: None,
         });
         assert!(!out.ok, "the provider itself performs no privileged action");
         assert_eq!(out.id, "write-denied:/mnt/data/photos");

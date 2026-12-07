@@ -30,5 +30,8 @@ disallowed-methods = [
     { path = "container_runtime::dispatch_op", reason = "plugin-side wire decoder: core never calls it" },
     { path = "deploy_target::DeployTarget::stop", reason = "ungated: go through deploy_target::run" },
     { path = "deploy_target::DeployTarget::restart", reason = "ungated: go through deploy_target::run" },
+    { path = "deploy_target::DeployTarget::launch", reason = "ungated: go through deploy_target::run" },
+    { path = "deploy_target::DeployTarget::provision", reason = "ungated: go through deploy_target::run" },
+    { path = "deploy_target::DeployTarget::destroy", reason = "ungated: go through deploy_target::run" },
     { path = "deploy_target::dispatch_op", reason = "plugin-side wire decoder: core never calls it" },
 ]

@@ -138,6 +138,11 @@ pub struct RepairArgs {
     /// pending action instead of executing.
     #[serde(default)]
     pub confirm: bool,
+    /// The verified caller the repair runs as. Set by core from the request,
+    /// never read from the wire.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub caller: Option<crate::CallerIdentity>,
 }
 
 // ── Provider registry ───────────────────────────────────────────────────────
@@ -245,22 +250,29 @@ pub async fn find_repair_spec(provider: &str, repair_id: &str) -> Option<RepairS
 /// 3. **Re-diagnose** — the provider is re-diagnosed; `ok` reflects whether the
 ///    finding cleared.
 ///
-/// The delegated action runs as `caller`. Unless its kind is marked data, it is
-/// a control-plane action: authorized and audited by the container lifecycle
-/// gate exactly as the same call on the unit surface would be.
+/// Only a repair a current finding offers runs, as `caller`. An in-place
+/// repair is a control-plane action. A delegated one is too, unless the
+/// provider that owns the unit declares its kind and core treats that
+/// declaration as data. Either way the lifecycle gate authorizes and audits it.
 pub async fn repair(
-    args: RepairArgs,
+    mut args: RepairArgs,
     caller: Option<&crate::CallerIdentity>,
 ) -> Result<RepairOutcome> {
     let provider = providers()
         .into_iter()
         .find(|p| p.name() == args.provider)
         .ok_or_else(|| anyhow::anyhow!("no diagnostics provider named '{}'", args.provider))?;
+    let principal = crate::container_lifecycle::Principal::from_verified(caller);
+    args.caller = caller.cloned();
 
-    // Resolve the spec to see whether this repair delegates to a unit action.
-    if let Some(spec) = find_repair_spec(&args.provider, &args.repair_id).await
-        && let Some(delegate) = spec.delegate
-    {
+    let Some(spec) = find_repair_spec(&args.provider, &args.repair_id).await else {
+        return Err(crate::OrcaError::not_found(format!(
+            "no current finding from '{}' offers repair '{}'",
+            args.provider, args.repair_id
+        ))
+        .into());
+    };
+    if let Some(delegate) = spec.delegate {
         // Confirm gate: a non-automatic delegated repair must be explicitly
         // confirmed. Return the plan rather than executing.
         if !spec.automatic && !args.confirm {
@@ -276,7 +288,21 @@ pub async fn repair(
             });
         }
 
-        let audit = if crate::unit::kind_is_data(&delegate.unit.kind) {
+        let owner_declares_data = crate::unit::owner_of(&delegate.unit)
+            .and_then(|owner| {
+                owner
+                    .declarations()
+                    .into_iter()
+                    .find(|d| d.kind == delegate.unit.kind)
+            })
+            .map(|d| d.is_data_kind())
+            .ok_or_else(|| {
+                crate::OrcaError::invalid(format!(
+                    "repair '{}': no provider owning unit '{}' declares kind '{}'",
+                    args.repair_id, delegate.unit.name, delegate.unit.kind
+                ))
+            })?;
+        let audit = if owner_declares_data {
             None
         } else {
             let op = crate::container_lifecycle::LifecycleOp::for_unit_op(
@@ -285,7 +311,7 @@ pub async fn repair(
             );
             Some(crate::container_lifecycle::begin(
                 op,
-                &crate::container_lifecycle::Principal::from_verified(caller),
+                &principal,
                 &delegate.unit.manager,
                 &delegate.unit.name,
             )?)
@@ -328,8 +354,15 @@ pub async fn repair(
         });
     }
 
-    // No delegate — the provider repairs it in place.
-    provider.repair(args).await
+    let audit = crate::container_lifecycle::begin(
+        crate::container_lifecycle::LifecycleOp::Other("diagnostics.repair".into()),
+        &principal,
+        &args.provider,
+        &args.repair_id,
+    )?;
+    let out = provider.repair(args).await;
+    audit.finish(crate::container_lifecycle::Outcome::of(&out));
+    out
 }
 
 /// A short human summary of a unit [`crate::unit::VerbOutcome`] for a repair
@@ -665,6 +698,7 @@ mod tests {
                     provider: "diag-gate".into(),
                     repair_id: "grow-ram".into(),
                     confirm: false,
+                    caller: None,
                 },
                 Some(&admin()),
             )
@@ -701,6 +735,7 @@ mod tests {
                     provider: "diag-run".into(),
                     repair_id: "grow-ram".into(),
                     confirm: true,
+                    caller: None,
                 },
                 Some(&admin()),
             )
@@ -760,6 +795,7 @@ mod tests {
                         provider: "diag-deny".into(),
                         repair_id: "grow-ram".into(),
                         confirm: true,
+                        caller: None,
                     },
                     caller,
                 )
@@ -770,6 +806,82 @@ mod tests {
             assert!(seen.lock().unwrap().is_empty());
             assert!(deregister_provider("diag-deny"));
             assert!(crate::unit::deregister_provider("unit-deny"));
+        }
+
+        /// Offers one in-place repair, `enable::101`, and records who ran what.
+        struct InPlace {
+            ran: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl DiagnosticsProvider for InPlace {
+            fn name(&self) -> &str {
+                "diag-inplace"
+            }
+            fn diagnose(&self, _a: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
+                Box::pin(async {
+                    Ok(vec![Finding {
+                        id: "disabled".into(),
+                        provider: "diag-inplace".into(),
+                        severity: Severity::Warn,
+                        title: "guest 101 disabled".into(),
+                        detail: String::new(),
+                        repair: Some(RepairSpec {
+                            id: "enable::101".into(),
+                            description: "enable guest 101".into(),
+                            automatic: false,
+                            privileged: true,
+                            delegate: None,
+                        }),
+                    }])
+                })
+            }
+            fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+                self.ran.lock().unwrap().push(format!(
+                    "{}@{}",
+                    args.repair_id,
+                    args.caller.map_or("-".into(), |c| c.username)
+                ));
+                Box::pin(async move {
+                    Ok(RepairOutcome {
+                        id: args.repair_id,
+                        provider: "diag-inplace".into(),
+                        ok: true,
+                        message: String::new(),
+                    })
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn an_in_place_repair_runs_only_for_a_current_finding_and_an_admin() {
+            let ran = Arc::new(Mutex::new(Vec::new()));
+            register_provider(Arc::new(InPlace { ran: ran.clone() }));
+            let args = |id: &str| RepairArgs {
+                provider: "diag-inplace".into(),
+                repair_id: id.into(),
+                confirm: true,
+                caller: None,
+            };
+            let member = crate::CallerIdentity {
+                role: "member".into(),
+                ..admin()
+            };
+            let arbitrary = repair(args("enable::999"), Some(&member))
+                .await
+                .unwrap_err();
+            assert!(!arbitrary.to_string().contains("admin"), "{arbitrary}");
+            assert!(repair(args("enable::999"), Some(&admin())).await.is_err());
+            let refused = repair(args("enable::101"), Some(&member))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refused.downcast_ref::<crate::OrcaError>().map(|e| e.kind),
+                Some(crate::ErrorKind::Forbidden)
+            );
+            assert!(ran.lock().unwrap().is_empty());
+            repair(args("enable::101"), Some(&admin())).await.unwrap();
+            assert_eq!(*ran.lock().unwrap(), vec!["enable::101@alice".to_string()]);
+            assert!(deregister_provider("diag-inplace"));
         }
     }
 }

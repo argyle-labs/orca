@@ -56,8 +56,10 @@ impl std::fmt::Display for PeerAnswered {
 
 impl std::error::Error for PeerAnswered {}
 
-/// What a forwarded call's result says about whether it ran: a peer's answer is
-/// `Refused` (forbidden) or `Failed`; a transport error is `Unknown`.
+/// What a forwarded call's result proves about whether it ran. Only a peer's
+/// answer of a kind raised before acting proves it did not: `Refused` for
+/// Forbidden/Unauthorized, `Failed` for Invalid/NotFound. Anything else,
+/// including every transport error, is `Unknown`.
 pub fn forwarded_outcome<T>(result: &Result<T>) -> crate::container_lifecycle::Outcome {
     use crate::container_lifecycle::Outcome;
     let Err(e) = result else {
@@ -68,7 +70,8 @@ pub fn forwarded_outcome<T>(result: &Result<T>) -> crate::container_lifecycle::O
     }
     match e.downcast_ref::<crate::OrcaError>().map(|oe| oe.kind) {
         Some(crate::ErrorKind::Forbidden | crate::ErrorKind::Unauthorized) => Outcome::Refused,
-        _ => Outcome::Failed,
+        Some(crate::ErrorKind::Invalid | crate::ErrorKind::NotFound) => Outcome::Failed,
+        _ => Outcome::Unknown,
     }
 }
 
@@ -169,6 +172,11 @@ mod tests {
         assert_eq!(
             forwarded_outcome(&answered(crate::OrcaError::invalid("bad"))),
             Outcome::Failed
+        );
+        assert_eq!(
+            forwarded_outcome(&answered(crate::OrcaError::internal("half done"))),
+            Outcome::Unknown,
+            "a peer's internal error may come after it acted"
         );
         let transport: Result<()> = Err(anyhow::anyhow!("connection reset"));
         assert_eq!(forwarded_outcome(&transport), Outcome::Unknown);

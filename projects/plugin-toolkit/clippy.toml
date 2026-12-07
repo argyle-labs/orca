@@ -13,4 +13,18 @@ disallowed-methods = [
     { path = "secrets::grant", reason = "grants are core/operator only" },
     { path = "secrets::revoke", reason = "grants are core/operator only" },
     { path = "db::settings::secret_get", reason = "unscoped: plugin-facing code must go through secrets::exec_secret_op_pooled with a Principal" },
+    # Lifecycle calls, as in the workspace clippy.toml; the plugin-side
+    # dispatch_op decoders stay callable here.
+    { path = "container_runtime::RuntimeAdapter::start", reason = "ungated: go through containers::lifecycle::run" },
+    { path = "container_runtime::RuntimeAdapter::stop", reason = "ungated: go through containers::lifecycle::run" },
+    { path = "container_runtime::RuntimeAdapter::restart", reason = "ungated: go through containers::lifecycle::run" },
+    { path = "container_runtime::WedgeRecoverer::attempt_unwedge", reason = "ungated: go through containers::wedge::attempt_unwedge" },
+    { path = "deploy_target::DeployTarget::stop", reason = "ungated: go through deploy_target::run" },
+    { path = "deploy_target::DeployTarget::restart", reason = "ungated: go through deploy_target::run" },
+    { path = "deploy_target::DeployTarget::launch", reason = "ungated: go through deploy_target::run" },
+    { path = "deploy_target::DeployTarget::provision", reason = "ungated: go through deploy_target::run" },
+    { path = "deploy_target::DeployTarget::destroy", reason = "ungated: go through deploy_target::run" },
+    { path = "plugin_toolkit::mount_recover::ContainerRuntime::start", reason = "ungated: go through mount_recover's gated lifecycle call" },
+    { path = "plugin_toolkit::mount_recover::ContainerRuntime::restart", reason = "ungated: go through mount_recover's gated lifecycle call" },
+    { path = "plugin_toolkit::mount_recover::pct_start", reason = "ungated: go through mount_recover's gated lifecycle call" },
 ]
