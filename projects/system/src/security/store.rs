@@ -5,7 +5,9 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail};
 use contract::paging::{Page, PageParams};
-use contract::security::{ScanReport, ScanRequest, ScannedFinding, Severity, scanners};
+use contract::security::{
+    ScanReport, ScanRequest, ScannedFinding, Severity, resolve_scanners, scanners,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::id::Id;
@@ -246,13 +248,24 @@ impl FindingsStore {
         });
     }
 
-    pub fn list(&self, q: &ListQuery) -> Page<Finding> {
+    pub fn list(&self, q: &ListQuery) -> Result<Page<Finding>> {
+        let selected = match q.scanner.as_deref() {
+            Some(query) => Some(resolve_scanners(
+                self.findings.iter().map(|f| f.scanner.as_str()),
+                query,
+            )?),
+            None => None,
+        };
         let mut rows: Vec<Finding> = self
             .findings
             .iter()
             .filter(|f| q.include_resolved || f.resolved_ms.is_none())
             .filter(|f| q.unit_id.as_ref().is_none_or(|u| &f.unit_id == u))
-            .filter(|f| q.scanner.as_deref().is_none_or(|s| f.scanner == s))
+            .filter(|f| {
+                selected
+                    .as_ref()
+                    .is_none_or(|s| s.contains(&f.scanner.as_str()))
+            })
             .filter(|f| q.min_severity.is_none_or(|m| f.finding.severity >= m))
             .cloned()
             .collect();
@@ -262,7 +275,7 @@ impl FindingsStore {
                 .cmp(&a.finding.severity)
                 .then_with(|| b.last_seen_ms.cmp(&a.last_seen_ms))
         });
-        Page::from_slice(rows, &q.page)
+        Ok(Page::from_slice(rows, &q.page))
     }
 
     pub fn detail(&self, q: &DetailQuery) -> Option<&Finding> {
@@ -344,10 +357,18 @@ pub async fn scan_into(
     scanner: Option<&str>,
     retention: Retention,
 ) -> Result<ScanSummary> {
-    let selected: Vec<_> = scanners()
-        .into_iter()
-        .filter(|s| scanner.is_none_or(|n| s.name() == n))
-        .collect();
+    let registered = scanners();
+    let selected: Vec<_> = match scanner {
+        Some(query) => {
+            let names = resolve_scanners(registered.iter().map(|s| s.name()), query)?;
+            registered
+                .iter()
+                .filter(|s| names.contains(&s.name()))
+                .cloned()
+                .collect()
+        }
+        None => registered.clone(),
+    };
     if selected.is_empty() {
         match scanner {
             Some(n) => bail!("no security scanner named '{n}'"),
@@ -607,7 +628,7 @@ mod tests {
             30,
         );
         assert_eq!(c, counts(0, 1, 1, 0));
-        let open = s.list(&ListQuery::default()).items;
+        let open = s.list(&ListQuery::default()).unwrap().items;
         assert_eq!(open.len(), 3);
 
         let c = merge(
@@ -677,6 +698,7 @@ mod tests {
         assert_eq!(c.resolved, 2);
         let open: Vec<_> = s
             .list(&ListQuery::default())
+            .unwrap()
             .items
             .into_iter()
             .map(|f| f.finding.id)
@@ -728,10 +750,12 @@ mod tests {
             ),
             1,
         );
-        let page = s.list(&ListQuery {
-            min_severity: Some(Severity::Medium),
-            ..Default::default()
-        });
+        let page = s
+            .list(&ListQuery {
+                min_severity: Some(Severity::Medium),
+                ..Default::default()
+            })
+            .unwrap();
         let ids: Vec<_> = page.items.iter().map(|f| f.finding.id.as_str()).collect();
         assert_eq!(ids, ["crit", "med"]);
         assert!(
@@ -739,9 +763,33 @@ mod tests {
                 unit_id: Some(u(9)),
                 ..Default::default()
             })
+            .unwrap()
             .items
             .is_empty()
         );
+    }
+
+    #[test]
+    fn list_refuses_a_plugin_id_shadowing_a_bare_scanner_name() {
+        let mut s = FindingsStore::default();
+        for scanner in ["security/image", "image/x"] {
+            merge(
+                &mut s,
+                1,
+                scanner,
+                report(vec![sf("CVE-1", None, Severity::High)], true),
+                1,
+            );
+        }
+        let q = |scanner: &str| ListQuery {
+            scanner: Some(scanner.into()),
+            ..Default::default()
+        };
+        let err = s.list(&q("image")).unwrap_err().to_string();
+        assert!(err.contains("ambiguous"), "{err}");
+        let page = s.list(&q("security/image")).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].scanner, "security/image");
     }
 
     #[test]
@@ -759,7 +807,7 @@ mod tests {
         .unwrap();
         let loaded = FindingsStore::load(&path).unwrap();
         assert_eq!(loaded.findings().len(), 1);
-        assert_eq!(loaded.list(&ListQuery::default()).items.len(), 1);
+        assert_eq!(loaded.list(&ListQuery::default()).unwrap().items.len(), 1);
     }
 
     #[test]
@@ -842,19 +890,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scan_selects_namespaced_scanners_by_bare_or_plugin_name() {
+        for name in ["sec-ns/image", "sec-ns/os-pkg"] {
+            register_scanner(Arc::new(FakeScanner { name, fail: false }));
+        }
+        let (_dir, path) = temp_store();
+        let unit = u(4);
+
+        let bare = scan_into(&path, M, &unit, Some("os-pkg"), Retention::default())
+            .await
+            .unwrap();
+        let picked: Vec<_> = bare.scanners.iter().map(|o| o.scanner.as_str()).collect();
+        assert!(picked.contains(&"sec-ns/os-pkg") && !picked.contains(&"sec-ns/image"));
+
+        let plugin = scan_into(&path, M, &unit, Some("sec-ns"), Retention::default())
+            .await
+            .unwrap();
+        assert_eq!(plugin.scanners.len(), 2);
+
+        let store = FindingsStore::load(&path).unwrap();
+        let q = ListQuery {
+            scanner: Some("image".into()),
+            ..Default::default()
+        };
+        let page = store.list(&q).unwrap();
+        assert!(!page.items.is_empty());
+        assert!(page.items.iter().all(|f| f.scanner == "sec-ns/image"));
+
+        for name in ["sec-ns/image", "sec-ns/os-pkg"] {
+            deregister_scanner(name);
+        }
+    }
+
+    #[tokio::test]
     async fn scan_dispatches_to_registered_scanners_and_isolates_failures() {
         register_scanner(Arc::new(FakeScanner {
-            name: "sec-store-ok",
+            name: "sec-store/ok",
             fail: false,
         }));
         register_scanner(Arc::new(FakeScanner {
-            name: "sec-store-bad",
+            name: "sec-store/bad",
             fail: true,
         }));
         let (_dir, path) = temp_store();
         let unit = u(3);
 
-        let one = scan_into(&path, M, &unit, Some("sec-store-ok"), Retention::default())
+        let one = scan_into(&path, M, &unit, Some("sec-store/ok"), Retention::default())
             .await
             .unwrap();
         assert_eq!(one.scanners.len(), 1);
@@ -867,12 +948,12 @@ mod tests {
         let ok = all
             .scanners
             .iter()
-            .find(|o| o.scanner == "sec-store-ok")
+            .find(|o| o.scanner == "sec-store/ok")
             .unwrap();
         let bad = all
             .scanners
             .iter()
-            .find(|o| o.scanner == "sec-store-bad")
+            .find(|o| o.scanner == "sec-store/bad")
             .unwrap();
         assert!(ok.ok && ok.counts.updated == 1);
         assert!(!bad.ok);
@@ -883,13 +964,13 @@ mod tests {
             stored
                 .findings()
                 .iter()
-                .all(|f| f.scanner != "sec-store-bad")
+                .all(|f| f.scanner != "sec-store/bad")
         );
         assert!(
             stored
                 .findings()
                 .iter()
-                .any(|f| f.scanner == "sec-store-ok" && f.unit_id == unit)
+                .any(|f| f.scanner == "sec-store/ok" && f.unit_id == unit)
         );
 
         assert!(
@@ -897,7 +978,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(deregister_scanner("sec-store-ok"));
-        assert!(deregister_scanner("sec-store-bad"));
+        assert!(deregister_scanner("sec-store/ok"));
+        assert!(deregister_scanner("sec-store/bad"));
     }
 }

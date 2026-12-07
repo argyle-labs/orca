@@ -1029,10 +1029,10 @@ pub(crate) fn issue_promotion_grant(
     now: i64,
 ) -> Result<crate::mesh::PromotionGrant> {
     if !issuer_secure || !utils::pki::has_mesh_ca_key(pki) {
-        anyhow::bail!("only a secure member holding the mesh CA key can promote a member");
+        return Err(promotion_refused("issuer not secure or lacks CA key"));
     }
     if target == own_id {
-        anyhow::bail!("a member cannot promote itself to secure");
+        return Err(promotion_refused("self-promotion"));
     }
     let mut grant = crate::mesh::PromotionGrant {
         signature: String::new(),
@@ -1044,6 +1044,10 @@ pub(crate) fn issue_promotion_grant(
     Ok(grant)
 }
 
+pub(crate) fn promotion_refused(detail: &str) -> anyhow::Error {
+    contract::OrcaError::forbidden(utils::refusal::deny("mesh.promote", detail)).into()
+}
+
 pub(crate) fn verify_promotion_grant<'a>(
     pki: &std::path::Path,
     own_id: &str,
@@ -1052,32 +1056,29 @@ pub(crate) fn verify_promotion_grant<'a>(
     now: i64,
 ) -> Result<&'a crate::mesh::PromotionGrant> {
     let Some(relaying_peer) = relaying_peer else {
-        anyhow::bail!("promotion to secure refused: a grant must be relayed by the secure member");
+        return Err(promotion_refused("not relayed by a secure member"));
     };
     if relaying_peer == own_id {
-        anyhow::bail!("promotion to secure refused: a member cannot relay its own promotion");
+        return Err(promotion_refused("relayed by the member itself"));
     }
     let Some(grant) = grant else {
-        anyhow::bail!(
-            "a member cannot promote itself to secure; a secure member must run \
-             `orca system mesh tier update --action promote --id <this-member>`"
-        );
+        return Err(promotion_refused("no promotion credential"));
     };
     if grant.issued_at > now + PROMOTION_CLOCK_SKEW_SECS
         || grant.expires_at <= now
         || grant.expires_at != grant.issued_at + PROMOTION_GRANT_TTL_SECS
         || grant.nonce.is_empty()
     {
-        anyhow::bail!("promotion to secure refused: the grant is expired or not yet valid");
+        return Err(promotion_refused("expired or not yet valid"));
     }
     let ca_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(pki))
-        .context("promotion to secure refused: this member has no mesh CA cert")?;
+        .map_err(|_| promotion_refused("no mesh CA cert on this member"))?;
     utils::pki::verify_mesh_ca_signature(
         &ca_pem,
         &promotion_message(own_id, grant),
         &grant.signature,
     )
-    .context("promotion to secure refused: the grant is not signed by the mesh CA")?;
+    .map_err(|_| promotion_refused("signature not from the mesh CA"))?;
     Ok(grant)
 }
 

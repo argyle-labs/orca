@@ -162,7 +162,7 @@ async fn security_findings_list(
             cursor: args.cursor,
         },
     };
-    Ok(store::FindingsStore::load(&store::store_path()?)?.list(&query))
+    store::FindingsStore::load(&store::store_path()?)?.list(&query)
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
