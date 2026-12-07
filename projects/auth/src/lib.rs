@@ -3,6 +3,7 @@
 
 pub mod api_tokens;
 pub mod auth;
+pub mod invites;
 pub mod oauth;
 pub mod oauth_store;
 pub mod pki;

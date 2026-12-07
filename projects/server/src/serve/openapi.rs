@@ -25,6 +25,7 @@ use ::mcp::client::McpPool;
         auth_routes::ChangePasswordRequest,
         auth_routes::ChangePasswordOk,
         auth_routes::SessionOk,
+        auth_routes::InviteProvisioning,
         auth_routes::SignupStatus,
         auth_routes::MeOk,
         auth_routes::AuthErrorResponse,

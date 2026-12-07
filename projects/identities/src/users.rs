@@ -55,6 +55,10 @@ pub struct ReplicaUser {
     pub email: Option<String>,
 }
 
+/// `password_hash` of an account with no orca-local password. It is not a PHC
+/// string, so no password ever verifies against it.
+pub const NO_LOCAL_PASSWORD: &str = "!";
+
 pub fn insert(
     conn: &Connection,
     id: &str,

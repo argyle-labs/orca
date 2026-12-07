@@ -2510,6 +2510,22 @@ mod registry_tests {
     }
 
     #[test]
+    fn invites_migration_adds_then_drops_the_tables() {
+        let has_tables = |c: &Connection| {
+            c.prepare("SELECT id, token_hash, uses, max_uses, revoked_at FROM invites")
+                .is_ok()
+                && c.prepare("SELECT invite_id, user_id FROM invite_redemptions")
+                    .is_ok()
+        };
+        let conn = test_conn();
+        assert!(has_tables(&conn));
+        revert_through(&conn, "invites");
+        assert!(!has_tables(&conn));
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert!(has_tables(&conn));
+    }
+
+    #[test]
     fn plugin_tools_tool_id_migration_adds_then_drops_the_column() {
         let has_tool_id = |c: &Connection| c.prepare("SELECT tool_id FROM plugin_tools").is_ok();
         let conn = test_conn();
