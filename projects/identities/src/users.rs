@@ -38,7 +38,7 @@ pub struct UserAuth {
 /// derive maps fields ↔ columns 1:1), so `username_lower` is carried even
 /// though it is just `lower(username)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, derive::Replicated)]
-#[replicate(crate = ::macro_runtime, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete)]
+#[replicate(crate = ::macro_runtime, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete, verify = peer_row_username_is_valid)]
 pub struct ReplicaUser {
     pub id: String,
     pub username: String,
@@ -247,6 +247,12 @@ pub fn count_super_admins(conn: &Connection) -> Result<i64> {
     Ok(n)
 }
 
+/// A peer row whose username breaks [`is_valid_username`] is dropped, and
+/// the merge audits the rejection.
+fn peer_row_username_is_valid(_conn: &Connection, row: &ReplicaUser) -> bool {
+    is_valid_username(&row.username) && row.username_lower == row.username.to_lowercase()
+}
+
 fn peer_may_delete(conn: &Connection, username_lower: &str) -> bool {
     conn.query_row(
         "SELECT (role IN ('admin','super-admin')
@@ -359,6 +365,19 @@ mod tests {
         ] {
             assert!(!is_valid_username(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_peer_row_with_an_invalid_username_is_rejected() {
+        let (src, dst) = two_hosts();
+        set_email(&src, "u1", Some("a@example.test"), "2026-02-01T00:00:00Z").unwrap();
+        let bundle = peer_bundle(&src, |r| {
+            r.insert("username".into(), "Sc\u{430}tt".into());
+        });
+        db::replicate::merge_bundle(&dst, bundle).unwrap();
+        let got = find_by_id(&dst, "u1").unwrap().unwrap();
+        assert_eq!(got.username, "Scott");
+        assert_eq!(got.email, None);
     }
 
     #[test]

@@ -157,11 +157,13 @@ fn with_invites<R>(f: impl FnOnce(&mut InviteState) -> R) -> R {
     f(guard.get_or_insert_with(InviteState::default))
 }
 
-pub(crate) fn invite_check_at(ip: &str, now: Instant) -> CheckOutcome {
+/// Per-client check, made before the token is looked up. `key` is a
+/// `client_addr::throttle_key`.
+pub(crate) fn invite_check_at(key: &str, now: Instant) -> CheckOutcome {
     with_invites(|s| {
-        let ip_count = s.by_ip.entry(ip.to_string()).or_default().count(now);
+        let count = s.by_ip.entry(key.to_string()).or_default().count(now);
         s.by_ip.retain(|_, b| !b.failures.is_empty());
-        if ip_count >= MAX_FAILURES || s.global.count(now) >= INVITE_GLOBAL_MAX_FAILURES {
+        if count >= MAX_FAILURES {
             CheckOutcome::Throttled {
                 retry_after_secs: WINDOW.as_secs(),
             }
@@ -171,26 +173,37 @@ pub(crate) fn invite_check_at(ip: &str, now: Instant) -> CheckOutcome {
     })
 }
 
-pub fn invite_check(ip: &str) -> CheckOutcome {
-    invite_check_at(ip, Instant::now())
+pub fn invite_check(key: &str) -> CheckOutcome {
+    invite_check_at(key, Instant::now())
 }
 
-pub(crate) fn invite_record_failure_at(ip: &str, now: Instant) {
+/// Whether failed lookups across all clients have hit the global cap. Asked
+/// only after a token failed to resolve, so a valid invite is never refused
+/// by it.
+pub(crate) fn invite_global_exhausted_at(now: Instant) -> bool {
+    with_invites(|s| s.global.count(now) >= INVITE_GLOBAL_MAX_FAILURES)
+}
+
+pub fn invite_global_exhausted() -> bool {
+    invite_global_exhausted_at(Instant::now())
+}
+
+pub(crate) fn invite_record_failure_at(key: &str, now: Instant) {
     with_invites(|s| {
         s.by_ip
-            .entry(ip.to_string())
+            .entry(key.to_string())
             .or_default()
             .record_failure(now);
         s.global.record_failure(now);
     });
 }
 
-pub fn invite_record_failure(ip: &str) {
-    invite_record_failure_at(ip, Instant::now())
+pub fn invite_record_failure(key: &str) {
+    invite_record_failure_at(key, Instant::now())
 }
 
 #[cfg(test)]
-fn reset_invites_for_tests() {
+pub(crate) fn reset_invites_for_tests() {
     with_invites(|s| *s = InviteState::default());
 }
 
@@ -315,17 +328,15 @@ mod tests {
     }
 
     #[test]
-    fn invite_global_cap_refuses_every_client() {
+    fn invite_global_cap_is_separate_from_the_per_client_check() {
         let _g = test_guard();
         reset_invites_for_tests();
         let now = Instant::now();
         for i in 0..INVITE_GLOBAL_MAX_FAILURES {
             invite_record_failure_at(&format!("10.0.{}.{}", i / 250, i % 250), now);
         }
-        assert!(matches!(
-            invite_check_at("192.0.2.1", now),
-            CheckOutcome::Throttled { .. }
-        ));
+        assert!(invite_global_exhausted_at(now));
+        assert_eq!(invite_check_at("192.0.2.1", now), CheckOutcome::Allowed);
         reset_invites_for_tests();
     }
 

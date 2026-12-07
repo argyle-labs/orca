@@ -1,0 +1,81 @@
+//! Own test binary: filling the process-wide invite cap here cannot leak into
+//! the other auth route tests.
+
+use std::net::SocketAddr;
+
+use axum::Json;
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, StatusCode};
+use orca::serve::auth_routes::{InviteStatusRequest, SignupRequest, invite_status, signup};
+
+fn peer(last: u8) -> ConnectInfo<SocketAddr> {
+    ConnectInfo(SocketAddr::from(([198, 51, 100, last], 40000)))
+}
+
+#[tokio::test]
+async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    let conn = db::open_unencrypted(&path).unwrap();
+    identities::users::insert(&conn, "u_admin", "root-admin", "h", "admin", "t").unwrap();
+    auth::invites::insert(
+        &conn,
+        &auth::invites::NewInvite {
+            id: &utils::id::new(),
+            token_hash: &auth::invites::token_hash("tok-valid"),
+            created_by: "u_admin",
+            created_by_name: "root-admin",
+            note: None,
+            grants: &["role:user".to_string()],
+            send_to: None,
+            device_access: None,
+            max_uses: 1,
+            created_at_ms: 0,
+            expires_at_ms: utils::time::now_millis_since_epoch() + 3_600_000,
+        },
+    )
+    .unwrap();
+    drop(conn);
+
+    for i in 0..300 {
+        auth::throttle::invite_record_failure(&format!("192.0.2.{}/{i}", i % 250));
+    }
+    assert!(auth::throttle::invite_global_exhausted());
+
+    let (bad, ok_status, ok) = db::with_db_path(path, async {
+        let bad = invite_status(
+            peer(10),
+            HeaderMap::new(),
+            Json(InviteStatusRequest {
+                invite: "tok-wrong".into(),
+            }),
+        )
+        .await
+        .status();
+        let ok_status = invite_status(
+            peer(11),
+            HeaderMap::new(),
+            Json(InviteStatusRequest {
+                invite: "tok-valid".into(),
+            }),
+        )
+        .await
+        .status();
+        let ok = signup(
+            peer(12),
+            HeaderMap::new(),
+            Json(SignupRequest {
+                username: "pat".into(),
+                password: None,
+                invite: Some("tok-valid".into()),
+            }),
+        )
+        .await
+        .status();
+        (bad, ok_status, ok)
+    })
+    .await;
+    assert_eq!(bad, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(ok_status, StatusCode::OK);
+    assert_eq!(ok, StatusCode::OK);
+}

@@ -61,7 +61,7 @@ Core domains (always present). Verbs shown are representative — use
 | Noun | Verbs | What |
 |---|---|---|
 | `secrets` | list, detail, upsert, delete | encrypted secret store |
-| `auth` | login, logout | session auth (`auth.session`, `auth.token` and `auth.invite` sub-nouns manage sessions, API tokens and invite links) |
+| `auth` | login, logout | session auth (`auth.session`, `auth.token`, `auth.invite` and `auth.trusted_proxies` sub-nouns manage sessions, API tokens, invite links and the proxies whose X-Forwarded-For is believed) |
 | `pki` | list, create | CA / peer certificate material |
 
 ### Fleet & mesh

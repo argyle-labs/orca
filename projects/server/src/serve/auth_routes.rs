@@ -17,7 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use utoipa::ToSchema;
 
 use crate::serve::middleware::{AuthIdentity, AuthKind, SESSION_COOKIE, SESSION_TTL};
@@ -238,40 +238,20 @@ pub async fn signup_status() -> Response {
     .into_response()
 }
 
-const TRUSTED_PROXIES_SETTING: &str = "web.trusted_proxies";
-
-/// Comma-separated proxy addresses from `web.trusted_proxies`; empty unless
-/// an admin sets it.
-fn trusted_proxies(conn: &db::Conn) -> Vec<IpAddr> {
-    db::settings::get(conn, TRUSTED_PROXIES_SETTING)
-        .ok()
-        .flatten()
-        .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
-        .unwrap_or_default()
+/// Throttle key for the request's client; see `auth::client_addr::client_key`.
+fn client_key(conn: &db::Conn, peer: &SocketAddr, headers: &HeaderMap) -> String {
+    auth::client_addr::client_key(
+        peer.ip(),
+        headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok()),
+        &auth::client_addr::TrustedProxies::load(conn),
+    )
 }
 
-/// The client address: the TCP peer, unless the peer is a trusted proxy, in
-/// which case the right-most `X-Forwarded-For` hop that is not itself a
-/// trusted proxy. Hops further left are client-supplied and never trusted.
-fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[IpAddr]) -> IpAddr {
-    if !trusted.contains(&peer) {
-        return peer;
-    }
-    let hops: Vec<IpAddr> = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .filter_map(|h| h.trim().parse().ok())
-        .collect();
-    hops.into_iter()
-        .rev()
-        .find(|ip| !trusted.contains(ip))
-        .unwrap_or(peer)
-}
-
-fn invite_throttled(ip: IpAddr) -> Option<Response> {
-    match auth::throttle::invite_check(&ip.to_string()) {
+fn invite_throttled(key: &str) -> Option<Response> {
+    match auth::throttle::invite_check(key) {
         auth::throttle::CheckOutcome::Throttled { retry_after_secs } => {
             Some(throttled_response(retry_after_secs))
         }
@@ -279,8 +259,12 @@ fn invite_throttled(ip: IpAddr) -> Option<Response> {
     }
 }
 
-fn record_invite_failure(ip: IpAddr) {
-    auth::throttle::invite_record_failure(&ip.to_string());
+/// Count a failed invite lookup. `Some(429)` once failures across every
+/// client hit the global cap; asked only after the token failed, so a valid
+/// invite is never caught by it.
+fn record_invite_failure(key: &str) -> Option<Response> {
+    auth::throttle::invite_record_failure(key);
+    auth::throttle::invite_global_exhausted().then(|| throttled_response(15 * 60))
 }
 
 fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
@@ -310,8 +294,8 @@ pub async fn invite_status(
         Ok(c) => c,
         Err(e) => return internal("auth.invite.status", e),
     };
-    let ip = client_ip(peer.ip(), &headers, &trusted_proxies(&conn));
-    if let Some(resp) = invite_throttled(ip) {
+    let key = client_key(&conn, &peer, &headers);
+    if let Some(resp) = invite_throttled(&key) {
         return resp;
     }
     let inviter = match auth::invites::redeemable_inviter(
@@ -322,8 +306,10 @@ pub async fn invite_status(
         Ok(i) => i,
         Err(e) => return internal("auth.invite.status", e),
     };
-    if inviter.is_none() {
-        record_invite_failure(ip);
+    if inviter.is_none()
+        && let Some(resp) = record_invite_failure(&key)
+    {
+        return resp;
     }
     Json(SignupStatus {
         allowed: inviter.is_some(),
@@ -440,21 +426,21 @@ async fn signup_with_invite(
         Ok(c) => c,
         Err(e) => return internal("auth.invite.redeem", e),
     };
-    let ip = client_ip(peer.ip(), headers, &trusted_proxies(&conn));
-    if let Some(resp) = invite_throttled(ip) {
+    let key = client_key(&conn, &peer, headers);
+    if let Some(resp) = invite_throttled(&key) {
         return resp;
     }
     let now_ms = utils::time::now_millis_since_epoch();
     let redeemed = match auth::invites::redeem(&mut conn, invite, username, now_ms) {
         Ok(r) => r,
         Err(auth::invites::RedeemError::Invalid) => {
-            tracing::warn!(target: "audit", ip = %ip, "invite sign-up refused");
-            record_invite_failure(ip);
-            return err(StatusCode::FORBIDDEN, INVITE_REFUSED);
+            tracing::warn!(target: "audit", client = %key, "invite sign-up refused");
+            return record_invite_failure(&key)
+                .unwrap_or_else(|| err(StatusCode::FORBIDDEN, INVITE_REFUSED));
         }
         Err(auth::invites::RedeemError::UsernameTaken) => {
-            record_invite_failure(ip);
-            return err(StatusCode::CONFLICT, "username already taken");
+            return record_invite_failure(&key)
+                .unwrap_or_else(|| err(StatusCode::CONFLICT, "username already taken"));
         }
         Err(auth::invites::RedeemError::InvalidUsername) => {
             return err(
@@ -504,7 +490,7 @@ pub async fn signin(
         Ok(c) => c,
         Err(e) => return internal("auth.signin", e),
     };
-    let ip = client_ip(peer.ip(), &headers, &trusted_proxies(&conn)).to_string();
+    let ip = client_key(&conn, &peer, &headers);
     let row = match auth::login::verify_credentials(&conn, &ip, &req.username, &req.password) {
         Ok(auth::login::VerifyOutcome::Verified(row)) => row,
         Ok(auth::login::VerifyOutcome::Throttled { retry_after_secs }) => {
@@ -1796,28 +1782,6 @@ mod tests {
         h
     }
 
-    #[test]
-    fn client_ip_ignores_forwarded_for_from_an_untrusted_peer() {
-        let peer: IpAddr = "203.0.113.9".parse().unwrap();
-        assert_eq!(client_ip(peer, &xff("198.51.100.1"), &[]), peer);
-        let other: IpAddr = "10.0.0.2".parse().unwrap();
-        assert_eq!(client_ip(peer, &xff("198.51.100.1"), &[other]), peer);
-    }
-
-    #[test]
-    fn client_ip_takes_the_rightmost_untrusted_hop_behind_a_trusted_proxy() {
-        let proxy: IpAddr = "10.0.0.2".parse().unwrap();
-        let inner: IpAddr = "10.0.0.3".parse().unwrap();
-        let got = client_ip(
-            proxy,
-            &xff("1.1.1.1, 198.51.100.7, 10.0.0.3"),
-            &[proxy, inner],
-        );
-        assert_eq!(got, "198.51.100.7".parse::<IpAddr>().unwrap());
-        assert_eq!(client_ip(proxy, &HeaderMap::new(), &[proxy]), proxy);
-        assert_eq!(client_ip(proxy, &xff("garbage"), &[proxy]), proxy);
-    }
-
     #[tokio::test]
     async fn spoofed_forwarded_for_cannot_dodge_the_invite_throttle() {
         let db_path = scratch_db_path("invite-xff");
@@ -1918,5 +1882,30 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn rotating_addresses_inside_one_ipv6_64_share_a_bucket() {
+        let db_path = scratch_db_path("invite-v6");
+        let cleanup = db_path.clone();
+        let last = db::with_db_path(db_path, async move {
+            let mut last = StatusCode::OK;
+            for i in 0..12u16 {
+                let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0x77, 0x1, i, 0, 0, 1);
+                last = invite_status(
+                    ConnectInfo(SocketAddr::from((ip, 40000))),
+                    HeaderMap::new(),
+                    Json(InviteStatusRequest {
+                        invite: "tok-v6".into(),
+                    }),
+                )
+                .await
+                .status();
+            }
+            last
+        })
+        .await;
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+        std::fs::remove_file(cleanup).ok();
     }
 }

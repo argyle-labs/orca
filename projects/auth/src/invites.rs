@@ -929,16 +929,19 @@ mod tests {
     /// `role_rank` drops, so the SQL CASE cannot drift from the Rust ranks.
     #[test]
     fn demotion_trigger_agrees_with_role_rank_for_every_pair() {
-        const ROLES: [&str; 6] = [
+        const ROLES: [&str; 7] = [
             "super-admin",
             "admin",
             "user",
             "member",
             "read-only",
             "read",
+            "bogus",
         ];
         let (_d, path) = file_db();
         let conn = db::open_unencrypted(&path).unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+            .unwrap();
         for from in ROLES {
             for to in ROLES {
                 conn.execute("DELETE FROM invites", []).unwrap();
@@ -955,6 +958,34 @@ mod tests {
                 assert_eq!(revoked, dropped, "{from} -> {to}");
             }
         }
+    }
+
+    #[test]
+    fn replication_neither_carries_invites_nor_restores_a_demoted_inviter() {
+        let (_d, path) = file_db();
+        let mut conn = db::open_unencrypted(&path).unwrap();
+        let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
+        let mut bundle = db::replicate::export_all(&conn).unwrap();
+        assert!(!bundle.contains_key("invites"));
+        assert!(!bundle.contains_key("invite_redemptions"));
+        identities::users::set_role(&conn, "u_admin", "user", &utils::time::now_rfc3339()).unwrap();
+        let newer = utils::time::now().plus(Duration::from_secs(1)).to_rfc3339();
+        for row in bundle.get_mut("users").unwrap().as_array_mut().unwrap() {
+            row["updated_at"] = serde_json::json!(newer);
+        }
+        db::replicate::merge_bundle(&conn, bundle).unwrap();
+        assert_eq!(
+            identities::users::find_by_id(&conn, "u_admin")
+                .unwrap()
+                .unwrap()
+                .role,
+            "user"
+        );
+        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
+        assert!(matches!(
+            redeem(&mut conn, &token, "quinn", now()),
+            Err(RedeemError::Invalid)
+        ));
     }
 
     #[test]
