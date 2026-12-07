@@ -2757,11 +2757,14 @@ mod tests {
         let err = with_unreachable_daemon(|| dispatch_diagnostics(&m, test_ctx()))
             .expect("Some")
             .unwrap_err();
+        // Authorization runs before the provider is resolved, so an unsigned
+        // caller learns nothing about which providers exist.
         assert!(
             err.to_string()
-                .contains("no diagnostics provider named 'no-such-provider'"),
+                .contains("diagnostics.repair: sign in required"),
             "{err}"
         );
+        assert!(!err.to_string().contains("no-such-provider"), "{err}");
     }
 
     struct RecordingExec(std::sync::Mutex<Vec<(String, String)>>);

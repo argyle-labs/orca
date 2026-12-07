@@ -1546,6 +1546,7 @@ pub enum DeployCall<'a> {
     Restart(&'a str),
     Provision(&'a WorkloadSpec),
     Destroy(&'a str),
+    Adopt(&'a AdoptRequest),
 }
 
 impl DeployCall<'_> {
@@ -1556,6 +1557,7 @@ impl DeployCall<'_> {
             Self::Launch(_) => LifecycleOp::Other("deploy.launch".into()),
             Self::Provision(_) => LifecycleOp::Other("deploy.provision".into()),
             Self::Destroy(_) => LifecycleOp::Other("deploy.destroy".into()),
+            Self::Adopt(_) => LifecycleOp::Other("deploy.adopt".into()),
         }
     }
 
@@ -1563,11 +1565,12 @@ impl DeployCall<'_> {
         match self {
             Self::Launch(spec) | Self::Provision(spec) => &spec.name,
             Self::Stop(w) | Self::Restart(w) | Self::Destroy(w) => w,
+            Self::Adopt(req) => req.name.as_deref().unwrap_or(&req.native_id),
         }
     }
 }
 
-/// The one core path to a target's launch/stop/restart/provision/destroy:
+/// The one core path to a target's launch/stop/restart/provision/destroy/adopt:
 /// authorize `principal`, call the target, and audit the call.
 #[allow(clippy::disallowed_methods)]
 pub async fn run(
@@ -1584,6 +1587,7 @@ pub async fn run(
         DeployCall::Restart(w) => target.restart(w, principal).await,
         DeployCall::Provision(spec) => target.provision(spec).await,
         DeployCall::Destroy(w) => target.destroy(w).await,
+        DeployCall::Adopt(req) => target.adopt(req).await,
     };
     audit.finish(Outcome::of(&out));
     out

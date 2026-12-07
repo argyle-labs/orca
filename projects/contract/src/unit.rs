@@ -706,7 +706,8 @@ pub struct KindDeclaration {
     pub backup_spec: Option<crate::backup::BackupSpec>,
     /// The provider asks core to treat mutations on this kind as data
     /// mutations instead of control-plane actions. Honoured only for a kind
-    /// core lists in [`DATA_KINDS`]; anything else is control plane: every
+    /// core lists in [`DATA_KINDS`], from the provider core registered as its
+    /// owner; anything else is control plane: every
     /// create/update/upsert/delete is admin-only, gated and audited.
     #[serde(default)]
     pub data_kind: bool,
@@ -773,9 +774,12 @@ impl KindDeclaration {
         self
     }
 
-    /// Whether core treats this kind's mutations as data mutations.
-    pub fn is_data_kind(&self) -> bool {
-        self.data_kind && core_lists_as_data(&self.kind)
+    /// Whether core treats this kind's mutations, as declared by `provider`, as
+    /// data mutations: core lists the kind and `provider` is its registered owner.
+    pub fn is_data_kind_for(&self, provider: &str) -> bool {
+        self.data_kind
+            && core_lists_as_data(&self.kind)
+            && data_kind_owner(&self.kind).as_deref() == Some(provider)
     }
 
     /// Declare this kind's minimal state.
@@ -823,7 +827,37 @@ pub trait UnitProvider: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UnitProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
+/// Core's record of which provider owns each data kind. The first provider to
+/// register a listed kind as data owns it until it deregisters; another
+/// provider's claim to the same kind is not honoured.
+static DATA_KIND_OWNERS: LazyLock<RwLock<std::collections::HashMap<String, String>>> =
+    LazyLock::new(|| RwLock::new(std::collections::HashMap::new()));
+
+fn claim_data_kinds(provider: &dyn UnitProvider) {
+    let mut owners = DATA_KIND_OWNERS.write().unwrap_or_else(|e| e.into_inner());
+    for decl in provider.declarations() {
+        if !decl.data_kind || !core_lists_as_data(&decl.kind) {
+            continue;
+        }
+        let owner = owners
+            .entry(decl.kind.clone())
+            .or_insert_with(|| provider.name().to_string());
+        if owner != provider.name() {
+            tracing::warn!(provider = %provider.name(), kind = %decl.kind, owner = %owner, "unit registry: data kind already owned; claim ignored");
+        }
+    }
+}
+
+fn data_kind_owner(kind: &str) -> Option<String> {
+    DATA_KIND_OWNERS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(kind)
+        .cloned()
+}
+
 pub fn register_provider(provider: Arc<dyn UnitProvider>) {
+    claim_data_kinds(&*provider);
     let mut g = GLOBAL.write().expect("unit registry poisoned");
     let name = provider.name().to_string();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
@@ -841,6 +875,10 @@ pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().expect("unit registry poisoned");
     let before = g.len();
     g.retain(|p| p.name() != name);
+    DATA_KIND_OWNERS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, owner| owner != name);
     before != g.len()
 }
 
@@ -872,7 +910,7 @@ pub struct CatalogEntry {
     pub kind: String,
     /// Every verb this provider implements for this kind, with typed schemas.
     pub verbs: Vec<VerbDecl>,
-    /// [`KindDeclaration::is_data_kind`]: false unless core lists the kind.
+    /// [`KindDeclaration::is_data_kind_for`] this entry's provider.
     pub data_kind: bool,
 }
 
@@ -889,7 +927,7 @@ pub fn catalog() -> Vec<CatalogEntry> {
             }
             out.push(CatalogEntry {
                 provider: provider.clone(),
-                data_kind: decl.is_data_kind(),
+                data_kind: decl.is_data_kind_for(&provider),
                 kind: decl.kind,
                 verbs: decl.verbs,
             });
@@ -1084,6 +1122,8 @@ fn guarded_target(args: &VerbArgs) -> Option<&UnitId> {
 /// `back_up` is resolved by the caller from the unit's [`crate::BackupPolicy`] /
 /// [`crate::BackupGate`] (see [`crate::BackupGate::decide`]) plus any interactive
 /// consent — the contract layer stays free of prompting and policy storage.
+// Banned itself in clippy.toml, like the `dispatch` it wraps.
+#[allow(clippy::disallowed_methods)]
 pub async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutcome> {
     if back_up
         && action_is_guarded(&args)
@@ -1242,6 +1282,7 @@ pub async fn dispatch_op(
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 
@@ -1547,6 +1588,40 @@ mod tests {
                 }
             })
         }
+    }
+
+    struct DataDeclarer(&'static str, &'static str);
+
+    impl UnitProvider for DataDeclarer {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn declarations(&self) -> Vec<KindDeclaration> {
+            vec![KindDeclaration::new(self.1, vec![VerbDecl::list()]).as_data_kind()]
+        }
+        fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+            Box::pin(async { anyhow::bail!("not invoked") })
+        }
+    }
+
+    #[test]
+    fn only_the_core_registered_owner_of_a_data_kind_gets_the_opt_out() {
+        allow_data_kind_for_tests("owned_kind");
+        register_provider(Arc::new(DataDeclarer("dk-first", "owned_kind")));
+        register_provider(Arc::new(DataDeclarer("dk-second", "owned_kind")));
+        let data_for = |p: &str| {
+            catalog()
+                .into_iter()
+                .find(|e| e.provider == p && e.kind == "owned_kind")
+                .map(|e| e.data_kind)
+        };
+        assert_eq!(data_for("dk-first"), Some(true));
+        assert_eq!(data_for("dk-second"), Some(false));
+        assert!(deregister_provider("dk-second"));
+        assert!(deregister_provider("dk-first"));
     }
 
     fn mock(name: &str, kinds: &[&str], ids: Vec<UnitId>) -> Arc<dyn UnitProvider> {

@@ -331,10 +331,7 @@ pub fn stderr_wanted(tee_active: bool, stderr_is_terminal: bool) -> bool {
 ///
 /// Idempotent across repeated calls — second call is a no-op.
 pub fn init(opts: LogInit<'_>) -> Result<()> {
-    use tracing_subscriber::EnvFilter;
-
-    let filter = EnvFilter::try_from_env(opts.env_var)
-        .unwrap_or_else(|_| EnvFilter::new(opts.default_filter));
+    let filter = filter_keeping_audit(std::env::var(opts.env_var).ok(), opts.default_filter);
 
     // Open the tee file ONCE, not per log event. `make_writer` is a
     // `MakeWriter` that tracing invokes on every event; opening the file in
@@ -475,17 +472,68 @@ impl<A: Write, B: Write> Write for Tee<A, B> {
 /// control than [`init`] (e.g. custom layer stacks). Returns the
 /// `EnvFilter` so callers can compose their own layer set.
 pub fn env_filter(env_var: &str, default_filter: &str) -> Result<tracing_subscriber::EnvFilter> {
-    Ok(
-        tracing_subscriber::EnvFilter::try_from_env(env_var).unwrap_or_else(|_| {
-            tracing_subscriber::EnvFilter::try_new(default_filter)
-                .context("invalid default log filter")
-                .unwrap()
-        }),
-    )
+    tracing_subscriber::EnvFilter::try_new(default_filter).context("invalid default log filter")?;
+    Ok(filter_keeping_audit(
+        std::env::var(env_var).ok(),
+        default_filter,
+    ))
+}
+
+/// The operator's filter (or the default) with `audit=info` added last, so no
+/// filter value can mute the audit trail.
+fn filter_keeping_audit(
+    from_env: Option<String>,
+    default_filter: &str,
+) -> tracing_subscriber::EnvFilter {
+    use tracing_subscriber::EnvFilter;
+    let filter = from_env
+        .and_then(|v| EnvFilter::try_new(v).ok())
+        .unwrap_or_else(|| EnvFilter::new(default_filter));
+    filter.add_directive("audit=info".parse().expect("a static directive"))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_filter_value_mutes_an_info_audit_event() {
+        let daemon_default = "warn,orca=info,tower_http=warn";
+        for from_env in [
+            None,
+            Some("off"),
+            Some("audit=off"),
+            Some("error"),
+            Some("bad=["),
+        ] {
+            let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+            let writer = sink.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_env_filter(super::filter_keeping_audit(
+                    from_env.map(String::from),
+                    daemon_default,
+                ))
+                .with_writer(move || Capture(writer.clone()))
+                .finish();
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::callsite::rebuild_interest_cache();
+                tracing::info!(target: "audit", "kept");
+            });
+            let out = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
+            assert!(out.contains("kept"), "{from_env:?} muted the audit event");
+        }
+    }
+
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     // ── #563: the daemon must not fill the disk with its own logs ───────
 
     #[test]

@@ -1192,7 +1192,10 @@ struct ValidateSpecArgs {
 /// plugin's `invoke` is therefore one call to this function — never a
 /// hand-copied per-op `match` that drifts from the proxy. `op` is the bare
 /// operation name (the loader's thunk strips the invoke prefix first).
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
+#[allow(clippy::disallowed_types)]
+// erased-invoke dispatch seam — Value in/out.
+// Plugin side: core's recover path already scoped the proxied call.
+#[allow(clippy::disallowed_methods)]
 pub async fn dispatch_op(
     backend: &dyn StorageBackend,
     op: &str,

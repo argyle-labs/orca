@@ -1627,6 +1627,7 @@ fn backend_recover_capable(name: &str) -> bool {
 /// superblock. Targets owned by a non-recover-capable backend are simply not
 /// swept here (converge owns host-mount staleness directly; there is nothing an
 /// autofs fallback could add for those).
+#[allow(clippy::disallowed_methods)]
 pub async fn recover_backends_only<'a>(
     entries: impl IntoIterator<Item = (&'a str, &'a str)>,
     timeout: std::time::Duration,

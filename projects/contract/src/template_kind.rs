@@ -197,6 +197,8 @@ fn redact_status(mut out: StatusOutcome) -> StatusOutcome {
     out
 }
 
+// Plugin-side wire decoder: core's proxy is the only caller.
+#[allow(clippy::disallowed_methods)]
 pub async fn dispatch_op(
     provider: &dyn TemplateKindProvider,
     op: &str,
@@ -334,6 +336,7 @@ impl TemplateKindProvider for TemplateKindProxy {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 

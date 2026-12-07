@@ -138,9 +138,10 @@ pub struct RepairArgs {
     /// pending action instead of executing.
     #[serde(default)]
     pub confirm: bool,
-    /// The verified caller the repair runs as. Set by core from the request,
-    /// never read from the wire.
-    #[serde(skip)]
+    /// The verified caller the repair runs as. Core overwrites it from the
+    /// request before routing, so a value sent by the client is discarded; the
+    /// provider (in or out of process) receives the core-set value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub caller: Option<crate::CallerIdentity>,
 }
@@ -254,16 +255,23 @@ pub async fn find_repair_spec(provider: &str, repair_id: &str) -> Option<RepairS
 /// repair is a control-plane action. A delegated one is too, unless the
 /// provider that owns the unit declares its kind and core treats that
 /// declaration as data. Either way the lifecycle gate authorizes and audits it.
+#[allow(clippy::disallowed_methods)]
 pub async fn repair(
     mut args: RepairArgs,
     caller: Option<&crate::CallerIdentity>,
 ) -> Result<RepairOutcome> {
+    let principal = crate::container_lifecycle::Principal::from_verified(caller);
+    crate::container_lifecycle::authorize(
+        &crate::container_lifecycle::LifecycleOp::Other("diagnostics.repair".into()),
+        &principal,
+        &args.provider,
+        &args.repair_id,
+    )?;
+    args.caller = caller.cloned();
     let provider = providers()
         .into_iter()
         .find(|p| p.name() == args.provider)
         .ok_or_else(|| anyhow::anyhow!("no diagnostics provider named '{}'", args.provider))?;
-    let principal = crate::container_lifecycle::Principal::from_verified(caller);
-    args.caller = caller.cloned();
 
     let Some(spec) = find_repair_spec(&args.provider, &args.repair_id).await else {
         return Err(crate::OrcaError::not_found(format!(
@@ -294,8 +302,8 @@ pub async fn repair(
                     .declarations()
                     .into_iter()
                     .find(|d| d.kind == delegate.unit.kind)
+                    .map(|d| d.is_data_kind_for(owner.name()))
             })
-            .map(|d| d.is_data_kind())
             .ok_or_else(|| {
                 crate::OrcaError::invalid(format!(
                     "repair '{}': no provider owning unit '{}' declares kind '{}'",
@@ -405,6 +413,8 @@ pub const REPAIR_OP: &str = "repair";
 /// Plugin-side dispatch: answer a proxied diagnostics op by calling the typed
 /// [`DiagnosticsProvider`]. `diagnose` decodes [`DiagnoseArgs`]; `repair`
 /// decodes [`RepairArgs`]. Symmetric with the host-side proxy.
+// Plugin side: core's `repair` already authorized and audited the proxied call.
+#[allow(clippy::disallowed_methods)]
 pub async fn dispatch_op(
     provider: &dyn DiagnosticsProvider,
     op: &str,
@@ -505,6 +515,7 @@ impl DiagnosticsProvider for DiagnosticsProxy {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use crate::unit::{ACTION_SET_RESOURCES, SetResourcesPayload, UnitId};
@@ -882,6 +893,40 @@ mod tests {
             repair(args("enable::101"), Some(&admin())).await.unwrap();
             assert_eq!(*ran.lock().unwrap(), vec!["enable::101@alice".to_string()]);
             assert!(deregister_provider("diag-inplace"));
+        }
+
+        #[tokio::test]
+        async fn a_non_admin_is_refused_before_any_provider_or_finding_is_resolved() {
+            let member = crate::CallerIdentity {
+                role: "member".into(),
+                ..admin()
+            };
+            let args = RepairArgs {
+                provider: "no-such-provider".into(),
+                repair_id: "x".into(),
+                confirm: false,
+                caller: None,
+            };
+            let err = repair(args, Some(&member)).await.unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<crate::OrcaError>().map(|e| e.kind),
+                Some(crate::ErrorKind::Forbidden),
+                "{err}"
+            );
+            assert!(!err.to_string().contains("no-such-provider"), "{err}");
+        }
+
+        #[test]
+        fn the_caller_crosses_the_wire_to_an_out_of_process_provider() {
+            let args = RepairArgs {
+                provider: "p".into(),
+                repair_id: "r".into(),
+                confirm: false,
+                caller: Some(admin()),
+            };
+            let back: RepairArgs =
+                serde_json::from_value(serde_json::to_value(&args).unwrap()).unwrap();
+            assert_eq!(back.caller, Some(admin()));
         }
     }
 }

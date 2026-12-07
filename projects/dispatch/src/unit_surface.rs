@@ -729,6 +729,8 @@ async fn run_container_lifecycle(
     out
 }
 
+// The unit surface's one route to providers; its callers authorize and audit.
+#[allow(clippy::disallowed_methods)]
 async fn run(
     spec: OpSpec,
     args: &Value,
@@ -1040,6 +1042,17 @@ pub(crate) mod tests {
     }
 
     /// A test provider's own kind counts as data; a runtime kind never does.
+    /// Routing tests register several providers for one kind; only the first
+    /// owns it as data, so the others' mutations need an admin.
+    fn an_admin() -> contract::CallerIdentity {
+        contract::CallerIdentity {
+            user_id: "u_admin".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+            can_mutate: false,
+        }
+    }
+
     fn test_data_kind(kind: &str) -> bool {
         !["container", "lxc", "vm", "guest", "stack"].contains(&kind)
             && unit::allow_data_kind_for_tests(kind)
@@ -1598,7 +1611,7 @@ pub(crate) mod tests {
             kind: kind.clone(),
         }));
         // No provider ⇒ ambiguous error.
-        let err = unit_dispatch(&format!("{kind}.build"), &json!({}), None)
+        let err = unit_dispatch(&format!("{kind}.build"), &json!({}), Some(&an_admin()))
             .await
             .expect("is a unit op")
             .expect_err("ambiguous");
@@ -1607,7 +1620,7 @@ pub(crate) mod tests {
         let out = unit_dispatch(
             &format!("{kind}.build"),
             &json!({ "provider": name_a }),
-            None,
+            Some(&an_admin()),
         )
         .await
         .expect("is a unit op")
@@ -2191,12 +2204,12 @@ pub(crate) mod tests {
         let claimed = units_of("unraid-f@tower", kind, &[("abc", "plex"), ("zzz", "ghost")]);
         owner_with("docker-f", kind, claimed, false, None);
         let tool = format!("{kind}.start");
-        let out = unit_dispatch(&tool, &json!({ "id": "plex" }), None)
+        let out = unit_dispatch(&tool, &json!({ "id": "plex" }), Some(&an_admin()))
             .await
             .expect("is a unit op")
             .expect("one owner");
         assert_eq!(out["message"], "unraid-f:start:unraid-f@tower");
-        let err = unit_dispatch(&tool, &json!({ "id": "ghost" }), None)
+        let err = unit_dispatch(&tool, &json!({ "id": "ghost" }), Some(&an_admin()))
             .await
             .expect("is a unit op")
             .expect_err("only the foreign claimant lists it");
@@ -2217,7 +2230,7 @@ pub(crate) mod tests {
             ("delete", json!({ "id": "plex", "dryRun": true })),
         ];
         for (op, args) in cases {
-            let err = unit_dispatch(&format!("{kind}.{op}"), &args, None)
+            let err = unit_dispatch(&format!("{kind}.{op}"), &args, Some(&an_admin()))
                 .await
                 .expect("is a unit op")
                 .expect_err("refused");
@@ -2283,12 +2296,12 @@ pub(crate) mod tests {
         owner("unraid-r", "tower", kind, &[("abc123", "plex")]);
         owner("docker-r", "willow", kind, &[("def456", "sonarr")]);
         let tool = format!("{kind}.start");
-        let out = unit_dispatch(&tool, &json!({ "id": "plex" }), None)
+        let out = unit_dispatch(&tool, &json!({ "id": "plex" }), Some(&an_admin()))
             .await
             .expect("is a unit op")
             .expect("ok");
         assert_eq!(out["message"], "unraid-r:start:unraid-r@tower");
-        let out = unit_dispatch(&tool, &json!({ "id": "def456" }), None)
+        let out = unit_dispatch(&tool, &json!({ "id": "def456" }), Some(&an_admin()))
             .await
             .expect("is a unit op")
             .expect("ok");
@@ -2303,10 +2316,14 @@ pub(crate) mod tests {
         let kind = "own_amb";
         owner("unraid-a", "tower", kind, &[("abc", "plex")]);
         owner("docker-a", "willow", kind, &[("def", "plex")]);
-        let err = unit_dispatch(&format!("{kind}.start"), &json!({ "id": "plex" }), None)
-            .await
-            .expect("is a unit op")
-            .expect_err("ambiguous");
+        let err = unit_dispatch(
+            &format!("{kind}.start"),
+            &json!({ "id": "plex" }),
+            Some(&an_admin()),
+        )
+        .await
+        .expect("is a unit op")
+        .expect_err("ambiguous");
         let msg = err.to_string();
         assert!(msg.contains("ambiguous"), "{msg}");
         assert!(msg.contains("unraid-a@tower/abc"), "{msg}");

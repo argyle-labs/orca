@@ -231,6 +231,7 @@ pub fn register() {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use crate::system_info_types::SystemHistoryPoint;
