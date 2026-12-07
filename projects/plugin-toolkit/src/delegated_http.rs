@@ -1151,7 +1151,7 @@ mod tests {
         crate::capsink::with_cap_sink(
             Box::new(move |_: &str, json: &str| {
                 *sink_seen.lock().unwrap() = json.to_string();
-                Ok(r#"{"status":200,"headers":[],"body":[]}"#.to_string())
+                Ok(r#"{"status":200,"headers":[],"body":""}"#.to_string())
             }),
             send,
         );
