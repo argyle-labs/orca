@@ -263,6 +263,7 @@ mod tests {
             backends: vec![],
             schema: Value::Null,
             api_surfaces: Vec::new(),
+            inventory_count: None,
         }
     }
 
