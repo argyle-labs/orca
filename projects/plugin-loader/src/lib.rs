@@ -705,6 +705,39 @@ fn rollback_domain_backends(software: &str, pairs: &[(String, String)]) {
     }
 }
 
+/// Why a plugin handshake failed, as a fixed set safe to show any caller. It
+/// rides as the root of the loader's error so callers can name the cause
+/// without echoing free text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeReason {
+    BackendNameRefused,
+    ProtocolMismatch,
+    IdMismatch,
+    SchemaInvalid,
+    CrashedOnStart,
+}
+
+impl std::fmt::Display for HandshakeReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BackendNameRefused => "backend name not allowed",
+            Self::ProtocolMismatch => "protocol mismatch",
+            Self::IdMismatch => "plugin id mismatch",
+            Self::SchemaInvalid => "invalid schema declaration",
+            Self::CrashedOnStart => "plugin exited before completing the handshake",
+        })
+    }
+}
+
+impl std::error::Error for HandshakeReason {}
+
+impl HandshakeReason {
+    /// Tag `e` with this reason, keeping its text as the top message.
+    pub fn tag(self, e: anyhow::Error) -> anyhow::Error {
+        anyhow::Error::new(self).context(format!("{e:#}"))
+    }
+}
+
 /// How a domain's backend `name` is bound to the plugin registering it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameScope {
@@ -712,6 +745,8 @@ pub enum NameScope {
     Own,
     /// `agents`: the plugin id, or `<owner>/<id>`.
     Agent,
+    /// One plugin registers several backends: the plugin id, or `<id>/<item>`.
+    Namespaced,
     /// The name is a domain key (notify endpoint, deploy host, backup kind)
     /// that legitimately differs from the plugin id; the first plugin to
     /// register it owns it until unload.
@@ -721,6 +756,7 @@ pub enum NameScope {
 fn name_scope(domain: &str) -> NameScope {
     match domain {
         "agents" => NameScope::Agent,
+        "security" => NameScope::Namespaced,
         "notifications" | "deploy_target" => NameScope::Claimed,
         d if BUILTIN_BACKEND_DOMAINS.contains(&d) => NameScope::Own,
         other => EXTRA_DOMAINS
@@ -786,6 +822,9 @@ fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
         NameScope::Agent if !capability::agent_provider_owned(name, software) => bail!(
             "plugin '{software}' may not register {domain} backend '{name}'; the name must be '{software}' or '<owner>/{software}'"
         ),
+        NameScope::Namespaced if !namespaced_name_owned(name, software) => bail!(
+            "plugin '{software}' may not register {domain} backend '{name}'; the name must be '{software}/<name>'"
+        ),
         NameScope::Claimed => {
             let claims = BACKEND_CLAIMS.read().unwrap_or_else(|e| e.into_inner());
             if let Some(owner) = claims.get(&claim_key(domain, name))
@@ -807,6 +846,20 @@ fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn namespaced_name_owned(name: &str, software: &str) -> bool {
+    name.split_once('/')
+        .is_some_and(|(id, item)| id == software && valid_namespaced_item(item))
+}
+
+fn valid_namespaced_item(item: &str) -> bool {
+    !item.is_empty()
+        && item != "."
+        && item != ".."
+        && item
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
 fn claim_backend(software: &str, domain: &str, name: &str) {
@@ -918,7 +971,7 @@ fn register_backends_with(
         };
         if let Err(e) = check_backend_owner(software, def) {
             rollback_domain_backends(software, &registered);
-            return Err(e);
+            return Err(HandshakeReason::BackendNameRefused.tag(e));
         }
         if let Err(e) = register(def, make_invoke(def)) {
             rollback_domain_backends(software, &registered);
@@ -1132,9 +1185,9 @@ fn spawn_plugin_with(
     let declared_schema: SchemaDecl = if proc.schema.is_null() {
         SchemaDecl::default()
     } else {
-        sj::from_value(proc.schema.clone()).with_context(|| {
-            format!("plugin '{software}' returned an invalid schema declaration")
-        })?
+        sj::from_value(proc.schema.clone())
+            .with_context(|| format!("plugin '{software}' returned an invalid schema declaration"))
+            .map_err(|e| HandshakeReason::SchemaInvalid.tag(e))?
     };
 
     let backing = Backing::Process(Arc::new(proc));
@@ -2667,12 +2720,41 @@ mod loader_tests {
     }
 
     #[test]
+    fn security_scanners_register_under_their_plugin_id() {
+        assert_eq!(name_scope("security"), NameScope::Namespaced);
+        for name in ["security/trivy-image", "security/os-pkg", "security/v1.2_x"] {
+            check_backend_owner("security", &def("security", name))
+                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        }
+        for name in [
+            "security",
+            "trivy-image",
+            "other/trivy-image",
+            "security/",
+            "security/a/b",
+            "securityx/a",
+            "security/.",
+            "security/..",
+            "security/Trivy",
+            "security/a b",
+            "security/a:b",
+            "security/é",
+        ] {
+            let err = check_backend_owner("security", &def("security", name))
+                .expect_err("foreign or malformed name refused")
+                .to_string();
+            assert!(err.contains("security/<name>"), "{name}: {err}");
+        }
+    }
+
+    #[test]
     fn no_two_plugins_share_a_domain_name_pair() {
         for domain in BUILTIN_DOMAINS {
-            let mut names = vec!["dup-a".to_string()];
-            if name_scope(domain) == NameScope::Agent {
-                names.push("acme/dup-a".to_string());
-            }
+            let names = match name_scope(domain) {
+                NameScope::Agent => vec!["dup-a".to_string(), "acme/dup-a".to_string()],
+                NameScope::Namespaced => vec!["dup-a/item".to_string()],
+                _ => vec!["dup-a".to_string()],
+            };
             for name in names {
                 let mut d = def(domain, &name);
                 d.endpoint = "/plugins/dup-a/x".into();
@@ -2699,6 +2781,46 @@ mod loader_tests {
                 .to_string();
             assert!(err.contains("reserved"), "{domain}: {err}");
         }
+    }
+
+    #[test]
+    fn media_facets_sharing_a_name_unload_together_and_spare_other_plugins() {
+        use plugin_toolkit::media::{MediaType, backend};
+        let media = |name: &str, kind: &str| BackendDef {
+            kind: kind.into(),
+            ..def("media", name)
+        };
+        let other =
+            register_backends_with("media-other", &[media("media-other", "audiobooks")], |_| {
+                noop_invoke()
+            })
+            .expect("registers");
+        let two = register_backends_with(
+            "media-two",
+            &[
+                media("media-two", "audiobooks"),
+                media("media-two", "podcasts"),
+            ],
+            |_| noop_invoke(),
+        )
+        .expect("both facets register");
+        assert!(backend("media-two", MediaType::Audiobooks).is_some());
+        assert!(backend("media-two", MediaType::Podcasts).is_some());
+
+        rollback_domain_backends("media-two", &two);
+        assert!(backend("media-two", MediaType::Audiobooks).is_none());
+        assert!(backend("media-two", MediaType::Podcasts).is_none());
+        assert!(backend("media-other", MediaType::Audiobooks).is_some());
+
+        let err = register_backends_with(
+            "media-two",
+            &[media("media-two", "audiobooks"), media("media-two", "nope")],
+            |_| noop_invoke(),
+        );
+        assert!(err.is_err());
+        assert!(backend("media-two", MediaType::Audiobooks).is_none());
+        assert!(backend("media-other", MediaType::Audiobooks).is_some());
+        rollback_domain_backends("media-other", &other);
     }
 
     #[test]

@@ -256,10 +256,19 @@ pub struct WorkloadSpec {
     pub loopback_publish: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct EnvVar {
     pub key: String,
     pub value: String,
+}
+
+impl EnvVar {
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
 }
 
 /// What kind of thing is being mounted.
@@ -284,7 +293,7 @@ pub enum MountKind {
     Tmpfs,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Mount {
     /// Bind or tmpfs. Defaults to [`MountKind::Bind`], so a spec written before
     /// tmpfs existed deserializes unchanged.
@@ -342,6 +351,11 @@ impl Mount {
     /// Cap this tmpfs at `size` (adapter-native spelling).
     pub fn with_size(mut self, size: impl Into<String>) -> Self {
         self.size = Some(size.into());
+        self
+    }
+
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 
@@ -804,6 +818,38 @@ fn prepare_data_roots(
 }
 
 impl WorkloadSpec {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_image(mut self, image: impl Into<String>) -> Self {
+        self.image = Some(image.into());
+        self
+    }
+
+    pub fn with_env(mut self, env: Vec<EnvVar>) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub fn with_mounts(mut self, mounts: Vec<Mount>) -> Self {
+        self.mounts = mounts;
+        self
+    }
+
+    pub fn with_ports(mut self, ports: Vec<String>) -> Self {
+        self.ports = ports;
+        self
+    }
+
+    pub fn with_loopback_publish(mut self, loopback_publish: bool) -> Self {
+        self.loopback_publish = loopback_publish;
+        self
+    }
+
     pub fn validate(&self) -> Result<(), DeployError> {
         let mut errs = self.mount_errors();
         errs.extend(self.publish_errors());
@@ -2036,6 +2082,25 @@ mod tests {
         );
 
         assert!(Mount::tmpfs("  ").validation_error().is_some());
+    }
+
+    #[test]
+    fn workload_spec_builds_without_a_struct_literal() {
+        let spec = WorkloadSpec::new("nut")
+            .with_image("nut:1")
+            .with_env(vec![EnvVar::new("MODE", "netserver")])
+            .with_mounts(vec![
+                Mount::bind("/srv/nut", "/etc/nut").with_read_only(true),
+            ])
+            .with_ports(vec!["10.0.0.1:3493:3493".into()])
+            .with_loopback_publish(true);
+        assert_eq!(spec.name, "nut");
+        assert_eq!(spec.image.as_deref(), Some("nut:1"));
+        assert_eq!(spec.env[0].key, "MODE");
+        assert!(spec.mounts[0].read_only);
+        assert_eq!(spec.ports.len(), 1);
+        assert!(spec.loopback_publish);
+        assert!(spec.validate().is_ok());
     }
 
     #[test]

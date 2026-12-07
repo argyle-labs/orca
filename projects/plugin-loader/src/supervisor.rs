@@ -125,7 +125,10 @@ pub struct Handshake {
 pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Result<Handshake> {
     let hello = read_frame(stream)
         .context("reading plugin Hello")?
-        .ok_or_else(|| anyhow!("plugin closed the socket before Hello"))?;
+        .ok_or_else(|| {
+            crate::HandshakeReason::CrashedOnStart
+                .tag(anyhow!("plugin closed the socket before Hello"))
+        })?;
     let Frame::Hello {
         protocol,
         plugin,
@@ -137,9 +140,13 @@ pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Resu
         inventory_count,
     } = hello
     else {
-        bail!("first plugin frame was not Hello");
+        return Err(crate::HandshakeReason::ProtocolMismatch
+            .tag(anyhow!("first plugin frame was not Hello")));
     };
-    check_protocol(&protocol).with_context(|| format!("plugin '{plugin}'"))?;
+    if let Err(incompatible) = check_protocol(&protocol) {
+        return Err(crate::HandshakeReason::ProtocolMismatch
+            .tag(anyhow!(incompatible).context(format!("plugin '{plugin}'"))));
+    }
     if inventory_count != manifest.len() {
         bail!(
             "plugin '{plugin}' links {inventory_count} tools but advertises {}; refusing to load",
@@ -407,10 +414,10 @@ fn resolve_principal(expected_id: &str, declared: &str) -> Result<String> {
         bail!("refusing to load plugin as '{expected_id}': id is reserved for orca core");
     }
     if declared != expected_id {
-        bail!(
+        return Err(crate::HandshakeReason::IdMismatch.tag(anyhow!(
             "plugin declared id '{declared}' but orca is loading it as '{expected_id}' \
              — refusing (id mismatch or tampering)"
-        );
+        )));
     }
     Ok(expected_id.to_string())
 }
@@ -1265,12 +1272,17 @@ mod tests {
             .unwrap();
         });
         let err = handshake(&mut orca_end, CAPABILITIES).unwrap_err();
-        let incompatible = err
-            .downcast_ref::<plugin_proto::IncompatibleProtocol>()
-            .expect("typed refusal");
-        assert_eq!(incompatible.peer, "1.0");
-        assert_eq!(incompatible.ours, PROTOCOL_VERSION);
-        assert!(format!("{err:#}").contains("plugin 'fake'"), "got: {err:#}");
+        assert_eq!(
+            err.downcast_ref::<crate::HandshakeReason>(),
+            Some(&crate::HandshakeReason::ProtocolMismatch)
+        );
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!(
+                "plugin 'fake': incompatible protocol: peer speaks 1.0, this side speaks {PROTOCOL_VERSION}"
+            )),
+            "got: {msg}"
+        );
     }
 
     fn handshake_with_inventory(inventory_count: usize) -> Result<Handshake> {
@@ -1718,6 +1730,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("id mismatch or tampering"), "got: {err}");
+        assert_eq!(
+            resolve_principal("jellyfin", "evil")
+                .unwrap_err()
+                .downcast_ref::<crate::HandshakeReason>(),
+            Some(&crate::HandshakeReason::IdMismatch)
+        );
         assert!(resolve_principal("", "jellyfin").is_err());
     }
 
