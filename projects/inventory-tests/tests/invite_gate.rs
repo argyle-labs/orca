@@ -38,14 +38,20 @@ fn assert_refused(err: anyhow::Error, tool: &str) {
 
 #[tokio::test]
 async fn non_admins_are_refused_every_invite_verb() {
-    for role in ["user", "read-only"] {
-        for (tool, args) in verbs() {
-            let err = dispatch::dispatch(tool, args, &ctx("u_probe", role))
-                .await
-                .expect_err(tool);
-            assert_refused(err, tool);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    db::open_unencrypted(&path).unwrap();
+    db::with_db_path(path, async {
+        for role in ["user", "read-only"] {
+            for (tool, args) in verbs() {
+                let err = dispatch::dispatch(tool, args, &ctx("u_probe", role))
+                    .await
+                    .expect_err(tool);
+                assert_refused(err, tool);
+            }
         }
-    }
+    })
+    .await;
 }
 
 #[tokio::test]

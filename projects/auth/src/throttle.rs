@@ -194,7 +194,6 @@ pub(crate) fn invite_failure_at(key: &str, now: Instant) -> CheckOutcome {
         if s.global.count(now) >= INVITE_GLOBAL_MAX_FAILURES {
             return throttled;
         }
-        s.global.record_failure(now);
         if !s.by_client.contains_key(key) && s.by_client.len() >= INVITE_MAX_CLIENTS {
             return throttled;
         }
@@ -203,6 +202,7 @@ pub(crate) fn invite_failure_at(key: &str, now: Instant) -> CheckOutcome {
             return throttled;
         }
         bucket.record_failure(now);
+        s.global.record_failure(now);
         CheckOutcome::Allowed
     })
 }
@@ -343,6 +343,17 @@ mod tests {
         assert!(matches!(out[MAX_FAILURES], CheckOutcome::Throttled { .. }));
         assert_eq!(check_at("8.8.8.8", "alice", now), CheckOutcome::Allowed);
         assert_eq!(invite_failure_at("9.9.9.9", now), CheckOutcome::Allowed);
+    }
+
+    #[test]
+    fn one_noisy_client_cannot_fill_the_global_bucket() {
+        let _g = test_guard();
+        reset_invites_for_tests();
+        let now = Instant::now();
+        failures("noisy", INVITE_GLOBAL_MAX_FAILURES + 50, now);
+        assert_eq!(invite_sizes().1, MAX_FAILURES);
+        assert_eq!(invite_failure_at("quiet", now), CheckOutcome::Allowed);
+        reset_invites_for_tests();
     }
 
     #[test]
