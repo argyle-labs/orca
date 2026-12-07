@@ -3396,7 +3396,7 @@ mod loader_tests {
         };
         let target = deploy_target::target_by_triple(&id).expect("target is registered");
         let outcome = target
-            .stop("ct-100")
+            .stop("ct-100", &deploy_target::Principal::Daemon)
             .await
             .expect("stop succeeds through the thunk");
         assert_eq!(outcome.workload, "ct-100");
@@ -3435,7 +3435,7 @@ mod loader_tests {
         };
         let target = deploy_target::target_by_triple(&id).expect("target is registered");
         let err = target
-            .stop("ct-1")
+            .stop("ct-1", &deploy_target::Principal::Daemon)
             .await
             .expect_err("stop fails through the thunk");
         assert!(

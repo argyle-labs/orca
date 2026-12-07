@@ -4639,6 +4639,89 @@ mod tests {
         assert!(log.contains("outcome=\"ok\""), "{log}");
     }
 
+    static SIGNED_IN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static DAEMON_POSTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Answers `container.update` with the sign-in error until the stubbed
+    /// `auth login` below has run.
+    struct SignInDaemon;
+
+    impl macro_runtime::dispatch::cli::DaemonClient for SignInDaemon {
+        #[allow(clippy::disallowed_types)]
+        fn post_tool<'a>(
+            &'a self,
+            _name: &'a str,
+            _args: serde_json::Value,
+            _correlation_id: Option<String>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = anyhow::Result<serde_json::Value>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                DAEMON_POSTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if !SIGNED_IN.load(std::sync::atomic::Ordering::SeqCst) {
+                    let e =
+                        lifecycle::authorize(&LifecycleOp::Update, &Principal::Unknown, "*", "*")
+                            .unwrap_err();
+                    return Err(e.into());
+                }
+                Ok(serde_json::to_value(ContainerUpdateOutput::Reconcile(
+                    ReconcileOutput::default(),
+                ))?)
+            })
+        }
+
+        #[allow(clippy::disallowed_types)]
+        fn get_json<'a>(
+            &'a self,
+            _path: &'a str,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = anyhow::Result<serde_json::Value>> + Send + 'a>,
+        > {
+            Box::pin(async move { anyhow::bail!("unused") })
+        }
+    }
+
+    fn stub_login_build() -> macro_runtime::clap::Command {
+        macro_runtime::clap::Command::new("login")
+    }
+
+    fn stub_login_run(
+        _: &macro_runtime::clap::ArgMatches,
+        _: Arc<contract::ToolCtx>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send>> {
+        Box::pin(async {
+            SIGNED_IN.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+    }
+
+    macro_runtime::inventory::submit! {
+        macro_runtime::dispatch::cli::CliOp {
+            domain: "auth",
+            verb: "login",
+            summary: "stub sign-in",
+            build: stub_login_build,
+            run: stub_login_run,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_cli_signs_in_and_retries_container_update_once() {
+        macro_runtime::dispatch::cli::set_daemon_client(Box::new(SignInDaemon));
+        let out = macro_runtime::dispatch::cli::exec_local_daemon::<ContainerUpdate>(
+            ContainerUpdateArgs {
+                action: Some(ContainerUpdateAction::ReconcileDry),
+                ..Default::default()
+            },
+            &test_ctx(),
+        )
+        .await
+        .expect("retried after sign-in");
+        assert!(matches!(out, ContainerUpdateOutput::Reconcile(_)));
+        assert!(SIGNED_IN.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(DAEMON_POSTS.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     #[tokio::test]
     async fn a_forward_that_never_left_is_failed_not_unknown() {
         let (outcome, out) = forward_update("freyr", &unwedge_on("freyr"), &test_ctx()).await;

@@ -441,16 +441,16 @@ pub async fn exec_local_daemon<T: contract::OrcaToolDef>(
     // returns, so it can never outlive the request or interleave with the
     // result printed to stdout.
     let _tail = spawn_progress_tail(T::NAME, started);
-    let out_value = match client.post_tool(T::NAME, body, cid).await {
-        Ok(v) => v,
-        // A severing verb's own last act kills the daemon answering us, so the
-        // transport error IS the success path. Recover the outcome it wrote
-        // before it went (#625).
-        Err(e) => match recover_severed_output(T::NAME, &e, started) {
-            Some(v) => v,
-            None => return Err(e),
-        },
+    let attempt = || async {
+        match client.post_tool(T::NAME, body.clone(), cid.clone()).await {
+            Ok(v) => Ok(v),
+            // A severing verb's own last act kills the daemon answering us, so
+            // the transport error IS the success path. Recover the outcome it
+            // wrote before it went (#625).
+            Err(e) => recover_severed_output(T::NAME, &e, started).ok_or(e),
+        }
     };
+    let out_value = retry_after_sign_in(attempt, || sign_in(ctx)).await?;
     #[allow(clippy::disallowed_types)]
     let out: T::Output = serde_json::from_value(out_value)
         .map_err(|e| anyhow::anyhow!("decode {} output: {e}", T::NAME))?;
@@ -2791,6 +2791,7 @@ mod tests {
                 kind: "zzz_fetchprobe".into(),
                 verbs: vec![contract::unit::VerbDecl::list()],
                 backup_spec: None,
+                runtime_unit: false,
             }]
         }
         fn units(&self) -> contract::BoxFuture<'_, Result<Vec<contract::unit::UnitDescriptor>>> {

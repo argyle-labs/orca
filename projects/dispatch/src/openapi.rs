@@ -837,6 +837,7 @@ mod tests {
                 vec![KindDeclaration {
                     kind: "gizmo_oa".into(),
                     backup_spec: None,
+                    runtime_unit: false,
                     verbs: vec![
                         VerbDecl::list(),
                         VerbDecl {

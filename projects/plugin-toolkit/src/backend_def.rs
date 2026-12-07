@@ -557,12 +557,14 @@ mod tests {
                 KindDeclaration {
                     kind: "stack".into(),
                     backup_spec: None,
+                    runtime_unit: false,
                     verbs: vec![VerbDecl::list(), VerbDecl::detail()],
                 },
                 // Second kind repeats `list` — the capability CSV must dedup it.
                 KindDeclaration {
                     kind: "container".into(),
                     backup_spec: None,
+                    runtime_unit: false,
                     verbs: vec![VerbDecl::list()],
                 },
             ]
@@ -897,7 +899,11 @@ mod tests {
                 detail: None,
             })
         }
-        async fn stop(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
+        async fn stop(
+            &self,
+            workload: &str,
+            _: &crate::deploy_target::Principal,
+        ) -> Result<DeployOutcome, DeployError> {
             Ok(DeployOutcome {
                 workload: workload.to_string(),
                 id: None,
@@ -905,7 +911,11 @@ mod tests {
                 detail: None,
             })
         }
-        async fn restart(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
+        async fn restart(
+            &self,
+            workload: &str,
+            _: &crate::deploy_target::Principal,
+        ) -> Result<DeployOutcome, DeployError> {
             Ok(DeployOutcome {
                 workload: workload.to_string(),
                 id: None,
@@ -998,10 +1008,16 @@ mod tests {
         assert_eq!(launched.id.as_deref(), Some("42"));
         assert_eq!(launched.state.as_deref(), Some("running"));
 
-        let stopped = crate::reactor::block_on(async { proxy.stop("web").await }).expect("stop");
+        let daemon = deploy_target::Principal::Daemon;
+        let stopped = crate::reactor::block_on(async {
+            deploy_target::run(&*proxy, deploy_target::LifecycleOp::Stop, "web", &daemon).await
+        })
+        .expect("stop");
         assert_eq!(stopped.state.as_deref(), Some("stopped"));
-        let restarted =
-            crate::reactor::block_on(async { proxy.restart("web").await }).expect("restart");
+        let restarted = crate::reactor::block_on(async {
+            deploy_target::run(&*proxy, deploy_target::LifecycleOp::Restart, "web", &daemon).await
+        })
+        .expect("restart");
         assert_eq!(restarted.state.as_deref(), Some("running"));
 
         assert!(deploy_target::deregister_target(&id));

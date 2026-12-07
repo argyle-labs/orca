@@ -86,33 +86,36 @@ struct OpSpec {
     verb: Verb,
     action: Option<String>,
     providers: Vec<String>,
+    /// Any provider marking the kind a runtime unit makes the op one.
+    runtime_unit: bool,
 }
 
 /// Walk the live catalog and enumerate every routable op, merging providers
 /// that expose the same (kind, verb, action).
 fn op_specs() -> Vec<OpSpec> {
     let mut specs: Vec<OpSpec> = Vec::new();
-    let mut push =
-        |name: String, kind: &str, verb: Verb, action: Option<String>, provider: &str| {
-            if shadowed(&name) {
-                return;
-            }
-            if let Some(existing) = specs.iter_mut().find(|s| s.name == name) {
-                if !existing.providers.iter().any(|p| p == provider) {
-                    existing.providers.push(provider.to_string());
-                }
-            } else {
-                specs.push(OpSpec {
-                    name,
-                    kind: kind.to_string(),
-                    verb,
-                    action,
-                    providers: vec![provider.to_string()],
-                });
-            }
-        };
-
     for entry in unit::catalog() {
+        let mut push =
+            |name: String, kind: &str, verb: Verb, action: Option<String>, provider: &str| {
+                if shadowed(&name) {
+                    return;
+                }
+                if let Some(existing) = specs.iter_mut().find(|s| s.name == name) {
+                    if !existing.providers.iter().any(|p| p == provider) {
+                        existing.providers.push(provider.to_string());
+                    }
+                    existing.runtime_unit |= entry.runtime_unit;
+                } else {
+                    specs.push(OpSpec {
+                        name,
+                        kind: kind.to_string(),
+                        verb,
+                        action,
+                        providers: vec![provider.to_string()],
+                        runtime_unit: entry.runtime_unit,
+                    });
+                }
+            };
         for vd in &entry.verbs {
             match vd.verb {
                 Verb::List => push(
@@ -184,12 +187,10 @@ pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
     })
 }
 
-/// Kinds whose units are running workloads. Every update or delete on one is a
-/// control-plane action, whatever the provider calls it.
-const RUNTIME_UNIT_KINDS: &[&str] = &["container", "lxc", "vm", "guest"];
-
+/// Every update or delete on a runtime unit is a control-plane action, whatever
+/// the provider calls it.
 fn container_lifecycle_op(spec: &OpSpec) -> Option<LifecycleOp> {
-    if !RUNTIME_UNIT_KINDS.contains(&spec.kind.as_str()) {
+    if !spec.runtime_unit {
         return None;
     }
     match spec.verb {
@@ -1001,6 +1002,7 @@ pub(crate) mod tests {
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
             vec![KindDeclaration {
+                runtime_unit: unit::RUNTIME_UNIT_KINDS.contains(&self.kind.as_str()),
                 kind: self.kind.clone(),
                 backup_spec: None,
                 verbs: vec![
@@ -1356,6 +1358,7 @@ pub(crate) mod tests {
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
             vec![KindDeclaration {
+                runtime_unit: unit::RUNTIME_UNIT_KINDS.contains(&self.kind.as_str()),
                 kind: self.kind.clone(),
                 backup_spec: None,
                 verbs: vec![
@@ -1663,6 +1666,8 @@ pub(crate) mod tests {
             vec![KindDeclaration {
                 kind: self.kind.clone(),
                 backup_spec: None,
+                // Test convention: an `rt_` kind declares itself a runtime unit.
+                runtime_unit: self.kind.starts_with("rt_"),
                 verbs: vec![
                     VerbDecl::list(),
                     VerbDecl::detail(),
@@ -1756,6 +1761,45 @@ pub(crate) mod tests {
     pub(crate) fn owner(base: &str, scope: &str, kind: &str, units: &[(&str, &str)]) -> Deleted {
         let manager = UnitId::scoped_manager(base, scope);
         owner_with(base, kind, units_of(&manager, kind, units), false, None)
+    }
+
+    #[tokio::test]
+    async fn a_provider_declared_runtime_unit_kind_is_gated_like_a_container() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        owner("pod-rt", "loki", "rt_pod", &[("p1", "plex")]);
+        owner("lib-rt", "loki", "plain_lib", &[("l1", "plex")]);
+        assert!(!crate::tool_roles::is_data_mutation("rt_pod.kill"));
+        assert!(!crate::tool_roles::is_data_mutation("rt_pod.delete"));
+        assert!(crate::tool_roles::is_data_mutation("plain_lib.kill"));
+        let member = contract::CallerIdentity {
+            user_id: "u_m".into(),
+            username: "mallory".into(),
+            role: "member".into(),
+            can_mutate: true,
+        };
+        let err = unit_dispatch("rt_pod.kill", &json!({ "id": "plex" }), Some(&member))
+            .await
+            .expect("is a unit op")
+            .expect_err("a runtime unit is admin-only");
+        assert_eq!(
+            err.downcast_ref::<contract::OrcaError>()
+                .expect("typed")
+                .kind,
+            contract::ErrorKind::Forbidden
+        );
+        assert!(unit::deregister_provider("pod-rt"));
+        assert!(unit::deregister_provider("lib-rt"));
+    }
+
+    #[test]
+    fn well_known_runtime_kinds_are_runtime_units_whatever_the_provider_says() {
+        assert!(unit::KindDeclaration::new("lxc", vec![]).runtime_unit);
+        assert!(!unit::KindDeclaration::new("tv_show", vec![]).runtime_unit);
+        assert!(
+            unit::KindDeclaration::new("pod", vec![])
+                .as_runtime_unit()
+                .runtime_unit
+        );
     }
 
     #[tokio::test]

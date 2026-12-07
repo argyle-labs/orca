@@ -21,12 +21,14 @@ use std::sync::{Arc, LazyLock, RwLock};
 use thiserror::Error;
 use uuid::Uuid;
 
+use contract::container_lifecycle::{self, Outcome};
 /// Typed, per-runtime provisioning profile a deploy target carries — the
 /// placement + sizing "where/how", orthogonal to a [`WorkloadSpec`]'s "what".
 /// The shape is core-owned and lives on the frozen wire contract so the same
 /// value crosses the loader boundary on [`BackendDef`](plugin_abi::BackendDef)
 /// and lands on the registered target unchanged; this crate re-exports it so a
 /// consumer names one type, not two.
+pub use contract::container_lifecycle::{LifecycleOp, Principal};
 pub use plugin_abi::{ProvisioningConfig, ProxmoxProvisioning};
 
 // ── Model ───────────────────────────────────────────────────────────────────
@@ -943,6 +945,9 @@ pub enum DeployError {
     Unsupported(String, DeployCapability),
     #[error("workload not found: {0}")]
     NotFound(String),
+    /// Core's lifecycle gate refused the caller; never names a role.
+    #[error("{0}")]
+    Refused(String),
     #[error("{0}")]
     Other(String),
 }
@@ -1012,14 +1017,27 @@ pub trait DeployTarget: Send + Sync {
         ))
     }
 
-    async fn stop(&self, _workload: &str) -> Result<DeployOutcome, DeployError> {
+    /// Stop `workload` on behalf of `principal`. Reach it through [`run`],
+    /// which authorizes and audits; `principal` is attribution only and no
+    /// implementation may branch on [`Principal::Daemon`].
+    async fn stop(
+        &self,
+        _workload: &str,
+        _principal: &Principal,
+    ) -> Result<DeployOutcome, DeployError> {
         Err(DeployError::Unsupported(
             self.id().describe(),
             DeployCapability::Stop,
         ))
     }
 
-    async fn restart(&self, _workload: &str) -> Result<DeployOutcome, DeployError> {
+    /// Restart `workload` on behalf of `principal`; as for
+    /// [`DeployTarget::stop`].
+    async fn restart(
+        &self,
+        _workload: &str,
+        _principal: &Principal,
+    ) -> Result<DeployOutcome, DeployError> {
         Err(DeployError::Unsupported(
             self.id().describe(),
             DeployCapability::Restart,
@@ -1381,24 +1399,22 @@ impl DeployTarget for DeployProxy {
             .await
     }
 
-    async fn stop(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-        self.call(
-            OP_STOP,
-            WorkloadArg {
-                workload: workload.to_string(),
-            },
-        )
-        .await
+    async fn stop(
+        &self,
+        workload: &str,
+        principal: &Principal,
+    ) -> Result<DeployOutcome, DeployError> {
+        self.call(OP_STOP, LifecycleWorkloadArg::new(workload, principal))
+            .await
     }
 
-    async fn restart(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-        self.call(
-            OP_RESTART,
-            WorkloadArg {
-                workload: workload.to_string(),
-            },
-        )
-        .await
+    async fn restart(
+        &self,
+        workload: &str,
+        principal: &Principal,
+    ) -> Result<DeployOutcome, DeployError> {
+        self.call(OP_RESTART, LifecycleWorkloadArg::new(workload, principal))
+            .await
     }
 
     async fn provision(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
@@ -1458,6 +1474,48 @@ struct WorkloadArg {
     workload: String,
 }
 
+/// Args for `stop`/`restart`; `principal` is required.
+#[derive(Serialize, Deserialize)]
+struct LifecycleWorkloadArg {
+    workload: String,
+    principal: Principal,
+}
+
+#[cfg(any(feature = "in-process", test))]
+impl LifecycleWorkloadArg {
+    fn new(workload: &str, principal: &Principal) -> Self {
+        Self {
+            workload: workload.to_string(),
+            principal: principal.clone(),
+        }
+    }
+}
+
+/// The one core path to a target's `stop`/`restart`: authorize `principal`,
+/// call the target, and write the lifecycle audit record either way.
+pub async fn run(
+    target: &dyn DeployTarget,
+    op: LifecycleOp,
+    workload: &str,
+    principal: &Principal,
+) -> Result<DeployOutcome, DeployError> {
+    let runtime = format!("{:?}", target.runtime());
+    container_lifecycle::authorize(&op, principal, &runtime, workload)
+        .map_err(|e| DeployError::Refused(e.to_string()))?;
+    let out = match op {
+        LifecycleOp::Stop => target.stop(workload, principal).await,
+        LifecycleOp::Restart => target.restart(workload, principal).await,
+        _ => {
+            return Err(DeployError::Refused(format!(
+                "{} is not a deploy-target lifecycle call",
+                op.verb()
+            )));
+        }
+    };
+    container_lifecycle::record(&op, principal, &runtime, workload, Outcome::of(&out));
+    out
+}
+
 /// Plugin-side inverse of [`DeployProxy`]: decode a proxied op's JSON args and
 /// route it to an in-process [`DeployTarget`], returning the op's JSON-encoded
 /// [`DeployOutcome`] (or an error string). `op` is the bare op name (the loader
@@ -1502,12 +1560,15 @@ pub async fn dispatch_op(
             enc(&target.launch(&spec).await.map_err(err)?)
         }
         OP_STOP => {
-            let a: WorkloadArg = dec(op, args)?;
-            enc(&target.stop(&a.workload).await.map_err(err)?)
+            let a: LifecycleWorkloadArg = dec(op, args)?;
+            enc(&target.stop(&a.workload, &a.principal).await.map_err(err)?)
         }
         OP_RESTART => {
-            let a: WorkloadArg = dec(op, args)?;
-            enc(&target.restart(&a.workload).await.map_err(err)?)
+            let a: LifecycleWorkloadArg = dec(op, args)?;
+            enc(&target
+                .restart(&a.workload, &a.principal)
+                .await
+                .map_err(err)?)
         }
         OP_PROVISION => {
             let a: ProvisionArgs = dec(op, args)?;
@@ -1692,7 +1753,7 @@ mod tests {
     fn unsupported_op_fails_fast() {
         let t = FakeProxmox { host: "x".into() };
         // restart not in capabilities → default trait impl refuses.
-        let err = futures_block(t.restart("foo"));
+        let err = futures_block(t.restart("foo", &Principal::Daemon));
         assert!(matches!(
             err,
             Err(DeployError::Unsupported(_, DeployCapability::Restart))
@@ -1730,15 +1791,23 @@ mod tests {
                 detail: None,
             })
         }
-        async fn stop(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
+        async fn stop(
+            &self,
+            workload: &str,
+            principal: &Principal,
+        ) -> Result<DeployOutcome, DeployError> {
             Ok(DeployOutcome {
                 workload: workload.to_string(),
                 id: None,
                 state: Some("stopped".into()),
-                detail: None,
+                detail: Some(format!("{principal:?}")),
             })
         }
-        async fn restart(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
+        async fn restart(
+            &self,
+            workload: &str,
+            _principal: &Principal,
+        ) -> Result<DeployOutcome, DeployError> {
             Ok(DeployOutcome {
                 workload: workload.to_string(),
                 id: None,
@@ -1746,6 +1815,110 @@ mod tests {
                 detail: None,
             })
         }
+    }
+
+    fn caller(role: &str) -> Principal {
+        Principal::User(contract::CallerIdentity {
+            user_id: format!("u_{role}"),
+            username: role.into(),
+            role: role.into(),
+            can_mutate: true,
+        })
+    }
+
+    #[test]
+    fn run_refuses_a_non_admin_and_an_unknown_caller_before_the_target() {
+        for p in [caller("member"), Principal::Unknown] {
+            for op in [LifecycleOp::Stop, LifecycleOp::Restart] {
+                let r = futures_block(run(&FakeLifecycle, op, "web", &p));
+                assert!(matches!(r, Err(DeployError::Refused(_))), "{p:?}");
+                let msg = r.unwrap_err().to_string();
+                assert!(!msg.contains("admin"), "a refusal names no role: {msg}");
+            }
+        }
+    }
+
+    #[test]
+    fn run_lets_an_admin_and_the_daemon_stop_and_carries_the_principal() {
+        let admin = caller("admin");
+        let out = futures_block(run(&FakeLifecycle, LifecycleOp::Stop, "web", &admin))
+            .expect("admin may stop");
+        assert_eq!(out.detail, Some(format!("{admin:?}")));
+        futures_block(run(
+            &FakeLifecycle,
+            LifecycleOp::Restart,
+            "web",
+            &Principal::Daemon,
+        ))
+        .expect("daemon may restart");
+        assert!(matches!(
+            futures_block(run(&FakeLifecycle, LifecycleOp::Unwedge, "web", &admin)),
+            Err(DeployError::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn run_writes_a_lifecycle_audit_record_for_a_call_and_a_refusal() {
+        #[derive(Clone, Default)]
+        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let w = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || w.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            futures_block(run(
+                &FakeLifecycle,
+                LifecycleOp::Stop,
+                "web",
+                &caller("admin"),
+            ))
+            .expect("admin may stop");
+            futures_block(run(
+                &FakeLifecycle,
+                LifecycleOp::Restart,
+                "web",
+                &caller("member"),
+            ))
+            .expect_err("a member is refused");
+        });
+        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            log.contains("verb=\"container.stop\"") && log.contains("outcome=\"ok\""),
+            "{log}"
+        );
+        assert!(
+            log.contains("verb=\"container.restart\"") && log.contains("outcome=\"refused\""),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn stop_and_restart_args_require_the_principal() {
+        let t = FakeLifecycle;
+        assert!(
+            futures_block(dispatch_op(
+                &t,
+                OP_STOP,
+                serde_json::json!({"workload":"web"})
+            ))
+            .is_err()
+        );
+        let wire = serde_json::to_value(LifecycleWorkloadArg::new("web", &Principal::Daemon))
+            .expect("encodes");
+        let out = futures_block(dispatch_op(&t, OP_STOP, wire)).expect("stop");
+        assert_eq!(out["detail"], serde_json::json!("Daemon"));
     }
 
     #[test]
@@ -1761,18 +1934,17 @@ mod tests {
         assert_eq!(out["workload"], serde_json::json!("web"));
         assert_eq!(out["state"], serde_json::json!("running"));
 
-        // stop / restart decode WorkloadArg { workload }.
         let stopped = futures_block(dispatch_op(
             &t,
             OP_STOP,
-            serde_json::json!({"workload":"web"}),
+            serde_json::json!({"workload":"web","principal":{"kind":"daemon"}}),
         ))
         .expect("stop");
         assert_eq!(stopped["state"], serde_json::json!("stopped"));
         let restarted = futures_block(dispatch_op(
             &t,
             OP_RESTART,
-            serde_json::json!({"workload":"web"}),
+            serde_json::json!({"workload":"web","principal":{"kind":"daemon"}}),
         ))
         .expect("restart");
         assert_eq!(restarted["state"], serde_json::json!("running"));

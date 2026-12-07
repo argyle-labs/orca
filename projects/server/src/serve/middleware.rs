@@ -2277,6 +2277,7 @@ mod tests {
             vec![KindDeclaration {
                 kind: "ctr_stack".into(),
                 backup_spec: None,
+                runtime_unit: false,
                 verbs: vec![
                     VerbDecl::list(),
                     VerbDecl {

@@ -704,18 +704,34 @@ pub struct KindDeclaration {
     /// backup-target layer. See [`crate::backup::BackupSpec`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_spec: Option<crate::backup::BackupSpec>,
+    /// Units of this kind are running workloads: every update/delete on one is
+    /// a control-plane action that core gates as a container lifecycle op.
+    /// Always true for [`RUNTIME_UNIT_KINDS`], whatever a provider declares.
+    #[serde(default)]
+    pub runtime_unit: bool,
 }
+
+/// Kinds that are runtime units no matter how a provider declares them.
+pub const RUNTIME_UNIT_KINDS: &[&str] = &["container", "lxc", "vm", "guest"];
 
 impl KindDeclaration {
     /// A kind declaring `verbs` and no backup spec. Use [`Self::with_backup_spec`]
     /// to attach one. Keeps existing call sites terse and future field additions
     /// from breaking them.
     pub fn new(kind: impl Into<String>, verbs: Vec<VerbDecl>) -> Self {
+        let kind = kind.into();
         Self {
-            kind: kind.into(),
+            runtime_unit: RUNTIME_UNIT_KINDS.contains(&kind.as_str()),
+            kind,
             verbs,
             backup_spec: None,
         }
+    }
+
+    /// Mark this kind's units as running workloads (see [`Self::runtime_unit`]).
+    pub fn as_runtime_unit(mut self) -> Self {
+        self.runtime_unit = true;
+        self
     }
 
     /// Declare this kind's minimal state.
@@ -812,6 +828,9 @@ pub struct CatalogEntry {
     pub kind: String,
     /// Every verb this provider implements for this kind, with typed schemas.
     pub verbs: Vec<VerbDecl>,
+    /// See [`KindDeclaration::runtime_unit`]; already floored by
+    /// [`RUNTIME_UNIT_KINDS`].
+    pub runtime_unit: bool,
 }
 
 /// The complete runtime surface: every kind every registered provider exposes.
@@ -823,6 +842,7 @@ pub fn catalog() -> Vec<CatalogEntry> {
         for decl in p.declarations() {
             out.push(CatalogEntry {
                 provider: provider.clone(),
+                runtime_unit: decl.runtime_unit || RUNTIME_UNIT_KINDS.contains(&decl.kind.as_str()),
                 kind: decl.kind,
                 verbs: decl.verbs,
             });
@@ -1277,6 +1297,7 @@ mod tests {
             DECLARATIONS_OP => Ok(serde_json::to_value(vec![KindDeclaration {
                 kind: "vm".into(),
                 backup_spec: None,
+                runtime_unit: false,
                 verbs: vec![
                     VerbDecl::list(),
                     VerbDecl::detail(),
@@ -1429,6 +1450,7 @@ mod tests {
                 .map(|k| KindDeclaration {
                     kind: k.clone(),
                     backup_spec: None,
+                    runtime_unit: false,
                     verbs: vec![
                         VerbDecl::list(),
                         VerbDecl::detail(),
@@ -1997,6 +2019,7 @@ mod tests {
             vec![KindDeclaration {
                 kind: "lxc".into(),
                 backup_spec: None,
+                runtime_unit: true,
                 verbs: vec![VerbDecl::update(vec![
                     ActionDecl::new(ACTION_BACKUP),
                     ActionDecl::new("configure"),
