@@ -1,8 +1,9 @@
 //! `network.access.*`: put an orca user on a provider's private network with
 //! reach to exactly their granted services and hosts. A provider only ever
-//! receives concrete, checked [`AccessTarget`]s and a [`Principal`] built from
-//! the user record. Every write is admin-only, high risk and audited, whether
-//! it arrives as a tool call or from the invite flow calling [`provision`].
+//! receives concrete, checked [`AccessTarget`]s and resolvers, and a
+//! [`Principal`] built from the user record. Every write is admin-only, high
+//! risk and audited, whether it arrives as a tool call, the invite flow
+//! calling [`provision`], or the background reconcile and expiry passes.
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -12,7 +13,7 @@ use contract::network_access::{
     self as na, AccessChange, AccessGrant, AccessTarget, ApplyReq, DeviceList, Enrollment,
     Principal, Protocol, ProvisionReq, RevokeReport, RevokeReq, WithdrawReq,
 };
-use db::network_enrollments::NetworkEnrollment;
+use db::network_enrollments::{Enrolled, NetworkEnrollment};
 use derive::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -20,9 +21,14 @@ use utils::id::Id;
 use utils::route::Route;
 use utils::time::Timestamp;
 
+use crate::service_instance::EndpointRow;
+
 const INGRESS_KIND: &str = "fqdn";
 const BACKEND_KINDS: &[&str] = &["lan_v4", "lan_v6"];
-const ORCA_PORTS: &[u16] = &[12000, 12001, 12002];
+/// Providers whose instances are reverse proxies: an address they answer on
+/// fronts every service behind them.
+const PROXY_PROVIDERS: &[&str] = &["caddy"];
+const DNS_PORT: u16 = 53;
 /// Tailscale's in-tunnel DNS and control addresses.
 const QUAD100: &[IpAddr] = &[
     IpAddr::V4(Ipv4Addr::new(100, 100, 100, 100)),
@@ -31,36 +37,62 @@ const QUAD100: &[IpAddr] = &[
 const GATEWAY_ENV: &[&str] = &["ORCA_ROUTER_GUARD_IP", "ORCA_DNS_EXPECTED_NAMESERVER"];
 
 /// Addresses no grant may reach without `allow_control_plane`: the gateway,
-/// orca's own listeners and hypervisor APIs. `None` port covers every port.
+/// mesh members and hypervisors, on every port.
 #[derive(Debug, Default)]
 pub struct ControlPlane {
-    denied: Vec<(IpAddr, Option<u16>)>,
+    denied: BTreeSet<IpAddr>,
     allow: bool,
 }
 
+/// The gateway is what a grant must never reach, so not knowing it refuses
+/// unless the caller has opted into control-plane targets anyway.
+fn known_gateways(found: Vec<IpAddr>, allow: bool) -> Result<Vec<IpAddr>> {
+    if found.is_empty() && !allow {
+        bail!(
+            "this host's default gateway is unknown, so grants cannot be checked against it; pass allowControlPlane to grant anyway"
+        );
+    }
+    Ok(found)
+}
+
+async fn host_addresses(host: &str) -> Result<Vec<IpAddr>> {
+    let host = host.trim_matches(['[', ']']);
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![canonical(ip)]);
+    }
+    addresses_of(host, 0).await
+}
+
 impl ControlPlane {
-    pub fn load(allow: bool) -> Result<Self> {
-        let mut denied: Vec<(IpAddr, Option<u16>)> = QUAD100.iter().map(|a| (*a, None)).collect();
+    pub async fn load(allow: bool) -> Result<Self> {
+        let mut gateways: Vec<IpAddr> = utils::default_route::default_gateway_v4()
+            .map(IpAddr::V4)
+            .into_iter()
+            .collect();
         for var in GATEWAY_ENV {
             if let Some(ip) = std::env::var(var).ok().and_then(|v| v.trim().parse().ok()) {
-                denied.push((canonical(ip), None));
+                gateways.push(ip);
             }
         }
+        let mut denied: BTreeSet<IpAddr> = QUAD100.iter().copied().collect();
+        denied.extend(known_gateways(gateways, allow)?.into_iter().map(canonical));
+        let mut hosts = Vec::new();
         for peer in db::pool::Db::process().read(db::mesh::list_peer_summaries)? {
-            for r in peer.routes.iter() {
-                if let Ok(ip) = r.value.parse::<IpAddr>() {
-                    for port in ORCA_PORTS.iter().copied().chain([peer.port]) {
-                        denied.push((canonical(ip), Some(port)));
-                    }
-                }
-            }
+            hosts.extend(peer.routes.enabled().map(|r| r.value.clone()));
         }
         for t in plugin_toolkit::deploy_target::targets() {
-            if let Ok(u) = url::Url::parse(&t.endpoint())
-                && let Some(host) = u.host_str()
-                && let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>()
-            {
-                denied.push((canonical(ip), u.port_or_known_default()));
+            let endpoint = t.endpoint();
+            let u = url::Url::parse(&endpoint)
+                .map_err(|e| anyhow!("deploy target endpoint `{endpoint}`: {e}"))?;
+            hosts.extend(u.host_str().map(str::to_string));
+        }
+        for host in hosts {
+            match host_addresses(&host).await {
+                Ok(found) => denied.extend(found),
+                Err(e) if !allow => {
+                    bail!("cannot resolve control-plane host `{host}` to exclude it: {e:#}")
+                }
+                Err(_) => {}
             }
         }
         Ok(Self { denied, allow })
@@ -85,12 +117,8 @@ impl ControlPlane {
         if is_link_local(address) {
             bail!("`{address}` is link-local; pass allowControlPlane to grant it");
         }
-        let denied = self
-            .denied
-            .iter()
-            .any(|(a, p)| *a == address && p.is_none_or(|p| p == port));
-        if denied {
-            bail!("`{address}:{port}` is orca control plane; pass allowControlPlane to grant it");
+        if self.denied.contains(&address) {
+            bail!("`{address}` is orca control plane; pass allowControlPlane to grant it");
         }
         Ok(address)
     }
@@ -138,6 +166,14 @@ fn backends_of<'a>(routes: impl IntoIterator<Item = &'a Route>) -> Vec<(IpAddr, 
         .collect()
 }
 
+fn ingress_port(r: &Route) -> Option<u16> {
+    r.port.or(match r.scheme.as_deref() {
+        Some("https") => Some(443),
+        Some("http") => Some(80),
+        _ => None,
+    })
+}
+
 fn ingress_of<'a>(
     service: &str,
     routes: impl IntoIterator<Item = &'a Route>,
@@ -153,14 +189,12 @@ fn ingress_of<'a>(
                 r.value
             );
         }
-        let port = match (r.port, r.scheme.as_deref()) {
-            (Some(p), _) => p,
-            (None, Some("https")) => 443,
-            (None, Some("http")) => 80,
-            (None, scheme) => bail!(
-                "service `{service}` ingress `{}` has no port, and scheme {scheme:?} has no default",
-                r.value
-            ),
+        let Some(port) = ingress_port(r) else {
+            bail!(
+                "service `{service}` ingress `{}` has no port, and scheme {:?} has no default",
+                r.value,
+                r.scheme
+            );
         };
         out.push(Ingress {
             hostname: r.value.clone(),
@@ -178,47 +212,90 @@ fn ingress_of<'a>(
 async fn addresses_of(hostname: &str, port: u16) -> Result<Vec<IpAddr>> {
     let found: BTreeSet<IpAddr> = tokio::net::lookup_host((hostname, port))
         .await
-        .map_err(|e| anyhow!("resolve ingress `{hostname}`: {e}"))?
+        .map_err(|e| anyhow!("resolve `{hostname}`: {e}"))?
         .map(|a| canonical(a.ip()))
         .collect();
     if found.is_empty() {
-        bail!("ingress `{hostname}` resolved to no address");
+        bail!("`{hostname}` resolved to no address");
     }
     Ok(found.into_iter().collect())
 }
 
-/// The addresses each other service answers on: its address routes and what
-/// its ingress hostnames resolve to.
-async fn other_services(
-    service: &str,
-    rows: &[crate::service_instance::EndpointRow],
-) -> Vec<(String, IpAddr)> {
+/// Where another service answers. `port: None` claims every port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Claim {
+    owner: String,
+    address: IpAddr,
+    port: Option<u16>,
+}
+
+/// Every address any other instance answers on, disabled ones included: a
+/// grant there would reach them too. A hostname that does not resolve could
+/// be anywhere, so it refuses the grant.
+async fn other_services(service: &str, rows: &[EndpointRow]) -> Result<Vec<Claim>> {
     let mut out = Vec::new();
     for row in rows.iter().filter(|r| provider_of(&r.name) != service) {
         let owner = provider_of(&row.name).to_string();
-        for r in row.routes.enabled() {
-            match r.value.parse::<IpAddr>() {
-                Ok(ip) => out.push((owner.clone(), canonical(ip))),
-                Err(_) if r.kind == INGRESS_KIND => {
-                    for ip in addresses_of(&r.value, r.port.unwrap_or(443))
-                        .await
-                        .unwrap_or_default()
-                    {
-                        out.push((owner.clone(), ip));
-                    }
-                }
-                Err(_) => {}
-            }
+        for r in row.routes.iter() {
+            let port = if r.kind == INGRESS_KIND {
+                ingress_port(r)
+            } else {
+                r.port
+            };
+            let addresses = match r.value.parse::<IpAddr>() {
+                Ok(ip) => vec![canonical(ip)],
+                Err(_) => addresses_of(&r.value, port.unwrap_or(0))
+                    .await
+                    .map_err(|e| {
+                        anyhow!("cannot tell whether `{owner}` shares an address with `{service}`: {e:#}")
+                    })?,
+            };
+            out.extend(addresses.into_iter().map(|address| Claim {
+                owner: owner.clone(),
+                address,
+                port,
+            }));
         }
     }
-    out
+    Ok(out)
 }
 
-fn shared_with(address: IpAddr, others: &[(String, IpAddr)]) -> Option<&str> {
+/// The other service reachable at `address`, on `port` when given, else on
+/// any port.
+fn shared_with(address: IpAddr, port: Option<u16>, others: &[Claim]) -> Option<&str> {
     others
         .iter()
-        .find(|(_, a)| *a == address)
-        .map(|(owner, _)| owner.as_str())
+        .find(|c| {
+            c.address == address
+                && match (port, c.port) {
+                    (Some(p), Some(q)) => p == q,
+                    _ => true,
+                }
+        })
+        .map(|c| c.owner.as_str())
+}
+
+fn refuse_shared_ingress(
+    service: &str,
+    hostname: &str,
+    address: IpAddr,
+    others: &[Claim],
+) -> Result<()> {
+    let proxy = others
+        .iter()
+        .find(|c| c.address == address && PROXY_PROVIDERS.contains(&c.owner.as_str()));
+    if let Some(c) = proxy {
+        bail!(
+            "service `{service}` ingress `{hostname}` resolves to {address}, the `{}` reverse proxy, which fronts every service behind it. Register a backend route for `{service}`",
+            c.owner
+        );
+    }
+    if let Some(owner) = shared_with(address, None, others) {
+        bail!(
+            "service `{service}` ingress `{hostname}` resolves to {address}, which also serves `{owner}`; a shared ingress cannot be granted per service. Register a backend route for `{service}`"
+        );
+    }
+    Ok(())
 }
 
 fn push(out: &mut Vec<AccessTarget>, t: AccessTarget) {
@@ -230,22 +307,23 @@ fn push(out: &mut Vec<AccessTarget>, t: AccessTarget) {
     }
 }
 
-/// A service grant reaches its backend routes when it has any. Otherwise it
-/// reaches its ingress, refused when that address also serves another
-/// service: a network rule there would grant them all.
+/// A service grant reaches its backend routes when it has any, else its
+/// ingress. Either is refused where another service also answers, and an
+/// ingress is refused outright on a reverse proxy's address.
 async fn targets_of_service(
     out: &mut Vec<AccessTarget>,
     service: &str,
-    all: &[crate::service_instance::EndpointRow],
+    all: &[EndpointRow],
     cp: &ControlPlane,
 ) -> Result<()> {
-    let own: Vec<&crate::service_instance::EndpointRow> = all
+    let own: Vec<&EndpointRow> = all
         .iter()
-        .filter(|r| provider_of(&r.name) == service)
+        .filter(|r| r.enabled && provider_of(&r.name) == service)
         .collect();
     if own.is_empty() {
-        bail!("service `{service}` has no registered instance");
+        bail!("service `{service}` has no enabled instance");
     }
+    let others = other_services(service, all).await?;
     let routes = || own.iter().flat_map(|r| r.routes.iter());
     let backends = backends_of(routes());
     if !backends.is_empty() {
@@ -253,6 +331,9 @@ async fn targets_of_service(
             let address = cp
                 .check(address, port)
                 .map_err(|e| anyhow!("service `{service}`: {e}"))?;
+            if let Some(owner) = shared_with(address, Some(port), &others) {
+                bail!("service `{service}` backend {address}:{port} also serves `{owner}`");
+            }
             push(
                 out,
                 AccessTarget {
@@ -266,19 +347,12 @@ async fn targets_of_service(
         }
         return Ok(());
     }
-    let ingress = ingress_of(service, routes())?;
-    let others = other_services(service, all).await;
-    for ing in ingress {
+    for ing in ingress_of(service, routes())? {
         for address in addresses_of(&ing.hostname, ing.port).await? {
             let address = cp
                 .check(address, ing.port)
                 .map_err(|e| anyhow!("service `{service}`: {e}"))?;
-            if let Some(owner) = shared_with(address, &others) {
-                bail!(
-                    "service `{service}` ingress `{}` resolves to {address}, which also serves `{owner}`; a shared ingress cannot be granted per service. Register a backend route for `{service}`",
-                    ing.hostname
-                );
-            }
+            refuse_shared_ingress(service, &ing.hostname, address, &others)?;
             push(
                 out,
                 AccessTarget {
@@ -303,7 +377,7 @@ pub async fn resolve_targets(
         .iter()
         .any(|g| matches!(g, AccessGrant::Service { .. }));
     let all = if needs_services {
-        crate::service_instance::enabled_instances()?
+        crate::service_instance::all_instances()?
     } else {
         Vec::new()
     };
@@ -330,6 +404,22 @@ pub async fn resolve_targets(
         }
     }
     Ok(out)
+}
+
+/// The provider's DNS resolvers its clients will be granted, each checked
+/// like any other target.
+async fn checked_resolvers(
+    p: &dyn na::NetworkAccessProvider,
+    cp: &ControlPlane,
+) -> Result<Vec<IpAddr>> {
+    let mut out = BTreeSet::new();
+    for r in p.dns_resolvers().await?.resolvers {
+        out.insert(
+            cp.check(r, DNS_PORT)
+                .map_err(|e| anyhow!("DNS resolver: {e}"))?,
+        );
+    }
+    Ok(out.into_iter().collect())
 }
 
 /// A provider login is an email-shaped identity. `:` and `*` would let it act
@@ -381,35 +471,52 @@ fn existing_user(user_id: &Id) -> Result<()> {
     Ok(())
 }
 
-fn record(user_id: &Id, provider: &str, enrollment: Option<NetworkEnrollment>) -> Result<()> {
-    db::pool::Db::process().write(|c| match &enrollment {
-        Some(e) => db::network_enrollments::put(
+fn save(user_id: &Id, provider: &str, e: &NetworkEnrollment) -> Result<()> {
+    db::pool::Db::process().write(|c| {
+        db::network_enrollments::put(
             c,
             user_id.as_str(),
             provider,
             e,
             &utils::time::now_rfc3339(),
-        ),
-        None => db::network_enrollments::delete(c, user_id.as_str(), provider).map(|_| ()),
+        )
     })
+}
+
+fn forget(user_id: &Id, provider: &str) -> Result<()> {
+    db::pool::Db::process()
+        .write(|c| {
+            db::network_enrollments::clear(
+                c,
+                user_id.as_str(),
+                provider,
+                &utils::time::now_rfc3339(),
+            )
+        })
+        .map(|_| ())
+}
+
+fn grants_json(grants: &[AccessGrant]) -> Result<String> {
+    Ok(serde_json::to_string(grants)?)
 }
 
 fn audit(
     by: &str,
     op: &str,
     provider: &str,
-    user: &Id,
-    allow_control_plane: bool,
+    user: &str,
+    overrides: &[&str],
     outcome: Result<&AccessChange, &anyhow::Error>,
 ) {
+    let overrides = overrides.join(",");
     match outcome {
         Ok(c) => tracing::info!(
             target: "audit",
             caller = %by,
             op,
             provider,
-            user = %user,
-            allow_control_plane,
+            user,
+            overrides,
             dry_run = c.dry_run,
             changed = c.changed,
             added = c.added.len(),
@@ -421,12 +528,29 @@ fn audit(
             caller = %by,
             op,
             provider,
-            user = %user,
-            allow_control_plane,
+            user,
+            overrides,
             error = %format!("{e:#}"),
             "network access refused"
         ),
     }
+}
+
+fn control_plane_override(allow: bool) -> &'static [&'static str] {
+    if allow { &["allowControlPlane"] } else { &[] }
+}
+
+/// The checked targets and resolvers for `grants`.
+async fn checked(
+    p: &dyn na::NetworkAccessProvider,
+    grants: &[AccessGrant],
+    allow_control_plane: bool,
+) -> Result<(Vec<AccessTarget>, Vec<IpAddr>)> {
+    let cp = ControlPlane::load(allow_control_plane).await?;
+    Ok((
+        resolve_targets(grants, &cp).await?,
+        checked_resolvers(p, &cp).await?,
+    ))
 }
 
 pub async fn provision(
@@ -442,24 +566,27 @@ pub async fn provision(
         existing_user(user_id)?;
         let p = na::provider_named(provider)?;
         let (principal, _) = principal_for(user_id, provider)?;
-        let targets = resolve_targets(grants, &ControlPlane::load(allow_control_plane)?).await?;
+        let (targets, resolvers) = checked(p.as_ref(), grants, allow_control_plane).await?;
         let login = principal.login.clone();
         let enrollment = p
             .provision_user(ProvisionReq {
                 principal,
                 invite_id,
                 targets,
+                resolvers,
                 dry_run,
             })
             .await?;
         if !dry_run {
-            record(
+            save(
                 user_id,
                 provider,
-                Some(NetworkEnrollment {
+                &NetworkEnrollment {
                     login,
                     enrollment_ref: enrollment.enrollment_ref.clone(),
-                }),
+                    grants: grants_json(grants)?,
+                    allow_control_plane,
+                },
             )?;
         }
         Ok(enrollment)
@@ -469,8 +596,8 @@ pub async fn provision(
         by,
         "provision",
         provider,
-        user_id,
-        allow_control_plane,
+        user_id.as_str(),
+        control_plane_override(allow_control_plane),
         out.as_ref().map(|e| &e.access),
     );
     out
@@ -487,31 +614,71 @@ pub async fn apply(
     let out = async {
         existing_user(user_id)?;
         let p = na::provider_named(provider)?;
-        let (principal, _) = principal_for(user_id, provider)?;
-        let targets = resolve_targets(grants, &ControlPlane::load(allow_control_plane)?).await?;
-        p.apply_grants(ApplyReq {
-            principal,
-            targets,
-            dry_run,
-        })
-        .await
+        let (principal, stored) = principal_for(user_id, provider)?;
+        let (targets, resolvers) = checked(p.as_ref(), grants, allow_control_plane).await?;
+        let login = principal.login.clone();
+        let change = p
+            .apply_grants(ApplyReq {
+                principal,
+                targets,
+                resolvers,
+                dry_run,
+            })
+            .await?;
+        if !dry_run {
+            save(
+                user_id,
+                provider,
+                &NetworkEnrollment {
+                    login,
+                    enrollment_ref: stored.and_then(|s| s.enrollment_ref),
+                    grants: grants_json(grants)?,
+                    allow_control_plane,
+                },
+            )?;
+        }
+        Ok(change)
     }
     .await;
     audit(
         by,
         "apply",
         provider,
-        user_id,
-        allow_control_plane,
+        user_id.as_str(),
+        control_plane_override(allow_control_plane),
         out.as_ref(),
     );
     out
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RevokeOverrides {
+    pub allow_privileged_role: bool,
+    pub remove_tagged_devices: bool,
+}
+
+impl RevokeOverrides {
+    fn names(self) -> Vec<&'static str> {
+        [
+            (self.allow_privileged_role, "allowPrivilegedRole"),
+            (self.remove_tagged_devices, "removeTaggedDevices"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
+    }
+}
+
 /// Revoke with whatever was recorded at provisioning. With nothing recorded
 /// the provider still removes what it finds, and the report says what could
 /// not be reached.
-pub async fn revoke(by: &str, provider: &str, user_id: &Id, dry_run: bool) -> Result<RevokeReport> {
+pub async fn revoke(
+    by: &str,
+    provider: &str,
+    user_id: &Id,
+    overrides: RevokeOverrides,
+    dry_run: bool,
+) -> Result<RevokeReport> {
     let out = async {
         let p = na::provider_named(provider)?;
         let (principal, stored) = principal_for(user_id, provider)?;
@@ -519,6 +686,8 @@ pub async fn revoke(by: &str, provider: &str, user_id: &Id, dry_run: bool) -> Re
             .revoke_user(RevokeReq {
                 principal,
                 enrollment_ref: stored.as_ref().and_then(|s| s.enrollment_ref.clone()),
+                allow_privileged_role: overrides.allow_privileged_role,
+                remove_tagged_devices: overrides.remove_tagged_devices,
                 dry_run,
             })
             .await?;
@@ -528,7 +697,7 @@ pub async fn revoke(by: &str, provider: &str, user_id: &Id, dry_run: bool) -> Re
             ));
         }
         if !dry_run && report.errors.is_empty() {
-            record(user_id, provider, None)?;
+            forget(user_id, provider)?;
         }
         Ok(report)
     }
@@ -537,8 +706,8 @@ pub async fn revoke(by: &str, provider: &str, user_id: &Id, dry_run: bool) -> Re
         by,
         "revoke",
         provider,
-        user_id,
-        false,
+        user_id.as_str(),
+        &overrides.names(),
         out.as_ref().map(|r| &r.access),
     );
     out
@@ -547,46 +716,124 @@ pub async fn revoke(by: &str, provider: &str, user_id: &Id, dry_run: bool) -> Re
 /// Invitations not accepted within this window are withdrawn.
 pub const INVITE_TTL: std::time::Duration = std::time::Duration::from_secs(48 * 3600);
 
+/// A timestamp that cannot be read is treated as expired.
 fn expired(updated_at: &str, now: &Timestamp) -> bool {
-    Timestamp::parse_rfc3339(updated_at)
-        .is_ok_and(|t| now.unix_seconds() - t.unix_seconds() >= INVITE_TTL.as_secs() as i64)
+    !Timestamp::parse_rfc3339(updated_at)
+        .is_ok_and(|t| now.unix_seconds() - t.unix_seconds() < INVITE_TTL.as_secs() as i64)
 }
 
-/// Withdraw every recorded invitation older than [`INVITE_TTL`] on the
-/// providers loaded here; the login stays recorded for revoke.
+fn enrolled_user(e: &Enrolled) -> Result<Id> {
+    e.user_id
+        .parse()
+        .map_err(|err| anyhow!("enrollment user id `{}`: {err}", e.user_id))
+}
+
+/// Withdraw every invitation older than [`INVITE_TTL`] on the providers
+/// loaded here. One never accepted also loses its rule and group, and its
+/// enrollment is dropped; an accepted one keeps both.
 pub async fn expire_invites() -> Result<()> {
     let now = utils::time::now();
-    let pending = db::pool::Db::process().read(db::network_enrollments::pending)?;
-    for (user_id, provider, stored, updated_at) in pending {
-        if !expired(&updated_at, &now) {
-            continue;
-        }
-        let (Ok(p), Some(enrollment_ref)) = (na::provider_named(&provider), stored.enrollment_ref)
-        else {
+    let enrolled = db::pool::Db::process().read(db::network_enrollments::active)?;
+    for e in enrolled
+        .into_iter()
+        .filter(|e| e.enrollment.enrollment_ref.is_some() && expired(&e.updated_at, &now))
+    {
+        let Ok(p) = na::provider_named(&e.provider) else {
             continue;
         };
-        let user: Id = match user_id.parse() {
-            Ok(id) => id,
-            Err(_) => continue,
-        };
-        match p.withdraw_invite(WithdrawReq { enrollment_ref }).await {
-            Ok(w) => {
-                record(
-                    &user,
-                    &provider,
-                    Some(NetworkEnrollment {
-                        login: stored.login,
-                        enrollment_ref: None,
-                    }),
-                )?;
-                tracing::info!(target: "audit", caller = "orca", op = "expire_invite", provider, user = %user, was_pending = w.was_pending, "network access");
-            }
-            Err(e) => {
-                tracing::warn!(target: "audit", caller = "orca", op = "expire_invite", provider, user = %user, error = %format!("{e:#}"), "network access refused")
-            }
-        }
+        let out = expire_one(p.as_ref(), &e).await;
+        audit(
+            "orca",
+            "expire_invite",
+            &e.provider,
+            &e.user_id,
+            &[],
+            out.as_ref(),
+        );
     }
     Ok(())
+}
+
+async fn expire_one(p: &dyn na::NetworkAccessProvider, e: &Enrolled) -> Result<AccessChange> {
+    let user = enrolled_user(e)?;
+    let enrollment_ref = e.enrollment.enrollment_ref.clone().unwrap_or_default();
+    let withdrawn = p.withdraw_invite(WithdrawReq { enrollment_ref }).await?;
+    if !withdrawn.was_pending {
+        save(
+            &user,
+            &e.provider,
+            &NetworkEnrollment {
+                enrollment_ref: None,
+                ..e.enrollment.clone()
+            },
+        )?;
+        return Ok(AccessChange::default());
+    }
+    let (principal, _) = principal_for(&user, &e.provider)?;
+    let change = p
+        .apply_grants(ApplyReq {
+            principal,
+            targets: vec![],
+            resolvers: vec![],
+            dry_run: false,
+        })
+        .await?;
+    forget(&user, &e.provider)?;
+    Ok(change)
+}
+
+/// Re-resolve every enrollment's grants on the providers loaded here and
+/// re-apply them, so a moved ingress or backend never keeps a stale address.
+/// Grants that no longer pass the checks withdraw the user's access.
+pub async fn reconcile_grants() -> Result<()> {
+    let enrolled = db::pool::Db::process().read(db::network_enrollments::active)?;
+    for e in enrolled {
+        let Ok(p) = na::provider_named(&e.provider) else {
+            continue;
+        };
+        let out = reconcile_one(p.as_ref(), &e).await;
+        if out.as_ref().is_ok_and(|c| !c.changed) {
+            continue;
+        }
+        audit(
+            "orca",
+            "reconcile",
+            &e.provider,
+            &e.user_id,
+            control_plane_override(e.enrollment.allow_control_plane),
+            out.as_ref(),
+        );
+    }
+    Ok(())
+}
+
+async fn reconcile_one(p: &dyn na::NetworkAccessProvider, e: &Enrolled) -> Result<AccessChange> {
+    let user = enrolled_user(e)?;
+    let (principal, _) = principal_for(&user, &e.provider)?;
+    let resolved = async {
+        let grants: Vec<AccessGrant> = serde_json::from_str(&e.enrollment.grants)?;
+        checked(p, &grants, e.enrollment.allow_control_plane).await
+    }
+    .await;
+    let (targets, resolvers) = resolved.unwrap_or_else(|err| {
+        tracing::warn!(
+            target: "audit",
+            caller = "orca",
+            op = "reconcile",
+            provider = %e.provider,
+            user = %e.user_id,
+            error = %format!("{err:#}"),
+            "network access grants no longer resolve; withdrawing them"
+        );
+        (vec![], vec![])
+    });
+    p.apply_grants(ApplyReq {
+        principal,
+        targets,
+        resolvers,
+        dry_run: false,
+    })
+    .await
 }
 
 pub async fn devices(provider: &str, user_id: &Id) -> Result<DeviceList> {
@@ -654,6 +901,26 @@ pub struct NetworkAccessUpdateArgs {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct NetworkAccessDeleteArgs {
+    /// The provider plugin, e.g. `tailscale`.
+    #[arg(long)]
+    #[serde(default)]
+    pub provider: String,
+    /// The orca user.
+    #[arg(long)]
+    pub user_id: Id,
+    /// Revoke even when the user's login holds an admin role on the provider.
+    #[arg(long)]
+    #[serde(default)]
+    pub allow_privileged_role: bool,
+    /// Also remove the user's tagged devices, which may be shared infrastructure.
+    #[arg(long)]
+    #[serde(default)]
+    pub remove_tagged_devices: bool,
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct NetworkAccessUserArgs {
     /// The provider plugin, e.g. `tailscale`.
     #[arg(long)]
@@ -717,7 +984,8 @@ async fn network_access_update(
 }
 
 /// [MUTATES STATE] Revoke a user's network access: removes their rule, their
-/// devices and any pending invitation, and reports any step that failed.
+/// untagged devices and any pending invitation, and reports any step that
+/// failed. Refused for provider admins unless `allowPrivilegedRole`.
 #[orca_tool(
     domain = "network.access",
     verb = "delete",
@@ -726,11 +994,15 @@ async fn network_access_update(
     data_mutation = false
 )]
 async fn network_access_delete(
-    args: NetworkAccessUserArgs,
+    args: NetworkAccessDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<RevokeReport> {
     let by = verified_caller(ctx)?;
-    revoke(&by, &args.provider, &args.user_id, ctx.dry_run()).await
+    let overrides = RevokeOverrides {
+        allow_privileged_role: args.allow_privileged_role,
+        remove_tagged_devices: args.remove_tagged_devices,
+    };
+    revoke(&by, &args.provider, &args.user_id, overrides, ctx.dry_run()).await
 }
 
 /// The devices a user has on the provider's network.
@@ -806,14 +1078,157 @@ mod tests {
         );
     }
 
+    fn claim(owner: &str, address: &str, port: Option<u16>) -> Claim {
+        Claim {
+            owner: owner.into(),
+            address: address.parse().unwrap(),
+            port,
+        }
+    }
+
+    fn row(name: &str, enabled: bool, routes: Vec<Route>) -> EndpointRow {
+        EndpointRow {
+            name: name.into(),
+            host: String::new(),
+            runtime: String::new(),
+            method: String::new(),
+            routes: routes.into(),
+            enabled,
+        }
+    }
+
     #[test]
-    fn a_shared_ingress_names_the_other_service() {
-        let others = vec![("radarr".to_string(), "10.0.0.16".parse().unwrap())];
+    fn a_shared_address_names_the_other_service() {
+        let others = vec![
+            claim("radarr", "10.0.0.16", Some(443)),
+            claim("lidarr", "10.0.0.17", None),
+        ];
+        let at = |a: &str, p| shared_with(a.parse().unwrap(), p, &others);
+        assert_eq!(at("10.0.0.16", None), Some("radarr"));
+        assert_eq!(at("10.0.0.16", Some(443)), Some("radarr"));
+        assert_eq!(at("10.0.0.16", Some(8989)), None);
+        assert_eq!(at("10.0.0.17", Some(8686)), Some("lidarr"));
+        assert_eq!(at("10.0.0.18", None), None);
+    }
+
+    #[tokio::test]
+    async fn other_services_include_disabled_instances_and_refuse_unresolvable_hosts() {
+        let rows = vec![
+            row(
+                "sonarr/main",
+                true,
+                vec![route("lan_v4", "http", "10.0.0.20", Some(8989))],
+            ),
+            row(
+                "radarr/main",
+                false,
+                vec![route("lan_v4", "http", "10.0.0.20", Some(7878))],
+            ),
+        ];
         assert_eq!(
-            shared_with("10.0.0.16".parse().unwrap(), &others),
-            Some("radarr")
+            other_services("sonarr", &rows).await.unwrap(),
+            vec![claim("radarr", "10.0.0.20", Some(7878))]
         );
-        assert_eq!(shared_with("10.0.0.17".parse().unwrap(), &others), None);
+        let unresolvable = vec![row(
+            "radarr/main",
+            true,
+            vec![route("fqdn", "https", "radarr.invalid", None)],
+        )];
+        let err = other_services("sonarr", &unresolvable)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("radarr"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_backend_shared_with_another_service_is_refused() {
+        let rows = vec![
+            row(
+                "sonarr/main",
+                true,
+                vec![route("lan_v4", "http", "10.0.0.20", Some(8989))],
+            ),
+            row(
+                "radarr/old",
+                false,
+                vec![route("lan_v4", "http", "10.0.0.20", Some(8989))],
+            ),
+        ];
+        let mut out = vec![];
+        let err = targets_of_service(&mut out, "sonarr", &rows, &open())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("also serves `radarr`"), "{err}");
+        let apart = vec![
+            rows[0].clone(),
+            row(
+                "radarr/old",
+                false,
+                vec![route("lan_v4", "http", "10.0.0.20", Some(7878))],
+            ),
+        ];
+        targets_of_service(&mut out, "sonarr", &apart, &open())
+            .await
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].port, 8989);
+    }
+
+    #[test]
+    fn an_ingress_on_a_reverse_proxy_or_another_service_is_refused() {
+        let others = vec![
+            claim("caddy", "10.0.0.2", Some(8443)),
+            claim("radarr", "10.0.0.16", Some(443)),
+        ];
+        let at = |a: &str| {
+            refuse_shared_ingress("sonarr", "sonarr.example.com", a.parse().unwrap(), &others)
+        };
+        let err = at("10.0.0.2").unwrap_err().to_string();
+        assert!(err.contains("`caddy` reverse proxy"), "{err}");
+        let err = at("10.0.0.16").unwrap_err().to_string();
+        assert!(err.contains("also serves `radarr`"), "{err}");
+        assert!(at("10.0.0.3").is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_disabled_instance_grants_nothing() {
+        let rows = vec![row(
+            "sonarr/main",
+            false,
+            vec![route("lan_v4", "http", "10.0.0.20", Some(8989))],
+        )];
+        let err = targets_of_service(&mut vec![], "sonarr", &rows, &open())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no enabled instance"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_gateway_refuses_without_the_override() {
+        let err = known_gateways(vec![], false).unwrap_err().to_string();
+        assert!(err.contains("allowControlPlane"), "{err}");
+        assert!(known_gateways(vec![], true).unwrap().is_empty());
+        let gw: IpAddr = "10.0.0.1".parse().unwrap();
+        assert_eq!(known_gateways(vec![gw], false).unwrap(), vec![gw]);
+    }
+
+    #[tokio::test]
+    async fn control_plane_hosts_resolve_by_name_or_literal() {
+        assert_eq!(
+            host_addresses("[fd00::9]").await.unwrap(),
+            vec!["fd00::9".parse::<IpAddr>().unwrap()]
+        );
+        assert!(
+            host_addresses("localhost")
+                .await
+                .unwrap()
+                .iter()
+                .all(|a| a.is_loopback())
+        );
+        assert!(host_addresses("peer.invalid").await.is_err());
     }
 
     #[test]
@@ -854,19 +1269,20 @@ mod tests {
     #[test]
     fn the_control_plane_needs_an_explicit_override() {
         let cp = ControlPlane {
-            denied: vec![
-                (QUAD100[0], None),
-                ("10.0.0.1".parse().unwrap(), None),
-                ("10.0.0.10".parse().unwrap(), Some(12000)),
-                ("10.0.0.30".parse().unwrap(), Some(8006)),
-            ],
+            denied: [
+                QUAD100[0],
+                "10.0.0.1".parse().unwrap(),
+                "10.0.0.10".parse().unwrap(),
+            ]
+            .into_iter()
+            .collect(),
             allow: false,
         };
         for (addr, port) in [
             ("10.0.0.1", 443),
             ("10.0.0.10", 12000),
-            ("::ffff:10.0.0.10", 12000),
-            ("10.0.0.30", 8006),
+            ("10.0.0.10", 8989),
+            ("::ffff:10.0.0.10", 22),
             ("fe80::1", 80),
         ] {
             let err = cp
@@ -882,7 +1298,7 @@ mod tests {
             let err = cp.check(addr, port).unwrap_err().to_string();
             assert!(err.contains("allowControlPlane"), "{addr}:{port}: {err}");
         }
-        assert!(cp.check("10.0.0.10".parse().unwrap(), 8989).is_ok());
+        assert!(cp.check("10.0.0.11".parse().unwrap(), 8989).is_ok());
         let allowed = ControlPlane { allow: true, ..cp };
         assert!(allowed.check("10.0.0.1".parse().unwrap(), 443).is_ok());
         assert!(
@@ -946,7 +1362,7 @@ mod tests {
         assert!(expired("2026-12-07T23:59:59Z", &now));
         assert!(expired("2026-12-08T00:00:00Z", &now));
         assert!(!expired("2026-12-08T00:00:01Z", &now));
-        assert!(!expired("not a time", &now));
+        assert!(expired("not a time", &now));
     }
 
     #[test]

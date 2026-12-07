@@ -20,6 +20,7 @@ pub mod build_info;
 pub mod encoding;
 #[cfg(feature = "xml")]
 pub use roxmltree;
+pub mod default_route;
 pub mod hash;
 /// Time-ordered unique ID generation. orca-owned; the UUID lib is hidden.
 pub mod home;

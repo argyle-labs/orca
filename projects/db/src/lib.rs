@@ -2499,7 +2499,7 @@ mod registry_tests {
     #[test]
     fn network_enrollments_migration_adds_then_drops_the_table() {
         let has_table = |c: &Connection| {
-            c.prepare("SELECT login, enrollment_ref FROM network_enrollments")
+            c.prepare("SELECT login, enrollment_ref, grants, active FROM network_enrollments")
                 .is_ok()
         };
         let conn = test_conn();

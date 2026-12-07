@@ -129,6 +129,14 @@ pub fn spawn_periodic() {
     ));
     std::mem::drop(periodic::spawn(
         PeriodicSpec {
+            name: "network.access.reconcile",
+            initial_delay: Duration::from_secs(180),
+            interval: Duration::from_secs(10 * 60),
+        },
+        periodic::boxed(crate::network_access::reconcile_grants),
+    ));
+    std::mem::drop(periodic::spawn(
+        PeriodicSpec {
             name: "system.maintenance.db_size",
             initial_delay: Duration::from_secs(90),
             interval: DB_SIZE_INTERVAL,

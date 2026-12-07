@@ -89,6 +89,9 @@ pub struct ProvisionReq {
     pub principal: Principal,
     pub invite_id: Id,
     pub targets: Vec<AccessTarget>,
+    /// DNS resolvers core checked; the provider grants port 53 on only these.
+    #[serde(default)]
+    pub resolvers: Vec<IpAddr>,
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -98,6 +101,9 @@ pub struct ProvisionReq {
 pub struct ApplyReq {
     pub principal: Principal,
     pub targets: Vec<AccessTarget>,
+    /// DNS resolvers core checked; the provider grants port 53 on only these.
+    #[serde(default)]
+    pub resolvers: Vec<IpAddr>,
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -110,6 +116,12 @@ pub struct RevokeReq {
     /// is withdrawn too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment_ref: Option<String>,
+    /// Revoke even when the login holds a provider admin role.
+    #[serde(default)]
+    pub allow_privileged_role: bool,
+    /// Also remove the user's tagged devices, which may be shared infrastructure.
+    #[serde(default)]
+    pub remove_tagged_devices: bool,
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -179,6 +191,13 @@ pub struct RevokeReport {
     pub errors: Vec<String>,
 }
 
+/// The DNS resolvers the provider hands its clients.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolverList {
+    pub resolvers: Vec<IpAddr>,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct WithdrawReq {
@@ -205,6 +224,8 @@ pub trait NetworkAccessProvider: Send + Sync {
     fn apply_grants(&self, req: ApplyReq) -> BoxFuture<'_, Result<AccessChange>>;
 
     fn withdraw_invite(&self, req: WithdrawReq) -> BoxFuture<'_, Result<InviteWithdrawal>>;
+
+    fn dns_resolvers(&self) -> BoxFuture<'_, Result<ResolverList>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn NetworkAccessProvider>>>> =
@@ -258,6 +279,7 @@ pub const REVOKE_OP: &str = "revoke_user";
 pub const DEVICES_OP: &str = "list_devices";
 pub const APPLY_OP: &str = "apply_grants";
 pub const WITHDRAW_OP: &str = "withdraw_invite";
+pub const RESOLVERS_OP: &str = "dns_resolvers";
 
 pub async fn dispatch_op(
     provider: &dyn NetworkAccessProvider,
@@ -285,6 +307,7 @@ pub async fn dispatch_op(
         DEVICES_OP => enc(provider.list_devices(dec(op, args)?).await),
         APPLY_OP => enc(provider.apply_grants(dec(op, args)?).await),
         WITHDRAW_OP => enc(provider.withdraw_invite(dec(op, args)?).await),
+        RESOLVERS_OP => enc(provider.dns_resolvers().await),
         other => Err(err(format!("unknown network_access op: {other}"))),
     }
 }
@@ -354,6 +377,10 @@ impl NetworkAccessProvider for NetworkAccessProxy {
 
     fn withdraw_invite(&self, req: WithdrawReq) -> BoxFuture<'_, Result<InviteWithdrawal>> {
         self.call(WITHDRAW_OP, &req)
+    }
+
+    fn dns_resolvers(&self) -> BoxFuture<'_, Result<ResolverList>> {
+        self.call(RESOLVERS_OP, &())
     }
 }
 
@@ -448,6 +475,13 @@ mod tests {
             Box::pin(async move {
                 Ok(InviteWithdrawal {
                     was_pending: req.enrollment_ref == "inv-1",
+                })
+            })
+        }
+        fn dns_resolvers(&self) -> BoxFuture<'_, Result<ResolverList>> {
+            Box::pin(async {
+                Ok(ResolverList {
+                    resolvers: vec!["10.0.0.53".parse().unwrap()],
                 })
             })
         }
@@ -550,6 +584,7 @@ mod tests {
                 principal: principal(),
                 invite_id: INVITE.parse().unwrap(),
                 targets: vec![target()],
+                resolvers: vec![],
                 dry_run: true,
             })
             .await
@@ -566,6 +601,7 @@ mod tests {
             .apply_grants(ApplyReq {
                 principal: principal(),
                 targets: vec![target()],
+                resolvers: vec![],
                 dry_run: false,
             })
             .await
@@ -579,6 +615,8 @@ mod tests {
             .revoke_user(RevokeReq {
                 principal: principal(),
                 enrollment_ref: Some("inv-1".into()),
+                allow_privileged_role: false,
+                remove_tagged_devices: false,
                 dry_run: false,
             })
             .await
@@ -592,6 +630,9 @@ mod tests {
             .await
             .unwrap();
         assert!(w.was_pending);
+
+        let dns = proxy.dns_resolvers().await.unwrap();
+        assert_eq!(dns.resolvers, vec!["10.0.0.53".parse::<IpAddr>().unwrap()]);
         assert!(deregister_provider("na-test-rt"));
     }
 

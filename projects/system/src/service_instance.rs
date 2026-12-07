@@ -68,12 +68,14 @@ pub fn split_key(key: &str) -> Option<(&str, &str)> {
     (!provider.is_empty() && !instance.is_empty()).then_some((provider, instance))
 }
 
+/// Every registered instance of any provider, disabled ones included.
+pub fn all_instances() -> Result<Vec<EndpointRow>> {
+    endpoint_db::list()
+}
+
 /// Every enabled registered instance, of any provider.
 pub fn enabled_instances() -> Result<Vec<EndpointRow>> {
-    Ok(endpoint_db::list()?
-        .into_iter()
-        .filter(|r| r.enabled)
-        .collect())
+    Ok(all_instances()?.into_iter().filter(|r| r.enabled).collect())
 }
 
 /// Every registered instance of `provider`, in registration order.
