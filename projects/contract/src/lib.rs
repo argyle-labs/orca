@@ -198,7 +198,7 @@ mod tool;
 
 pub use cluster_roster::{AggregateClusterRoster, ClusterEntry, ClusterNode, ClusterRoster};
 pub use ctx::ToolCtx;
-pub use remote::{CallerIdentity, PeerRef, RemoteExec};
+pub use remote::{CallerIdentity, PeerAnswered, PeerRef, RemoteExec, forwarded_outcome};
 pub use tool::OrcaTool;
 
 pub mod topology;

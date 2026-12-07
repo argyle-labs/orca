@@ -514,7 +514,14 @@ const _: () = {
     use ::plugin_toolkit as __cp;
 
     fn build() -> __cp::clap::Command {
-        let cmd = __cp::clap::Command::new("login").about(<AuthLogin as OrcaToolDef>::DESCRIPTION);
+        let cmd = __cp::clap::Command::new("login")
+            .about(<AuthLogin as OrcaToolDef>::DESCRIPTION)
+            .arg(
+                __cp::clap::Arg::new("sign-in-only")
+                    .long(__cp::dispatch::cli::SIGN_IN_ONLY_FLAG.trim_start_matches("--"))
+                    .action(__cp::clap::ArgAction::SetTrue)
+                    .hide(true),
+            );
         <<AuthLogin as OrcaToolDef>::Args as __cp::clap::Args>::augment_args(cmd)
     }
 
@@ -561,7 +568,12 @@ const _: () = {
             };
             let s = __cp::serde_json::to_string_pretty(&out)
                 .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
-            println!("{s}");
+            // Signing in for another command: its output alone owns stdout.
+            if m.get_flag("sign-in-only") {
+                eprintln!("{s}");
+            } else {
+                println!("{s}");
+            }
             Ok(())
         })
     }
@@ -583,8 +595,8 @@ const _: () = {
 /// disabled via `rpassword`.
 fn prompt_login_credentials() -> anyhow::Result<(String, String)> {
     use std::io::Write;
-    print!("Username: ");
-    std::io::stdout().flush().ok();
+    eprint!("Username: ");
+    std::io::stderr().flush().ok();
     let mut username = String::new();
     std::io::stdin()
         .read_line(&mut username)
@@ -593,8 +605,8 @@ fn prompt_login_credentials() -> anyhow::Result<(String, String)> {
     if username.is_empty() {
         anyhow::bail!("username required");
     }
-    print!("Password: ");
-    std::io::stdout().flush().ok();
+    eprint!("Password: ");
+    std::io::stderr().flush().ok();
     let password = rpassword::read_password().map_err(|e| anyhow::anyhow!("read password: {e}"))?;
     if password.is_empty() {
         anyhow::bail!("password required");
@@ -620,7 +632,7 @@ async fn browser_login_flow() -> anyhow::Result<()> {
         .map(|s| s.trim().to_string());
 
     let url = format!("{}/signin", local_daemon_url());
-    println!("Opening {url} in your browser …");
+    eprintln!("Opening {url} in your browser …");
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(target_os = "windows") {
@@ -629,10 +641,10 @@ async fn browser_login_flow() -> anyhow::Result<()> {
         "xdg-open"
     };
     if let Err(e) = std::process::Command::new(opener).arg(&url).spawn() {
-        println!("  (couldn't launch `{opener}`: {e}) — open the URL manually.");
+        eprintln!("  (couldn't launch `{opener}`: {e}) — open the URL manually.");
     }
 
-    println!("Waiting for sign-in …");
+    eprintln!("Waiting for sign-in …");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     loop {
         if std::time::Instant::now() >= deadline {
@@ -649,7 +661,7 @@ async fn browser_login_flow() -> anyhow::Result<()> {
         if prior.as_deref() == Some(cur.as_str()) {
             continue;
         }
-        println!("Signed in — session mirrored to $ORCA_HOME/session.");
+        eprintln!("Signed in — session mirrored to $ORCA_HOME/session.");
         return Ok(());
     }
 }
@@ -1175,6 +1187,19 @@ mod tests {
         .unwrap()
         .to_string();
         assert!(err.contains("unknown provider 'gitlab'"), "{err}");
+    }
+
+    #[test]
+    fn the_cli_sign_in_flag_is_accepted_and_hidden() {
+        let op = plugin_toolkit::dispatch::cli::ops()
+            .find(|o| o.domain == "auth" && o.verb == "login")
+            .expect("auth login is registered");
+        let m = (op.build)()
+            .try_get_matches_from(["login", plugin_toolkit::dispatch::cli::SIGN_IN_ONLY_FLAG])
+            .expect("flag accepted");
+        assert!(m.get_flag("sign-in-only"));
+        let help = (op.build)().render_help().to_string();
+        assert!(!help.contains("sign-in-only"), "{help}");
     }
 
     #[tokio::test(flavor = "current_thread")]

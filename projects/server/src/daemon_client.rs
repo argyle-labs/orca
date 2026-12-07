@@ -84,13 +84,7 @@ impl DaemonClient for HttpDaemonClient {
             let status = resp.status;
             let text = String::from_utf8_lossy(&resp.body).into_owned();
             if !(200..300).contains(&status) {
-                // A remediation renders as numbered steps via `OrcaError`'s Display.
-                if let Ok(oe) = serde_json::from_str::<contract::OrcaError>(&text)
-                    && oe.remediation.is_some()
-                {
-                    return Err(oe.into());
-                }
-                anyhow::bail!("local daemon returned {status} for {name}: {}", text.trim());
+                return Err(daemon_error(status, name, &text));
             }
             serde_json::from_str(&text)
                 .map_err(|e| anyhow::anyhow!("decode {name} output: {e} (body: {text})"))
@@ -127,9 +121,50 @@ impl DaemonClient for HttpDaemonClient {
     }
 }
 
+/// The error for a non-2xx tool reply. A body carrying a remediation is
+/// rebuilt as the typed error, so its kind, code and steps survive (a remediation
+/// renders as numbered steps via `OrcaError`'s Display).
+fn daemon_error(status: u16, name: &str, text: &str) -> anyhow::Error {
+    match serde_json::from_str::<contract::OrcaError>(text) {
+        Ok(oe) if oe.remediation.is_some() => oe.into(),
+        _ => anyhow::anyhow!("local daemon returned {status} for {name}: {}", text.trim()),
+    }
+}
+
 /// The local daemon never redirects; following one could replay args off-box.
 fn local_request(req: utils::http::RequestBuilder) -> utils::http::RequestBuilder {
     req.follow_redirects(false)
         .no_timeout()
         .max_body(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_reply_decodes_to_the_typed_error_with_its_steps() {
+        let body = serde_json::to_string(&contract::container_lifecycle::sign_in_required(
+            "container.stop",
+        ))
+        .unwrap();
+        let err = daemon_error(401, "container.update", &body);
+        assert!(contract::container_lifecycle::is_sign_in_required(&err));
+        let oe = err.downcast_ref::<contract::OrcaError>().expect("typed");
+        assert!(
+            matches!(
+                oe.remediation.as_deref(),
+                Some(contract::remediation::Remediation::Manual(_))
+            ),
+            "{oe:?}"
+        );
+        assert!(err.to_string().contains("orca auth login"), "{err}");
+    }
+
+    #[test]
+    fn a_reply_without_a_remediation_stays_plain() {
+        let err = daemon_error(500, "x.y", "boom");
+        assert!(err.downcast_ref::<contract::OrcaError>().is_none());
+        assert!(err.to_string().contains("500"), "{err}");
+    }
 }

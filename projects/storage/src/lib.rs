@@ -12,6 +12,7 @@
 //! a [`StorageBackend`] trait + a process-global registry every adapter
 //! registers itself against at bootstrap.
 
+pub use contract::container_lifecycle::Principal;
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -597,10 +598,14 @@ pub trait StorageBackend: Send + Sync {
     /// Default is a no-op success so backends that can't self-heal (disk
     /// storage, object stores) need not override it; the empty
     /// [`RecoverOutcome`] reports `no_stale_found = true`.
+    ///
+    /// Every consumer restart or start the sweep makes runs as `principal`
+    /// and is authorized and audited by core's lifecycle gate.
     async fn recover_stale(
         &self,
         _watch: &[String],
         _health_timeout: std::time::Duration,
+        _principal: &Principal,
     ) -> Result<RecoverOutcome, StorageError> {
         Ok(RecoverOutcome {
             no_stale_found: true,
@@ -1111,12 +1116,14 @@ impl StorageBackend for StorageProxy {
         &self,
         watch: &[String],
         health_timeout: std::time::Duration,
+        principal: &Principal,
     ) -> Result<RecoverOutcome, StorageError> {
         self.call(
             "recover_stale",
             RecoverArgs {
                 watch: watch.to_vec(),
                 health_timeout_secs: health_timeout.as_secs_f64(),
+                principal: principal.clone(),
             },
         )
         .await
@@ -1166,6 +1173,7 @@ struct IdArg {
 struct RecoverArgs {
     watch: Vec<String>,
     health_timeout_secs: f64,
+    principal: Principal,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1239,7 +1247,7 @@ pub async fn dispatch_op(
             let a: RecoverArgs = dec(op, args)?;
             let timeout = std::time::Duration::from_secs_f64(a.health_timeout_secs);
             enc(&backend
-                .recover_stale(&a.watch, timeout)
+                .recover_stale(&a.watch, timeout, &a.principal)
                 .await
                 .map_err(err)?)
         }

@@ -4078,6 +4078,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4766,6 +4767,7 @@ dependencies = [
 name = "orca-storage"
 version = "0.2.1-rc.21"
 dependencies = [
+ "orca-contract",
  "orca-derive",
  "orca-utils",
  "schemars 1.2.2",

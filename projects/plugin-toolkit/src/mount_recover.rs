@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use contract::container_lifecycle::Principal;
-use contract::container_lifecycle::{LifecycleOp, Outcome, record};
+use contract::container_lifecycle::{LifecycleOp, Outcome, begin};
 use derive::{orca_async, orca_error};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,9 @@ pub enum RecoverError {
     /// The runtime does not implement this operation.
     #[orca(display = "{0} unsupported by this runtime")]
     Unsupported(&'static str),
+    /// Core's lifecycle gate refused the principal; names no role.
+    #[orca(display = "{0}")]
+    Refused(String),
 }
 
 /// Classify a `stat` failure's stderr as `"stale"` (the bind's underlying
@@ -208,9 +211,24 @@ pub trait ContainerRuntime: Send + Sync {
     }
 }
 
-fn audit(principal: &Principal, op: LifecycleOp, runtime: &str, container: &str, ok: bool) {
-    let outcome = if ok { Outcome::Ok } else { Outcome::Failed };
-    record(&op, principal, runtime, container, outcome);
+/// Authorize `op` for `principal`, run `act`, and audit it. A refused call never
+/// runs `act`.
+async fn gated<T>(
+    principal: &Principal,
+    op: LifecycleOp,
+    runtime: &str,
+    container: &str,
+    act: impl std::future::Future<Output = Result<T, RecoverError>>,
+) -> Result<T, RecoverError> {
+    let audit = begin(op, principal, runtime, container)
+        .map_err(|e| RecoverError::Refused(e.to_string()))?;
+    let out = act.await;
+    audit.finish(if out.is_ok() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed
+    });
+    out
 }
 
 /// Is `bin` on `PATH`? Used to pick which container runtimes to sweep — a host
@@ -306,14 +324,21 @@ where
                     result.skipped_host_stale.push(bind.container_name.clone());
                     continue;
                 }
-                let restarted = runtime.restart(&bind.container_id).await;
-                audit(
+                let restarted = gated(
                     principal,
                     LifecycleOp::Restart,
                     runtime.name(),
                     &bind.container_id,
-                    restarted.is_ok(),
-                );
+                    runtime.restart(&bind.container_id),
+                )
+                .await;
+                if let Err(e @ RecoverError::Refused(_)) = &restarted {
+                    result.still_stale.push(bind.container_name.clone());
+                    result
+                        .errors
+                        .push(format!("restart {}: {e}", bind.container_name));
+                    continue;
+                }
                 // `docker restart` stops before it starts; a start refused by a
                 // vanished bind source leaves the consumer down for good. Checked
                 // after every restart because the exit status alone does not say
@@ -746,14 +771,14 @@ async fn restore_stopped(
             keep.push(e);
             continue;
         }
-        let started = rt.start(&e.container_id).await;
-        audit(
+        let started = gated(
             principal,
             LifecycleOp::Start,
             rt.name(),
             &e.container_id,
-            started.is_ok(),
-        );
+            rt.start(&e.container_id),
+        )
+        .await;
         match started {
             Ok(()) => result
                 .recovered
@@ -1106,8 +1131,15 @@ impl ContainerRuntime for PctCli {
             if !binds.iter().any(|b| host_healthy(&b.host_source)) {
                 continue;
             }
-            let ok = pct_start(&g.vmid).await.is_ok();
-            audit(principal, LifecycleOp::Start, self.name(), &g.vmid, ok);
+            let ok = gated(
+                principal,
+                LifecycleOp::Start,
+                self.name(),
+                &g.vmid,
+                pct_start(&g.vmid),
+            )
+            .await
+            .is_ok();
             if ok {
                 started.push(g.name.clone());
             }
@@ -1696,6 +1728,36 @@ mod tests {
             line.contains("caller=\"alice\"") && !line.contains("caller=\"orca\""),
             "{line}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_sweep_for_a_non_admin_or_unknown_caller_never_restarts() {
+        let member = Principal::User(contract::CallerIdentity {
+            user_id: "u_bob".into(),
+            username: "bob".into(),
+            role: "member".into(),
+            can_mutate: true,
+        });
+        for principal in [member, Principal::Unknown] {
+            let mut probes = std::collections::HashMap::new();
+            probes.insert("/data".to_string(), vec![ConsumerProbe::Stale]);
+            let rt = FakeRuntime {
+                binds: vec![bind("c1", "/data")],
+                probes: std::sync::Mutex::new(probes),
+                restarted: std::sync::Mutex::new(Vec::new()),
+            };
+            let out = recover_stale_consumers(
+                &rt,
+                &["/mnt/data".to_string()],
+                Duration::from_secs(1),
+                |_| true,
+                &principal,
+            )
+            .await;
+            assert!(rt.restarted.lock().unwrap().is_empty(), "{principal:?}");
+            assert_eq!(out.still_stale, vec!["c1".to_string()]);
+            assert!(!out.errors.join(" ").contains("admin"), "{:?}", out.errors);
+        }
     }
 
     #[tokio::test]

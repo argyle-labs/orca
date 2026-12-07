@@ -17,3 +17,18 @@ disallowed-types = [
     { path = "serde_json::Value", reason = "no opaque JSON anywhere in the workspace — model the payload as a typed struct deriving serde + schemars. If the data is genuinely free-form upstream, add a #[allow(clippy::disallowed_types)] with a justifying comment." },
     { path = "orca_contract::JsonAny", reason = "JsonAny is the same escape hatch as serde_json::Value — replace with a typed struct. Only legitimate for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent passthrough)." },
 ]
+
+# Container and workload lifecycle calls go through core's gate, which
+# authorizes and audits them: `containers::lifecycle::run`,
+# `containers::wedge::attempt_unwedge` and `deploy_target::run`. Only those gate
+# modules and the plugin-side wire decoders carry an allow.
+disallowed-methods = [
+    { path = "container_runtime::RuntimeAdapter::start", reason = "ungated: go through containers::lifecycle::run" },
+    { path = "container_runtime::RuntimeAdapter::stop", reason = "ungated: go through containers::lifecycle::run" },
+    { path = "container_runtime::RuntimeAdapter::restart", reason = "ungated: go through containers::lifecycle::run" },
+    { path = "container_runtime::WedgeRecoverer::attempt_unwedge", reason = "ungated: go through containers::wedge::attempt_unwedge" },
+    { path = "container_runtime::dispatch_op", reason = "plugin-side wire decoder: core never calls it" },
+    { path = "deploy_target::DeployTarget::stop", reason = "ungated: go through deploy_target::run" },
+    { path = "deploy_target::DeployTarget::restart", reason = "ungated: go through deploy_target::run" },
+    { path = "deploy_target::dispatch_op", reason = "plugin-side wire decoder: core never calls it" },
+]

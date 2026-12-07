@@ -57,6 +57,7 @@ tokio = { workspace = true, features = ["rt"], optional = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 utils = { workspace = true, features = ["test-scope"] }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

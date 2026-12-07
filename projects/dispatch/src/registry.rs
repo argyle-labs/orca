@@ -715,7 +715,13 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
         None => {
             match crate::unit_surface::unit_dispatch(name, &args, ctx.verified_caller()).await {
                 Some(result) => result,
-                None => match crate::diagnostics_surface::diagnostics_dispatch(name, &args).await {
+                None => match crate::diagnostics_surface::diagnostics_dispatch(
+                    name,
+                    &args,
+                    ctx.verified_caller(),
+                )
+                .await
+                {
                     Some(result) => result,
                     None => match crate::ups_surface::ups_dispatch(name, &args).await {
                         Some(result) => result,
@@ -855,7 +861,8 @@ pub(crate) async fn forward_to_peer(
             obj.remove(contract::plan::EXECUTE_FIELD);
         }
     }
-    let result = svc
+    let audit = crate::unit_surface::begin_forwarded(name, &args, ctx.verified_caller(), peer)?;
+    let sent = svc
         .exec(
             peer,
             name,
@@ -863,7 +870,11 @@ pub(crate) async fn forward_to_peer(
             ctx.relay_caller(),
             ctx.correlation_id().map(str::to_string),
         )
-        .await?;
+        .await;
+    if let Some(audit) = audit {
+        audit.finish(contract::forwarded_outcome(&sent));
+    }
+    let result = sent?;
     if dry_run && crate::tool_roles::plugin_dry_run_aware(name) {
         return crate::erased::require_dry_run_marked(name, result);
     }

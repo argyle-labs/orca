@@ -1524,14 +1524,14 @@ async fn container_update(
             if let crate::owner::Answers::Owner(peer) =
                 crate::owner::resolve_system(host, ctx).await?
             {
-                let (outcome, out) = forward_update(&peer, &args, ctx).await;
-                lifecycle::record(
-                    &LifecycleOp::Unwedge,
+                let audit = lifecycle::begin(
+                    LifecycleOp::Unwedge,
                     &principal,
                     &format!("mesh:{peer}"),
                     container_id,
-                    outcome,
-                );
+                )?;
+                let (outcome, out) = forward_update(&peer, &args, ctx).await;
+                audit.finish(outcome);
                 return out;
             }
             let runtime = parse_runtime_kind(runtime_s)?;
@@ -1612,7 +1612,7 @@ pub(crate) async fn forward_update(
         Ok(p) => p,
         Err(e) => return (Outcome::Failed, Err(e.into())),
     };
-    let value = match svc
+    let sent = svc
         .exec(
             peer,
             <ContainerUpdate as contract::OrcaToolDef>::NAME,
@@ -1620,17 +1620,20 @@ pub(crate) async fn forward_update(
             ctx.relay_caller(),
             ctx.correlation_id().map(str::to_string),
         )
-        .await
-    {
+        .await;
+    let outcome = contract::forwarded_outcome(&sent);
+    let value = match sent {
         Ok(v) => v,
-        Err(e) => {
+        Err(e) if outcome == Outcome::Unknown => {
             return (
                 Outcome::Unknown,
                 Err(anyhow::anyhow!(
-                    "container.update on `{peer}` did not complete: {e}.                  Whether it ran there is UNKNOWN — re-read the container before retrying."
+                    "container.update on `{peer}` did not complete: {e}. Whether it ran there is \
+                     UNKNOWN — re-read the container before retrying."
                 )),
             );
         }
+        Err(e) => return (outcome, Err(e)),
     };
     #[allow(clippy::disallowed_types)]
     match serde_json::from_value(value) {
@@ -4609,6 +4612,53 @@ mod tests {
         );
     }
 
+    /// A peer that received the call and refused it.
+    struct RefusingPeer;
+
+    #[macro_runtime::async_trait::async_trait]
+    impl contract::RemoteExec for RefusingPeer {
+        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
+            Ok(vec![contract::PeerRef {
+                id: "mid-freyr".into(),
+                name: "freyr".into(),
+                is_local: false,
+            }])
+        }
+
+        #[allow(clippy::disallowed_types)]
+        async fn exec(
+            &self,
+            _peer: &str,
+            _tool: &str,
+            _args: serde_json::Value,
+            _caller: Option<contract::CallerIdentity>,
+            _correlation_id: Option<String>,
+        ) -> anyhow::Result<serde_json::Value> {
+            Err(anyhow::Error::new(contract::PeerAnswered {
+                peer_id: Some("mid-freyr".into()),
+                addr: "freyr".into(),
+            })
+            .context(contract::OrcaError::forbidden("not permitted")))
+        }
+    }
+
+    #[test]
+    fn a_peers_definite_refusal_is_audited_as_refused_not_unknown() {
+        let mut ctx = ctx_as(Some(caller("alice", "admin")));
+        ctx.register_service(Arc::new(RefusingPeer) as Arc<dyn contract::RemoteExec>);
+        let log = crate::lifecycle::tests::audit_log(|| async {
+            container_update(unwedge_on("freyr"), &ctx)
+                .await
+                .err()
+                .expect("peer refused");
+        });
+        let line = log
+            .lines()
+            .find(|l| l.contains("container.unwedge"))
+            .unwrap_or_else(|| panic!("{log}"));
+        assert!(line.contains("outcome=\"refused\""), "{line}");
+    }
+
     #[test]
     fn an_unhold_writes_a_lifecycle_audit_record() {
         let store = MemoryStore::new();
@@ -4706,9 +4756,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_cli_signs_in_and_retries_container_update_once() {
+    async fn without_a_terminal_container_update_fails_fast_with_sign_in_steps() {
+        // `cargo test` runs with no terminal on stdin/stdout.
         macro_runtime::dispatch::cli::set_daemon_client(Box::new(SignInDaemon));
-        let out = macro_runtime::dispatch::cli::exec_local_daemon::<ContainerUpdate>(
+        let err = macro_runtime::dispatch::cli::exec_local_daemon::<ContainerUpdate>(
             ContainerUpdateArgs {
                 action: Some(ContainerUpdateAction::ReconcileDry),
                 ..Default::default()
@@ -4716,10 +4767,18 @@ mod tests {
             &test_ctx(),
         )
         .await
-        .expect("retried after sign-in");
-        assert!(matches!(out, ContainerUpdateOutput::Reconcile(_)));
-        assert!(SIGNED_IN.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(DAEMON_POSTS.load(std::sync::atomic::Ordering::SeqCst), 2);
+        .err()
+        .expect("no terminal: the sign-in error returns as is");
+        assert!(
+            contract::container_lifecycle::is_sign_in_required(&err),
+            "{err}"
+        );
+        assert!(err.to_string().contains("orca auth login"), "{err}");
+        assert!(
+            !SIGNED_IN.load(std::sync::atomic::Ordering::SeqCst),
+            "no login form and no browser"
+        );
+        assert_eq!(DAEMON_POSTS.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

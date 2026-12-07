@@ -243,10 +243,15 @@ pub async fn find_repair_spec(provider: &str, repair_id: &str) -> Option<RepairS
 /// 2. **Dispatch** — the delegate's `Verb::Update` action is routed to whichever
 ///    unit provider owns [`DelegatedRepair::unit`] via [`crate::unit::dispatch`].
 /// 3. **Re-diagnose** — the provider is re-diagnosed; `ok` reflects whether the
-///    finding cleared. (Admin authorization for the delegated, runtime-mutating
-///    path is enforced at the tool boundary, where `diagnostics.repair` is an
-///    admin + data-mutation op.)
-pub async fn repair(args: RepairArgs) -> Result<RepairOutcome> {
+///    finding cleared.
+///
+/// The delegated action runs as `caller`. Unless its kind is marked data, it is
+/// a control-plane action: authorized and audited by the container lifecycle
+/// gate exactly as the same call on the unit surface would be.
+pub async fn repair(
+    args: RepairArgs,
+    caller: Option<&crate::CallerIdentity>,
+) -> Result<RepairOutcome> {
     let provider = providers()
         .into_iter()
         .find(|p| p.name() == args.provider)
@@ -271,23 +276,39 @@ pub async fn repair(args: RepairArgs) -> Result<RepairOutcome> {
             });
         }
 
-        // Dispatch the managed-unit action to whichever provider owns the unit.
-        let outcome =
+        let audit = if crate::unit::kind_is_data(&delegate.unit.kind) {
+            None
+        } else {
+            let op = crate::container_lifecycle::LifecycleOp::for_unit_op(
+                &format!("{}.{}", delegate.unit.kind, delegate.action),
+                &delegate.action,
+            );
+            Some(crate::container_lifecycle::begin(
+                op,
+                &crate::container_lifecycle::Principal::from_verified(caller),
+                &delegate.unit.manager,
+                &delegate.unit.name,
+            )?)
+        };
+        let dispatched =
             crate::unit::dispatch(crate::unit::VerbArgs::Update(crate::unit::UpdateArgs {
-                caller: None,
+                caller: caller.cloned(),
                 id: delegate.unit.clone(),
                 action: delegate.action.clone(),
                 payload: delegate.payload.clone(),
             }))
-            .await
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "delegated repair '{}' failed to dispatch '{}' on unit '{}': {e}",
-                    args.repair_id,
-                    delegate.action,
-                    delegate.unit.name
-                )
-            })?;
+            .await;
+        if let Some(audit) = audit {
+            audit.finish(crate::container_lifecycle::Outcome::of(&dispatched));
+        }
+        let outcome = dispatched.map_err(|e| {
+            anyhow::anyhow!(
+                "delegated repair '{}' failed to dispatch '{}' on unit '{}': {e}",
+                args.repair_id,
+                delegate.action,
+                delegate.unit.name
+            )
+        })?;
 
         // Re-diagnose: if the finding is gone, the delegate resolved it.
         let cleared = find_repair_spec(&args.provider, &args.repair_id)
@@ -608,9 +629,10 @@ mod tests {
                 Box::pin(async move {
                     if let VerbArgs::Update(u) = &args {
                         seen.lock().unwrap().push(format!(
-                            "{}:{}",
+                            "{}:{}@{}",
                             u.action,
-                            u.payload.clone().unwrap_or_default()
+                            u.payload.clone().unwrap_or_default(),
+                            u.caller.as_ref().map_or("-", |c| c.username.as_str())
                         ));
                         *resolved.lock().unwrap() = true;
                     }
@@ -638,11 +660,14 @@ mod tests {
             }));
 
             // No confirm on a non-automatic delegated repair → plan only.
-            let out = repair(RepairArgs {
-                provider: "diag-gate".into(),
-                repair_id: "grow-ram".into(),
-                confirm: false,
-            })
+            let out = repair(
+                RepairArgs {
+                    provider: "diag-gate".into(),
+                    repair_id: "grow-ram".into(),
+                    confirm: false,
+                },
+                Some(&admin()),
+            )
             .await
             .unwrap();
             assert!(!out.ok, "unconfirmed repair must not report success");
@@ -671,20 +696,24 @@ mod tests {
                 resolved: resolved.clone(),
             }));
 
-            let out = repair(RepairArgs {
-                provider: "diag-run".into(),
-                repair_id: "grow-ram".into(),
-                confirm: true,
-            })
+            let out = repair(
+                RepairArgs {
+                    provider: "diag-run".into(),
+                    repair_id: "grow-ram".into(),
+                    confirm: true,
+                },
+                Some(&admin()),
+            )
             .await
             .unwrap();
 
-            // The unit action was dispatched with the delegate's payload,
-            // routed by manager_base to the recording unit provider.
+            // The unit action was dispatched with the delegate's payload and
+            // the real caller, routed by manager_base to the recording provider.
             let seen = seen.lock().unwrap().clone();
             assert_eq!(seen.len(), 1, "exactly one unit action dispatched");
             assert!(seen[0].starts_with(ACTION_SET_RESOURCES));
             assert!(seen[0].contains("memory_mib"));
+            assert!(seen[0].ends_with("@alice"), "{}", seen[0]);
             // Re-diagnose saw the finding cleared → ok.
             assert!(
                 out.ok,
@@ -696,6 +725,51 @@ mod tests {
 
             assert!(deregister_provider("diag-run"));
             assert!(crate::unit::deregister_provider("unit-run"));
+        }
+
+        fn admin() -> crate::CallerIdentity {
+            crate::CallerIdentity {
+                user_id: "u_alice".into(),
+                username: "alice".into(),
+                role: "admin".into(),
+                can_mutate: true,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_delegated_lxc_repair_is_refused_for_a_member_or_no_caller() {
+            let resolved = Arc::new(Mutex::new(false));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            register_provider(Arc::new(DelegatingProvider {
+                name: "diag-deny".into(),
+                unit_manager: "unit-deny@test".into(),
+                resolved: resolved.clone(),
+            }));
+            crate::unit::register_provider(Arc::new(RecordingUnit {
+                name: "unit-deny".into(),
+                seen: seen.clone(),
+                resolved,
+            }));
+            let member = crate::CallerIdentity {
+                role: "member".into(),
+                ..admin()
+            };
+            for caller in [Some(&member), None] {
+                let err = repair(
+                    RepairArgs {
+                        provider: "diag-deny".into(),
+                        repair_id: "grow-ram".into(),
+                        confirm: true,
+                    },
+                    caller,
+                )
+                .await
+                .expect_err("a control-plane delegate is admin-only");
+                assert!(!err.to_string().contains("admin"), "{err}");
+            }
+            assert!(seen.lock().unwrap().is_empty());
+            assert!(deregister_provider("diag-deny"));
+            assert!(crate::unit::deregister_provider("unit-deny"));
         }
     }
 }

@@ -508,21 +508,19 @@ pub async fn attempt_unwedge(
     principal: &Principal,
 ) -> Result<UnwedgeOutcome, AdapterError> {
     let runtime = adapter.kind().as_str();
-    lifecycle::authorize(&LifecycleOp::Unwedge, principal, runtime, &container.id)
+    let audit = lifecycle::begin(LifecycleOp::Unwedge, principal, runtime, &container.id)
         .map_err(|e| AdapterError::Refused(e.to_string()))?;
-    let recoverer = adapter.wedge_recoverer().ok_or_else(|| {
-        AdapterError::Refused(format!("runtime {runtime} does not support unwedge"))
-    })?;
+    let Some(recoverer) = adapter.wedge_recoverer() else {
+        audit.finish(lifecycle::Outcome::Failed);
+        return Err(AdapterError::Refused(format!(
+            "runtime {runtime} does not support unwedge"
+        )));
+    };
 
     let started = std::time::Instant::now();
+    #[allow(clippy::disallowed_methods)]
     let call_result = recoverer.attempt_unwedge(container, principal).await;
-    lifecycle::record(
-        &LifecycleOp::Unwedge,
-        principal,
-        runtime,
-        &container.id,
-        lifecycle::Outcome::of(&call_result),
-    );
+    audit.finish(lifecycle::Outcome::of(&call_result));
     let post_probe = adapter.probe_liveness(container).await;
     let elapsed = started.elapsed().as_secs_f64();
 

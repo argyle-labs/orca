@@ -22,25 +22,19 @@ pub fn require_caller_admin(subject: &str, caller: Option<&CallerIdentity>) -> R
 }
 
 fn check_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
+    match refusal_detail(caller) {
+        None => Ok(()),
+        Some(detail) => bail!("{}", utils::refusal::deny(subject, detail)),
+    }
+}
+
+/// Why `caller` is refused, naming no role even in the detailed rendering;
+/// `None` when it is allowed.
+fn refusal_detail(caller: Option<&CallerIdentity>) -> Option<&'static str> {
     match caller {
-        Some(c) if c.satisfies("admin") => Ok(()),
-        Some(c) => bail!(
-            "{}",
-            utils::refusal::deny(
-                subject,
-                &format!(
-                    "requires role 'admin'; caller '{}' has '{}'",
-                    c.username, c.role
-                ),
-            )
-        ),
-        None => bail!(
-            "{}",
-            utils::refusal::deny(
-                subject,
-                "the call carries no caller identity, so admin cannot be verified",
-            )
-        ),
+        Some(c) if c.satisfies("admin") => None,
+        Some(_) => Some("not permitted"),
+        None => Some("the call carries no caller identity"),
     }
 }
 
@@ -83,6 +77,17 @@ mod tests {
             "{msg}"
         );
         assert!(require_caller_admin("t", None).is_err());
+    }
+
+    #[test]
+    fn the_detailed_refusal_names_no_role() {
+        for c in [Some(caller("member")), None] {
+            let detail = refusal_detail(c.as_ref()).expect("refused");
+            assert!(
+                !detail.contains("admin") && !detail.contains("member") && !detail.contains("role"),
+                "{detail}"
+            );
+        }
     }
 
     #[test]

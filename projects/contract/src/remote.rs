@@ -35,6 +35,43 @@ impl CallerIdentity {
     }
 }
 
+/// Marks a [`RemoteExec::exec`] error as the peer's answer rather than a
+/// failure to reach it: the peer received and refused or failed the call.
+/// Any other error is a transport error, after which whether the call ran
+/// there is unknown. `peer_id` is filled in once the transport knows it.
+#[derive(Debug)]
+pub struct PeerAnswered {
+    pub peer_id: Option<String>,
+    pub addr: String,
+}
+
+impl std::fmt::Display for PeerAnswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.peer_id {
+            Some(id) => write!(f, "answered by peer {id} at {}", self.addr),
+            None => write!(f, "answered by the peer at {}", self.addr),
+        }
+    }
+}
+
+impl std::error::Error for PeerAnswered {}
+
+/// What a forwarded call's result says about whether it ran: a peer's answer is
+/// `Refused` (forbidden) or `Failed`; a transport error is `Unknown`.
+pub fn forwarded_outcome<T>(result: &Result<T>) -> crate::container_lifecycle::Outcome {
+    use crate::container_lifecycle::Outcome;
+    let Err(e) = result else {
+        return Outcome::Ok;
+    };
+    if e.downcast_ref::<PeerAnswered>().is_none() {
+        return Outcome::Unknown;
+    }
+    match e.downcast_ref::<crate::OrcaError>().map(|oe| oe.kind) {
+        Some(crate::ErrorKind::Forbidden | crate::ErrorKind::Unauthorized) => Outcome::Refused,
+        _ => Outcome::Failed,
+    }
+}
+
 /// One system in the mesh, as the transport knows it.
 ///
 /// The minimum a domain crate needs to address a resource it does not own:
@@ -113,6 +150,31 @@ pub trait RemoteExec: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peer_answer_is_refused_or_failed_and_a_transport_error_is_unknown() {
+        use crate::container_lifecycle::Outcome;
+        let answered = |oe: crate::OrcaError| -> Result<()> {
+            Err(anyhow::Error::new(PeerAnswered {
+                peer_id: None,
+                addr: "a".into(),
+            })
+            .context(oe))
+        };
+        assert_eq!(forwarded_outcome(&Ok(())), Outcome::Ok);
+        assert_eq!(
+            forwarded_outcome(&answered(crate::OrcaError::forbidden("no"))),
+            Outcome::Refused
+        );
+        assert_eq!(
+            forwarded_outcome(&answered(crate::OrcaError::invalid("bad"))),
+            Outcome::Failed
+        );
+        let transport: Result<()> = Err(anyhow::anyhow!("connection reset"));
+        assert_eq!(forwarded_outcome(&transport), Outcome::Unknown);
+        let unmarked: Result<()> = Err(crate::OrcaError::forbidden("no").into());
+        assert_eq!(forwarded_outcome(&unmarked), Outcome::Unknown);
+    }
     #[cfg(feature = "in-process")]
     use serde_json::json;
 

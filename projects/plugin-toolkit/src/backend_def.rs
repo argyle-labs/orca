@@ -557,14 +557,14 @@ mod tests {
                 KindDeclaration {
                     kind: "stack".into(),
                     backup_spec: None,
-                    runtime_unit: false,
+                    data_kind: false,
                     verbs: vec![VerbDecl::list(), VerbDecl::detail()],
                 },
                 // Second kind repeats `list` — the capability CSV must dedup it.
                 KindDeclaration {
                     kind: "container".into(),
                     backup_spec: None,
-                    runtime_unit: false,
+                    data_kind: false,
                     verbs: vec![VerbDecl::list()],
                 },
             ]

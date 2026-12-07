@@ -28,6 +28,8 @@ full = ["in-process"]
 in-process = ["dep:tokio", "utils/reactor"]
 
 [dependencies]
+# `container_lifecycle::Principal`: who a consumer-restarting recovery runs as.
+contract = { workspace = true }
 utils = { workspace = true }
 derive = { workspace = true }
 serde       = { workspace = true }

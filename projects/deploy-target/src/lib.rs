@@ -991,9 +991,10 @@ pub enum DeployError {
     Unsupported(String, DeployCapability),
     #[error("workload not found: {0}")]
     NotFound(String),
-    /// Core's lifecycle gate refused the caller; never names a role.
+    /// Core's lifecycle gate refused the call. Carries the typed error so its
+    /// kind, code and remediation reach the surface; never names a role.
     #[error("{0}")]
-    Refused(String),
+    Refused(Box<contract::OrcaError>),
     #[error("{0}")]
     Other(String),
 }
@@ -1545,20 +1546,25 @@ pub async fn run(
     workload: &str,
     principal: &Principal,
 ) -> Result<DeployOutcome, DeployError> {
-    let runtime = format!("{:?}", target.runtime());
-    container_lifecycle::authorize(&op, principal, &runtime, workload)
-        .map_err(|e| DeployError::Refused(e.to_string()))?;
-    let out = match op {
-        LifecycleOp::Stop => target.stop(workload, principal).await,
-        LifecycleOp::Restart => target.restart(workload, principal).await,
-        _ => {
-            return Err(DeployError::Refused(format!(
+    if !matches!(op, LifecycleOp::Stop | LifecycleOp::Restart) {
+        return Err(DeployError::Refused(Box::new(
+            contract::OrcaError::invalid(format!(
                 "{} is not a deploy-target lifecycle call",
                 op.verb()
-            )));
-        }
+            )),
+        )));
+    }
+    let runtime = format!("{:?}", target.runtime());
+    let stop = op == LifecycleOp::Stop;
+    let audit = container_lifecycle::begin(op, principal, &runtime, workload)
+        .map_err(|e| DeployError::Refused(Box::new(e)))?;
+    #[allow(clippy::disallowed_methods)]
+    let out = if stop {
+        target.stop(workload, principal).await
+    } else {
+        target.restart(workload, principal).await
     };
-    container_lifecycle::record(&op, principal, &runtime, workload, Outcome::of(&out));
+    audit.finish(Outcome::of(&out));
     out
 }
 
@@ -1575,7 +1581,10 @@ pub async fn run(
 /// this fn — never a hand-copied per-op `match` that drifts from the proxy. It is
 /// tokio-free (a thin plugin drives it through the reactor's `block_on`), so it
 /// gates with neither the proxy nor tokio.
-#[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
+#[allow(clippy::disallowed_types)]
+// erased-invoke dispatch seam — Value in/out.
+// Plugin side: core's gate already authorized and audited the proxied call.
+#[allow(clippy::disallowed_methods)]
 pub async fn dispatch_op(
     target: &dyn DeployTarget,
     op: &str,
@@ -1643,6 +1652,8 @@ pub async fn dispatch_op(
 }
 
 #[cfg(test)]
+// The wire decoder and the default trait bodies are what these tests exercise.
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 
@@ -1876,12 +1887,44 @@ mod tests {
     fn run_refuses_a_non_admin_and_an_unknown_caller_before_the_target() {
         for p in [caller("member"), Principal::Unknown] {
             for op in [LifecycleOp::Stop, LifecycleOp::Restart] {
-                let r = futures_block(run(&FakeLifecycle, op, "web", &p));
-                assert!(matches!(r, Err(DeployError::Refused(_))), "{p:?}");
-                let msg = r.unwrap_err().to_string();
-                assert!(!msg.contains("admin"), "a refusal names no role: {msg}");
+                let Err(DeployError::Refused(e)) =
+                    futures_block(run(&FakeLifecycle, op, "web", &p))
+                else {
+                    panic!("{p:?} must be refused");
+                };
+                assert!(
+                    !e.to_string().contains("admin"),
+                    "a refusal names no role: {e}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_typed_kind_code_and_remediation() {
+        let Err(DeployError::Refused(unsigned)) = futures_block(run(
+            &FakeLifecycle,
+            LifecycleOp::Stop,
+            "web",
+            &Principal::Unknown,
+        )) else {
+            panic!("refused");
+        };
+        assert_eq!(unsigned.kind, contract::ErrorKind::Unauthorized);
+        assert_eq!(
+            unsigned.code.as_deref(),
+            Some(contract::container_lifecycle::SIGN_IN_CODE)
+        );
+        assert!(unsigned.remediation.is_some());
+        let Err(DeployError::Refused(member)) = futures_block(run(
+            &FakeLifecycle,
+            LifecycleOp::Stop,
+            "web",
+            &caller("member"),
+        )) else {
+            panic!("refused");
+        };
+        assert_eq!(member.kind, contract::ErrorKind::Forbidden);
     }
 
     #[test]

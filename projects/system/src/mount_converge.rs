@@ -1659,6 +1659,7 @@ async fn tick(counters: &Mutex<HashMap<String, u32>>) -> anyhow::Result<()> {
                 .iter()
                 .map(|d| (d.backend.as_str(), d.target.as_str())),
             timeout,
+            &contract::container_lifecycle::Principal::Daemon,
         )
         .await;
         for t in &merged.recovered {

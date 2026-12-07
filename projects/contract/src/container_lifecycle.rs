@@ -89,15 +89,26 @@ impl LifecycleOp {
 
 pub use utils::lifecycle_audit::Outcome;
 
-/// `code` of the `Unauthorized` error a caller with no verified identity gets;
-/// its remediation is the `auth.login` call that fixes it.
+/// `code` of the `Unauthorized` error a caller with no verified identity gets.
 pub const SIGN_IN_CODE: &str = "auth.sign_in";
 
-/// The tool a [`SIGN_IN_CODE`] error points at.
-pub const SIGN_IN_TOOL: &str = "auth.login";
+/// The `Unauthorized` error for a caller with no verified identity. Its
+/// remediation is operator steps only: it carries no tool, args or credentials.
+pub fn sign_in_required(verb: &str) -> crate::OrcaError {
+    crate::OrcaError::unauthorized(format!("{verb}: sign in required"))
+        .with_code(SIGN_IN_CODE)
+        .with_remediation(
+            crate::remediation::ManualSteps::new("this action needs a signed-in user")
+                .step(
+                    "Sign in",
+                    "Run `orca auth login` in a terminal on this host, or sign in in the browser.",
+                )
+                .command("orca auth login"),
+        )
+}
 
 /// Refuse anything but the daemon or an admin user, writing the refusal to the
-/// audit log. No verified identity is `Unauthorized` with a sign-in action; a
+/// audit log. No verified identity is `Unauthorized` with sign-in steps; a
 /// signed-in caller without the role is `Forbidden`. Neither names a role.
 pub fn authorize(
     op: &LifecycleOp,
@@ -115,14 +126,7 @@ pub fn authorize(
     }
     record(op, principal, runtime, container, Outcome::Refused);
     if matches!(principal, Principal::Unknown) {
-        return Err(
-            crate::OrcaError::unauthorized(format!("{}: sign in required", op.verb()))
-                .with_code(SIGN_IN_CODE)
-                .with_remediation(crate::remediation::Remediation::Automatic {
-                    tool: SIGN_IN_TOOL.into(),
-                    args: crate::json_any::JsonAny(serde_json::Value::Null),
-                }),
-        );
+        return Err(sign_in_required(op.verb()));
     }
     Err(crate::OrcaError::forbidden(utils::refusal::deny(
         op.verb(),
@@ -130,10 +134,66 @@ pub fn authorize(
     )))
 }
 
-/// True when `e` is the no-identity error [`authorize`] returns.
+/// [`authorize`], then an audit guard for the call it allows.
+pub fn begin(
+    op: LifecycleOp,
+    principal: &Principal,
+    runtime: &str,
+    container: &str,
+) -> Result<Audit, crate::OrcaError> {
+    authorize(&op, principal, runtime, container)?;
+    Ok(Audit {
+        op,
+        principal: principal.clone(),
+        runtime: runtime.to_string(),
+        container: container.to_string(),
+        finished: false,
+    })
+}
+
+/// The audit record for one allowed call. Dropped unfinished (the caller's
+/// future was cancelled after the action may have started), it records
+/// [`Outcome::Unknown`].
+#[must_use = "finish the audit with the call's outcome"]
+pub struct Audit {
+    op: LifecycleOp,
+    principal: Principal,
+    runtime: String,
+    container: String,
+    finished: bool,
+}
+
+impl Audit {
+    pub fn finish(mut self, outcome: Outcome) {
+        self.finished = true;
+        self.write(outcome);
+    }
+
+    fn write(&self, outcome: Outcome) {
+        record(
+            &self.op,
+            &self.principal,
+            &self.runtime,
+            &self.container,
+            outcome,
+        );
+    }
+}
+
+impl Drop for Audit {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.write(Outcome::Unknown);
+        }
+    }
+}
+
+/// True when `e` is this system's no-identity error from [`authorize`]. A
+/// peer's relayed sign-in error is `Forbidden`, so it never matches.
 pub fn is_sign_in_required(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<crate::OrcaError>()
-        .is_some_and(|oe| oe.code.as_deref() == Some(SIGN_IN_CODE))
+    e.downcast_ref::<crate::OrcaError>().is_some_and(|oe| {
+        oe.kind == crate::ErrorKind::Unauthorized && oe.code.as_deref() == Some(SIGN_IN_CODE)
+    })
 }
 
 pub fn record(
@@ -187,16 +247,81 @@ mod tests {
     }
 
     #[test]
-    fn no_caller_is_unauthorized_with_a_sign_in_action() {
+    fn no_caller_is_unauthorized_with_manual_sign_in_steps() {
         let err = authorize(&LifecycleOp::Start, &Principal::Unknown, "docker", "web").unwrap_err();
         assert_eq!(err.kind, crate::ErrorKind::Unauthorized);
         assert_eq!(err.code.as_deref(), Some(SIGN_IN_CODE));
-        assert!(matches!(
-            err.remediation.as_deref(),
-            Some(crate::remediation::Remediation::Automatic { tool, .. }) if tool == SIGN_IN_TOOL
-        ));
         assert!(!err.to_string().contains("admin"), "{err}");
         assert!(is_sign_in_required(&err.into()));
+    }
+
+    #[test]
+    fn the_sign_in_remediation_carries_no_tool_args_or_credentials() {
+        let err = sign_in_required("container.stop");
+        let Some(crate::remediation::Remediation::Manual(steps)) = err.remediation.as_deref()
+        else {
+            panic!("manual steps expected: {:?}", err.remediation);
+        };
+        assert!(
+            steps
+                .steps
+                .iter()
+                .any(|s| s.detail.contains("orca auth login"))
+        );
+        let wire = serde_json::to_value(&err)
+            .unwrap()
+            .to_string()
+            .to_lowercase();
+        for field in [
+            "\"tool\"",
+            "\"args\"",
+            "password",
+            "token",
+            "secret",
+            "credential",
+        ] {
+            assert!(!wire.contains(field), "{field} in {wire}");
+        }
+    }
+
+    #[test]
+    fn an_audit_dropped_before_it_finishes_records_unknown() {
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let sink = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || Writer(sink.clone()))
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            let cancelled = begin(LifecycleOp::Stop, &Principal::Daemon, "docker", "a").unwrap();
+            drop(cancelled);
+            begin(LifecycleOp::Stop, &Principal::Daemon, "docker", "b")
+                .unwrap()
+                .finish(Outcome::Ok);
+        });
+        let log = String::from_utf8(lines.lock().unwrap().clone()).unwrap();
+        let line = |c: &str| {
+            log.lines()
+                .find(|l| l.contains(&format!("container=\"{c}\"")))
+                .unwrap_or_else(|| panic!("no record for {c}: {log}"))
+                .to_string()
+        };
+        assert!(line("a").contains("outcome=\"unknown\""), "{log}");
+        assert!(line("b").contains("outcome=\"ok\""), "{log}");
+        assert_eq!(log.matches("container=\"b\"").count(), 1, "{log}");
+    }
+
+    struct Writer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Writer {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]

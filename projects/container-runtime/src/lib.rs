@@ -662,6 +662,8 @@ pub struct PruneDanglingImagesArg {
 /// plugin's `backend_dispatch` delegates here so it never hand-writes the op
 /// match. Errors are JSON-encoded [`AdapterError`]s so the host proxy can
 /// reconstruct the variant.
+// Plugin side: core's gate already authorized and audited the proxied call.
+#[allow(clippy::disallowed_methods)]
 pub async fn dispatch_op(
     adapter: &dyn RuntimeAdapter,
     op: &str,

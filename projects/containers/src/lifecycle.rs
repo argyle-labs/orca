@@ -3,24 +3,34 @@
 //! attribution, and the attempt is written to the `audit` target.
 
 use container_runtime::RuntimeAdapter;
-pub use contract::container_lifecycle::{LifecycleOp, Outcome, Principal, authorize, record};
+pub use contract::container_lifecycle::{
+    LifecycleOp, Outcome, Principal, authorize, begin, record,
+};
 
+#[allow(clippy::disallowed_methods)]
 pub async fn run(
     adapter: &dyn RuntimeAdapter,
     op: LifecycleOp,
     id: &str,
     principal: &Principal,
 ) -> anyhow::Result<()> {
+    if !matches!(
+        op,
+        LifecycleOp::Start | LifecycleOp::Stop | LifecycleOp::Restart
+    ) {
+        anyhow::bail!("{} is not an adapter lifecycle call", op.verb());
+    }
+    let verb = op.verb().to_string();
+    let call = op.clone();
     let runtime = adapter.kind().as_str();
-    authorize(&op, principal, runtime, id)?;
-    let result = match op {
+    let audit = begin(op, principal, runtime, id)?;
+    let result = match call {
         LifecycleOp::Start => adapter.start(id, principal).await,
         LifecycleOp::Stop => adapter.stop(id, principal).await,
-        LifecycleOp::Restart => adapter.restart(id, principal).await,
-        _ => anyhow::bail!("{} is not an adapter lifecycle call", op.verb()),
+        _ => adapter.restart(id, principal).await,
     };
-    record(&op, principal, runtime, id, Outcome::of(&result));
-    result.map_err(|e| anyhow::anyhow!("{} {id}: {e}", op.verb()))
+    audit.finish(Outcome::of(&result));
+    result.map_err(|e| anyhow::anyhow!("{verb} {id}: {e}"))
 }
 
 #[cfg(test)]

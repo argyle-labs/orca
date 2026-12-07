@@ -833,51 +833,80 @@ async fn share_coord(
             })
         }
         StorageShareAction::RebootSource => {
-            let reboot_tool = args.reboot_tool.as_deref().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "`reboot_tool` is required for action=reboot_source (the peer's reboot tool)"
-                )
-            })?;
             let peer = args.source_peer.as_deref().unwrap_or(route_value);
-            // 1. Drain: hold the route + release local placements.
-            set_route_enabled(&mut row, route_value, false);
-            crate::shares::endpoint_db::update(&row)?;
-            steps.push(format!("drained route {route_value}"));
-            if drain.enabled {
-                let released = drain_local_placements(&row.id, this_host, drain.settle_secs).await;
-                steps.push(format!("released local placements: {released:?}"));
-            }
-            // 2. Reboot the source host over the mesh.
-            let exec = ctx
-                .service::<std::sync::Arc<dyn contract::RemoteExec>>()
-                .map_err(|_| {
-                    anyhow::anyhow!("no RemoteExec transport available to reboot the source")
-                })?;
-            exec.exec(peer, reboot_tool, serde_json::json!({}), None, None)
-                .await
-                .map_err(|e| anyhow::anyhow!("dispatching reboot to `{peer}`: {e}"))?;
-            steps.push(format!("dispatched `{reboot_tool}` to peer `{peer}`"));
-            // 3. Wait until the source's nfsd answers again (the real guard).
-            let overall = std::time::Duration::from_secs(args.wait_secs.unwrap_or(300));
-            let healthy =
-                wait_source_healthy(route_value, std::time::Duration::from_secs(5), overall).await;
-            steps.push(format!("source nfsd healthy after reboot: {healthy}"));
-            // 4. Resume: return the route so convergence fails back.
-            let mut row = crate::shares::endpoint_db::get(&args.name)?.ok_or_else(|| {
-                plugin_toolkit::runtime::missing_row_error("storage.share", &args.name)
-            })?;
-            set_route_enabled(&mut row, route_value, true);
-            crate::shares::endpoint_db::update(&row)?;
-            steps.push(format!("resumed route {route_value}"));
-            Ok(StorageShareCoordOutput {
-                share: share_entry(&row),
-                route: route_value.to_string(),
-                held: false,
-                source_healthy: Some(healthy),
-                steps,
-            })
+            // Rebooting a host is control plane: admin only, gated and audited.
+            let audit = contract::container_lifecycle::begin(
+                contract::container_lifecycle::LifecycleOp::Other(
+                    "storage.share.reboot_source".into(),
+                ),
+                &contract::container_lifecycle::Principal::from_verified(ctx.verified_caller()),
+                &format!("mesh:{peer}"),
+                &args.name,
+            )?;
+            let out = reboot_source(args, ctx, row, route_value, peer, this_host, drain).await;
+            audit.finish(contract::container_lifecycle::Outcome::of(&out));
+            out
         }
     }
+}
+
+/// Drain the route, reboot its source over the mesh as the caller, wait for its
+/// nfsd, then resume the route.
+async fn reboot_source(
+    args: &StorageShareUpdateArgs,
+    ctx: &contract::ToolCtx,
+    mut row: crate::shares::EndpointRow,
+    route_value: &str,
+    peer: &str,
+    this_host: &str,
+    drain: plugin_toolkit::storage::Drain,
+) -> anyhow::Result<StorageShareCoordOutput> {
+    let mut steps: Vec<String> = Vec::new();
+    let reboot_tool = args.reboot_tool.as_deref().ok_or_else(|| {
+        anyhow::anyhow!(
+            "`reboot_tool` is required for action=reboot_source (the peer's reboot tool)"
+        )
+    })?;
+    // 1. Drain: hold the route + release local placements.
+    set_route_enabled(&mut row, route_value, false);
+    crate::shares::endpoint_db::update(&row)?;
+    steps.push(format!("drained route {route_value}"));
+    if drain.enabled {
+        let released = drain_local_placements(&row.id, this_host, drain.settle_secs).await;
+        steps.push(format!("released local placements: {released:?}"));
+    }
+    // 2. Reboot the source host over the mesh.
+    let exec = ctx
+        .service::<std::sync::Arc<dyn contract::RemoteExec>>()
+        .map_err(|_| anyhow::anyhow!("no RemoteExec transport available to reboot the source"))?;
+    exec.exec(
+        peer,
+        reboot_tool,
+        serde_json::json!({}),
+        ctx.relay_caller(),
+        ctx.correlation_id().map(str::to_string),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("dispatching reboot to `{peer}`: {e}"))?;
+    steps.push(format!("dispatched `{reboot_tool}` to peer `{peer}`"));
+    // 3. Wait until the source's nfsd answers again (the real guard).
+    let overall = std::time::Duration::from_secs(args.wait_secs.unwrap_or(300));
+    let healthy =
+        wait_source_healthy(route_value, std::time::Duration::from_secs(5), overall).await;
+    steps.push(format!("source nfsd healthy after reboot: {healthy}"));
+    // 4. Resume: return the route so convergence fails back.
+    let mut row = crate::shares::endpoint_db::get(&args.name)?
+        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.share", &args.name))?;
+    set_route_enabled(&mut row, route_value, true);
+    crate::shares::endpoint_db::update(&row)?;
+    steps.push(format!("resumed route {route_value}"));
+    Ok(StorageShareCoordOutput {
+        share: share_entry(&row),
+        route: route_value.to_string(),
+        held: false,
+        source_healthy: Some(healthy),
+        steps,
+    })
 }
 
 // ── storage.share.repair-permissions ─────────────────────────────────────────
@@ -1601,6 +1630,7 @@ fn backend_recover_capable(name: &str) -> bool {
 pub async fn recover_backends_only<'a>(
     entries: impl IntoIterator<Item = (&'a str, &'a str)>,
     timeout: std::time::Duration,
+    principal: &storage::Principal,
 ) -> MergedRecover {
     let plan = plan_recovery(entries, backend_recover_capable);
     let mut merged = MergedRecover::default();
@@ -1613,7 +1643,7 @@ pub async fn recover_backends_only<'a>(
         match utils::invocation_scope::targeting(
             "storage",
             &backend_name,
-            b.recover_stale(&targets, timeout),
+            b.recover_stale(&targets, timeout, principal),
         )
         .await
         {
@@ -1657,6 +1687,7 @@ pub async fn recover_backends_only<'a>(
 pub async fn recover_via_backends(
     mounts: &[crate::managed_mounts::ManagedMount],
     timeout: std::time::Duration,
+    principal: &storage::Principal,
 ) -> MergedRecover {
     // Recover-capable backends first (the consumer-aware bind-mount self-heal)…
     let mut merged = recover_backends_only(
@@ -1664,6 +1695,7 @@ pub async fn recover_via_backends(
             .iter()
             .map(|m| (m.backend.as_str(), m.target.as_str())),
         timeout,
+        principal,
     )
     .await;
 
@@ -1708,7 +1740,10 @@ pub struct StorageRecoverOutput {
 /// re-accessed so autofs remounts + fails over to the next ordered source.
 /// This is what the periodic self-heal schedule invokes per host. Reached via
 /// `storage.mount.update{action=recover}`.
-async fn mount_recover(health_timeout_secs: Option<u64>) -> anyhow::Result<StorageRecoverOutput> {
+async fn mount_recover(
+    health_timeout_secs: Option<u64>,
+    principal: &storage::Principal,
+) -> anyhow::Result<StorageRecoverOutput> {
     let mounts: Vec<crate::managed_mounts::ManagedMount> =
         crate::managed_mounts::endpoint_db::list()?
             .into_iter()
@@ -1716,7 +1751,7 @@ async fn mount_recover(health_timeout_secs: Option<u64>) -> anyhow::Result<Stora
             .collect();
 
     let timeout = std::time::Duration::from_secs(health_timeout_secs.unwrap_or(5));
-    let mut r = recover_via_backends(&mounts, timeout).await;
+    let mut r = recover_via_backends(&mounts, timeout, principal).await;
 
     // Fold the declared-but-absent remount vecs (populated by consumer-aware
     // backends) into the flat recovered/still_stale surface this tool reports.
@@ -2046,9 +2081,19 @@ async fn storage_mount_update(
         None => Ok(StorageMountUpdateOutput::Edit(mount_row_edit(&args)?)),
         Some(StorageMountAction::Apply) => mount_apply_addressed(&args, ctx).await,
         Some(StorageMountAction::Unmount) => mount_unmount_addressed(&args, ctx).await,
-        Some(StorageMountAction::Recover) => Ok(StorageMountUpdateOutput::Recover(
-            mount_recover(args.health_timeout_secs).await?,
-        )),
+        Some(StorageMountAction::Recover) => {
+            // Recovery restarts and starts containers, so it is control plane.
+            let principal = storage::Principal::from_verified(ctx.verified_caller());
+            let audit = contract::container_lifecycle::begin(
+                contract::container_lifecycle::LifecycleOp::Other("storage.mount.recover".into()),
+                &principal,
+                "storage",
+                "*",
+            )?;
+            let out = mount_recover(args.health_timeout_secs, &principal).await;
+            audit.finish(contract::container_lifecycle::Outcome::of(&out));
+            Ok(StorageMountUpdateOutput::Recover(out?))
+        }
     }
 }
 
@@ -4819,11 +4864,40 @@ mod tests {
     }
 
     #[test]
+    fn reboot_source_is_refused_for_a_member_or_no_caller_before_touching_the_route() {
+        with_db("ssu_reboot_refused.db", || {
+            ensure_host_identity();
+            seed_share();
+            for verified in [Some(caller("member")), None] {
+                let mut ctx = test_ctx();
+                ctx.set_verified_caller(verified);
+                let args: StorageShareUpdateArgs = serde_json::from_str(
+                    r#"{"name":"data","action":"rebootSource","route":"10.0.0.1","rebootTool":"system.reboot"}"#,
+                )
+                .unwrap();
+                let err = rt().block_on(storage_share_update(args, &ctx)).unwrap_err();
+                let typed = err
+                    .downcast_ref::<contract::OrcaError>()
+                    .expect("the lifecycle gate refused it");
+                assert!(
+                    matches!(
+                        typed.kind,
+                        contract::ErrorKind::Forbidden | contract::ErrorKind::Unauthorized
+                    ),
+                    "{err}"
+                );
+                assert!(!err.to_string().contains("admin"), "{err}");
+            }
+        });
+    }
+
+    #[test]
     fn storage_share_update_reboot_source_requires_reboot_tool() {
         with_db("ssu_reboot_notool.db", || {
             ensure_host_identity();
             seed_share();
-            let ctx = test_ctx();
+            let mut ctx = test_ctx();
+            ctx.set_verified_caller(Some(caller("admin")));
             let args: StorageShareUpdateArgs = serde_json::from_str(
                 r#"{"name":"data","action":"rebootSource","route":"10.0.0.1"}"#,
             )
@@ -4903,6 +4977,7 @@ mod tests {
         let out = rt().block_on(recover_backends_only(
             std::iter::empty(),
             std::time::Duration::from_secs(1),
+            &DAEMON,
         ));
         assert!(out.recovered.is_empty());
         assert!(out.still_stale.is_empty());
@@ -4921,6 +4996,7 @@ mod tests {
         let out = rt().block_on(recover_backends_only(
             entries.iter().map(|(b, t)| (*b, *t)),
             std::time::Duration::from_secs(1),
+            &DAEMON,
         ));
         assert!(out.recovered.is_empty());
         assert!(out.errors.is_empty());
@@ -4931,7 +5007,11 @@ mod tests {
     #[serial_test::serial(storage_registry)]
     fn recover_via_backends_empty_mounts_reports_no_stale() {
         // Empty mount set → no backend calls and no autofs fallback targets.
-        let out = rt().block_on(recover_via_backends(&[], std::time::Duration::from_secs(1)));
+        let out = rt().block_on(recover_via_backends(
+            &[],
+            std::time::Duration::from_secs(1),
+            &DAEMON,
+        ));
         assert!(out.recovered.is_empty());
         assert!(out.still_stale.is_empty());
         assert!(out.healthy.is_empty());
@@ -4944,7 +5024,9 @@ mod tests {
     #[serial_test::serial(storage_registry)]
     fn mount_recover_empty_store_reports_no_stale() {
         with_db("mount_recover_empty.db", || {
-            let out = rt().block_on(mount_recover(Some(1))).expect("recover ok");
+            let out = rt()
+                .block_on(mount_recover(Some(1), &DAEMON))
+                .expect("recover ok");
             assert!(out.recovered.is_empty());
             assert!(out.still_stale.is_empty());
             assert!(out.healthy.is_empty());
@@ -4953,10 +5035,76 @@ mod tests {
         });
     }
 
+    const DAEMON: storage::Principal = storage::Principal::Daemon;
+
+    static LAST_RECOVER_PRINCIPAL: std::sync::Mutex<Option<storage::Principal>> =
+        std::sync::Mutex::new(None);
+
+    fn caller(role: &str) -> contract::CallerIdentity {
+        contract::CallerIdentity {
+            user_id: format!("u_{role}"),
+            username: role.into(),
+            role: role.into(),
+            can_mutate: true,
+        }
+    }
+
+    #[test]
+    fn mount_recover_refuses_a_member_and_an_unsigned_caller() {
+        with_db("mu_recover_refused.db", || {
+            for verified in [Some(caller("member")), None] {
+                let mut ctx = test_ctx();
+                ctx.set_verified_caller(verified);
+                let args: StorageMountUpdateArgs =
+                    serde_json::from_str(r#"{"action":"recover","healthTimeoutSecs":1}"#).unwrap();
+                let Err(err) = rt().block_on(storage_mount_update(args, &ctx)) else {
+                    panic!("recover is admin-only");
+                };
+                assert!(!err.to_string().contains("admin"), "{err}");
+            }
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(storage_registry)]
+    fn mount_recover_hands_the_verified_caller_to_the_backend() {
+        use plugin_toolkit::storage::StorageCapability;
+        with_db("mu_recover_caller.db", || {
+            let m = crate::managed_mounts::ManagedMount {
+                name: "/mnt/data".into(),
+                backend: "fake-recover5".into(),
+                kind: "network_share".into(),
+                source: "primary:/srv/data".into(),
+                failover_sources: None,
+                target: "/mnt/data".into(),
+                fstype: "nfs4".into(),
+                options: None,
+                credential: None,
+                remount_policy: None,
+                routes: Default::default(),
+                enabled: true,
+            };
+            crate::managed_mounts::endpoint_db::insert(&m).expect("insert managed mount");
+            let mut ctx = test_ctx();
+            ctx.set_verified_caller(Some(caller("admin")));
+            let args: StorageMountUpdateArgs =
+                serde_json::from_str(r#"{"action":"recover","healthTimeoutSecs":1}"#).unwrap();
+            with_backend("fake-recover5", &[StorageCapability::RecoverStale], || {
+                rt().block_on(storage_mount_update(args, &ctx))
+                    .expect("admin may recover")
+            });
+            assert_eq!(
+                LAST_RECOVER_PRINCIPAL.lock().unwrap().clone(),
+                Some(storage::Principal::User(caller("admin")))
+            );
+        });
+    }
+
     #[test]
     fn storage_mount_update_recover_returns_recover_variant() {
         with_db("mu_recover.db", || {
-            let ctx = test_ctx();
+            let mut ctx = test_ctx();
+            ctx.set_verified_caller(Some(caller("admin")));
             let args: StorageMountUpdateArgs =
                 serde_json::from_str(r#"{"action":"recover","healthTimeoutSecs":1}"#).unwrap();
             let out = rt()
@@ -5080,8 +5228,10 @@ mod tests {
             &self,
             _watch: &[String],
             _health_timeout: std::time::Duration,
+            principal: &storage::Principal,
         ) -> Result<plugin_toolkit::storage::RecoverOutcome, plugin_toolkit::storage::StorageError>
         {
+            *LAST_RECOVER_PRINCIPAL.lock().unwrap() = Some(principal.clone());
             Ok(plugin_toolkit::storage::RecoverOutcome {
                 recovered: vec!["/mnt/data".into()],
                 still_stale: vec!["/mnt/stuck".into()],
@@ -5428,6 +5578,7 @@ mod tests {
             rt().block_on(recover_backends_only(
                 std::iter::once(("fake-recover2", "/mnt/data")),
                 std::time::Duration::from_secs(1),
+                &DAEMON,
             ))
         });
         assert_eq!(merged.recovered, vec!["/mnt/data"]);
@@ -5446,6 +5597,7 @@ mod tests {
             rt().block_on(recover_via_backends(
                 &mounts,
                 std::time::Duration::from_secs(1),
+                &DAEMON,
             ))
         });
         // The capable backend owns the target, so no autofs fallback runs and its
@@ -5476,7 +5628,8 @@ mod tests {
             };
             crate::managed_mounts::endpoint_db::insert(&m).expect("insert managed mount");
             let out = with_backend("fake-recover4", &[StorageCapability::RecoverStale], || {
-                rt().block_on(mount_recover(Some(1))).expect("recover ok")
+                rt().block_on(mount_recover(Some(1), &DAEMON))
+                    .expect("recover ok")
             });
             // `remounted` is appended onto `recovered`, `still_missing` onto
             // `still_stale` — the flat surface the tool reports.

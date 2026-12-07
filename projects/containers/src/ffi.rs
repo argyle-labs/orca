@@ -256,6 +256,7 @@ mod tests {
     use std::sync::Mutex;
 
     #[tokio::test]
+    #[allow(clippy::disallowed_methods)] // the proxy's own wire encoding is under test
     async fn the_proxy_ships_the_principal_with_every_lifecycle_call() {
         let sent: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
         let log = sent.clone();

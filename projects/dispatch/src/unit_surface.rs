@@ -41,9 +41,7 @@
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
-use contract::container_lifecycle::{
-    LifecycleOp, Outcome, Principal, REQUIRED_ROLE, authorize, record,
-};
+use contract::container_lifecycle::{LifecycleOp, Outcome, Principal, REQUIRED_ROLE, begin};
 use contract::unit::{
     self, CreateArgs, DeleteArgs, DetailArgs, ListArgs, QueryArgs, UnitId, UpdateArgs, UpsertArgs,
     Verb, VerbArgs,
@@ -86,8 +84,8 @@ struct OpSpec {
     verb: Verb,
     action: Option<String>,
     providers: Vec<String>,
-    /// Any provider marking the kind a runtime unit makes the op one.
-    runtime_unit: bool,
+    /// Data only if every provider of the op marks the kind data.
+    data_kind: bool,
 }
 
 /// Walk the live catalog and enumerate every routable op, merging providers
@@ -104,7 +102,7 @@ fn op_specs() -> Vec<OpSpec> {
                     if !existing.providers.iter().any(|p| p == provider) {
                         existing.providers.push(provider.to_string());
                     }
-                    existing.runtime_unit |= entry.runtime_unit;
+                    existing.data_kind &= entry.data_kind;
                 } else {
                     specs.push(OpSpec {
                         name,
@@ -112,7 +110,7 @@ fn op_specs() -> Vec<OpSpec> {
                         verb,
                         action,
                         providers: vec![provider.to_string()],
-                        runtime_unit: entry.runtime_unit,
+                        data_kind: entry.data_kind,
                     });
                 }
             };
@@ -172,10 +170,8 @@ pub fn unit_owns(name: &str) -> bool {
 }
 
 /// `(required_role, data_mutation)` for a live unit op, or `None` if `name` is
-/// not one. Providers declare no per-action roles, so this follows the
-/// `#[orca_tool]` default: reads are `any`, every create/update/upsert/delete
-/// is an `admin` data mutation. Container start/stop/restart is control
-/// plane, not data, so `can_mutate` never stands in for admin there.
+/// not one. Reads are `any`. Every mutation is control plane (admin only,
+/// `can_mutate` never stands in) unless the kind opted out as data.
 pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
     let spec = resolve(name)?;
     if container_lifecycle_op(&spec).is_some() {
@@ -187,10 +183,10 @@ pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
     })
 }
 
-/// Every update or delete on a runtime unit is a control-plane action, whatever
-/// the provider calls it.
+/// Every mutation on a kind not marked data is a control-plane action,
+/// whatever the provider calls it.
 fn container_lifecycle_op(spec: &OpSpec) -> Option<LifecycleOp> {
-    if !spec.runtime_unit {
+    if spec.data_kind {
         return None;
     }
     match spec.verb {
@@ -198,8 +194,8 @@ fn container_lifecycle_op(spec: &OpSpec) -> Option<LifecycleOp> {
             &spec.name,
             spec.action.as_deref().unwrap_or_default(),
         )),
-        Verb::Delete => Some(LifecycleOp::Other(spec.name.clone())),
-        Verb::List | Verb::Detail | Verb::Create | Verb::Upsert => None,
+        Verb::Create | Verb::Upsert | Verb::Delete => Some(LifecycleOp::Other(spec.name.clone())),
+        Verb::List | Verb::Detail => None,
     }
 }
 
@@ -684,6 +680,27 @@ pub async fn unit_dispatch(
     Some(out)
 }
 
+/// For a control-plane unit op about to be forwarded to `system`: authorize the
+/// local caller and open the audit record the forward's outcome finishes.
+/// `None` when `name` is not a control-plane unit op on this system.
+pub(crate) fn begin_forwarded(
+    name: &str,
+    args: &Value,
+    caller: Option<&contract::CallerIdentity>,
+    system: &str,
+) -> Result<Option<contract::container_lifecycle::Audit>> {
+    let Some(op) = resolve(name).and_then(|spec| container_lifecycle_op(&spec)) else {
+        return Ok(None);
+    };
+    let principal = Principal::from_verified(caller);
+    Ok(Some(begin(
+        op,
+        &principal,
+        &format!("mesh:{system}"),
+        audit_target(args),
+    )?))
+}
+
 /// Gate and audit a unit-provider container start/stop/restart exactly as
 /// core's own adapter calls are.
 async fn run_container_lifecycle(
@@ -693,11 +710,14 @@ async fn run_container_lifecycle(
     caller: Option<&contract::CallerIdentity>,
 ) -> Result<Value> {
     let principal = Principal::from_verified(caller);
-    let container = audit_target(args);
-    let runtime = spec.providers.join(",");
-    authorize(&op, &principal, &runtime, container)?;
+    let audit = begin(
+        op,
+        &principal,
+        &spec.providers.join(","),
+        audit_target(args),
+    )?;
     let out = run(spec, args, caller.cloned()).await;
-    record(&op, &principal, &runtime, container, Outcome::of(&out));
+    audit.finish(Outcome::of(&out));
     out
 }
 
@@ -1002,7 +1022,7 @@ pub(crate) mod tests {
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
             vec![KindDeclaration {
-                runtime_unit: unit::RUNTIME_UNIT_KINDS.contains(&self.kind.as_str()),
+                data_kind: true,
                 kind: self.kind.clone(),
                 backup_spec: None,
                 verbs: vec![
@@ -1358,7 +1378,7 @@ pub(crate) mod tests {
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
             vec![KindDeclaration {
-                runtime_unit: unit::RUNTIME_UNIT_KINDS.contains(&self.kind.as_str()),
+                data_kind: true,
                 kind: self.kind.clone(),
                 backup_spec: None,
                 verbs: vec![
@@ -1666,8 +1686,8 @@ pub(crate) mod tests {
             vec![KindDeclaration {
                 kind: self.kind.clone(),
                 backup_spec: None,
-                // Test convention: an `rt_` kind declares itself a runtime unit.
-                runtime_unit: self.kind.starts_with("rt_"),
+                // Test convention: a `ctl_` kind leaves the data marker unset.
+                data_kind: !self.kind.starts_with("ctl_"),
                 verbs: vec![
                     VerbDecl::list(),
                     VerbDecl::detail(),
@@ -1763,43 +1783,222 @@ pub(crate) mod tests {
         owner_with(base, kind, units_of(&manager, kind, units), false, None)
     }
 
-    #[tokio::test]
-    async fn a_provider_declared_runtime_unit_kind_is_gated_like_a_container() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        owner("pod-rt", "loki", "rt_pod", &[("p1", "plex")]);
-        owner("lib-rt", "loki", "plain_lib", &[("l1", "plex")]);
-        assert!(!crate::tool_roles::is_data_mutation("rt_pod.kill"));
-        assert!(!crate::tool_roles::is_data_mutation("rt_pod.delete"));
-        assert!(crate::tool_roles::is_data_mutation("plain_lib.kill"));
-        let member = contract::CallerIdentity {
+    /// Declares every mutating verb on `kind`, with or without the data marker,
+    /// and counts the calls that reach it.
+    struct EveryVerbProvider {
+        name: String,
+        kind: String,
+        data_kind: bool,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl UnitProvider for EveryVerbProvider {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn declarations(&self) -> Vec<KindDeclaration> {
+            let decl = KindDeclaration::new(
+                self.kind.clone(),
+                vec![
+                    VerbDecl::list(),
+                    VerbDecl {
+                        verb: Verb::Create,
+                        query_schema: None,
+                        actions: vec![ActionDecl::new("provision")],
+                    },
+                    VerbDecl::update(vec![ActionDecl::new("set")]),
+                    VerbDecl {
+                        verb: Verb::Upsert,
+                        query_schema: None,
+                        actions: vec![ActionDecl::new("put")],
+                    },
+                    VerbDecl::delete(),
+                ],
+            );
+            vec![if self.data_kind {
+                decl.as_data_kind()
+            } else {
+                decl
+            }]
+        }
+        fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
+            let (name, kind) = (self.name.clone(), self.kind.clone());
+            Box::pin(async move {
+                Ok(vec![UnitDescriptor {
+                    id: uid(&name, &kind, "w1"),
+                    verbs: vec![Verb::Update, Verb::Upsert, Verb::Delete],
+                    parent: None,
+                }])
+            })
+        }
+        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(VerbOutcome::Action(ActionOutcome::default())) })
+        }
+    }
+
+    pub(crate) fn every_verb(
+        name: &str,
+        kind: &str,
+        data_kind: bool,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        register_provider(Arc::new(EveryVerbProvider {
+            name: name.into(),
+            kind: kind.into(),
+            data_kind,
+            calls: calls.clone(),
+        }));
+        calls
+    }
+
+    fn member() -> contract::CallerIdentity {
+        contract::CallerIdentity {
             user_id: "u_m".into(),
             username: "mallory".into(),
             role: "member".into(),
             can_mutate: true,
-        };
-        let err = unit_dispatch("rt_pod.kill", &json!({ "id": "plex" }), Some(&member))
-            .await
-            .expect("is a unit op")
-            .expect_err("a runtime unit is admin-only");
-        assert_eq!(
-            err.downcast_ref::<contract::OrcaError>()
-                .expect("typed")
-                .kind,
-            contract::ErrorKind::Forbidden
-        );
-        assert!(unit::deregister_provider("pod-rt"));
-        assert!(unit::deregister_provider("lib-rt"));
+        }
+    }
+
+    #[tokio::test]
+    async fn every_mutating_verb_on_an_unmarked_kind_is_control_plane() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let calls = every_verb("ctl-every", "ctl_box", false);
+        for op in [
+            "ctl_box.provision",
+            "ctl_box.set",
+            "ctl_box.put",
+            "ctl_box.delete",
+        ] {
+            assert_eq!(unit_policy(op), Some((REQUIRED_ROLE, false)), "{op}");
+            let args = json!({ "id": "w1", "payload": {} });
+            let refused = unit_dispatch(op, &args, Some(&member()))
+                .await
+                .expect("is a unit op")
+                .expect_err("a member is refused");
+            assert_eq!(
+                refused
+                    .downcast_ref::<contract::OrcaError>()
+                    .expect("typed")
+                    .kind,
+                contract::ErrorKind::Forbidden,
+                "{op}"
+            );
+            let unsigned = unit_dispatch(op, &args, None)
+                .await
+                .expect("is a unit op")
+                .expect_err("no caller is refused");
+            assert!(
+                contract::container_lifecycle::is_sign_in_required(&unsigned),
+                "{op}: {unsigned}"
+            );
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(unit::deregister_provider("ctl-every"));
+    }
+
+    #[tokio::test]
+    async fn only_a_kind_marked_data_is_a_data_mutation() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        every_verb("data-every", "data_box", true);
+        for op in [
+            "data_box.provision",
+            "data_box.set",
+            "data_box.put",
+            "data_box.delete",
+        ] {
+            assert_eq!(unit_policy(op), Some(("admin", true)), "{op}");
+        }
+        assert!(unit::deregister_provider("data-every"));
+    }
+
+    #[tokio::test]
+    async fn a_stack_kind_is_control_plane_even_when_marked_data() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let calls = every_verb("dockge-stack", "stack", true);
+        for op in ["stack.provision", "stack.set", "stack.put", "stack.delete"] {
+            assert_eq!(unit_policy(op), Some((REQUIRED_ROLE, false)), "{op}");
+            unit_dispatch(op, &json!({ "id": "w1" }), Some(&member()))
+                .await
+                .expect("is a unit op")
+                .expect_err("a member is refused");
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(unit::deregister_provider("dockge-stack"));
+    }
+
+    /// A mesh transport whose call is lost after it left.
+    struct LostInTransit;
+
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for LostInTransit {
+        async fn exec(
+            &self,
+            _peer: &str,
+            _tool: &str,
+            _args: Value,
+            _caller: Option<contract::CallerIdentity>,
+            _correlation_id: Option<String>,
+        ) -> Result<Value> {
+            anyhow::bail!("connection reset")
+        }
     }
 
     #[test]
-    fn well_known_runtime_kinds_are_runtime_units_whatever_the_provider_says() {
-        assert!(unit::KindDeclaration::new("lxc", vec![]).runtime_unit);
-        assert!(!unit::KindDeclaration::new("tv_show", vec![]).runtime_unit);
+    fn a_forwarded_lifecycle_op_lost_in_transport_is_audited_unknown() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
+        owner("docker-fw", "willow", "container", &[("abc", "plex")]);
+        let mut ctx = test_ctx();
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "u_alice".into(),
+            username: "alice".into(),
+            role: "admin".into(),
+            can_mutate: false,
+        }));
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(LostInTransit));
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(crate::registry::forward_to_peer(
+                    "peer-x",
+                    "container.stop",
+                    json!({ "id": "plex" }),
+                    &ctx,
+                ))
+                .expect_err("the call was lost");
+        });
+        assert!(unit::deregister_provider("docker-fw"));
+        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        let line = log
+            .lines()
+            .find(|l| l.contains("container.stop"))
+            .unwrap_or_else(|| panic!("{log}"));
         assert!(
-            unit::KindDeclaration::new("pod", vec![])
-                .as_runtime_unit()
-                .runtime_unit
+            line.contains("outcome=\"unknown\"") && line.contains("mesh:peer-x"),
+            "{line}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_catalog_floors_a_control_plane_kind_declared_as_data() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        every_verb("floor-lxc", "lxc", true);
+        let entry = unit::catalog()
+            .into_iter()
+            .find(|e| e.provider == "floor-lxc")
+            .expect("registered");
+        assert!(!entry.data_kind);
+        assert!(unit::deregister_provider("floor-lxc"));
     }
 
     #[tokio::test]

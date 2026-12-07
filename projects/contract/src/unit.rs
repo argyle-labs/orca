@@ -704,34 +704,39 @@ pub struct KindDeclaration {
     /// backup-target layer. See [`crate::backup::BackupSpec`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_spec: Option<crate::backup::BackupSpec>,
-    /// Units of this kind are running workloads: every update/delete on one is
-    /// a control-plane action that core gates as a container lifecycle op.
-    /// Always true for [`RUNTIME_UNIT_KINDS`], whatever a provider declares.
+    /// Mutations on this kind's units change data, not running workloads, so
+    /// core treats them as data mutations instead of control-plane actions.
+    /// Unset (the default) is control plane: every create/update/upsert/delete
+    /// is admin-only, gated and audited. Ignored for [`CONTROL_PLANE_KINDS`].
     #[serde(default)]
-    pub runtime_unit: bool,
+    pub data_kind: bool,
 }
 
-/// Kinds that are runtime units no matter how a provider declares them.
-pub const RUNTIME_UNIT_KINDS: &[&str] = &["container", "lxc", "vm", "guest"];
+/// Kinds that are control plane no matter how a provider declares them.
+pub const CONTROL_PLANE_KINDS: &[&str] = &["container", "lxc", "vm", "guest", "stack"];
 
 impl KindDeclaration {
     /// A kind declaring `verbs` and no backup spec. Use [`Self::with_backup_spec`]
     /// to attach one. Keeps existing call sites terse and future field additions
     /// from breaking them.
     pub fn new(kind: impl Into<String>, verbs: Vec<VerbDecl>) -> Self {
-        let kind = kind.into();
         Self {
-            runtime_unit: RUNTIME_UNIT_KINDS.contains(&kind.as_str()),
-            kind,
+            kind: kind.into(),
             verbs,
             backup_spec: None,
+            data_kind: false,
         }
     }
 
-    /// Mark this kind's units as running workloads (see [`Self::runtime_unit`]).
-    pub fn as_runtime_unit(mut self) -> Self {
-        self.runtime_unit = true;
+    /// Opt this kind out of the control plane (see [`Self::data_kind`]).
+    pub fn as_data_kind(mut self) -> Self {
+        self.data_kind = true;
         self
+    }
+
+    /// Whether core treats this kind's mutations as data mutations.
+    pub fn is_data_kind(&self) -> bool {
+        self.data_kind && !CONTROL_PLANE_KINDS.contains(&self.kind.as_str())
     }
 
     /// Declare this kind's minimal state.
@@ -828,9 +833,9 @@ pub struct CatalogEntry {
     pub kind: String,
     /// Every verb this provider implements for this kind, with typed schemas.
     pub verbs: Vec<VerbDecl>,
-    /// See [`KindDeclaration::runtime_unit`]; already floored by
-    /// [`RUNTIME_UNIT_KINDS`].
-    pub runtime_unit: bool,
+    /// [`KindDeclaration::is_data_kind`]: false for [`CONTROL_PLANE_KINDS`]
+    /// whatever the provider declared.
+    pub data_kind: bool,
 }
 
 /// The complete runtime surface: every kind every registered provider exposes.
@@ -842,13 +847,20 @@ pub fn catalog() -> Vec<CatalogEntry> {
         for decl in p.declarations() {
             out.push(CatalogEntry {
                 provider: provider.clone(),
-                runtime_unit: decl.runtime_unit || RUNTIME_UNIT_KINDS.contains(&decl.kind.as_str()),
+                data_kind: decl.is_data_kind(),
                 kind: decl.kind,
                 verbs: decl.verbs,
             });
         }
     }
     out
+}
+
+/// True only when `kind` is declared and every provider of it marks it data
+/// (see [`KindDeclaration::data_kind`]). Fails closed: unknown is control plane.
+pub fn kind_is_data(kind: &str) -> bool {
+    let mut entries = catalog().into_iter().filter(|e| e.kind == kind).peekable();
+    entries.peek().is_some() && entries.all(|e| e.data_kind)
 }
 
 /// Providers that declare a given kind. Empty when nothing exposes it.
@@ -1297,7 +1309,7 @@ mod tests {
             DECLARATIONS_OP => Ok(serde_json::to_value(vec![KindDeclaration {
                 kind: "vm".into(),
                 backup_spec: None,
-                runtime_unit: false,
+                data_kind: false,
                 verbs: vec![
                     VerbDecl::list(),
                     VerbDecl::detail(),
@@ -1450,7 +1462,7 @@ mod tests {
                 .map(|k| KindDeclaration {
                     kind: k.clone(),
                     backup_spec: None,
-                    runtime_unit: false,
+                    data_kind: false,
                     verbs: vec![
                         VerbDecl::list(),
                         VerbDecl::detail(),
@@ -2019,7 +2031,7 @@ mod tests {
             vec![KindDeclaration {
                 kind: "lxc".into(),
                 backup_spec: None,
-                runtime_unit: true,
+                data_kind: false,
                 verbs: vec![VerbDecl::update(vec![
                     ActionDecl::new(ACTION_BACKUP),
                     ActionDecl::new("configure"),

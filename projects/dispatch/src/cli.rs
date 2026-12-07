@@ -450,7 +450,13 @@ pub async fn exec_local_daemon<T: contract::OrcaToolDef>(
             Err(e) => recover_severed_output(T::NAME, &e, started).ok_or(e),
         }
     };
-    let out_value = retry_after_sign_in(attempt, || sign_in(ctx)).await?;
+    let routed_elsewhere =
+        body.get(crate::registry::SYSTEM_ID_KEY).is_some() || ctx.peer().is_some();
+    let out_value =
+        retry_after_sign_in(attempt, !routed_elsewhere && interactive_terminal(), || {
+            sign_in(ctx)
+        })
+        .await?;
     #[allow(clippy::disallowed_types)]
     let out: T::Output = serde_json::from_value(out_value)
         .map_err(|e| anyhow::anyhow!("decode {} output: {e}", T::NAME))?;
@@ -1179,7 +1185,7 @@ async fn run_diag(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
     } else if local_daemon_reachable() {
         post_daemon_raw(name, &args, ctx).await?
     } else {
-        match crate::diagnostics_surface::diagnostics_dispatch(name, &args).await {
+        match crate::diagnostics_surface::diagnostics_dispatch(name, &args, None).await {
             Some(r) => r?,
             None => anyhow::bail!("unknown op: {name}"),
         }
@@ -1252,26 +1258,37 @@ async fn run_unit(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
     if routed && ctx.peer().is_some() {
         anyhow::bail!("conflicting routing target: use --system-id alone");
     }
-    let attempt = || async {
-        if local_daemon_reachable() {
-            post_daemon_raw(name, &args, ctx).await
-        } else if routed {
-            anyhow::bail!("--system-id needs the local daemon, which is not reachable");
-        } else {
-            match crate::unit_surface::unit_dispatch(name, &args, None).await {
-                Some(r) => r,
-                None => anyhow::bail!("unknown unit op: {name}"),
-            }
+    let out = if local_daemon_reachable() {
+        // A sign-in error from another system is that system's, not this
+        // terminal's session, so only a call answered here may prompt.
+        retry_after_sign_in(
+            || post_daemon_raw(name, &args, ctx),
+            !routed && ctx.peer().is_none() && interactive_terminal(),
+            || sign_in(ctx),
+        )
+        .await?
+    } else if routed {
+        anyhow::bail!("--system-id needs the local daemon, which is not reachable");
+    } else {
+        match crate::unit_surface::unit_dispatch(name, &args, None).await {
+            Some(r) => r?,
+            None => anyhow::bail!("unknown unit op: {name}"),
         }
     };
-    let out = retry_after_sign_in(attempt, || sign_in(ctx)).await?;
     println!("{}", crate::value_to_text(&out));
     Ok(())
 }
 
-/// Run `attempt`; if it fails only because there is no signed-in session, run
-/// `sign_in` and retry once.
-async fn retry_after_sign_in<T, A, AF, S, SF>(attempt: A, sign_in: S) -> Result<T>
+/// Both stdin and stdout are a terminal: an operator is there to sign in.
+fn interactive_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// Run `attempt`; if it fails only because there is no signed-in session and
+/// `may_prompt`, run `sign_in` and retry once. Otherwise the error returns
+/// as is, carrying its sign-in remediation.
+async fn retry_after_sign_in<T, A, AF, S, SF>(attempt: A, may_prompt: bool, sign_in: S) -> Result<T>
 where
     A: Fn() -> AF,
     AF: Future<Output = Result<T>>,
@@ -1279,7 +1296,7 @@ where
     SF: Future<Output = Result<()>>,
 {
     match attempt().await {
-        Err(e) if contract::container_lifecycle::is_sign_in_required(&e) => {
+        Err(e) if may_prompt && contract::container_lifecycle::is_sign_in_required(&e) => {
             sign_in().await?;
             attempt().await
         }
@@ -1288,16 +1305,20 @@ where
 }
 
 /// The interactive `orca auth login` flow (terminal form first, browser
-/// second), run as if the operator had typed it.
+/// second), run as if the operator had typed it, with everything it prints
+/// on stderr so the retried call's output alone reaches stdout.
 async fn sign_in(ctx: &ToolCtx) -> Result<()> {
     let op = ops()
         .find(|o| o.domain == "auth" && o.verb == "login")
         .ok_or_else(|| {
             anyhow::anyhow!("sign in required, and `orca auth login` is not available")
         })?;
-    let matches = (op.build)().try_get_matches_from(["login"])?;
+    let matches = (op.build)().try_get_matches_from(["login", SIGN_IN_ONLY_FLAG])?;
     (op.run)(&matches, Arc::new(ctx.clone())).await
 }
+
+/// The hidden `orca auth login` flag [`sign_in`] passes: print to stderr only.
+pub const SIGN_IN_ONLY_FLAG: &str = "--sign-in-only";
 
 /// POST a raw `(name, body)` through the daemon's `/api/v1/<name>` — the same
 /// route REST/MCP use. Mirrors [`exec_local_daemon`] but for a dynamic name
@@ -2441,24 +2462,22 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let signed_in = AtomicBool::new(false);
         let attempts = AtomicUsize::new(0);
-        let out = retry_after_sign_in(
-            || async {
-                attempts.fetch_add(1, Ordering::SeqCst);
-                if signed_in.load(Ordering::SeqCst) {
-                    Ok("stopped")
-                } else {
-                    Err(
-                        authorize(&LifecycleOp::Stop, &Principal::Unknown, "docker", "web")
-                            .unwrap_err()
-                            .into(),
-                    )
-                }
-            },
-            || async {
-                signed_in.store(true, Ordering::SeqCst);
-                Ok(())
-            },
-        )
+        let attempt = || async {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            if signed_in.load(Ordering::SeqCst) {
+                Ok("stopped")
+            } else {
+                Err(
+                    authorize(&LifecycleOp::Stop, &Principal::Unknown, "docker", "web")
+                        .unwrap_err()
+                        .into(),
+                )
+            }
+        };
+        let out = retry_after_sign_in(attempt, true, || async {
+            signed_in.store(true, Ordering::SeqCst);
+            Ok(())
+        })
         .await
         .expect("retried after sign-in");
         assert_eq!(out, "stopped");
@@ -2466,10 +2485,75 @@ mod tests {
 
         let forbidden = retry_after_sign_in(
             || async { Err::<(), _>(anyhow::Error::from(contract::OrcaError::forbidden("no"))) },
+            true,
             || async { panic!("a signed-in refusal never prompts a sign-in") },
         )
         .await;
         assert!(forbidden.is_err());
+    }
+
+    #[tokio::test]
+    async fn without_a_terminal_the_sign_in_error_returns_at_once() {
+        use contract::container_lifecycle::{LifecycleOp, Principal, authorize};
+        let err = retry_after_sign_in(
+            || async {
+                Err::<(), _>(
+                    authorize(&LifecycleOp::Stop, &Principal::Unknown, "docker", "web")
+                        .unwrap_err()
+                        .into(),
+                )
+            },
+            false,
+            || async { panic!("no terminal: never prompt or open a browser") },
+        )
+        .await
+        .unwrap_err();
+        assert!(contract::container_lifecycle::is_sign_in_required(&err));
+        let oe = err.downcast_ref::<contract::OrcaError>().expect("typed");
+        assert!(oe.remediation.is_some(), "the remediation rides the error");
+    }
+
+    #[tokio::test]
+    async fn a_remote_sign_in_error_never_prompts_a_local_sign_in() {
+        // The mesh relays a peer's 401 as Forbidden, keeping its code.
+        let relayed = || {
+            anyhow::Error::new(contract::PeerAnswered {
+                peer_id: Some("mid-freyr".into()),
+                addr: "freyr".into(),
+            })
+            .context(
+                contract::OrcaError::forbidden("sign in required")
+                    .with_code(contract::container_lifecycle::SIGN_IN_CODE),
+            )
+        };
+        assert!(!contract::container_lifecycle::is_sign_in_required(
+            &relayed()
+        ));
+        retry_after_sign_in(
+            || async { Err::<(), _>(relayed()) },
+            true,
+            || async { panic!("a remote system's sign-in error is not this terminal's") },
+        )
+        .await
+        .unwrap_err();
+    }
+
+    #[test]
+    fn the_in_process_path_never_prompts_a_sign_in() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
+        let calls = crate::unit_surface::tests::every_verb("cli-inproc", "ctl_inproc", false);
+        let err = with_unreachable_daemon(|| async {
+            let ctx = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+            run_unit("ctl_inproc.delete", serde_json::json!({ "id": "w1" }), &ctx)
+                .await
+                .unwrap_err()
+        });
+        assert!(
+            contract::container_lifecycle::is_sign_in_required(&err),
+            "the refusal returns as is, with no login attempted: {err}"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(contract::unit::deregister_provider("cli-inproc"));
     }
 
     #[tokio::test]
@@ -2791,7 +2875,7 @@ mod tests {
                 kind: "zzz_fetchprobe".into(),
                 verbs: vec![contract::unit::VerbDecl::list()],
                 backup_spec: None,
-                runtime_unit: false,
+                data_kind: false,
             }]
         }
         fn units(&self) -> contract::BoxFuture<'_, Result<Vec<contract::unit::UnitDescriptor>>> {

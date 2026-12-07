@@ -86,10 +86,15 @@ pub fn diagnostics_mcp_defs() -> Vec<Value> {
 
 /// Route a `diagnostics.*` call back through [`contract::diagnostics`]. Returns
 /// `None` when `name` isn't a diagnostics op (so the caller falls through).
-pub async fn diagnostics_dispatch(name: &str, args: &Value) -> Option<Result<Value>> {
+/// `caller` is the request's verified identity; a delegated repair runs as it.
+pub async fn diagnostics_dispatch(
+    name: &str,
+    args: &Value,
+    caller: Option<&contract::CallerIdentity>,
+) -> Option<Result<Value>> {
     match name {
         DIAGNOSE_TOOL => Some(run_diagnose(args).await),
-        REPAIR_TOOL => Some(run_repair(args).await),
+        REPAIR_TOOL => Some(run_repair(args, caller).await),
         _ => None,
     }
 }
@@ -109,9 +114,9 @@ async fn run_diagnose(args: &Value) -> Result<Value> {
     Ok(json!({ "findings": findings }))
 }
 
-async fn run_repair(args: &Value) -> Result<Value> {
+async fn run_repair(args: &Value, caller: Option<&contract::CallerIdentity>) -> Result<Value> {
     let a: RepairArgs = crate::erased::parse_named_args(REPAIR_TOOL, args.clone())?;
-    let outcome = diagnostics::repair(a).await?;
+    let outcome = diagnostics::repair(a, caller).await?;
     serde_json::to_value(&outcome).map_err(|e| anyhow::anyhow!("encode outcome: {e}"))
 }
 
@@ -161,7 +166,7 @@ mod tests {
 
     #[tokio::test]
     async fn bad_args_are_invalid_naming_the_field() {
-        let err = diagnostics_dispatch(REPAIR_TOOL, &serde_json::json!({ "provider": "p" }))
+        let err = diagnostics_dispatch(REPAIR_TOOL, &serde_json::json!({ "provider": "p" }), None)
             .await
             .unwrap()
             .unwrap_err();
@@ -222,7 +227,7 @@ mod tests {
         register_provider(Arc::new(TestProvider {
             name: "dsurf-test".into(),
         }));
-        let out = diagnostics_dispatch(DIAGNOSE_TOOL, &json!({ "provider": "dsurf-test" }))
+        let out = diagnostics_dispatch(DIAGNOSE_TOOL, &json!({ "provider": "dsurf-test" }), None)
             .await
             .expect("is a diagnostics op")
             .expect("ok");
@@ -237,6 +242,7 @@ mod tests {
         let r = diagnostics_dispatch(
             REPAIR_TOOL,
             &json!({ "provider": "dsurf-test", "repair_id": "check-a" }),
+            None,
         )
         .await
         .expect("is a diagnostics op")
@@ -248,7 +254,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_name_returns_none() {
         assert!(
-            diagnostics_dispatch("diagnostics.nope", &json!({}))
+            diagnostics_dispatch("diagnostics.nope", &json!({}), None)
                 .await
                 .is_none()
         );

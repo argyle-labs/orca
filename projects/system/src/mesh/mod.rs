@@ -3152,25 +3152,8 @@ fn check_peer_identity(host: &str, expected: &str, leaf_der: &[u8], pinned: bool
     }
 }
 
-/// Marks an error as the peer's answer rather than a failure to reach it, so
-/// the dialer does not retry it on another address. `peer_id` is filled in by
-/// the dialer when it knows which peer the address belongs to.
-#[derive(Debug)]
-pub(crate) struct PeerAnswered {
-    pub(crate) peer_id: Option<String>,
-    pub(crate) addr: String,
-}
-
-impl std::fmt::Display for PeerAnswered {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.peer_id {
-            Some(id) => write!(f, "answered by peer {id} at {}", self.addr),
-            None => write!(f, "answered by the peer at {}", self.addr),
-        }
-    }
-}
-
-impl std::error::Error for PeerAnswered {}
+/// The dialer does not retry a [`PeerAnswered`] error on another address.
+pub(crate) use contract::PeerAnswered;
 
 /// Longest peer error message relayed, in bytes.
 const PEER_MESSAGE_MAX: usize = 4096;
