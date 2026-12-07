@@ -67,6 +67,10 @@ pub fn insert(
     role: &str,
     now: &str,
 ) -> Result<User> {
+    anyhow::ensure!(
+        is_valid_username(username),
+        "username may use only letters, digits, '.', '_' and '-'"
+    );
     let username_lower = username.to_lowercase();
     // New accounts have no email; it is set later via `set_email`, so the
     // column is left NULL here (keeps `insert`'s signature stable for callers).
@@ -355,6 +359,14 @@ mod tests {
         ] {
             assert!(!is_valid_username(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn insert_refuses_an_invalid_username() {
+        let conn = test_conn();
+        assert!(insert(&conn, "u1", "\u{430}lice", "h", "user", "t0").is_err());
+        assert!(insert(&conn, "u1", "al ice", "h", "user", "t0").is_err());
+        assert_eq!(count(&conn).unwrap(), 0);
     }
 
     #[test]

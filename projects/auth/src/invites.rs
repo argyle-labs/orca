@@ -363,15 +363,33 @@ pub fn revoke(conn: &Connection, id: &str, now_ms: i64) -> Result<bool> {
 }
 
 /// The inviter's display name if `token` is a redeemable invite right now.
+/// The inviter's display name if `token` is redeemable right now, under the
+/// same creator check as [`redeem`].
 pub fn redeemable_inviter(conn: &Connection, token: &str, now_ms: i64) -> Result<Option<String>> {
-    Ok(conn
+    let row: Option<(String, String, Option<String>)> = conn
         .query_row(
-            "SELECT created_by_name FROM invites
-             WHERE token_hash = ?1 AND revoked_at IS NULL AND expires_at > ?2 AND uses < max_uses",
+            "SELECT i.created_by_name, i.grants, u.role FROM invites i
+             LEFT JOIN users u ON u.id = i.created_by
+             WHERE i.token_hash = ?1 AND i.revoked_at IS NULL AND i.expires_at > ?2
+               AND i.uses < i.max_uses",
             params![token_hash(token), now_ms],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .optional()?)
+        .optional()?;
+    let Some((name, grants, creator_role)) = row else {
+        return Ok(None);
+    };
+    let grants: Vec<String> = serde_json::from_str(&grants)?;
+    Ok(role_of(&grants)
+        .filter(|role| creator_still_outranks(creator_role.as_deref(), role))
+        .map(|_| name))
+}
+
+/// An invite is only as good as its creator: the creator must still exist and
+/// still hold at least the role the invite grants.
+fn creator_still_outranks(creator_role: Option<&str>, granted_role: &str) -> bool {
+    creator_role
+        .is_some_and(|r| contract::roles::role_rank(r) >= contract::roles::role_rank(granted_role))
 }
 
 #[derive(Debug)]
@@ -379,6 +397,7 @@ pub enum RedeemError {
     /// Unknown, expired, used up, revoked, or carrying grants no longer in the
     /// catalog. One variant so callers cannot tell which.
     Invalid,
+    InvalidUsername,
     UsernameTaken,
     Db(anyhow::Error),
 }
@@ -387,6 +406,7 @@ impl std::fmt::Display for RedeemError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RedeemError::Invalid => f.write_str("invite not valid"),
+            RedeemError::InvalidUsername => f.write_str("username is not allowed"),
             RedeemError::UsernameTaken => f.write_str("username already taken"),
             RedeemError::Db(e) => write!(f, "{e:#}"),
         }
@@ -435,6 +455,9 @@ pub fn redeem(
     username: &str,
     now_ms: i64,
 ) -> std::result::Result<Redeemed, RedeemError> {
+    if !identities::users::is_valid_username(username) {
+        return Err(RedeemError::InvalidUsername);
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let consumed: Option<ConsumedInvite> = tx
         .query_row(
@@ -460,9 +483,7 @@ pub fn redeem(
     let grants: Vec<String> = serde_json::from_str(&grants).map_err(anyhow::Error::from)?;
     let role = role_of(&grants).ok_or(RedeemError::Invalid)?;
     let creator_role = identities::users::find_by_id(&tx, &created_by)?.map(|u| u.role);
-    if creator_role
-        .is_none_or(|r| contract::roles::role_rank(&r) < contract::roles::role_rank(role))
-    {
+    if !creator_still_outranks(creator_role.as_deref(), role) {
         return Err(RedeemError::Invalid);
     }
     if identities::users::find_auth_by_username(&tx, username)?.is_some() {
@@ -874,6 +895,66 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn redeemable_inviter_hides_invites_whose_creator_was_outranked() {
+        let (_d, path) = file_db();
+        let conn = db::open_unencrypted(&path).unwrap();
+        let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
+        assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_some());
+        conn.execute("DROP TRIGGER users_demotion_revokes_invites", [])
+            .unwrap();
+        identities::users::set_role(&conn, "u_admin", "user", "t2").unwrap();
+        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Pending);
+        assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
+        conn.execute("DELETE FROM users WHERE id = 'u_admin'", [])
+            .unwrap();
+        assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
+    }
+
+    #[test]
+    fn redeem_refuses_a_bad_username_without_consuming() {
+        let (_d, path) = file_db();
+        let mut conn = db::open_unencrypted(&path).unwrap();
+        let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
+        assert!(matches!(
+            redeem(&mut conn, &token, "\u{430}lice", now()),
+            Err(RedeemError::InvalidUsername)
+        ));
+        assert_eq!(list(&conn).unwrap()[0].uses, 0);
+    }
+
+    /// Every role pair: the demotion trigger revokes exactly when
+    /// `role_rank` drops, so the SQL CASE cannot drift from the Rust ranks.
+    #[test]
+    fn demotion_trigger_agrees_with_role_rank_for_every_pair() {
+        const ROLES: [&str; 6] = [
+            "super-admin",
+            "admin",
+            "user",
+            "member",
+            "read-only",
+            "read",
+        ];
+        let (_d, path) = file_db();
+        let conn = db::open_unencrypted(&path).unwrap();
+        for from in ROLES {
+            for to in ROLES {
+                conn.execute("DELETE FROM invites", []).unwrap();
+                conn.execute("DELETE FROM users", []).unwrap();
+                identities::users::insert(&conn, "u_admin", "admin", "h", from, "t").unwrap();
+                seed(&conn, &["role:read-only"], 1, now() + HOUR_MS);
+                conn.execute(
+                    "UPDATE users SET role = ?1 WHERE id = 'u_admin'",
+                    params![to],
+                )
+                .unwrap();
+                let revoked = list(&conn).unwrap()[0].revoked_at_ms.is_some();
+                let dropped = contract::roles::role_rank(to) < contract::roles::role_rank(from);
+                assert_eq!(revoked, dropped, "{from} -> {to}");
+            }
+        }
     }
 
     #[test]

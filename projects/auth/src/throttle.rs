@@ -138,6 +138,62 @@ pub(crate) fn reset_for_tests() {
     });
 }
 
+/// Failed invite lookups across every client within `WINDOW` before all
+/// invite checks are refused. Tokens are unguessable; this only bounds load.
+const INVITE_GLOBAL_MAX_FAILURES: usize = 256;
+
+/// Invite failures live apart from signin's buckets, so a bad invite link
+/// never costs anyone a password sign-in.
+#[derive(Default)]
+struct InviteState {
+    by_ip: HashMap<String, Bucket>,
+    global: Bucket,
+}
+
+static INVITES: Mutex<Option<InviteState>> = Mutex::new(None);
+
+fn with_invites<R>(f: impl FnOnce(&mut InviteState) -> R) -> R {
+    let mut guard = INVITES.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(InviteState::default))
+}
+
+pub(crate) fn invite_check_at(ip: &str, now: Instant) -> CheckOutcome {
+    with_invites(|s| {
+        let ip_count = s.by_ip.entry(ip.to_string()).or_default().count(now);
+        s.by_ip.retain(|_, b| !b.failures.is_empty());
+        if ip_count >= MAX_FAILURES || s.global.count(now) >= INVITE_GLOBAL_MAX_FAILURES {
+            CheckOutcome::Throttled {
+                retry_after_secs: WINDOW.as_secs(),
+            }
+        } else {
+            CheckOutcome::Allowed
+        }
+    })
+}
+
+pub fn invite_check(ip: &str) -> CheckOutcome {
+    invite_check_at(ip, Instant::now())
+}
+
+pub(crate) fn invite_record_failure_at(ip: &str, now: Instant) {
+    with_invites(|s| {
+        s.by_ip
+            .entry(ip.to_string())
+            .or_default()
+            .record_failure(now);
+        s.global.record_failure(now);
+    });
+}
+
+pub fn invite_record_failure(ip: &str) {
+    invite_record_failure_at(ip, Instant::now())
+}
+
+#[cfg(test)]
+fn reset_invites_for_tests() {
+    with_invites(|s| *s = InviteState::default());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +295,38 @@ mod tests {
             check_at("6.6.6.6", "eve", now),
             CheckOutcome::Throttled { .. }
         ));
+    }
+
+    #[test]
+    fn invite_failures_never_touch_signin_buckets() {
+        let _g = test_guard();
+        reset_for_tests();
+        reset_invites_for_tests();
+        let now = Instant::now();
+        for _ in 0..MAX_FAILURES * 2 {
+            invite_record_failure_at("8.8.8.8", now);
+        }
+        assert!(matches!(
+            invite_check_at("8.8.8.8", now),
+            CheckOutcome::Throttled { .. }
+        ));
+        assert_eq!(check_at("8.8.8.8", "alice", now), CheckOutcome::Allowed);
+        assert_eq!(invite_check_at("9.9.9.9", now), CheckOutcome::Allowed);
+    }
+
+    #[test]
+    fn invite_global_cap_refuses_every_client() {
+        let _g = test_guard();
+        reset_invites_for_tests();
+        let now = Instant::now();
+        for i in 0..INVITE_GLOBAL_MAX_FAILURES {
+            invite_record_failure_at(&format!("10.0.{}.{}", i / 250, i % 250), now);
+        }
+        assert!(matches!(
+            invite_check_at("192.0.2.1", now),
+            CheckOutcome::Throttled { .. }
+        ));
+        reset_invites_for_tests();
     }
 
     #[test]

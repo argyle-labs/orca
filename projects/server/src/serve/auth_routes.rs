@@ -13,11 +13,11 @@
 use axum::{
     Json,
     extract::{ConnectInfo, Request},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use utoipa::ToSchema;
 
 use crate::serve::middleware::{AuthIdentity, AuthKind, SESSION_COOKIE, SESSION_TTL};
@@ -211,7 +211,7 @@ pub(crate) fn public_signup_enabled(conn: &db::Conn) -> bool {
 pub async fn signup_status() -> Response {
     let conn = match db::open_default() {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db: {e}")),
+        Err(e) => return internal("auth.signup_status", e),
     };
     let count = identities::users::count(&conn).unwrap_or(0);
     if count == 0 {
@@ -238,14 +238,40 @@ pub async fn signup_status() -> Response {
     .into_response()
 }
 
-/// Throttle key for invite attempts. Per IP on every axis, so failures from
-/// one client never lock out invitees elsewhere.
-fn invite_throttle_key(peer: &SocketAddr) -> String {
-    format!("invite@{}", peer.ip())
+const TRUSTED_PROXIES_SETTING: &str = "web.trusted_proxies";
+
+/// Comma-separated proxy addresses from `web.trusted_proxies`; empty unless
+/// an admin sets it.
+fn trusted_proxies(conn: &db::Conn) -> Vec<IpAddr> {
+    db::settings::get(conn, TRUSTED_PROXIES_SETTING)
+        .ok()
+        .flatten()
+        .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+        .unwrap_or_default()
 }
 
-fn invite_throttled(peer: &SocketAddr) -> Option<Response> {
-    match auth::throttle::check(&peer.ip().to_string(), &invite_throttle_key(peer)) {
+/// The client address: the TCP peer, unless the peer is a trusted proxy, in
+/// which case the right-most `X-Forwarded-For` hop that is not itself a
+/// trusted proxy. Hops further left are client-supplied and never trusted.
+fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[IpAddr]) -> IpAddr {
+    if !trusted.contains(&peer) {
+        return peer;
+    }
+    let hops: Vec<IpAddr> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|h| h.trim().parse().ok())
+        .collect();
+    hops.into_iter()
+        .rev()
+        .find(|ip| !trusted.contains(ip))
+        .unwrap_or(peer)
+}
+
+fn invite_throttled(ip: IpAddr) -> Option<Response> {
+    match auth::throttle::invite_check(&ip.to_string()) {
         auth::throttle::CheckOutcome::Throttled { retry_after_secs } => {
             Some(throttled_response(retry_after_secs))
         }
@@ -253,8 +279,8 @@ fn invite_throttled(peer: &SocketAddr) -> Option<Response> {
     }
 }
 
-fn record_invite_failure(peer: &SocketAddr) {
-    auth::throttle::record_failure(&peer.ip().to_string(), &invite_throttle_key(peer));
+fn record_invite_failure(ip: IpAddr) {
+    auth::throttle::invite_record_failure(&ip.to_string());
 }
 
 fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
@@ -277,19 +303,27 @@ fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
 )]
 pub async fn invite_status(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<InviteStatusRequest>,
 ) -> Response {
-    if let Some(resp) = invite_throttled(&peer) {
+    let conn = match db::open_default() {
+        Ok(c) => c,
+        Err(e) => return internal("auth.invite.status", e),
+    };
+    let ip = client_ip(peer.ip(), &headers, &trusted_proxies(&conn));
+    if let Some(resp) = invite_throttled(ip) {
         return resp;
     }
-    let inviter = match db::open_default().and_then(|conn| {
-        auth::invites::redeemable_inviter(&conn, &req.invite, utils::time::now_millis_since_epoch())
-    }) {
+    let inviter = match auth::invites::redeemable_inviter(
+        &conn,
+        &req.invite,
+        utils::time::now_millis_since_epoch(),
+    ) {
         Ok(i) => i,
         Err(e) => return internal("auth.invite.status", e),
     };
     if inviter.is_none() {
-        record_invite_failure(&peer);
+        record_invite_failure(ip);
     }
     Json(SignupStatus {
         allowed: inviter.is_some(),
@@ -320,6 +354,7 @@ pub async fn invite_status(
 )]
 pub async fn signup(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<SignupRequest>,
 ) -> Response {
     let username = req.username.trim();
@@ -339,7 +374,7 @@ pub async fn signup(
         if req.password.is_some() {
             return err(StatusCode::BAD_REQUEST, "invite sign-up takes no password");
         }
-        return signup_with_invite(peer, username, invite).await;
+        return signup_with_invite(peer, &headers, username, invite).await;
     }
     let password = req.password.as_deref().unwrap_or("");
     if password.len() < 8 {
@@ -351,7 +386,7 @@ pub async fn signup(
 
     let conn = match db::open_default() {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db: {e}")),
+        Err(e) => return internal("auth.signup", e),
     };
 
     let count = identities::users::count(&conn).unwrap_or(0);
@@ -373,13 +408,13 @@ pub async fn signup(
 
     let hash = match auth::password::hash_password(password) {
         Ok(h) => h,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("hash: {e}")),
+        Err(e) => return internal("auth.signup", e),
     };
     let user_id = new_id();
     let now = utils::time::now_rfc3339();
     let role = if first_user { "admin" } else { "member" };
     if let Err(e) = identities::users::insert(&conn, &user_id, username, &hash, role, &now) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("insert: {e}"));
+        return internal("auth.signup", e);
     }
 
     issue_session(
@@ -395,24 +430,37 @@ pub async fn signup(
 /// Accept an invite: the account and the consumed use commit together, then
 /// the session is issued at once. Never mirrored to the CLI session file, so a
 /// loopback invitee cannot take over the host operator's CLI session.
-async fn signup_with_invite(peer: SocketAddr, username: &str, invite: &str) -> Response {
-    if let Some(resp) = invite_throttled(&peer) {
-        return resp;
-    }
+async fn signup_with_invite(
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    username: &str,
+    invite: &str,
+) -> Response {
     let mut conn = match db::open_default() {
         Ok(c) => c,
         Err(e) => return internal("auth.invite.redeem", e),
     };
+    let ip = client_ip(peer.ip(), headers, &trusted_proxies(&conn));
+    if let Some(resp) = invite_throttled(ip) {
+        return resp;
+    }
     let now_ms = utils::time::now_millis_since_epoch();
     let redeemed = match auth::invites::redeem(&mut conn, invite, username, now_ms) {
         Ok(r) => r,
         Err(auth::invites::RedeemError::Invalid) => {
-            tracing::warn!(target: "audit", ip = %peer.ip(), "invite sign-up refused");
-            record_invite_failure(&peer);
+            tracing::warn!(target: "audit", ip = %ip, "invite sign-up refused");
+            record_invite_failure(ip);
             return err(StatusCode::FORBIDDEN, INVITE_REFUSED);
         }
         Err(auth::invites::RedeemError::UsernameTaken) => {
+            record_invite_failure(ip);
             return err(StatusCode::CONFLICT, "username already taken");
+        }
+        Err(auth::invites::RedeemError::InvalidUsername) => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "username may use only letters, digits, '.', '_' and '-'",
+            );
         }
         Err(auth::invites::RedeemError::Db(e)) => return internal("auth.invite.redeem", e),
     };
@@ -449,13 +497,14 @@ async fn signup_with_invite(peer: SocketAddr, username: &str, invite: &str) -> R
 )]
 pub async fn signin(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<SigninRequest>,
 ) -> Response {
-    let ip = peer.ip().to_string();
     let conn = match db::open_default() {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db: {e}")),
+        Err(e) => return internal("auth.signin", e),
     };
+    let ip = client_ip(peer.ip(), &headers, &trusted_proxies(&conn)).to_string();
     let row = match auth::login::verify_credentials(&conn, &ip, &req.username, &req.password) {
         Ok(auth::login::VerifyOutcome::Verified(row)) => row,
         Ok(auth::login::VerifyOutcome::Throttled { retry_after_secs }) => {
@@ -475,7 +524,7 @@ pub async fn signin(
             );
             return err(StatusCode::UNAUTHORIZED, "invalid credentials");
         }
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("lookup: {e}")),
+        Err(e) => return internal("auth.signin", e),
     };
     tracing::info!(ip = %ip, username = %row.username, user_id = %row.id, "signin ok");
     issue_session(
@@ -527,7 +576,7 @@ fn issue_session(
     if let Err(e) =
         auth::sessions::insert(conn, &sid, user_id, &now.to_rfc3339(), &exp.to_rfc3339())
     {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("session: {e}"));
+        return internal("auth.session", e);
     }
     // Mirror the session to `$ORCA_HOME/session` on loopback so the CLI on
     // the same host picks it up without a second sign-in. Same single-session
@@ -620,7 +669,7 @@ pub async fn change_password(
 
     let conn = match db::open_default() {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db: {e}")),
+        Err(e) => return internal("auth.change_password", e),
     };
 
     let user = match identities::users::find_by_id(&conn, &user_id) {
@@ -639,11 +688,11 @@ pub async fn change_password(
 
     let hash = match auth::password::hash_password(&body.new_password) {
         Ok(h) => h,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("hash: {e}")),
+        Err(e) => return internal("auth.change_password", e),
     };
     let now = utils::time::now_rfc3339();
     if let Err(e) = identities::users::set_password_hash(&conn, &user_id, &hash, &now) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("update: {e}"));
+        return internal("auth.change_password", e);
     }
     Json(ChangePasswordOk { ok: true }).into_response()
 }
@@ -951,6 +1000,7 @@ mod tests {
     async fn signup_rejects_empty_username() {
         let resp = signup(
             loopback(),
+            HeaderMap::new(),
             Json(SignupRequest {
                 username: "   ".into(),
                 password: Some("longenough".into()),
@@ -966,6 +1016,7 @@ mod tests {
     async fn signup_rejects_overlong_username() {
         let resp = signup(
             loopback(),
+            HeaderMap::new(),
             Json(SignupRequest {
                 username: "a".repeat(65),
                 password: Some("longenough".into()),
@@ -984,6 +1035,7 @@ mod tests {
     async fn signup_rejects_short_password() {
         let resp = signup(
             loopback(),
+            HeaderMap::new(),
             Json(SignupRequest {
                 username: "alice".into(),
                 password: Some("short".into()),
@@ -1226,6 +1278,7 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             signup(
                 remote(),
+                HeaderMap::new(),
                 Json(SignupRequest {
                     username: "alice".into(),
                     password: Some("password1".into()),
@@ -1266,6 +1319,7 @@ mod tests {
             drop(conn);
             signup(
                 remote(),
+                HeaderMap::new(),
                 Json(SignupRequest {
                     username: "alice".into(),
                     password: Some("password2".into()),
@@ -1293,6 +1347,7 @@ mod tests {
             drop(conn);
             signup(
                 remote(),
+                HeaderMap::new(),
                 Json(SignupRequest {
                     username: "bob".into(),
                     password: Some("password2".into()),
@@ -1313,6 +1368,7 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             signin(
                 remote(),
+                HeaderMap::new(),
                 Json(SigninRequest {
                     username: "ghost".into(),
                     password: "password1".into(),
@@ -1339,6 +1395,7 @@ mod tests {
             drop(conn);
             signin(
                 remote(),
+                HeaderMap::new(),
                 Json(SigninRequest {
                     username: "carol".into(),
                     password: "password1".into(),
@@ -1554,7 +1611,12 @@ mod tests {
             seed_user(&conn, "root-admin", "password1", "admin");
             seed_invite(&conn, "tok-ok", 1, in_an_hour());
             drop(conn);
-            let resp = signup(loopback(), invite_signup("hank", "tok-ok")).await;
+            let resp = signup(
+                loopback(),
+                HeaderMap::new(),
+                invite_signup("hank", "tok-ok"),
+            )
+            .await;
             let conn = db::open_default().unwrap();
             let row = identities::users::find_auth_by_username(&conn, "hank")
                 .unwrap()
@@ -1590,9 +1652,13 @@ mod tests {
             seed_invite(&conn, "tok-used", 1, in_an_hour());
             drop(conn);
             assert_eq!(
-                signup(remote(), invite_signup("first", "tok-used"))
-                    .await
-                    .status(),
+                signup(
+                    remote(),
+                    HeaderMap::new(),
+                    invite_signup("first", "tok-used")
+                )
+                .await
+                .status(),
                 StatusCode::OK
             );
             let mut out = Vec::new();
@@ -1602,7 +1668,7 @@ mod tests {
                 ("u3", "tok-used"),
                 ("u4", "tok-unknown"),
             ] {
-                let resp = signup(remote(), invite_signup(user, tok)).await;
+                let resp = signup(remote(), HeaderMap::new(), invite_signup(user, tok)).await;
                 out.push((resp.status(), body_string(resp).await));
             }
             out
@@ -1620,6 +1686,7 @@ mod tests {
     async fn invite_signup_refuses_a_password() {
         let resp = signup(
             loopback(),
+            HeaderMap::new(),
             Json(SignupRequest {
                 username: "ivy".into(),
                 password: Some("password1".into()),
@@ -1641,6 +1708,7 @@ mod tests {
             drop(conn);
             let open = invite_status(
                 remote(),
+                HeaderMap::new(),
                 Json(InviteStatusRequest {
                     invite: "tok-status".into(),
                 }),
@@ -1648,6 +1716,7 @@ mod tests {
             .await;
             let bad = invite_status(
                 remote(),
+                HeaderMap::new(),
                 Json(InviteStatusRequest {
                     invite: "tok-nope".into(),
                 }),
@@ -1670,6 +1739,7 @@ mod tests {
             for invite in [None, Some("tok".to_string())] {
                 let resp = signup(
                     loopback(),
+                    HeaderMap::new(),
                     Json(SignupRequest {
                         username: name.into(),
                         password: invite.is_none().then(|| "password1".into()),
@@ -1692,6 +1762,7 @@ mod tests {
             for _ in 0..12 {
                 let resp = invite_status(
                     peer,
+                    HeaderMap::new(),
                     Json(InviteStatusRequest {
                         invite: "tok-guess".into(),
                     }),
@@ -1699,7 +1770,12 @@ mod tests {
                 .await;
                 out.push(resp.status());
             }
-            let signup_resp = signup(peer, invite_signup("guesser", "tok-guess")).await;
+            let signup_resp = signup(
+                peer,
+                HeaderMap::new(),
+                invite_signup("guesser", "tok-guess"),
+            )
+            .await;
             (out, signup_resp.status())
         })
         .await;
@@ -1712,5 +1788,135 @@ mod tests {
         );
         assert_eq!(signup_status_code, StatusCode::TOO_MANY_REQUESTS);
         std::fs::remove_file(cleanup).ok();
+    }
+
+    fn xff(v: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", v.parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn client_ip_ignores_forwarded_for_from_an_untrusted_peer() {
+        let peer: IpAddr = "203.0.113.9".parse().unwrap();
+        assert_eq!(client_ip(peer, &xff("198.51.100.1"), &[]), peer);
+        let other: IpAddr = "10.0.0.2".parse().unwrap();
+        assert_eq!(client_ip(peer, &xff("198.51.100.1"), &[other]), peer);
+    }
+
+    #[test]
+    fn client_ip_takes_the_rightmost_untrusted_hop_behind_a_trusted_proxy() {
+        let proxy: IpAddr = "10.0.0.2".parse().unwrap();
+        let inner: IpAddr = "10.0.0.3".parse().unwrap();
+        let got = client_ip(
+            proxy,
+            &xff("1.1.1.1, 198.51.100.7, 10.0.0.3"),
+            &[proxy, inner],
+        );
+        assert_eq!(got, "198.51.100.7".parse::<IpAddr>().unwrap());
+        assert_eq!(client_ip(proxy, &HeaderMap::new(), &[proxy]), proxy);
+        assert_eq!(client_ip(proxy, &xff("garbage"), &[proxy]), proxy);
+    }
+
+    #[tokio::test]
+    async fn spoofed_forwarded_for_cannot_dodge_the_invite_throttle() {
+        let db_path = scratch_db_path("invite-xff");
+        let cleanup = db_path.clone();
+        let last = db::with_db_path(db_path, async move {
+            let peer = ConnectInfo(SocketAddr::from(([198, 51, 100, 88], 40000)));
+            let mut last = StatusCode::OK;
+            for i in 0..12 {
+                last = invite_status(
+                    peer,
+                    xff(&format!("192.0.2.{i}")),
+                    Json(InviteStatusRequest {
+                        invite: "tok-spoof".into(),
+                    }),
+                )
+                .await
+                .status();
+            }
+            last
+        })
+        .await;
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn invite_failures_do_not_lock_out_password_signin() {
+        let db_path = scratch_db_path("invite-vs-signin");
+        let cleanup = db_path.clone();
+        let (invite_last, signin_status) = db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            seed_user(&conn, "nora", "password1", "member");
+            drop(conn);
+            let peer = ConnectInfo(SocketAddr::from(([198, 51, 100, 99], 40000)));
+            let mut last = StatusCode::OK;
+            for _ in 0..12 {
+                last = invite_status(
+                    peer,
+                    HeaderMap::new(),
+                    Json(InviteStatusRequest {
+                        invite: "tok-bad".into(),
+                    }),
+                )
+                .await
+                .status();
+            }
+            let resp = signin(
+                peer,
+                HeaderMap::new(),
+                Json(SigninRequest {
+                    username: "nora".into(),
+                    password: "password1".into(),
+                }),
+            )
+            .await;
+            (last, resp.status())
+        })
+        .await;
+        assert_eq!(invite_last, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(signin_status, StatusCode::OK);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_server_faults_return_a_fixed_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let unopenable = dir.path().to_path_buf();
+        let resps = db::with_db_path(unopenable, async move {
+            vec![
+                signup_status().await,
+                invite_status(
+                    remote(),
+                    HeaderMap::new(),
+                    Json(InviteStatusRequest {
+                        invite: "tok".into(),
+                    }),
+                )
+                .await,
+                signup(remote(), HeaderMap::new(), invite_signup("olga", "tok")).await,
+                signin(
+                    remote(),
+                    HeaderMap::new(),
+                    Json(SigninRequest {
+                        username: "olga".into(),
+                        password: "password1".into(),
+                    }),
+                )
+                .await,
+            ]
+        })
+        .await;
+        for resp in resps {
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = body_string(resp).await;
+            assert!(body.contains("internal error (ref "), "{body}");
+            assert!(
+                !body.contains("db:") && !body.contains(dir.path().to_str().unwrap()),
+                "{body}"
+            );
+        }
     }
 }
