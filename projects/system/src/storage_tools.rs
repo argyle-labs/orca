@@ -1627,8 +1627,41 @@ fn backend_recover_capable(name: &str) -> bool {
 /// superblock. Targets owned by a non-recover-capable backend are simply not
 /// swept here (converge owns host-mount staleness directly; there is nothing an
 /// autofs fallback could add for those).
-#[allow(clippy::disallowed_methods)]
+///
+/// The sweep is authorized and audited here; each consumer restart a backend
+/// performs is still gated on its own.
 pub async fn recover_backends_only<'a>(
+    entries: impl IntoIterator<Item = (&'a str, &'a str)>,
+    timeout: std::time::Duration,
+    principal: &storage::Principal,
+) -> MergedRecover {
+    use contract::container_lifecycle::{LifecycleOp, Outcome, begin};
+    let audit = match begin(
+        LifecycleOp::Other("storage.recover_stale".into()),
+        principal,
+        "storage",
+        "stale-mount sweep",
+    ) {
+        Ok(audit) => audit,
+        Err(refused) => {
+            return MergedRecover {
+                errors: vec![refused.to_string()],
+                ..MergedRecover::default()
+            };
+        }
+    };
+    let merged = sweep_recover_capable_backends(entries, timeout, principal).await;
+    audit.finish(if merged.errors.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed
+    });
+    merged
+}
+
+// Only `recover_backends_only` calls this, after authorizing the sweep.
+#[allow(clippy::disallowed_methods)]
+async fn sweep_recover_capable_backends<'a>(
     entries: impl IntoIterator<Item = (&'a str, &'a str)>,
     timeout: std::time::Duration,
     principal: &storage::Principal,
@@ -4986,6 +5019,26 @@ mod tests {
         assert!(out.still_missing.is_empty());
         assert!(out.errors.is_empty());
         assert!(out.no_stale_found, "no entries → nothing stale");
+    }
+
+    #[test]
+    #[serial_test::serial(storage_registry)]
+    fn an_unsigned_principal_cannot_start_a_recover_sweep() {
+        let out = rt().block_on(recover_backends_only(
+            std::iter::empty(),
+            std::time::Duration::from_secs(1),
+            &storage::Principal::Unknown,
+        ));
+        assert!(
+            !out.no_stale_found,
+            "a refused sweep reports nothing as checked"
+        );
+        assert_eq!(out.errors.len(), 1, "{:?}", out.errors);
+        assert!(
+            out.errors[0].contains("sign in required"),
+            "{:?}",
+            out.errors
+        );
     }
 
     #[test]

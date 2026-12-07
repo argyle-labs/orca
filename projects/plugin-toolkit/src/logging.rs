@@ -326,6 +326,18 @@ pub fn stderr_wanted(tee_active: bool, stderr_is_terminal: bool) -> bool {
     !tee_active || stderr_is_terminal
 }
 
+/// What a toolkit-served plugin logs: warnings plus the audit trail, to the
+/// stderr it inherits from the daemon.
+pub fn plugin_log_init() -> LogInit<'static> {
+    LogInit {
+        env_var: "ORCA_LOG",
+        default_filter: "warn",
+        tee_path: None,
+        tee_max_bytes: None,
+        tee_keep: None,
+    }
+}
+
 /// Install the global tracing subscriber: JSON-line output, EnvFilter,
 /// scrubbing writer wrapping `stderr` (+ tee file when set).
 ///
@@ -520,6 +532,36 @@ mod tests {
             let out = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
             assert!(out.contains("kept"), "{from_env:?} muted the audit event");
         }
+    }
+
+    #[test]
+    fn a_served_plugins_lifecycle_record_reaches_its_sink() {
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(super::filter_keeping_audit(
+                None,
+                super::plugin_log_init().default_filter,
+            ))
+            .with_writer(move || Capture(writer.clone()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            utils::lifecycle_audit::record(&utils::lifecycle_audit::LifecycleRecord {
+                verb: "container.restart",
+                caller: "daemon",
+                caller_id: "",
+                role: "",
+                runtime: "pct",
+                container: "101",
+                outcome: utils::lifecycle_audit::Outcome::Ok,
+            });
+        });
+        let out = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
+        assert!(
+            out.contains("container lifecycle") && out.contains("101"),
+            "{out}"
+        );
     }
 
     struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);

@@ -1053,9 +1053,9 @@ pub(crate) mod tests {
         }
     }
 
-    fn test_data_kind(kind: &str) -> bool {
+    fn test_data_kind(kind: &str, provider: &str) -> bool {
         !["container", "lxc", "vm", "guest", "stack"].contains(&kind)
-            && unit::allow_data_kind_for_tests(kind)
+            && unit::allow_data_kind_for_tests(kind, provider)
     }
 
     // Each test uses a UNIQUE (provider name, kind) pair so the process-global
@@ -1071,7 +1071,7 @@ pub(crate) mod tests {
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
             vec![KindDeclaration {
-                data_kind: test_data_kind(&self.kind),
+                data_kind: test_data_kind(&self.kind, &self.name),
                 kind: self.kind.clone(),
                 backup_spec: None,
                 verbs: vec![
@@ -1427,7 +1427,7 @@ pub(crate) mod tests {
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
             vec![KindDeclaration {
-                data_kind: test_data_kind(&self.kind),
+                data_kind: test_data_kind(&self.kind, &self.name),
                 kind: self.kind.clone(),
                 backup_spec: None,
                 verbs: vec![
@@ -1736,7 +1736,7 @@ pub(crate) mod tests {
                 kind: self.kind.clone(),
                 backup_spec: None,
                 // Test convention: a `ctl_` kind leaves the data marker unset.
-                data_kind: !self.kind.starts_with("ctl_") && test_data_kind(&self.kind),
+                data_kind: !self.kind.starts_with("ctl_") && test_data_kind(&self.kind, &self.name),
                 verbs: vec![
                     VerbDecl::list(),
                     VerbDecl::detail(),
@@ -1957,7 +1957,7 @@ pub(crate) mod tests {
             "a provider cannot opt a kind out on its own"
         );
         assert!(unit::deregister_provider("unlisted-every"));
-        unit::allow_data_kind_for_tests("data_box");
+        unit::allow_data_kind_for_tests("data_box", "data-every");
         every_verb("data-every", "data_box", true);
         for op in [
             "data_box.provision",
@@ -2102,7 +2102,7 @@ pub(crate) mod tests {
     async fn a_create_routed_to_a_provider_outside_the_op_is_refused() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let ctl = every_verb("ctl-xc", "ctl_xc", false);
-        unit::allow_data_kind_for_tests("data_xc");
+        unit::allow_data_kind_for_tests("data_xc", "data-xc");
         every_verb("data-xc", "data_xc", true);
         let err = unit_dispatch(
             "data_xc.provision",

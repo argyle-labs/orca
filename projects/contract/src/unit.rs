@@ -705,45 +705,77 @@ pub struct KindDeclaration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_spec: Option<crate::backup::BackupSpec>,
     /// The provider asks core to treat mutations on this kind as data
-    /// mutations instead of control-plane actions. Honoured only for a kind
-    /// core lists in [`DATA_KINDS`], from the provider core registered as its
-    /// owner; anything else is control plane: every
-    /// create/update/upsert/delete is admin-only, gated and audited.
+    /// mutations instead of control-plane actions. Honoured only when
+    /// [`DATA_KIND_OWNERS`] lists the declaring provider for the kind; anything
+    /// else is control plane: every create/update/upsert/delete is admin-only,
+    /// gated and audited.
     #[serde(default)]
     pub data_kind: bool,
 }
 
-/// The only kinds whose mutations may be data mutations. Core owns this list;
-/// a provider cannot widen it.
-pub const DATA_KINDS: &[&str] = &[
-    "tv_show", "season", "episode", "movie", "book", "author", "series", "issue", "comic", "album",
-    "artist", "track", "playlist",
+/// The only kinds whose mutations may be data mutations, each with the plugin
+/// ids allowed to own it. Core owns this table; a provider cannot widen it, and
+/// a loaded plugin claiming a kind it is not listed for is refused.
+pub const DATA_KIND_OWNERS: &[(&str, &[&str])] = &[
+    ("tv_show", &["arr", "plex", "jellyfin"]),
+    ("season", &["arr", "plex", "jellyfin"]),
+    ("episode", &["arr", "plex", "jellyfin"]),
+    ("movie", &["arr", "plex", "jellyfin"]),
+    ("book", &["lazylibrarian", "audiobookshelf", "calibre-web"]),
+    (
+        "author",
+        &["lazylibrarian", "audiobookshelf", "calibre-web"],
+    ),
+    (
+        "series",
+        &[
+            "arr",
+            "lazylibrarian",
+            "audiobookshelf",
+            "mylar3",
+            "kapowarr",
+            "komga",
+            "kavita",
+        ],
+    ),
+    ("issue", &["mylar3", "kapowarr", "komga", "kavita"]),
+    ("comic", &["mylar3", "kapowarr", "komga", "kavita"]),
+    ("album", &["navidrome", "plex", "jellyfin"]),
+    ("artist", &["navidrome", "plex", "jellyfin"]),
+    ("track", &["navidrome", "plex", "jellyfin"]),
+    ("playlist", &["navidrome", "plex", "jellyfin"]),
 ];
 
 #[cfg(any(test, feature = "test-scope"))]
-static TEST_DATA_KINDS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+static TEST_DATA_KIND_OWNERS: std::sync::RwLock<Vec<(String, String)>> =
+    std::sync::RwLock::new(Vec::new());
 
-/// Test builds only: treat `kind` as if core listed it in [`DATA_KINDS`].
+/// Test builds only: treat `provider` as if [`DATA_KIND_OWNERS`] listed it for
+/// `kind`.
 #[cfg(any(test, feature = "test-scope"))]
-pub fn allow_data_kind_for_tests(kind: &str) -> bool {
-    let mut kinds = TEST_DATA_KINDS.write().unwrap_or_else(|e| e.into_inner());
-    if !kinds.iter().any(|k| k == kind) {
-        kinds.push(kind.to_string());
+pub fn allow_data_kind_for_tests(kind: &str, provider: &str) -> bool {
+    let mut owners = TEST_DATA_KIND_OWNERS
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    if !owners.iter().any(|(k, p)| k == kind && p == provider) {
+        owners.push((kind.to_string(), provider.to_string()));
     }
     true
 }
 
-fn core_lists_as_data(kind: &str) -> bool {
+fn core_allows_as_data(kind: &str, provider: &str) -> bool {
     #[cfg(any(test, feature = "test-scope"))]
-    if TEST_DATA_KINDS
+    if TEST_DATA_KIND_OWNERS
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .any(|k| k == kind)
+        .any(|(k, p)| k == kind && p == provider)
     {
         return true;
     }
-    DATA_KINDS.contains(&kind)
+    DATA_KIND_OWNERS
+        .iter()
+        .any(|(k, owners)| *k == kind && owners.contains(&provider))
 }
 
 /// A kind name is `[a-z0-9_]+`, so it can never smuggle a dot or a path into
@@ -775,11 +807,9 @@ impl KindDeclaration {
     }
 
     /// Whether core treats this kind's mutations, as declared by `provider`, as
-    /// data mutations: core lists the kind and `provider` is its registered owner.
+    /// data mutations: [`DATA_KIND_OWNERS`] lists `provider` for the kind.
     pub fn is_data_kind_for(&self, provider: &str) -> bool {
-        self.data_kind
-            && core_lists_as_data(&self.kind)
-            && data_kind_owner(&self.kind).as_deref() == Some(provider)
+        self.data_kind && core_allows_as_data(&self.kind, provider)
     }
 
     /// Declare this kind's minimal state.
@@ -827,37 +857,16 @@ pub trait UnitProvider: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UnitProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Core's record of which provider owns each data kind. The first provider to
-/// register a listed kind as data owns it until it deregisters; another
-/// provider's claim to the same kind is not honoured.
-static DATA_KIND_OWNERS: LazyLock<RwLock<std::collections::HashMap<String, String>>> =
-    LazyLock::new(|| RwLock::new(std::collections::HashMap::new()));
-
-fn claim_data_kinds(provider: &dyn UnitProvider) {
-    let mut owners = DATA_KIND_OWNERS.write().unwrap_or_else(|e| e.into_inner());
-    for decl in provider.declarations() {
-        if !decl.data_kind || !core_lists_as_data(&decl.kind) {
-            continue;
-        }
-        let owner = owners
-            .entry(decl.kind.clone())
-            .or_insert_with(|| provider.name().to_string());
-        if owner != provider.name() {
-            tracing::warn!(provider = %provider.name(), kind = %decl.kind, owner = %owner, "unit registry: data kind already owned; claim ignored");
-        }
-    }
-}
-
-fn data_kind_owner(kind: &str) -> Option<String> {
-    DATA_KIND_OWNERS
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(kind)
-        .cloned()
+/// The data kinds `declarations` claims that core does not list `provider` for.
+pub fn unlisted_data_claims(provider: &str, declarations: &[KindDeclaration]) -> Vec<String> {
+    declarations
+        .iter()
+        .filter(|d| d.data_kind && !core_allows_as_data(&d.kind, provider))
+        .map(|d| d.kind.clone())
+        .collect()
 }
 
 pub fn register_provider(provider: Arc<dyn UnitProvider>) {
-    claim_data_kinds(&*provider);
     let mut g = GLOBAL.write().expect("unit registry poisoned");
     let name = provider.name().to_string();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
@@ -875,10 +884,6 @@ pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().expect("unit registry poisoned");
     let before = g.len();
     g.retain(|p| p.name() != name);
-    DATA_KIND_OWNERS
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|_, owner| owner != name);
     before != g.len()
 }
 
@@ -1179,6 +1184,12 @@ pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
         Ok(value) => serde_json::from_value(value).unwrap_or_default(),
         Err(_) => Vec::new(),
     };
+    let unlisted = unlisted_data_claims(&name, &declarations);
+    if !unlisted.is_empty() {
+        anyhow::bail!(
+            "unit provider '{name}' claims data kind(s) {unlisted:?} that core does not list it for"
+        );
+    }
     register_provider(Arc::new(FfiUnitProvider {
         name,
         invoke,
@@ -1608,20 +1619,38 @@ mod tests {
     }
 
     #[test]
-    fn only_the_core_registered_owner_of_a_data_kind_gets_the_opt_out() {
-        allow_data_kind_for_tests("owned_kind");
-        register_provider(Arc::new(DataDeclarer("dk-first", "owned_kind")));
-        register_provider(Arc::new(DataDeclarer("dk-second", "owned_kind")));
+    fn only_a_provider_core_lists_for_a_data_kind_gets_the_opt_out() {
+        allow_data_kind_for_tests("owned_kind", "dk-listed");
+        allow_data_kind_for_tests("owned_kind", "dk-also-listed");
+        register_provider(Arc::new(DataDeclarer("dk-unlisted", "owned_kind")));
+        register_provider(Arc::new(DataDeclarer("dk-listed", "owned_kind")));
+        register_provider(Arc::new(DataDeclarer("dk-also-listed", "owned_kind")));
         let data_for = |p: &str| {
             catalog()
                 .into_iter()
                 .find(|e| e.provider == p && e.kind == "owned_kind")
                 .map(|e| e.data_kind)
         };
-        assert_eq!(data_for("dk-first"), Some(true));
-        assert_eq!(data_for("dk-second"), Some(false));
-        assert!(deregister_provider("dk-second"));
-        assert!(deregister_provider("dk-first"));
+        assert_eq!(data_for("dk-unlisted"), Some(false));
+        assert_eq!(data_for("dk-listed"), Some(true));
+        assert_eq!(data_for("dk-also-listed"), Some(true));
+        for p in ["dk-unlisted", "dk-listed", "dk-also-listed"] {
+            assert!(deregister_provider(p));
+        }
+    }
+
+    #[test]
+    fn a_loaded_plugin_claiming_a_data_kind_core_does_not_list_it_for_is_refused() {
+        let thunk: InvokeThunk = Arc::new(|op, _args, _call| {
+            assert_eq!(op, DECLARATIONS_OP);
+            Ok(serde_json::to_value(vec![
+                KindDeclaration::new("movie", vec![VerbDecl::list()]).as_data_kind(),
+            ])
+            .unwrap())
+        });
+        let err = register_from_def("not-a-movie-owner".into(), thunk).unwrap_err();
+        assert!(err.to_string().contains("movie"), "{err}");
+        assert!(providers().iter().all(|p| p.name() != "not-a-movie-owner"));
     }
 
     fn mock(name: &str, kinds: &[&str], ids: Vec<UnitId>) -> Arc<dyn UnitProvider> {

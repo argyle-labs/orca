@@ -1749,7 +1749,31 @@ fn attach_checked(
             bail!("plugin '{software}' tool '{name}' collides with a built-in tool");
         }
     }
+    let loaded_defs = reg.plugins.iter().flat_map(|p| p.backend_defs.iter());
+    let caller_ops: Vec<String> = defs
+        .iter()
+        .chain(loaded_defs)
+        .filter_map(caller_op)
+        .collect();
+    let loaded_tools = reg.by_tool.keys().map(String::as_str);
+    if let Some(name) = tool_names
+        .iter()
+        .map(String::as_str)
+        .chain(loaded_tools)
+        .find(|name| caller_ops.iter().any(|op| op == name))
+    {
+        bail!(
+            "plugin '{software}': tool '{name}' would let a client reach a backend op that trusts its caller"
+        );
+    }
     register_backends(backing, software, defs)
+}
+
+/// The backend op whose args carry a `caller` core sets, if `def` has one.
+/// Only core's domain proxy may reach it, so no tool can share its name.
+fn caller_op(def: &BackendDef) -> Option<String> {
+    (def.domain == "diagnostics" && !def.invoke_prefix.is_empty())
+        .then(|| format!("{}.{}", def.invoke_prefix, contract::diagnostics::REPAIR_OP))
 }
 
 fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
@@ -2962,6 +2986,21 @@ mod loader_tests {
         assert_eq!(name_scope("deploy_target"), NameScope::Claimed);
         assert_eq!(name_scope("agents"), NameScope::Agent);
         assert_eq!(name_scope("secrets_backend"), NameScope::Own);
+    }
+
+    #[test]
+    fn only_a_diagnostics_backend_reserves_its_repair_op() {
+        let def = |domain: &str, prefix: &str| BackendDef {
+            domain: domain.into(),
+            invoke_prefix: prefix.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            caller_op(&def("diagnostics", "penguin.__diag")).as_deref(),
+            Some("penguin.__diag.repair")
+        );
+        assert_eq!(caller_op(&def("storage", "nfs")), None);
+        assert_eq!(caller_op(&def("diagnostics", "")), None);
     }
 
     #[test]

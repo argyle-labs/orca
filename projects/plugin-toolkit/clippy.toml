@@ -29,7 +29,7 @@ disallowed-methods = [
     { path = "contract::unit::dispatch_to", reason = "ungated: go through the unit surface, which authorizes and audits" },
     { path = "contract::unit::dispatch_guarded", reason = "ungated: go through the unit surface, which authorizes and audits" },
     { path = "contract::diagnostics::DiagnosticsProvider::repair", reason = "ungated: go through contract::diagnostics::repair" },
-    { path = "storage::StorageBackend::recover_stale", reason = "ungated: go through system::storage_tools::recover_backends_only" },
+    { path = "storage::StorageBackend::recover_stale", reason = "ungated: go through system::storage_tools::recover_backends_only, which authorizes and audits the sweep" },
     { path = "contract::template_kind::TemplateKindProvider::apply", reason = "plugin-side only: core reaches a template kind through its proxy" },
     { path = "contract::template_kind::TemplateKindProvider::destroy", reason = "plugin-side only: core reaches a template kind through its proxy" },
     { path = "plugin_toolkit::mount_recover::ContainerRuntime::start", reason = "ungated: go through mount_recover's gated lifecycle call" },

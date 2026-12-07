@@ -211,6 +211,7 @@ fn surface_reply(surfaces: &[(String, &'static [u8])], id: u64, name: &str) -> F
 /// `main()` calls this and returns its result.
 pub fn serve(spec: PluginSpec) -> Result<()> {
     utils::privileged::ensure_shippable()?;
+    crate::logging::init(crate::logging::plugin_log_init())?;
     check_shared_endpoint_providers(&spec.name)?;
     check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names())?;
     #[cfg(feature = "in-process")]
@@ -240,6 +241,7 @@ pub fn serve(spec: PluginSpec) -> Result<()> {
 /// Serve over an already-connected stream. Split from [`serve`] so the loop is
 /// testable over an in-memory `UnixStream` pair.
 pub fn serve_on<S: Read + Write + 'static>(stream: S, spec: PluginSpec) -> Result<()> {
+    crate::logging::init(crate::logging::plugin_log_init())?;
     check_shared_endpoint_providers(&spec.name)?;
     check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names())?;
     #[cfg(feature = "in-process")]
