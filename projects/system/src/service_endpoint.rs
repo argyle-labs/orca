@@ -670,6 +670,12 @@ mod tests {
         let mut ctx = ctx();
         let exec: std::sync::Arc<dyn contract::RemoteExec> = origin;
         ctx.register_service(exec);
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "u_op".into(),
+            username: "op".into(),
+            role: "admin".into(),
+            can_mutate: false,
+        }));
         ctx
     }
 

@@ -2700,6 +2700,7 @@ mod tests {
         let mut ctx = make_ctx();
         ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
         ctx.set_peer(Some("peer-a".into()));
+        crate::init().unwrap();
         ctx.set_verified_caller(Some(contract::CallerIdentity {
             user_id: "u_op".into(),
             username: "op".into(),
