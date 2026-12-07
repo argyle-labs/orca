@@ -29,6 +29,7 @@ pub mod models;
 // `ntfy` endpoint registry now lives in the ntfy plugin via
 // `plugin_toolkit::endpoint_resource!`.
 pub mod mesh;
+pub mod network_enrollments;
 pub mod openapi_specs;
 /// Fetches vendored OpenAPI specs over HTTP. Gated by the default-on `http`
 /// feature so a thin plugin — which reaches `db` via `notifications` but never
@@ -2493,6 +2494,20 @@ mod registry_tests {
             .filter(|m| m.version >= target)
             .count();
         migrate(conn, MigrateDirection::Down, steps).unwrap();
+    }
+
+    #[test]
+    fn network_enrollments_migration_adds_then_drops_the_table() {
+        let has_table = |c: &Connection| {
+            c.prepare("SELECT login, enrollment_ref FROM network_enrollments")
+                .is_ok()
+        };
+        let conn = test_conn();
+        assert!(has_table(&conn));
+        revert_through(&conn, "network_enrollments");
+        assert!(!has_table(&conn));
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert!(has_table(&conn));
     }
 
     #[test]

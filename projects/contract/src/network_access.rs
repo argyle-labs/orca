@@ -57,7 +57,8 @@ impl Protocol {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AccessGrant {
-    /// A service reached through its registered ingress (`fqdn` routes).
+    /// A service, reached at its registered backend routes, else at an
+    /// ingress no other service shares.
     Service { name: String },
     Host {
         address: IpAddr,
@@ -170,6 +171,26 @@ pub struct RevokeReport {
     pub access: AccessChange,
     pub devices_removed: Vec<NetworkDevice>,
     pub invites_removed: u32,
+    /// The user's own accounts on the provider that were removed.
+    #[serde(default)]
+    pub accounts_removed: u32,
+    /// Steps that failed; the others were still attempted.
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct WithdrawReq {
+    pub enrollment_ref: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteWithdrawal {
+    /// The invitation was still pending and is now withdrawn; `false` means it
+    /// was already accepted or gone.
+    pub was_pending: bool,
 }
 
 pub trait NetworkAccessProvider: Send + Sync {
@@ -182,6 +203,8 @@ pub trait NetworkAccessProvider: Send + Sync {
     fn list_devices(&self, principal: Principal) -> BoxFuture<'_, Result<DeviceList>>;
 
     fn apply_grants(&self, req: ApplyReq) -> BoxFuture<'_, Result<AccessChange>>;
+
+    fn withdraw_invite(&self, req: WithdrawReq) -> BoxFuture<'_, Result<InviteWithdrawal>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn NetworkAccessProvider>>>> =
@@ -234,6 +257,7 @@ pub const PROVISION_OP: &str = "provision_user";
 pub const REVOKE_OP: &str = "revoke_user";
 pub const DEVICES_OP: &str = "list_devices";
 pub const APPLY_OP: &str = "apply_grants";
+pub const WITHDRAW_OP: &str = "withdraw_invite";
 
 pub async fn dispatch_op(
     provider: &dyn NetworkAccessProvider,
@@ -260,6 +284,7 @@ pub async fn dispatch_op(
         REVOKE_OP => enc(provider.revoke_user(dec(op, args)?).await),
         DEVICES_OP => enc(provider.list_devices(dec(op, args)?).await),
         APPLY_OP => enc(provider.apply_grants(dec(op, args)?).await),
+        WITHDRAW_OP => enc(provider.withdraw_invite(dec(op, args)?).await),
         other => Err(err(format!("unknown network_access op: {other}"))),
     }
 }
@@ -326,6 +351,10 @@ impl NetworkAccessProvider for NetworkAccessProxy {
     fn apply_grants(&self, req: ApplyReq) -> BoxFuture<'_, Result<AccessChange>> {
         self.call(APPLY_OP, &req)
     }
+
+    fn withdraw_invite(&self, req: WithdrawReq) -> BoxFuture<'_, Result<InviteWithdrawal>> {
+        self.call(WITHDRAW_OP, &req)
+    }
 }
 
 #[cfg(test)]
@@ -386,6 +415,8 @@ mod tests {
                     },
                     devices_removed: vec![],
                     invites_removed: 1,
+                    accounts_removed: 1,
+                    errors: vec![],
                 })
             })
         }
@@ -410,6 +441,13 @@ mod tests {
                     changed: true,
                     added: req.targets.iter().map(|t| t.address.to_string()).collect(),
                     removed: vec![],
+                })
+            })
+        }
+        fn withdraw_invite(&self, req: WithdrawReq) -> BoxFuture<'_, Result<InviteWithdrawal>> {
+            Box::pin(async move {
+                Ok(InviteWithdrawal {
+                    was_pending: req.enrollment_ref == "inv-1",
                 })
             })
         }
@@ -546,6 +584,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.invites_removed, 1);
+
+        let w = proxy
+            .withdraw_invite(WithdrawReq {
+                enrollment_ref: "inv-1".into(),
+            })
+            .await
+            .unwrap();
+        assert!(w.was_pending);
         assert!(deregister_provider("na-test-rt"));
     }
 

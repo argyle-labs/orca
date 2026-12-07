@@ -121,6 +121,14 @@ pub fn spawn_periodic() {
     ));
     std::mem::drop(periodic::spawn(
         PeriodicSpec {
+            name: "network.access.invite_expiry",
+            initial_delay: Duration::from_secs(150),
+            interval: Duration::from_secs(15 * 60),
+        },
+        periodic::boxed(crate::network_access::expire_invites),
+    ));
+    std::mem::drop(periodic::spawn(
+        PeriodicSpec {
             name: "system.maintenance.db_size",
             initial_delay: Duration::from_secs(90),
             interval: DB_SIZE_INTERVAL,
