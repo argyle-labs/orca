@@ -1476,14 +1476,13 @@ fn install_tool_policies(software: &str, tools: &HashMap<String, ToolDef>) {
         (
             d.name.clone(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                &d.name,
-                Some(&d.role),
-                Some(d.execute_gated),
-                Some(d.data_mutation),
+                &d.role,
+                d.execute_gated,
+                d.data_mutation,
             )
-            .local_only(Some(d.local_only))
-            .tool_callable(Some(d.tool_callable))
-            .remote_admin(Some(d.remote_admin))
+            .local_only(d.local_only)
+            .tool_callable(d.tool_callable)
+            .remote_admin(d.remote_admin)
             .dry_run_aware(d.dry_run_aware),
         )
     }));
@@ -2060,8 +2059,7 @@ mod surface_tests {
             "{err}"
         );
         assert!(check_backend_reaches("breach", &[def(&["breach.make"])], &[]).is_err());
-        let wire: BackendDef = sj::from_value(sj::json!({"domain": "unit"})).unwrap();
-        assert!(wire.reaches.is_empty());
+        assert!(sj::from_value::<BackendDef>(sj::json!({"domain": "unit"})).is_err());
     }
 
     #[cfg(unix)]

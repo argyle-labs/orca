@@ -22,6 +22,16 @@
 
 use schemars::{JsonSchema, Schema};
 
+/// Reads an `Option` field whose key must be present, `null` for none; serde
+/// otherwise treats a missing `Option` key as `None`.
+fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    <Option<T> as serde::Deserialize>::deserialize(d)
+}
+
 /// JSON shape of a single tool definition in a plugin's tool manifest.
 ///
 /// Defined here (not just documented) so plugin authors build their manifest
@@ -67,47 +77,38 @@ pub struct ToolDef {
 /// JSON-proxy backend; the proxy routes each operation back to the plugin over
 /// the subprocess wire under [`BackendDef::invoke_prefix`].
 ///
-/// One canonical contract, deserialized identically on both sides.
-/// `Default` + per-field `#[serde(default)]` make this struct **forward-
-/// compatible**: a plugin constructs it with `..Default::default()` so adding a
-/// new domain axis later (the way `runtime` was added for `deploy_target`)
-/// never breaks an existing plugin's struct literal at compile time, and an
-/// older serialized `BackendDef` missing the new field still deserializes.
+/// One canonical contract, deserialized identically on both sides. Every field
+/// is required on the wire (`null` for an absent `Option`); a plugin builds it
+/// with `..Default::default()` and serializes the whole struct.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct BackendDef {
     /// Domain registry this backend belongs to, e.g. `"storage"` or
     /// `"deploy_target"`. The loader refuses a `BackendDef` whose domain has no
     /// registered constructor.
-    #[serde(default)]
     pub domain: String,
     /// Backend name within its domain (storage: `"nfs"`, `"smb"`). For the
     /// `deploy_target` domain this carries the **host** axis (the machine, e.g.
     /// `"host-a"`, `"host-b"`) — one of the three discrete identity axes, never a
     /// flattened `host-runtime` token. Used as (part of) the registry key;
     /// re-registering the same identity replaces in place.
-    #[serde(default)]
     pub name: String,
     /// Coarse kind string, domain-interpreted. storage: `network_share` /
     /// `disk_storage` / `object`. deploy_target: the **kind** axis — how orca
     /// manages the workload on its runtime (`cli` / `dockge` / `compose` /
     /// `proxmox` / `quadlet`). Deserialized into the domain's own enum by the
     /// domain constructor.
-    #[serde(default)]
     pub kind: String,
     /// The deploy_target **runtime** axis — what actually executes the workload
     /// (`docker` / `podman` / `lxc` / `vm`). Independent of `kind` and the host;
     /// together they form the `(host, runtime, kind)` composite identity. Empty
     /// for domains (storage, notifications, …) that don't use it.
-    #[serde(default)]
     pub runtime: String,
     /// Non-secret endpoint string for display, e.g. `nfs://10.0.0.5:/export`.
-    #[serde(default)]
     pub endpoint: String,
     /// Capability strings this backend advertises, domain-interpreted (storage:
     /// `list` / `mount` / `unmount` / `usage` / `recover_stale` / …;
     /// deploy_target: `launch` / `stop` / `restart` / `logs` / `shell` /
     /// `metrics` / `snapshot` / `migrate`).
-    #[serde(default)]
     pub capabilities: Vec<String>,
     /// storage **mount-style** axis: how the backend's mounts are realized on the
     /// host. Empty or `"kernel_mount"` = a kernel mount driven through autofs (nfs,
@@ -115,7 +116,6 @@ pub struct BackendDef {
     /// backend supervises (a future object-store gateway). Empty for domains that
     /// don't mount. Forward-compatible: an older serialized `BackendDef` missing
     /// this field deserializes as empty (= kernel).
-    #[serde(default)]
     pub mount_style: String,
     /// storage **net-fstypes** axis: the kernel filesystem-type strings this
     /// backend's mounts appear as in the mount table (nfs: `["nfs4","nfs"]`, smb:
@@ -124,7 +124,6 @@ pub struct BackendDef {
     /// core. Empty for domains that don't mount and for a disk/object backend.
     /// Forward-compatible: an older serialized `BackendDef` missing it deserializes
     /// as empty.
-    #[serde(default)]
     pub net_fstypes: Vec<String>,
     /// storage **default-source-port** axis: the TCP port core probes to test a
     /// source this backend owns (nfs: `2049`, smb: `445`). The port is fstype
@@ -133,13 +132,12 @@ pub struct BackendDef {
     /// mount and for a backend with no probe transport (disk/object).
     /// Forward-compatible: an older serialized `BackendDef` missing it
     /// deserializes as `None`.
-    #[serde(default)]
+    #[serde(deserialize_with = "present")]
     pub default_source_port: Option<u16>,
     /// Tool-name prefix the proxy uses when calling back through `invoke`. The
     /// proxy invokes `"{invoke_prefix}.{op}"` (e.g. `"nfs.recover_stale"`) with
     /// the operation's JSON args. Lets one plugin host several backends that
     /// each map to a distinct tool family.
-    #[serde(default)]
     pub invoke_prefix: String,
     /// deploy_target **provisioning** axis: the typed, per-runtime placement +
     /// sizing profile a deploy target carries (Proxmox: node / endpoint /
@@ -149,18 +147,13 @@ pub struct BackendDef {
     /// kind, no opaque JSON. `None`/absent for domains that don't provision and
     /// for a container target that needs no sizing. Forward-compatible: an older
     /// serialized `BackendDef` missing it deserializes as `None`.
-    #[serde(default)]
+    #[serde(deserialize_with = "present")]
     pub provisioning: Option<ProvisioningConfig>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data_roots: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reaches: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<String>,
     /// Plain `Vec<String>` rather than `contract::backup::BackupSpec`, to keep this crate's serde+schemars-only isolation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backup_include: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backup_exclude: Vec<String>,
 }
 
@@ -443,8 +436,8 @@ pub struct HttpRequest {
     /// Request headers as ordered `(name, value)` pairs (repeats preserved).
     #[serde(default)]
     pub headers: Vec<(String, String)>,
-    /// Raw request body. Empty = no body.
-    #[serde(default, with = "b64_or_bytes")]
+    /// Raw request body, base64 on the wire. Empty = no body.
+    #[serde(default, with = "b64")]
     pub body: Vec<u8>,
     /// Per-request timeout in milliseconds. `None` = core's default.
     #[serde(default)]
@@ -454,10 +447,6 @@ pub struct HttpRequest {
     pub insecure: bool,
     #[serde(default)]
     pub max_body_bytes: Option<u64>,
-    /// The plugin accepts a base64 `HttpResponse.body`; core replies with a
-    /// number array otherwise.
-    #[serde(default)]
-    pub body_b64: bool,
     /// `Some(false)` returns the first response (e.g. a 302 + `Set-Cookie`)
     /// unfollowed; `None` follows redirects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -470,15 +459,10 @@ pub struct HttpRequest {
     /// accepts only that certificate: no CA, hostname, validity-period, or
     /// revocation check, so rotate the pin when the cert rotates. Redirects
     /// succeed only to hosts serving the same leaf. Requires an https URL;
-    /// exclusive with `insecure`; needs a core advertising [`HTTP_PIN`] and
-    /// [`HTTP_BODY_B64`].
+    /// exclusive with `insecure`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_sha256: Option<String>,
 }
-
-/// Capability name core advertises in `Welcome` when it accepts a base64
-/// `HttpRequest.body`.
-pub const HTTP_BODY_B64: &str = "http.body_b64";
 
 pub const HTTP_NO_FOLLOW: &str = "http.no_follow";
 
@@ -492,6 +476,17 @@ pub const PRIVILEGED_APPLY: &str = "privileged.apply";
 
 pub const TOOL_CALL: &str = "tool.call";
 
+/// Capabilities a plugin refuses to run without; the daemon's `Welcome` must
+/// offer every one.
+pub const REQUIRED_CAPABILITIES: &[&str] = &[
+    HTTP_NO_FOLLOW,
+    HTTP_PIN,
+    LXC_EXEC,
+    LXC_PUSH,
+    PRIVILEGED_APPLY,
+    TOOL_CALL,
+];
+
 /// Raw outcome of a root helper the daemon ran for a privileged capability.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct HelperOutput {
@@ -499,69 +494,6 @@ pub struct HelperOutput {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-}
-
-/// Borrowed wire form of an [`HttpRequest`] whose body is a number array, for
-/// a core that does not advertise [`HTTP_BODY_B64`].
-#[derive(serde::Serialize)]
-pub struct LegacyHttpRequest<'a> {
-    pub method: &'a str,
-    pub url: &'a str,
-    pub headers: &'a [(String, String)],
-    #[serde(serialize_with = "bytes_as_seq")]
-    pub body: &'a [u8],
-    pub timeout_ms: Option<u64>,
-    pub insecure: bool,
-    pub max_body_bytes: Option<u64>,
-    pub body_b64: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub follow_redirects: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connect_timeout_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry: Option<bool>,
-}
-
-impl HttpRequest {
-    pub fn legacy(&self) -> LegacyHttpRequest<'_> {
-        LegacyHttpRequest {
-            method: &self.method,
-            url: &self.url,
-            headers: &self.headers,
-            body: &self.body,
-            timeout_ms: self.timeout_ms,
-            insecure: self.insecure,
-            max_body_bytes: self.max_body_bytes,
-            body_b64: self.body_b64,
-            follow_redirects: self.follow_redirects,
-            connect_timeout_ms: self.connect_timeout_ms,
-            retry: self.retry,
-        }
-    }
-}
-
-/// Borrowed wire form of an [`HttpResponse`] whose body is a number array, for
-/// a plugin that did not set [`HttpRequest::body_b64`].
-#[derive(serde::Serialize)]
-pub struct LegacyHttpResponse<'a> {
-    pub status: u16,
-    pub headers: &'a [(String, String)],
-    #[serde(serialize_with = "bytes_as_seq")]
-    pub body: &'a [u8],
-}
-
-impl HttpResponse {
-    pub fn legacy(&self) -> LegacyHttpResponse<'_> {
-        LegacyHttpResponse {
-            status: self.status,
-            headers: &self.headers,
-            body: &self.body,
-        }
-    }
-}
-
-fn bytes_as_seq<S: serde::Serializer>(bytes: &&[u8], s: S) -> Result<S::Ok, S::Error> {
-    s.collect_seq(bytes.iter())
 }
 
 /// The reply to an [`HttpRequest`]. Carries the response for **any** status —
@@ -572,7 +504,7 @@ pub struct HttpResponse {
     pub status: u16,
     #[serde(default)]
     pub headers: Vec<(String, String)>,
-    #[serde(default, with = "b64_or_bytes")]
+    #[serde(with = "b64")]
     pub body: Vec<u8>,
 }
 
@@ -802,41 +734,6 @@ mod b64 {
     }
 }
 
-/// Serializes as [`b64`]; deserializes either base64 or a legacy number array.
-mod b64_or_bytes {
-    pub use super::b64::serialize;
-
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        d.deserialize_any(Visitor)
-    }
-
-    struct Visitor;
-
-    impl<'de> serde::de::Visitor<'de> for Visitor {
-        type Value = Vec<u8>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a base64 string or an array of bytes")
-        }
-
-        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Vec<u8>, E> {
-            super::b64::decode(v).ok_or_else(|| E::custom("invalid base64"))
-        }
-
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
-            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            while let Some(b) = seq.next_element::<u8>()? {
-                out.push(b);
-            }
-            Ok(out)
-        }
-
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Vec<u8>, E> {
-            Ok(Vec::new())
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,6 +776,23 @@ mod tests {
     }
 
     #[test]
+    fn backend_def_missing_field_is_refused() {
+        let full = serde_json::to_value(BackendDef::default()).unwrap();
+        serde_json::from_value::<BackendDef>(full.clone()).unwrap();
+        for field in [
+            "domain",
+            "capabilities",
+            "default_source_port",
+            "backup_exclude",
+        ] {
+            let mut body = full.clone();
+            body.as_object_mut().unwrap().remove(field);
+            let err = serde_json::from_value::<BackendDef>(body).unwrap_err();
+            assert!(err.to_string().contains(field), "{field}: {err}");
+        }
+    }
+
+    #[test]
     fn tool_def_id_round_trips_and_is_optional() {
         let base = serde_json::to_value(tool_def()).unwrap();
         assert!(base.get("id").is_none());
@@ -906,55 +820,36 @@ mod tests {
     }
 
     #[test]
-    fn http_response_body_accepts_base64_and_legacy_array() {
+    fn http_response_body_is_base64_only() {
         let b64: HttpResponse =
             serde_json::from_value(json!({"status": 200, "body": "aGVsbG8="})).unwrap();
-        let legacy: HttpResponse =
-            serde_json::from_value(json!({"status": 200, "body": [104, 101, 108, 108, 111]}))
-                .unwrap();
-        let absent: HttpResponse = serde_json::from_value(json!({"status": 204})).unwrap();
         assert_eq!(b64.body, b"hello");
-        assert_eq!(legacy.body, b"hello");
-        assert!(absent.body.is_empty());
+        for bad in [
+            json!({"status": 200, "body": "a"}),
+            json!({"status": 200, "body": [104, 105]}),
+            json!({"status": 204}),
+        ] {
+            assert!(
+                serde_json::from_value::<HttpResponse>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
     }
 
-    #[test]
-    fn http_response_body_rejects_bad_input() {
-        assert!(
-            serde_json::from_value::<HttpResponse>(json!({"status": 200, "body": "a"})).is_err()
-        );
-        assert!(
-            serde_json::from_value::<HttpResponse>(json!({"status": 200, "body": [256]})).is_err()
-        );
-    }
-
-    #[test]
-    fn legacy_forms_match_typed_shape_with_array_body() {
-        let req = HttpRequest {
+    fn request() -> HttpRequest {
+        HttpRequest {
             method: "POST".into(),
-            url: "http://x/".into(),
+            url: "https://x/".into(),
             headers: vec![("a".into(), "b".into())],
             body: vec![1, 2, 255],
             timeout_ms: Some(5),
-            insecure: true,
+            insecure: false,
             max_body_bytes: Some(9),
-            body_b64: true,
-            follow_redirects: Some(false),
+            follow_redirects: None,
             connect_timeout_ms: None,
             retry: None,
             pin_sha256: None,
-        };
-        let mut typed = serde_json::to_value(&req).unwrap();
-        typed["body"] = json!([1, 2, 255]);
-        assert_eq!(serde_json::to_value(req.legacy()).unwrap(), typed);
-        let resp = HttpResponse {
-            status: 201,
-            headers: vec![("c".into(), "d".into())],
-            body: vec![0, 7],
-        };
-        let mut typed = serde_json::to_value(&resp).unwrap();
-        typed["body"] = json!([0, 7]);
-        assert_eq!(serde_json::to_value(resp.legacy()).unwrap(), typed);
+        }
     }
 
     #[test]
@@ -980,37 +875,21 @@ mod tests {
     }
 
     #[test]
-    fn http_request_body_and_flag_round_trip() {
-        let legacy: HttpRequest = serde_json::from_value(
-            json!({"method": "POST", "url": "http://x/", "body": [1, 2, 255]}),
-        )
-        .unwrap();
-        assert_eq!(legacy.body, vec![1, 2, 255]);
-        assert!(!legacy.body_b64);
-        assert_eq!(legacy.follow_redirects, None);
-        let wire = serde_json::to_value(HttpRequest {
-            body_b64: true,
-            ..legacy
-        })
-        .unwrap();
+    fn http_request_body_is_base64_only() {
+        let wire = serde_json::to_value(request()).unwrap();
         assert_eq!(wire["body"], json!("AQL/"));
-        let back: HttpRequest = serde_json::from_value(wire).unwrap();
+        let back: HttpRequest = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(back.body, vec![1, 2, 255]);
-        assert!(back.body_b64);
+        let mut array = wire;
+        array["body"] = json!([1, 2, 255]);
+        assert!(serde_json::from_value::<HttpRequest>(array).is_err());
     }
 
     #[test]
     fn follow_redirects_is_omitted_by_default_and_round_trips() {
-        let req: HttpRequest =
-            serde_json::from_value(json!({"method": "GET", "url": "http://x/"})).unwrap();
+        let req = request();
         assert!(
             serde_json::to_value(&req)
-                .unwrap()
-                .get("follow_redirects")
-                .is_none()
-        );
-        assert!(
-            serde_json::to_value(req.legacy())
                 .unwrap()
                 .get("follow_redirects")
                 .is_none()
@@ -1027,8 +906,7 @@ mod tests {
 
     #[test]
     fn pin_sha256_is_omitted_by_default_and_round_trips() {
-        let req: HttpRequest =
-            serde_json::from_value(json!({"method": "GET", "url": "https://x/"})).unwrap();
+        let req = request();
         assert!(
             serde_json::to_value(&req)
                 .unwrap()
@@ -1047,20 +925,18 @@ mod tests {
     }
 
     #[test]
-    fn response_with_repeated_set_cookie_keeps_old_shape() {
-        let old: HttpResponse = serde_json::from_value(json!({
+    fn response_keeps_repeated_set_cookie_headers() {
+        let resp: HttpResponse = serde_json::from_value(json!({
             "status": 302,
             "headers": [["location", "/"], ["set-cookie", "a=1"], ["set-cookie", "b=2"]],
-            "body": []
+            "body": ""
         }))
         .unwrap();
-        assert_eq!(old.headers.len(), 3);
-        let wire = serde_json::to_value(old.legacy()).unwrap();
+        assert_eq!(resp.headers.len(), 3);
+        let wire = serde_json::to_value(&resp).unwrap();
         assert_eq!(wire["headers"][2], json!(["set-cookie", "b=2"]));
         let back: HttpResponse = serde_json::from_value(wire).unwrap();
-        assert_eq!(back.headers, old.headers);
-        let bare: HttpResponse = serde_json::from_value(json!({"status": 204})).unwrap();
-        assert!(bare.headers.is_empty());
+        assert_eq!(back.headers, resp.headers);
     }
 
     #[test]

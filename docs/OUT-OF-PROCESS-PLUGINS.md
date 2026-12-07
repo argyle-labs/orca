@@ -15,9 +15,9 @@ plugin as its own subprocess buys four properties directly:
 2. **libc independence.** A plugin process talks to the daemon over JSON on a
    socket, so a plugin binary loads next to any daemon regardless of glibc/musl
    — builds reduce to arch, or a single portable binary.
-3. **Version stability.** Compatibility is a wire-protocol semver checked at the
-   handshake, so a plugin binary keeps working across daemon upgrades as long as
-   the protocol major matches.
+3. **Explicit versioning.** The handshake requires an identical wire-protocol
+   version, so a plugin built on a different toolkit is refused up front
+   instead of misreading frames.
 4. **Small footprint.** The heavy async/TLS/HTTP/DB stack lives once in the
    daemon; a plugin that delegates its I/O carries only its own logic, generated
    types, and serde. (See *Thin by architecture*, below, for how far this
@@ -73,10 +73,11 @@ and `inventory_count`, the number of `#[orca_tool]`s linked into the binary);
 orca refuses a `Hello` whose `inventory_count` differs from its manifest
 length. Every frame field is always sent: empty lists as `[]`, absent values
 as `null`, and a frame missing a field is refused. orca replies
-`Welcome` with the host capability list, or refuses on a **protocol**
-major-version mismatch. Compatibility is a wire-protocol semver negotiated at
-runtime: a plugin connects to any daemon whose protocol major matches its own,
-independent of the daemon's build or libc.
+`Welcome` with the host capability list, or refuses with a typed
+`IncompatibleProtocol` when the protocol versions differ. The plugin refuses a
+`Welcome` with a different protocol version, or one missing any capability in
+`REQUIRED_CAPABILITIES`. There is no cross-version compatibility, independent
+of the daemon's build or libc.
 
 ### Roles and the caller
 

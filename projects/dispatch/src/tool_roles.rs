@@ -23,58 +23,47 @@ pub struct PluginToolPolicy {
     pub dry_run_aware: bool,
     pub data_mutation: bool,
     pub local_only: bool,
-    /// An `any` tool that explicitly opted out of the execute gate without
-    /// also declaring `data_mutation: false`; mesh refuses it without a caller.
+    /// An `any` tool outside the execute gate that declares a data mutation;
+    /// mesh refuses it without a caller.
     pub read_unconfirmed: bool,
     pub tool_callable: bool,
     pub remote_admin: bool,
 }
 
 impl PluginToolPolicy {
-    /// Policy from a plugin manifest entry. An absent or unrecognized role
-    /// fails closed to `"admin"`: the manifest gives no proof the tool is
-    /// read-only, and the mesh gate ranks unknown roles lowest, so passing one
+    /// Policy from a plugin manifest entry. An unrecognized role fails closed
+    /// to `"admin"`: the mesh gate ranks unknown roles lowest, so passing one
     /// through would open the tool instead.
-    pub fn from_manifest(
-        name: &str,
-        role: Option<&str>,
-        execute_gated: Option<bool>,
-        data_mutation: Option<bool>,
-    ) -> Self {
+    pub fn from_manifest(role: &str, execute_gated: bool, data_mutation: bool) -> Self {
         let role = match role {
-            Some("any") => "any",
-            Some("read") => "read",
-            None | Some(_) => "admin",
+            "any" => "any",
+            "read" => "read",
+            _ => "admin",
         };
-        let default_gated = role == "any" && !verb_shape::is_read_shaped(name);
         Self {
             role,
-            execute_gated: execute_gated.unwrap_or(default_gated),
+            execute_gated,
             dry_run_aware: false,
-            data_mutation: data_mutation.unwrap_or(false),
+            data_mutation,
             local_only: false,
-            read_unconfirmed: role == "any"
-                && execute_gated == Some(false)
-                && data_mutation != Some(false),
+            read_unconfirmed: role == "any" && !execute_gated && data_mutation,
             tool_callable: false,
             remote_admin: false,
         }
     }
 
-    /// Apply the manifest's `local_only`. Absent means a plugin built before
-    /// the flag crossed the wire, which stays remote-callable.
-    pub fn local_only(mut self, local_only: Option<bool>) -> Self {
-        self.local_only = local_only.unwrap_or(false);
+    pub fn local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
         self
     }
 
-    pub fn tool_callable(mut self, tool_callable: Option<bool>) -> Self {
-        self.tool_callable = tool_callable.unwrap_or(false);
+    pub fn tool_callable(mut self, tool_callable: bool) -> Self {
+        self.tool_callable = tool_callable;
         self
     }
 
-    pub fn remote_admin(mut self, remote_admin: Option<bool>) -> Self {
-        self.remote_admin = remote_admin.unwrap_or(false);
+    pub fn remote_admin(mut self, remote_admin: bool) -> Self {
+        self.remote_admin = remote_admin;
         self
     }
 
@@ -293,16 +282,12 @@ mod tests {
     }
 
     #[test]
-    fn explicit_ungate_without_explicit_read_is_unconfirmed() {
-        let p = |eg, dm| PluginToolPolicy::from_manifest("t.status", Some("any"), eg, dm);
-        assert!(p(Some(false), None).read_unconfirmed);
-        assert!(p(Some(false), Some(true)).read_unconfirmed);
-        assert!(!p(Some(false), Some(false)).read_unconfirmed);
-        assert!(!p(None, None).read_unconfirmed);
-        assert!(
-            !PluginToolPolicy::from_manifest("t.status", Some("admin"), Some(false), None)
-                .read_unconfirmed
-        );
+    fn an_ungated_any_tool_that_mutates_is_unconfirmed() {
+        let p = |eg, dm| PluginToolPolicy::from_manifest("any", eg, dm);
+        assert!(p(false, true).read_unconfirmed);
+        assert!(!p(false, false).read_unconfirmed);
+        assert!(!p(true, true).read_unconfirmed);
+        assert!(!PluginToolPolicy::from_manifest("admin", false, true).read_unconfirmed);
     }
 
     #[test]
@@ -424,21 +409,21 @@ mod tests {
 
     #[test]
     fn plugin_policy_maps_manifest_roles_and_fails_closed() {
-        let p = |r| PluginToolPolicy::from_manifest("t.list", r, None, None).role;
-        assert_eq!(p(None), "admin");
-        assert_eq!(p(Some("any")), "any");
-        assert_eq!(p(Some("read")), "read");
-        assert_eq!(p(Some("admin")), "admin");
-        assert_eq!(p(Some("wizard")), "admin");
+        let p = |r| PluginToolPolicy::from_manifest(r, false, false).role;
+        assert_eq!(p(""), "admin");
+        assert_eq!(p("any"), "any");
+        assert_eq!(p("read"), "read");
+        assert_eq!(p("admin"), "admin");
+        assert_eq!(p("wizard"), "admin");
     }
 
     #[test]
     fn plugin_local_only_is_installed_and_removed() {
         let name = "tool_roles_test_plugin.engine_update";
-        let policy = PluginToolPolicy::from_manifest(name, Some("admin"), None, None);
+        let policy = PluginToolPolicy::from_manifest("admin", false, false);
         assert!(!policy.local_only);
-        assert!(!policy.local_only(None).local_only);
-        install_plugin_tools([(name.to_string(), policy.local_only(Some(true)))]);
+        assert!(!policy.local_only(false).local_only);
+        install_plugin_tools([(name.to_string(), policy.local_only(true))]);
         assert!(is_plugin_local_only(name));
         assert!(!crate::remote_ok::is_allowed(name));
         remove_plugin_tools([name]);
@@ -452,7 +437,7 @@ mod tests {
         assert_eq!(required_role(name), "any");
         install_plugin_tools([(
             name.to_string(),
-            PluginToolPolicy::from_manifest(name, Some("admin"), Some(true), Some(true)),
+            PluginToolPolicy::from_manifest("admin", true, true),
         )]);
         assert_eq!(required_role(name), "admin");
         assert!(is_data_mutation(name));
@@ -464,11 +449,11 @@ mod tests {
     }
 
     #[test]
-    fn undeclared_plugin_tool_is_admin_only() {
+    fn unrecognized_plugin_role_is_admin_only() {
         let name = "tool_roles_test_plugin.no_role";
         install_plugin_tools([(
             name.to_string(),
-            PluginToolPolicy::from_manifest(name, None, None, Some(false)),
+            PluginToolPolicy::from_manifest("wizard", false, false),
         )]);
         assert_eq!(required_role(name), "admin");
         assert!(!authorize("member", false, required_role(name), false));
@@ -482,7 +467,7 @@ mod tests {
         let name = "tool_roles_test_plugin.read_role";
         install_plugin_tools([(
             name.to_string(),
-            PluginToolPolicy::from_manifest(name, Some("read"), None, None),
+            PluginToolPolicy::from_manifest("read", false, false),
         )]);
         assert!(authorize("read", false, required_role(name), false));
         assert!(authorize("member", false, required_role(name), false));

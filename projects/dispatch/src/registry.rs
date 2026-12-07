@@ -2050,7 +2050,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_execute_gated_follows_the_daemon_policy_default() {
+    fn catalog_execute_gated_follows_the_installed_policy() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
         install_fake_plugin();
         let defs = mcp_definitions();
@@ -2059,9 +2059,9 @@ mod tests {
                 .find(|d| d["name"] == n)
                 .map(|d| d["execute_gated"].clone())
         };
-        assert_eq!(gate(OMITTED_GATED_PLUGIN_TOOL), Some(json!(true)));
-        assert_eq!(gate(EXPLICIT_OFF_PLUGIN_TOOL), Some(json!(false)));
-        assert_eq!(gate(READ_OMITTED_PLUGIN_TOOL), Some(json!(false)));
+        assert_eq!(gate(ANY_GATED_PLUGIN_TOOL), Some(json!(true)));
+        assert_eq!(gate(ANY_UNGATED_PLUGIN_TOOL), Some(json!(false)));
+        assert_eq!(gate(ANY_READ_PLUGIN_TOOL), Some(json!(false)));
     }
 
     #[test]
@@ -2090,7 +2090,7 @@ mod tests {
         let name = "registry_test_plugin.no_role";
         install_plugin_tools([(
             name.to_string(),
-            PluginToolPolicy::from_manifest(name, None, None, None),
+            PluginToolPolicy::from_manifest("admin", false, false),
         )]);
         let caller = |role: &str| contract::CallerIdentity {
             user_id: "u".into(),
@@ -2214,9 +2214,9 @@ mod tests {
                         json!({ "name": FAKE_PLUGIN_TOOL, "id": FAKE_PLUGIN_TOOL_ID }),
                         json!({ "name": GATED_PLUGIN_TOOL, "execute_gated": true }),
                         json!({ "name": AWARE_PLUGIN_TOOL }),
-                        json!({ "name": OMITTED_GATED_PLUGIN_TOOL }),
-                        json!({ "name": EXPLICIT_OFF_PLUGIN_TOOL, "execute_gated": false }),
-                        json!({ "name": READ_OMITTED_PLUGIN_TOOL }),
+                        json!({ "name": ANY_GATED_PLUGIN_TOOL }),
+                        json!({ "name": ANY_UNGATED_PLUGIN_TOOL, "execute_gated": false }),
+                        json!({ "name": ANY_READ_PLUGIN_TOOL }),
                         json!({ "name": SHADOW_TUNNEL_TOOL }),
                         json!({ "name": SHADOW_VPN_SESSION_TOOL }),
                         json!({ "name": SHADOW_VPN_PORT_FORWARD_TOOL }),
@@ -2230,59 +2230,34 @@ mod tests {
             );
             crate::tool_roles::install_plugin_tools([(
                 GATED_PLUGIN_TOOL.to_string(),
-                crate::tool_roles::PluginToolPolicy::from_manifest(
-                    GATED_PLUGIN_TOOL,
-                    None,
-                    Some(true),
-                    None,
-                ),
+                crate::tool_roles::PluginToolPolicy::from_manifest("admin", true, false),
             )]);
             crate::tool_roles::install_plugin_tools([
                 (
-                    OMITTED_GATED_PLUGIN_TOOL.to_string(),
-                    crate::tool_roles::PluginToolPolicy::from_manifest(
-                        OMITTED_GATED_PLUGIN_TOOL,
-                        Some("any"),
-                        None,
-                        None,
-                    ),
+                    ANY_GATED_PLUGIN_TOOL.to_string(),
+                    crate::tool_roles::PluginToolPolicy::from_manifest("any", true, false),
                 ),
                 (
-                    EXPLICIT_OFF_PLUGIN_TOOL.to_string(),
-                    crate::tool_roles::PluginToolPolicy::from_manifest(
-                        EXPLICIT_OFF_PLUGIN_TOOL,
-                        Some("any"),
-                        Some(false),
-                        None,
-                    ),
+                    ANY_UNGATED_PLUGIN_TOOL.to_string(),
+                    crate::tool_roles::PluginToolPolicy::from_manifest("any", false, true),
                 ),
                 (
-                    READ_OMITTED_PLUGIN_TOOL.to_string(),
-                    crate::tool_roles::PluginToolPolicy::from_manifest(
-                        READ_OMITTED_PLUGIN_TOOL,
-                        Some("any"),
-                        None,
-                        None,
-                    ),
+                    ANY_READ_PLUGIN_TOOL.to_string(),
+                    crate::tool_roles::PluginToolPolicy::from_manifest("any", false, false),
                 ),
             ]);
             crate::tool_roles::install_plugin_tools([(
                 AWARE_PLUGIN_TOOL.to_string(),
-                crate::tool_roles::PluginToolPolicy::from_manifest(
-                    AWARE_PLUGIN_TOOL,
-                    None,
-                    Some(false),
-                    None,
-                )
-                .dry_run_aware(true),
+                crate::tool_roles::PluginToolPolicy::from_manifest("admin", false, false)
+                    .dry_run_aware(true),
             )]);
         });
     }
 
     const AWARE_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.aware";
-    const OMITTED_GATED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.apply";
-    const EXPLICIT_OFF_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.explicit_off";
-    const READ_OMITTED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.list";
+    const ANY_GATED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.apply";
+    const ANY_UNGATED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.explicit_off";
+    const ANY_READ_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.list";
 
     static AWARE_SEEN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 

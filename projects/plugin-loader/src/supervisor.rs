@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use plugin_proto::{
-    ApiSurfaceRef, Frame, HEARTBEAT_MSG, PROTOCOL_VERSION, ProtoError, ToolDef,
-    protocol_compatible, read_frame, write_frame,
+    ApiSurfaceRef, Frame, HEARTBEAT_MSG, PROTOCOL_VERSION, ProtoError, ToolDef, check_protocol,
+    read_frame, write_frame,
 };
 use serde_json::Value;
 
@@ -139,11 +139,7 @@ pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Resu
     else {
         bail!("first plugin frame was not Hello");
     };
-    if !protocol_compatible(&protocol, PROTOCOL_VERSION) {
-        bail!(
-            "plugin '{plugin}' speaks protocol {protocol}, daemon speaks {PROTOCOL_VERSION} (incompatible major)"
-        );
-    }
+    check_protocol(&protocol).with_context(|| format!("plugin '{plugin}'"))?;
     if inventory_count != manifest.len() {
         bail!(
             "plugin '{plugin}' links {inventory_count} tools but advertises {}; refusing to load",
@@ -1256,7 +1252,7 @@ mod tests {
             write_frame(
                 &mut s,
                 &Frame::Hello {
-                    protocol: "2.0".into(),
+                    protocol: "1.0".into(),
                     plugin: "fake".into(),
                     version: "0.1.0".into(),
                     manifest: vec![],
@@ -1268,10 +1264,13 @@ mod tests {
             )
             .unwrap();
         });
-        let err = handshake(&mut orca_end, CAPABILITIES)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("incompatible major"), "got: {err}");
+        let err = handshake(&mut orca_end, CAPABILITIES).unwrap_err();
+        let incompatible = err
+            .downcast_ref::<plugin_proto::IncompatibleProtocol>()
+            .expect("typed refusal");
+        assert_eq!(incompatible.peer, "1.0");
+        assert_eq!(incompatible.ours, PROTOCOL_VERSION);
+        assert!(format!("{err:#}").contains("plugin 'fake'"), "got: {err:#}");
     }
 
     fn handshake_with_inventory(inventory_count: usize) -> Result<Handshake> {

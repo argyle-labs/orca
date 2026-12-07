@@ -14,8 +14,8 @@ daemon, connected over a Unix-domain socket, speaking the `plugin-proto` wire
 protocol. Each plugin runs in its own address space: plugins are
 crash-isolated, libc/ABI-independent, and free to be written in any language
 that can speak the protocol. Compatibility is a runtime protocol-version
-handshake (below); the plugin binary and daemon interoperate whenever their
-protocol majors match.
+handshake (below); the plugin binary and daemon interoperate only when their
+protocol versions are identical.
 
 ---
 
@@ -53,21 +53,21 @@ hostile length prefix.
 
 ---
 
-## 2. Compatibility — protocol-major negotiation
+## 2. Compatibility — exact protocol match
 
 Compatibility is a single runtime check at the handshake. `plugin-proto`
-exports the protocol version (`PROTOCOL_VERSION`) and the `protocol_compatible`
-predicate (`projects/plugin-proto/src/lib.rs`); a plugin and daemon interoperate
-when their protocol **majors** match.
+exports the protocol version (`PROTOCOL_VERSION`) and `check_protocol`
+(`projects/plugin-proto/src/lib.rs`); a plugin and daemon interoperate only
+when their protocol versions are identical. Any other version is refused with
+a typed `IncompatibleProtocol` naming both versions.
 
-- A plugin built against protocol `1.x` connects to any daemon on `1.y`.
-- Missing/malformed versions **fail closed** (treated as incompatible).
+- There is no cross-version compatibility: every plugin is rebuilt on the
+  toolkit that matches the daemon.
+- The daemon's `Welcome` must offer every capability in
+  `plugin_toolkit::abi::REQUIRED_CAPABILITIES`; a plugin refuses to start
+  otherwise.
 - The plugin also reports its own `version` (semver) and `plugin` name in
   `Hello` for the catalog/diagnostics; those are informational, not gates.
-
-The check is a wire-protocol semver comparison — plugins carry no compiled
-layout tag and share no Rust type across the socket, so a plugin binary stays
-compatible across daemon upgrades as long as the protocol major holds.
 
 ---
 
@@ -76,7 +76,7 @@ compatible across daemon upgrades as long as the protocol major holds.
 Daemon side (`projects/plugin-loader/src/supervisor.rs`):
 
 1. **Spawn** the plugin process and hand it a socket to connect back on.
-2. **Handshake** — read `Hello`, check protocol major, reply `Welcome` with
+2. **Handshake** — read `Hello`, require the exact protocol version, reply `Welcome` with
    the host capability list. On mismatch, refuse cleanly and reap the child.
 3. **Register** the plugin's `manifest` tools and `backends` into the loader's
    runtime registry; apply its declared SQL `schema` if present.
@@ -88,7 +88,7 @@ Daemon side (`projects/plugin-loader/src/supervisor.rs`):
 
 Plugin side: `plugin-toolkit`'s `serve()` entrypoint
 (`projects/plugin-toolkit/src/serve.rs`) connects the orca-provided socket
-(`$ORCA_PLUGIN_SOCKET`), sends `Hello`, awaits and major-checks `Welcome`, then
+(`$ORCA_PLUGIN_SOCKET`), sends `Hello`, awaits and checks `Welcome`, then
 runs the `Invoke → dispatch → Result` loop until `Shutdown`. A plugin author
 never hand-writes this loop — the typed `Plugin` builder
 (`projects/plugin-toolkit/src/plugin.rs`) declares the plugin's facets and its

@@ -103,7 +103,6 @@ impl Request {
             timeout_ms: self.timeout_ms,
             insecure: self.insecure,
             max_body_bytes: self.max_body_bytes,
-            body_b64: true,
             follow_redirects: self.follow_redirects,
             connect_timeout_ms: None,
             retry: None,
@@ -468,7 +467,6 @@ mod tests {
             .follow_redirects(false)
             .to_wire();
         assert_eq!(w.follow_redirects, Some(false));
-        assert!(w.body_b64);
     }
 
     #[test]

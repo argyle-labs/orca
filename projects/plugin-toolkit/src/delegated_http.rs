@@ -206,7 +206,6 @@ pub mod reqwest {
                     .map(|d| d.as_millis() as u64),
                 insecure: self.insecure,
                 max_body_bytes: request.max_body_bytes,
-                body_b64: true,
                 follow_redirects: request.follow_redirects,
                 connect_timeout_ms: self.connect_timeout.map(|d| d.as_millis() as u64),
                 retry: None,

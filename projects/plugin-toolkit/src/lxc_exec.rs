@@ -166,8 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn an_advertised_core_runs_lxc_exec_over_the_cap() {
-        crate::capsink::set_core_privileged(&[crate::abi::LXC_EXEC.to_string()]);
+    fn lxc_exec_runs_over_the_cap() {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         let seen = sent.clone();
         let out = crate::capsink::with_cap_sink(
@@ -177,7 +176,6 @@ mod tests {
             }),
             || crate::reactor::block_on(lxc_exec(7, &["true"])),
         );
-        crate::capsink::set_core_privileged(&[]);
         let out = out.unwrap();
         assert!(out.success);
         assert_eq!(out.stdout, "hi");

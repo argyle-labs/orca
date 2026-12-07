@@ -385,13 +385,8 @@ mod tests {
             let policy = |name: &str, role: &str, callable: bool| {
                 (
                     name.to_string(),
-                    dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                        name,
-                        Some(role),
-                        Some(true),
-                        Some(true),
-                    )
-                    .tool_callable(Some(callable)),
+                    dispatch::tool_roles::PluginToolPolicy::from_manifest(role, true, true)
+                        .tool_callable(callable),
                 )
             };
             dispatch::tool_roles::install_plugin_tools([
@@ -445,24 +440,14 @@ mod tests {
         dispatch::tool_roles::install_plugin_tools([
             (
                 "service.create".to_string(),
-                dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    "service.create",
-                    Some("admin"),
-                    None,
-                    None,
-                )
-                .tool_callable(Some(true)),
+                dispatch::tool_roles::PluginToolPolicy::from_manifest("admin", false, false)
+                    .tool_callable(true),
             ),
             (
                 "tcall.safe".to_string(),
-                dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    "tcall.safe",
-                    Some("read"),
-                    Some(false),
-                    Some(false),
-                )
-                .tool_callable(Some(true))
-                .remote_admin(Some(true)),
+                dispatch::tool_roles::PluginToolPolicy::from_manifest("read", false, false)
+                    .tool_callable(true)
+                    .remote_admin(true),
             ),
         ]);
         let err = refusal!(prepare(

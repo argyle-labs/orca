@@ -32,11 +32,9 @@ use std::io::{self, Read, Write};
 pub mod session;
 pub use session::{Caps, serve};
 
-/// Wire-protocol version. Compatibility is negotiated at the handshake by
-/// MAJOR: a plugin and daemon interoperate iff their protocol majors match.
-/// This replaces the compiled `abi_stable` layout/version gate — a plugin built
-/// against protocol `1.x` connects to any daemon on `1.y`.
-pub const PROTOCOL_VERSION: &str = "1.0";
+/// Wire-protocol version. A plugin and daemon interoperate only when their
+/// versions are identical; both sides refuse any other peer at the handshake.
+pub const PROTOCOL_VERSION: &str = "2.0";
 
 pub const API_SURFACE_FORMAT: &str = "orca.api-surface/v1";
 
@@ -279,20 +277,28 @@ impl Frame {
     }
 }
 
-/// Whether two protocol version strings interoperate — MAJOR must match.
-/// Missing/malformed versions are treated as incompatible (fail closed).
-pub fn protocol_compatible(a: &str, b: &str) -> bool {
-    fn major(v: &str) -> Option<u64> {
-        v.split('.').next()?.trim().parse().ok()
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("incompatible protocol: peer speaks {peer}, this side speaks {ours}")]
+pub struct IncompatibleProtocol {
+    pub peer: String,
+    pub ours: String,
+}
+
+/// Refuses a peer whose protocol version is not exactly [`PROTOCOL_VERSION`].
+pub fn check_protocol(peer: &str) -> Result<(), IncompatibleProtocol> {
+    if peer == PROTOCOL_VERSION {
+        return Ok(());
     }
-    match (major(a), major(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => false,
-    }
+    Err(IncompatibleProtocol {
+        peer: peer.to_string(),
+        ours: PROTOCOL_VERSION.to_string(),
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
+    #[error(transparent)]
+    Incompatible(#[from] IncompatibleProtocol),
     #[error("io: {0}")]
     Io(#[from] io::Error),
     #[error("frame exceeds MAX_FRAME_BYTES ({len} > {max})")]
@@ -411,7 +417,7 @@ mod tests {
     #[test]
     fn frames_roundtrip() {
         roundtrip(&Frame::Hello {
-            protocol: "1.0".into(),
+            protocol: PROTOCOL_VERSION.into(),
             plugin: "proxmox".into(),
             version: "0.1.1-rc.3".into(),
             manifest: vec![tool_def()],
@@ -521,7 +527,7 @@ mod tests {
     #[test]
     fn hello_sends_empty_lists_and_null_schema() {
         let body = serde_json::to_value(Frame::Hello {
-            protocol: "1.0".into(),
+            protocol: PROTOCOL_VERSION.into(),
             plugin: "p".into(),
             version: "1".into(),
             manifest: vec![],
@@ -538,7 +544,7 @@ mod tests {
 
     #[test]
     fn hello_missing_schema_is_refused() {
-        let frame = br#"{"kind":"hello","protocol":"1.0","plugin":"p","version":"1","manifest":[],"backends":[],"api_surfaces":[],"inventory_count":0}"#;
+        let frame = br#"{"kind":"hello","protocol":"2.0","plugin":"p","version":"1","manifest":[],"backends":[],"api_surfaces":[],"inventory_count":0}"#;
         let err = serde_json::from_slice::<Frame>(frame).unwrap_err();
         assert!(err.to_string().contains("schema"), "{err}");
     }
@@ -561,10 +567,21 @@ mod tests {
     }
 
     #[test]
-    fn protocol_compat_by_major() {
-        assert!(protocol_compatible("1.0", "1.7"));
-        assert!(protocol_compatible("1.0", "1.0"));
-        assert!(!protocol_compatible("1.0", "2.0"));
-        assert!(!protocol_compatible("1.0", "garbage"));
+    fn protocol_requires_an_exact_match() {
+        check_protocol(PROTOCOL_VERSION).unwrap();
+        for peer in ["1.0", "2.1", "3.0", "garbage", ""] {
+            let err = check_protocol(peer).unwrap_err();
+            assert_eq!(
+                err,
+                IncompatibleProtocol {
+                    peer: peer.into(),
+                    ours: PROTOCOL_VERSION.into(),
+                }
+            );
+        }
+        assert_eq!(
+            check_protocol("1.0").unwrap_err().to_string(),
+            format!("incompatible protocol: peer speaks 1.0, this side speaks {PROTOCOL_VERSION}")
+        );
     }
 }

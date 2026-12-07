@@ -29,7 +29,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use plugin_proto::{
     API_SURFACE_FORMAT, ApiSurfaceRef, Frame, MAX_API_SURFACE_BYTES, MAX_API_SURFACES,
-    PROTOCOL_VERSION, ToolDef, VerifiedCaller, protocol_compatible, read_frame, write_frame,
+    PROTOCOL_VERSION, ToolDef, VerifiedCaller, check_protocol, read_frame, write_frame,
 };
 use serde_json::Value;
 
@@ -118,6 +118,25 @@ pub struct UncoveredTools {
     pub plugin: String,
     pub prefixes: Vec<String>,
     pub tools: Vec<String>,
+}
+
+/// A daemon `Welcome` that lacks capabilities this toolkit relies on.
+#[derive(Debug, thiserror::Error)]
+#[error("daemon does not offer required capabilities {missing:?}")]
+pub struct MissingCapabilities {
+    pub missing: Vec<String>,
+}
+
+fn check_capabilities(offered: &[String]) -> std::result::Result<(), MissingCapabilities> {
+    let missing: Vec<String> = crate::abi::REQUIRED_CAPABILITIES
+        .iter()
+        .filter(|cap| !offered.iter().any(|o| o == *cap))
+        .map(|cap| cap.to_string())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(MissingCapabilities { missing })
 }
 
 fn linked_tool_names() -> Result<Vec<String>> {
@@ -317,17 +336,8 @@ fn serve_session<S: Read + Write + 'static>(
             protocol,
             capabilities,
         }) => {
-            if !protocol_compatible(&protocol, PROTOCOL_VERSION) {
-                bail!("daemon protocol {protocol} incompatible with plugin {PROTOCOL_VERSION}");
-            }
-            crate::capsink::set_core_body_b64(
-                capabilities.iter().any(|c| c == crate::abi::HTTP_BODY_B64),
-            );
-            crate::capsink::set_core_no_follow(
-                capabilities.iter().any(|c| c == crate::abi::HTTP_NO_FOLLOW),
-            );
-            crate::capsink::set_core_pin(capabilities.iter().any(|c| c == crate::abi::HTTP_PIN));
-            crate::capsink::set_core_privileged(&capabilities);
+            check_protocol(&protocol)?;
+            check_capabilities(&capabilities)?;
         }
         Some(other) => bail!("expected Welcome, got {other:?}"),
         None => bail!("daemon closed before Welcome"),
@@ -763,6 +773,13 @@ mod tests {
         check_tool_coverage("navidrome", &["navi.".into()], &linked).unwrap();
     }
 
+    fn required_caps() -> Vec<String> {
+        crate::abi::REQUIRED_CAPABILITIES
+            .iter()
+            .map(|c| c.to_string())
+            .collect()
+    }
+
     fn spec() -> PluginSpec {
         PluginSpec {
             name: "test".into(),
@@ -797,7 +814,7 @@ mod tests {
             &mut orca,
             &Frame::Welcome {
                 protocol: PROTOCOL_VERSION.into(),
-                capabilities: vec![],
+                capabilities: required_caps(),
             },
         )
         .unwrap();
@@ -854,7 +871,7 @@ mod tests {
             &mut orca,
             &Frame::Welcome {
                 protocol: PROTOCOL_VERSION.into(),
-                capabilities: vec![],
+                capabilities: required_caps(),
             },
         )
         .unwrap();
@@ -904,7 +921,7 @@ mod tests {
             &mut orca,
             &Frame::Welcome {
                 protocol: PROTOCOL_VERSION.into(),
-                capabilities: vec![],
+                capabilities: required_caps(),
             },
         )
         .unwrap();
@@ -969,12 +986,42 @@ mod tests {
         write_frame(
             &mut orca,
             &Frame::Welcome {
-                protocol: "2.0".into(),
-                capabilities: vec![],
+                protocol: "1.0".into(),
+                capabilities: required_caps(),
             },
         )
         .unwrap();
-        assert!(plugin.join().unwrap().is_err());
+        let err = plugin.join().unwrap().unwrap_err();
+        let incompatible = err
+            .downcast_ref::<plugin_proto::IncompatibleProtocol>()
+            .expect("typed refusal");
+        assert_eq!(incompatible.peer, "1.0");
+        assert_eq!(incompatible.ours, PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn a_welcome_missing_a_required_capability_is_refused() {
+        let (plugin_end, orca_end) = UnixStream::pair().unwrap();
+        let plugin = thread::spawn(move || serve_on(plugin_end, spec()));
+        let mut orca = orca_end;
+        let _ = read_frame(&mut orca).unwrap().unwrap(); // Hello
+        let offered: Vec<String> = required_caps()
+            .into_iter()
+            .filter(|c| c != crate::abi::HTTP_PIN)
+            .collect();
+        write_frame(
+            &mut orca,
+            &Frame::Welcome {
+                protocol: PROTOCOL_VERSION.into(),
+                capabilities: offered,
+            },
+        )
+        .unwrap();
+        let err = plugin.join().unwrap().unwrap_err();
+        let missing = err
+            .downcast_ref::<MissingCapabilities>()
+            .expect("typed refusal");
+        assert_eq!(missing.missing, [crate::abi::HTTP_PIN]);
     }
 
     // #605: a plugin release could declare a capability no released daemon
@@ -1040,7 +1087,7 @@ mod tests {
             &mut orca,
             &Frame::Welcome {
                 protocol: PROTOCOL_VERSION.into(),
-                capabilities: vec![],
+                capabilities: required_caps(),
             },
         )
         .unwrap();
@@ -1160,7 +1207,7 @@ mod tests {
             &mut orca,
             &Frame::Welcome {
                 protocol: PROTOCOL_VERSION.into(),
-                capabilities: vec![],
+                capabilities: required_caps(),
             },
         )
         .unwrap();

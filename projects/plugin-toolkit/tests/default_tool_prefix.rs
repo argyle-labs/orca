@@ -29,7 +29,10 @@ fn hello_from(plugin: fn() -> Plugin) -> Frame {
         &mut orca_end,
         &Frame::Welcome {
             protocol: PROTOCOL_VERSION.into(),
-            capabilities: vec![],
+            capabilities: plugin_toolkit::abi::REQUIRED_CAPABILITIES
+                .iter()
+                .map(|c| c.to_string())
+                .collect(),
         },
     )
     .unwrap();

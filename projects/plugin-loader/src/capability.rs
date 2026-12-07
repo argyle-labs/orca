@@ -40,7 +40,6 @@ pub const CAPABILITIES: &[&str] = &[
     "ws.close",
     "agents.register",
     API_CALL,
-    plugin_toolkit::abi::HTTP_BODY_B64,
     plugin_toolkit::abi::HTTP_NO_FOLLOW,
     plugin_toolkit::abi::HTTP_PIN,
     plugin_toolkit::abi::LXC_EXEC,
@@ -274,7 +273,6 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
             let req: HttpRequest = serde_json::from_value(args)
                 .map_err(|e| anyhow!("http.request: bad request payload: {e}"))?;
             let max_body = clamp_max_body(req.max_body_bytes);
-            let body_b64 = req.body_b64;
             let reserve = max_body.unwrap_or(utils::http::MAX_RESPONSE_BYTES);
             let share = plugin_body_share(principal);
             let pin = req
@@ -336,11 +334,7 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
                 headers: resp.header_pairs,
                 body: resp.body,
             };
-            Ok(if body_b64 {
-                serde_json::to_value(reply)?
-            } else {
-                serde_json::to_value(reply.legacy())?
-            })
+            Ok(serde_json::to_value(reply)?)
         }
         "ws.open" => {
             let req: WsOpen = serde_json::from_value(args)
@@ -565,28 +559,24 @@ mod tests {
             .mount(&server)
             .await;
         let url = format!("{}/login", server.uri());
-        for body_b64 in [true, false] {
-            let args = json!({
-                "method": "POST",
-                "url": url,
-                "follow_redirects": false,
-                "body_b64": body_b64,
-            });
-            let reply = tokio::task::spawn_blocking(move || handle_cap("http.request", args, "p"))
-                .await
-                .unwrap()
-                .unwrap();
-            let resp: HttpResponse = serde_json::from_value(reply.clone()).unwrap();
-            assert_eq!(resp.status, 302, "b64={body_b64}");
-            let cookies: Vec<&str> = resp
-                .headers
-                .iter()
-                .filter(|(k, _)| k == "set-cookie")
-                .map(|(_, v)| v.as_str())
-                .collect();
-            assert_eq!(cookies, ["a=1", "b=2"], "b64={body_b64}");
-            assert_eq!(reply["body"].is_string(), body_b64);
-        }
+        let args = json!({
+            "method": "POST",
+            "url": url,
+            "follow_redirects": false,
+        });
+        let reply = tokio::task::spawn_blocking(move || handle_cap("http.request", args, "p"))
+            .await
+            .unwrap()
+            .unwrap();
+        let resp: HttpResponse = serde_json::from_value(reply).unwrap();
+        assert_eq!(resp.status, 302);
+        let cookies: Vec<&str> = resp
+            .headers
+            .iter()
+            .filter(|(k, _)| k == "set-cookie")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(cookies, ["a=1", "b=2"]);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -903,41 +893,31 @@ mod tests {
     }
 
     #[test]
-    fn http_request_replies_legacy_array_to_old_plugin() {
+    fn http_request_replies_base64() {
         let url = oneshot_http(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
         let reply = handle_cap("http.request", json!({"method": "GET", "url": url}), "p").unwrap();
-        assert_eq!(reply["body"], json!([104, 105]));
-    }
-
-    #[test]
-    fn http_request_replies_base64_when_plugin_advertises() {
-        let url = oneshot_http(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
-        let reply = handle_cap(
-            "http.request",
-            json!({"method": "GET", "url": url, "body_b64": true}),
-            "p",
-        )
-        .unwrap();
         assert_eq!(reply["body"], json!("aGk="));
         let resp: HttpResponse = serde_json::from_value(reply).unwrap();
         assert_eq!(resp.body, b"hi");
     }
 
     #[test]
-    fn http_request_accepts_base64_and_legacy_request_body() {
-        for body in [json!("aGk="), json!([104, 105])] {
-            let req: HttpRequest =
-                serde_json::from_value(json!({"method": "POST", "url": "http://x/", "body": body}))
-                    .unwrap();
-            assert_eq!(req.body, b"hi");
-        }
+    fn http_request_refuses_an_array_request_body() {
+        let err = handle_cap(
+            "http.request",
+            json!({"method": "POST", "url": "http://x/", "body": [104, 105]}),
+            "p",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("bad request payload"), "{err}");
     }
 
     #[test]
-    fn capabilities_advertise_base64_body() {
-        assert!(CAPABILITIES.contains(&plugin_toolkit::abi::HTTP_BODY_B64));
-        assert!(CAPABILITIES.contains(&plugin_toolkit::abi::HTTP_NO_FOLLOW));
-        assert!(CAPABILITIES.contains(&plugin_toolkit::abi::HTTP_PIN));
+    fn capabilities_offer_everything_a_plugin_requires() {
+        for cap in plugin_toolkit::abi::REQUIRED_CAPABILITIES {
+            assert!(CAPABILITIES.contains(cap), "{cap}");
+        }
     }
 
     #[test]

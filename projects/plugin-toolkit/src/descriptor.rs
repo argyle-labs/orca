@@ -283,7 +283,6 @@ pub fn execute(
         timeout_ms: None,
         insecure: target.insecure,
         max_body_bytes: None,
-        body_b64: true,
         follow_redirects: None,
         connect_timeout_ms: None,
         retry: None,
