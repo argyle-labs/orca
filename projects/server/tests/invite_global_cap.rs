@@ -37,10 +37,14 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
     .unwrap();
     drop(conn);
 
+    let mut last = auth::throttle::CheckOutcome::Allowed;
     for i in 0..300 {
-        auth::throttle::invite_record_failure(&format!("192.0.2.{}/{i}", i % 250));
+        last = auth::throttle::invite_failure(&format!("filler-{i}"));
     }
-    assert!(auth::throttle::invite_global_exhausted());
+    assert!(matches!(
+        last,
+        auth::throttle::CheckOutcome::Throttled { .. }
+    ));
 
     let (bad, ok_status, ok) = db::with_db_path(path, async {
         let bad = invite_status(

@@ -32,9 +32,26 @@ fn v6_mask(prefix: u8) -> u128 {
     }
 }
 
+/// Shortest prefixes accepted: anything wider trusts a large share of the
+/// internet to name its own client address.
+const MIN_V4_PREFIX: u8 = 8;
+const MIN_V6_PREFIX: u8 = 32;
+
+/// Loopback, RFC 1918, CGNAT and link-local IPv4; loopback, ULA and
+/// link-local IPv6. Ranges outside these need the explicit public opt-in.
+const PRIVATE_V4: &[(u32, u8)] = &[
+    (0x7f00_0000, 8),
+    (0x0a00_0000, 8),
+    (0xac10_0000, 12),
+    (0xc0a8_0000, 16),
+    (0x6440_0000, 10),
+    (0xa9fe_0000, 16),
+];
+const PRIVATE_V6: &[(u128, u8)] = &[(1, 128), (0xfc00 << 112, 7), (0xfe80 << 112, 10)];
+
 impl ProxyEntry {
-    /// An address or CIDR range. An IPv4-mapped IPv6 range of /96 or longer is
-    /// stored as the IPv4 range it covers.
+    /// An address or CIDR range. An IPv4-mapped IPv6 entry must be /96 or
+    /// longer and is stored as the IPv4 range it covers.
     fn parse(raw: &str) -> Result<Self> {
         let raw = raw.trim();
         let (addr, prefix) = match raw.split_once('/') {
@@ -55,10 +72,18 @@ impl ProxyEntry {
             IpAddr::V4(v4) => Self::v4(v4, prefix.unwrap_or(32), raw),
             IpAddr::V6(v6) => {
                 let prefix = prefix.unwrap_or(128);
+                if prefix > 128 {
+                    bail!("'{raw}' has a bad prefix length");
+                }
                 match v6.to_ipv4_mapped() {
                     Some(v4) if prefix >= 96 => Self::v4(v4, prefix - 96, raw),
-                    _ if prefix > 128 => bail!("'{raw}' has a bad prefix length"),
-                    _ => Ok(ProxyEntry::V6 {
+                    Some(_) => bail!(
+                        "'{raw}' is an IPv4-mapped range shorter than /96; write the IPv4 range instead"
+                    ),
+                    None if prefix < MIN_V6_PREFIX => {
+                        bail!("'{raw}' is wider than /{MIN_V6_PREFIX}")
+                    }
+                    None => Ok(ProxyEntry::V6 {
                         base: u128::from(v6) & v6_mask(prefix),
                         prefix,
                     }),
@@ -71,10 +96,24 @@ impl ProxyEntry {
         if prefix > 32 {
             bail!("'{raw}' has a bad prefix length");
         }
+        if prefix < MIN_V4_PREFIX {
+            bail!("'{raw}' is wider than /{MIN_V4_PREFIX}");
+        }
         Ok(ProxyEntry::V4 {
             base: u32::from(v4) & v4_mask(prefix),
             prefix,
         })
+    }
+
+    fn is_private(&self) -> bool {
+        match *self {
+            ProxyEntry::V4 { base, prefix } => PRIVATE_V4
+                .iter()
+                .any(|&(net, len)| prefix >= len && base & v4_mask(len) == net),
+            ProxyEntry::V6 { base, prefix } => PRIVATE_V6
+                .iter()
+                .any(|&(net, len)| prefix >= len && base & v6_mask(len) == net),
+        }
     }
 
     fn contains(&self, ip: IpAddr) -> bool {
@@ -116,6 +155,11 @@ impl TrustedProxies {
             tracing::warn!(target: "audit", error = %e, "web.trusted_proxies unreadable; trusting no proxy");
             Self::default()
         })
+    }
+
+    /// Whether any entry reaches outside private, loopback or link-local space.
+    pub fn covers_public_space(&self) -> bool {
+        self.0.iter().any(|e| !e.is_private())
     }
 
     pub fn contains(&self, ip: IpAddr) -> bool {
@@ -176,12 +220,19 @@ pub fn client_key<'a>(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct TrustedProxiesDetailArgs {}
 
+#[derive::snake_aliases]
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct TrustedProxiesUpdateArgs {
     /// Comma-separated proxy addresses or CIDR ranges whose
     /// `X-Forwarded-For` is believed. Empty trusts no proxy.
     #[arg(long)]
     pub value: String,
+    /// Required when any entry lies outside private, loopback or link-local
+    /// space. Recorded in the audit log.
+    #[arg(long)]
+    #[serde(default)]
+    pub allow_public: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -211,12 +262,14 @@ async fn auth_trusted_proxies_detail(
 }
 
 /// [MUTATES STATE] Replace the proxies whose `X-Forwarded-For` the web
-/// sign-in routes believe. Every entry must be an IP address or CIDR range,
-/// or nothing is changed.
+/// sign-in routes believe. Every entry must be an IP address or CIDR range
+/// no wider than /8 (IPv4) or /32 (IPv6), and public addresses need
+/// `allow_public`, or nothing is changed.
 #[orca_tool(
     domain = "auth.trusted_proxies",
     verb = "update",
     role = "admin",
+    risk = "high",
     execute_gated = true,
     data_mutation = false
 )]
@@ -224,13 +277,16 @@ async fn auth_trusted_proxies_update(
     args: TrustedProxiesUpdateArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TrustedProxiesReport> {
-    TrustedProxies::parse(&args.value)?;
+    let parsed = TrustedProxies::parse(&args.value)?;
+    if parsed.covers_public_space() && !args.allow_public {
+        bail!("an entry covers public address space; pass allow_public to trust it");
+    }
     let value = normalized(&args.value);
     let conn = db::open_default()?;
     let old = db::settings::get(&conn, TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
     db::settings::set(&conn, TRUSTED_PROXIES_SETTING, &value)?;
     let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
-    tracing::info!(target: "audit", caller = %caller, old = %old, new = %value, "trusted proxies update");
+    tracing::info!(target: "audit", caller = %caller, old = %old, new = %value, allow_public = args.allow_public, "trusted proxies update");
     Ok(TrustedProxiesReport { value })
 }
 
@@ -256,8 +312,55 @@ mod tests {
             "2001:db8::/129",
             "10.0.0.0/x",
             "10.0.0.1:80",
+            "0.0.0.0/0",
+            "10.0.0.0/7",
+            "::/0",
+            "2001:db8::/31",
+            "::ffff:0:0/96",
+            "::ffff:10.0.0.0/100",
+            "::ffff:0:0/95",
+            "::ffff:0:0/0",
         ] {
             assert!(TrustedProxies::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_mapped_range_shorter_than_96_names_the_rule() {
+        let err = TrustedProxies::parse("::ffff:0:0/80")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("shorter than /96"), "{err}");
+    }
+
+    #[test]
+    fn public_space_is_detected() {
+        for private in [
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.1.0/24",
+            "127.0.0.1",
+            "100.64.0.0/10",
+            "fd00:1::/32",
+            "fe80::/64",
+            "::1",
+            "::ffff:192.168.0.1",
+        ] {
+            assert!(!proxies(private).covers_public_space(), "{private}");
+        }
+        for public in [
+            "8.0.0.0/8",
+            "172.0.0.0/8",
+            "203.0.113.9",
+            "2001:db8::/32",
+            "fc00::/6",
+        ] {
+            assert!(
+                TrustedProxies::parse(public)
+                    .map(|t| t.covers_public_space())
+                    .unwrap_or(true),
+                "{public}"
+            );
         }
     }
 

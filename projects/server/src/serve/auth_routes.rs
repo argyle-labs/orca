@@ -250,21 +250,15 @@ fn client_key(conn: &db::Conn, peer: &SocketAddr, headers: &HeaderMap) -> String
     )
 }
 
-fn invite_throttled(key: &str) -> Option<Response> {
-    match auth::throttle::invite_check(key) {
+/// Count a failed invite lookup. `Some(429)` once this client or the whole
+/// server is over its limit. Never called for a token that resolved.
+fn invite_failure(key: &str) -> Option<Response> {
+    match auth::throttle::invite_failure(key) {
         auth::throttle::CheckOutcome::Throttled { retry_after_secs } => {
             Some(throttled_response(retry_after_secs))
         }
         auth::throttle::CheckOutcome::Allowed => None,
     }
-}
-
-/// Count a failed invite lookup. `Some(429)` once failures across every
-/// client hit the global cap; asked only after the token failed, so a valid
-/// invite is never caught by it.
-fn record_invite_failure(key: &str) -> Option<Response> {
-    auth::throttle::invite_record_failure(key);
-    auth::throttle::invite_global_exhausted().then(|| throttled_response(15 * 60))
 }
 
 fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
@@ -295,9 +289,6 @@ pub async fn invite_status(
         Err(e) => return internal("auth.invite.status", e),
     };
     let key = client_key(&conn, &peer, &headers);
-    if let Some(resp) = invite_throttled(&key) {
-        return resp;
-    }
     let inviter = match auth::invites::redeemable_inviter(
         &conn,
         &req.invite,
@@ -307,7 +298,7 @@ pub async fn invite_status(
         Err(e) => return internal("auth.invite.status", e),
     };
     if inviter.is_none()
-        && let Some(resp) = record_invite_failure(&key)
+        && let Some(resp) = invite_failure(&key)
     {
         return resp;
     }
@@ -427,20 +418,16 @@ async fn signup_with_invite(
         Err(e) => return internal("auth.invite.redeem", e),
     };
     let key = client_key(&conn, &peer, headers);
-    if let Some(resp) = invite_throttled(&key) {
-        return resp;
-    }
     let now_ms = utils::time::now_millis_since_epoch();
     let redeemed = match auth::invites::redeem(&mut conn, invite, username, now_ms) {
         Ok(r) => r,
         Err(auth::invites::RedeemError::Invalid) => {
             tracing::warn!(target: "audit", client = %key, "invite sign-up refused");
-            return record_invite_failure(&key)
+            return invite_failure(&key)
                 .unwrap_or_else(|| err(StatusCode::FORBIDDEN, INVITE_REFUSED));
         }
         Err(auth::invites::RedeemError::UsernameTaken) => {
-            return record_invite_failure(&key)
-                .unwrap_or_else(|| err(StatusCode::CONFLICT, "username already taken"));
+            return err(StatusCode::CONFLICT, "username already taken");
         }
         Err(auth::invites::RedeemError::InvalidUsername) => {
             return err(
