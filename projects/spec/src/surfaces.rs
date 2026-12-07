@@ -745,7 +745,7 @@ mod tests {
             "tool": "p.t",
             "method": method,
             "path": "/",
-            "policy": {"role": role, "data_mutation": data_mutation}
+            "policy": {"role": role, "data_mutation": data_mutation, "execute_gated": false, "local_only": false}
         }))
         .unwrap()
     }
@@ -770,7 +770,7 @@ mod tests {
                         "method": "GET",
                         "path": "/items/{id}",
                         "params": [{"name": "id", "in": "path", "schema": {"type": "integer"}}],
-                        "policy": {"role": "read"}
+                        "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
                     },
                     {
                         "tool": format!("{plugin}.create"),
@@ -780,7 +780,7 @@ mod tests {
                             {"name": "name", "in": "body", "required": true},
                             {"name": "password", "in": "body"}
                         ],
-                        "policy": {"role": "read", "data_mutation": true}
+                        "policy": {"role": "read", "data_mutation": true, "execute_gated": false, "local_only": false}
                     }
                 ]
             })

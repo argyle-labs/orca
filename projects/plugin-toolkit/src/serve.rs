@@ -786,7 +786,7 @@ mod tests {
             version: "0.0.0".into(),
             prefixes: vec!["test.".into()],
             backends_json: "[]".into(),
-            schema_json: r#"{"namespace":"","tables":[]}"#.into(),
+            schema_json: crate::backend_def::EMPTY_SCHEMAS.into(),
             backend_dispatch: None,
             api_surfaces: Vec::new(),
         }
@@ -1007,7 +1007,7 @@ mod tests {
         let _ = read_frame(&mut orca).unwrap().unwrap(); // Hello
         let offered: Vec<String> = required_caps()
             .into_iter()
-            .filter(|c| c != crate::abi::HTTP_PIN)
+            .filter(|c| c != crate::abi::TOOL_CALL)
             .collect();
         write_frame(
             &mut orca,
@@ -1021,7 +1021,7 @@ mod tests {
         let missing = err
             .downcast_ref::<MissingCapabilities>()
             .expect("typed refusal");
-        assert_eq!(missing.missing, [crate::abi::HTTP_PIN]);
+        assert_eq!(missing.missing, [crate::abi::TOOL_CALL]);
     }
 
     // #605: a plugin release could declare a capability no released daemon

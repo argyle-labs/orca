@@ -92,7 +92,7 @@ pub mod reqwest {
         pub(crate) headers: HeaderMap,
         pub(crate) body: Vec<u8>,
         pub(crate) max_body_bytes: Option<u64>,
-        pub(crate) follow_redirects: Option<bool>,
+        pub(crate) follow_redirects: bool,
         pub(crate) timeout: Option<::std::time::Duration>,
     }
 
@@ -181,7 +181,7 @@ pub mod reqwest {
                 },
                 body: Vec::new(),
                 max_body_bytes: None,
-                follow_redirects: None,
+                follow_redirects: true,
                 timeout: self.timeout,
                 connect_timeout: self.connect_timeout,
                 error: None,
@@ -274,7 +274,7 @@ pub mod reqwest {
         headers: HeaderMap,
         body: Vec<u8>,
         max_body_bytes: Option<u64>,
-        follow_redirects: Option<bool>,
+        follow_redirects: bool,
         timeout: Option<::std::time::Duration>,
         connect_timeout: Option<::std::time::Duration>,
         error: Option<String>,
@@ -324,7 +324,7 @@ pub mod reqwest {
             self
         }
         pub fn follow_redirects(mut self, on: bool) -> Self {
-            self.follow_redirects = Some(on);
+            self.follow_redirects = on;
             self
         }
         /// Set a form-urlencoded body (progenitor's `RequestBuilderExt::form`).
@@ -973,11 +973,8 @@ mod tests {
             .follow_redirects(false)
             .build()
             .unwrap();
-        assert_eq!(req.follow_redirects, Some(false));
-        assert_eq!(
-            client.get("http://x/").build().unwrap().follow_redirects,
-            None
-        );
+        assert!(!req.follow_redirects);
+        assert!(client.get("http://x/").build().unwrap().follow_redirects);
     }
 
     #[test]

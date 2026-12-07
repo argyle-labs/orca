@@ -15,6 +15,51 @@ static SECOND_FACTOR: OnceLock<HashSet<&'static str>> = OnceLock::new();
 /// tables are link-time and frozen; plugins come and go at runtime.
 static PLUGIN_TOOLS: RwLock<Option<HashMap<String, PluginToolPolicy>>> = RwLock::new(None);
 
+/// A role a tool may require, as `#[orca_tool(role = ...)]` declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ToolRole {
+    Any,
+    Read,
+    Admin,
+    SuperAdmin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownToolRole(pub String);
+
+impl std::fmt::Display for UnknownToolRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown tool role '{}'", self.0)
+    }
+}
+
+impl std::error::Error for UnknownToolRole {}
+
+impl ToolRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ToolRole::Any => "any",
+            ToolRole::Read => "read",
+            ToolRole::Admin => "admin",
+            ToolRole::SuperAdmin => "super-admin",
+        }
+    }
+}
+
+impl std::str::FromStr for ToolRole {
+    type Err = UnknownToolRole;
+
+    fn from_str(role: &str) -> Result<Self, Self::Err> {
+        match role {
+            "any" => Ok(ToolRole::Any),
+            "read" => Ok(ToolRole::Read),
+            "admin" => Ok(ToolRole::Admin),
+            "super-admin" => Ok(ToolRole::SuperAdmin),
+            _ => Err(UnknownToolRole(role.to_string())),
+        }
+    }
+}
+
 /// Authorization policy a plugin declared for one of its tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PluginToolPolicy {
@@ -31,22 +76,14 @@ pub struct PluginToolPolicy {
 }
 
 impl PluginToolPolicy {
-    /// Policy from a plugin manifest entry. An unrecognized role fails closed
-    /// to `"admin"`: the mesh gate ranks unknown roles lowest, so passing one
-    /// through would open the tool instead.
-    pub fn from_manifest(role: &str, execute_gated: bool, data_mutation: bool) -> Self {
-        let role = match role {
-            "any" => "any",
-            "read" => "read",
-            _ => "admin",
-        };
+    pub fn from_manifest(role: ToolRole, execute_gated: bool, data_mutation: bool) -> Self {
         Self {
-            role,
+            role: role.as_str(),
             execute_gated,
             dry_run_aware: false,
             data_mutation,
             local_only: false,
-            read_unconfirmed: role == "any" && !execute_gated && data_mutation,
+            read_unconfirmed: role == ToolRole::Any && !execute_gated && data_mutation,
             tool_callable: false,
             remote_admin: false,
         }
@@ -70,7 +107,9 @@ impl PluginToolPolicy {
     pub fn dry_run_aware(mut self, dry_run_aware: bool) -> Self {
         self.dry_run_aware = dry_run_aware;
         if dry_run_aware {
-            self.role = "admin";
+            if matches!(self.role, "any" | "read") {
+                self.role = ToolRole::Admin.as_str();
+            }
             self.read_unconfirmed = false;
         }
         self
@@ -283,11 +322,11 @@ mod tests {
 
     #[test]
     fn an_ungated_any_tool_that_mutates_is_unconfirmed() {
-        let p = |eg, dm| PluginToolPolicy::from_manifest("any", eg, dm);
+        let p = |eg, dm| PluginToolPolicy::from_manifest(ToolRole::Any, eg, dm);
         assert!(p(false, true).read_unconfirmed);
         assert!(!p(false, false).read_unconfirmed);
         assert!(!p(true, true).read_unconfirmed);
-        assert!(!PluginToolPolicy::from_manifest("admin", false, true).read_unconfirmed);
+        assert!(!PluginToolPolicy::from_manifest(ToolRole::Admin, false, true).read_unconfirmed);
     }
 
     #[test]
@@ -408,19 +447,40 @@ mod tests {
     }
 
     #[test]
-    fn plugin_policy_maps_manifest_roles_and_fails_closed() {
-        let p = |r| PluginToolPolicy::from_manifest(r, false, false).role;
-        assert_eq!(p(""), "admin");
-        assert_eq!(p("any"), "any");
-        assert_eq!(p("read"), "read");
-        assert_eq!(p("admin"), "admin");
-        assert_eq!(p("wizard"), "admin");
+    fn tool_roles_parse_exactly_and_unknown_roles_are_refused() {
+        for role in ["any", "read", "admin", "super-admin"] {
+            let parsed: ToolRole = role.parse().unwrap();
+            assert_eq!(parsed.as_str(), role);
+            assert_eq!(
+                PluginToolPolicy::from_manifest(parsed, false, false).role,
+                role
+            );
+        }
+        for bad in ["", "wizard", "Admin", "read-only", "user"] {
+            assert_eq!(
+                bad.parse::<ToolRole>(),
+                Err(UnknownToolRole(bad.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn dry_run_aware_raises_low_roles_and_keeps_super_admin() {
+        let p = |r| {
+            PluginToolPolicy::from_manifest(r, false, false)
+                .dry_run_aware(true)
+                .role
+        };
+        assert_eq!(p(ToolRole::Any), "admin");
+        assert_eq!(p(ToolRole::Read), "admin");
+        assert_eq!(p(ToolRole::Admin), "admin");
+        assert_eq!(p(ToolRole::SuperAdmin), "super-admin");
     }
 
     #[test]
     fn plugin_local_only_is_installed_and_removed() {
         let name = "tool_roles_test_plugin.engine_update";
-        let policy = PluginToolPolicy::from_manifest("admin", false, false);
+        let policy = PluginToolPolicy::from_manifest(ToolRole::Admin, false, false);
         assert!(!policy.local_only);
         assert!(!policy.local_only(false).local_only);
         install_plugin_tools([(name.to_string(), policy.local_only(true))]);
@@ -437,7 +497,7 @@ mod tests {
         assert_eq!(required_role(name), "any");
         install_plugin_tools([(
             name.to_string(),
-            PluginToolPolicy::from_manifest("admin", true, true),
+            PluginToolPolicy::from_manifest(ToolRole::Admin, true, true),
         )]);
         assert_eq!(required_role(name), "admin");
         assert!(is_data_mutation(name));
@@ -449,16 +509,15 @@ mod tests {
     }
 
     #[test]
-    fn unrecognized_plugin_role_is_admin_only() {
-        let name = "tool_roles_test_plugin.no_role";
+    fn super_admin_plugin_tool_refuses_admin() {
+        let name = "tool_roles_test_plugin.root";
         install_plugin_tools([(
             name.to_string(),
-            PluginToolPolicy::from_manifest("wizard", false, false),
+            PluginToolPolicy::from_manifest(ToolRole::SuperAdmin, false, false),
         )]);
-        assert_eq!(required_role(name), "admin");
-        assert!(!authorize("member", false, required_role(name), false));
-        assert!(!authorize("read", false, required_role(name), false));
-        assert!(authorize("admin", false, required_role(name), false));
+        assert_eq!(required_role(name), "super-admin");
+        assert!(!authorize("admin", false, required_role(name), false));
+        assert!(authorize("super-admin", false, required_role(name), false));
         remove_plugin_tools([name]);
     }
 
@@ -467,7 +526,7 @@ mod tests {
         let name = "tool_roles_test_plugin.read_role";
         install_plugin_tools([(
             name.to_string(),
-            PluginToolPolicy::from_manifest("read", false, false),
+            PluginToolPolicy::from_manifest(ToolRole::Read, false, false),
         )]);
         assert!(authorize("read", false, required_role(name), false));
         assert!(authorize("member", false, required_role(name), false));

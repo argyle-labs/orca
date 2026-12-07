@@ -217,7 +217,7 @@ mod tests {
             timeout_ms: None,
             insecure: false,
             max_body_bytes: None,
-            follow_redirects: None,
+            follow_redirects: true,
             connect_timeout_ms: None,
             retry: None,
             pin_sha256: None,
@@ -250,7 +250,7 @@ mod tests {
     fn pin_and_no_follow_go_to_core_unconditionally() {
         let req = HttpRequest {
             pin_sha256: Some("ab".repeat(32)),
-            follow_redirects: Some(false),
+            follow_redirects: false,
             ..post(b"")
         };
         let out = with_cap_sink(

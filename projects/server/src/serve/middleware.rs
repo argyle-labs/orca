@@ -2237,7 +2237,11 @@ mod tests {
         let tool = "check_tool_role_plugin_test.adopt";
         dispatch::tool_roles::install_plugin_tools([(
             tool.to_string(),
-            dispatch::tool_roles::PluginToolPolicy::from_manifest("admin", true, false),
+            dispatch::tool_roles::PluginToolPolicy::from_manifest(
+                dispatch::tool_roles::ToolRole::Admin,
+                true,
+                false,
+            ),
         )]);
         let path = format!("{TOOLS_PREFIX}{tool}");
         for role in ["viewer", "member", "read"] {

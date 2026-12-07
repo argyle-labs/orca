@@ -34,7 +34,7 @@ pub struct Request {
     timeout_ms: Option<u64>,
     max_body_bytes: Option<u64>,
     insecure: bool,
-    follow_redirects: Option<bool>,
+    follow_redirects: bool,
 }
 
 impl Request {
@@ -48,7 +48,7 @@ impl Request {
             timeout_ms: None,
             max_body_bytes: None,
             insecure: false,
-            follow_redirects: None,
+            follow_redirects: true,
         }
     }
 
@@ -84,7 +84,7 @@ impl Request {
     }
 
     pub fn follow_redirects(mut self, on: bool) -> Self {
-        self.follow_redirects = Some(on);
+        self.follow_redirects = on;
         self
     }
 
@@ -462,11 +462,11 @@ mod tests {
         assert!(w.body.is_empty());
         assert_eq!(w.timeout_ms, None);
         assert!(!w.insecure);
-        assert_eq!(w.follow_redirects, None);
+        assert!(w.follow_redirects);
         let w = Request::new("POST", "http://h/")
             .follow_redirects(false)
             .to_wire();
-        assert_eq!(w.follow_redirects, Some(false));
+        assert!(!w.follow_redirects);
     }
 
     #[test]

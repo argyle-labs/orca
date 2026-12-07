@@ -64,8 +64,8 @@ a typed `IncompatibleProtocol` naming both versions.
 - There is no cross-version compatibility: every plugin is rebuilt on the
   toolkit that matches the daemon.
 - The daemon's `Welcome` must offer every capability in
-  `plugin_toolkit::abi::REQUIRED_CAPABILITIES`; a plugin refuses to start
-  otherwise.
+  `plugin_toolkit::abi::REQUIRED_CAPABILITIES` (`lxc.exec`, `lxc.push`,
+  `privileged.apply`, `tool.call`); a plugin refuses to start otherwise.
 - The plugin also reports its own `version` (semver) and `plugin` name in
   `Hello` for the catalog/diagnostics; those are informational, not gates.
 

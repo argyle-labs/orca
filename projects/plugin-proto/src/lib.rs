@@ -550,6 +550,28 @@ mod tests {
     }
 
     #[test]
+    fn hello_with_a_tool_missing_a_policy_field_is_refused() {
+        for field in ["execute_gated", "data_mutation"] {
+            let mut tool = serde_json::to_value(tool_def()).unwrap();
+            tool.as_object_mut().unwrap().remove(field);
+            let mut hello = serde_json::to_value(Frame::Hello {
+                protocol: PROTOCOL_VERSION.into(),
+                plugin: "p".into(),
+                version: "1".into(),
+                manifest: vec![],
+                backends: vec![],
+                schema: Value::Null,
+                api_surfaces: vec![],
+                inventory_count: 1,
+            })
+            .unwrap();
+            hello["manifest"] = json!([tool]);
+            let err = serde_json::from_value::<Frame>(hello).unwrap_err();
+            assert!(err.to_string().contains(field), "{field}: {err}");
+        }
+    }
+
+    #[test]
     fn clean_eof_is_none() {
         let mut empty = std::io::Cursor::new(Vec::<u8>::new());
         assert!(read_frame(&mut empty).unwrap().is_none());

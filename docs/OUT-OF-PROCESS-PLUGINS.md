@@ -81,12 +81,14 @@ of the daemon's build or libc.
 
 ### Roles and the caller
 
-Each manifest entry carries the tool's `role` (`any`/`read`/`admin`),
-`execute_gated`, `risk`, `dry_run_aware`, `data_mutation`, `local_only`,
-`reaches`, `tool_calls`, `tool_callable` and `remote_admin`, as `#[orca_tool]`
-declared them; all are required. The daemon installs these into
+Each manifest entry carries the tool's `role` (`any`/`read`/`admin`/
+`super-admin`), `execute_gated`, `risk`, `dry_run_aware`, `data_mutation`,
+`local_only`, `reaches`, `tool_calls`, `tool_callable` and `remote_admin`, as
+`#[orca_tool]` declared them; all are required. The daemon installs these into
 `dispatch::tool_roles` at load, so REST, MCP and `mesh/exec` gate plugin tools
-exactly like core ones.
+exactly like core ones. The daemon refuses a plugin with a tool whose role is
+any other string, or a role-`any` tool that opts out of the execute gate while
+its verb is not read-shaped.
 
 Unit-surface ops (`<kind>.<action>` from a plugin's unit provider) declare no
 role. They follow the `#[orca_tool]` default: `list`/`detail` are `any`, and

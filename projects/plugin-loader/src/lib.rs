@@ -75,6 +75,7 @@ struct LoadedPlugin {
     /// can re-register them.
     backend_defs: Vec<BackendDef>,
     surfaces: Vec<openapi::surface::ApiSurface>,
+    tool_policies: Vec<(String, dispatch::tool_roles::PluginToolPolicy)>,
     surface_policies: Vec<(String, dispatch::tool_roles::PluginToolPolicy)>,
 }
 
@@ -1173,6 +1174,7 @@ fn spawn_plugin_with(
     check_reaches(&software, &tools, &surfaces)?;
     check_tool_calls(&software, &tools, &backend_defs)?;
     check_remote_admin(&software, &tools)?;
+    let tool_policies = tool_policies(&software, &tools)?;
     let tool_calls = declared_tool_calls(&tools, &backend_defs);
     if let Some(pins) = pins {
         check_tool_call_pins(&software, &tool_calls, pins)?;
@@ -1231,6 +1233,7 @@ fn spawn_plugin_with(
             domain_backends: registered,
             backend_defs,
             surfaces,
+            tool_policies,
             surface_policies,
         },
     );
@@ -1508,42 +1511,48 @@ fn check_remote_admin(software: &str, tools: &HashMap<String, ToolDef>) -> Resul
     Ok(())
 }
 
-/// Install each tool's declared role into [`dispatch::tool_roles`], so REST,
-/// MCP and mesh gate plugin tools exactly like core ones.
-fn install_tool_policies(software: &str, tools: &HashMap<String, ToolDef>) {
-    let mut ungated_writes: Vec<&str> = tools
-        .values()
-        .filter(|d| d.role == "any" && !d.execute_gated && !verb_shape::is_read_shaped(&d.name))
-        .map(|d| d.name.as_str())
-        .collect();
-    if !ungated_writes.is_empty() {
-        ungated_writes.sort_unstable();
-        tracing::warn!(
-            plugin = %software,
-            tools = ?ungated_writes,
-            "plugin manifest opts these role-any tools out of the execute gate although \
-             their names are not read-shaped"
-        );
-    }
-    dispatch::tool_roles::install_plugin_tools(tools.values().map(|d| {
-        (
-            d.name.clone(),
-            dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                &d.role,
+/// The [`dispatch::tool_roles`] policy for each declared tool, so REST, MCP and
+/// mesh gate plugin tools exactly like core ones. Refuses an unknown role, and
+/// a role-`any` tool outside the execute gate whose verb is not read-shaped.
+fn tool_policies(
+    software: &str,
+    tools: &HashMap<String, ToolDef>,
+) -> Result<Vec<(String, dispatch::tool_roles::PluginToolPolicy)>> {
+    let mut defs: Vec<&ToolDef> = tools.values().collect();
+    defs.sort_by(|a, b| a.name.cmp(&b.name));
+    defs.into_iter()
+        .map(|d| {
+            let role: dispatch::tool_roles::ToolRole = d
+                .role
+                .parse()
+                .with_context(|| format!("plugin '{software}' tool '{}'", d.name))?;
+            if role == dispatch::tool_roles::ToolRole::Any
+                && !d.execute_gated
+                && !verb_shape::is_read_shaped(&d.name)
+            {
+                bail!(
+                    "plugin '{software}' tool '{}' has role 'any' and opts out of the execute \
+                     gate, but its verb is not read-shaped",
+                    d.name
+                );
+            }
+            let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
+                role,
                 d.execute_gated,
                 d.data_mutation,
             )
             .local_only(d.local_only)
             .tool_callable(d.tool_callable)
             .remote_admin(d.remote_admin)
-            .dry_run_aware(d.dry_run_aware),
-        )
-    }));
+            .dry_run_aware(d.dry_run_aware);
+            Ok((d.name.clone(), policy))
+        })
+        .collect()
 }
 
 /// Mirror a plugin's declared tools into `orca.db`'s `plugin_tools` table —
 /// the only source `core_tool_catalog()` reads to bridge plugin tools into
-/// the MCP surface. `install_tool_policies` wires role/authz for CLI/REST/
+/// the MCP surface. `tool_policies` wires role/authz for CLI/REST/
 /// direct dispatch; this wires MCP visibility. An empty `tools` map clears
 /// the plugin's rows (used on unload). Best-effort: a DB failure here must
 /// not block the plugin from loading, since authz already went through.
@@ -1736,7 +1745,7 @@ fn attach_checked(
 }
 
 fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
-    install_tool_policies(&plugin.software, &plugin.tools);
+    dispatch::tool_roles::install_plugin_tools(plugin.tool_policies.iter().cloned());
     sync_tool_catalog(&plugin.software, &plugin.tools);
     dispatch::tool_roles::install_plugin_tools(plugin.surface_policies.iter().cloned());
     let idx = reg.plugins.len();
@@ -1993,13 +2002,13 @@ mod surface_tests {
                     "tool": format!("{plugin}.get"),
                     "method": "GET",
                     "path": "/x",
-                    "policy": {"role": "read"}
+                    "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
                 },
                 {
                     "tool": format!("{plugin}.make"),
                     "method": "POST",
                     "path": "/x",
-                    "policy": {"role": "read", "data_mutation": true, "local_only": true}
+                    "policy": {"role": "read", "data_mutation": true, "local_only": true, "execute_gated": false}
                 }
             ]
         })
@@ -2202,21 +2211,21 @@ mod surface_tests {
                         "tool": "bkv.make",
                         "method": "POST",
                         "path": "/x",
-                        "policy": {"role": "admin"},
+                        "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false},
                         "internal": true
                     },
                     {
                         "tool": "bkv.peek",
                         "method": "GET",
                         "path": "/x",
-                        "policy": {"role": "read"},
+                        "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false},
                         "internal": true
                     },
                     {
                         "tool": "bkv.admin_peek",
                         "method": "GET",
                         "path": "/y",
-                        "policy": {"role": "admin"},
+                        "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false},
                         "internal": true
                     }
                 ]
@@ -2364,11 +2373,66 @@ mod extra_domain_tests {
     static REGISTERED: AtomicUsize = AtomicUsize::new(0);
     static DEREGISTERED: AtomicUsize = AtomicUsize::new(0);
 
+    fn policies_for(def: ToolDef) -> Result<Vec<(String, dispatch::tool_roles::PluginToolPolicy)>> {
+        tool_policies("policyprobe", &HashMap::from([(def.name.clone(), def)]))
+    }
+
+    fn install_policy(def: ToolDef) {
+        dispatch::tool_roles::install_plugin_tools(policies_for(def).unwrap());
+    }
+
+    #[test]
+    fn an_unknown_role_is_refused_at_load_naming_tool_and_role() {
+        let err = policies_for(test_tool_def(
+            "policyprobe.get",
+            sj::json!({ "role": "wizard" }),
+        ))
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("policyprobe.get") && msg.contains("unknown tool role 'wizard'"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn a_super_admin_tool_keeps_its_role() {
+        let def = test_tool_def("policyprobe.root", sj::json!({ "role": "super-admin" }));
+        let policies = policies_for(def).unwrap();
+        assert_eq!(policies[0].1.role, "super-admin");
+    }
+
+    #[test]
+    fn an_ungated_any_tool_with_a_write_verb_is_refused_at_load() {
+        let err = policies_for(test_tool_def(
+            "policyprobe.update",
+            sj::json!({ "role": "any" }),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("policyprobe.update") && err.contains("execute gate"),
+            "{err}"
+        );
+        policies_for(test_tool_def(
+            "policyprobe.list",
+            sj::json!({ "role": "any" }),
+        ))
+        .unwrap();
+        policies_for(test_tool_def(
+            "policyprobe.update",
+            sj::json!({ "role": "any", "execute_gated": true }),
+        ))
+        .unwrap();
+    }
+
     #[test]
     fn install_tool_policies_copies_dry_run_aware_and_raises_role() {
         let name = "policyprobe.aware";
-        let def = test_tool_def(name, sj::json!({ "role": "any", "dry_run_aware": true }));
-        install_tool_policies("policyprobe", &HashMap::from([(name.to_string(), def)]));
+        install_policy(test_tool_def(
+            name,
+            sj::json!({ "role": "any", "execute_gated": true, "dry_run_aware": true }),
+        ));
         assert!(dispatch::tool_roles::plugin_dry_run_aware(name));
         assert_eq!(dispatch::tool_roles::known_role(name), Some("admin"));
         dispatch::tool_roles::remove_plugin_tools([name]);
@@ -2396,8 +2460,10 @@ mod extra_domain_tests {
     #[test]
     fn data_mutation_gates_even_a_read_shaped_any_tool() {
         let name = "policyprobe.list";
-        let def = test_tool_def(name, sj::json!({ "role": "any", "data_mutation": true }));
-        install_tool_policies("policyprobe", &HashMap::from([(name.to_string(), def)]));
+        install_policy(test_tool_def(
+            name,
+            sj::json!({ "role": "any", "data_mutation": true }),
+        ));
         assert!(dispatch::tool_roles::is_data_mutation(name));
         assert!(dispatch::tool_roles::plugin_read_unconfirmed(name));
         dispatch::tool_roles::remove_plugin_tools([name]);
@@ -3782,7 +3848,10 @@ mod loader_tests {
         let url = oneshot_http_ok();
         let fetched = dispatch::dispatch(
             "loaderfakeplugin.fetch",
-            sj::json!({ "method": "GET", "url": url }),
+            crate::capability::complete_args(
+                "http.request",
+                sj::json!({ "method": "GET", "url": url }),
+            ),
             &ctx,
         )
         .await
@@ -3861,6 +3930,7 @@ mod loader_tests {
                     domain_backends: Vec::new(),
                     backend_defs: Vec::new(),
                     surfaces: Vec::new(),
+                    tool_policies: Vec::new(),
                     surface_policies: Vec::new(),
                 },
             );

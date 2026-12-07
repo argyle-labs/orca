@@ -1551,7 +1551,7 @@ mod tests {
                     "tool": "apip.make",
                     "method": "GET",
                     "path": "/x",
-                    "policy": {"role": "admin"},
+                    "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false},
                     "internal": true
                 }]
             })
@@ -1900,7 +1900,10 @@ mod tests {
                 &Frame::Cap {
                     id: 1,
                     cap: "http.stream".into(),
-                    args: json!({ "method": "GET", "url": url }),
+                    args: crate::capability::complete_args(
+                        "http.stream",
+                        json!({ "method": "GET", "url": url }),
+                    ),
                     invoke: None,
                 },
             )
@@ -2038,6 +2041,7 @@ mod tests {
                     domain_backends: Vec::new(),
                     backend_defs: Vec::new(),
                     surfaces: Vec::new(),
+                    tool_policies: Vec::new(),
                     surface_policies: Vec::new(),
                 },
             );
