@@ -15,50 +15,7 @@ static SECOND_FACTOR: OnceLock<HashSet<&'static str>> = OnceLock::new();
 /// tables are link-time and frozen; plugins come and go at runtime.
 static PLUGIN_TOOLS: RwLock<Option<HashMap<String, PluginToolPolicy>>> = RwLock::new(None);
 
-/// A role a tool may require, as `#[orca_tool(role = ...)]` declares it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ToolRole {
-    Any,
-    Read,
-    Admin,
-    SuperAdmin,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnknownToolRole(pub String);
-
-impl std::fmt::Display for UnknownToolRole {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "unknown tool role '{}'", self.0)
-    }
-}
-
-impl std::error::Error for UnknownToolRole {}
-
-impl ToolRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ToolRole::Any => "any",
-            ToolRole::Read => "read",
-            ToolRole::Admin => "admin",
-            ToolRole::SuperAdmin => "super-admin",
-        }
-    }
-}
-
-impl std::str::FromStr for ToolRole {
-    type Err = UnknownToolRole;
-
-    fn from_str(role: &str) -> Result<Self, Self::Err> {
-        match role {
-            "any" => Ok(ToolRole::Any),
-            "read" => Ok(ToolRole::Read),
-            "admin" => Ok(ToolRole::Admin),
-            "super-admin" => Ok(ToolRole::SuperAdmin),
-            _ => Err(UnknownToolRole(role.to_string())),
-        }
-    }
-}
+pub use plugin_abi::ToolRole;
 
 /// Authorization policy a plugin declared for one of its tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,19 +404,16 @@ mod tests {
     }
 
     #[test]
-    fn tool_roles_parse_exactly_and_unknown_roles_are_refused() {
-        for role in ["any", "read", "admin", "super-admin"] {
-            let parsed: ToolRole = role.parse().unwrap();
-            assert_eq!(parsed.as_str(), role);
+    fn from_manifest_keeps_each_declared_role() {
+        for role in [
+            ToolRole::Any,
+            ToolRole::Read,
+            ToolRole::Admin,
+            ToolRole::SuperAdmin,
+        ] {
             assert_eq!(
-                PluginToolPolicy::from_manifest(parsed, false, false).role,
-                role
-            );
-        }
-        for bad in ["", "wizard", "Admin", "read-only", "user"] {
-            assert_eq!(
-                bad.parse::<ToolRole>(),
-                Err(UnknownToolRole(bad.to_string()))
+                PluginToolPolicy::from_manifest(role, false, false).role,
+                role.as_str()
             );
         }
     }

@@ -50,11 +50,18 @@ pub fn manifest_for(prefix: &str) -> Result<String> {
 /// multi-app plugin — `arr` hosting `sonarr.`/`radarr.`/`prowlarr.`/`lidarr.` —
 /// exposes every app it owns through one plugin by listing all their prefixes.
 pub fn manifest_for_prefixes(prefixes: &[&str]) -> Result<String> {
-    let all: Vec<ToolDef> = sj::from_str(&crate::dispatch::tool_manifest_json())
+    let all: Vec<sj::Value> = sj::from_str(&crate::dispatch::tool_manifest_json())
         .context("parse linked tool manifest")?;
     let mine: Vec<ToolDef> = all
         .into_iter()
-        .filter(|d| prefixes.iter().any(|p| d.name.starts_with(p)))
-        .collect();
+        .filter(|d| {
+            let name = d["name"].as_str().unwrap_or_default();
+            prefixes.iter().any(|p| name.starts_with(p))
+        })
+        .map(|d| {
+            let name = d["name"].as_str().unwrap_or_default().to_string();
+            sj::from_value(d).with_context(|| format!("linked tool '{name}'"))
+        })
+        .collect::<Result<_>>()?;
     sj::to_string(&mine).context("serialize tool manifest")
 }

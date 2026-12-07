@@ -50,18 +50,15 @@ pub const MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
 /// `ToolDef` that already crosses the FFI as a string, so porting is lossless.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolDef {
-    /// Stable UUIDv7 committed in the tool's source; `None` for a tool that
-    /// declares no id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    /// Stable UUIDv7 committed in the tool's source.
+    pub id: String,
     pub name: String,
     pub description: String,
     /// JSON Schema (Draft 2020-12) for the tool's args.
     pub input_schema: Value,
     /// JSON Schema for the tool's output.
     pub output_schema: Value,
-    /// Role required to invoke the tool (`any`/`read`/`admin`).
-    pub role: String,
+    pub role: plugin_abi::ToolRole,
     /// Whether the tool executes by default and plans under `dryRun: true`.
     pub execute_gated: bool,
     /// Declared risk (`low`/`medium`/`high`).
@@ -377,12 +374,12 @@ mod tests {
 
     fn tool_def() -> ToolDef {
         ToolDef {
-            id: Some("019a5c1e-7b3a-7c4d-8e2f-0123456789ab".into()),
+            id: "019a5c1e-7b3a-7c4d-8e2f-0123456789ab".into(),
             name: "proxmox.get_facts".into(),
             description: "host facts".into(),
             input_schema: json!({"type": "object"}),
             output_schema: json!({"type": "object"}),
-            role: "admin".into(),
+            role: plugin_abi::ToolRole::Admin,
             execute_gated: true,
             risk: "medium".into(),
             dry_run_aware: false,
@@ -396,14 +393,11 @@ mod tests {
     }
 
     #[test]
-    fn tool_def_without_id_omits_id_when_serialized() {
-        let def = ToolDef {
-            id: None,
-            ..tool_def()
-        };
-        let body = serde_json::to_value(&def).unwrap();
-        assert!(body.get("id").is_none(), "{body}");
-        assert_eq!(serde_json::from_value::<ToolDef>(body).unwrap(), def);
+    fn tool_def_without_id_is_refused() {
+        let mut body = serde_json::to_value(tool_def()).unwrap();
+        body.as_object_mut().unwrap().remove("id");
+        let err = serde_json::from_value::<ToolDef>(body).unwrap_err();
+        assert!(err.to_string().contains("id"), "{err}");
     }
 
     #[test]
@@ -547,6 +541,26 @@ mod tests {
         let frame = br#"{"kind":"hello","protocol":"2.0","plugin":"p","version":"1","manifest":[],"backends":[],"api_surfaces":[],"inventory_count":0}"#;
         let err = serde_json::from_slice::<Frame>(frame).unwrap_err();
         assert!(err.to_string().contains("schema"), "{err}");
+    }
+
+    #[test]
+    fn hello_with_an_unknown_tool_role_is_refused() {
+        let mut tool = serde_json::to_value(tool_def()).unwrap();
+        tool["role"] = json!("user");
+        let mut hello = serde_json::to_value(Frame::Hello {
+            protocol: PROTOCOL_VERSION.into(),
+            plugin: "p".into(),
+            version: "1".into(),
+            manifest: vec![],
+            backends: vec![],
+            schema: Value::Null,
+            api_surfaces: vec![],
+            inventory_count: 1,
+        })
+        .unwrap();
+        hello["manifest"] = json!([tool]);
+        let err = serde_json::from_value::<Frame>(hello).unwrap_err();
+        assert!(err.to_string().contains("unknown variant `user`"), "{err}");
     }
 
     #[test]

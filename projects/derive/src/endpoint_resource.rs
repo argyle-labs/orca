@@ -512,6 +512,19 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
 
     // Doc strings
     let plugin_str_lit = LitStr::new(&plugin_str, Span::call_site());
+    let tool_id = |verb: &str| {
+        LitStr::new(
+            &crate::derived_tool_id(&format!("{plugin_str}.{verb}")),
+            Span::call_site(),
+        )
+    };
+    let (list_id, detail_id, create_id, update_id, delete_id) = (
+        tool_id("list"),
+        tool_id("detail"),
+        tool_id("create"),
+        tool_id("update"),
+        tool_id("delete"),
+    );
     let list_doc = LitStr::new(
         &format!("List registered {plugin_str} endpoints."),
         Span::call_site(),
@@ -1180,7 +1193,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             }
 
             #[doc = #list_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "list")]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "list", id = #list_id)]
             async fn #list_fn(args: #list_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#list_output> {
                 let mut endpoints: ::std::vec::Vec<#entry_ident> = endpoint_db::list()?
                     .into_iter()
@@ -1221,7 +1234,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             pub struct #detail_output { pub endpoint: #entry_ident }
 
             #[doc = #detail_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "detail")]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "detail", id = #detail_id)]
             async fn #detail_fn(args: #detail_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#detail_output> {
                 let row = endpoint_db::get(&args.name)?
                     .ok_or_else(|| #crate_path::runtime::missing_row_error(#plugin_str_lit, &args.name))?;
@@ -1267,7 +1280,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             pub struct #create_output { pub endpoint: #entry_ident }
 
             #[doc = #create_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "create")]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "create", id = #create_id)]
             async fn #create_fn(args: #create_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#create_output> {
                 #create_validate
                 let row = #row_ident {
@@ -1322,7 +1335,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             }
 
             #[doc = #update_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "update")]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "update", id = #update_id)]
             async fn #update_fn(args: #update_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#update_output> {
                 #create_validate
                 let mut row = endpoint_db::get(&args.name)?
@@ -1373,7 +1386,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             pub struct #delete_output { pub name: ::std::string::String, pub changed: bool }
 
             #[doc = #delete_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "delete")]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "delete", id = #delete_id)]
             async fn #delete_fn(args: #delete_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#delete_output> {
                 let changed = endpoint_db::remove(&args.name)?;
                 Ok(#delete_output { name: args.name, changed })

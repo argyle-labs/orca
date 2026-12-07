@@ -449,7 +449,10 @@ fn is_executable_plugin(path: &std::path::Path) -> bool {
 /// operator sees the migration error and can fix the declaration). A plugin that
 /// declares nothing is a clean no-op.
 fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
-    if report.declared_schema.tables.is_empty() {
+    let Some(schema) = &report.declared_schema else {
+        return;
+    };
+    if schema.tables.is_empty() {
         return;
     }
     let conn = match db::open_default() {
@@ -460,10 +463,10 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
             return;
         }
     };
-    match db::plugin_tables::apply_decl(&conn, &report.software, &report.declared_schema) {
+    match db::plugin_tables::apply_decl(&conn, &report.software, schema) {
         Ok(reports) => tracing::info!(
             plugin = %report.software,
-            namespace = %report.declared_schema.namespace,
+            namespace = %schema.namespace,
             tables = reports.len(),
             "applied plugin-declared SQL schema"
         ),
@@ -476,12 +479,7 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
             return;
         }
     }
-    match secrets::plugin_columns::migrate_secret_columns(
-        &conn,
-        &report.software,
-        &report.declared_schema,
-        false,
-    ) {
+    match secrets::plugin_columns::migrate_secret_columns(&conn, &report.software, schema, false) {
         Ok(m) if m.moved + m.already_stored + m.skipped > 0 => tracing::info!(
             plugin = %report.software,
             moved = m.moved,
@@ -927,7 +925,7 @@ pub struct PluginInvokeOutput {
 async fn plugin_invoke(args: PluginInvokeArgs, ctx: &ToolCtx) -> Result<PluginInvokeOutput> {
     let owned = plugin_loader::loaded_tool_defs()
         .iter()
-        .any(|d| d.name == args.tool);
+        .any(|d| d["name"] == args.tool.as_str());
     if !owned {
         bail!(
             "no loaded plugin owns verb '{}' — run `plugin.list`/`plugin.detail` (optionally with `peer`) to see available verbs",
@@ -3721,7 +3719,7 @@ mod tests {
 
     fn report_with_schema(
         software: &str,
-        schema: plugin_toolkit::abi::SchemaDecl,
+        schema: Option<plugin_toolkit::abi::SchemaDecl>,
     ) -> plugin_loader::LoadReport {
         plugin_loader::LoadReport {
             software: software.to_string(),
@@ -3760,7 +3758,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let _ctx = guard_ctx(&tmp);
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
-            let report = report_with_schema("covns", one_table_schema("covns", "widgets"));
+            let report = report_with_schema("covns", Some(one_table_schema("covns", "widgets")));
             apply_plugin_schema(&report);
 
             let conn = db::open_default().expect("open pinned db");
@@ -3792,7 +3790,7 @@ mod tests {
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
             apply_plugin_schema(&report_with_schema(
                 "covns",
-                one_table_schema("victim", "widgets"),
+                Some(one_table_schema("victim", "widgets")),
             ));
 
             let conn = db::open_default().expect("open pinned db");
@@ -3822,7 +3820,7 @@ mod tests {
 
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
             // Default SchemaDecl has an empty tables vec → early return before any db.
-            apply_plugin_schema(&report_with_schema("covempty", Default::default()));
+            apply_plugin_schema(&report_with_schema("covempty", None));
 
             let conn = db::open_default().expect("open pinned db");
             let plugin_tables: i64 = conn

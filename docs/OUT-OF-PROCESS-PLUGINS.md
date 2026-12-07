@@ -81,14 +81,19 @@ of the daemon's build or libc.
 
 ### Roles and the caller
 
-Each manifest entry carries the tool's `role` (`any`/`read`/`admin`/
-`super-admin`), `execute_gated`, `risk`, `dry_run_aware`, `data_mutation`,
-`local_only`, `reaches`, `tool_calls`, `tool_callable` and `remote_admin`, as
-`#[orca_tool]` declared them; all are required. The daemon installs these into
-`dispatch::tool_roles` at load, so REST, MCP and `mesh/exec` gate plugin tools
-exactly like core ones. The daemon refuses a plugin with a tool whose role is
-any other string, or a role-`any` tool that opts out of the execute gate while
-its verb is not read-shaped.
+Each manifest entry carries the tool's `id` (its committed UUIDv7), `role`
+(`any`/`read`/`admin`/`super-admin`), `execute_gated`, `risk`,
+`dry_run_aware`, `data_mutation`, `local_only`, `reaches`, `tool_calls`,
+`tool_callable` and `remote_admin`, as `#[orca_tool]` declared them; all are
+required. The daemon installs these into `dispatch::tool_roles` at load, so
+REST, MCP and `mesh/exec` gate plugin tools exactly like core ones. A `Hello`
+whose tool names any other role fails to decode. The daemon refuses a role-`any`
+tool that opts out of the execute gate when it declares a data mutation or its
+verb is not read-shaped.
+
+Api-surface ops declare `policy.role` as `read`, `admin` or `super-admin`; a
+surface naming any other role, including `any`, is refused with the op named.
+Tools the daemon derives from surface ops carry no manifest id.
 
 Unit-surface ops (`<kind>.<action>` from a plugin's unit provider) declare no
 role. They follow the `#[orca_tool]` default: `list`/`detail` are `any`, and

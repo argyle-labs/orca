@@ -2042,7 +2042,7 @@ mod tests {
                     backend_defs: Vec::new(),
                     surfaces: Vec::new(),
                     tool_policies: Vec::new(),
-                    surface_policies: Vec::new(),
+                    surface_tools: Vec::new(),
                 },
             );
         }

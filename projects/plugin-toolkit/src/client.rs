@@ -118,6 +118,7 @@ impl Request {
             body: self.body.clone(),
             timeout_ms: self.timeout_ms,
             insecure: self.insecure,
+            follow_redirects: self.follow_redirects,
         }
     }
 }

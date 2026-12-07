@@ -40,6 +40,29 @@ fn non_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
     Ok(value)
 }
 
+/// A role a tool may require, as `#[orca_tool(role = ...)]` declares it.
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolRole {
+    Any,
+    Read,
+    Admin,
+    SuperAdmin,
+}
+
+impl ToolRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ToolRole::Any => "any",
+            ToolRole::Read => "read",
+            ToolRole::Admin => "admin",
+            ToolRole::SuperAdmin => "super-admin",
+        }
+    }
+}
+
 /// JSON shape of a single tool definition in a plugin's tool manifest.
 ///
 /// Defined here (not just documented) so plugin authors build their manifest
@@ -49,10 +72,9 @@ fn non_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
 /// `schemars::schema_for!` produces.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct ToolDef {
-    /// Stable UUIDv7 committed in the tool's source; `None` for a tool that
-    /// declares no id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    /// Stable UUIDv7 committed in the tool's source.
+    #[serde(deserialize_with = "non_empty")]
+    pub id: String,
     /// Fully-qualified tool name, e.g. `"jellyfin.server_info"`.
     pub name: String,
     /// One-line human description.
@@ -61,8 +83,7 @@ pub struct ToolDef {
     pub input_schema: Schema,
     /// JSON Schema for the tool's output.
     pub output_schema: Schema,
-    /// Role required to invoke the tool (`any`/`read`/`admin`).
-    pub role: String,
+    pub role: ToolRole,
     /// Whether the tool executes by default and plans under `dryRun: true`.
     pub execute_gated: bool,
     /// Declared risk (`low`/`medium`/`high`).
@@ -235,7 +256,7 @@ pub struct TableDef {
 /// The whole `schemas()` payload: the plugin's namespace plus every table it
 /// declares. orca applies each table into `plug__<namespace>__<table>` with a
 /// safe additive diff-migration on load.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SchemaDecl {
     /// The plugin's data namespace — the isolation key. A plugin reads/writes
     /// only within this namespace; it can never name another plugin's or a core
@@ -504,6 +525,8 @@ pub struct HttpStreamRequest {
     #[serde(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
     pub insecure: bool,
+    /// `false` relays the first response unfollowed.
+    pub follow_redirects: bool,
 }
 
 /// The FIRST `CapStreamChunk` of an `http.stream` response: the status line and
@@ -703,12 +726,12 @@ mod tests {
 
     fn tool_def() -> ToolDef {
         ToolDef {
-            id: None,
+            id: "0190a000-0000-7000-8000-000000000001".into(),
             name: "p.x".into(),
             description: "d".into(),
             input_schema: Schema::default(),
             output_schema: Schema::default(),
-            role: "admin".into(),
+            role: ToolRole::Admin,
             execute_gated: false,
             risk: "medium".into(),
             dry_run_aware: false,
@@ -724,6 +747,7 @@ mod tests {
     #[test]
     fn tool_def_missing_policy_field_is_refused() {
         for field in [
+            "id",
             "role",
             "execute_gated",
             "risk",
@@ -735,6 +759,30 @@ mod tests {
             let err = serde_json::from_value::<ToolDef>(body).unwrap_err();
             assert!(err.to_string().contains(field), "{field}: {err}");
         }
+    }
+
+    #[test]
+    fn tool_role_parses_exactly_and_an_empty_id_is_refused() {
+        for (wire, role) in [
+            ("any", ToolRole::Any),
+            ("read", ToolRole::Read),
+            ("admin", ToolRole::Admin),
+            ("super-admin", ToolRole::SuperAdmin),
+        ] {
+            let mut body = serde_json::to_value(tool_def()).unwrap();
+            body["role"] = json!(wire);
+            assert_eq!(serde_json::from_value::<ToolDef>(body).unwrap().role, role);
+            assert_eq!(role.as_str(), wire);
+        }
+        for bad in ["", "wizard", "Admin", "user", "member", "read-only"] {
+            let mut body = serde_json::to_value(tool_def()).unwrap();
+            body["role"] = json!(bad);
+            let err = serde_json::from_value::<ToolDef>(body).unwrap_err();
+            assert!(err.to_string().contains("unknown variant"), "{bad}: {err}");
+        }
+        let mut body = serde_json::to_value(tool_def()).unwrap();
+        body["id"] = json!("");
+        assert!(serde_json::from_value::<ToolDef>(body).is_err());
     }
 
     #[test]
@@ -752,20 +800,6 @@ mod tests {
             let err = serde_json::from_value::<BackendDef>(body).unwrap_err();
             assert!(err.to_string().contains(field), "{field}: {err}");
         }
-    }
-
-    #[test]
-    fn tool_def_id_round_trips_and_is_optional() {
-        let base = serde_json::to_value(tool_def()).unwrap();
-        assert!(base.get("id").is_none());
-        let mut with_id = base;
-        with_id["id"] = json!("019a5c1e-7b3a-7c4d-8e2f-0123456789ab");
-        let def: ToolDef = serde_json::from_value(with_id).unwrap();
-        let back: ToolDef = serde_json::from_value(serde_json::to_value(&def).unwrap()).unwrap();
-        assert_eq!(
-            back.id.as_deref(),
-            Some("019a5c1e-7b3a-7c4d-8e2f-0123456789ab")
-        );
     }
 
     #[test]

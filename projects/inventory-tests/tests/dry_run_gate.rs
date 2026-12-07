@@ -363,9 +363,21 @@ fn find_leaf<'a>(root: &'a clap::Command, tool: &str) -> Option<&'a clap::Comman
 /// A plugin's manifest is how the daemon learns its tools' roles (orca#763):
 /// every entry must carry the same role, gate and mutation flags the registry
 /// enforces in-process.
+/// The manifest fields these tests check. Core tools may declare no id and any
+/// registry role, so the plugin wire type `abi::ToolDef` does not fit them.
+#[derive(serde::Deserialize)]
+struct ManifestEntry {
+    name: String,
+    role: String,
+    execute_gated: bool,
+    data_mutation: bool,
+    local_only: bool,
+    dry_run_aware: bool,
+}
+
 #[test]
 fn the_plugin_manifest_carries_each_tools_policy() {
-    let manifest: Vec<plugin_toolkit::abi::ToolDef> =
+    let manifest: Vec<ManifestEntry> =
         serde_json::from_str(&dispatch::tool_manifest_json()).expect("manifest parses");
     assert!(!manifest.is_empty());
     let gated = dispatch::execute_gated_names();
@@ -412,7 +424,7 @@ fn every_dry_run_aware_tool_neutralizes_its_forwarded_args() {
 
 #[test]
 fn tool_manifest_carries_dry_run_aware() {
-    let manifest: Vec<plugin_toolkit::abi::ToolDef> =
+    let manifest: Vec<ManifestEntry> =
         serde_json::from_str(&dispatch::tool_manifest_json()).expect("manifest decodes");
     let aware = dispatch::dry_run_aware_names();
     assert!(!aware.is_empty());

@@ -27,14 +27,23 @@ pub struct ServerInfoOut {
     pub version: String,
 }
 
-#[orca_tool(domain = "doc_anchor", verb = "server_info")]
+#[orca_tool(
+    domain = "doc_anchor",
+    verb = "server_info",
+    id = "019a5c1e-7b3a-7c4d-8e2f-000000000102"
+)]
 pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Result<ServerInfoOut> {
     Ok(ServerInfoOut {
         version: "0".into(),
     })
 }
 
-#[orca_tool(domain = "doc_anchor", verb = "vm_list", reaches = ["doc_anchor.vms_get"])]
+#[orca_tool(
+    domain = "doc_anchor",
+    verb = "vm_list",
+    reaches = ["doc_anchor.vms_get"],
+    id = "019a5c1e-7b3a-7c4d-8e2f-000000000103"
+)]
 pub async fn vm_list(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Result<ServerInfoOut> {
     Ok(ServerInfoOut {
         version: "0".into(),

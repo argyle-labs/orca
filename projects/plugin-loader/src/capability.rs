@@ -420,7 +420,7 @@ fn exec_http_stream(
             ..Default::default()
         })
         .map_err(|e| anyhow!("http.stream: {e}"))?
-        .follow_redirects(!insecure);
+        .follow_redirects(req.follow_redirects && !insecure);
 
     // `on_chunk` is borrowed and not `Send`, so the stream is driven on the cap
     // runtime and each chunk is relayed back to run `on_chunk` on this thread.
@@ -517,6 +517,7 @@ pub(crate) fn complete_args(cap: &str, mut args: Value) -> Value {
         }),
         "http.stream" => json!({
             "headers": [], "body": [], "timeout_ms": null, "insecure": false,
+            "follow_redirects": true,
         }),
         "ws.open" => json!({
             "headers": [], "insecure": false, "timeout_ms": null, "max_message_bytes": null,

@@ -43,7 +43,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use contract::ToolCtx;
-use plugin_toolkit::abi::{BackendDef, SchemaDecl, ToolDef};
+use plugin_toolkit::abi::{BackendDef, SchemaDecl, ToolDef, ToolRole};
 // `Value` is the JSON dispatch protocol across the type-erased tool boundary —
 // the same opaque layer `dispatch::ErasedTool::run_json` uses. Aliased so the
 // payload type is named once, here, at the designated opaque seam.
@@ -76,7 +76,16 @@ struct LoadedPlugin {
     backend_defs: Vec<BackendDef>,
     surfaces: Vec<openapi::surface::ApiSurface>,
     tool_policies: Vec<(String, dispatch::tool_roles::PluginToolPolicy)>,
-    surface_policies: Vec<(String, dispatch::tool_roles::PluginToolPolicy)>,
+    surface_tools: Vec<SurfaceTool>,
+}
+
+impl LoadedPlugin {
+    fn tool_names(&self) -> impl Iterator<Item = &str> {
+        self.tools
+            .keys()
+            .map(String::as_str)
+            .chain(self.surface_tools.iter().map(|t| t.name.as_str()))
+    }
 }
 
 /// How a loaded plugin's tools are invoked: an out-of-process subprocess spoken
@@ -1017,9 +1026,9 @@ pub struct LoadReport {
     pub tools: Vec<String>,
     /// The plugin's declared SQL-table schemas (namespaced to itself). The
     /// installer applies these via `db::plugin_tables::apply_decl` against the
-    /// real db connection — the loader does not own db lifecycle. Empty
-    /// `namespace`/`tables` for a plugin that declares none.
-    pub declared_schema: SchemaDecl,
+    /// real db connection — the loader does not own db lifecycle. `None` for a
+    /// plugin that declares none.
+    pub declared_schema: Option<SchemaDecl>,
     pub tool_calls: ToolCallPins,
 }
 
@@ -1180,17 +1189,17 @@ fn spawn_plugin_with(
         check_tool_call_pins(&software, &tool_calls, pins)?;
     }
     check_backend_reaches(&software, &backend_defs, &surfaces)?;
-    let surface_policies = surface_tools(&software, &surfaces, &mut tools)?;
-    let mut tool_names: Vec<String> = tools.keys().cloned().collect();
+    let surface_tools = surface_tools(&software, &surfaces, &tools)?;
+    let mut tool_names: Vec<String> = tools
+        .keys()
+        .cloned()
+        .chain(surface_tools.iter().map(|t| t.name.clone()))
+        .collect();
     tool_names.sort();
 
-    let declared_schema: SchemaDecl = if proc.schema.is_null() {
-        SchemaDecl::default()
-    } else {
-        sj::from_value(proc.schema.clone())
-            .with_context(|| format!("plugin '{software}' returned an invalid schema declaration"))
-            .map_err(|e| HandshakeReason::SchemaInvalid.tag(e))?
-    };
+    let declared_schema: Option<SchemaDecl> = sj::from_value(proc.schema.clone())
+        .with_context(|| format!("plugin '{software}' returned an invalid schema declaration"))
+        .map_err(|e| HandshakeReason::SchemaInvalid.tag(e))?;
 
     let backing = Backing::Process(Arc::new(proc));
 
@@ -1234,7 +1243,7 @@ fn spawn_plugin_with(
             backend_defs,
             surfaces,
             tool_policies,
-            surface_policies,
+            surface_tools,
         },
     );
     drop(reg);
@@ -1422,12 +1431,22 @@ fn evict_surfaces(software: &str) {
         .retain(|(s, _), _| s != software);
 }
 
+/// A tool the loader derives from a plugin's api-surface op. It carries no
+/// manifest id: the op, not `#[orca_tool]`, declares it.
+#[derive(Debug, Clone)]
+struct SurfaceTool {
+    name: String,
+    description: String,
+    input_schema: sj::Value,
+    policy: dispatch::tool_roles::PluginToolPolicy,
+}
+
 fn surface_tools(
     software: &str,
     surfaces: &[openapi::surface::ApiSurface],
-    tools: &mut HashMap<String, ToolDef>,
-) -> Result<Vec<(String, dispatch::tool_roles::PluginToolPolicy)>> {
-    let mut policies = Vec::new();
+    tools: &HashMap<String, ToolDef>,
+) -> Result<Vec<SurfaceTool>> {
+    let mut derived = Vec::new();
     for surface in surfaces {
         for op in surface.ops.iter().filter(|op| !op.internal) {
             if tools.contains_key(&op.tool) {
@@ -1437,51 +1456,26 @@ fn surface_tools(
                     op.tool
                 );
             }
-            let role = spec::surfaces::required_role(surface.kind, op);
             let mut input = op.input_schema();
             input["properties"][spec::surfaces::ENDPOINT_ARG] = sj::json!({"type": "string"});
             if let Some(required) = input["required"].as_array_mut() {
                 required.push(sj::Value::String(spec::surfaces::ENDPOINT_ARG.into()));
             }
-            let output = op
-                .output
-                .as_ref()
-                .map(|o| o.schema.clone())
-                .unwrap_or_else(|| sj::json!({}));
-            let def: ToolDef = sj::from_value(sj::json!({
-                "name": op.tool,
-                "description": format!("{} {}", op.method.to_ascii_uppercase(), op.path),
-                "input_schema": input,
-                "output_schema": output,
-                "role": role,
-                "execute_gated": surface.execute_gated(op),
-                "risk": contract::Risk::default(),
-                "dry_run_aware": false,
-                "data_mutation": false,
-                "local_only": op.policy.local_only,
-                "reaches": [],
-                "tool_calls": [],
-                "tool_callable": false,
-                "remote_admin": false,
-            }))
-            .with_context(|| format!("plugin '{software}' api surface tool '{}'", op.tool))?;
-            tools.insert(op.tool.clone(), def);
-            policies.push((
-                op.tool.clone(),
-                dispatch::tool_roles::PluginToolPolicy {
-                    role,
-                    execute_gated: surface.execute_gated(op),
-                    dry_run_aware: false,
-                    data_mutation: false,
-                    local_only: op.policy.local_only,
-                    read_unconfirmed: false,
-                    tool_callable: false,
-                    remote_admin: false,
-                },
-            ));
+            let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
+                spec::surfaces::required_role(surface.kind, op),
+                surface.execute_gated(op),
+                op.policy.data_mutation,
+            )
+            .local_only(op.policy.local_only);
+            derived.push(SurfaceTool {
+                name: op.tool.clone(),
+                description: format!("{} {}", op.method.to_ascii_uppercase(), op.path),
+                input_schema: input,
+                policy,
+            });
         }
     }
-    Ok(policies)
+    Ok(derived)
 }
 
 fn register_surfaces(software: &str, surfaces: &[openapi::surface::ApiSurface]) -> Result<()> {
@@ -1499,7 +1493,7 @@ fn register_surfaces(software: &str, surfaces: &[openapi::surface::ApiSurface]) 
 
 fn check_remote_admin(software: &str, tools: &HashMap<String, ToolDef>) -> Result<()> {
     for d in tools.values().filter(|d| d.remote_admin) {
-        let read_role = matches!(d.role.as_str(), "any" | "read");
+        let read_role = d.role <= ToolRole::Read;
         if !read_role || d.data_mutation || d.execute_gated || d.dry_run_aware {
             bail!(
                 "plugin '{software}' tool '{}' is marked remote_admin but mutates or needs a role \
@@ -1512,8 +1506,8 @@ fn check_remote_admin(software: &str, tools: &HashMap<String, ToolDef>) -> Resul
 }
 
 /// The [`dispatch::tool_roles`] policy for each declared tool, so REST, MCP and
-/// mesh gate plugin tools exactly like core ones. Refuses an unknown role, and
-/// a role-`any` tool outside the execute gate whose verb is not read-shaped.
+/// mesh gate plugin tools exactly like core ones. Refuses a role-`any` tool
+/// outside the execute gate that mutates data or whose verb is not read-shaped.
 fn tool_policies(
     software: &str,
     tools: &HashMap<String, ToolDef>,
@@ -1522,22 +1516,24 @@ fn tool_policies(
     defs.sort_by(|a, b| a.name.cmp(&b.name));
     defs.into_iter()
         .map(|d| {
-            let role: dispatch::tool_roles::ToolRole = d
-                .role
-                .parse()
-                .with_context(|| format!("plugin '{software}' tool '{}'", d.name))?;
-            if role == dispatch::tool_roles::ToolRole::Any
-                && !d.execute_gated
-                && !verb_shape::is_read_shaped(&d.name)
-            {
-                bail!(
-                    "plugin '{software}' tool '{}' has role 'any' and opts out of the execute \
-                     gate, but its verb is not read-shaped",
-                    d.name
-                );
+            if d.role == ToolRole::Any && !d.execute_gated {
+                if d.data_mutation {
+                    bail!(
+                        "plugin '{software}' tool '{}' has role 'any' and opts out of the \
+                         execute gate, but declares a data mutation",
+                        d.name
+                    );
+                }
+                if !verb_shape::is_read_shaped(&d.name) {
+                    bail!(
+                        "plugin '{software}' tool '{}' has role 'any' and opts out of the \
+                         execute gate, but its verb is not read-shaped",
+                        d.name
+                    );
+                }
             }
             let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                role,
+                d.role,
                 d.execute_gated,
                 d.data_mutation,
             )
@@ -1556,25 +1552,35 @@ fn tool_policies(
 /// direct dispatch; this wires MCP visibility. An empty `tools` map clears
 /// the plugin's rows (used on unload). Best-effort: a DB failure here must
 /// not block the plugin from loading, since authz already went through.
-fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>) {
-    let rows: Vec<db::plugin_tools::PluginToolDecl> = tools
-        .values()
-        .map(|d| {
-            let schema = serde_json::to_string(&d.input_schema).unwrap_or_else(|_| "{}".into());
-            let sensitivity = if d.data_mutation {
-                "sensitive"
-            } else {
-                "general"
-            };
-            (
-                d.name.clone(),
-                d.description.clone(),
-                schema,
-                sensitivity.to_string(),
-                d.id.clone(),
-            )
-        })
-        .collect();
+fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>, derived: &[SurfaceTool]) {
+    let sensitivity = |data_mutation: bool| {
+        if data_mutation {
+            "sensitive"
+        } else {
+            "general"
+        }
+        .to_string()
+    };
+    let declared = tools.values().map(|d| {
+        let schema = serde_json::to_string(&d.input_schema).unwrap_or_else(|_| "{}".into());
+        (
+            d.name.clone(),
+            d.description.clone(),
+            schema,
+            sensitivity(d.data_mutation),
+            Some(d.id.clone()),
+        )
+    });
+    let derived = derived.iter().map(|t| {
+        (
+            t.name.clone(),
+            t.description.clone(),
+            t.input_schema.to_string(),
+            sensitivity(t.policy.data_mutation),
+            None,
+        )
+    });
+    let rows: Vec<db::plugin_tools::PluginToolDecl> = declared.chain(derived).collect();
     let result = db::open_default()
         .and_then(|mut conn| db::plugin_tools::replace(&mut conn, plugin_id, &rows));
     if let Err(e) = result {
@@ -1592,13 +1598,32 @@ fn wire_caller(c: &contract::CallerIdentity) -> plugin_proto::VerifiedCaller {
     }
 }
 
-/// The plugin tool manifest entries for every loaded plugin, in load order.
-/// Lets the host merge dynamic tools into MCP/OpenAPI surfaces.
-pub fn loaded_tool_defs() -> Vec<ToolDef> {
+/// Every loaded plugin tool as `{id, name, description, input_schema}`, in load
+/// order; `id` is `null` for a tool derived from an api-surface op. Lets the
+/// host merge dynamic tools into MCP/OpenAPI surfaces.
+pub fn loaded_tool_defs() -> Vec<sj::Value> {
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     reg.plugins
         .iter()
-        .flat_map(|p| p.tools.values().cloned())
+        .flat_map(|p| {
+            let declared = p.tools.values().map(|d| {
+                sj::json!({
+                    "id": d.id,
+                    "name": d.name,
+                    "description": d.description,
+                    "input_schema": d.input_schema,
+                })
+            });
+            let derived = p.surface_tools.iter().map(|t| {
+                sj::json!({
+                    "id": null,
+                    "name": t.name,
+                    "description": t.description,
+                    "input_schema": t.input_schema,
+                })
+            });
+            declared.chain(derived).collect::<Vec<_>>()
+        })
         .collect()
 }
 
@@ -1628,12 +1653,12 @@ pub fn loaded_plugins() -> Vec<LoadedPluginInfo> {
     reg.plugins
         .iter()
         .map(|p| {
-            let mut tools: Vec<String> = p.tools.keys().cloned().collect();
+            let mut tools: Vec<String> = p.tool_names().map(str::to_string).collect();
             tools.sort();
             let tool_ids = p
                 .tools
                 .iter()
-                .filter_map(|(name, d)| d.id.clone().map(|id| (name.clone(), id)))
+                .map(|(name, d)| (name.clone(), d.id.clone()))
                 .collect();
             LoadedPluginInfo {
                 software: p.software.clone(),
@@ -1704,11 +1729,11 @@ fn detach_plugins(reg: &mut Registry, software: &str) -> Vec<LoadedPlugin> {
     reg.plugins = kept;
     for p in &detached {
         rollback_domain_backends(software, &p.domain_backends);
-        dispatch::tool_roles::remove_plugin_tools(p.tools.keys().map(String::as_str));
+        dispatch::tool_roles::remove_plugin_tools(p.tool_names());
     }
     if !detached.is_empty() {
         spec::surfaces::deregister(software);
-        sync_tool_catalog(software, &HashMap::new());
+        sync_tool_catalog(software, &HashMap::new(), &[]);
     }
     rebuild_tool_index(reg);
     detached
@@ -1720,7 +1745,7 @@ fn rebuild_tool_index(reg: &mut Registry) {
         .plugins
         .iter()
         .enumerate()
-        .flat_map(|(idx, p)| p.tools.keys().cloned().map(move |n| (n, idx)))
+        .flat_map(|(idx, p)| p.tool_names().map(move |n| (n.to_string(), idx)))
         .collect();
 }
 
@@ -1746,11 +1771,16 @@ fn attach_checked(
 
 fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
     dispatch::tool_roles::install_plugin_tools(plugin.tool_policies.iter().cloned());
-    sync_tool_catalog(&plugin.software, &plugin.tools);
-    dispatch::tool_roles::install_plugin_tools(plugin.surface_policies.iter().cloned());
+    sync_tool_catalog(&plugin.software, &plugin.tools, &plugin.surface_tools);
+    dispatch::tool_roles::install_plugin_tools(
+        plugin
+            .surface_tools
+            .iter()
+            .map(|t| (t.name.clone(), t.policy)),
+    );
     let idx = reg.plugins.len();
-    for name in plugin.tools.keys() {
-        reg.by_tool.insert(name.clone(), idx);
+    for name in plugin.tool_names() {
+        reg.by_tool.insert(name.to_string(), idx);
     }
     reg.plugins.push(plugin);
 }
@@ -1787,9 +1817,9 @@ fn surface_owner(name: &str) -> Option<String> {
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let plugin = &reg.plugins[*reg.by_tool.get(name)?];
     plugin
-        .surface_policies
+        .surface_tools
         .iter()
-        .any(|(t, _)| t == name)
+        .any(|t| t.name == name)
         .then(|| plugin.software.clone())
 }
 
@@ -1966,6 +1996,7 @@ static FAKE_PLUGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(
 #[cfg(test)]
 fn test_tool_def(name: &str, overrides: sj::Value) -> ToolDef {
     let mut def = sj::json!({
+        "id": format!("{name}-id"),
         "name": name,
         "description": "",
         "input_schema": { "type": "object" },
@@ -2055,14 +2086,14 @@ mod surface_tests {
     #[test]
     fn surface_tools_apply_the_floor_and_reject_manifest_duplicates() {
         let surface = openapi::surface::ApiSurface::parse(&surface_json("main", "floorp")).unwrap();
-        let mut tools = HashMap::new();
-        let policies = surface_tools("floorp", std::slice::from_ref(&surface), &mut tools).unwrap();
-        let policy = |n: &str| policies.iter().find(|(t, _)| t == n).unwrap().1;
-        assert_eq!(policy("floorp.get").role, "read");
-        assert_eq!(policy("floorp.make").role, "admin");
-        assert!(!policy("floorp.make").data_mutation);
-        assert!(policy("floorp.make").local_only);
-        let schema = sj::to_value(&tools["floorp.get"].input_schema).unwrap();
+        let derived =
+            surface_tools("floorp", std::slice::from_ref(&surface), &HashMap::new()).unwrap();
+        let tool = |n: &str| derived.iter().find(|t| t.name == n).unwrap();
+        assert_eq!(tool("floorp.get").policy.role, "read");
+        assert_eq!(tool("floorp.make").policy.role, "admin");
+        assert!(tool("floorp.make").policy.data_mutation);
+        assert!(tool("floorp.make").policy.local_only);
+        let schema = &tool("floorp.get").input_schema;
         assert_eq!(schema["properties"]["endpoint"]["type"], "string");
         assert!(
             schema["required"]
@@ -2071,15 +2102,47 @@ mod surface_tests {
                 .contains(&sj::json!("endpoint"))
         );
 
-        let mut manifest = HashMap::from([("floorp.get".to_string(), tools["floorp.get"].clone())]);
-        assert!(surface_tools("floorp", std::slice::from_ref(&surface), &mut manifest).is_err());
+        let manifest = HashMap::from([(
+            "floorp.get".to_string(),
+            test_tool_def("floorp.get", sj::json!({})),
+        )]);
+        assert!(surface_tools("floorp", std::slice::from_ref(&surface), &manifest).is_err());
 
         let mut hidden = surface;
         hidden.ops[1].internal = true;
-        let mut only_public = HashMap::new();
-        let policies = surface_tools("floorp", &[hidden], &mut only_public).unwrap();
-        assert_eq!(policies.len(), 1);
-        assert!(!only_public.contains_key("floorp.make"));
+        let derived = surface_tools("floorp", &[hidden], &HashMap::new()).unwrap();
+        assert_eq!(derived.len(), 1);
+        assert!(derived.iter().all(|t| t.name != "floorp.make"));
+    }
+
+    #[test]
+    fn a_data_mutation_surface_write_is_reachable_by_a_can_mutate_member() {
+        let mut surface =
+            openapi::surface::ApiSurface::parse(&surface_json("main", "mutp")).unwrap();
+        surface.ops[1].policy.data_mutation = true;
+        let derived =
+            surface_tools("mutp", std::slice::from_ref(&surface), &HashMap::new()).unwrap();
+        let write = derived.iter().find(|t| t.name == "mutp.make").unwrap();
+        assert!(write.policy.data_mutation);
+        assert!(!write.policy.read_unconfirmed);
+        dispatch::tool_roles::install_plugin_tools([(write.name.clone(), write.policy)]);
+        let required = dispatch::tool_roles::required_role(&write.name);
+        let data_mutation = dispatch::tool_roles::is_data_mutation(&write.name);
+        dispatch::tool_roles::remove_plugin_tools([write.name.as_str()]);
+        assert_eq!(required, "admin");
+        assert!(data_mutation);
+        assert!(dispatch::tool_roles::authorize(
+            "member",
+            true,
+            required,
+            data_mutation
+        ));
+        assert!(!dispatch::tool_roles::authorize(
+            "member",
+            false,
+            required,
+            data_mutation
+        ));
     }
 
     #[test]
@@ -2382,17 +2445,11 @@ mod extra_domain_tests {
     }
 
     #[test]
-    fn an_unknown_role_is_refused_at_load_naming_tool_and_role() {
-        let err = policies_for(test_tool_def(
-            "policyprobe.get",
-            sj::json!({ "role": "wizard" }),
-        ))
-        .unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("policyprobe.get") && msg.contains("unknown tool role 'wizard'"),
-            "{msg}"
-        );
+    fn an_unknown_role_is_refused_when_the_manifest_is_read() {
+        let mut def = sj::to_value(test_tool_def("policyprobe.get", sj::json!({}))).unwrap();
+        def["role"] = sj::json!("wizard");
+        let err = sj::from_value::<ToolDef>(def).unwrap_err().to_string();
+        assert!(err.contains("unknown variant `wizard`"), "{err}");
     }
 
     #[test]
@@ -2458,15 +2515,22 @@ mod extra_domain_tests {
     }
 
     #[test]
-    fn data_mutation_gates_even_a_read_shaped_any_tool() {
-        let name = "policyprobe.list";
-        install_policy(test_tool_def(
-            name,
+    fn an_ungated_any_tool_that_mutates_data_is_refused_even_when_read_shaped() {
+        let err = policies_for(test_tool_def(
+            "policyprobe.list",
             sj::json!({ "role": "any", "data_mutation": true }),
-        ));
-        assert!(dispatch::tool_roles::is_data_mutation(name));
-        assert!(dispatch::tool_roles::plugin_read_unconfirmed(name));
-        dispatch::tool_roles::remove_plugin_tools([name]);
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("policyprobe.list") && err.contains("data mutation"),
+            "{err}"
+        );
+        policies_for(test_tool_def(
+            "policyprobe.list",
+            sj::json!({ "role": "any", "execute_gated": true, "data_mutation": true }),
+        ))
+        .unwrap();
     }
 
     fn fake_register(_def: &BackendDef, _invoke: BackendInvoke) -> Result<()> {
@@ -3159,7 +3223,7 @@ mod loader_tests {
             software: "jellyfin".to_string(),
             semver: "0.1.0".to_string(),
             tools: vec!["a".to_string(), "b".to_string()],
-            declared_schema: SchemaDecl::default(),
+            declared_schema: None,
             tool_calls: ToolCallPins::new(),
         };
         let cloned = report.clone();
@@ -3642,12 +3706,12 @@ mod loader_tests {
             version: "9.9.9".into(),
             manifest: vec![
                 plugin_proto::ToolDef {
-                    id: Some("019a5c1e-7b3a-7c4d-8e2f-0123456789ab".into()),
+                    id: "019a5c1e-7b3a-7c4d-8e2f-0123456789ab".into(),
                     name: "loaderfakeplugin.ping".into(),
                     description: "echo the args back".into(),
                     input_schema: sj::json!({ "type": "object" }),
                     output_schema: sj::json!({ "type": "object" }),
-                    role: "admin".into(),
+                    role: ToolRole::Admin,
                     execute_gated: false,
                     risk: "medium".into(),
                     dry_run_aware: false,
@@ -3659,12 +3723,12 @@ mod loader_tests {
                     remote_admin: false,
                 },
                 plugin_proto::ToolDef {
-                    id: None,
+                    id: "019a5c1e-7b3a-7c4d-8e2f-0123456789ac".into(),
                     name: "loaderfakeplugin.fetch".into(),
                     description: "relay an http.request capability call".into(),
                     input_schema: sj::json!({ "type": "object" }),
                     output_schema: sj::json!({ "type": "object" }),
-                    role: "admin".into(),
+                    role: ToolRole::Admin,
                     execute_gated: false,
                     risk: "medium".into(),
                     dry_run_aware: false,
@@ -3814,7 +3878,7 @@ mod loader_tests {
         assert!(
             loaded_tool_defs()
                 .iter()
-                .any(|t| t.name == "loaderfakeplugin.ping"),
+                .any(|t| t["name"] == "loaderfakeplugin.ping"),
             "loaded_tool_defs lists its tool"
         );
         assert_eq!(
@@ -3875,7 +3939,7 @@ mod loader_tests {
         assert!(
             !loaded_tool_defs()
                 .iter()
-                .any(|t| t.name == "loaderfakeplugin.ping"),
+                .any(|t| t["name"] == "loaderfakeplugin.ping"),
             "tool def gone after unload"
         );
     }
@@ -3931,7 +3995,7 @@ mod loader_tests {
                     backend_defs: Vec::new(),
                     surfaces: Vec::new(),
                     tool_policies: Vec::new(),
-                    surface_policies: Vec::new(),
+                    surface_tools: Vec::new(),
                 },
             );
         }

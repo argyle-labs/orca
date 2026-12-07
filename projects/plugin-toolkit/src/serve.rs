@@ -140,7 +140,11 @@ fn check_capabilities(offered: &[String]) -> std::result::Result<(), MissingCapa
 }
 
 fn linked_tool_names() -> Result<Vec<String>> {
-    let all: Vec<ToolDef> = serde_json::from_str(&crate::dispatch::tool_manifest_json())
+    #[derive(serde::Deserialize)]
+    struct Linked {
+        name: String,
+    }
+    let all: Vec<Linked> = serde_json::from_str(&crate::dispatch::tool_manifest_json())
         .context("parse linked tool manifest")?;
     Ok(all.into_iter().map(|d| d.name).collect())
 }
