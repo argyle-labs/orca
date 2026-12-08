@@ -647,6 +647,22 @@ pub struct PruneDanglingImagesArg {
     pub dry_run: bool,
 }
 
+/// Every op core's proxy calls on a runtime adapter.
+pub const OPS: &[&str] = &[
+    "list",
+    "inspect",
+    "start",
+    "stop",
+    "restart",
+    "logs",
+    "exec",
+    "prune_build_cache",
+    "prune_dangling_images",
+    "observe",
+    "probe_liveness",
+    "attempt_unwedge",
+];
+
 // ── Plugin-side dispatch ──────────────────────────────────────────────────────
 
 /// Route a proxied `op` to a plugin's own `dyn RuntimeAdapter` and encode the

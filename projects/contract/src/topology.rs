@@ -303,6 +303,8 @@ pub type InvokeThunk = Arc<
 /// boundary. The plugin exposes a tool `"{invoke_prefix}.{COLLECT_OP}"`
 /// returning a JSON `Vec<TopologyClaim>`.
 pub const COLLECT_OP: &str = "collect_claims";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[COLLECT_OP];
 
 // ── Plugin-side dispatch ──────────────────────────────────────────────────────
 

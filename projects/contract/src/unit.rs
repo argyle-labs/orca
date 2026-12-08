@@ -1169,6 +1169,8 @@ pub type InvokeThunk = Arc<
 pub const UNITS_OP: &str = "units";
 pub const DECLARATIONS_OP: &str = "declarations";
 pub const INVOKE_OP: &str = "invoke";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[UNITS_OP, DECLARATIONS_OP, INVOKE_OP];
 
 /// Wire payload for [`INVOKE_OP`].
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -444,6 +444,8 @@ pub type InvokeThunk = Arc<
 /// exposes a tool `"{invoke_prefix}.{RENDER_OP}"` taking a [`WebRequest`] and
 /// returning a [`WebResponse`].
 pub const RENDER_OP: &str = "render";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[RENDER_OP];
 
 /// Build and register a [`WebProvider`] from a plugin backend descriptor plus an
 /// [`InvokeThunk`]. The plugin-loader calls this from its domain dispatch table

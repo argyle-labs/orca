@@ -133,6 +133,8 @@ pub type InvokeThunk = Arc<
 /// The plugin exposes a tool `"{invoke_prefix}.{FACTS_OP}"` returning a JSON
 /// [`HostFacts`].
 pub const FACTS_OP: &str = "get_facts";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[FACTS_OP];
 
 /// Plugin-side dispatch: answer the proxied `get_facts` op by calling the typed
 /// [`HostFactsProvider`]. Symmetric with the host-side proxy.

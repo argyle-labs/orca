@@ -246,6 +246,8 @@ pub fn rank_owner_candidates(
 /// plugin exposes tools `"{invoke_prefix}.{READ_OP|REFERENCE_PEERS_OP}"`.
 pub const READ_OP: &str = "read";
 pub const REFERENCE_PEERS_OP: &str = "reference_peers";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[READ_OP, REFERENCE_PEERS_OP];
 
 /// Plugin-side dispatch: answer a proxied permissions op by calling the typed
 /// [`PermissionsProvider`]. Both ops take the target path as a bare JSON string.

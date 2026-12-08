@@ -138,6 +138,8 @@ pub async fn resolve(
 /// The plugin exposes it as `"{invoke_prefix}.{STATUS_OP}"`, taking a JSON
 /// [`StatusArgs`] and returning a JSON [`ReplicationStatus`].
 pub const STATUS_OP: &str = "status";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[STATUS_OP];
 
 /// Wire args for [`STATUS_OP`] — the [`ReplicationStatusProvider::status`]
 /// parameters, encoded once here so both halves of the boundary agree.

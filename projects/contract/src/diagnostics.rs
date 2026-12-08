@@ -408,6 +408,8 @@ pub type InvokeThunk = Arc<
 /// plugin exposes tools `"{invoke_prefix}.{DIAGNOSE_OP|REPAIR_OP}"`.
 pub const DIAGNOSE_OP: &str = "diagnose";
 pub const REPAIR_OP: &str = "repair";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[DIAGNOSE_OP, REPAIR_OP];
 
 /// Plugin-side dispatch: answer a proxied diagnostics op by calling the typed
 /// [`DiagnosticsProvider`]. `diagnose` decodes [`DiagnoseArgs`]; `repair`

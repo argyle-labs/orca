@@ -186,6 +186,8 @@ pub type InvokeThunk = Arc<
 >;
 
 pub const SCAN_OP: &str = "scan";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[SCAN_OP];
 
 pub async fn dispatch_op(
     scanner: &dyn SecurityScanner,

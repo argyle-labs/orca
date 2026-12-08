@@ -109,6 +109,8 @@ type InvokeThunk = Arc<
 /// Operation name the [`EnvProviderProxy`] invokes. The plugin exposes a tool
 /// `"{invoke_prefix}.{ENV_OP}"` returning a JSON `Vec<EnvVar>`.
 pub const ENV_OP: &str = "env";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[ENV_OP];
 
 /// Plugin-side dispatch: answer the proxied `env` op by calling the typed
 /// [`EnvProvider`]. Symmetric with the host-side proxy — a plugin's

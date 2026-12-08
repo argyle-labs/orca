@@ -758,6 +758,21 @@ pub mod wire {
     /// surface a plugin-supplied title over the wire (bridge Gap #4).
     pub const OP_TITLE: &str = "title";
 
+    /// Every op core's proxy calls on a backup KIND.
+    pub const KIND_OPS: &[&str] = &[OP_TITLE, OP_INSTANCES, OP_LAYOUT, OP_BACKUP, OP_RESTORE];
+    /// Every op core's proxy calls on a backup TARGET.
+    pub const TARGET_OPS: &[&str] = &[
+        OP_TITLE,
+        OP_OPEN,
+        OP_SYNC,
+        OP_REFRESH,
+        OP_FITS,
+        OP_DEFAULT_RETENTION,
+        OP_DEFAULT_SCHEDULE,
+        OP_AVAILABLE,
+        OP_BACKING_KEY,
+    ];
+
     /// KIND capability opting into `backup.sync` (restore the pool's latest,
     /// then back up). Advertised in the backend def's `capabilities`; absent
     /// means the kind is never synced.

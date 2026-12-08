@@ -225,6 +225,8 @@ pub trait Backend: Send + Sync {
 /// The op name the host-side `NotifyProxy` invokes across the FFI boundary
 /// (`"{invoke_prefix}.{EMIT_OP}"`), taking a JSON [`Event`].
 pub const EMIT_OP: &str = "emit";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[EMIT_OP];
 
 /// One notification endpoint a [`NotifyProvider`] advertises. `name` is the
 /// registry key (the invoke-prefix suffix); `base_url` is surfaced in the def.

@@ -157,7 +157,12 @@ pub type BackendInvoke = Arc<
 /// before any plugin loads, via [`register_domain_constructor`]. Consulted as
 /// the fallthrough of both [`domain_register`] and [`domain_deregister`], so an
 /// injected domain loads and unloads exactly like a built-in one.
-type ExtraDomain = (DomainRegister, DomainDeregister, NameScope);
+type ExtraDomain = (
+    DomainRegister,
+    DomainDeregister,
+    NameScope,
+    &'static [&'static str],
+);
 
 static EXTRA_DOMAINS: std::sync::LazyLock<RwLock<HashMap<String, ExtraDomain>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
@@ -175,11 +180,12 @@ pub fn register_domain_constructor(
     register: DomainRegister,
     deregister: DomainDeregister,
     scope: NameScope,
+    ops: &'static [&'static str],
 ) {
     EXTRA_DOMAINS
         .write()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(domain.to_string(), (register, deregister, scope));
+        .insert(domain.to_string(), (register, deregister, scope, ops));
 }
 
 /// Domain dispatch table: `domain` → constructor. Domain-agnostic loader seam.
@@ -218,7 +224,7 @@ fn domain_register(domain: &str) -> Option<DomainRegister> {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(other)
-            .map(|(register, _, _)| *register),
+            .map(|(register, _, _, _)| *register),
     }
 }
 
@@ -685,7 +691,7 @@ fn domain_deregister(domain: &str, name: &str) {
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .get(other)
-                .map(|(_, deregister, _)| *deregister);
+                .map(|(_, deregister, _, _)| *deregister);
             match injected {
                 Some(deregister) => deregister(name),
                 None => {
@@ -763,7 +769,7 @@ fn name_scope(domain: &str) -> NameScope {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(other)
-            .map_or(NameScope::Own, |(_, _, scope)| *scope),
+            .map_or(NameScope::Own, |(_, _, scope, _)| *scope),
     }
 }
 
@@ -1760,11 +1766,10 @@ fn attach_checked(
         }
     }
     let loaded_defs = reg.plugins.iter().flat_map(|p| p.backend_defs.iter());
-    let reserved: Vec<String> = defs
-        .iter()
-        .chain(loaded_defs)
-        .flat_map(backend_ops)
-        .collect();
+    let mut reserved: Vec<String> = Vec::new();
+    for def in defs.iter().chain(loaded_defs) {
+        reserved.extend(backend_ops(def)?);
+    }
     let loaded_tools = reg.by_tool.keys().map(String::as_str);
     if let Some(name) = tool_names
         .iter()
@@ -1777,104 +1782,60 @@ fn attach_checked(
     register_backends(backing, software, defs)
 }
 
-/// The ops core's proxy for `domain` calls on a backend.
-fn domain_ops(domain: &str) -> &'static [&'static str] {
-    match domain {
-        "storage" => &[
-            "list_shares",
-            "list_exports",
-            "upsert_export",
-            "remove_export",
-            "mount",
-            "unmount",
-            "usage",
-            "recover_stale",
-            "validate_spec",
-        ],
-        "guest_mount" => &["guest_mount_apply"],
-        "media" => &[
-            "url",
-            "credentials",
-            "list",
-            "search",
-            "library_add",
-            "library_remove",
-            "fix_match",
-            "units",
-            "rescan",
-        ],
-        "service" => &["workload_spec", "backup", "restore", "configure", "status"],
-        "deploy_target" => &[
-            "launch",
-            "stop",
-            "restart",
-            "provision",
-            "destroy",
-            "adopt",
-            "status",
-        ],
-        "notifications" => &["emit"],
-        "cluster_roster" => &["list_clusters"],
-        "topology" => &["collect_claims"],
-        "host_facts" => &["get_facts"],
-        "secrets_backend" => &["resolve", "capabilities", "put", "restore"],
-        "service_identity" => &["list_registrations"],
-        "diagnostics" => &["diagnose", "repair"],
-        "permissions" => &["read", "reference_peers"],
-        "notification_source" => &["poll", "dismiss_at_source"],
-        "ups" => &["state", "config_get", "config_set"],
-        "tunnel" => &["list", "apply", "port_alias_set"],
-        "vpn" => &["session", "port_forward"],
-        "security" => &["scan"],
-        "guest_exec" => &["exec", "write_file"],
-        "agents" => &["agents", "hooks", "skills", "commands", "prompt_fragments"],
-        "container_runtime" => &[
-            "list",
-            "inspect",
-            "start",
-            "stop",
-            "restart",
-            "logs",
-            "exec",
-            "prune_build_cache",
-            "prune_dangling_images",
-            "observe",
-            "probe_liveness",
-            "attempt_unwedge",
-        ],
-        "unit" => &["declarations", "units", "invoke"],
-        "web" => &["render"],
-        "subprocess_env" => &["env"],
-        "replication" => &["status"],
-        "template_kind" => &["decl", "render", "apply", "status", "destroy"],
-        "account" => &[
-            "decl",
-            "list",
-            "detail",
-            "create",
-            "update",
-            "delete",
-            "set_secret",
-            "verify",
-            "regenerate",
-            "consumers",
-            "apply_consumer",
-            "verify_consumer",
-        ],
-        _ => &[],
-    }
+/// The ops core's proxy for `domain` calls on a backend, as each domain
+/// exports them; `None` for a domain nothing registered.
+pub fn domain_ops(domain: &str) -> Option<&'static [&'static str]> {
+    use plugin_toolkit::{containers, deploy_target, media, notify, service, storage};
+    Some(match domain {
+        "storage" => storage::OPS,
+        "guest_mount" => storage::GUEST_MOUNT_OPS,
+        "media" => media::OPS,
+        "service" => service::OPS,
+        "deploy_target" => deploy_target::OPS,
+        "notifications" => notify::OPS,
+        "cluster_roster" => contract::cluster_roster::OPS,
+        "topology" => contract::topology::OPS,
+        "host_facts" => contract::host_facts::OPS,
+        "secrets_backend" => contract::secrets_backend::OPS,
+        "service_identity" => contract::service_identity::OPS,
+        "diagnostics" => contract::diagnostics::OPS,
+        "permissions" => contract::permissions::OPS,
+        "notification_source" => contract::notification_source::OPS,
+        "ups" => contract::ups::OPS,
+        "tunnel" => contract::tunnel::OPS,
+        "vpn" => contract::vpn::OPS,
+        "security" => contract::security::OPS,
+        "guest_exec" => contract::guest_exec::OPS,
+        "agents" => agents::registry::OPS,
+        "container_runtime" => containers::OPS,
+        "unit" => contract::unit::OPS,
+        "web" => contract::web::OPS,
+        "subprocess_env" => contract::subprocess_env::OPS,
+        "replication" => storage::replication_status::OPS,
+        "template_kind" => contract::template_kind::OPS,
+        "account" => contract::account::OPS,
+        other => {
+            return EXTRA_DOMAINS
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(other)
+                .map(|(_, _, _, ops)| *ops);
+        }
+    })
 }
 
 /// Every `{invoke_prefix}.{op}` tool name `def`'s backend answers. Only core's
 /// domain proxy may reach these, with identity in the Invoke frame.
-fn backend_ops(def: &BackendDef) -> Vec<String> {
+fn backend_ops(def: &BackendDef) -> Result<Vec<String>> {
+    let ops = domain_ops(&def.domain)
+        .ok_or_else(|| anyhow!("backend '{}': unknown domain '{}'", def.name, def.domain))?;
     if def.invoke_prefix.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    domain_ops(&def.domain)
+    Ok(ops
         .iter()
         .map(|op| format!("{}.{op}", def.invoke_prefix))
-        .collect()
+        .collect())
 }
 
 fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
@@ -2577,7 +2538,13 @@ mod extra_domain_tests {
         // Unknown before injection.
         assert!(domain_register(domain).is_none());
 
-        register_domain_constructor(domain, fake_register, fake_deregister, NameScope::Own);
+        register_domain_constructor(
+            domain,
+            fake_register,
+            fake_deregister,
+            NameScope::Own,
+            &["op"],
+        );
 
         // domain_register now resolves the injected constructor.
         let ctor = domain_register(domain).expect("injected domain resolves");
@@ -3079,8 +3046,14 @@ mod loader_tests {
             Ok(())
         }
         fn dereg(_: &str) {}
-        register_domain_constructor("scope-test-claimed", reg, dereg, NameScope::Claimed);
-        register_domain_constructor("scope-test-own", reg, dereg, NameScope::Own);
+        register_domain_constructor(
+            "scope-test-claimed",
+            reg,
+            dereg,
+            NameScope::Claimed,
+            &["op"],
+        );
+        register_domain_constructor("scope-test-own", reg, dereg, NameScope::Own, &["op"]);
         assert_eq!(name_scope("scope-test-claimed"), NameScope::Claimed);
         assert_eq!(name_scope("scope-test-own"), NameScope::Own);
         assert_eq!(name_scope("scope-test-unregistered"), NameScope::Own);
@@ -3096,25 +3069,35 @@ mod loader_tests {
             invoke_prefix: prefix.into(),
             ..Default::default()
         };
-        let storage = backend_ops(&def("storage", "nfs"));
+        let storage = backend_ops(&def("storage", "nfs")).unwrap();
         assert!(storage.contains(&"nfs.recover_stale".to_string()));
         assert!(!storage.contains(&"nfs.status".to_string()));
-        let unit = backend_ops(&def("unit", "proxmox.__unit"));
+        let unit = backend_ops(&def("unit", "proxmox.__unit")).unwrap();
         assert!(unit.contains(&"proxmox.__unit.invoke".to_string()));
-        assert!(backend_ops(&def("diagnostics", "")).is_empty());
-        for domain in [
-            "storage",
-            "media",
-            "service",
-            "deploy_target",
-            "diagnostics",
-            "unit",
-            "container_runtime",
-            "account",
-            "template_kind",
-        ] {
-            assert!(!domain_ops(domain).is_empty(), "{domain}");
+        assert!(backend_ops(&def("diagnostics", "")).unwrap().is_empty());
+        assert!(backend_ops(&def("no-such-domain", "x")).is_err());
+    }
+
+    #[test]
+    fn every_registered_domain_declares_its_ops() {
+        fn reg(_def: &BackendDef, _invoke: BackendInvoke) -> Result<()> {
+            Ok(())
         }
+        fn dereg(_name: &str) {}
+        register_domain_constructor("ops-test-extra", reg, dereg, NameScope::Own, &["op"]);
+        let extra: Vec<String> = EXTRA_DOMAINS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        assert!(extra.iter().any(|d| d == "ops-test-extra"));
+        for domain in BUILTIN_DOMAINS.iter().map(|d| d.to_string()).chain(extra) {
+            assert!(domain_register(&domain).is_some(), "{domain}");
+            let ops = domain_ops(&domain).unwrap_or_else(|| panic!("{domain} has no op list"));
+            assert!(!ops.is_empty(), "{domain}");
+        }
+        assert!(domain_ops("no-such-domain").is_none());
     }
 
     #[test]

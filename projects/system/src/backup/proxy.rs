@@ -58,12 +58,14 @@ pub fn install() {
         register_kind_from_def,
         deregister_kind,
         plugin_loader::NameScope::Claimed,
+        contract::backup::wire::KIND_OPS,
     );
     plugin_loader::register_domain_constructor(
         DOMAIN_TARGET,
         register_target_from_def,
         deregister_target_by_kind,
         plugin_loader::NameScope::Claimed,
+        contract::backup::wire::TARGET_OPS,
     );
 }
 
@@ -463,6 +465,15 @@ impl BackupTargetProvider for BackupTargetProxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backup_domains_declare_their_ops_to_the_loader() {
+        install();
+        for domain in [DOMAIN_KIND, DOMAIN_TARGET] {
+            let ops = plugin_loader::domain_ops(domain).expect("installed");
+            assert!(!ops.is_empty(), "{domain}");
+        }
+    }
     use contract::config::{Config, Model};
     use std::path::PathBuf;
     use std::sync::Mutex;

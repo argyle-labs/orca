@@ -160,6 +160,8 @@ pub type InvokeThunk = Arc<
 /// `"{invoke_prefix}.{SESSION_OP|PORT_FORWARD_OP}"`.
 pub const SESSION_OP: &str = "session";
 pub const PORT_FORWARD_OP: &str = "port_forward";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[SESSION_OP, PORT_FORWARD_OP];
 
 /// Plugin-side dispatch: answer a proxied op by calling the typed provider.
 pub async fn dispatch_op(

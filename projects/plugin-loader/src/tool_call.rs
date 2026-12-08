@@ -199,14 +199,7 @@ pub(crate) fn prepare(
         required,
         dispatch::tool_roles::is_data_mutation(&call.tool),
     ) {
-        return Err(forbidden(
-            principal,
-            &call.tool,
-            &format!(
-                "requires role {required}; caller '{}' has role '{}'",
-                caller.username, caller.role
-            ),
-        ));
+        return Err(forbidden(principal, &call.tool, "not permitted"));
     }
     refuse_action(&call.tool, &call.args)?;
     let (mut args, peer, correlation_id) = dispatch::take_ambient(call.args)?;
@@ -544,7 +537,10 @@ mod tests {
             Some(&parent),
             ctx(),
         ));
-        assert!(err.contains("requires role admin"), "{err}");
+        assert!(err.contains("not permitted"), "{err}");
+        for role in ["admin", "read-only"] {
+            assert!(!err.contains(role), "the refusal names a role: {err}");
+        }
         let reader = inv("read", &[], false, &json!({}));
         assert!(
             prepare(

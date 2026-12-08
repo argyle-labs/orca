@@ -1144,6 +1144,22 @@ impl StorageBackend for StorageProxy {
     }
 }
 
+/// Every op core's proxy calls on a storage backend.
+pub const OPS: &[&str] = &[
+    "list_shares",
+    "list_exports",
+    "upsert_export",
+    "remove_export",
+    "mount",
+    "unmount",
+    "usage",
+    "recover_stale",
+    "validate_spec",
+];
+
+/// Every op core's proxy calls on a guest-mount applier.
+pub const GUEST_MOUNT_OPS: &[&str] = &["guest_mount_apply"];
+
 // ── Proxy wire-args ───────────────────────────────────────────────────────
 // Typed args objects each proxied op serializes across the FFI invoke boundary.
 // Defined (not `json!`'d) so the wire contract is explicit and a plugin's

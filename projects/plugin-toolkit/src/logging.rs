@@ -331,27 +331,99 @@ pub fn stderr_wanted(tee_active: bool, stderr_is_terminal: bool) -> bool {
 #[allow(clippy::disallowed_types)]
 type AuditEvent = (String, serde_json::Map<String, serde_json::Value>);
 
-std::thread_local! {
-    /// Audit events raised on this thread, waiting to be sent to the host. The
-    /// serve loop runs each invoke on its socket thread, so it drains its own.
-    #[allow(clippy::disallowed_types)]
-    static PENDING_AUDIT: std::cell::RefCell<Vec<AuditEvent>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Take the audit events this thread raised since the last call, as
-/// `(message, fields)`; `fields` carries `"target": "audit"`.
+/// Audit events not yet sent to the host, each tagged with the invoke scope it
+/// was raised in. Bounded: past the cap, new events are dropped and counted.
 #[allow(clippy::disallowed_types)]
-pub fn drain_audit() -> Vec<(String, serde_json::Value)> {
-    PENDING_AUDIT.with(|p| {
-        std::mem::take(&mut *p.borrow_mut())
-            .into_iter()
-            .map(|(msg, fields)| (msg, serde_json::Value::Object(fields)))
-            .collect()
-    })
+static PENDING_AUDIT: Mutex<std::collections::VecDeque<(u64, AuditEvent)>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+const MAX_PENDING_AUDIT: usize = 1024;
+
+static DROPPED_AUDIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+static NEXT_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The scope most recently begun; events on a thread that carries no scope
+/// of its own are attributed to it. The serve loop runs invokes one at a time.
+static ACTIVE_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+std::thread_local! {
+    static THREAD_SCOPE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Queues every `audit`-target event for [`drain_audit`].
+/// The invoke an audit event belongs to. Carry it to a spawned thread with
+/// [`AuditScope::current`] and [`AuditScope::enter`] so that thread's events
+/// are delivered with the invoke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditScope(u64);
+
+impl AuditScope {
+    /// Start a scope for one invoke on this thread.
+    pub fn begin() -> Self {
+        use std::sync::atomic::Ordering;
+        let id = NEXT_SCOPE.fetch_add(1, Ordering::Relaxed);
+        THREAD_SCOPE.with(|s| s.set(id));
+        ACTIVE_SCOPE.store(id, Ordering::Relaxed);
+        Self(id)
+    }
+
+    /// The scope this thread is in, if any.
+    pub fn current() -> Option<Self> {
+        let id = THREAD_SCOPE.with(std::cell::Cell::get);
+        (id != 0).then_some(Self(id))
+    }
+
+    /// Run `f` on this thread inside the scope.
+    pub fn enter<R>(self, f: impl FnOnce() -> R) -> R {
+        let previous = THREAD_SCOPE.with(|s| s.replace(self.0));
+        let out = f();
+        THREAD_SCOPE.with(|s| s.set(previous));
+        out
+    }
+
+    /// Close the scope and take its audit events, as `(message, fields)`;
+    /// `fields` carries `"target": "audit"`.
+    #[allow(clippy::disallowed_types)]
+    pub fn finish(self) -> Vec<(String, serde_json::Value)> {
+        use std::sync::atomic::Ordering;
+        THREAD_SCOPE.with(|s| {
+            if s.get() == self.0 {
+                s.set(0);
+            }
+        });
+        _ = ACTIVE_SCOPE.compare_exchange(self.0, 0, Ordering::Relaxed, Ordering::Relaxed);
+        let mut pending = PENDING_AUDIT.lock().unwrap_or_else(|e| e.into_inner());
+        let (mine, rest): (Vec<_>, Vec<_>) = pending.drain(..).partition(|(id, _)| *id == self.0);
+        pending.extend(rest);
+        mine.into_iter()
+            .map(|(_, (msg, fields))| (msg, serde_json::Value::Object(fields)))
+            .collect()
+    }
+}
+
+fn queue_audit(event: AuditEvent) {
+    use std::sync::atomic::Ordering;
+    let scope = match THREAD_SCOPE.with(std::cell::Cell::get) {
+        0 => ACTIVE_SCOPE.load(Ordering::Relaxed),
+        id => id,
+    };
+    if scope == 0 {
+        return;
+    }
+    let mut pending = PENDING_AUDIT.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.len() >= MAX_PENDING_AUDIT {
+        DROPPED_AUDIT.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    pending.push_back((scope, event));
+}
+
+/// Audit events dropped because the queue was full.
+pub fn dropped_audit() -> u64 {
+    DROPPED_AUDIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Queues every `audit`-target event under its [`AuditScope`].
 struct AuditForward;
 
 #[derive(Default)]
@@ -400,12 +472,12 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for AuditForward {
         event.record(&mut seen);
         seen.fields
             .insert("target".into(), serde_json::Value::String("audit".into()));
-        PENDING_AUDIT.with(|p| p.borrow_mut().push((seen.message, seen.fields)));
+        queue_audit((seen.message, seen.fields));
     }
 }
 
 /// Install a served plugin's subscriber: warnings to stderr, and every audit
-/// event queued for the host (see [`drain_audit`]) so it lands in the daemon's
+/// event queued for the host (see [`AuditScope`]) so it lands in the daemon's
 /// own audit log. No filter value mutes the audit events.
 #[allow(clippy::disallowed_methods)]
 pub fn init_plugin() -> Result<()> {
@@ -631,6 +703,34 @@ mod tests {
             let out = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
             assert!(out.contains("kept"), "{from_env:?} muted the audit event");
         }
+    }
+
+    #[test]
+    fn an_audit_event_on_a_spawned_thread_is_delivered_with_its_invoke() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let subscriber = tracing_subscriber::registry().with(super::AuditForward);
+        let dispatch = tracing::Dispatch::new(subscriber);
+        tracing::dispatcher::with_default(&dispatch, || {
+            tracing::callsite::rebuild_interest_cache();
+            let mine = super::AuditScope::begin();
+            let other = super::AuditScope::begin();
+            let carried = mine;
+            let worker_dispatch = dispatch.clone();
+            std::thread::spawn(move || {
+                tracing::dispatcher::with_default(&worker_dispatch, || {
+                    carried.enter(|| tracing::info!(target: "audit", "from the worker"));
+                });
+            })
+            .join()
+            .unwrap();
+            other.enter(|| tracing::info!(target: "audit", "from another invoke"));
+            let delivered = mine.finish();
+            assert_eq!(delivered.len(), 1, "{delivered:?}");
+            assert_eq!(delivered[0].0, "from the worker");
+            assert_eq!(delivered[0].1["target"], "audit");
+            let theirs = other.finish();
+            assert_eq!(theirs.len(), 1, "{theirs:?}");
+        });
     }
 
     #[test]

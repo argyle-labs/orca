@@ -300,6 +300,9 @@ impl AgentProvider for FfiAgentProvider {
     }
 }
 
+/// Every op core's proxy calls on an agent provider.
+pub const OPS: &[&str] = &["agents", "hooks", "skills", "commands", "prompt_fragments"];
+
 /// Register a plugin-backed agent provider from a loaded `BackendDef`. Mirrors
 /// `contract::cluster_roster::register_from_def` — the loader calls this for a
 /// `domain = "agents"` descriptor. Idempotent by name via [`register_provider`].

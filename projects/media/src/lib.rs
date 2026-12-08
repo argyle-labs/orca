@@ -1153,6 +1153,19 @@ struct RescanArgs {
     target: RescanTarget,
 }
 
+/// Every op core's proxy calls on a media backend.
+pub const OPS: &[&str] = &[
+    "url",
+    "credentials",
+    "list",
+    "search",
+    "library_add",
+    "library_remove",
+    "fix_match",
+    "units",
+    "rescan",
+];
+
 /// Plugin-side inverse of [`MediaProxy`]: decode a proxied op's JSON args and
 /// route it to an in-process [`MediaBackend`], returning the op's JSON result (or
 /// an error string). Both halves of the FFI boundary live here so the wire

@@ -172,6 +172,8 @@ pub type InvokeThunk = Arc<
 /// plugin exposes tools `"{invoke_prefix}.{POLL_OP|DISMISS_OP}"`.
 pub const POLL_OP: &str = "poll";
 pub const DISMISS_OP: &str = "dismiss_at_source";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[POLL_OP, DISMISS_OP];
 
 /// Build and register a [`NotificationSource`] from a plugin backend name plus an
 /// [`InvokeThunk`]. The plugin-loader calls this from its domain dispatch table

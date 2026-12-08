@@ -241,6 +241,8 @@ pub type InvokeThunk = Arc<
 pub const LIST_OP: &str = "list";
 pub const APPLY_OP: &str = "apply";
 pub const PORT_ALIAS_SET_OP: &str = "port_alias_set";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[LIST_OP, APPLY_OP, PORT_ALIAS_SET_OP];
 
 /// Plugin-side dispatch: answer a proxied tunnel op by calling the typed
 /// [`TunnelProvider`]. Symmetric with the host-side proxy.

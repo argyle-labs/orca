@@ -113,6 +113,8 @@ pub type InvokeThunk = Arc<
 /// The plugin exposes a tool `"{invoke_prefix}.{ROSTER_OP}"` returning a JSON
 /// `Vec<ClusterEntry>`.
 pub const ROSTER_OP: &str = "list_clusters";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[ROSTER_OP];
 
 /// Build and register a [`ClusterRoster`] from a plugin backend descriptor
 /// plus an [`InvokeThunk`]. The plugin-loader calls this from its domain

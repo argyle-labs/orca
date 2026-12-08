@@ -337,6 +337,8 @@ pub type InvokeThunk = Arc<
 /// plugin exposes tools `"{invoke_prefix}.{EXEC_OP|WRITE_FILE_OP}"`.
 pub const EXEC_OP: &str = "exec";
 pub const WRITE_FILE_OP: &str = "write_file";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[EXEC_OP, WRITE_FILE_OP];
 
 /// Plugin-side dispatch: answer a proxied guest-exec op by calling the typed
 /// [`GuestExec`]. `exec` decodes [`ExecArgs`]; `write_file` decodes

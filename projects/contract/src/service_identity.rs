@@ -160,6 +160,8 @@ pub type InvokeThunk = Arc<
 /// The plugin exposes a tool `"{invoke_prefix}.{LIST_OP}"` returning a JSON
 /// `Vec<ServiceRegistration>`.
 pub const LIST_OP: &str = "list_registrations";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[LIST_OP];
 
 /// Build and register a [`ServiceIdentityProvider`] from a plugin backend
 /// descriptor plus an [`InvokeThunk`]. The plugin-loader calls this from

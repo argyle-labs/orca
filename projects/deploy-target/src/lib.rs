@@ -72,6 +72,16 @@ pub const OP_ADOPT: &str = "adopt";
 /// Report the instance's current lifecycle state (`exists` + `running`/`stopped`)
 /// without mutating it. The verify-half of the transfer engine polls this.
 pub const OP_STATUS: &str = "status";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[
+    OP_LAUNCH,
+    OP_STOP,
+    OP_RESTART,
+    OP_PROVISION,
+    OP_DESTROY,
+    OP_ADOPT,
+    OP_STATUS,
+];
 
 /// What actually executes a workload. Orthogonal to [`TargetKind`] (the
 /// management surface) and to the host. This is the axis the migration engine's

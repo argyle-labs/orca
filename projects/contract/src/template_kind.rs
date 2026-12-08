@@ -182,6 +182,8 @@ pub const RENDER_OP: &str = "render";
 pub const APPLY_OP: &str = "apply";
 pub const STATUS_OP: &str = "status";
 pub const DESTROY_OP: &str = "destroy";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[DECL_OP, RENDER_OP, APPLY_OP, STATUS_OP, DESTROY_OP];
 
 const UNSUPPORTED_LAYER: &str = "unsupported layer";
 

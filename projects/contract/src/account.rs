@@ -576,6 +576,21 @@ pub const REGENERATE_OP: &str = "regenerate";
 pub const CONSUMERS_OP: &str = "consumers";
 pub const APPLY_CONSUMER_OP: &str = "apply_consumer";
 pub const VERIFY_CONSUMER_OP: &str = "verify_consumer";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[
+    DECL_OP,
+    LIST_OP,
+    DETAIL_OP,
+    CREATE_OP,
+    UPDATE_OP,
+    DELETE_OP,
+    SET_SECRET_OP,
+    VERIFY_OP,
+    REGENERATE_OP,
+    CONSUMERS_OP,
+    APPLY_CONSUMER_OP,
+    VERIFY_CONSUMER_OP,
+];
 
 fn gate_dry_run_secret(op: &str, args: &mut serde_json::Value) -> std::result::Result<(), String> {
     let dry_run = args

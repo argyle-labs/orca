@@ -262,8 +262,8 @@ fn init_plugin_logging() {
 }
 
 /// Send the audit events this invoke raised to the host as `audit` logs.
-fn forward_audit<S: Write>(stream: &mut S) -> Result<()> {
-    for (msg, fields) in crate::logging::drain_audit() {
+fn forward_audit<S: Write>(stream: &mut S, scope: crate::logging::AuditScope) -> Result<()> {
+    for (msg, fields) in scope.finish() {
         write_frame(
             stream,
             &Frame::Log {
@@ -388,6 +388,7 @@ fn serve_session<S: Read + Write + 'static>(
                 let beating = heartbeat.as_ref().map(Heartbeat::busy);
                 let ctx = invoke_ctx(&base_ctx, caller, call_chain);
                 let principal = frame_principal(system, ctx.verified_caller());
+                let audit_scope = crate::logging::AuditScope::begin();
                 let cap = CapScope {
                     invoke: id,
                     live: Rc::new(Cell::new(true)),
@@ -431,6 +432,7 @@ fn serve_session<S: Read + Write + 'static>(
                 drop(beating);
                 cap.live.set(false);
                 if desync.get() {
+                    drop(audit_scope.finish());
                     continue;
                 }
                 let reply = match result {
@@ -449,7 +451,7 @@ fn serve_session<S: Read + Write + 'static>(
                         error: Some(format!("{e:#}")),
                     },
                 };
-                forward_audit(&mut *stream.borrow_mut())?;
+                forward_audit(&mut *stream.borrow_mut(), audit_scope)?;
                 write_frame(&mut *stream.borrow_mut(), &reply)?;
             }
             Frame::SurfaceGet { id, name } => {

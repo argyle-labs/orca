@@ -227,6 +227,8 @@ pub const CAPABILITIES_OP: &str = "capabilities";
 pub const PUT_OP: &str = "put";
 
 pub const RESTORE_OP: &str = "restore";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[RESOLVE_OP, CAPABILITIES_OP, PUT_OP, RESTORE_OP];
 
 /// Plugin-side dispatch: answer the proxied `resolve` op by calling the typed
 /// [`SecretsBackend`]. Args are `{"ref_path": <string>}`; the resolved secret is

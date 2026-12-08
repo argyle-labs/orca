@@ -739,6 +739,9 @@ struct ConfigureArgs {
     config: String,
 }
 
+/// Every op core's proxy calls on a service backend.
+pub const OPS: &[&str] = &["workload_spec", "backup", "restore", "configure", "status"];
+
 /// Plugin-side inverse of [`ServiceProxy`]: decode a proxied op's JSON args and
 /// route it to an in-process [`ServiceBackend`]. A backend plugin's
 /// `invoke` is one call to this — never a hand-copied per-op match.

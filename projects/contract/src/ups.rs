@@ -245,6 +245,8 @@ pub type InvokeThunk = Arc<
 pub const STATE_OP: &str = "state";
 pub const CONFIG_GET_OP: &str = "config_get";
 pub const CONFIG_SET_OP: &str = "config_set";
+/// Every op core's proxy calls on a backend in this domain.
+pub const OPS: &[&str] = &[STATE_OP, CONFIG_GET_OP, CONFIG_SET_OP];
 
 /// Plugin-side dispatch: answer a proxied UPS op by calling the typed
 /// [`UpsProvider`]. `state`/`config_get` decode [`UpsQueryArgs`]; `config_set`

@@ -223,6 +223,7 @@ pub fn invoke_on<S: Read + Write>(
     )
     .with_context(|| format!("sending Invoke for '{tool}'"))?;
 
+    let mut audit_frames = 0usize;
     loop {
         let frame = read_frame(stream)
             .with_context(|| format!("awaiting Result for '{tool}'"))?
@@ -356,7 +357,28 @@ pub fn invoke_on<S: Read + Write>(
             }
             Frame::Log { msg, .. } if msg == HEARTBEAT_MSG => {}
             Frame::Log { msg, fields, .. } if is_audit(&fields) => {
-                tracing::info!(target: "audit", plugin_record = %fields, "{msg}");
+                audit_frames += 1;
+                if audit_frames <= MAX_AUDIT_FRAMES_PER_INVOKE {
+                    let record = plugin_record(fields);
+                    let caller = inv.map_or("-", |i| i.caller().username.as_str());
+                    tracing::info!(
+                        target: "audit",
+                        plugin = %principal,
+                        caller = %caller,
+                        tool = %tool,
+                        invoke_id = id,
+                        plugin_record = %record,
+                        "{msg}"
+                    );
+                } else if audit_frames == MAX_AUDIT_FRAMES_PER_INVOKE + 1 {
+                    tracing::warn!(
+                        target: "audit",
+                        plugin = %principal,
+                        tool = %tool,
+                        invoke_id = id,
+                        "plugin sent more than {MAX_AUDIT_FRAMES_PER_INVOKE} audit records for one invoke; dropping the rest"
+                    );
+                }
             }
             Frame::Log { level, msg, .. } => match level.as_str() {
                 "error" => tracing::error!(target: "plugin", "{msg}"),
@@ -373,6 +395,27 @@ pub fn invoke_on<S: Read + Write>(
 
 fn is_audit(fields: &Value) -> bool {
     fields.get("target").and_then(Value::as_str) == Some("audit")
+}
+
+/// A plugin's audit records per invoke past this are dropped, with one warning.
+const MAX_AUDIT_FRAMES_PER_INVOKE: usize = 64;
+
+/// What a plugin sent with an audit record, minus the keys the host sets: who
+/// the record is attributed to is never the plugin's to say.
+fn plugin_record(mut fields: Value) -> Value {
+    if let Some(map) = fields.as_object_mut() {
+        for key in [
+            "plugin",
+            "caller",
+            "caller_id",
+            "tool",
+            "invoke_id",
+            "target",
+        ] {
+            map.remove(key);
+        }
+    }
+    fields
 }
 
 pub fn surface_get_on<S: Read + Write>(stream: &mut S, id: u64, name: &str) -> Result<String> {
@@ -1371,15 +1414,22 @@ mod tests {
             let Some(Frame::Invoke { id, .. }) = read_frame(&mut s).unwrap() else {
                 panic!("expected Invoke")
             };
-            write_frame(
-                &mut s,
-                &Frame::Log {
-                    level: "info".into(),
-                    msg: "container lifecycle".into(),
-                    fields: json!({ "target": "audit", "container": "101" }),
-                },
-            )
-            .unwrap();
+            for _ in 0..MAX_AUDIT_FRAMES_PER_INVOKE + 5 {
+                write_frame(
+                    &mut s,
+                    &Frame::Log {
+                        level: "info".into(),
+                        msg: "container lifecycle".into(),
+                        fields: json!({
+                            "target": "audit",
+                            "container": "101",
+                            "plugin": "forged-plugin",
+                            "caller": "forged-caller",
+                        }),
+                    },
+                )
+                .unwrap();
+            }
             write_frame(
                 &mut s,
                 &Frame::Result {
@@ -1405,11 +1455,26 @@ mod tests {
         });
         plugin.join().unwrap();
         let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-        let line = log
+        let records: Vec<&str> = log
             .lines()
-            .find(|l| l.contains("container lifecycle"))
-            .unwrap_or_else(|| panic!("{log}"));
+            .filter(|l| l.contains("container lifecycle"))
+            .collect();
+        assert_eq!(records.len(), MAX_AUDIT_FRAMES_PER_INVOKE, "{log}");
+        let line = records[0];
         assert!(line.contains(" audit:") && line.contains("101"), "{line}");
+        assert!(
+            line.contains("plugin=p") && line.contains("tool=work") && line.contains("invoke_id=3"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("forged-plugin") && !line.contains("forged-caller"),
+            "{line}"
+        );
+        let warnings = log
+            .lines()
+            .filter(|l| l.contains("dropping the rest"))
+            .count();
+        assert_eq!(warnings, 1, "{log}");
     }
 
     #[test]

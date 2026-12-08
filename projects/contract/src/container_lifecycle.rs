@@ -2,22 +2,22 @@
 //! it, and the audit record every attempt writes. Core is the sole gate; the
 //! principal a runtime adapter receives is for attribution only.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::CallerIdentity;
 
 pub const REQUIRED_ROLE: &str = "admin";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Never deserialized: a principal crosses a process boundary only as the
+/// Invoke frame's verified caller or system flag.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "identity", rename_all = "snake_case")]
 pub enum Principal {
     /// orca's own remediation loop. Constructed only by the daemon reconcile
     /// tick; never from a request.
     Daemon,
     User(CallerIdentity),
-    /// No verified identity, or a principal kind this build does not
-    /// recognise. Fails closed.
-    #[serde(other)]
+    /// No verified identity. Fails closed.
     Unknown,
 }
 
@@ -268,15 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unrecognised_principal_decodes_to_unknown() {
-        let p: Principal = serde_json::from_str(r#"{"kind":"robot"}"#).unwrap();
-        assert_eq!(p, Principal::Unknown);
-        let user = Principal::User(who("admin"));
-        let back: Principal = serde_json::from_value(serde_json::to_value(&user).unwrap()).unwrap();
-        assert_eq!(back, user);
-    }
-
-    #[test]
     fn only_the_daemon_and_admins_are_authorized() {
         let op = &LifecycleOp::Stop;
         assert!(authorize(op, &Principal::Daemon, "docker", "web").is_ok());
@@ -332,10 +323,14 @@ mod tests {
             .with_writer(move || Writer(sink.clone()))
             .with_ansi(false)
             .finish();
+        // Concurrent tests emitting the same callsite with no subscriber can
+        // cache it as disabled; rebuild before each emission.
         tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();
             let cancelled = begin(LifecycleOp::Stop, &Principal::Daemon, "docker", "a").unwrap();
+            tracing::callsite::rebuild_interest_cache();
             drop(cancelled);
+            tracing::callsite::rebuild_interest_cache();
             begin(LifecycleOp::Stop, &Principal::Daemon, "docker", "b")
                 .unwrap()
                 .finish(Outcome::Ok);

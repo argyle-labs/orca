@@ -143,8 +143,17 @@ impl Invocation {
     pub fn acting(caller: CallerIdentity) -> Self {
         Self {
             caller,
+            dry_run: false,
+            local: false,
+            second_factor: false,
+            execute_confirmed: false,
+            reaches: Vec::new(),
             system: false,
-            ..Self::system()
+            execute_gated: false,
+            call_chain: Vec::new(),
+            tool_calls: Vec::new(),
+            call_budget: Default::default(),
+            relay: None,
         }
     }
 
