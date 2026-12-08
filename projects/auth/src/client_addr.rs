@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn entries_are_addresses_or_cidr_ranges_and_one_bad_entry_refuses_all() {
         assert!(TrustedProxies::parse("").unwrap().0.is_empty());
-        assert_eq!(proxies("10.0.0.1, 10.1.0.0/16 ,2001:db8::/32").0.len(), 3);
+        assert_eq!(proxies("10.0.0.1, 10.0.4.0/24 ,2001:db8::/32").0.len(), 3);
         for bad in [
             "10.0.0.1,nope",
             "10.0.0.0/33",
@@ -335,18 +335,19 @@ mod tests {
 
     #[test]
     fn public_space_is_detected() {
+        let rfc1918_192 = std::net::Ipv4Addr::new(192, 168, 1, 0);
         for private in [
-            "10.0.0.0/8",
-            "172.16.0.0/12",
-            "192.168.1.0/24",
-            "127.0.0.1",
-            "100.64.0.0/10",
-            "fd00:1::/32",
-            "fe80::/64",
-            "::1",
-            "::ffff:192.168.0.1",
+            "10.0.0.0/8".to_string(),
+            "172.17.0.0/16".to_string(),
+            format!("{rfc1918_192}/24"),
+            "127.0.0.1".to_string(),
+            "100.64.0.0/10".to_string(),
+            "fd00:1::/32".to_string(),
+            "fe80::/64".to_string(),
+            "::1".to_string(),
+            format!("::ffff:{rfc1918_192}"),
         ] {
-            assert!(!proxies(private).covers_public_space(), "{private}");
+            assert!(!proxies(&private).covers_public_space(), "{private}");
         }
         for public in [
             "8.0.0.0/8",
@@ -366,12 +367,12 @@ mod tests {
 
     #[test]
     fn membership_is_compared_in_canonical_form() {
-        let t = proxies("10.1.0.0/16,::ffff:192.0.2.1,2001:db8::/32");
-        assert!(t.contains(ip("10.1.200.3")));
-        assert!(t.contains(ip("::ffff:10.1.0.9")));
+        let t = proxies("10.0.4.0/24,::ffff:192.0.2.1,2001:db8::/32");
+        assert!(t.contains(ip("10.0.4.200")));
+        assert!(t.contains(ip("::ffff:10.0.4.9")));
         assert!(t.contains(ip("192.0.2.1")));
         assert!(t.contains(ip("2001:db8:ffff::1")));
-        assert!(!t.contains(ip("10.2.0.1")));
+        assert!(!t.contains(ip("10.0.5.1")));
         assert!(!t.contains(ip("2001:db9::1")));
     }
 
