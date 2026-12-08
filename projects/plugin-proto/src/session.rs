@@ -379,6 +379,7 @@ mod tests {
                 args: json!({"a": 1}),
                 caller: None,
                 call_chain: Vec::new(),
+                system: false,
             },
         )
         .unwrap();
@@ -399,6 +400,7 @@ mod tests {
                 args: Value::Null,
                 caller: None,
                 call_chain: Vec::new(),
+                system: false,
             },
         )
         .unwrap();

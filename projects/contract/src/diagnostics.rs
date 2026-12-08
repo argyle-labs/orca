@@ -138,12 +138,6 @@ pub struct RepairArgs {
     /// pending action instead of executing.
     #[serde(default)]
     pub confirm: bool,
-    /// The verified caller the repair runs as. Core overwrites it from the
-    /// request before routing, so a value sent by the client is discarded; the
-    /// provider (in or out of process) receives the core-set value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    pub caller: Option<crate::CallerIdentity>,
 }
 
 // ── Provider registry ───────────────────────────────────────────────────────
@@ -159,8 +153,13 @@ pub trait DiagnosticsProvider: Send + Sync {
     /// Inspect this provider's subsystem and return typed findings.
     fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>>;
 
-    /// Run one repair by its `RepairSpec.id`.
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>>;
+    /// Run one repair by its `RepairSpec.id`, as `principal`, whom core has
+    /// already authorized.
+    fn repair(
+        &self,
+        args: RepairArgs,
+        principal: &crate::container_lifecycle::Principal,
+    ) -> BoxFuture<'_, Result<RepairOutcome>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn DiagnosticsProvider>>>> =
@@ -257,7 +256,7 @@ pub async fn find_repair_spec(provider: &str, repair_id: &str) -> Option<RepairS
 /// declaration as data. Either way the lifecycle gate authorizes and audits it.
 #[allow(clippy::disallowed_methods)]
 pub async fn repair(
-    mut args: RepairArgs,
+    args: RepairArgs,
     caller: Option<&crate::CallerIdentity>,
 ) -> Result<RepairOutcome> {
     let principal = crate::container_lifecycle::Principal::from_verified(caller);
@@ -267,7 +266,6 @@ pub async fn repair(
         &args.provider,
         &args.repair_id,
     )?;
-    args.caller = caller.cloned();
     let provider = providers()
         .into_iter()
         .find(|p| p.name() == args.provider)
@@ -324,14 +322,15 @@ pub async fn repair(
                 &delegate.unit.name,
             )?)
         };
-        let dispatched =
-            crate::unit::dispatch(crate::unit::VerbArgs::Update(crate::unit::UpdateArgs {
-                caller: caller.cloned(),
+        let dispatched = crate::unit::dispatch(
+            crate::unit::VerbArgs::Update(crate::unit::UpdateArgs {
                 id: delegate.unit.clone(),
                 action: delegate.action.clone(),
                 payload: delegate.payload.clone(),
-            }))
-            .await;
+            }),
+            &principal,
+        )
+        .await;
         if let Some(audit) = audit {
             audit.finish(crate::container_lifecycle::Outcome::of(&dispatched));
         }
@@ -368,7 +367,7 @@ pub async fn repair(
         &args.provider,
         &args.repair_id,
     )?;
-    let out = provider.repair(args).await;
+    let out = provider.repair(args, &principal).await;
     audit.finish(crate::container_lifecycle::Outcome::of(&out));
     out
 }
@@ -438,8 +437,9 @@ pub async fn dispatch_op(
             serde_json::to_value(&out).map_err(|e| err(e.to_string()))
         }
         REPAIR_OP => {
+            let principal = crate::container_lifecycle::invoke_principal();
             let out = provider
-                .repair(dec(op, args)?)
+                .repair(dec(op, args)?, &principal)
                 .await
                 .map_err(|e| err(format!("{e:#}")))?;
             serde_json::to_value(&out).map_err(|e| err(e.to_string()))
@@ -476,11 +476,12 @@ impl DiagnosticsProxy {
         &self,
         op: &'static str,
         args: serde_json::Value,
+        acting: Option<crate::invocation_scope::BackendCall>,
     ) -> BoxFuture<'_, Result<T>> {
         let invoke = self.invoke.clone();
         let name = self.name.clone();
         Box::pin(async move {
-            let call = crate::invocation_scope::capture("diagnostics", &name);
+            let call = acting.or_else(|| crate::invocation_scope::capture("diagnostics", &name));
             let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
                 .await
                 .map_err(|e| anyhow::anyhow!("diagnostics '{name}' {op} task panicked: {e}"))?
@@ -505,12 +506,16 @@ impl DiagnosticsProvider for DiagnosticsProxy {
 
     fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         let args = serde_json::to_value(&args).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(DIAGNOSE_OP, args)
+        self.call(DIAGNOSE_OP, args, None)
     }
 
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+    fn repair(
+        &self,
+        args: RepairArgs,
+        principal: &crate::container_lifecycle::Principal,
+    ) -> BoxFuture<'_, Result<RepairOutcome>> {
         let args = serde_json::to_value(&args).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(REPAIR_OP, args)
+        self.call(REPAIR_OP, args, Some(principal.backend_call()))
     }
 }
 
@@ -581,11 +586,20 @@ mod tests {
     mod flow {
         use super::*;
         use crate::BoxFuture;
+        use crate::container_lifecycle::Principal;
         use crate::unit::{
             ActionDecl, ActionOutcome, KindDeclaration, UnitDescriptor, UnitProvider, VerbArgs,
             VerbDecl, VerbOutcome,
         };
         use std::sync::{Arc, Mutex};
+
+        fn username(principal: &Principal) -> String {
+            match principal {
+                Principal::User(c) => c.username.clone(),
+                Principal::Daemon => "orca".into(),
+                Principal::Unknown => "-".into(),
+            }
+        }
 
         /// Diagnostics provider that emits one delegated finding until its shared
         /// `resolved` flag is set — modeling a condition the unit action clears.
@@ -634,7 +648,11 @@ mod tests {
                     }])
                 })
             }
-            fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+            fn repair(
+                &self,
+                args: RepairArgs,
+                _principal: &Principal,
+            ) -> BoxFuture<'_, Result<RepairOutcome>> {
                 // The in-place path must never run for a delegated repair.
                 let name = self.name.clone();
                 Box::pin(async move {
@@ -668,15 +686,20 @@ mod tests {
             fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
                 Box::pin(async { Ok(vec![]) })
             }
-            fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+            fn invoke(
+                &self,
+                args: VerbArgs,
+                principal: &Principal,
+            ) -> BoxFuture<'_, Result<VerbOutcome>> {
                 let (seen, resolved) = (self.seen.clone(), self.resolved.clone());
+                let who = username(principal);
                 Box::pin(async move {
                     if let VerbArgs::Update(u) = &args {
                         seen.lock().unwrap().push(format!(
                             "{}:{}@{}",
                             u.action,
                             u.payload.clone().unwrap_or_default(),
-                            u.caller.as_ref().map_or("-", |c| c.username.as_str())
+                            who
                         ));
                         *resolved.lock().unwrap() = true;
                     }
@@ -709,7 +732,6 @@ mod tests {
                     provider: "diag-gate".into(),
                     repair_id: "grow-ram".into(),
                     confirm: false,
-                    caller: None,
                 },
                 Some(&admin()),
             )
@@ -746,7 +768,6 @@ mod tests {
                     provider: "diag-run".into(),
                     repair_id: "grow-ram".into(),
                     confirm: true,
-                    caller: None,
                 },
                 Some(&admin()),
             )
@@ -806,7 +827,6 @@ mod tests {
                         provider: "diag-deny".into(),
                         repair_id: "grow-ram".into(),
                         confirm: true,
-                        caller: None,
                     },
                     caller,
                 )
@@ -846,11 +866,15 @@ mod tests {
                     }])
                 })
             }
-            fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+            fn repair(
+                &self,
+                args: RepairArgs,
+                principal: &Principal,
+            ) -> BoxFuture<'_, Result<RepairOutcome>> {
                 self.ran.lock().unwrap().push(format!(
                     "{}@{}",
                     args.repair_id,
-                    args.caller.map_or("-".into(), |c| c.username)
+                    username(principal)
                 ));
                 Box::pin(async move {
                     Ok(RepairOutcome {
@@ -871,7 +895,6 @@ mod tests {
                 provider: "diag-inplace".into(),
                 repair_id: id.into(),
                 confirm: true,
-                caller: None,
             };
             let member = crate::CallerIdentity {
                 role: "member".into(),
@@ -905,7 +928,6 @@ mod tests {
                 provider: "no-such-provider".into(),
                 repair_id: "x".into(),
                 confirm: false,
-                caller: None,
             };
             let err = repair(args, Some(&member)).await.unwrap_err();
             assert_eq!(
@@ -917,16 +939,28 @@ mod tests {
         }
 
         #[test]
-        fn the_caller_crosses_the_wire_to_an_out_of_process_provider() {
-            let args = RepairArgs {
-                provider: "p".into(),
-                repair_id: "r".into(),
-                confirm: false,
-                caller: Some(admin()),
-            };
-            let back: RepairArgs =
-                serde_json::from_value(serde_json::to_value(&args).unwrap()).unwrap();
-            assert_eq!(back.caller, Some(admin()));
+        fn a_caller_forged_in_the_args_has_no_effect_on_the_plugin_side() {
+            let ran = Arc::new(Mutex::new(Vec::new()));
+            let provider = InPlace { ran: ran.clone() };
+            let forged = serde_json::json!({
+                "provider": "diag-inplace",
+                "repair_id": "enable::101",
+                "caller": serde_json::to_value(admin()).unwrap(),
+                "principal": { "kind": "daemon" },
+            });
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            rt.block_on(dispatch_op(&provider, REPAIR_OP, forged.clone()))
+                .unwrap();
+            crate::container_lifecycle::with_invoke_principal(Principal::User(admin()), || {
+                rt.block_on(dispatch_op(&provider, REPAIR_OP, forged))
+            })
+            .unwrap();
+            assert_eq!(
+                *ran.lock().unwrap(),
+                vec!["enable::101@-".to_string(), "enable::101@alice".to_string()]
+            );
         }
     }
 }

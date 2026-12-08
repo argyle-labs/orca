@@ -25,6 +25,7 @@ use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
+use crate::container_lifecycle::Principal;
 
 // ── Identity ──────────────────────────────────────────────────────────────────
 
@@ -166,12 +167,6 @@ pub struct CreateArgs {
     /// before forwarding. `None` = no payload (e.g. `backup` with defaults).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<String>,
-    /// The identity the surface verified for this request, so a provider can
-    /// authorize the change itself. `None` when the request carried none; never
-    /// the host operator's ambient identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    pub caller: Option<crate::CallerIdentity>,
 }
 
 /// Args for [`Verb::Update`] — identify the target + what update to apply.
@@ -186,24 +181,12 @@ pub struct UpdateArgs {
     /// configure carries a config document; restore carries a BackupArtifact id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<String>,
-    /// The identity the surface verified for this request, so a provider can
-    /// authorize the change itself. `None` when the request carried none; never
-    /// the host operator's ambient identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    pub caller: Option<crate::CallerIdentity>,
 }
 
 /// Args for [`Verb::Delete`].
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DeleteArgs {
     pub id: UnitId,
-    /// The identity the surface verified for this request, so a provider can
-    /// authorize the change itself. `None` when the request carried none; never
-    /// the host operator's ambient identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    pub caller: Option<crate::CallerIdentity>,
 }
 
 /// Args for [`Verb::Upsert`] — set an item by key, create-or-replace.
@@ -222,12 +205,6 @@ pub struct UpsertArgs {
     /// plugin's declared schema). Carried as a JSON string across the FFI boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<String>,
-    /// The identity the surface verified for this request, so a provider can
-    /// authorize the change itself. `None` when the request carried none; never
-    /// the host operator's ambient identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    pub caller: Option<crate::CallerIdentity>,
 }
 
 fn default_upsert_action() -> String {
@@ -717,19 +694,22 @@ pub struct KindDeclaration {
 /// ids allowed to own it. Core owns this table; a provider cannot widen it, and
 /// a loaded plugin claiming a kind it is not listed for is refused.
 pub const DATA_KIND_OWNERS: &[(&str, &[&str])] = &[
-    ("tv_show", &["arr", "plex", "jellyfin"]),
-    ("season", &["arr", "plex", "jellyfin"]),
-    ("episode", &["arr", "plex", "jellyfin"]),
-    ("movie", &["arr", "plex", "jellyfin"]),
-    ("book", &["lazylibrarian", "audiobookshelf", "calibre-web"]),
+    ("tv_show", &["sonarr", "plex", "jellyfin"]),
+    ("season", &["sonarr", "plex", "jellyfin"]),
+    ("episode", &["sonarr", "plex", "jellyfin"]),
+    ("movie", &["radarr", "plex", "jellyfin"]),
+    (
+        "book",
+        &["readarr", "lazylibrarian", "audiobookshelf", "calibre-web"],
+    ),
     (
         "author",
-        &["lazylibrarian", "audiobookshelf", "calibre-web"],
+        &["readarr", "lazylibrarian", "audiobookshelf", "calibre-web"],
     ),
     (
         "series",
         &[
-            "arr",
+            "sonarr",
             "lazylibrarian",
             "audiobookshelf",
             "mylar3",
@@ -740,9 +720,9 @@ pub const DATA_KIND_OWNERS: &[(&str, &[&str])] = &[
     ),
     ("issue", &["mylar3", "kapowarr", "komga", "kavita"]),
     ("comic", &["mylar3", "kapowarr", "komga", "kavita"]),
-    ("album", &["navidrome", "plex", "jellyfin"]),
-    ("artist", &["navidrome", "plex", "jellyfin"]),
-    ("track", &["navidrome", "plex", "jellyfin"]),
+    ("album", &["lidarr", "navidrome", "plex", "jellyfin"]),
+    ("artist", &["lidarr", "navidrome", "plex", "jellyfin"]),
+    ("track", &["lidarr", "navidrome", "plex", "jellyfin"]),
     ("playlist", &["navidrome", "plex", "jellyfin"]),
 ];
 
@@ -848,8 +828,9 @@ pub trait UnitProvider: Send + Sync {
     /// Pure query-based providers (media libraries) return `Ok(vec![])`.
     fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>>;
 
-    /// Perform a canonical verb. The verb is encoded in `args` ([`Verb::of`]).
-    fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>>;
+    /// Perform a canonical verb as `principal`, whom core has authorized. The
+    /// verb is encoded in `args` ([`Verb::of`]).
+    fn invoke(&self, args: VerbArgs, principal: &Principal) -> BoxFuture<'_, Result<VerbOutcome>>;
 }
 
 // ── Registry ──────────────────────────────────────────────────────────────────
@@ -965,7 +946,9 @@ pub fn owner_of(id: &UnitId) -> Option<Arc<dyn UnitProvider>> {
 ///   route to the single provider that [`owner_of`] the target id.
 /// - [`Verb::Create`] has no existing target to derive an owner from — callers
 ///   must pick the provider explicitly via [`dispatch_to`].
-pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
+///
+/// `principal` is who the verb runs as; core's surface authorized it.
+pub async fn dispatch(args: VerbArgs, principal: &Principal) -> Result<VerbOutcome> {
     match args {
         VerbArgs::List(l) => {
             let targets = match l.query.kind.as_deref() {
@@ -974,7 +957,7 @@ pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
             };
             let mut merged = ItemsOutcome::default();
             for p in targets {
-                match p.invoke(VerbArgs::List(l.clone())).await {
+                match p.invoke(VerbArgs::List(l.clone()), principal).await {
                     Ok(VerbOutcome::Items(items)) => {
                         // Per-provider totals are dropped: after cross-manager
                         // dedup the only honest count is the merged item count,
@@ -1018,19 +1001,19 @@ pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
             merged.total = Some(merged.items.len() as u64);
             Ok(VerbOutcome::Items(merged))
         }
-        VerbArgs::Detail(d) => route_targeted(&d.id.clone(), VerbArgs::Detail(d)).await,
-        VerbArgs::Update(u) => route_targeted(&u.id.clone(), VerbArgs::Update(u)).await,
-        VerbArgs::Delete(d) => route_targeted(&d.id.clone(), VerbArgs::Delete(d)).await,
+        VerbArgs::Detail(d) => route_targeted(&d.id.clone(), VerbArgs::Detail(d), principal).await,
+        VerbArgs::Update(u) => route_targeted(&u.id.clone(), VerbArgs::Update(u), principal).await,
+        VerbArgs::Delete(d) => route_targeted(&d.id.clone(), VerbArgs::Delete(d), principal).await,
         // Upsert carries the target id: route by its manager (owner_of resolves by
         // manager name, so create-if-absent works even before the item exists).
-        VerbArgs::Upsert(u) => route_targeted(&u.id.clone(), VerbArgs::Upsert(u)).await,
+        VerbArgs::Upsert(u) => route_targeted(&u.id.clone(), VerbArgs::Upsert(u), principal).await,
         VerbArgs::Create(_) => Err(anyhow::anyhow!(
             "Create has no target to route from; call dispatch_to(provider, args)"
         )),
     }
 }
 
-async fn route_targeted(id: &UnitId, args: VerbArgs) -> Result<VerbOutcome> {
+async fn route_targeted(id: &UnitId, args: VerbArgs, principal: &Principal) -> Result<VerbOutcome> {
     let provider = owner_of(id).ok_or_else(|| {
         anyhow::anyhow!(
             "no provider owns unit '{}' (manager '{}')",
@@ -1038,28 +1021,41 @@ async fn route_targeted(id: &UnitId, args: VerbArgs) -> Result<VerbOutcome> {
             id.manager
         )
     })?;
-    invoke_targeted(&*provider, args).await
+    invoke_targeted(&*provider, args, principal).await
 }
 
 #[cfg(feature = "in-process")]
-async fn invoke_targeted(provider: &dyn UnitProvider, args: VerbArgs) -> Result<VerbOutcome> {
-    crate::invocation_scope::targeting("unit", provider.name(), provider.invoke(args)).await
+async fn invoke_targeted(
+    provider: &dyn UnitProvider,
+    args: VerbArgs,
+    principal: &Principal,
+) -> Result<VerbOutcome> {
+    crate::invocation_scope::targeting("unit", provider.name(), provider.invoke(args, principal))
+        .await
 }
 
 #[cfg(not(feature = "in-process"))]
-async fn invoke_targeted(provider: &dyn UnitProvider, args: VerbArgs) -> Result<VerbOutcome> {
-    provider.invoke(args).await
+async fn invoke_targeted(
+    provider: &dyn UnitProvider,
+    args: VerbArgs,
+    principal: &Principal,
+) -> Result<VerbOutcome> {
+    provider.invoke(args, principal).await
 }
 
 /// Route a verb to a named provider explicitly. Used for [`Verb::Create`] (which
 /// has no existing id to derive an owner from) and for callers that already know
 /// the provider. Errors when no provider by that name is registered.
-pub async fn dispatch_to(provider: &str, args: VerbArgs) -> Result<VerbOutcome> {
+pub async fn dispatch_to(
+    provider: &str,
+    args: VerbArgs,
+    principal: &Principal,
+) -> Result<VerbOutcome> {
     let p = providers()
         .into_iter()
         .find(|p| p.name() == provider)
         .ok_or_else(|| anyhow::anyhow!("no unit provider named '{provider}'"))?;
-    invoke_targeted(&*p, args).await
+    invoke_targeted(&*p, args, principal).await
 }
 
 // ── Update-with-backup guard (MINIMAL-BACKUP.md §4.3) ──────────────────────────
@@ -1129,19 +1125,22 @@ fn guarded_target(args: &VerbArgs) -> Option<&UnitId> {
 /// consent — the contract layer stays free of prompting and policy storage.
 // Banned itself in clippy.toml, like the `dispatch` it wraps.
 #[allow(clippy::disallowed_methods)]
-pub async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutcome> {
+pub async fn dispatch_guarded(
+    args: VerbArgs,
+    back_up: bool,
+    principal: &Principal,
+) -> Result<VerbOutcome> {
     if back_up
         && action_is_guarded(&args)
         && let Some(id) = guarded_target(&args)
     {
         let target = id.clone();
         let backup = VerbArgs::Update(UpdateArgs {
-            caller: None,
             id: target.clone(),
             action: ACTION_BACKUP.to_string(),
             payload: None,
         });
-        dispatch(backup).await.map_err(|e| {
+        dispatch(backup, principal).await.map_err(|e| {
             anyhow::anyhow!(
                 "pre-mutation backup of unit '{}' failed; aborting {:?} — {e:#}",
                 target.id,
@@ -1149,7 +1148,7 @@ pub async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutco
             )
         })?;
     }
-    dispatch(args).await
+    dispatch(args, principal).await
 }
 
 // ── FFI bridge ────────────────────────────────────────────────────────────────
@@ -1236,14 +1235,20 @@ impl UnitProvider for FfiUnitProvider {
         })
     }
 
-    fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+    fn invoke(&self, args: VerbArgs, principal: &Principal) -> BoxFuture<'_, Result<VerbOutcome>> {
         let invoke = self.invoke.clone();
         let name = self.name.clone();
+        // A read keeps the request's own scope; a change carries exactly the
+        // principal core authorized.
+        let acting = match &args {
+            VerbArgs::List(_) | VerbArgs::Detail(_) => None,
+            _ => Some(principal.backend_call()),
+        };
         let call = InvokeCall { args };
         Box::pin(async move {
             let args = serde_json::to_value(&call)
                 .map_err(|e| anyhow::anyhow!("unit '{name}' encode invoke args: {e}"))?;
-            let call = crate::invocation_scope::capture("unit", &name);
+            let call = acting.or_else(|| crate::invocation_scope::capture("unit", &name));
             let out = tokio::task::spawn_blocking(move || invoke(INVOKE_OP, args, call))
                 .await
                 .map_err(|e| anyhow::anyhow!("unit '{name}' invoke task panicked: {e}"))?
@@ -1282,8 +1287,9 @@ pub async fn dispatch_op(
         INVOKE_OP => {
             let call: InvokeCall = serde_json::from_value(args)
                 .map_err(|e| err(format!("decode invoke args: {e}")))?;
+            let principal = crate::container_lifecycle::invoke_principal();
             let outcome = provider
-                .invoke(call.args)
+                .invoke(call.args, &principal)
                 .await
                 .map_err(|e| crate::invoke_error_value(&e))?;
             enc(&outcome)
@@ -1296,6 +1302,21 @@ pub async fn dispatch_op(
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    // Routing tests act as the daemon; identity is covered where it matters.
+    const AS: &Principal = &Principal::Daemon;
+
+    async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
+        super::dispatch(args, AS).await
+    }
+
+    async fn dispatch_to(provider: &str, args: VerbArgs) -> Result<VerbOutcome> {
+        super::dispatch_to(provider, args, AS).await
+    }
+
+    async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutcome> {
+        super::dispatch_guarded(args, back_up, AS).await
+    }
 
     #[test]
     fn kind_declaration_builder_and_backup_spec_serde() {
@@ -1349,7 +1370,6 @@ mod tests {
 
         // It rides the ordinary Update verb, so the backup guard covers it.
         let args = VerbArgs::Update(UpdateArgs {
-            caller: None,
             id: UnitId {
                 manager: "proxmox@cluster-a".into(),
                 kind: "lxc".into(),
@@ -1370,13 +1390,11 @@ mod tests {
             Verb::of(&VerbArgs::Create(CreateArgs {
                 action: "provision".into(),
                 payload: None,
-                caller: None,
             })),
             Verb::Create
         );
         assert_eq!(
             Verb::of(&VerbArgs::Update(UpdateArgs {
-                caller: None,
                 id: UnitId {
                     manager: "test".into(),
                     kind: "vm".into(),
@@ -1471,12 +1489,14 @@ mod tests {
         assert!(u.verbs.contains(&Verb::Update));
 
         let outcome = prov
-            .invoke(VerbArgs::Update(UpdateArgs {
-                caller: None,
-                id: u.id.clone(),
-                action: "start".into(),
-                payload: None,
-            }))
+            .invoke(
+                VerbArgs::Update(UpdateArgs {
+                    id: u.id.clone(),
+                    action: "start".into(),
+                    payload: None,
+                }),
+                AS,
+            )
             .await
             .unwrap();
         match outcome {
@@ -1523,7 +1543,7 @@ mod tests {
                 .into_iter()
                 .find(|p| p.name() == "prov-unit-target")
                 .unwrap();
-            assert!(prov.invoke(create()).await.is_err());
+            assert!(prov.invoke(create(), AS).await.is_err());
         })
         .await;
         assert!(dispatch_to("prov-unit-target", create()).await.is_err());
@@ -1579,7 +1599,11 @@ mod tests {
                     .collect())
             })
         }
-        fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            args: VerbArgs,
+            _principal: &Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             let name = self.name.clone();
             let ids = self.unit_ids.clone();
             Box::pin(async move {
@@ -1613,7 +1637,11 @@ mod tests {
         fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            _args: VerbArgs,
+            _principal: &Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             Box::pin(async { anyhow::bail!("not invoked") })
         }
     }
@@ -2038,7 +2066,6 @@ mod tests {
         register_provider(mock("rt-b", &["vm"], vec![uid("rt-b", "vm", "2")]));
 
         let out = dispatch(VerbArgs::Update(UpdateArgs {
-            caller: None,
             id: uid("rt-b", "vm", "2"),
             action: "start".into(),
             payload: None,
@@ -2058,7 +2085,6 @@ mod tests {
     #[tokio::test]
     async fn dispatch_targeted_unknown_owner_errors() {
         let err = dispatch(VerbArgs::Delete(DeleteArgs {
-            caller: None,
             id: uid("ghost@x", "vm", "999"),
         }))
         .await
@@ -2072,7 +2098,6 @@ mod tests {
         let err = dispatch(VerbArgs::Create(CreateArgs {
             action: "provision".into(),
             payload: None,
-            caller: None,
         }))
         .await
         .unwrap_err();
@@ -2087,7 +2112,6 @@ mod tests {
         let out = dispatch_to(
             "dt-proxmox",
             VerbArgs::Update(UpdateArgs {
-                caller: None,
                 id: uid("dt-proxmox@c", "vm", "1"),
                 action: "start".into(),
                 payload: None,
@@ -2118,17 +2142,14 @@ mod tests {
         let id = uid("g-prov", "lxc", "100");
         // Mutating verbs targeting an existing unit are guarded…
         assert!(action_is_guarded(&VerbArgs::Update(UpdateArgs {
-            caller: None,
             id: id.clone(),
             action: "configure".into(),
             payload: None,
         })));
         assert!(action_is_guarded(&VerbArgs::Delete(DeleteArgs {
-            caller: None,
             id: id.clone()
         })));
         assert!(action_is_guarded(&VerbArgs::Upsert(UpsertArgs {
-            caller: None,
             id: id.clone(),
             action: "set".into(),
             payload: None,
@@ -2137,7 +2158,6 @@ mod tests {
         for action in ["start", "stop", "reboot", ACTION_BACKUP, ACTION_RESTORE] {
             assert!(
                 !action_is_guarded(&VerbArgs::Update(UpdateArgs {
-                    caller: None,
                     id: id.clone(),
                     action: action.into(),
                     payload: None,
@@ -2149,7 +2169,6 @@ mod tests {
         assert!(!action_is_guarded(&VerbArgs::Create(CreateArgs {
             action: "provision".into(),
             payload: None,
-            caller: None,
         })));
         assert!(!action_is_guarded(&VerbArgs::List(ListArgs::default())));
     }
@@ -2180,7 +2199,11 @@ mod tests {
         fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            args: VerbArgs,
+            _principal: &Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             let calls = self.calls.clone();
             let fail_backup = self.fail_backup;
             Box::pin(async move {
@@ -2210,7 +2233,6 @@ mod tests {
 
         dispatch_guarded(
             VerbArgs::Update(UpdateArgs {
-                caller: None,
                 id: uid("grd-a", "lxc", "100"),
                 action: "configure".into(),
                 payload: None,
@@ -2240,7 +2262,6 @@ mod tests {
 
         let err = dispatch_guarded(
             VerbArgs::Update(UpdateArgs {
-                caller: None,
                 id: uid("grd-b", "lxc", "100"),
                 action: "configure".into(),
                 payload: None,
@@ -2275,7 +2296,6 @@ mod tests {
         // back_up = false → straight through, no backup.
         dispatch_guarded(
             VerbArgs::Update(UpdateArgs {
-                caller: None,
                 id: uid("grd-c", "lxc", "100"),
                 action: "configure".into(),
                 payload: None,
@@ -2287,7 +2307,6 @@ mod tests {
         // Unguarded action (`start`) → no backup even with back_up = true.
         dispatch_guarded(
             VerbArgs::Update(UpdateArgs {
-                caller: None,
                 id: uid("grd-c", "lxc", "100"),
                 action: "start".into(),
                 payload: None,
@@ -2334,14 +2353,12 @@ mod tests {
         );
         assert_eq!(
             Verb::of(&VerbArgs::Delete(DeleteArgs {
-                caller: None,
                 id: uid("m", "vm", "1"),
             })),
             Verb::Delete
         );
         assert_eq!(
             Verb::of(&VerbArgs::Upsert(UpsertArgs {
-                caller: None,
                 id: uid("m", "vm", "1"),
                 action: "set".into(),
                 payload: None,
@@ -2361,20 +2378,16 @@ mod tests {
             VerbArgs::Create(CreateArgs {
                 action: "provision".into(),
                 payload: Some("{}".into()),
-                caller: None,
             }),
             VerbArgs::Update(UpdateArgs {
-                caller: None,
                 id: uid("m", "vm", "1"),
                 action: "start".into(),
                 payload: None,
             }),
             VerbArgs::Delete(DeleteArgs {
-                caller: None,
                 id: uid("m", "vm", "1"),
             }),
             VerbArgs::Upsert(UpsertArgs {
-                caller: None,
                 id: uid("m", "vm", "1"),
                 action: "set".into(),
                 payload: None,
@@ -2387,7 +2400,6 @@ mod tests {
         }
         // Adjacently-tagged layout: `verb` discriminates, `args` carries payload.
         let json = serde_json::to_string(&VerbArgs::Delete(DeleteArgs {
-            caller: None,
             id: uid("m", "vm", "1"),
         }))
         .unwrap();
@@ -2569,7 +2581,6 @@ mod tests {
         // INVOKE_OP → decodes the call, runs it, encodes the outcome.
         let call = InvokeCall {
             args: VerbArgs::Update(UpdateArgs {
-                caller: None,
                 id: uid("dop-a", "vm", "1"),
                 action: "start".into(),
                 payload: None,
@@ -2614,7 +2625,11 @@ mod tests {
         fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
             Box::pin(async { anyhow::bail!("boom-units") })
         }
-        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            _args: VerbArgs,
+            _principal: &Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             Box::pin(async { anyhow::bail!("boom-invoke") })
         }
     }
@@ -2647,7 +2662,11 @@ mod tests {
         fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            _args: VerbArgs,
+            _principal: &Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             Box::pin(async {
                 Err(anyhow::Error::from(crate::OrcaError::forbidden(
                     "exec in garage refused: config-hash mismatch",
@@ -2677,7 +2696,7 @@ mod tests {
             .find(|p| p.name() == "ffi-refuse")
             .unwrap();
         let err = p
-            .invoke(VerbArgs::List(ListArgs::default()))
+            .invoke(VerbArgs::List(ListArgs::default()), AS)
             .await
             .unwrap_err();
         let oe = err
@@ -2759,7 +2778,6 @@ mod tests {
 
         // Upsert routes to the owner by manager.
         let out = dispatch(VerbArgs::Upsert(UpsertArgs {
-            caller: None,
             id: uid("thin-a", "vm", "1"),
             action: "set".into(),
             payload: None,
@@ -2772,7 +2790,6 @@ mod tests {
         let out = dispatch_to(
             "thin-a",
             VerbArgs::Update(UpdateArgs {
-                caller: None,
                 id: uid("thin-a", "vm", "1"),
                 action: "stop".into(),
                 payload: None,
@@ -2789,7 +2806,6 @@ mod tests {
         let err = dispatch(VerbArgs::Create(CreateArgs {
             action: "provision".into(),
             payload: None,
-            caller: None,
         }))
         .await
         .unwrap_err();
@@ -2806,7 +2822,6 @@ mod tests {
 
         // Targeted route to an unowned unit errors.
         let err = dispatch(VerbArgs::Delete(DeleteArgs {
-            caller: None,
             id: uid("ghost@x", "vm", "9"),
         }))
         .await
@@ -2832,7 +2847,11 @@ mod tests {
         fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            _args: VerbArgs,
+            _principal: &Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             let err = self.err;
             Box::pin(async move {
                 if err {
@@ -2896,7 +2915,6 @@ mod tests {
         // preceded by a backup dispatch.
         dispatch_guarded(
             VerbArgs::Delete(DeleteArgs {
-                caller: None,
                 id: uid("gtd", "lxc", "1"),
             }),
             true,
@@ -2905,7 +2923,6 @@ mod tests {
         .unwrap();
         dispatch_guarded(
             VerbArgs::Upsert(UpsertArgs {
-                caller: None,
                 id: uid("gtd", "lxc", "1"),
                 action: "set".into(),
                 payload: None,
@@ -3045,7 +3062,7 @@ mod tests {
         assert!(err.to_string().contains("units failed"), "got: {err}");
 
         let err = p
-            .invoke(VerbArgs::List(ListArgs::default()))
+            .invoke(VerbArgs::List(ListArgs::default()), AS)
             .await
             .unwrap_err();
         assert!(
@@ -3075,7 +3092,7 @@ mod tests {
         assert!(err.to_string().contains("invalid units JSON"), "got: {err}");
 
         let err = p
-            .invoke(VerbArgs::List(ListArgs::default()))
+            .invoke(VerbArgs::List(ListArgs::default()), AS)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("invoke failed"), "got: {err}");

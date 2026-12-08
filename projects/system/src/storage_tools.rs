@@ -1635,27 +1635,26 @@ pub async fn recover_backends_only<'a>(
     timeout: std::time::Duration,
     principal: &storage::Principal,
 ) -> MergedRecover {
-    use contract::container_lifecycle::{LifecycleOp, Outcome, begin};
-    let audit = match begin(
-        LifecycleOp::Other("storage.recover_stale".into()),
-        principal,
-        "storage",
-        "stale-mount sweep",
-    ) {
-        Ok(audit) => audit,
-        Err(refused) => {
-            return MergedRecover {
-                errors: vec![refused.to_string()],
-                ..MergedRecover::default()
-            };
-        }
-    };
+    use contract::container_lifecycle::{LifecycleOp, Outcome, authorize, record};
+    let op = LifecycleOp::Other("storage.recover_stale".into());
+    const TARGET: &str = "stale-mount sweep";
+    if let Err(refused) = authorize(&op, principal, "storage", TARGET) {
+        return MergedRecover {
+            errors: vec![refused.to_string()],
+            ..MergedRecover::default()
+        };
+    }
     let merged = sweep_recover_capable_backends(entries, timeout, principal).await;
-    audit.finish(if merged.errors.is_empty() {
-        Outcome::Ok
-    } else {
-        Outcome::Failed
-    });
+    let acted =
+        !merged.recovered.is_empty() || !merged.remounted.is_empty() || !merged.errors.is_empty();
+    if acted {
+        let outcome = if merged.errors.is_empty() {
+            Outcome::Ok
+        } else {
+            Outcome::Failed
+        };
+        record(&op, principal, "storage", TARGET, outcome);
+    }
     merged
 }
 

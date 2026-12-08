@@ -22,7 +22,7 @@ path = "src/lib.rs"
 [features]
 default = ["full"]
 full = ["in-process"]
-in-process = ["dep:tokio", "utils/reactor"]
+in-process = ["dep:tokio", "utils/reactor", "contract/in-process"]
 
 [dependencies]
 async-trait = { workspace = true }

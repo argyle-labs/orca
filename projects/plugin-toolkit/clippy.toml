@@ -34,5 +34,10 @@ disallowed-methods = [
     { path = "contract::template_kind::TemplateKindProvider::destroy", reason = "plugin-side only: core reaches a template kind through its proxy" },
     { path = "plugin_toolkit::mount_recover::ContainerRuntime::start", reason = "ungated: go through mount_recover's gated lifecycle call" },
     { path = "plugin_toolkit::mount_recover::ContainerRuntime::restart", reason = "ungated: go through mount_recover's gated lifecycle call" },
+    { path = "tracing::subscriber::set_global_default", reason = "plugins log through plugin_toolkit::logging, which forwards audit events to orca" },
+    { path = "tracing_subscriber::util::SubscriberInitExt::init", reason = "plugins log through plugin_toolkit::logging, which forwards audit events to orca" },
+    { path = "tracing_subscriber::util::SubscriberInitExt::try_init", reason = "plugins log through plugin_toolkit::logging, which forwards audit events to orca" },
+    { path = "tracing_subscriber::fmt::SubscriberBuilder::init", reason = "plugins log through plugin_toolkit::logging, which forwards audit events to orca" },
+    { path = "tracing_subscriber::fmt::SubscriberBuilder::try_init", reason = "plugins log through plugin_toolkit::logging, which forwards audit events to orca" },
     { path = "plugin_toolkit::mount_recover::pct_start", reason = "ungated: go through mount_recover's gated lifecycle call" },
 ]

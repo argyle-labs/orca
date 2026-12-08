@@ -21,7 +21,45 @@ pub enum Principal {
     Unknown,
 }
 
+std::thread_local! {
+    static INVOKE_PRINCIPAL: std::cell::RefCell<Principal> =
+        const { std::cell::RefCell::new(Principal::Unknown) };
+}
+
+/// Run `f` with `principal` as the identity of the backend op being served.
+/// Only the plugin serve loop calls this, with the identity from the Invoke
+/// frame; a plugin-side decoder never takes identity from its args.
+pub fn with_invoke_principal<R>(principal: Principal, f: impl FnOnce() -> R) -> R {
+    let previous = INVOKE_PRINCIPAL.with(|p| p.replace(principal));
+    let out = f();
+    INVOKE_PRINCIPAL.with(|p| p.replace(previous));
+    out
+}
+
+/// The identity of the backend op being served on this thread; `Unknown`
+/// outside [`with_invoke_principal`].
+pub fn invoke_principal() -> Principal {
+    INVOKE_PRINCIPAL.with(|p| p.borrow().clone())
+}
+
 impl Principal {
+    /// The backend call that carries this principal to an out-of-process
+    /// provider in the Invoke frame.
+    #[cfg(feature = "in-process")]
+    pub fn backend_call(&self) -> crate::invocation_scope::BackendCall {
+        use crate::invocation_scope::{BackendCall, VerbCaller};
+        match self {
+            Self::Daemon => BackendCall::daemon(),
+            Self::User(c) => BackendCall::acting_for(Some(VerbCaller {
+                user_id: c.user_id.clone(),
+                username: c.username.clone(),
+                role: c.role.clone(),
+                can_mutate: c.can_mutate,
+            })),
+            Self::Unknown => BackendCall::acting_for(None),
+        }
+    }
+
     pub fn from_verified(caller: Option<&CallerIdentity>) -> Self {
         caller.map_or(Self::Unknown, |c| Self::User(c.clone()))
     }

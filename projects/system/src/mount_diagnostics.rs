@@ -282,7 +282,11 @@ impl DiagnosticsProvider for MountDiagnostics {
         })
     }
 
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+    fn repair(
+        &self,
+        args: RepairArgs,
+        _principal: &contract::container_lifecycle::Principal,
+    ) -> BoxFuture<'_, Result<RepairOutcome>> {
         Box::pin(async move {
             Err(anyhow!(
                 "{PROVIDER_NAME} has no automatic repair for {:?}: capping a mount means \

@@ -2887,6 +2887,7 @@ mod tests {
         fn invoke(
             &self,
             _args: contract::unit::VerbArgs,
+            _principal: &contract::container_lifecycle::Principal,
         ) -> contract::BoxFuture<'_, Result<contract::unit::VerbOutcome>> {
             Box::pin(async { anyhow::bail!("probe provider is never invoked") })
         }

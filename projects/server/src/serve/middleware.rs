@@ -2300,6 +2300,7 @@ mod tests {
         fn invoke(
             &self,
             _args: contract::unit::VerbArgs,
+            _principal: &contract::container_lifecycle::Principal,
         ) -> contract::BoxFuture<'_, anyhow::Result<contract::unit::VerbOutcome>> {
             Box::pin(async { anyhow::bail!("not reached") })
         }

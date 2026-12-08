@@ -617,18 +617,10 @@ pub struct IdArg {
     pub id: String,
 }
 
-/// Args for `start`/`stop`/`restart`; `principal` is required.
-#[derive(Serialize, Deserialize)]
-pub struct LifecycleArg {
-    pub id: String,
-    pub principal: Principal,
-}
-
-/// Args for `attempt_unwedge`; `principal` is required.
+/// Args for `attempt_unwedge`.
 #[derive(Serialize, Deserialize)]
 pub struct UnwedgeArg {
     pub container: Container,
-    pub principal: Principal,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -681,6 +673,7 @@ pub async fn dispatch_op(
         serde_json::to_value(e).unwrap_or_else(|_| serde_json::Value::String(e.to_string()))
     }
 
+    let principal = contract::container_lifecycle::invoke_principal();
     match op {
         "list" => {
             let filter: ListFilter = dec(op, args)?;
@@ -699,25 +692,25 @@ pub async fn dispatch_op(
                 .and_then(|v| enc(&v))
         }
         "start" => {
-            let a: LifecycleArg = dec(op, args)?;
+            let a: IdArg = dec(op, args)?;
             adapter
-                .start(&a.id, &a.principal)
+                .start(&a.id, &principal)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
         }
         "stop" => {
-            let a: LifecycleArg = dec(op, args)?;
+            let a: IdArg = dec(op, args)?;
             adapter
-                .stop(&a.id, &a.principal)
+                .stop(&a.id, &principal)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
         }
         "restart" => {
-            let a: LifecycleArg = dec(op, args)?;
+            let a: IdArg = dec(op, args)?;
             adapter
-                .restart(&a.id, &a.principal)
+                .restart(&a.id, &principal)
                 .await
                 .map_err(|e| enc_err(&e))
                 .and_then(|()| enc(&()))
@@ -766,7 +759,7 @@ pub async fn dispatch_op(
             let a: UnwedgeArg = dec(op, args)?;
             match adapter.wedge_recoverer() {
                 Some(r) => r
-                    .attempt_unwedge(&a.container, &a.principal)
+                    .attempt_unwedge(&a.container, &principal)
                     .await
                     .map_err(|e| enc_err(&e))
                     .and_then(|()| enc(&())),
@@ -901,31 +894,11 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_args_carry_the_principal_and_require_it() {
-        let alice = Principal::User(contract::CallerIdentity {
-            user_id: "u1".into(),
-            username: "alice".into(),
-            role: "admin".into(),
-            can_mutate: false,
-        });
-        let wire = serde_json::to_value(LifecycleArg {
-            id: "c1".into(),
-            principal: alice.clone(),
-        })
-        .unwrap();
-        let back: LifecycleArg = serde_json::from_value(wire).unwrap();
-        assert_eq!(back.principal, alice);
-        assert!(serde_json::from_value::<LifecycleArg>(serde_json::json!({ "id": "c1" })).is_err());
-
+    fn lifecycle_args_carry_no_identity() {
         let wire = serde_json::to_value(UnwedgeArg {
             container: wire_container(),
-            principal: alice.clone(),
         })
         .unwrap();
-        let back: UnwedgeArg = serde_json::from_value(wire).unwrap();
-        assert_eq!(back.principal, alice);
-        let bare =
-            serde_json::json!({ "container": serde_json::to_value(wire_container()).unwrap() });
-        assert!(serde_json::from_value::<UnwedgeArg>(bare).is_err());
+        assert!(wire.get("principal").is_none(), "{wire}");
     }
 }

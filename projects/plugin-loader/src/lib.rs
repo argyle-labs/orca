@@ -924,6 +924,16 @@ fn backend_invocation(
     if call.is_daemon() {
         return Some(spec::surfaces::Invocation::system());
     }
+    if let Some(acting) = call.acting() {
+        return acting.map(|c| {
+            spec::surfaces::Invocation::acting(contract::CallerIdentity {
+                user_id: c.user_id.clone(),
+                username: c.username.clone(),
+                role: c.role.clone(),
+                can_mutate: c.can_mutate,
+            })
+        });
+    }
     Some(spec::surfaces::Invocation::for_backend(
         call.verb()?,
         call.targeted(),
@@ -1750,30 +1760,121 @@ fn attach_checked(
         }
     }
     let loaded_defs = reg.plugins.iter().flat_map(|p| p.backend_defs.iter());
-    let caller_ops: Vec<String> = defs
+    let reserved: Vec<String> = defs
         .iter()
         .chain(loaded_defs)
-        .filter_map(caller_op)
+        .flat_map(backend_ops)
         .collect();
     let loaded_tools = reg.by_tool.keys().map(String::as_str);
     if let Some(name) = tool_names
         .iter()
         .map(String::as_str)
         .chain(loaded_tools)
-        .find(|name| caller_ops.iter().any(|op| op == name))
+        .find(|name| reserved.iter().any(|op| op == name))
     {
-        bail!(
-            "plugin '{software}': tool '{name}' would let a client reach a backend op that trusts its caller"
-        );
+        bail!("plugin '{software}': tool '{name}' has the name of a backend op only core may call");
     }
     register_backends(backing, software, defs)
 }
 
-/// The backend op whose args carry a `caller` core sets, if `def` has one.
-/// Only core's domain proxy may reach it, so no tool can share its name.
-fn caller_op(def: &BackendDef) -> Option<String> {
-    (def.domain == "diagnostics" && !def.invoke_prefix.is_empty())
-        .then(|| format!("{}.{}", def.invoke_prefix, contract::diagnostics::REPAIR_OP))
+/// The ops core's proxy for `domain` calls on a backend.
+fn domain_ops(domain: &str) -> &'static [&'static str] {
+    match domain {
+        "storage" => &[
+            "list_shares",
+            "list_exports",
+            "upsert_export",
+            "remove_export",
+            "mount",
+            "unmount",
+            "usage",
+            "recover_stale",
+            "validate_spec",
+        ],
+        "guest_mount" => &["guest_mount_apply"],
+        "media" => &[
+            "url",
+            "credentials",
+            "list",
+            "search",
+            "library_add",
+            "library_remove",
+            "fix_match",
+            "units",
+            "rescan",
+        ],
+        "service" => &["workload_spec", "backup", "restore", "configure", "status"],
+        "deploy_target" => &[
+            "launch",
+            "stop",
+            "restart",
+            "provision",
+            "destroy",
+            "adopt",
+            "status",
+        ],
+        "notifications" => &["emit"],
+        "cluster_roster" => &["list_clusters"],
+        "topology" => &["collect_claims"],
+        "host_facts" => &["get_facts"],
+        "secrets_backend" => &["resolve", "capabilities", "put", "restore"],
+        "service_identity" => &["list_registrations"],
+        "diagnostics" => &["diagnose", "repair"],
+        "permissions" => &["read", "reference_peers"],
+        "notification_source" => &["poll", "dismiss_at_source"],
+        "ups" => &["state", "config_get", "config_set"],
+        "tunnel" => &["list", "apply", "port_alias_set"],
+        "vpn" => &["session", "port_forward"],
+        "security" => &["scan"],
+        "guest_exec" => &["exec", "write_file"],
+        "agents" => &["agents", "hooks", "skills", "commands", "prompt_fragments"],
+        "container_runtime" => &[
+            "list",
+            "inspect",
+            "start",
+            "stop",
+            "restart",
+            "logs",
+            "exec",
+            "prune_build_cache",
+            "prune_dangling_images",
+            "observe",
+            "probe_liveness",
+            "attempt_unwedge",
+        ],
+        "unit" => &["declarations", "units", "invoke"],
+        "web" => &["render"],
+        "subprocess_env" => &["env"],
+        "replication" => &["status"],
+        "template_kind" => &["decl", "render", "apply", "status", "destroy"],
+        "account" => &[
+            "decl",
+            "list",
+            "detail",
+            "create",
+            "update",
+            "delete",
+            "set_secret",
+            "verify",
+            "regenerate",
+            "consumers",
+            "apply_consumer",
+            "verify_consumer",
+        ],
+        _ => &[],
+    }
+}
+
+/// Every `{invoke_prefix}.{op}` tool name `def`'s backend answers. Only core's
+/// domain proxy may reach these, with identity in the Invoke frame.
+fn backend_ops(def: &BackendDef) -> Vec<String> {
+    if def.invoke_prefix.is_empty() {
+        return Vec::new();
+    }
+    domain_ops(&def.domain)
+        .iter()
+        .map(|op| format!("{}.{op}", def.invoke_prefix))
+        .collect()
 }
 
 fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
@@ -2989,18 +3090,31 @@ mod loader_tests {
     }
 
     #[test]
-    fn only_a_diagnostics_backend_reserves_its_repair_op() {
+    fn every_backend_op_name_is_reserved() {
         let def = |domain: &str, prefix: &str| BackendDef {
             domain: domain.into(),
             invoke_prefix: prefix.into(),
             ..Default::default()
         };
-        assert_eq!(
-            caller_op(&def("diagnostics", "penguin.__diag")).as_deref(),
-            Some("penguin.__diag.repair")
-        );
-        assert_eq!(caller_op(&def("storage", "nfs")), None);
-        assert_eq!(caller_op(&def("diagnostics", "")), None);
+        let storage = backend_ops(&def("storage", "nfs"));
+        assert!(storage.contains(&"nfs.recover_stale".to_string()));
+        assert!(!storage.contains(&"nfs.status".to_string()));
+        let unit = backend_ops(&def("unit", "proxmox.__unit"));
+        assert!(unit.contains(&"proxmox.__unit.invoke".to_string()));
+        assert!(backend_ops(&def("diagnostics", "")).is_empty());
+        for domain in [
+            "storage",
+            "media",
+            "service",
+            "deploy_target",
+            "diagnostics",
+            "unit",
+            "container_runtime",
+            "account",
+            "template_kind",
+        ] {
+            assert!(!domain_ops(domain).is_empty(), "{domain}");
+        }
     }
 
     #[test]

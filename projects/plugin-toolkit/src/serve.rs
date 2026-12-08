@@ -211,7 +211,7 @@ fn surface_reply(surfaces: &[(String, &'static [u8])], id: u64, name: &str) -> F
 /// `main()` calls this and returns its result.
 pub fn serve(spec: PluginSpec) -> Result<()> {
     utils::privileged::ensure_shippable()?;
-    crate::logging::init(crate::logging::plugin_log_init())?;
+    init_plugin_logging();
     check_shared_endpoint_providers(&spec.name)?;
     check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names())?;
     #[cfg(feature = "in-process")]
@@ -241,12 +241,39 @@ pub fn serve(spec: PluginSpec) -> Result<()> {
 /// Serve over an already-connected stream. Split from [`serve`] so the loop is
 /// testable over an in-memory `UnixStream` pair.
 pub fn serve_on<S: Read + Write + 'static>(stream: S, spec: PluginSpec) -> Result<()> {
-    crate::logging::init(crate::logging::plugin_log_init())?;
+    init_plugin_logging();
     check_shared_endpoint_providers(&spec.name)?;
     check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names())?;
     #[cfg(feature = "in-process")]
     crate::dispatch::init()?;
     serve_session(stream, spec, None)
+}
+
+/// Install the toolkit subscriber, which forwards audit events to the host. A
+/// subscriber the plugin installed itself would bypass that, so say so.
+fn init_plugin_logging() {
+    if tracing::dispatcher::has_been_set() {
+        tracing::warn!(
+            "a tracing subscriber was installed before serve; audit events may not reach orca"
+        );
+        return;
+    }
+    _ = crate::logging::init_plugin();
+}
+
+/// Send the audit events this invoke raised to the host as `audit` logs.
+fn forward_audit<S: Write>(stream: &mut S) -> Result<()> {
+    for (msg, fields) in crate::logging::drain_audit() {
+        write_frame(
+            stream,
+            &Frame::Log {
+                level: "info".into(),
+                msg,
+                fields,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn check_shared_endpoint_providers(name: &str) -> Result<()> {
@@ -356,9 +383,11 @@ fn serve_session<S: Read + Write + 'static>(
                 args,
                 caller,
                 call_chain,
+                system,
             } => {
                 let beating = heartbeat.as_ref().map(Heartbeat::busy);
                 let ctx = invoke_ctx(&base_ctx, caller, call_chain);
+                let principal = frame_principal(system, ctx.verified_caller());
                 let cap = CapScope {
                     invoke: id,
                     live: Rc::new(Cell::new(true)),
@@ -376,9 +405,11 @@ fn serve_session<S: Read + Write + 'static>(
                         // Instrumentation diagnostics first (opt-in): answer the
                         // built-in `<plugin>.__orca_diag.*` ops core's proxy calls.
                         // Declines (None) for every other tool.
+                        use crate::contract::container_lifecycle::with_invoke_principal;
                         if crate::instrument::enabled()
-                            && let Some(res) =
+                            && let Some(res) = with_invoke_principal(principal.clone(), || {
                                 crate::instrument::diag::dispatch(&spec.name, &tool, args.clone())
+                            })
                         {
                             return res.map_err(|e| {
                                 let msg = match &e {
@@ -389,7 +420,8 @@ fn serve_session<S: Read + Write + 'static>(
                             });
                         }
                         if let Some(bd) = &spec.backend_dispatch
-                            && let Some(res) = bd(&tool, args.clone())
+                            && let Some(res) =
+                                with_invoke_principal(principal, || bd(&tool, args.clone()))
                         {
                             return res.map_err(|e| backend_error(&tool, e));
                         }
@@ -417,6 +449,7 @@ fn serve_session<S: Read + Write + 'static>(
                         error: Some(format!("{e:#}")),
                     },
                 };
+                forward_audit(&mut *stream.borrow_mut())?;
                 write_frame(&mut *stream.borrow_mut(), &reply)?;
             }
             Frame::SurfaceGet { id, name } => {
@@ -561,6 +594,20 @@ fn invoke_ctx(base: &ToolCtx, caller: Option<VerifiedCaller>, call_chain: Vec<St
     ctx.set_verified_caller(caller);
     ctx.set_call_chain(call_chain);
     ctx
+}
+
+/// Who a backend op runs as: the daemon when the frame says so, else the
+/// frame's verified caller, else nobody.
+fn frame_principal(
+    system: bool,
+    caller: Option<&CallerIdentity>,
+) -> crate::contract::container_lifecycle::Principal {
+    use crate::contract::container_lifecycle::Principal;
+    if system {
+        Principal::Daemon
+    } else {
+        Principal::from_verified(caller)
+    }
 }
 
 /// The invoke a capability sink serves.
@@ -812,6 +859,7 @@ mod tests {
                 args: json!({"unit": "vm/100"}),
                 caller: None,
                 call_chain: Vec::new(),
+                system: false,
             },
         )
         .unwrap();
@@ -826,6 +874,83 @@ mod tests {
         }
         write_frame(&mut orca, &Frame::Shutdown).unwrap();
         plugin.join().unwrap().unwrap();
+    }
+
+    fn auditing_dispatch(tool: &str, _args: Value) -> Option<std::result::Result<Value, Value>> {
+        tool.strip_prefix("test.__be.")?;
+        let who = crate::contract::container_lifecycle::invoke_principal();
+        utils::lifecycle_audit::record(&utils::lifecycle_audit::LifecycleRecord {
+            verb: "container.restart",
+            caller: &format!("{who:?}"),
+            caller_id: "",
+            role: "",
+            runtime: "pct",
+            container: "101",
+            outcome: utils::lifecycle_audit::Outcome::Ok,
+        });
+        Some(Ok(json!({})))
+    }
+
+    #[test]
+    fn a_plugins_audit_event_reaches_the_host_before_the_result() {
+        let (plugin_end, orca_end) = UnixStream::pair().unwrap();
+        let plugin = thread::spawn(move || {
+            let mut s = spec();
+            s.backend_dispatch = Some(Box::new(auditing_dispatch));
+            serve_on(plugin_end, s)
+        });
+        let mut orca = orca_end;
+        let _ = read_frame(&mut orca).unwrap().unwrap();
+        write_frame(
+            &mut orca,
+            &Frame::Welcome {
+                protocol: PROTOCOL_VERSION.into(),
+                capabilities: vec![],
+            },
+        )
+        .unwrap();
+        write_frame(
+            &mut orca,
+            &Frame::Invoke {
+                id: 7,
+                tool: "test.__be.restart".into(),
+                args: json!({ "principal": { "kind": "daemon" } }),
+                caller: None,
+                call_chain: Vec::new(),
+                system: true,
+            },
+        )
+        .unwrap();
+        let mut audit = None;
+        loop {
+            match read_frame(&mut orca).unwrap().unwrap() {
+                Frame::Log { msg, fields, .. } if fields["target"] == "audit" => {
+                    audit = Some((msg, fields));
+                }
+                Frame::Log { .. } => {}
+                Frame::Result { id, ok, .. } => {
+                    assert_eq!(id, 7);
+                    assert!(ok);
+                    break;
+                }
+                f => panic!("unexpected {f:?}"),
+            }
+        }
+        let (msg, fields) = audit.expect("an audit Log frame precedes the Result");
+        assert_eq!(msg, "container lifecycle");
+        assert!(
+            fields["caller"].as_str().unwrap().contains("Daemon"),
+            "{fields}"
+        );
+        write_frame(&mut orca, &Frame::Shutdown).unwrap();
+        plugin.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_frame_principal_comes_from_the_frame_never_the_args() {
+        use crate::contract::container_lifecycle::Principal;
+        assert_eq!(frame_principal(true, None), Principal::Daemon);
+        assert_eq!(frame_principal(false, None), Principal::Unknown);
     }
 
     #[test]
@@ -869,6 +994,7 @@ mod tests {
                 args: json!({}),
                 caller: None,
                 call_chain: Vec::new(),
+                system: false,
             },
         )
         .unwrap();
@@ -918,6 +1044,7 @@ mod tests {
                 args: json!({}),
                 caller: None,
                 call_chain: Vec::new(),
+                system: false,
             },
         )
         .unwrap();
@@ -1174,6 +1301,7 @@ mod tests {
                 args: Value::Null,
                 caller: None,
                 call_chain: Vec::new(),
+                system: false,
             },
         )
         .unwrap();

@@ -200,7 +200,11 @@ mod tests {
                 }])
             })
         }
-        fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+        fn repair(
+            &self,
+            args: RepairArgs,
+            _principal: &contract::container_lifecycle::Principal,
+        ) -> BoxFuture<'_, Result<RepairOutcome>> {
             let name = self.name.clone();
             Box::pin(async move {
                 Ok(RepairOutcome {

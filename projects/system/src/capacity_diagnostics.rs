@@ -214,7 +214,11 @@ impl DiagnosticsProvider for CapacityDiagnostics {
         })
     }
 
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+    fn repair(
+        &self,
+        args: RepairArgs,
+        _principal: &contract::container_lifecycle::Principal,
+    ) -> BoxFuture<'_, Result<RepairOutcome>> {
         Box::pin(async move {
             Err(anyhow!(
                 "{PROVIDER_NAME} has no automatic repair for {:?}: reclaiming space \
@@ -402,12 +406,14 @@ mod tests {
     #[tokio::test]
     async fn repair_is_an_honest_error_not_a_fake_success() {
         let r = CapacityDiagnostics
-            .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_string(),
-                repair_id: "fs-filling-fast".to_string(),
-                confirm: true,
-                caller: None,
-            })
+            .repair(
+                RepairArgs {
+                    provider: PROVIDER_NAME.to_string(),
+                    repair_id: "fs-filling-fast".to_string(),
+                    confirm: true,
+                },
+                &contract::container_lifecycle::Principal::Daemon,
+            )
             .await;
         assert!(r.is_err(), "must not claim to have reclaimed space");
     }

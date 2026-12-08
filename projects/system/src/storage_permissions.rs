@@ -51,7 +51,11 @@ impl DiagnosticsProvider for StoragePermissions {
         Box::pin(async move { Ok(scan()) })
     }
 
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+    fn repair(
+        &self,
+        args: RepairArgs,
+        _principal: &contract::container_lifecycle::Principal,
+    ) -> BoxFuture<'_, Result<RepairOutcome>> {
         Box::pin(async move { Ok(plan_only(&args)) })
     }
 }
@@ -271,7 +275,6 @@ mod tests {
             provider: PROVIDER.to_string(),
             repair_id: "write-denied:/mnt/data/photos".to_string(),
             confirm: true,
-            caller: None,
         });
         assert!(!out.ok, "the provider itself performs no privileged action");
         assert_eq!(out.id, "write-denied:/mnt/data/photos");

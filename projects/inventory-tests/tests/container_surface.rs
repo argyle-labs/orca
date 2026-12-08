@@ -38,7 +38,11 @@ impl UnitProvider for Dockerman {
     fn units(&self) -> BoxFuture<'_, anyhow::Result<Vec<UnitDescriptor>>> {
         Box::pin(async { Ok(vec![]) })
     }
-    fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, anyhow::Result<VerbOutcome>> {
+    fn invoke(
+        &self,
+        _args: VerbArgs,
+        _principal: &contract::container_lifecycle::Principal,
+    ) -> BoxFuture<'_, anyhow::Result<VerbOutcome>> {
         Box::pin(async { Ok(VerbOutcome::Action(ActionOutcome::default())) })
     }
 }

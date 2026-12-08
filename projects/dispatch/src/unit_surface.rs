@@ -666,7 +666,8 @@ pub async fn unit_dispatch(
         return Some(run_container_lifecycle(op, spec, args, caller).await);
     }
     let mutates = !matches!(spec.verb, Verb::List | Verb::Detail);
-    let out = run(spec, args, caller.cloned()).await;
+    let principal = contract::container_lifecycle::Principal::from_verified(caller);
+    let out = run(spec, args, &principal).await;
     if mutates {
         tracing::info!(
             target: "audit",
@@ -724,7 +725,8 @@ async fn run_container_lifecycle(
         &spec.providers.join(","),
         audit_target(args),
     )?;
-    let out = run(spec, args, caller.cloned()).await;
+    let principal = contract::container_lifecycle::Principal::from_verified(caller);
+    let out = run(spec, args, &principal).await;
     audit.finish(Outcome::of(&out));
     out
 }
@@ -734,7 +736,7 @@ async fn run_container_lifecycle(
 async fn run(
     spec: OpSpec,
     args: &Value,
-    caller: Option<contract::CallerIdentity>,
+    principal: &contract::container_lifecycle::Principal,
 ) -> Result<Value> {
     let outcome = match spec.verb {
         Verb::List => {
@@ -747,7 +749,7 @@ async fn run(
                 .unwrap_or_default();
             // Scope the broad list to this op's kind.
             query.kind.get_or_insert_with(|| spec.kind.clone());
-            unit::dispatch(VerbArgs::List(ListArgs { query })).await?
+            unit::dispatch(VerbArgs::List(ListArgs { query }), principal).await?
         }
         Verb::Detail => {
             let id = target_id(&spec, args).await?.id;
@@ -758,7 +760,7 @@ async fn run(
                 .transpose()
                 .map_err(|e| anyhow::anyhow!("invalid query: {e}"))?
                 .unwrap_or_default();
-            unit::dispatch(VerbArgs::Detail(DetailArgs { id, query })).await?
+            unit::dispatch(VerbArgs::Detail(DetailArgs { id, query }), principal).await?
         }
         Verb::Delete => {
             let target = target_id(&spec, args).await?;
@@ -766,7 +768,7 @@ async fn run(
                 return delete_plan(&spec.kind, target).await;
             }
             let id = target.id;
-            unit::dispatch(VerbArgs::Delete(DeleteArgs { id, caller })).await?
+            unit::dispatch(VerbArgs::Delete(DeleteArgs { id }), principal).await?
         }
         Verb::Update => {
             let id = target_id(&spec, args).await?.id;
@@ -775,12 +777,14 @@ async fn run(
                 .action
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("update op missing action"))?;
-            unit::dispatch(VerbArgs::Update(UpdateArgs {
-                id,
-                action,
-                payload,
-                caller,
-            }))
+            unit::dispatch(
+                VerbArgs::Update(UpdateArgs {
+                    id,
+                    action,
+                    payload,
+                }),
+                principal,
+            )
             .await?
         }
         Verb::Upsert => {
@@ -790,12 +794,14 @@ async fn run(
                 .action
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("upsert op missing action"))?;
-            unit::dispatch(VerbArgs::Upsert(UpsertArgs {
-                id,
-                action,
-                payload,
-                caller,
-            }))
+            unit::dispatch(
+                VerbArgs::Upsert(UpsertArgs {
+                    id,
+                    action,
+                    payload,
+                }),
+                principal,
+            )
             .await?
         }
         Verb::Create => {
@@ -804,11 +810,7 @@ async fn run(
                 .action
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("create op missing action"))?;
-            let call = CreateArgs {
-                action,
-                payload,
-                caller,
-            };
+            let call = CreateArgs { action, payload };
             // Pick the provider: explicit `provider`, else the sole declarer.
             let provider = args
                 .get("provider")
@@ -836,7 +838,7 @@ async fn run(
                 .with_code("args.invalid")
                 .into());
             }
-            unit::dispatch_to(&provider, VerbArgs::Create(call)).await?
+            unit::dispatch_to(&provider, VerbArgs::Create(call), principal).await?
         }
     };
     // Unwrap the VerbOutcome envelope to its inner value so the response matches
@@ -913,7 +915,12 @@ async fn listed(provider: &dyn unit::UnitProvider, kind: &str) -> Result<Vec<Uni
             offset: (offset > 0).then_some(offset),
             ..Default::default()
         };
-        let page = match provider.invoke(VerbArgs::List(ListArgs { query })).await? {
+        // Resolving a name is a read that carries no identity.
+        let unattributed = contract::container_lifecycle::Principal::Unknown;
+        let page = match provider
+            .invoke(VerbArgs::List(ListArgs { query }), &unattributed)
+            .await?
+        {
             unit::VerbOutcome::Items(items) => items,
             _ => anyhow::bail!("{} returned a non-list outcome", provider.name()),
         };
@@ -1109,8 +1116,16 @@ pub(crate) mod tests {
                 }])
             })
         }
-        fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            args: VerbArgs,
+            principal: &contract::container_lifecycle::Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             let (name, kind) = (self.name.clone(), self.kind.clone());
+            let who = match principal {
+                contract::container_lifecycle::Principal::User(c) => c.username.clone(),
+                _ => "-".to_string(),
+            };
             Box::pin(async move {
                 Ok(match args {
                     VerbArgs::List(_) => VerbOutcome::Items(ItemsOutcome {
@@ -1119,19 +1134,11 @@ pub(crate) mod tests {
                     }),
                     VerbArgs::Update(u) => VerbOutcome::Action(ActionOutcome {
                         changed: true,
-                        message: format!(
-                            "spin:{}:{}",
-                            u.id.id,
-                            u.caller.map_or("-".to_string(), |c| c.username)
-                        ),
+                        message: format!("spin:{}:{who}", u.id.id),
                     }),
                     VerbArgs::Create(c) => VerbOutcome::Action(ActionOutcome {
                         changed: true,
-                        message: format!(
-                            "forge:{name}:{}:{}",
-                            c.action,
-                            c.caller.map_or("-".to_string(), |c| c.username)
-                        ),
+                        message: format!("forge:{name}:{}:{who}", c.action),
                     }),
                     _ => VerbOutcome::Action(ActionOutcome::default()),
                 })
@@ -1465,7 +1472,11 @@ pub(crate) mod tests {
         fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            args: VerbArgs,
+            _principal: &contract::container_lifecycle::Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             Box::pin(async move {
                 Ok(match args {
                     VerbArgs::Detail(d) => VerbOutcome::Item(ItemOutcome::new(d.id, "{}".into())),
@@ -1752,7 +1763,11 @@ pub(crate) mod tests {
         fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            args: VerbArgs,
+            _principal: &contract::container_lifecycle::Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             if matches!(&args, VerbArgs::Update(_)) {
                 OWNER_UPDATES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
@@ -1880,7 +1895,11 @@ pub(crate) mod tests {
                 }])
             })
         }
-        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            _args: VerbArgs,
+            _principal: &contract::container_lifecycle::Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async { Ok(VerbOutcome::Action(ActionOutcome::default())) })
         }
@@ -2457,7 +2476,11 @@ pub(crate) mod tests {
         fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            _args: VerbArgs,
+            _principal: &contract::container_lifecycle::Principal,
+        ) -> BoxFuture<'_, Result<VerbOutcome>> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async {
                 Ok(VerbOutcome::Items(ItemsOutcome {

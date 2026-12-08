@@ -326,6 +326,104 @@ pub fn stderr_wanted(tee_active: bool, stderr_is_terminal: bool) -> bool {
     !tee_active || stderr_is_terminal
 }
 
+// An audit event's fields are whatever the emitting call site recorded; they
+// cross the wire as a Frame::Log `fields` object, which is free-form JSON.
+#[allow(clippy::disallowed_types)]
+type AuditEvent = (String, serde_json::Map<String, serde_json::Value>);
+
+std::thread_local! {
+    /// Audit events raised on this thread, waiting to be sent to the host. The
+    /// serve loop runs each invoke on its socket thread, so it drains its own.
+    #[allow(clippy::disallowed_types)]
+    static PENDING_AUDIT: std::cell::RefCell<Vec<AuditEvent>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Take the audit events this thread raised since the last call, as
+/// `(message, fields)`; `fields` carries `"target": "audit"`.
+#[allow(clippy::disallowed_types)]
+pub fn drain_audit() -> Vec<(String, serde_json::Value)> {
+    PENDING_AUDIT.with(|p| {
+        std::mem::take(&mut *p.borrow_mut())
+            .into_iter()
+            .map(|(msg, fields)| (msg, serde_json::Value::Object(fields)))
+            .collect()
+    })
+}
+
+/// Queues every `audit`-target event for [`drain_audit`].
+struct AuditForward;
+
+#[derive(Default)]
+#[allow(clippy::disallowed_types)]
+struct AuditFields {
+    message: String,
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+#[allow(clippy::disallowed_types)]
+impl tracing::field::Visit for AuditFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+        let text = format!("{value:?}");
+        if field.name() == "message" {
+            self.message = text;
+        } else {
+            self.fields
+                .insert(field.name().to_string(), serde_json::Value::String(text));
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.fields.insert(
+            field.name().to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.fields
+            .insert(field.name().to_string(), serde_json::Value::Bool(value));
+    }
+}
+
+#[allow(clippy::disallowed_types)]
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for AuditForward {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if event.metadata().target() != "audit" {
+            return;
+        }
+        let mut seen = AuditFields::default();
+        event.record(&mut seen);
+        seen.fields
+            .insert("target".into(), serde_json::Value::String("audit".into()));
+        PENDING_AUDIT.with(|p| p.borrow_mut().push((seen.message, seen.fields)));
+    }
+}
+
+/// Install a served plugin's subscriber: warnings to stderr, and every audit
+/// event queued for the host (see [`drain_audit`]) so it lands in the daemon's
+/// own audit log. No filter value mutes the audit events.
+#[allow(clippy::disallowed_methods)]
+pub fn init_plugin() -> Result<()> {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let opts = plugin_log_init();
+    let filter = filter_keeping_audit(std::env::var(opts.env_var).ok(), opts.default_filter);
+    let subscriber = tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(|| ScrubWriter::new(io::stderr())),
+        )
+        .with(AuditForward);
+    _ = tracing::subscriber::set_global_default(subscriber);
+    Ok(())
+}
+
 /// What a toolkit-served plugin logs: warnings plus the audit trail, to the
 /// stderr it inherits from the daemon.
 pub fn plugin_log_init() -> LogInit<'static> {
@@ -342,6 +440,7 @@ pub fn plugin_log_init() -> LogInit<'static> {
 /// scrubbing writer wrapping `stderr` (+ tee file when set).
 ///
 /// Idempotent across repeated calls — second call is a no-op.
+#[allow(clippy::disallowed_methods)]
 pub fn init(opts: LogInit<'_>) -> Result<()> {
     let filter = filter_keeping_audit(std::env::var(opts.env_var).ok(), opts.default_filter);
 

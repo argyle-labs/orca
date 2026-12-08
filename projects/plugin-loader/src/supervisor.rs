@@ -218,6 +218,7 @@ pub fn invoke_on<S: Read + Write>(
                 .filter(|i| !i.is_system())
                 .map(|i| crate::wire_caller(i.caller())),
             call_chain: inv.map(|i| i.call_chain().to_vec()).unwrap_or_default(),
+            system: inv.is_some_and(|i| i.is_system()),
         },
     )
     .with_context(|| format!("sending Invoke for '{tool}'"))?;
@@ -354,6 +355,9 @@ pub fn invoke_on<S: Read + Write>(
                     .with_context(|| format!("answering capability '{cap}'"))?;
             }
             Frame::Log { msg, .. } if msg == HEARTBEAT_MSG => {}
+            Frame::Log { msg, fields, .. } if is_audit(&fields) => {
+                tracing::info!(target: "audit", plugin_record = %fields, "{msg}");
+            }
             Frame::Log { level, msg, .. } => match level.as_str() {
                 "error" => tracing::error!(target: "plugin", "{msg}"),
                 "warn" => tracing::warn!(target: "plugin", "{msg}"),
@@ -365,6 +369,10 @@ pub fn invoke_on<S: Read + Write>(
             _ => {}
         }
     }
+}
+
+fn is_audit(fields: &Value) -> bool {
+    fields.get("target").and_then(Value::as_str) == Some("audit")
 }
 
 pub fn surface_get_on<S: Read + Write>(stream: &mut S, id: u64, name: &str) -> Result<String> {
@@ -1340,6 +1348,68 @@ mod tests {
 
         write_frame(&mut orca_end, &Frame::Shutdown).unwrap();
         plugin.join().unwrap().unwrap();
+    }
+
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_plugins_audit_log_is_re_emitted_at_the_audit_target() {
+        let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
+        let plugin = thread::spawn(move || {
+            let mut s = plugin_end;
+            let Some(Frame::Invoke { id, .. }) = read_frame(&mut s).unwrap() else {
+                panic!("expected Invoke")
+            };
+            write_frame(
+                &mut s,
+                &Frame::Log {
+                    level: "info".into(),
+                    msg: "container lifecycle".into(),
+                    fields: json!({ "target": "audit", "container": "101" }),
+                },
+            )
+            .unwrap();
+            write_frame(
+                &mut s,
+                &Frame::Result {
+                    id,
+                    ok: true,
+                    value: Value::Null,
+                    error: None,
+                    error_kind: None,
+                },
+            )
+            .unwrap();
+        });
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            invoke_on(&mut orca_end, 3, "work", Value::Null, None, "p").unwrap();
+        });
+        plugin.join().unwrap();
+        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        let line = log
+            .lines()
+            .find(|l| l.contains("container lifecycle"))
+            .unwrap_or_else(|| panic!("{log}"));
+        assert!(line.contains(" audit:") && line.contains("101"), "{line}");
     }
 
     #[test]

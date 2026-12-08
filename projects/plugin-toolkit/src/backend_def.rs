@@ -572,7 +572,11 @@ mod tests {
         fn units(&self) -> BoxFuture<'_, crate::anyhow::Result<Vec<UnitDescriptor>>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, crate::anyhow::Result<VerbOutcome>> {
+        fn invoke(
+            &self,
+            _args: VerbArgs,
+            _principal: &crate::contract::container_lifecycle::Principal,
+        ) -> BoxFuture<'_, crate::anyhow::Result<VerbOutcome>> {
             Box::pin(async { unreachable!("not exercised by this test") })
         }
     }

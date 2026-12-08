@@ -22,9 +22,9 @@ use std::sync::Arc;
 
 use container_runtime::{
     AdapterError, CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER, Container,
-    ContainerExecOutput, ExecArg, HostObservation, IdArg, LifecycleArg, ListFilter, Liveness,
-    LogTail, LogsArg, Principal, PruneBuildCacheArg, PruneDanglingImagesArg, PruneReport,
-    RuntimeAdapter, RuntimeKind, UnwedgeArg, WedgeRecoverer,
+    ContainerExecOutput, ExecArg, HostObservation, IdArg, ListFilter, Liveness, LogTail, LogsArg,
+    Principal, PruneBuildCacheArg, PruneDanglingImagesArg, PruneReport, RuntimeAdapter,
+    RuntimeKind, UnwedgeArg, WedgeRecoverer,
 };
 use derive::orca_async;
 use serde::Serialize;
@@ -71,11 +71,30 @@ impl ContainerRuntimeProxy {
         op: &'static str,
         args: A,
     ) -> Result<R, AdapterError> {
+        let call =
+            utils::invocation_scope::capture("container_runtime", &format!("{:?}", self.kind));
+        self.call_as(op, args, call).await
+    }
+
+    /// [`Self::call`] carrying `principal` as the identity in the Invoke frame.
+    async fn call_as_principal<A: Serialize, R: DeserializeOwned>(
+        &self,
+        op: &'static str,
+        args: A,
+        principal: &Principal,
+    ) -> Result<R, AdapterError> {
+        self.call_as(op, args, Some(principal.backend_call())).await
+    }
+
+    async fn call_as<A: Serialize, R: DeserializeOwned>(
+        &self,
+        op: &'static str,
+        args: A,
+        call: Option<utils::invocation_scope::BackendCall>,
+    ) -> Result<R, AdapterError> {
         let args = serde_json::to_value(&args)
             .map_err(|e| AdapterError::Malformed(format!("encode {op} args: {e}")))?;
         let invoke = self.invoke.clone();
-        let call =
-            utils::invocation_scope::capture("container_runtime", &format!("{:?}", self.kind));
         let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
             .await
             .map_err(|e| AdapterError::Transport(format!("{op} join: {e}")))?
@@ -90,11 +109,8 @@ impl ContainerRuntimeProxy {
     }
 }
 
-fn lifecycle_arg(id: &str, principal: &Principal) -> LifecycleArg {
-    LifecycleArg {
-        id: id.to_string(),
-        principal: principal.clone(),
-    }
+fn id_arg(id: &str) -> IdArg {
+    IdArg { id: id.to_string() }
 }
 
 #[orca_async]
@@ -112,15 +128,16 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
     }
 
     async fn start(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
-        self.call("start", lifecycle_arg(id, principal)).await
+        self.call_as_principal("start", id_arg(id), principal).await
     }
 
     async fn stop(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
-        self.call("stop", lifecycle_arg(id, principal)).await
+        self.call_as_principal("stop", id_arg(id), principal).await
     }
 
     async fn restart(&self, id: &str, principal: &Principal) -> Result<(), AdapterError> {
-        self.call("restart", lifecycle_arg(id, principal)).await
+        self.call_as_principal("restart", id_arg(id), principal)
+            .await
     }
 
     async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError> {
@@ -216,9 +233,9 @@ impl WedgeRecoverer for ContainerRuntimeProxy {
     ) -> Result<(), AdapterError> {
         let arg = UnwedgeArg {
             container: container.clone(),
-            principal: principal.clone(),
         };
-        self.call("attempt_unwedge", arg).await
+        self.call_as_principal("attempt_unwedge", arg, principal)
+            .await
     }
 }
 
@@ -257,16 +274,17 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::disallowed_methods)] // the proxy's own wire encoding is under test
-    async fn the_proxy_ships_the_principal_with_every_lifecycle_call() {
-        let sent: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+    async fn the_proxy_ships_the_principal_in_the_call_not_the_args() {
+        let sent: Arc<Mutex<Vec<(String, serde_json::Value, bool)>>> = Arc::default();
         let log = sent.clone();
         let proxy = ContainerRuntimeProxy {
             kind: RuntimeKind::Docker,
             wedge_capable: true,
             build_cache_prune: false,
             dangling_image_prune: false,
-            invoke: Arc::new(move |op, args, _call| {
-                log.lock().unwrap().push((op.to_string(), args));
+            invoke: Arc::new(move |op, args, call| {
+                let daemon = call.is_some_and(|c| c.is_daemon());
+                log.lock().unwrap().push((op.to_string(), args, daemon));
                 Ok(serde_json::Value::Null)
             }),
         };
@@ -283,10 +301,11 @@ mod tests {
         .unwrap();
         proxy.attempt_unwedge(&container, &p).await.unwrap();
         let sent = sent.lock().unwrap();
-        let ops: Vec<&str> = sent.iter().map(|(op, _)| op.as_str()).collect();
+        let ops: Vec<&str> = sent.iter().map(|(op, _, _)| op.as_str()).collect();
         assert_eq!(ops, ["start", "stop", "restart", "attempt_unwedge"]);
-        for (_, args) in sent.iter() {
-            assert_eq!(args["principal"]["kind"], "daemon", "{args}");
+        for (_, args, daemon) in sent.iter() {
+            assert!(args.get("principal").is_none(), "{args}");
+            assert!(daemon, "the daemon principal travels in the call");
         }
     }
 }

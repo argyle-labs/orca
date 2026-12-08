@@ -174,7 +174,11 @@ impl DiagnosticsProvider for DnsDiagnostics {
         })
     }
 
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+    fn repair(
+        &self,
+        args: RepairArgs,
+        _principal: &contract::container_lifecycle::Principal,
+    ) -> BoxFuture<'_, Result<RepairOutcome>> {
         Box::pin(async move {
             Err(anyhow!(
                 "{PROVIDER_NAME} has no automatic repair for {:?} yet: fixing resolv.conf \
@@ -332,12 +336,14 @@ domain example.com
     #[tokio::test]
     async fn repair_is_an_honest_error_not_a_fake_success() {
         let r = DnsDiagnostics
-            .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_string(),
-                repair_id: "dns-resolver-drift::loki".to_string(),
-                confirm: true,
-                caller: None,
-            })
+            .repair(
+                RepairArgs {
+                    provider: PROVIDER_NAME.to_string(),
+                    repair_id: "dns-resolver-drift::loki".to_string(),
+                    confirm: true,
+                },
+                &contract::container_lifecycle::Principal::Daemon,
+            )
             .await;
         assert!(r.is_err(), "no repair path implemented yet");
     }

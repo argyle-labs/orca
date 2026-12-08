@@ -139,6 +139,15 @@ impl Invocation {
         }
     }
 
+    /// A backend call a core gate already authorized for `caller`.
+    pub fn acting(caller: CallerIdentity) -> Self {
+        Self {
+            caller,
+            system: false,
+            ..Self::system()
+        }
+    }
+
     pub fn is_system(&self) -> bool {
         self.system
     }

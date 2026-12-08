@@ -159,9 +159,39 @@ enum Call {
     Verb { verb: CoreVerb, targeted: bool },
     #[cfg(feature = "reactor")]
     Daemon,
+    /// A core gate already authorized this call for exactly this caller;
+    /// `None` is an unattributed call.
+    #[cfg(feature = "reactor")]
+    Acting(Option<VerbCaller>),
 }
 
 impl BackendCall {
+    /// A backend call on behalf of `caller`, which a core gate has authorized.
+    #[cfg(feature = "reactor")]
+    pub fn acting_for(caller: Option<VerbCaller>) -> Self {
+        Self(Call::Acting(caller))
+    }
+
+    /// The daemon's own backend call.
+    #[cfg(feature = "reactor")]
+    pub fn daemon() -> Self {
+        Self(Call::Daemon)
+    }
+
+    /// `Some` for a call built by [`Self::acting_for`]: the caller it acts for.
+    #[cfg(feature = "reactor")]
+    pub fn acting(&self) -> Option<Option<&VerbCaller>> {
+        match &self.0 {
+            Call::Acting(caller) => Some(caller.as_ref()),
+            _ => None,
+        }
+    }
+
+    #[cfg(not(feature = "reactor"))]
+    pub fn acting(&self) -> Option<Option<&VerbCaller>> {
+        match self.0 {}
+    }
+
     #[cfg(feature = "reactor")]
     pub fn targeted(&self) -> bool {
         matches!(self.0, Call::Verb { targeted: true, .. })
@@ -176,7 +206,7 @@ impl BackendCall {
     pub fn verb(&self) -> Option<&CoreVerb> {
         match &self.0 {
             Call::Verb { verb, .. } => Some(verb),
-            Call::Daemon => None,
+            Call::Daemon | Call::Acting(_) => None,
         }
     }
 

@@ -1402,10 +1402,24 @@ impl DeployProxy {
         A: Serialize,
         R: serde::de::DeserializeOwned,
     {
+        let call = utils::invocation_scope::capture("deploy_target", &self.target_key());
+        self.call_as(op, args, call).await
+    }
+
+    /// [`Self::call`] carrying `call` as the identity in the Invoke frame.
+    async fn call_as<A, R>(
+        &self,
+        op: &'static str,
+        args: A,
+        call: Option<utils::invocation_scope::BackendCall>,
+    ) -> Result<R, DeployError>
+    where
+        A: Serialize,
+        R: serde::de::DeserializeOwned,
+    {
         let args_json = serde_json::to_string(&args)
             .map_err(|e| DeployError::Other(format!("encode `{op}` args: {e}")))?;
         let invoke = self.invoke.clone();
-        let call = utils::invocation_scope::capture("deploy_target", &self.target_key());
         let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
             .await
             .map_err(|e| DeployError::Transport(format!("`{op}` proxy task failed: {e}")))??;
@@ -1451,8 +1465,14 @@ impl DeployTarget for DeployProxy {
         workload: &str,
         principal: &Principal,
     ) -> Result<DeployOutcome, DeployError> {
-        self.call(OP_STOP, LifecycleWorkloadArg::new(workload, principal))
-            .await
+        self.call_as(
+            OP_STOP,
+            WorkloadArg {
+                workload: workload.to_string(),
+            },
+            Some(principal.backend_call()),
+        )
+        .await
     }
 
     async fn restart(
@@ -1460,8 +1480,14 @@ impl DeployTarget for DeployProxy {
         workload: &str,
         principal: &Principal,
     ) -> Result<DeployOutcome, DeployError> {
-        self.call(OP_RESTART, LifecycleWorkloadArg::new(workload, principal))
-            .await
+        self.call_as(
+            OP_RESTART,
+            WorkloadArg {
+                workload: workload.to_string(),
+            },
+            Some(principal.backend_call()),
+        )
+        .await
     }
 
     async fn provision(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
@@ -1519,23 +1545,6 @@ struct AdoptArgs {
 #[derive(Serialize, Deserialize)]
 struct WorkloadArg {
     workload: String,
-}
-
-/// Args for `stop`/`restart`; `principal` is required.
-#[derive(Serialize, Deserialize)]
-struct LifecycleWorkloadArg {
-    workload: String,
-    principal: Principal,
-}
-
-#[cfg(any(feature = "in-process", test))]
-impl LifecycleWorkloadArg {
-    fn new(workload: &str, principal: &Principal) -> Self {
-        Self {
-            workload: workload.to_string(),
-            principal: principal.clone(),
-        }
-    }
 }
 
 /// A workload-changing call on a deploy target.
@@ -1640,15 +1649,14 @@ pub async fn dispatch_op(
             enc(&target.launch(&spec).await.map_err(err)?)
         }
         OP_STOP => {
-            let a: LifecycleWorkloadArg = dec(op, args)?;
-            enc(&target.stop(&a.workload, &a.principal).await.map_err(err)?)
+            let a: WorkloadArg = dec(op, args)?;
+            let principal = contract::container_lifecycle::invoke_principal();
+            enc(&target.stop(&a.workload, &principal).await.map_err(err)?)
         }
         OP_RESTART => {
-            let a: LifecycleWorkloadArg = dec(op, args)?;
-            enc(&target
-                .restart(&a.workload, &a.principal)
-                .await
-                .map_err(err)?)
+            let a: WorkloadArg = dec(op, args)?;
+            let principal = contract::container_lifecycle::invoke_principal();
+            enc(&target.restart(&a.workload, &principal).await.map_err(err)?)
         }
         OP_PROVISION => {
             let a: ProvisionArgs = dec(op, args)?;
@@ -2025,19 +2033,16 @@ mod tests {
     }
 
     #[test]
-    fn stop_and_restart_args_require_the_principal() {
+    fn a_principal_forged_in_the_args_has_no_effect() {
+        use contract::container_lifecycle::with_invoke_principal;
         let t = FakeLifecycle;
-        assert!(
-            futures_block(dispatch_op(
-                &t,
-                OP_STOP,
-                serde_json::json!({"workload":"web"})
-            ))
-            .is_err()
-        );
-        let wire = serde_json::to_value(LifecycleWorkloadArg::new("web", &Principal::Daemon))
-            .expect("encodes");
-        let out = futures_block(dispatch_op(&t, OP_STOP, wire)).expect("stop");
+        let forged = serde_json::json!({"workload": "web", "principal": {"kind": "daemon"}});
+        let out = futures_block(dispatch_op(&t, OP_STOP, forged.clone())).expect("stop");
+        assert_eq!(out["detail"], serde_json::json!("Unknown"));
+        let out = with_invoke_principal(Principal::Daemon, || {
+            futures_block(dispatch_op(&t, OP_STOP, forged))
+        })
+        .expect("stop");
         assert_eq!(out["detail"], serde_json::json!("Daemon"));
     }
 

@@ -994,10 +994,24 @@ impl StorageProxy {
         A: Serialize,
         R: serde::de::DeserializeOwned,
     {
+        let call = utils::invocation_scope::capture("storage", &self.name);
+        self.call_as(op, args, call).await
+    }
+
+    /// [`Self::call`] carrying `call` as the identity in the Invoke frame.
+    async fn call_as<A, R>(
+        &self,
+        op: &'static str,
+        args: A,
+        call: Option<utils::invocation_scope::BackendCall>,
+    ) -> Result<R, StorageError>
+    where
+        A: Serialize,
+        R: serde::de::DeserializeOwned,
+    {
         let args_json = serde_json::to_string(&args)
             .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
         let invoke = self.invoke.clone();
-        let call = utils::invocation_scope::capture("storage", &self.name);
         let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
             .await
             .map_err(|e| StorageError::Transport(format!("`{op}` proxy task failed: {e}")))??;
@@ -1118,13 +1132,13 @@ impl StorageBackend for StorageProxy {
         health_timeout: std::time::Duration,
         principal: &Principal,
     ) -> Result<RecoverOutcome, StorageError> {
-        self.call(
+        self.call_as(
             "recover_stale",
             RecoverArgs {
                 watch: watch.to_vec(),
                 health_timeout_secs: health_timeout.as_secs_f64(),
-                principal: principal.clone(),
             },
+            Some(principal.backend_call()),
         )
         .await
     }
@@ -1173,7 +1187,6 @@ struct IdArg {
 struct RecoverArgs {
     watch: Vec<String>,
     health_timeout_secs: f64,
-    principal: Principal,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1249,8 +1262,9 @@ pub async fn dispatch_op(
         "recover_stale" => {
             let a: RecoverArgs = dec(op, args)?;
             let timeout = std::time::Duration::from_secs_f64(a.health_timeout_secs);
+            let principal = contract::container_lifecycle::invoke_principal();
             enc(&backend
-                .recover_stale(&a.watch, timeout, &a.principal)
+                .recover_stale(&a.watch, timeout, &principal)
                 .await
                 .map_err(err)?)
         }

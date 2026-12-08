@@ -203,6 +203,10 @@ pub enum Frame {
         caller: Option<VerifiedCaller>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         call_chain: Vec<String>,
+        /// The daemon itself made this call (no user behind it). With no
+        /// `caller` and no `system`, the call is unattributed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        system: bool,
     },
     /// plugin → orca: result of an [`Frame::Invoke`] with the matching `id`.
     Result {
@@ -464,6 +468,7 @@ mod tests {
             args: json!({"node": "frigg"}),
             caller: None,
             call_chain: Vec::new(),
+            system: false,
         });
         roundtrip(&Frame::Invoke {
             id: 43,
@@ -476,6 +481,7 @@ mod tests {
                 can_mutate: true,
             }),
             call_chain: Vec::new(),
+            system: false,
         });
         roundtrip(&Frame::Result {
             id: 42,
@@ -516,6 +522,7 @@ mod tests {
             args: json!({}),
             caller: None,
             call_chain: Vec::new(),
+            system: false,
         })
         .unwrap();
         assert!(body.get("caller").is_none(), "{body}");
@@ -533,6 +540,7 @@ mod tests {
                 args: json!({"a": 1}),
                 caller: None,
                 call_chain: Vec::new(),
+                system: false,
             }
         );
     }
@@ -557,6 +565,7 @@ mod tests {
                 can_mutate: false,
             }),
             call_chain: Vec::new(),
+            system: false,
         })
         .unwrap();
         let OldFrame::Invoke { id, tool, args } = serde_json::from_slice(&bytes).unwrap();
