@@ -128,19 +128,19 @@ pub fn install(user: &str) -> anyhow::Result<Grants> {
     use anyhow::Context;
     use std::path::Path;
 
-    let declared = ensure_member_classes_file(Path::new(MEMBER_CLASSES_PATH))?;
+    let (declared, undeclared) = member_classes_ready(Path::new(MEMBER_CLASSES_PATH));
     if !this_is_a_workstation() {
         let mut granted =
             remove_grants(&[Path::new(POLKIT_RULE_PATH), Path::new(WOL_HELPER_PATH)])?;
         granted.extend(declared);
         return Ok(Grants {
             granted,
-            not_granted: Vec::new(),
+            not_granted: undeclared,
         });
     }
     let mut grants = Grants {
         granted: declared,
-        not_granted: Vec::new(),
+        not_granted: undeclared,
     };
     let rules_dir = Path::new(POLKIT_RULE_PATH)
         .parent()
@@ -195,6 +195,25 @@ pub fn ensure_member_classes_file(path: &std::path::Path) -> anyhow::Result<Vec<
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(Vec::new()),
         Err(e) => Err(anyhow::Error::new(e).context(format!("create {}", path.display()))),
     }
+}
+
+/// Creates the class file when missing, then reads it back through the same
+/// root-owned check the guard uses, reporting a file the guard would not trust.
+#[cfg(unix)]
+pub fn member_classes_ready(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    match ensure_member_classes_file(path) {
+        Ok(created) => done.extend(created),
+        Err(e) => failed.push(format!("{e:#}")),
+    }
+    if let Err(e) = crate::cron::load_root_owned_list(&path.display().to_string()) {
+        failed.push(format!(
+            "{}: the gateway guard will not trust it ({e}); every power action here is refused",
+            path.display()
+        ));
+    }
+    (done, failed)
 }
 
 /// The capability goes on last because a chown clears it.
@@ -315,6 +334,17 @@ mod tests {
         std::fs::write(&path, "gateway\n").unwrap();
         assert!(ensure_member_classes_file(&path).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "gateway\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_reports_a_class_file_the_guard_would_not_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member-classes");
+        let (done, failed) = member_classes_ready(&path);
+        assert_eq!(done.len(), 1);
+        assert_eq!(failed.len(), 1, "a test-user-owned file is not root-owned");
+        assert!(failed[0].contains("will not trust"));
     }
 
     #[test]

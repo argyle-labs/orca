@@ -1827,20 +1827,45 @@ async fn power_ws_handler(
 
 /// A browser always sends `Origin` on a WebSocket upgrade; one naming another
 /// host is a cross-site page riding the session cookie. Clients that send no
-/// `Origin` are not browsers and authenticate on their own.
+/// `Origin` are not browsers and authenticate on their own. Hosts compare with
+/// default ports made explicit; anything unparseable is refused.
 fn same_origin(headers: &axum::http::HeaderMap) -> bool {
     let Some(origin) = headers.get(axum::http::header::ORIGIN) else {
         return true;
     };
-    let host = headers
+    let Some((scheme, origin_authority)) = origin.to_str().ok().and_then(|o| o.split_once("://"))
+    else {
+        return false;
+    };
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "http" | "ws" => 80,
+        "https" | "wss" => 443,
+        _ => return false,
+    };
+    let Some(host) = headers
         .get(axum::http::header::HOST)
-        .and_then(|h| h.to_str().ok());
-    let origin_host = origin
-        .to_str()
-        .ok()
-        .and_then(|o| o.split_once("://"))
-        .map(|(_, rest)| rest.trim_end_matches('/'));
-    matches!((origin_host, host), (Some(o), Some(h)) if o.eq_ignore_ascii_case(h))
+        .and_then(|h| h.to_str().ok())
+    else {
+        return false;
+    };
+    match (
+        authority(origin_authority.trim_end_matches('/'), default_port),
+        authority(host, default_port),
+    ) {
+        (Some(o), Some(h)) => o == h,
+        _ => false,
+    }
+}
+
+fn authority(raw: &str, default_port: u16) -> Option<(String, u16)> {
+    let uri: axum::http::uri::Authority = raw.parse().ok()?;
+    if uri.as_str().contains('@') {
+        return None;
+    }
+    Some((
+        uri.host().to_ascii_lowercase(),
+        uri.port_u16().unwrap_or(default_port),
+    ))
 }
 
 async fn power_ws(mut socket: axum::extract::ws::WebSocket) {
@@ -2089,6 +2114,25 @@ mod tests {
         assert!(super::same_origin(&headers(None)));
         assert!(!super::same_origin(&headers(Some("https://evil.example"))));
         assert!(!super::same_origin(&headers(Some("null"))));
+        let mut h = headers(Some("https://orca.example"));
+        h.insert(
+            axum::http::header::HOST,
+            "orca.example:443".parse().unwrap(),
+        );
+        assert!(super::same_origin(&h));
+        h.insert(axum::http::header::HOST, "ORCA.example".parse().unwrap());
+        assert!(super::same_origin(&h));
+        h.insert(axum::http::header::HOST, "orca.example:80".parse().unwrap());
+        assert!(!super::same_origin(&h));
+        let mut no_host = axum::http::HeaderMap::new();
+        no_host.insert(
+            axum::http::header::ORIGIN,
+            "https://orca.example".parse().unwrap(),
+        );
+        assert!(!super::same_origin(&no_host));
+        assert!(!super::same_origin(&headers(Some(
+            "ftp://orca.example:12000"
+        ))));
     }
 
     // ── #626: does the MCP client actually ask for progress? ────────────

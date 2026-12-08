@@ -434,6 +434,10 @@ pub struct SudoersRepairPlan {
     pub go_block_current: bool,
     pub privileged_copy_current: bool,
     pub executed: bool,
+    /// What repair did to `/etc/orca/member-classes`, and any reason the
+    /// gateway guard would not trust it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_classes: Vec<String>,
 }
 
 impl SudoersRepairPlan {
@@ -505,7 +509,20 @@ fn plan_sudoers(
         current,
         rendered,
         executed: false,
+        member_classes: Vec::new(),
     }
+}
+
+/// Prepares the member-classes file and reports it in the plan.
+#[cfg(unix)]
+fn repair_member_classes(plan: &mut SudoersRepairPlan) {
+    let (done, failed) = crate::power::grants::member_classes_ready(std::path::Path::new(
+        crate::power::gateway::classes_path(),
+    ));
+    plan.member_classes = done
+        .into_iter()
+        .chain(failed.into_iter().map(|f| format!("failed: {f}")))
+        .collect();
 }
 
 #[cfg(target_os = "linux")]
@@ -542,11 +559,15 @@ pub(crate) fn sudoers_repair(user: Option<String>, execute: bool) -> Result<Sudo
         go.as_deref(),
         !privileged_copy_stale(unraid)?,
     );
-    if !execute || !plan.needs_repair() {
+    if !execute {
         return Ok(plan);
     }
     if !is_root() {
         anyhow::bail!("must be root to write /etc/sudoers.d");
+    }
+    repair_member_classes(&mut plan);
+    if !plan.needs_repair() {
+        return Ok(plan);
     }
     refresh_privileged_copy()?;
     check_binary_trust(std::path::Path::new(&binary))?;
@@ -561,7 +582,26 @@ pub(crate) fn sudoers_repair(user: Option<String>, execute: bool) -> Result<Sudo
     Ok(plan)
 }
 
-#[cfg(not(target_os = "linux"))]
+/// No sudoers drop-in is managed here; repair only prepares the class file.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn sudoers_repair(user: Option<String>, execute: bool) -> Result<SudoersRepairPlan> {
+    let mut plan = SudoersRepairPlan {
+        user: user.unwrap_or_default(),
+        up_to_date: true,
+        flash_copy_current: true,
+        go_block_current: true,
+        privileged_copy_current: true,
+        ..SudoersRepairPlan::default()
+    };
+    if execute {
+        anyhow::ensure!(is_root(), "must be root to write /private/etc/orca");
+        repair_member_classes(&mut plan);
+        plan.executed = true;
+    }
+    Ok(plan)
+}
+
+#[cfg(not(unix))]
 pub(crate) fn sudoers_repair(_user: Option<String>, _execute: bool) -> Result<SudoersRepairPlan> {
     anyhow::bail!("the orca sudoers drop-in is only managed on Linux")
 }
@@ -1010,7 +1050,7 @@ fn install_ssh_key(user: &str, home_dir: &str, pubkey: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn is_root() -> bool {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() == 0 }

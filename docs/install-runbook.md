@@ -161,7 +161,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   names the variable or path. The generated systemd units
   (`UnsetEnvironment=`) and the launchd agent (`/usr/bin/env -u …`) clear those
   variables so a daemon never inherits them.
-- **Gateway members.** `orca identity privilege repair` creates `/etc/orca/member-classes` empty and root-owned (no classes) when it is missing. Root adds `gateway` on every member that carries the network (router, DNS, VPN) and `gateway-host` on any machine hosting one. `system.power` refuses both, and any system hosting a gateway guest it can match by MAC. On Linux a missing or untrusted class file makes the member's classes unknown (`classesUnknown` in `system health`), and every power action on it is refused.
+- **Gateway members.** `orca identity privilege repair` creates `/etc/orca/member-classes` (`/private/etc/orca/member-classes` on macOS) empty and root-owned (no classes) when it is missing, then re-reads it and reports a file the guard would not trust. More than 16 classes reads as unknown. Root adds `gateway` on every member that carries the network (router, DNS, VPN) and `gateway-host` on any machine hosting one. `system.power` refuses both, and any system hosting a gateway guest it can match by MAC. A missing or untrusted class file makes the member's classes unknown (`classesUnknown` in `system health`), and every power action on it is refused.
 - **Workstation power grants.** A member is a workstation only when root lists
   `workstation` in `/etc/orca/member-classes` (root-owned, not group- or
   world-writable, one class per line) and logind's `seat0` reports

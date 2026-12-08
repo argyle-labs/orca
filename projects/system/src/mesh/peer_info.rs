@@ -140,16 +140,40 @@ pub async fn peer_detail(peer_id: &str, force: bool) -> Result<SystemStatusRepor
         let res = crate::mesh::exec_peer(peer_id, "system.detail", serde_json::json!({})).await?;
         let report: SystemStatusReport =
             serde_json::from_value(res.result).context("decode system.detail response")?;
-        if let Err(e) = crate::mesh::power_state::record_seen_macs(peer_id, &report.topology.macs) {
-            tracing::warn!("[power] keep wake MACs for {peer_id}: {e:#}");
-        }
-        let facts = crate::power::gateway::PowerFacts::from_topology(&report.topology);
-        if let Err(e) = crate::power::gateway::record_peer(peer_id, facts) {
-            tracing::warn!("[power] keep gateway facts for {peer_id}: {e:#}");
-        }
+        record_power_facts(peer_id, &report.topology).await;
         Ok(report)
     })
     .await
+}
+
+/// Keep what a peer says about itself only when the answer came from that peer:
+/// a dialled peer is pinned once it presents its own identity name, and a
+/// pinned peer cannot answer without it. An unverified answer marks the
+/// peer's classes unknown.
+async fn record_power_facts(peer_id: &str, topology: &crate::system::TopologyFacts) {
+    let id = peer_id.to_string();
+    let verified = ::db::pool::Db::process()
+        .read_async(move |c| ::db::mesh::is_peer_identity_pinned(c, &id))
+        .await
+        .unwrap_or(false);
+    if let Err(e) = keep_power_facts(peer_id, topology, verified) {
+        tracing::warn!("[power] keep power facts for {peer_id}: {e:#}");
+    }
+}
+
+fn keep_power_facts(
+    peer_id: &str,
+    topology: &crate::system::TopologyFacts,
+    verified: bool,
+) -> Result<()> {
+    if !verified {
+        return crate::power::gateway::mark_unknown(peer_id);
+    }
+    crate::mesh::power_state::record_seen_macs(peer_id, &topology.macs)?;
+    crate::power::gateway::record_peer(
+        peer_id,
+        crate::power::gateway::PowerFacts::from_topology(topology),
+    )
 }
 
 /// Fetch (or serve from cache) a peer's `system.update` state.
@@ -265,6 +289,34 @@ pub fn retain_only(active_peer_ids: &std::collections::HashSet<String>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_identity_verified_answer_is_kept_as_power_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("f.db"), || {
+            let says_gateway = crate::system::TopologyFacts {
+                member_classes: Some(vec!["gateway".into()]),
+                ..Default::default()
+            };
+            let says_nothing = crate::system::TopologyFacts {
+                member_classes: Some(Vec::new()),
+                ..Default::default()
+            };
+            keep_power_facts("p", &says_gateway, true).unwrap();
+            keep_power_facts("p", &says_nothing, false).unwrap();
+            let known = crate::power::gateway::peers().unwrap();
+            assert_eq!(
+                crate::power::gateway::verdict("p", &known),
+                crate::power::gateway::Verdict::Unknown
+            );
+            keep_power_facts("p", &says_nothing, true).unwrap();
+            let known = crate::power::gateway::peers().unwrap();
+            assert_eq!(
+                crate::power::gateway::verdict("p", &known),
+                crate::power::gateway::Verdict::Clear
+            );
+        });
+    }
+
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -253,9 +253,6 @@ pub struct HealthReport {
     /// This system's power lifecycle. `None` from older systems.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power: Option<crate::power::lifecycle::LifecycleReport>,
-    /// Root-declared member classes; absent when unknown.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member_classes: Option<Vec<String>>,
     /// The class file is missing or untrusted, so the gateway guard refuses
     /// every power action on this system.
     #[serde(default)]
@@ -595,7 +592,6 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         .find(|c| c.kind == "display_name")
         .map(|c| c.value)
         .unwrap_or_else(os_hostname);
-    let member_classes = crate::power::gateway::own_classes();
     let machine_id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
@@ -610,8 +606,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         power: Some(crate::power::lifecycle::current(
             utils::time::now().unix_seconds(),
         )),
-        classes_unknown: member_classes.is_none(),
-        member_classes,
+        classes_unknown: crate::power::gateway::own_classes().is_none(),
     })
 }
 
@@ -896,6 +891,14 @@ fn dir_size_recursive(root: &std::path::Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn health_reports_only_whether_classes_are_unknown() {
+        let schema = serde_json::to_value(schemars::schema_for!(HealthReport)).unwrap();
+        let props = &schema["properties"];
+        assert!(props["classesUnknown"].is_object());
+        assert!(props.get("memberClasses").is_none());
+    }
+
     use super::*;
     use contract::ToolCtx;
     use contract::config::{Config, Model};
