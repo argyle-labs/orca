@@ -162,7 +162,17 @@ pub fn build_root(mut root: Command) -> Command {
             .arg_required_else_help(true);
         node.ops.sort_by_key(|o| o.verb);
         for op in node.ops {
-            cmd = cmd.subcommand((op.build)());
+            let mut leaf = (op.build)();
+            // A verb that is also a group (`system power` beside
+            // `system power status`) runs as the leaf unless a group verb follows.
+            if let Some(group) = node.children.remove(op.verb) {
+                leaf = materialize(op.verb, group)
+                    .get_subcommands()
+                    .cloned()
+                    .fold(leaf, Command::subcommand)
+                    .args_conflicts_with_subcommands(true);
+            }
+            cmd = cmd.subcommand(leaf);
         }
         for (child_name, child) in node.children {
             cmd = cmd.subcommand(materialize(child_name, child));
