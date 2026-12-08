@@ -897,9 +897,15 @@ mod tests {
     fn a_plugins_audit_event_reaches_the_host_before_the_result() {
         let (plugin_end, orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
+            use tracing_subscriber::layer::SubscriberExt as _;
             let mut s = spec();
             s.backend_dispatch = Some(Box::new(auditing_dispatch));
-            serve_on(plugin_end, s)
+            // Another test may already own the global subscriber.
+            let subscriber = tracing_subscriber::registry().with(crate::logging::AuditForward);
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::callsite::rebuild_interest_cache();
+                serve_on(plugin_end, s)
+            })
         });
         let mut orca = orca_end;
         let _ = read_frame(&mut orca).unwrap().unwrap();

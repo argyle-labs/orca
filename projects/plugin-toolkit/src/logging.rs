@@ -424,7 +424,7 @@ pub fn dropped_audit() -> u64 {
 }
 
 /// Queues every `audit`-target event under its [`AuditScope`].
-struct AuditForward;
+pub(crate) struct AuditForward;
 
 #[derive(Default)]
 #[allow(clippy::disallowed_types)]

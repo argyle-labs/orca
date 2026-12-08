@@ -317,20 +317,36 @@ mod tests {
 
     #[test]
     fn an_audit_dropped_before_it_finishes_records_unknown() {
+        // Tests on other threads emitting the same callsite race tracing's
+        // interest cache, so the body runs alone in a child process.
+        const CHILD_ENV: &str = "ORCA_TEST_LIFECYCLE_AUDIT_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "container_lifecycle::tests::an_audit_dropped_before_it_finishes_records_unknown",
+                    "--exact",
+                    "--test-threads=1",
+                ])
+                .env(CHILD_ENV, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
+            return;
+        }
         let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
         let sink = lines.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || Writer(sink.clone()))
             .with_ansi(false)
             .finish();
-        // Concurrent tests emitting the same callsite with no subscriber can
-        // cache it as disabled; rebuild before each emission.
         tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();
             let cancelled = begin(LifecycleOp::Stop, &Principal::Daemon, "docker", "a").unwrap();
-            tracing::callsite::rebuild_interest_cache();
             drop(cancelled);
-            tracing::callsite::rebuild_interest_cache();
             begin(LifecycleOp::Stop, &Principal::Daemon, "docker", "b")
                 .unwrap()
                 .finish(Outcome::Ok);
