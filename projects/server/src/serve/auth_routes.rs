@@ -1,6 +1,10 @@
 //! Direct axum handlers for browser auth: `/api/auth/signup`, `/signin`,
 //! `/signout`, `/me`, `/signup_status`.
 //!
+//! Invite links are `/signup#invite=<token>`. The token stays in the fragment
+//! and travels only in JSON bodies (`POST /signup_status`, `POST /signup`), so
+//! it never lands in a URL that proxies or access logs record.
+//!
 //! These are NOT OrcaTools because they need to set `Set-Cookie` headers
 //! that the fixed OrcaTool handler shape can't emit. CLI/MCP clients
 //! authenticate with bearer tokens or mTLS client certs instead, so the
@@ -9,7 +13,7 @@
 use axum::{
     Json,
     extract::{ConnectInfo, Request},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -43,7 +47,13 @@ fn secure_attr() -> &'static str {
 #[derive(Deserialize, ToSchema)]
 pub struct SignupRequest {
     pub username: String,
-    pub password: String,
+    /// Required without `invite`; refused with one, since invitees get no
+    /// orca-local password.
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Token from an invite link. Allows sign-up while public sign-up is closed.
+    #[serde(default)]
+    pub invite: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -68,13 +78,58 @@ pub struct SessionOk {
     pub user_id: String,
     pub username: String,
     pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provisioning: Option<InviteProvisioning>,
+}
+
+/// What accepting an invite set up beyond the orca account.
+#[derive(Serialize, ToSchema)]
+pub struct InviteProvisioning {
+    /// Sign-in identity at the identity provider: `not_available`,
+    /// `provisioned` or `failed`.
+    pub identity: String,
+    /// One-time passkey-setup link, when `identity` is `provisioned`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passkey_setup_url: Option<String>,
+    /// Present when the invite carried device access; `not_available` until
+    /// network access can be provisioned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_access: Option<String>,
+}
+
+impl InviteProvisioning {
+    fn new(identity: contract::identity_provision::ProvisionOutcome, device_access: bool) -> Self {
+        use contract::identity_provision::ProvisionOutcome;
+        let (identity, passkey_setup_url) = match identity {
+            ProvisionOutcome::NotAvailable => ("not_available", None),
+            ProvisionOutcome::Provisioned { setup_url } => ("provisioned", Some(setup_url)),
+            ProvisionOutcome::Failed => ("failed", None),
+        };
+        Self {
+            identity: identity.into(),
+            passkey_setup_url,
+            device_access: device_access.then(|| "not_available".into()),
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct SignupStatus {
     pub allowed: bool,
     pub reason: String,
+    /// Who sent the invite, when `reason` is `invite`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inviter: Option<String>,
 }
+
+#[derive(Deserialize, ToSchema)]
+pub struct InviteStatusRequest {
+    /// Token from the invite link's `#invite=` fragment.
+    pub invite: String,
+}
+
+/// The one refusal for an unknown, expired, used-up or revoked invite.
+const INVITE_REFUSED: &str = "this invite cannot be used; ask the person who sent it for a new one";
 
 #[derive(Serialize, ToSchema)]
 pub struct MeOk {
@@ -156,13 +211,14 @@ pub(crate) fn public_signup_enabled(conn: &db::Conn) -> bool {
 pub async fn signup_status() -> Response {
     let conn = match db::open_default() {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db: {e}")),
+        Err(e) => return internal("auth.signup_status", e),
     };
     let count = identities::users::count(&conn).unwrap_or(0);
     if count == 0 {
         return Json(SignupStatus {
             allowed: true,
             reason: "first_user".into(),
+            inviter: None,
         })
         .into_response();
     }
@@ -170,12 +226,91 @@ pub async fn signup_status() -> Response {
         return Json(SignupStatus {
             allowed: true,
             reason: "public_signup_enabled".into(),
+            inviter: None,
         })
         .into_response();
     }
     Json(SignupStatus {
         allowed: false,
         reason: "closed".into(),
+        inviter: None,
+    })
+    .into_response()
+}
+
+/// Throttle key for the request's client; see `auth::client_addr::client_key`.
+fn client_key(conn: &db::Conn, peer: &SocketAddr, headers: &HeaderMap) -> String {
+    auth::client_addr::client_key(
+        peer.ip(),
+        headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok()),
+        &auth::client_addr::TrustedProxies::load(conn),
+    )
+}
+
+/// Count a failed invite lookup. `Some(429)` once this client or the whole
+/// server is over its limit. Never called for a token that resolved.
+fn invite_failure(key: &str) -> Option<Response> {
+    match auth::throttle::invite_failure(key) {
+        auth::throttle::CheckOutcome::Throttled { retry_after_secs } => {
+            Some(throttled_response(retry_after_secs))
+        }
+        auth::throttle::CheckOutcome::Allowed => None,
+    }
+}
+
+fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
+    err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &utils::refusal::internal_error(subject, &format!("{e:#}")),
+    )
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/auth/web/signup_status",
+    operation_id = "authInviteStatus",
+    request_body = InviteStatusRequest,
+    responses(
+        (status = 200, description = "Whether the invite can be used, and who sent it", body = SignupStatus),
+        (status = 429, description = "Too many attempts from this address", body = AuthErrorResponse),
+    ),
+    tag = "auth"
+)]
+pub async fn invite_status(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<InviteStatusRequest>,
+) -> Response {
+    let conn = match db::open_default() {
+        Ok(c) => c,
+        Err(e) => return internal("auth.invite.status", e),
+    };
+    let key = client_key(&conn, &peer, &headers);
+    let inviter = match auth::invites::redeemable_inviter(
+        &conn,
+        &req.invite,
+        utils::time::now_millis_since_epoch(),
+    ) {
+        Ok(i) => i,
+        Err(e) => return internal("auth.invite.status", e),
+    };
+    if inviter.is_none()
+        && let Some(resp) = invite_failure(&key)
+    {
+        return resp;
+    }
+    Json(SignupStatus {
+        allowed: inviter.is_some(),
+        reason: if inviter.is_some() {
+            "invite"
+        } else {
+            "invite_invalid"
+        }
+        .into(),
+        inviter,
     })
     .into_response()
 }
@@ -188,13 +323,15 @@ pub async fn signup_status() -> Response {
     responses(
         (status = 200, description = "Account created; session cookie set", body = SessionOk),
         (status = 400, description = "Bad request (validation)", body = AuthErrorResponse),
-        (status = 403, description = "Public sign-up disabled", body = AuthErrorResponse),
+        (status = 403, description = "Public sign-up disabled, or the invite cannot be used", body = AuthErrorResponse),
+        (status = 429, description = "Too many invite attempts from this address", body = AuthErrorResponse),
         (status = 409, description = "Username already taken", body = AuthErrorResponse),
     ),
     tag = "auth"
 )]
 pub async fn signup(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<SignupRequest>,
 ) -> Response {
     let username = req.username.trim();
@@ -204,7 +341,20 @@ pub async fn signup(
     if username.len() > 64 {
         return err(StatusCode::BAD_REQUEST, "username too long (max 64)");
     }
-    if req.password.len() < 8 {
+    if !identities::users::is_valid_username(username) {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "username may use only letters, digits, '.', '_' and '-'",
+        );
+    }
+    if let Some(invite) = req.invite.as_deref() {
+        if req.password.is_some() {
+            return err(StatusCode::BAD_REQUEST, "invite sign-up takes no password");
+        }
+        return signup_with_invite(peer, &headers, username, invite).await;
+    }
+    let password = req.password.as_deref().unwrap_or("");
+    if password.len() < 8 {
         return err(
             StatusCode::BAD_REQUEST,
             "password must be at least 8 characters",
@@ -213,7 +363,7 @@ pub async fn signup(
 
     let conn = match db::open_default() {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db: {e}")),
+        Err(e) => return internal("auth.signup", e),
     };
 
     let count = identities::users::count(&conn).unwrap_or(0);
@@ -233,18 +383,78 @@ pub async fn signup(
         return err(StatusCode::CONFLICT, "username already taken");
     }
 
-    let hash = match auth::password::hash_password(&req.password) {
+    let hash = match auth::password::hash_password(password) {
         Ok(h) => h,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("hash: {e}")),
+        Err(e) => return internal("auth.signup", e),
     };
     let user_id = new_id();
     let now = utils::time::now_rfc3339();
     let role = if first_user { "admin" } else { "member" };
     if let Err(e) = identities::users::insert(&conn, &user_id, username, &hash, role, &now) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("insert: {e}"));
+        return internal("auth.signup", e);
     }
 
-    issue_session(&conn, &user_id, username, role, peer.ip().is_loopback())
+    issue_session(
+        &conn,
+        &user_id,
+        username,
+        role,
+        peer.ip().is_loopback(),
+        None,
+    )
+}
+
+/// Accept an invite: the account and the consumed use commit together, then
+/// the session is issued at once. Never mirrored to the CLI session file, so a
+/// loopback invitee cannot take over the host operator's CLI session.
+async fn signup_with_invite(
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    username: &str,
+    invite: &str,
+) -> Response {
+    let mut conn = match db::open_default() {
+        Ok(c) => c,
+        Err(e) => return internal("auth.invite.redeem", e),
+    };
+    let key = client_key(&conn, &peer, headers);
+    let now_ms = utils::time::now_millis_since_epoch();
+    let redeemed = match auth::invites::redeem(&mut conn, invite, username, now_ms) {
+        Ok(r) => r,
+        Err(auth::invites::RedeemError::Invalid) => {
+            tracing::warn!(target: "audit", client = %key, "invite sign-up refused");
+            return invite_failure(&key)
+                .unwrap_or_else(|| err(StatusCode::FORBIDDEN, INVITE_REFUSED));
+        }
+        Err(auth::invites::RedeemError::UsernameTaken) => {
+            return err(StatusCode::CONFLICT, "username already taken");
+        }
+        Err(auth::invites::RedeemError::InvalidUsername) => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "username may use only letters, digits, '.', '_' and '-'",
+            );
+        }
+        Err(auth::invites::RedeemError::Db(e)) => return internal("auth.invite.redeem", e),
+    };
+    let identity =
+        contract::identity_provision::provision(&contract::identity_provision::ProvisionRequest {
+            user_id: redeemed.user.id.clone(),
+            username: redeemed.user.username.clone(),
+            email: redeemed.email.clone(),
+        })
+        .await;
+    issue_session(
+        &conn,
+        &redeemed.user.id,
+        &redeemed.user.username,
+        &redeemed.user.role,
+        false,
+        Some(InviteProvisioning::new(
+            identity,
+            redeemed.device_access.is_some(),
+        )),
+    )
 }
 
 #[utoipa::path(
@@ -260,13 +470,14 @@ pub async fn signup(
 )]
 pub async fn signin(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<SigninRequest>,
 ) -> Response {
-    let ip = peer.ip().to_string();
     let conn = match db::open_default() {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db: {e}")),
+        Err(e) => return internal("auth.signin", e),
     };
+    let ip = client_key(&conn, &peer, &headers);
     let row = match auth::login::verify_credentials(&conn, &ip, &req.username, &req.password) {
         Ok(auth::login::VerifyOutcome::Verified(row)) => row,
         Ok(auth::login::VerifyOutcome::Throttled { retry_after_secs }) => {
@@ -286,7 +497,7 @@ pub async fn signin(
             );
             return err(StatusCode::UNAUTHORIZED, "invalid credentials");
         }
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("lookup: {e}")),
+        Err(e) => return internal("auth.signin", e),
     };
     tracing::info!(ip = %ip, username = %row.username, user_id = %row.id, "signin ok");
     issue_session(
@@ -295,6 +506,7 @@ pub async fn signin(
         &row.username,
         &row.role,
         peer.ip().is_loopback(),
+        None,
     )
 }
 
@@ -329,6 +541,7 @@ fn issue_session(
     username: &str,
     role: &str,
     from_loopback: bool,
+    provisioning: Option<InviteProvisioning>,
 ) -> Response {
     let sid = new_session_id();
     let now = utils::time::now();
@@ -336,7 +549,7 @@ fn issue_session(
     if let Err(e) =
         auth::sessions::insert(conn, &sid, user_id, &now.to_rfc3339(), &exp.to_rfc3339())
     {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("session: {e}"));
+        return internal("auth.session", e);
     }
     // Mirror the session to `$ORCA_HOME/session` on loopback so the CLI on
     // the same host picks it up without a second sign-in. Same single-session
@@ -353,6 +566,7 @@ fn issue_session(
         user_id: user_id.into(),
         username: username.into(),
         role: role.into(),
+        provisioning,
     });
     let mut resp = body.into_response();
     let cookie_str = session_cookie_value(&sid);
@@ -428,7 +642,7 @@ pub async fn change_password(
 
     let conn = match db::open_default() {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db: {e}")),
+        Err(e) => return internal("auth.change_password", e),
     };
 
     let user = match identities::users::find_by_id(&conn, &user_id) {
@@ -447,11 +661,11 @@ pub async fn change_password(
 
     let hash = match auth::password::hash_password(&body.new_password) {
         Ok(h) => h,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("hash: {e}")),
+        Err(e) => return internal("auth.change_password", e),
     };
     let now = utils::time::now_rfc3339();
     if let Err(e) = identities::users::set_password_hash(&conn, &user_id, &hash, &now) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("update: {e}"));
+        return internal("auth.change_password", e);
     }
     Json(ChangePasswordOk { ok: true }).into_response()
 }
@@ -585,7 +799,8 @@ mod tests {
         let req: SignupRequest =
             serde_json::from_str(r#"{"username":"alice","password":"hunter2!"}"#).unwrap();
         assert_eq!(req.username, "alice");
-        assert_eq!(req.password, "hunter2!");
+        assert_eq!(req.password.as_deref(), Some("hunter2!"));
+        assert!(req.invite.is_none());
     }
 
     #[test]
@@ -613,9 +828,9 @@ mod tests {
     }
 
     #[test]
-    fn signup_request_missing_field_fails() {
-        let r: Result<SignupRequest, _> = serde_json::from_str(r#"{"username":"alice"}"#);
-        assert!(r.is_err(), "missing password must fail to deserialize");
+    fn signup_request_missing_username_fails() {
+        let r: Result<SignupRequest, _> = serde_json::from_str(r#"{"password":"hunter2!"}"#);
+        assert!(r.is_err(), "missing username must fail to deserialize");
     }
 
     #[test]
@@ -624,6 +839,7 @@ mod tests {
             user_id: "u1".into(),
             username: "alice".into(),
             role: "admin".into(),
+            provisioning: None,
         };
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
@@ -649,6 +865,7 @@ mod tests {
         let s = SignupStatus {
             allowed: true,
             reason: "first_user".into(),
+            inviter: None,
         };
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
@@ -756,9 +973,11 @@ mod tests {
     async fn signup_rejects_empty_username() {
         let resp = signup(
             loopback(),
+            HeaderMap::new(),
             Json(SignupRequest {
                 username: "   ".into(),
-                password: "longenough".into(),
+                password: Some("longenough".into()),
+                invite: None,
             }),
         )
         .await;
@@ -770,9 +989,11 @@ mod tests {
     async fn signup_rejects_overlong_username() {
         let resp = signup(
             loopback(),
+            HeaderMap::new(),
             Json(SignupRequest {
                 username: "a".repeat(65),
-                password: "longenough".into(),
+                password: Some("longenough".into()),
+                invite: None,
             }),
         )
         .await;
@@ -787,9 +1008,11 @@ mod tests {
     async fn signup_rejects_short_password() {
         let resp = signup(
             loopback(),
+            HeaderMap::new(),
             Json(SignupRequest {
                 username: "alice".into(),
-                password: "short".into(),
+                password: Some("short".into()),
+                invite: None,
             }),
         )
         .await;
@@ -1028,9 +1251,11 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             signup(
                 remote(),
+                HeaderMap::new(),
                 Json(SignupRequest {
                     username: "alice".into(),
-                    password: "password1".into(),
+                    password: Some("password1".into()),
+                    invite: None,
                 }),
             )
             .await
@@ -1067,9 +1292,11 @@ mod tests {
             drop(conn);
             signup(
                 remote(),
+                HeaderMap::new(),
                 Json(SignupRequest {
                     username: "alice".into(),
-                    password: "password2".into(),
+                    password: Some("password2".into()),
+                    invite: None,
                 }),
             )
             .await
@@ -1093,9 +1320,11 @@ mod tests {
             drop(conn);
             signup(
                 remote(),
+                HeaderMap::new(),
                 Json(SignupRequest {
                     username: "bob".into(),
-                    password: "password2".into(),
+                    password: Some("password2".into()),
+                    invite: None,
                 }),
             )
             .await
@@ -1112,6 +1341,7 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             signin(
                 remote(),
+                HeaderMap::new(),
                 Json(SigninRequest {
                     username: "ghost".into(),
                     password: "password1".into(),
@@ -1138,6 +1368,7 @@ mod tests {
             drop(conn);
             signin(
                 remote(),
+                HeaderMap::new(),
                 Json(SigninRequest {
                     username: "carol".into(),
                     password: "password1".into(),
@@ -1245,7 +1476,7 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             let conn = db::open_default().unwrap();
             let uid = seed_user(&conn, "frank", "password1", "admin");
-            let resp = issue_session(&conn, &uid, "frank", "admin", false);
+            let resp = issue_session(&conn, &uid, "frank", "admin", false, None);
             // Extract the session id from the Set-Cookie and confirm it's active.
             let cookie = resp
                 .headers()
@@ -1299,6 +1530,369 @@ mod tests {
         })
         .await;
         assert!(!still_active, "signout must revoke the session row");
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    // ---- invites ----------------------------------------------------------
+
+    fn seed_invite(conn: &db::Conn, token: &str, max_uses: u32, expires_at_ms: i64) -> String {
+        let id = new_id();
+        auth::invites::insert(
+            conn,
+            &auth::invites::NewInvite {
+                id: &id,
+                token_hash: &auth::invites::token_hash(token),
+                created_by: &identities::users::find_auth_by_username(conn, "root-admin")
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                created_by_name: "root-admin",
+                note: None,
+                grants: &["role:user".to_string()],
+                send_to: None,
+                device_access: Some(&auth::invites::DeviceAccess {
+                    provider: "tailscale".into(),
+                    tags: vec![],
+                }),
+                max_uses,
+                created_at_ms: 0,
+                expires_at_ms,
+            },
+        )
+        .unwrap();
+        id
+    }
+
+    fn in_an_hour() -> i64 {
+        utils::time::now_millis_since_epoch() + 3_600_000
+    }
+
+    fn invite_signup(username: &str, invite: &str) -> Json<SignupRequest> {
+        Json(SignupRequest {
+            username: username.into(),
+            password: None,
+            invite: Some(invite.into()),
+        })
+    }
+
+    #[tokio::test]
+    async fn invite_signup_works_while_public_signup_is_closed() {
+        let db_path = scratch_db_path("invite-ok");
+        let cleanup = db_path.clone();
+        let (resp, role, hash) = db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            seed_user(&conn, "root-admin", "password1", "admin");
+            seed_invite(&conn, "tok-ok", 1, in_an_hour());
+            drop(conn);
+            let resp = signup(
+                loopback(),
+                HeaderMap::new(),
+                invite_signup("hank", "tok-ok"),
+            )
+            .await;
+            let conn = db::open_default().unwrap();
+            let row = identities::users::find_auth_by_username(&conn, "hank")
+                .unwrap()
+                .unwrap();
+            (resp, row.role, row.password_hash)
+        })
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::SET_COOKIE).is_some());
+        assert_eq!(role, "user");
+        assert_eq!(hash, identities::users::NO_LOCAL_PASSWORD);
+        let body = body_string(resp).await;
+        assert!(body.contains(r#""role":"user""#), "body={body}");
+        assert!(
+            body.contains(
+                r#""provisioning":{"identity":"not_available","device_access":"not_available"}"#
+            ),
+            "body={body}"
+        );
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn every_unusable_invite_gets_the_same_refusal() {
+        let db_path = scratch_db_path("invite-refused");
+        let cleanup = db_path.clone();
+        let bodies = db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            seed_user(&conn, "root-admin", "password1", "admin");
+            seed_invite(&conn, "tok-expired", 1, 1);
+            let revoked = seed_invite(&conn, "tok-revoked", 1, in_an_hour());
+            auth::invites::revoke(&conn, &revoked, 2).unwrap();
+            seed_invite(&conn, "tok-used", 1, in_an_hour());
+            drop(conn);
+            assert_eq!(
+                signup(
+                    remote(),
+                    HeaderMap::new(),
+                    invite_signup("first", "tok-used")
+                )
+                .await
+                .status(),
+                StatusCode::OK
+            );
+            let mut out = Vec::new();
+            for (user, tok) in [
+                ("u1", "tok-expired"),
+                ("u2", "tok-revoked"),
+                ("u3", "tok-used"),
+                ("u4", "tok-unknown"),
+            ] {
+                let resp = signup(remote(), HeaderMap::new(), invite_signup(user, tok)).await;
+                out.push((resp.status(), body_string(resp).await));
+            }
+            out
+        })
+        .await;
+        let expected = format!(r#"{{"error":"{INVITE_REFUSED}"}}"#);
+        for (status, body) in bodies {
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body, expected);
+        }
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn invite_signup_refuses_a_password() {
+        let resp = signup(
+            loopback(),
+            HeaderMap::new(),
+            Json(SignupRequest {
+                username: "ivy".into(),
+                password: Some("password1".into()),
+                invite: Some("tok".into()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn signup_status_names_only_the_inviter_for_an_open_invite() {
+        let db_path = scratch_db_path("invite-status");
+        let cleanup = db_path.clone();
+        let (open, bad) = db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            seed_user(&conn, "root-admin", "password1", "admin");
+            seed_invite(&conn, "tok-status", 1, in_an_hour());
+            drop(conn);
+            let open = invite_status(
+                remote(),
+                HeaderMap::new(),
+                Json(InviteStatusRequest {
+                    invite: "tok-status".into(),
+                }),
+            )
+            .await;
+            let bad = invite_status(
+                remote(),
+                HeaderMap::new(),
+                Json(InviteStatusRequest {
+                    invite: "tok-nope".into(),
+                }),
+            )
+            .await;
+            (body_string(open).await, body_string(bad).await)
+        })
+        .await;
+        assert_eq!(
+            open,
+            r#"{"allowed":true,"reason":"invite","inviter":"root-admin"}"#
+        );
+        assert_eq!(bad, r#"{"allowed":false,"reason":"invite_invalid"}"#);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn signup_refuses_control_and_lookalike_usernames_on_both_paths() {
+        for name in ["al ice", "al\u{7}ice", "\u{430}lice", "alice\u{200b}"] {
+            for invite in [None, Some("tok".to_string())] {
+                let resp = signup(
+                    loopback(),
+                    HeaderMap::new(),
+                    Json(SignupRequest {
+                        username: name.into(),
+                        password: invite.is_none().then(|| "password1".into()),
+                        invite,
+                    }),
+                )
+                .await;
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{name:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_bad_invites_from_one_address_are_throttled() {
+        let db_path = scratch_db_path("invite-throttle");
+        let cleanup = db_path.clone();
+        let statuses = db::with_db_path(db_path, async move {
+            let peer = ConnectInfo(SocketAddr::from(([198, 51, 100, 77], 40000)));
+            let mut out = Vec::new();
+            for _ in 0..12 {
+                let resp = invite_status(
+                    peer,
+                    HeaderMap::new(),
+                    Json(InviteStatusRequest {
+                        invite: "tok-guess".into(),
+                    }),
+                )
+                .await;
+                out.push(resp.status());
+            }
+            let signup_resp = signup(
+                peer,
+                HeaderMap::new(),
+                invite_signup("guesser", "tok-guess"),
+            )
+            .await;
+            (out, signup_resp.status())
+        })
+        .await;
+        let (status_codes, signup_status_code) = statuses;
+        assert_eq!(status_codes[0], StatusCode::OK);
+        assert_eq!(
+            status_codes.last(),
+            Some(&StatusCode::TOO_MANY_REQUESTS),
+            "{status_codes:?}"
+        );
+        assert_eq!(signup_status_code, StatusCode::TOO_MANY_REQUESTS);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    fn xff(v: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", v.parse().unwrap());
+        h
+    }
+
+    #[tokio::test]
+    async fn spoofed_forwarded_for_cannot_dodge_the_invite_throttle() {
+        let db_path = scratch_db_path("invite-xff");
+        let cleanup = db_path.clone();
+        let last = db::with_db_path(db_path, async move {
+            let peer = ConnectInfo(SocketAddr::from(([198, 51, 100, 88], 40000)));
+            let mut last = StatusCode::OK;
+            for i in 0..12 {
+                last = invite_status(
+                    peer,
+                    xff(&format!("192.0.2.{i}")),
+                    Json(InviteStatusRequest {
+                        invite: "tok-spoof".into(),
+                    }),
+                )
+                .await
+                .status();
+            }
+            last
+        })
+        .await;
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn invite_failures_do_not_lock_out_password_signin() {
+        let db_path = scratch_db_path("invite-vs-signin");
+        let cleanup = db_path.clone();
+        let (invite_last, signin_status) = db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            seed_user(&conn, "nora", "password1", "member");
+            drop(conn);
+            let peer = ConnectInfo(SocketAddr::from(([198, 51, 100, 99], 40000)));
+            let mut last = StatusCode::OK;
+            for _ in 0..12 {
+                last = invite_status(
+                    peer,
+                    HeaderMap::new(),
+                    Json(InviteStatusRequest {
+                        invite: "tok-bad".into(),
+                    }),
+                )
+                .await
+                .status();
+            }
+            let resp = signin(
+                peer,
+                HeaderMap::new(),
+                Json(SigninRequest {
+                    username: "nora".into(),
+                    password: "password1".into(),
+                }),
+            )
+            .await;
+            (last, resp.status())
+        })
+        .await;
+        assert_eq!(invite_last, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(signin_status, StatusCode::OK);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_server_faults_return_a_fixed_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let unopenable = dir.path().to_path_buf();
+        let resps = db::with_db_path(unopenable, async move {
+            vec![
+                signup_status().await,
+                invite_status(
+                    remote(),
+                    HeaderMap::new(),
+                    Json(InviteStatusRequest {
+                        invite: "tok".into(),
+                    }),
+                )
+                .await,
+                signup(remote(), HeaderMap::new(), invite_signup("olga", "tok")).await,
+                signin(
+                    remote(),
+                    HeaderMap::new(),
+                    Json(SigninRequest {
+                        username: "olga".into(),
+                        password: "password1".into(),
+                    }),
+                )
+                .await,
+            ]
+        })
+        .await;
+        for resp in resps {
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = body_string(resp).await;
+            assert!(body.contains("internal error (ref "), "{body}");
+            assert!(
+                !body.contains("db:") && !body.contains(dir.path().to_str().unwrap()),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rotating_addresses_inside_one_ipv6_64_share_a_bucket() {
+        let db_path = scratch_db_path("invite-v6");
+        let cleanup = db_path.clone();
+        let last = db::with_db_path(db_path, async move {
+            let mut last = StatusCode::OK;
+            for i in 0..12u16 {
+                let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0x77, 0x1, i, 0, 0, 1);
+                last = invite_status(
+                    ConnectInfo(SocketAddr::from((ip, 40000))),
+                    HeaderMap::new(),
+                    Json(InviteStatusRequest {
+                        invite: "tok-v6".into(),
+                    }),
+                )
+                .await
+                .status();
+            }
+            last
+        })
+        .await;
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
         std::fs::remove_file(cleanup).ok();
     }
 }

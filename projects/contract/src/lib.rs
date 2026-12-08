@@ -191,6 +191,8 @@ mod ctx;
 pub mod fanout;
 pub mod mesh_relay;
 pub use utils::invocation_scope;
+pub mod grants;
+pub mod identity_provision;
 pub mod owner;
 mod remote;
 pub mod roles;

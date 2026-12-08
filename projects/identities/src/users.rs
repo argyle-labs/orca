@@ -38,7 +38,7 @@ pub struct UserAuth {
 /// derive maps fields ↔ columns 1:1), so `username_lower` is carried even
 /// though it is just `lower(username)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, derive::Replicated)]
-#[replicate(crate = ::macro_runtime, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete)]
+#[replicate(crate = ::macro_runtime, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete, verify = peer_row_username_is_valid)]
 pub struct ReplicaUser {
     pub id: String,
     pub username: String,
@@ -55,6 +55,10 @@ pub struct ReplicaUser {
     pub email: Option<String>,
 }
 
+/// `password_hash` of an account with no orca-local password. It is not a PHC
+/// string, so no password ever verifies against it.
+pub const NO_LOCAL_PASSWORD: &str = "!";
+
 pub fn insert(
     conn: &Connection,
     id: &str,
@@ -63,6 +67,10 @@ pub fn insert(
     role: &str,
     now: &str,
 ) -> Result<User> {
+    anyhow::ensure!(
+        is_valid_username(username),
+        "username may use only letters, digits, '.', '_' and '-'"
+    );
     let username_lower = username.to_lowercase();
     // New accounts have no email; it is set later via `set_email`, so the
     // column is left NULL here (keeps `insert`'s signature stable for callers).
@@ -137,6 +145,14 @@ pub fn set_password_hash(conn: &Connection, id: &str, new_hash: &str, now: &str)
         db::replicate::notify_write("users");
     }
     Ok(n > 0)
+}
+
+/// 1 to 64 ASCII letters, digits, `.`, `_` or `-`. ASCII only, so no control
+/// characters and no look-alike Unicode.
+pub fn is_valid_username(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// Minimal, pure sanity check for a contact address: exactly one `@` with a
@@ -229,6 +245,12 @@ pub fn count_super_admins(conn: &Connection) -> Result<i64> {
         |r| r.get(0),
     )?;
     Ok(n)
+}
+
+/// A peer row whose username breaks [`is_valid_username`] is dropped, and
+/// the merge audits the rejection.
+fn peer_row_username_is_valid(_conn: &Connection, row: &ReplicaUser) -> bool {
+    is_valid_username(&row.username) && row.username_lower == row.username.to_lowercase()
 }
 
 fn peer_may_delete(conn: &Connection, username_lower: &str) -> bool {
@@ -324,6 +346,47 @@ fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
 mod tests {
     use super::*;
     use db::testing::test_conn;
+
+    #[test]
+    fn usernames_are_ascii_letters_digits_and_dot_dash_underscore() {
+        for ok in ["alice", "a", "Bob.Smith_2-x", &"a".repeat(64)] {
+            assert!(is_valid_username(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            &"a".repeat(65),
+            "al ice",
+            "alice\n",
+            "al\u{7}ice",
+            "\u{430}lice",
+            "alice\u{200b}",
+            "al/ice",
+            "al@ice",
+        ] {
+            assert!(!is_valid_username(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_peer_row_with_an_invalid_username_is_rejected() {
+        let (src, dst) = two_hosts();
+        set_email(&src, "u1", Some("a@example.test"), "2026-02-01T00:00:00Z").unwrap();
+        let bundle = peer_bundle(&src, |r| {
+            r.insert("username".into(), "Sc\u{430}tt".into());
+        });
+        db::replicate::merge_bundle(&dst, bundle).unwrap();
+        let got = find_by_id(&dst, "u1").unwrap().unwrap();
+        assert_eq!(got.username, "Scott");
+        assert_eq!(got.email, None);
+    }
+
+    #[test]
+    fn insert_refuses_an_invalid_username() {
+        let conn = test_conn();
+        assert!(insert(&conn, "u1", "\u{430}lice", "h", "user", "t0").is_err());
+        assert!(insert(&conn, "u1", "al ice", "h", "user", "t0").is_err());
+        assert_eq!(count(&conn).unwrap(), 0);
+    }
 
     #[test]
     fn case_insensitive_unique_and_lookup() {

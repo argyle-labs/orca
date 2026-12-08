@@ -130,6 +130,14 @@ fn render(detailed: bool, subject: &str, detail: &str) -> String {
     }
 }
 
+/// Caller-facing text for a server fault on an unauthenticated path: a fixed
+/// message and a correlation id, with `detail` sent only to the audit target.
+pub fn internal_error(subject: &str, detail: &str) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    tracing::error!(target: "audit", correlation_id = %id, subject, detail, "internal error");
+    format!("internal error (ref {id})")
+}
+
 /// Audit records carry refusal detail, so only an admin may read them. A
 /// journal or syslog prefix before the JSON record is tolerated.
 pub fn is_audit_record(line: &str) -> bool {
@@ -263,6 +271,16 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn internal_error_hides_the_detail() {
+        let text = internal_error("auth.invite.redeem", "db: disk I/O error at /secret/path");
+        assert!(text.starts_with("internal error (ref "), "{text}");
+        assert!(
+            !text.contains("disk") && !text.contains("/secret"),
+            "{text}"
+        );
     }
 
     #[test]
