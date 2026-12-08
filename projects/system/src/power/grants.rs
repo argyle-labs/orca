@@ -128,14 +128,18 @@ pub fn install(user: &str) -> anyhow::Result<Grants> {
     use anyhow::Context;
     use std::path::Path;
 
+    let declared = ensure_member_classes_file(Path::new(MEMBER_CLASSES_PATH))?;
     if !this_is_a_workstation() {
+        let mut granted =
+            remove_grants(&[Path::new(POLKIT_RULE_PATH), Path::new(WOL_HELPER_PATH)])?;
+        granted.extend(declared);
         return Ok(Grants {
-            granted: remove_grants(&[Path::new(POLKIT_RULE_PATH), Path::new(WOL_HELPER_PATH)])?,
+            granted,
             not_granted: Vec::new(),
         });
     }
     let mut grants = Grants {
-        granted: Vec::new(),
+        granted: declared,
         not_granted: Vec::new(),
     };
     let rules_dir = Path::new(POLKIT_RULE_PATH)
@@ -158,6 +162,39 @@ pub fn install(user: &str) -> anyhow::Result<Grants> {
         Err(e) => grants.not_granted.push(format!("{e:#}")),
     }
     Ok(grants)
+}
+
+/// An empty, root-owned class file declares this member has no classes, so the
+/// gateway guard knows rather than refusing as unknown. Root adds `gateway` or
+/// `gateway-host` by hand; an existing file is left alone.
+#[cfg(unix)]
+pub fn ensure_member_classes_file(path: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    use anyhow::Context;
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(dir)
+            .with_context(|| format!("create {}", dir.display()))?;
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(path)
+    {
+        Ok(mut f) => {
+            f.flush()?;
+            Ok(vec![format!(
+                "{}: created empty (no classes)",
+                path.display()
+            )])
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(Vec::new()),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("create {}", path.display()))),
+    }
 }
 
 /// The capability goes on last because a chown clears it.
@@ -267,6 +304,17 @@ mod tests {
         let err = wol_helper_ready(&helper).unwrap_err().to_string();
         assert!(err.starts_with("refusing"), "{err}");
         assert!(!err.contains("not installed"), "{err}");
+    }
+
+    #[test]
+    fn install_writes_an_empty_class_file_once_and_never_overwrites_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca").join("member-classes");
+        assert_eq!(ensure_member_classes_file(&path).unwrap().len(), 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        std::fs::write(&path, "gateway\n").unwrap();
+        assert!(ensure_member_classes_file(&path).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "gateway\n");
     }
 
     #[test]

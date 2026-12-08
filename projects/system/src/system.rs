@@ -101,8 +101,9 @@ pub struct TopologyFacts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<contract::TopologyClaim>,
     /// Classes root declared for this member in `/etc/orca/member-classes`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub member_classes: Vec<String>,
+    /// Absent when the file is missing or untrusted: unknown, never none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_classes: Option<Vec<String>>,
 }
 
 impl From<&SystemInfoReport> for TopologyFacts {
@@ -125,7 +126,7 @@ impl From<&SystemInfoReport> for TopologyFacts {
                 .filter(|m| !m.is_empty())
                 .collect(),
             claims: r.claims.clone(),
-            member_classes: Vec::new(),
+            member_classes: None,
         }
     }
 }
@@ -252,6 +253,13 @@ pub struct HealthReport {
     /// This system's power lifecycle. `None` from older systems.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power: Option<crate::power::lifecycle::LifecycleReport>,
+    /// Root-declared member classes; absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_classes: Option<Vec<String>>,
+    /// The class file is missing or untrusted, so the gateway guard refuses
+    /// every power action on this system.
+    #[serde(default)]
+    pub classes_unknown: bool,
 }
 
 /// Disk headroom for the filesystem hosting `~/.orca`, so a near-full host or
@@ -587,6 +595,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         .find(|c| c.kind == "display_name")
         .map(|c| c.value)
         .unwrap_or_else(os_hostname);
+    let member_classes = crate::power::gateway::own_classes();
     let machine_id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
@@ -601,6 +610,8 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         power: Some(crate::power::lifecycle::current(
             utils::time::now().unix_seconds(),
         )),
+        classes_unknown: member_classes.is_none(),
+        member_classes,
     })
 }
 
@@ -662,10 +673,7 @@ async fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusR
     // served on demand by `system.info.detail`, never embedded here — that kept
     // this payload small enough to traverse the mesh on busy hosts.
     let mut topology = TopologyFacts::from(&*current_or_collect());
-    topology.member_classes = crate::power::gateway::own_classes().unwrap_or_else(|e| {
-        tracing::warn!("[power] member classes unreadable: {e:#}");
-        Vec::new()
-    });
+    topology.member_classes = crate::power::gateway::own_classes();
     let diagnostic = diagnostic::collect(&ctx.config)?;
 
     let conn = db::open_default()?;
