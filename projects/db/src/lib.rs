@@ -31,6 +31,7 @@ pub mod models;
 pub mod access_networks;
 pub mod mesh;
 pub mod network_enrollments;
+mod network_origin;
 pub mod openapi_specs;
 /// Fetches vendored OpenAPI specs over HTTP. Gated by the default-on `http`
 /// feature so a thin plugin — which reaches `db` via `notifications` but never
@@ -2504,7 +2505,7 @@ mod registry_tests {
                 "SELECT network_id, owner_member, invited_at, active FROM network_enrollments",
             )
             .is_ok()
-                && c.prepare("SELECT name, provider, settings FROM access_networks")
+                && c.prepare("SELECT name, provider, settings, origin_member, generation FROM access_networks")
                     .is_ok()
         };
         let conn = test_conn();

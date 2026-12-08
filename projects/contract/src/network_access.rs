@@ -161,8 +161,9 @@ pub struct AccessChange {
 }
 
 /// What a device presents to join: a pre-authorized key (headscale) or a
-/// complete client configuration (WireGuard). Show it only to its user.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+/// complete client configuration (WireGuard). Show it only to its user; its
+/// `Debug` never prints the secret.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq)]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -180,7 +181,7 @@ pub enum DeviceCredential {
     },
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Enrollment {
     /// Link the user opens to join. Anyone holding it can accept, so show it
@@ -299,6 +300,37 @@ pub struct InviteWithdrawal {
     /// The invitation was still pending and is now withdrawn; `false` means it
     /// was already accepted or gone.
     pub was_pending: bool,
+}
+
+const REDACTED: &str = "<redacted>";
+
+impl std::fmt::Debug for DeviceCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AuthKey { expires_at, .. } => f
+                .debug_struct("AuthKey")
+                .field("key", &REDACTED)
+                .field("expires_at", expires_at)
+                .finish(),
+            Self::ClientConfig { file_name, .. } => f
+                .debug_struct("ClientConfig")
+                .field("file_name", file_name)
+                .field("content", &REDACTED)
+                .finish(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Enrollment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Enrollment")
+            .field("join_url", &self.join_url.as_ref().map(|_| REDACTED))
+            .field("enrollment_ref", &self.enrollment_ref)
+            .field("credential", &self.credential)
+            .field("instructions", &self.instructions)
+            .field("access", &self.access)
+            .finish()
+    }
 }
 
 pub trait NetworkAccessProvider: Send + Sync {
@@ -644,6 +676,37 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn secrets_never_reach_debug_output() {
+        let e = Enrollment {
+            join_url: Some("https://login.example/uinv/secret-link".into()),
+            enrollment_ref: Some("inv-1".into()),
+            credential: Some(DeviceCredential::ClientConfig {
+                file_name: "wg0.conf".into(),
+                content: "PrivateKey = secret-key".into(),
+            }),
+            instructions: vec![],
+            access: AccessChange::default(),
+        };
+        let key = IssuedDevice {
+            device: NetworkDevice {
+                device: "n1".into(),
+                name: "laptop".into(),
+                addresses: vec![],
+                os: String::new(),
+                online: false,
+                last_seen: String::new(),
+            },
+            credential: Some(DeviceCredential::AuthKey {
+                key: "hskey-secret".into(),
+                expires_at: None,
+            }),
+        };
+        let out = format!("{e:?} {key:?}");
+        assert!(!out.contains("secret"), "{out}");
+        assert!(out.contains("wg0.conf") && out.contains("inv-1"), "{out}");
     }
 
     #[test]

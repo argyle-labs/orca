@@ -717,15 +717,49 @@ fn active_owner(user_id: &str, network_id: &str) -> Result<Option<String>> {
         .map(|r| r.enrollment.owner_member))
 }
 
-/// The member a write for this enrollment must run on, when not this one.
-fn remote_owner(user_id: &Id, network_id: &Id) -> Result<Option<String>> {
-    let owner = active_owner(user_id.as_str(), network_id.as_str())?;
-    Ok(elsewhere(owner.as_deref(), &local_member()?).map(str::to_string))
+/// The last recorded owner, tombstone included: ownership never moves, so a
+/// revoked enrollment is enrolled again on the member that owned it.
+fn recorded_owner(user_id: &str, network_id: &str) -> Result<Option<String>> {
+    Ok(stored_row(user_id, network_id)?.map(|r| r.enrollment.owner_member))
+}
+
+/// Where a call for this enrollment runs: `None` for here, else its owner. A
+/// call already forwarded once is never forwarded again, and never makes this
+/// member an owner it was not.
+fn next_hop<'a>(owner: Option<&'a str>, local: &str, forwarded: bool) -> Result<Option<&'a str>> {
+    match elsewhere(owner, local) {
+        Some(o) if forwarded => {
+            bail!("forwarded here, but member `{o}` owns this enrollment; refusing a second hop")
+        }
+        Some(o) => Ok(Some(o)),
+        None if forwarded && owner.is_none() => {
+            bail!(
+                "forwarded here, but this member holds no such enrollment; refusing to take it over"
+            )
+        }
+        None => Ok(None),
+    }
+}
+
+/// The owner a call must be forwarded to. Its row was accepted only from that
+/// member, which must still be in the mesh.
+fn forward_target(user_id: &Id, network_id: &Id, forwarded: bool) -> Result<Option<String>> {
+    let owner = recorded_owner(user_id.as_str(), network_id.as_str())?;
+    let local = local_member()?;
+    let Some(o) = next_hop(owner.as_deref(), &local, forwarded)? else {
+        return Ok(None);
+    };
+    if !db::pool::Db::process().read(|c| db::mesh::is_active_member(c, o))? {
+        bail!(
+            "member `{o}` owns this enrollment but is not an active mesh member; it must rejoin first"
+        );
+    }
+    Ok(Some(o.to_string()))
 }
 
 /// Refuse to act here on an enrollment another member owns.
 fn owned_here(user_id: &Id, network_id: &str, local: &str) -> Result<()> {
-    let owner = active_owner(user_id.as_str(), network_id)?;
+    let owner = recorded_owner(user_id.as_str(), network_id)?;
     if let Some(owner) = elsewhere(owner.as_deref(), local) {
         bail!("this enrollment is owned by member `{owner}`; route the call there");
     }
@@ -850,6 +884,20 @@ pub async fn provision(
         let (principal, _) = principal_for(user_id, net)?;
         let (targets, resolvers) = resolve_all(&s, grants, allow_control_plane).await?;
         let login = principal.login.clone();
+        if !dry_run {
+            save(
+                user_id,
+                net,
+                &NetworkEnrollment {
+                    owner_member: local.clone(),
+                    login: login.clone(),
+                    enrollment_ref: None,
+                    invited_at: None,
+                    pending: true,
+                },
+                Some(&grants_of(grants, allow_control_plane)?),
+            )?;
+        }
         let enrollment = s
             .provider
             .provision_user(ProvisionReq {
@@ -870,6 +918,7 @@ pub async fn provision(
                     login,
                     enrollment_ref: enrollment.enrollment_ref.clone(),
                     invited_at: Some(utils::time::now_rfc3339()),
+                    pending: false,
                 },
                 Some(&grants_of(grants, allow_control_plane)?),
             )?;
@@ -1094,14 +1143,20 @@ where
     }
 }
 
+/// An invitation older than [`INVITE_TTL`], or an enrollment whose provider
+/// call never finished within it.
+fn due(e: &Enrolled, now: &Timestamp) -> bool {
+    (e.enrollment.enrollment_ref.is_some() && expired(e.enrollment.invited_at.as_deref(), now))
+        || (e.enrollment.pending && expired(Some(&e.updated_at), now))
+}
+
 /// Withdraw every invitation this member owns that is older than
 /// [`INVITE_TTL`]. One never accepted also loses its rule and group, and its
-/// enrollment is dropped; an accepted one keeps both.
+/// enrollment is dropped; an accepted one keeps both. A provisioning that
+/// never finished is withdrawn the same way.
 pub async fn expire_invites() -> Result<()> {
     let now = utils::time::now();
-    for e in owned_active()?.into_iter().filter(|e| {
-        e.enrollment.enrollment_ref.is_some() && expired(e.enrollment.invited_at.as_deref(), &now)
-    }) {
+    for e in owned_active()?.into_iter().filter(|e| due(e, &now)) {
         let Ok(s) = served(&e.network_id) else {
             continue;
         };
@@ -1121,14 +1176,19 @@ pub async fn expire_invites() -> Result<()> {
 
 async fn expire_one(s: &Served, e: &Enrolled) -> Result<AccessChange> {
     let user = enrolled_user(e)?;
-    let withdrawn = s
-        .provider
-        .withdraw_invite(WithdrawReq {
-            network: s.network.clone(),
-            enrollment_ref: e.enrollment.enrollment_ref.clone().unwrap_or_default(),
-        })
-        .await?;
-    if !withdrawn.was_pending {
+    let was_pending = match &e.enrollment.enrollment_ref {
+        Some(r) => {
+            s.provider
+                .withdraw_invite(WithdrawReq {
+                    network: s.network.clone(),
+                    enrollment_ref: r.clone(),
+                })
+                .await?
+                .was_pending
+        }
+        None => true,
+    };
+    if !was_pending {
         save(
             &user,
             &e.network_id,
@@ -1251,10 +1311,21 @@ fn parse_setting(s: &str) -> std::result::Result<(String, String), String> {
 #[schemars(rename = "OnNetwork{T}")]
 pub struct OnNetwork<T> {
     pub network: Id,
+    pub status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<T>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// `unknown`: the call was forwarded to the owning member and no answer came
+/// back, so it may or may not have been applied there; check that member.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Status {
+    Done,
+    Failed,
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
@@ -1269,27 +1340,45 @@ impl<T> PerNetwork<T> {
         match out {
             Ok(o) => OnNetwork {
                 network: network.clone(),
+                status: Status::Done,
                 outcome: Some(o),
                 error: None,
             },
             Err(e) => OnNetwork {
                 network: network.clone(),
+                status: Status::Failed,
                 outcome: None,
                 error: Some(format!("{e:#}")),
             },
         }
     }
 
-    /// The single network's result from a call routed to its owner.
-    fn only(self) -> Result<T> {
-        let Some(one) = self.networks.into_iter().next() else {
-            bail!("the owning member returned no result");
-        };
-        match (one.outcome, one.error) {
-            (Some(o), _) => Ok(o),
-            (None, e) => Err(anyhow!(e.unwrap_or_default())),
+    /// The owner's answer for `network`, or why there is none. An error the
+    /// owner sent back failed; any other may have been applied there.
+    fn forwarded(network: &Id, owner: &str, reply: Result<Self>) -> OnNetwork<T> {
+        match reply {
+            Ok(p) => p.networks.into_iter().next().unwrap_or_else(|| OnNetwork {
+                network: network.clone(),
+                status: Status::Unknown,
+                outcome: None,
+                error: Some(format!("member `{owner}` returned no result")),
+            }),
+            Err(e) if peer_answered(&e) => Self::one(network, Err(e)),
+            Err(e) => OnNetwork {
+                network: network.clone(),
+                status: Status::Unknown,
+                outcome: None,
+                error: Some(format!(
+                    "no answer from owning member `{owner}`: {e:#}. It may have been applied there; check the enrollment on that member"
+                )),
+            },
         }
     }
+}
+
+fn peer_answered(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| c.is::<crate::mesh::PeerAnswered>() || c.is::<crate::mesh::refusal::PeerRefusal>())
 }
 
 fn distinct(networks: &[Id]) -> Result<Vec<Id>> {
@@ -1327,6 +1416,10 @@ pub struct NetworkAccessCreateArgs {
     #[arg(long)]
     #[serde(default)]
     pub allow_control_plane: bool,
+    /// Set on a call forwarded to the owning member, which never forwards it on.
+    #[arg(skip)]
+    #[serde(default)]
+    pub forwarded: bool,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone)]
@@ -1349,6 +1442,10 @@ pub struct NetworkAccessUpdateArgs {
     #[arg(long)]
     #[serde(default)]
     pub allow_control_plane: bool,
+    /// Set on a call forwarded to the owning member, which never forwards it on.
+    #[arg(skip)]
+    #[serde(default)]
+    pub forwarded: bool,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone)]
@@ -1369,6 +1466,10 @@ pub struct NetworkAccessDeleteArgs {
     #[arg(long)]
     #[serde(default)]
     pub remove_tagged_devices: bool,
+    /// Set on a call forwarded to the owning member, which never forwards it on.
+    #[arg(skip)]
+    #[serde(default)]
+    pub forwarded: bool,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
@@ -1398,12 +1499,17 @@ pub struct NetworkAccessDeviceCreateArgs {
     #[arg(long)]
     #[serde(default)]
     pub public_key: Option<String>,
+    /// Set on a call forwarded to the owning member, which never forwards it on.
+    #[arg(skip)]
+    #[serde(default)]
+    pub forwarded: bool,
 }
 
 /// [MUTATES STATE] Share a user onto one or more networks with reach to only
 /// their grants: on each, writes their access rule, then sends the network's
 /// invitation. Each network runs on the member owning its enrollment, else
-/// here, which then owns it. Returns each network's join steps or error.
+/// here, which then owns it. Networks are applied one by one and one failing
+/// undoes none of the others; each reports `done`, `failed` or `unknown`.
 #[orca_tool(
     domain = "network.access",
     verb = "create",
@@ -1417,16 +1523,24 @@ async fn network_access_create(
 ) -> Result<PerNetwork<Enrollment>> {
     let mut networks = Vec::new();
     for net in distinct(&args.networks)? {
-        let out = async {
-            if let Some(owner) = remote_owner(&args.user_id, &net)? {
-                let one = NetworkAccessCreateArgs {
-                    networks: vec![net.clone()],
-                    ..args.clone()
-                };
-                return dispatch::cli::exec_remote::<NetworkAccessCreate>(&owner, one, ctx)
-                    .await?
-                    .only();
+        let owner = match forward_target(&args.user_id, &net, args.forwarded) {
+            Ok(o) => o,
+            Err(e) => {
+                networks.push(PerNetwork::one(&net, Err(e)));
+                continue;
             }
+        };
+        if let Some(owner) = owner {
+            let one = NetworkAccessCreateArgs {
+                networks: vec![net.clone()],
+                forwarded: true,
+                ..args.clone()
+            };
+            let reply = dispatch::cli::exec_remote::<NetworkAccessCreate>(&owner, one, ctx).await;
+            networks.push(PerNetwork::forwarded(&net, &owner, reply));
+            continue;
+        }
+        let out = async {
             provision(
                 &verified_caller(ctx)?,
                 &net,
@@ -1446,7 +1560,8 @@ async fn network_access_create(
 
 /// [MUTATES STATE] Replace a user's grants on one or more networks: on each,
 /// their rule then allows exactly these targets and nothing else. Each network
-/// runs on the member owning its enrollment.
+/// runs on the member owning its enrollment; one failing undoes none of the
+/// others.
 #[orca_tool(
     domain = "network.access",
     verb = "update",
@@ -1460,16 +1575,24 @@ async fn network_access_update(
 ) -> Result<PerNetwork<AccessChange>> {
     let mut networks = Vec::new();
     for net in distinct(&args.networks)? {
-        let out = async {
-            if let Some(owner) = remote_owner(&args.user_id, &net)? {
-                let one = NetworkAccessUpdateArgs {
-                    networks: vec![net.clone()],
-                    ..args.clone()
-                };
-                return dispatch::cli::exec_remote::<NetworkAccessUpdate>(&owner, one, ctx)
-                    .await?
-                    .only();
+        let owner = match forward_target(&args.user_id, &net, args.forwarded) {
+            Ok(o) => o,
+            Err(e) => {
+                networks.push(PerNetwork::one(&net, Err(e)));
+                continue;
             }
+        };
+        if let Some(owner) = owner {
+            let one = NetworkAccessUpdateArgs {
+                networks: vec![net.clone()],
+                forwarded: true,
+                ..args.clone()
+            };
+            let reply = dispatch::cli::exec_remote::<NetworkAccessUpdate>(&owner, one, ctx).await;
+            networks.push(PerNetwork::forwarded(&net, &owner, reply));
+            continue;
+        }
+        let out = async {
             apply(
                 &verified_caller(ctx)?,
                 &net,
@@ -1490,7 +1613,7 @@ async fn network_access_update(
 /// their rule, their untagged devices and any pending invitation, and reports
 /// any step that failed. Refused for network admins unless
 /// `allowPrivilegedRole`. Each network runs on the member owning its
-/// enrollment.
+/// enrollment; one failing undoes none of the others.
 #[orca_tool(
     domain = "network.access",
     verb = "delete",
@@ -1508,16 +1631,24 @@ async fn network_access_delete(
     };
     let mut networks = Vec::new();
     for net in distinct(&args.networks)? {
-        let out = async {
-            if let Some(owner) = remote_owner(&args.user_id, &net)? {
-                let one = NetworkAccessDeleteArgs {
-                    networks: vec![net.clone()],
-                    ..args.clone()
-                };
-                return dispatch::cli::exec_remote::<NetworkAccessDelete>(&owner, one, ctx)
-                    .await?
-                    .only();
+        let owner = match forward_target(&args.user_id, &net, args.forwarded) {
+            Ok(o) => o,
+            Err(e) => {
+                networks.push(PerNetwork::one(&net, Err(e)));
+                continue;
             }
+        };
+        if let Some(owner) = owner {
+            let one = NetworkAccessDeleteArgs {
+                networks: vec![net.clone()],
+                forwarded: true,
+                ..args.clone()
+            };
+            let reply = dispatch::cli::exec_remote::<NetworkAccessDelete>(&owner, one, ctx).await;
+            networks.push(PerNetwork::forwarded(&net, &owner, reply));
+            continue;
+        }
+        let out = async {
             revoke(
                 &verified_caller(ctx)?,
                 &net,
@@ -1556,7 +1687,11 @@ async fn network_access_device_create(
     args: NetworkAccessDeviceCreateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<IssuedDevice> {
-    if let Some(owner) = remote_owner(&args.user_id, &args.network_id)? {
+    if let Some(owner) = forward_target(&args.user_id, &args.network_id, args.forwarded)? {
+        let args = NetworkAccessDeviceCreateArgs {
+            forwarded: true,
+            ..args
+        };
         return dispatch::cli::exec_remote::<NetworkAccessDeviceCreate>(&owner, args, ctx).await;
     }
     issue_device(
@@ -1609,6 +1744,10 @@ pub struct NetworkDeleteArgs {
     /// The network.
     #[arg(long)]
     pub network_id: Id,
+    /// Set on a call forwarded to the owning member, which never forwards it on.
+    #[arg(skip)]
+    #[serde(default)]
+    pub forwarded: bool,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
@@ -1669,6 +1808,8 @@ async fn network_access_network_create(
         name: name.to_string(),
         provider: args.provider.clone(),
         settings: serde_json::to_string(&settings)?,
+        origin_member: local_member()?,
+        generation: 1,
         active: true,
         updated_at: utils::time::now_rfc3339(),
     };
@@ -1680,7 +1821,7 @@ async fn network_access_network_create(
 }
 
 /// [MUTATES STATE] Retire a network. Refused while any user is enrolled on it;
-/// remove them first.
+/// remove them first. Runs on the member that registered it.
 #[orca_tool(
     domain = "network.access.network",
     verb = "delete",
@@ -1691,9 +1832,18 @@ async fn network_access_network_delete(
     args: NetworkDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<NetworkView> {
-    let by = verified_caller(ctx)?;
     let id = args.network_id.as_str();
     let row = network_row(id)?;
+    let local = local_member()?;
+    if let Some(origin) = next_hop(Some(&row.origin_member), &local, args.forwarded)? {
+        let origin = origin.to_string();
+        let args = NetworkDeleteArgs {
+            forwarded: true,
+            ..args
+        };
+        return dispatch::cli::exec_remote::<NetworkAccessNetworkDelete>(&origin, args, ctx).await;
+    }
+    let by = verified_caller(ctx)?;
     let v = db::pool::Db::process().read(|c| view(c, &row))?;
     if v.enrolled > 0 {
         bail!(
@@ -1761,6 +1911,7 @@ mod tests {
             user_id: "u".into(),
             network_id: "net".into(),
             enrollment: NetworkEnrollment::default(),
+            generation: 1,
             active,
             updated_at: updated_at.into(),
         }
@@ -2229,16 +2380,62 @@ mod tests {
     fn each_network_reports_its_own_outcome() {
         let ok = PerNetwork::one(&net(1), Ok(3));
         let bad = PerNetwork::<i32>::one(&net(2), Err(anyhow!("tailnet unreachable")));
-        assert_eq!((ok.outcome, ok.error), (Some(3), None));
-        assert_eq!(bad.error.as_deref(), Some("tailnet unreachable"));
-        let routed = PerNetwork {
-            networks: vec![bad],
-        };
         assert_eq!(
-            routed.only().unwrap_err().to_string(),
-            "tailnet unreachable"
+            (ok.status, ok.outcome, ok.error),
+            (Status::Done, Some(3), None)
         );
-        assert!(PerNetwork::<i32> { networks: vec![] }.only().is_err());
+        assert_eq!(bad.status, Status::Failed);
+        assert_eq!(bad.error.as_deref(), Some("tailnet unreachable"));
+    }
+
+    #[test]
+    fn a_forward_with_no_answer_is_unknown_not_failed() {
+        let lost =
+            PerNetwork::<i32>::forwarded(&net(1), "member-b", Err(anyhow!("connection reset")));
+        assert_eq!(lost.status, Status::Unknown);
+        assert!(
+            lost.error
+                .unwrap()
+                .contains("check the enrollment on that member")
+        );
+        let refused = anyhow::Error::new(crate::mesh::refusal::PeerRefusal("denied".into()))
+            .context("mesh exec");
+        let answered = PerNetwork::<i32>::forwarded(&net(1), "member-b", Err(refused));
+        assert_eq!(answered.status, Status::Failed);
+        let reply = PerNetwork {
+            networks: vec![PerNetwork::one(&net(1), Ok(7))],
+        };
+        let done = PerNetwork::forwarded(&net(1), "member-b", Ok(reply));
+        assert_eq!((done.status, done.outcome), (Status::Done, Some(7)));
+        let empty =
+            PerNetwork::<i32>::forwarded(&net(1), "member-b", Ok(PerNetwork { networks: vec![] }));
+        assert_eq!(empty.status, Status::Unknown);
+    }
+
+    #[test]
+    fn a_forwarded_call_never_hops_again_or_claims_an_enrollment() {
+        assert_eq!(next_hop(Some("b"), "a", false).unwrap(), Some("b"));
+        assert_eq!(next_hop(Some("a"), "a", false).unwrap(), None);
+        assert_eq!(next_hop(None, "a", false).unwrap(), None);
+        assert_eq!(next_hop(Some("a"), "a", true).unwrap(), None);
+        let loop_err = next_hop(Some("b"), "a", true).unwrap_err().to_string();
+        assert!(loop_err.contains("second hop"), "{loop_err}");
+        assert!(next_hop(None, "a", true).is_err());
+    }
+
+    #[test]
+    fn stale_pending_provisioning_and_old_invites_are_due() {
+        let now = Timestamp::parse_rfc3339("2026-12-10T00:00:00Z").unwrap();
+        let mut e = enrolled("2026-12-01T00:00:00Z", true);
+        assert!(!due(&e, &now));
+        e.enrollment.pending = true;
+        assert!(due(&e, &now));
+        e.updated_at = "2026-12-09T23:00:00Z".into();
+        assert!(!due(&e, &now));
+        e.enrollment.pending = false;
+        e.enrollment.enrollment_ref = Some("7".into());
+        e.enrollment.invited_at = Some("2026-12-01T00:00:00Z".into());
+        assert!(due(&e, &now));
     }
 
     #[test]
@@ -2259,6 +2456,8 @@ mod tests {
             name: "home".into(),
             provider: "tailscale".into(),
             settings: r#"{"tailnet":"example.com"}"#.into(),
+            origin_member: "member-a".into(),
+            generation: 1,
             active: true,
             updated_at: String::new(),
         };
