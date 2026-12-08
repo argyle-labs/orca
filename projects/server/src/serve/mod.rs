@@ -1814,8 +1814,33 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
 
 /// Push each system's power lifecycle as it changes: this one's, and every one a
 /// peer announces. One text frame per change, `{"id", "power"}`.
-async fn power_ws_handler(ws: axum::extract::ws::WebSocketUpgrade) -> axum::response::Response {
+async fn power_ws_handler(
+    headers: axum::http::HeaderMap,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if !same_origin(&headers) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
     ws.on_upgrade(power_ws)
+}
+
+/// A browser always sends `Origin` on a WebSocket upgrade; one naming another
+/// host is a cross-site page riding the session cookie. Clients that send no
+/// `Origin` are not browsers and authenticate on their own.
+fn same_origin(headers: &axum::http::HeaderMap) -> bool {
+    let Some(origin) = headers.get(axum::http::header::ORIGIN) else {
+        return true;
+    };
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|h| h.to_str().ok());
+    let origin_host = origin
+        .to_str()
+        .ok()
+        .and_then(|o| o.split_once("://"))
+        .map(|(_, rest)| rest.trim_end_matches('/'));
+    matches!((origin_host, host), (Some(o), Some(h)) if o.eq_ignore_ascii_case(h))
 }
 
 async fn power_ws(mut socket: axum::extract::ws::WebSocket) {
@@ -1912,7 +1937,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
         // the same data as `system.update.status`, so `require_tool_role` gates
         // it to `admin` via `EXTRA_PATH_ROLES`, not just `require_auth`.
         .route("/api/subscribe/fleet-update", get(fleet_update_ws_handler))
-        .route("/api/subscribe/power", get(power_ws_handler))
+        .route(middleware::POWER_SUBSCRIBE_PATH, get(power_ws_handler))
         .route("/docs", get(docs_handler))
         .route("/docs/auth.js", get(docs_auth_js_handler))
         // Open probe: lets the browser TokenGate decide which UI to show
@@ -2045,6 +2070,27 @@ impl model::backend::member::MemberOpener for MemberModelServers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_power_stream_upgrade_from_another_site_is_refused() {
+        let headers = |origin: Option<&str>| {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert(
+                axum::http::header::HOST,
+                "orca.example:12000".parse().unwrap(),
+            );
+            if let Some(o) = origin {
+                h.insert(axum::http::header::ORIGIN, o.parse().unwrap());
+            }
+            h
+        };
+        assert!(super::same_origin(&headers(Some(
+            "https://orca.example:12000"
+        ))));
+        assert!(super::same_origin(&headers(None)));
+        assert!(!super::same_origin(&headers(Some("https://evil.example"))));
+        assert!(!super::same_origin(&headers(Some("null"))));
+    }
+
     // ── #626: does the MCP client actually ask for progress? ────────────
 
     #[test]

@@ -19,7 +19,6 @@ const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const WAKE_WAIT: Duration = Duration::from_secs(180);
 const WAKE_POLL: Duration = Duration::from_secs(3);
-const ROUTE_TABLE: &str = "/proc/net/route";
 
 #[derive(
     clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
@@ -91,47 +90,8 @@ fn self_refusal(action: PowerAction) -> contract::OrcaError {
     .with_code("power.self")
 }
 
-fn gateway_refusal(id: &str) -> contract::OrcaError {
-    contract::OrcaError::conflict(format!(
-        "system {id} is the network gateway; orca does not change its power state"
-    ))
-    .with_code("power.gateway")
-}
-
-/// The IPv4 default gateway from `/proc/net/route`, whose addresses are
-/// little-endian hex.
-pub fn parse_default_gateway(route_table: &str) -> Option<Ipv4Addr> {
-    route_table.lines().skip(1).find_map(|line| {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.get(1) != Some(&"00000000") {
-            return None;
-        }
-        let gw = u32::from_str_radix(cols.get(2)?, 16).ok()?;
-        (gw != 0).then(|| Ipv4Addr::from(gw.to_le_bytes()))
-    })
-}
-
-fn default_gateway() -> Option<Ipv4Addr> {
-    parse_default_gateway(&std::fs::read_to_string(ROUTE_TABLE).ok()?)
-}
-
-pub fn is_gateway(addresses: &[Ipv4Addr], gateway: Option<Ipv4Addr>) -> bool {
-    gateway.is_some_and(|gw| addresses.contains(&gw))
-}
-
 fn parse_v4(addresses: &[String]) -> Vec<Ipv4Addr> {
     addresses.iter().filter_map(|a| a.parse().ok()).collect()
-}
-
-fn known_lan_v4(id: &str) -> Vec<String> {
-    db::pool::with_pooled_or_open(|conn| {
-        Ok(db::host_addressing::list_peer_addresses(conn, id)?
-            .into_iter()
-            .filter(|r| r.kind == crate::mesh::dialer::LAN_V4)
-            .map(|r| r.value)
-            .collect())
-    })
-    .unwrap_or_default()
 }
 
 pub fn shares_lan(target_lan_v4: &[String], local: &[LocalNet]) -> bool {
@@ -243,22 +203,18 @@ pub async fn confirm_awake(
     }
 }
 
-/// Run `action` on this system. Sleeping or shutting down the system that took
-/// the call needs `allow_self`; the gateway is never touched.
+/// Run `action` on this system. `gateway` is the guard's verdict on it, checked
+/// first; sleeping or shutting down the system that took the call needs
+/// `allow_self`.
 pub async fn act_here(
     provider: &dyn PowerProvider,
     action: PowerAction,
     allow_self: bool,
-    own: &[Ipv4Addr],
-    gateway: Option<Ipv4Addr>,
+    gateway: Result<()>,
 ) -> Result<Vec<AnnounceResult>> {
+    gateway?;
     if matches!(action, PowerAction::Sleep | PowerAction::Shutdown) && !allow_self {
         return Err(self_refusal(action).into());
-    }
-    if is_gateway(own, gateway) {
-        return Err(
-            gateway_refusal(crate::host_identity::try_machine_id().unwrap_or("this")).into(),
-        );
     }
     match action {
         PowerAction::Sleep => super::go_to_sleep(provider).await,
@@ -282,9 +238,6 @@ async fn wake(args: &PowerArgs, id: &str, ctx: &contract::ToolCtx) -> Result<Wak
             "no MAC is known for {id}; orca learns it from the system's facts while it is up"
         )
     })?;
-    if is_gateway(&parse_v4(&target.lan_v4), default_gateway()) {
-        return Err(gateway_refusal(id).into());
-    }
     let local = magic_packet::local_nets();
     let mut report = if shares_lan(&target.lan_v4, &local) {
         WakeReport {
@@ -362,16 +315,11 @@ async fn relay(id: &str, ctx: &contract::ToolCtx) -> Result<WakeReport> {
             Err(_) => refused.push(format!("{}: timed out", peer.name)),
         }
     }
-    anyhow::bail!(
-        "no reachable member could send a magic packet to {id}'s network ({})",
-        refused.join("; ")
-    )
+    tracing::warn!("[power] no member woke {id}: {}", refused.join("; "));
+    anyhow::bail!("no reachable member could send a magic packet to {id}'s network")
 }
 
 async fn forward(args: PowerArgs, id: &str, ctx: &contract::ToolCtx) -> Result<PowerOutput> {
-    if is_gateway(&parse_v4(&known_lan_v4(id)), default_gateway()) {
-        return Err(gateway_refusal(id).into());
-    }
     let action = args.action;
     let args = PowerArgs {
         allow_self: true,
@@ -394,8 +342,12 @@ async fn forward(args: PowerArgs, id: &str, ctx: &contract::ToolCtx) -> Result<P
 
 async fn run(args: PowerArgs, ctx: &contract::ToolCtx) -> Result<PowerOutput> {
     let id = args.id.to_string();
-    let here = id.eq_ignore_ascii_case(crate::host_identity::machine_id());
+    let own = crate::host_identity::machine_id();
+    let here = id.eq_ignore_ascii_case(own);
     let action = args.action;
+    if !here {
+        super::gateway::check(&id, own)?;
+    }
     if action == PowerAction::Wake {
         anyhow::ensure!(!here, "{id} is this system; it is already awake");
         return Ok(PowerOutput {
@@ -409,15 +361,8 @@ async fn run(args: PowerArgs, ctx: &contract::ToolCtx) -> Result<PowerOutput> {
         return forward(args, &id, ctx).await;
     }
     let provider = super::provider::provider().ok_or_else(|| unsupported(action))?;
-    let own: Vec<Ipv4Addr> = magic_packet::local_nets().iter().map(|n| n.ip).collect();
-    let announced_to = act_here(
-        provider.as_ref(),
-        action,
-        args.allow_self,
-        &own,
-        default_gateway(),
-    )
-    .await?;
+    let gate = super::gateway::check(own, own);
+    let announced_to = act_here(provider.as_ref(), action, args.allow_self, gate).await?;
     Ok(PowerOutput {
         id,
         action,
@@ -428,9 +373,7 @@ async fn run(args: PowerArgs, ctx: &contract::ToolCtx) -> Result<PowerOutput> {
 
 fn actor(ctx: &contract::ToolCtx) -> String {
     ctx.verified_caller()
-        .cloned()
-        .or_else(|| ctx.caller())
-        .map(|c| c.username)
+        .map(|c| c.username.clone())
         .unwrap_or_else(|| "unknown".to_string())
 }
 
@@ -468,26 +411,6 @@ mod tests {
     use super::super::fake::FakePower;
     use super::*;
 
-    #[test]
-    fn the_default_route_names_the_gateway() {
-        let table = "Iface\tDestination\tGateway \tFlags\n\
-                     eth0\t0000000A\t00000000\t0001\n\
-                     eth0\t00000000\t0100000A\t0003\n";
-        assert_eq!(
-            parse_default_gateway(table),
-            Some(Ipv4Addr::new(10, 0, 0, 1))
-        );
-        assert_eq!(parse_default_gateway("Iface\tDestination\tGateway\n"), None);
-    }
-
-    #[test]
-    fn a_system_holding_the_gateway_address_is_the_gateway() {
-        let gw = Some(Ipv4Addr::new(10, 0, 0, 1));
-        assert!(is_gateway(&[Ipv4Addr::new(10, 0, 0, 1)], gw));
-        assert!(!is_gateway(&[Ipv4Addr::new(10, 0, 0, 2)], gw));
-        assert!(!is_gateway(&[Ipv4Addr::new(10, 0, 0, 1)], None));
-    }
-
     fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -505,7 +428,7 @@ mod tests {
         let power = FakePower::default();
         for action in [PowerAction::Sleep, PowerAction::Shutdown] {
             let err = rt()
-                .block_on(act_here(&power, action, false, &[], None))
+                .block_on(act_here(&power, action, false, Ok(())))
                 .unwrap_err();
             let err = err.downcast::<contract::OrcaError>().unwrap();
             assert_eq!(err.code.as_deref(), Some("power.self"));
@@ -517,9 +440,9 @@ mod tests {
     #[test]
     fn self_powers_off_and_reboot_needs_no_flag() {
         let power = FakePower::default();
-        rt().block_on(act_here(&power, PowerAction::Shutdown, true, &[], None))
+        rt().block_on(act_here(&power, PowerAction::Shutdown, true, Ok(())))
             .unwrap();
-        rt().block_on(act_here(&power, PowerAction::Reboot, false, &[], None))
+        rt().block_on(act_here(&power, PowerAction::Reboot, false, Ok(())))
             .unwrap();
         assert_eq!(*power.powered_off.lock().unwrap(), 1);
         assert_eq!(*power.rebooted.lock().unwrap(), 1);
@@ -528,14 +451,16 @@ mod tests {
     #[test]
     fn the_gateway_is_refused_even_with_self() {
         let power = FakePower::default();
-        let gw = Ipv4Addr::new(10, 0, 0, 1);
         for action in [
             PowerAction::Sleep,
             PowerAction::Shutdown,
             PowerAction::Reboot,
         ] {
+            let gate =
+                super::super::gateway::refusal("gw", &super::super::gateway::Verdict::Gateway)
+                    .map_or(Ok(()), |e| Err(e.into()));
             let err = rt()
-                .block_on(act_here(&power, action, true, &[gw], Some(gw)))
+                .block_on(act_here(&power, action, true, gate))
                 .unwrap_err();
             let err = err.downcast::<contract::OrcaError>().unwrap();
             assert_eq!(err.code.as_deref(), Some("power.gateway"));
@@ -548,7 +473,7 @@ mod tests {
     fn sleep_announces_then_suspends() {
         with_db(|| {
             let power = FakePower::default();
-            rt().block_on(act_here(&power, PowerAction::Sleep, true, &[], None))
+            rt().block_on(act_here(&power, PowerAction::Sleep, true, Ok(())))
                 .unwrap();
             assert_eq!(*power.suspended.lock().unwrap(), 1);
         });
@@ -570,7 +495,7 @@ mod tests {
             ..FakePower::default()
         };
         let err = rt()
-            .block_on(act_here(&power, PowerAction::Shutdown, true, &[], None))
+            .block_on(act_here(&power, PowerAction::Shutdown, true, Ok(())))
             .unwrap_err();
         assert_eq!(
             err.downcast::<contract::OrcaError>()

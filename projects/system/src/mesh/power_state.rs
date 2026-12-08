@@ -437,10 +437,39 @@ pub fn wakeable_macs(seen: &[String]) -> Vec<String> {
     out
 }
 
+/// A MAC another member already reports is not this peer's to claim, so a
+/// peer cannot point a wake at someone else's NIC.
+pub fn unclaimed_macs(
+    peer_id: &str,
+    seen: &[String],
+    others: &[(String, Vec<String>)],
+) -> Vec<String> {
+    wakeable_macs(seen)
+        .into_iter()
+        .filter(|m| {
+            !others.iter().any(|(id, macs)| {
+                !id.eq_ignore_ascii_case(peer_id) && macs.iter().any(|o| o.eq_ignore_ascii_case(m))
+            })
+        })
+        .collect()
+}
+
+fn other_members_macs() -> Result<Vec<(String, Vec<String>)>> {
+    let mut out: Vec<(String, Vec<String>)> = crate::power::gateway::peers()?
+        .into_iter()
+        .map(|(id, f)| (id, f.macs))
+        .collect();
+    if let Some(own) = crate::host_identity::try_machine_id() {
+        let topo = crate::system::TopologyFacts::from(&*crate::system_info::current_or_collect());
+        out.push((own.to_string(), topo.macs));
+    }
+    Ok(out)
+}
+
 /// Keep the MACs a peer last reported in its facts, so it can be woken after
 /// it has gone where its facts cannot be read.
 pub fn record_seen_macs(peer_id: &str, seen: &[String]) -> Result<()> {
-    let macs = wakeable_macs(seen);
+    let macs = unclaimed_macs(peer_id, seen, &other_members_macs()?);
     if macs.is_empty() {
         return Ok(());
     }
@@ -573,6 +602,19 @@ mod tests {
 
     fn id() -> String {
         uuid::Uuid::now_v7().to_string()
+    }
+
+    #[test]
+    fn a_mac_another_member_reports_is_not_kept_for_this_peer() {
+        let others = vec![
+            ("b".to_string(), vec!["00:1B:21:00:00:02".to_string()]),
+            ("a".to_string(), vec!["00:1b:21:00:00:01".to_string()]),
+        ];
+        let seen = vec![
+            "00:1b:21:00:00:01".to_string(),
+            "00:1b:21:00:00:02".to_string(),
+        ];
+        assert_eq!(unclaimed_macs("a", &seen, &others), ["00:1b:21:00:00:01"]);
     }
 
     #[test]

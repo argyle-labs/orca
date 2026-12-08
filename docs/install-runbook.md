@@ -161,6 +161,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   names the variable or path. The generated systemd units
   (`UnsetEnvironment=`) and the launchd agent (`/usr/bin/env -u …`) clear those
   variables so a daemon never inherits them.
+- **Gateway members.** Root lists `gateway` in `/etc/orca/member-classes` on every member that carries the network (router, DNS, VPN). `system.power` refuses those members and any system hosting one as a guest, and refuses a system whose classes it has not yet seen.
 - **Workstation power grants.** A member is a workstation only when root lists
   `workstation` in `/etc/orca/member-classes` (root-owned, not group- or
   world-writable, one class per line) and logind's `seat0` reports

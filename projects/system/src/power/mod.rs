@@ -3,6 +3,7 @@
 //! awake only while orca has work on it.
 
 pub mod control;
+pub mod gateway;
 pub mod grants;
 pub mod idle;
 pub mod keep_awake;

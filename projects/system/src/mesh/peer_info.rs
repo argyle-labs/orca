@@ -143,6 +143,10 @@ pub async fn peer_detail(peer_id: &str, force: bool) -> Result<SystemStatusRepor
         if let Err(e) = crate::mesh::power_state::record_seen_macs(peer_id, &report.topology.macs) {
             tracing::warn!("[power] keep wake MACs for {peer_id}: {e:#}");
         }
+        let facts = crate::power::gateway::PowerFacts::from_topology(&report.topology);
+        if let Err(e) = crate::power::gateway::record_peer(peer_id, facts) {
+            tracing::warn!("[power] keep gateway facts for {peer_id}: {e:#}");
+        }
         Ok(report)
     })
     .await

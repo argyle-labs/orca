@@ -808,6 +808,21 @@ pub(crate) enum ToolRoleCheck {
 /// gate a no-op.
 const EXTRA_PATH_ROLES: &[(&str, &str)] = &[("/api/subscribe/fleet-update", "admin")];
 
+/// `/api/subscribe/power` pushes the power state `system.list` reports, so it
+/// takes that tool's role, read live so the two cannot drift.
+pub(crate) const POWER_SUBSCRIBE_PATH: &str = "/api/subscribe/power";
+const POWER_SUBSCRIBE_ROLE_OF: &str = "system.list";
+
+fn extra_path_role(path: &str) -> Option<(&'static str, &'static str)> {
+    if path == POWER_SUBSCRIBE_PATH {
+        return Some((
+            POWER_SUBSCRIBE_PATH,
+            dispatch::tool_roles::required_role(POWER_SUBSCRIBE_ROLE_OF),
+        ));
+    }
+    EXTRA_PATH_ROLES.iter().find(|(p, _)| *p == path).copied()
+}
+
 /// REST role decision. The raw path is still percent-encoded while the router
 /// decodes its `{name}` segment, so the lookup runs on the decoded name — the
 /// same string the registry will dispatch. An unregistered name is refused
@@ -819,7 +834,7 @@ pub(crate) fn check_tool_role(
     caller_role: Option<&str>,
     can_mutate: bool,
 ) -> ToolRoleCheck {
-    if let Some(&(extra_path, required)) = EXTRA_PATH_ROLES.iter().find(|(p, _)| *p == path) {
+    if let Some((extra_path, required)) = extra_path_role(path) {
         return role_decision(extra_path, required, caller_role, can_mutate);
     }
     let Some(raw) = tool_name_from_path(path) else {
@@ -916,6 +931,14 @@ pub(crate) fn mcp_tool_role_allows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_power_stream_takes_the_role_of_system_list() {
+        assert_eq!(
+            super::extra_path_role(super::POWER_SUBSCRIBE_PATH).map(|(_, r)| r),
+            Some(dispatch::tool_roles::required_role("system.list"))
+        );
+    }
+
     use super::*;
 
     // ── skip_body ─────────────────────────────────────────────────────────────

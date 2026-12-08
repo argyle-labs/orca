@@ -100,6 +100,9 @@ pub struct TopologyFacts {
     /// `macs` is matched against peers' `macs` to build the topology tree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<contract::TopologyClaim>,
+    /// Classes root declared for this member in `/etc/orca/member-classes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_classes: Vec<String>,
 }
 
 impl From<&SystemInfoReport> for TopologyFacts {
@@ -122,6 +125,7 @@ impl From<&SystemInfoReport> for TopologyFacts {
                 .filter(|m| !m.is_empty())
                 .collect(),
             claims: r.claims.clone(),
+            member_classes: Vec::new(),
         }
     }
 }
@@ -657,7 +661,11 @@ async fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusR
     // The fat host facts (hardware/process/interfaces/history) + charts are
     // served on demand by `system.info.detail`, never embedded here — that kept
     // this payload small enough to traverse the mesh on busy hosts.
-    let topology = TopologyFacts::from(&*current_or_collect());
+    let mut topology = TopologyFacts::from(&*current_or_collect());
+    topology.member_classes = crate::power::gateway::own_classes().unwrap_or_else(|e| {
+        tracing::warn!("[power] member classes unreadable: {e:#}");
+        Vec::new()
+    });
     let diagnostic = diagnostic::collect(&ctx.config)?;
 
     let conn = db::open_default()?;
