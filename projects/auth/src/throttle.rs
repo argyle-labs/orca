@@ -139,8 +139,9 @@ pub(crate) fn reset_for_tests() {
 }
 
 /// Failed invite lookups across every client within `WINDOW` before every
-/// further failure is answered 429. Tokens are unguessable; this only bounds
-/// load.
+/// further failure is answered 429. Tokens are unguessable; this bounds the
+/// throttle's own state, not the cost of each request, which still does a
+/// token lookup.
 const INVITE_GLOBAL_MAX_FAILURES: usize = 256;
 /// Clients tracked at once. Past it an untracked client's failure is answered
 /// 429, so memory stays bounded under address rotation.
