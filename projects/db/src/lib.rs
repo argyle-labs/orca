@@ -28,6 +28,7 @@ pub mod metrics;
 pub mod models;
 // `ntfy` endpoint registry now lives in the ntfy plugin via
 // `plugin_toolkit::endpoint_resource!`.
+pub mod access_networks;
 pub mod mesh;
 pub mod network_enrollments;
 pub mod openapi_specs;
@@ -2499,8 +2500,12 @@ mod registry_tests {
     #[test]
     fn network_enrollments_migration_adds_then_drops_the_table() {
         let has_table = |c: &Connection| {
-            c.prepare("SELECT login, enrollment_ref, grants, active FROM network_enrollments")
-                .is_ok()
+            c.prepare(
+                "SELECT network_id, owner_member, invited_at, active FROM network_enrollments",
+            )
+            .is_ok()
+                && c.prepare("SELECT name, provider, settings FROM access_networks")
+                    .is_ok()
         };
         let conn = test_conn();
         assert!(has_table(&conn));

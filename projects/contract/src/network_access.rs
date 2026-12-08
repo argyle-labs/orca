@@ -1,14 +1,17 @@
 //! Network-access seam: put a person on a private network with reach to exactly
 //! the targets they were granted. Core resolves grants to concrete
 //! [`AccessTarget`]s; a provider only maps principals and targets onto its own
-//! users, rules and devices. A subprocess plugin registers through
-//! [`register_from_def`] for `domain = "network_access"`.
+//! users, rules and devices. One provider serves any number of registered
+//! networks, each named by the [`Network`] in every request. A subprocess
+//! plugin registers through [`register_from_def`] for
+//! `domain = "network_access"`.
 
 #![allow(
     clippy::disallowed_types,
     reason = "untyped JSON at the plugin invoke boundary"
 )]
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -18,6 +21,18 @@ use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 use crate::BoxFuture;
+
+/// One registered network a provider serves: a tailnet, a headscale server, a
+/// WireGuard interface. `settings` are the provider's own non-secret options,
+/// such as which tailnet or which secrets hold its credentials.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Network {
+    pub id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
+}
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -86,10 +101,12 @@ pub struct AccessTarget {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvisionReq {
+    pub network: Network,
     pub principal: Principal,
     pub invite_id: Id,
     pub targets: Vec<AccessTarget>,
-    /// DNS resolvers core checked; the provider grants port 53 on only these.
+    /// DNS resolvers core chose and checked; the provider grants port 53 on
+    /// exactly these.
     #[serde(default)]
     pub resolvers: Vec<IpAddr>,
     #[serde(default)]
@@ -99,9 +116,11 @@ pub struct ProvisionReq {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyReq {
+    pub network: Network,
     pub principal: Principal,
     pub targets: Vec<AccessTarget>,
-    /// DNS resolvers core checked; the provider grants port 53 on only these.
+    /// DNS resolvers core chose and checked; the provider grants port 53 on
+    /// exactly these.
     #[serde(default)]
     pub resolvers: Vec<IpAddr>,
     #[serde(default)]
@@ -111,6 +130,7 @@ pub struct ApplyReq {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct RevokeReq {
+    pub network: Network,
     pub principal: Principal,
     /// [`Enrollment::enrollment_ref`] from provisioning, so a pending invitation
     /// is withdrawn too.
@@ -140,6 +160,26 @@ pub struct AccessChange {
     pub removed: Vec<String>,
 }
 
+/// What a device presents to join: a pre-authorized key (headscale) or a
+/// complete client configuration (WireGuard). Show it only to its user.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum DeviceCredential {
+    AuthKey {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at: Option<String>,
+    },
+    ClientConfig {
+        file_name: String,
+        content: String,
+    },
+}
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Enrollment {
@@ -150,9 +190,49 @@ pub struct Enrollment {
     /// The provider's handle for this enrollment; pass it back on revoke.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment_ref: Option<String>,
+    /// For networks a device joins with a key or config rather than a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<DeviceCredential>,
     /// Steps for the user, in order.
     pub instructions: Vec<String>,
     pub access: AccessChange,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicesReq {
+    pub network: Network,
+    pub principal: Principal,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkReq {
+    pub network: Network,
+}
+
+/// Add one more device for an enrolled user, on networks where devices are
+/// issued rather than self-enrolled.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueDeviceReq {
+    pub network: Network,
+    pub principal: Principal,
+    pub device_name: String,
+    /// The device's own public key, when it generated one; else the provider
+    /// generates the keypair and returns it in the credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuedDevice {
+    pub device: NetworkDevice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<DeviceCredential>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
@@ -191,16 +271,25 @@ pub struct RevokeReport {
     pub errors: Vec<String>,
 }
 
-/// The DNS resolvers the provider hands its clients.
+/// Names under `domain` are resolved by `resolvers` on the provider's network.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitDomain {
+    pub domain: String,
+    pub resolvers: Vec<IpAddr>,
+}
+
+/// The provider's split DNS, from which core picks the resolvers a grant needs.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolverList {
-    pub resolvers: Vec<IpAddr>,
+    pub domains: Vec<SplitDomain>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct WithdrawReq {
+    pub network: Network,
     pub enrollment_ref: String,
 }
 
@@ -219,13 +308,16 @@ pub trait NetworkAccessProvider: Send + Sync {
 
     fn revoke_user(&self, req: RevokeReq) -> BoxFuture<'_, Result<RevokeReport>>;
 
-    fn list_devices(&self, principal: Principal) -> BoxFuture<'_, Result<DeviceList>>;
+    fn list_devices(&self, req: DevicesReq) -> BoxFuture<'_, Result<DeviceList>>;
 
     fn apply_grants(&self, req: ApplyReq) -> BoxFuture<'_, Result<AccessChange>>;
 
     fn withdraw_invite(&self, req: WithdrawReq) -> BoxFuture<'_, Result<InviteWithdrawal>>;
 
-    fn dns_resolvers(&self) -> BoxFuture<'_, Result<ResolverList>>;
+    fn dns_resolvers(&self, req: NetworkReq) -> BoxFuture<'_, Result<ResolverList>>;
+
+    /// Refused by providers whose devices enroll themselves.
+    fn issue_device(&self, req: IssueDeviceReq) -> BoxFuture<'_, Result<IssuedDevice>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn NetworkAccessProvider>>>> =
@@ -280,6 +372,7 @@ pub const DEVICES_OP: &str = "list_devices";
 pub const APPLY_OP: &str = "apply_grants";
 pub const WITHDRAW_OP: &str = "withdraw_invite";
 pub const RESOLVERS_OP: &str = "dns_resolvers";
+pub const ISSUE_OP: &str = "issue_device";
 
 pub async fn dispatch_op(
     provider: &dyn NetworkAccessProvider,
@@ -307,7 +400,8 @@ pub async fn dispatch_op(
         DEVICES_OP => enc(provider.list_devices(dec(op, args)?).await),
         APPLY_OP => enc(provider.apply_grants(dec(op, args)?).await),
         WITHDRAW_OP => enc(provider.withdraw_invite(dec(op, args)?).await),
-        RESOLVERS_OP => enc(provider.dns_resolvers().await),
+        RESOLVERS_OP => enc(provider.dns_resolvers(dec(op, args)?).await),
+        ISSUE_OP => enc(provider.issue_device(dec(op, args)?).await),
         other => Err(err(format!("unknown network_access op: {other}"))),
     }
 }
@@ -367,8 +461,8 @@ impl NetworkAccessProvider for NetworkAccessProxy {
         self.call(REVOKE_OP, &req)
     }
 
-    fn list_devices(&self, principal: Principal) -> BoxFuture<'_, Result<DeviceList>> {
-        self.call(DEVICES_OP, &principal)
+    fn list_devices(&self, req: DevicesReq) -> BoxFuture<'_, Result<DeviceList>> {
+        self.call(DEVICES_OP, &req)
     }
 
     fn apply_grants(&self, req: ApplyReq) -> BoxFuture<'_, Result<AccessChange>> {
@@ -379,8 +473,12 @@ impl NetworkAccessProvider for NetworkAccessProxy {
         self.call(WITHDRAW_OP, &req)
     }
 
-    fn dns_resolvers(&self) -> BoxFuture<'_, Result<ResolverList>> {
-        self.call(RESOLVERS_OP, &())
+    fn dns_resolvers(&self, req: NetworkReq) -> BoxFuture<'_, Result<ResolverList>> {
+        self.call(RESOLVERS_OP, &req)
+    }
+
+    fn issue_device(&self, req: IssueDeviceReq) -> BoxFuture<'_, Result<IssuedDevice>> {
+        self.call(ISSUE_OP, &req)
     }
 }
 
@@ -390,6 +488,14 @@ mod tests {
 
     const USER: &str = "01900000-0000-7000-8000-0000000000a1";
     const INVITE: &str = "01900000-0000-7000-8000-0000000000b2";
+
+    fn network() -> Network {
+        Network {
+            id: "01900000-0000-7000-8000-0000000000c3".parse().unwrap(),
+            name: "home".into(),
+            settings: BTreeMap::from([("tailnet".into(), "example.com".into())]),
+        }
+    }
 
     fn principal() -> Principal {
         Principal {
@@ -421,6 +527,7 @@ mod tests {
                 Ok(Enrollment {
                     join_url: Some(format!("https://join.example/{}", req.invite_id)),
                     enrollment_ref: Some("inv-1".into()),
+                    credential: None,
                     instructions: vec!["open the link".into()],
                     access: AccessChange {
                         dry_run: req.dry_run,
@@ -447,7 +554,8 @@ mod tests {
                 })
             })
         }
-        fn list_devices(&self, principal: Principal) -> BoxFuture<'_, Result<DeviceList>> {
+        fn list_devices(&self, req: DevicesReq) -> BoxFuture<'_, Result<DeviceList>> {
+            let principal = req.principal;
             Box::pin(async move {
                 Ok(DeviceList {
                     devices: vec![NetworkDevice {
@@ -478,10 +586,31 @@ mod tests {
                 })
             })
         }
-        fn dns_resolvers(&self) -> BoxFuture<'_, Result<ResolverList>> {
+        fn issue_device(&self, req: IssueDeviceReq) -> BoxFuture<'_, Result<IssuedDevice>> {
+            Box::pin(async move {
+                Ok(IssuedDevice {
+                    device: NetworkDevice {
+                        device: "n2".into(),
+                        name: req.device_name,
+                        addresses: vec![],
+                        os: String::new(),
+                        online: false,
+                        last_seen: String::new(),
+                    },
+                    credential: Some(DeviceCredential::AuthKey {
+                        key: format!("key-for-{}", req.network.name),
+                        expires_at: None,
+                    }),
+                })
+            })
+        }
+        fn dns_resolvers(&self, _req: NetworkReq) -> BoxFuture<'_, Result<ResolverList>> {
             Box::pin(async {
                 Ok(ResolverList {
-                    resolvers: vec!["10.0.0.53".parse().unwrap()],
+                    domains: vec![SplitDomain {
+                        domain: "example.com".into(),
+                        resolvers: vec!["10.0.0.53".parse().unwrap()],
+                    }],
                 })
             })
         }
@@ -581,6 +710,7 @@ mod tests {
 
         let e = proxy
             .provision_user(ProvisionReq {
+                network: network(),
                 principal: principal(),
                 invite_id: INVITE.parse().unwrap(),
                 targets: vec![target()],
@@ -599,6 +729,7 @@ mod tests {
 
         let c = proxy
             .apply_grants(ApplyReq {
+                network: network(),
                 principal: principal(),
                 targets: vec![target()],
                 resolvers: vec![],
@@ -608,11 +739,18 @@ mod tests {
             .unwrap();
         assert_eq!(c.added, vec!["10.0.0.16"]);
 
-        let d = proxy.list_devices(principal()).await.unwrap();
+        let d = proxy
+            .list_devices(DevicesReq {
+                network: network(),
+                principal: principal(),
+            })
+            .await
+            .unwrap();
         assert_eq!(d.devices[0].name, "Alice-phone");
 
         let r = proxy
             .revoke_user(RevokeReq {
+                network: network(),
                 principal: principal(),
                 enrollment_ref: Some("inv-1".into()),
                 allow_privileged_role: false,
@@ -625,14 +763,39 @@ mod tests {
 
         let w = proxy
             .withdraw_invite(WithdrawReq {
+                network: network(),
                 enrollment_ref: "inv-1".into(),
             })
             .await
             .unwrap();
         assert!(w.was_pending);
 
-        let dns = proxy.dns_resolvers().await.unwrap();
-        assert_eq!(dns.resolvers, vec!["10.0.0.53".parse::<IpAddr>().unwrap()]);
+        let issued = proxy
+            .issue_device(IssueDeviceReq {
+                network: network(),
+                principal: principal(),
+                device_name: "laptop".into(),
+                public_key: None,
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            issued.credential,
+            Some(DeviceCredential::AuthKey {
+                key: "key-for-home".into(),
+                expires_at: None
+            })
+        );
+
+        let dns = proxy
+            .dns_resolvers(NetworkReq { network: network() })
+            .await
+            .unwrap();
+        assert_eq!(
+            dns.domains[0].resolvers,
+            vec!["10.0.0.53".parse::<IpAddr>().unwrap()]
+        );
         assert!(deregister_provider("na-test-rt"));
     }
 
@@ -645,7 +808,10 @@ mod tests {
         register_from_def("na-test-err".into(), invoke).unwrap();
         let err = provider_named("na-test-err")
             .unwrap()
-            .list_devices(principal())
+            .list_devices(DevicesReq {
+                network: network(),
+                principal: principal(),
+            })
             .await
             .unwrap_err()
             .to_string();
