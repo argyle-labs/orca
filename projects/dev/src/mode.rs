@@ -759,7 +759,13 @@ pub fn cmd_dev_overlay_status() -> Result<DevOverlayStatus> {
 pub fn dev_overlay_exec_env() -> Result<Vec<(String, String)>> {
     let overlay =
         read_overlay()?.context("no dev overlay running — run `orca dev enable` first")?;
+    let checkout_bin = overlay.checkout.join("target").join("debug");
+    let path = std::env::join_paths(std::iter::once(checkout_bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .context("join PATH with the checkout's target/debug")?;
     Ok(vec![
+        ("PATH".into(), path.to_string_lossy().into()),
         (
             "ORCA_HOME".into(),
             overlay.dev_home.to_string_lossy().into(),
@@ -1578,6 +1584,11 @@ mod tests {
         assert_eq!(map["ORCA_HOME"], "/dev/home");
         assert_eq!(map["ORCA_HTTP_PORT"], "13000");
         assert_eq!(map["ORCA_MESH_PORT"], "13002");
+        assert!(
+            map["PATH"].starts_with("/src/orca/target/debug"),
+            "checkout CLI must lead PATH: {}",
+            map["PATH"]
+        );
     }
 
     #[test]
