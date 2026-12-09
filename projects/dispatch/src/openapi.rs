@@ -519,7 +519,8 @@ pub fn colliding_schema_names() -> Vec<String> {
 /// Tool-surface schema names whose body differs from the one already in
 /// `components` — the `components.schemas` of a built spec, so a tool type
 /// sharing a name with a utoipa-registered schema is caught. Defs are
-/// post-processed exactly as [`inject_tool_paths`] does before its merge.
+/// post-processed as the built spec's are ([`inject_tool_paths`] then
+/// [`replace_boolean_schemas`]).
 pub fn colliding_schema_names_with(components: &Map<String, Value>) -> Vec<String> {
     let mut defs: Map<String, Value> = Map::new();
     let mut collisions = std::collections::BTreeSet::new();
@@ -531,6 +532,7 @@ pub fn colliding_schema_names_with(components: &Map<String, Value>) -> Vec<Strin
         rewrite_refs(v);
         wrap_ref_siblings(v);
         strip_meta(v);
+        replace_boolean_schemas(v);
     }
     let mut existing = components.clone();
     merge_schemas(&mut existing, defs, &mut collisions);
