@@ -34,12 +34,22 @@ fi
 GATE_DIR="$ROOT/target/prepush"
 mkdir -p "$GATE_DIR"
 LOCK="$GATE_DIR/lock"
+# The holder pid lets a later push reclaim a lock whose hook was killed
+# before its EXIT trap could release it.
 until mkdir "$LOCK" 2>/dev/null; do
-  echo "==> waiting for another push's gate ($LOCK)"
+  holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
+  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+    echo "==> reclaiming gate lock from dead pid $holder"
+    rm -rf "$LOCK"
+    continue
+  fi
+  age=$(($(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || date +%s)))
+  echo "==> waiting for another push's gate (pid ${holder:-unknown}, held ${age}s, $LOCK)"
   sleep 5
 done
+echo $$ >"$LOCK/pid"
 GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
-trap 'rm -rf "$GATE_TMP"; rmdir "$LOCK"' EXIT
+trap 'rm -rf "$GATE_TMP" "$LOCK"' EXIT
 export CARGO_TARGET_DIR="$GATE_DIR/target"
 # Tests that open the db must never touch the operator's live ~/.orca.
 export ORCA_HOME="$GATE_TMP/orca-home"
