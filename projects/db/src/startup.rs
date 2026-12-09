@@ -1,8 +1,8 @@
 //! One-time startup routines: TOML → DB migrations, API key loading, runtime auto-registration.
 //!
-//! Call `init(config)` once at binary startup (after `Config::load()`) to run all migrations
-//! and auto-register any detected runtimes. Call `load_api_key(config)` to read the Anthropic
-//! API key from the encrypted DB when none is provided via environment variable.
+//! Call `init(config)` once at binary startup (after `load_config()`) to run all migrations
+//! and auto-register any detected runtimes. Every process surface (CLI and daemon) builds its
+//! config through `load_config()` so a DB-stored Anthropic key is seen everywhere.
 
 use contract::config::Config;
 
@@ -17,9 +17,17 @@ pub fn init(config: &Config) {
     }
 }
 
-/// Read the Anthropic API key from the encrypted DB secrets table.
-/// Returns `None` if the DB can't be opened or no key is stored.
-pub fn load_api_key(config: &Config) -> Option<String> {
+/// `Config::load()` plus the Anthropic API key from the encrypted DB when
+/// the environment doesn't set one.
+pub fn load_config() -> anyhow::Result<Config> {
+    let mut config = Config::load()?;
+    if config.anthropic_api_key.is_none() {
+        config.anthropic_api_key = stored_api_key(&config);
+    }
+    Ok(config)
+}
+
+fn stored_api_key(config: &Config) -> Option<String> {
     let conn = open(&config.db_path).ok()?;
     crate::settings::secret_get(&conn, "anthropic_api_key")
         .ok()

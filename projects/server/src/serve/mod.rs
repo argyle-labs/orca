@@ -666,7 +666,7 @@ async fn mcp_jsonrpc_handler(
             "progress_probe"
         );
     }
-    let cfg = match contract::config::Config::load() {
+    let cfg = match db::startup::load_config() {
         Ok(c) => Arc::new(c),
         Err(e) => {
             return (
@@ -987,7 +987,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     );
     plugin_loader::tool_call::set_ctx_factory(Box::new(|| {
         Ok(crate::mcp::build_tool_ctx(Arc::new(
-            contract::config::Config::load()?,
+            db::startup::load_config()?,
         )))
     }));
     system::system_info::spawn_refresher();
@@ -1182,7 +1182,7 @@ fn spawn_scheduler_runtime() {
             .ok()
             .map(|id| id.to_string())
     }));
-    match contract::config::Config::load() {
+    match db::startup::load_config() {
         Ok(cfg) => {
             let cfg = Arc::new(cfg);
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
@@ -1888,7 +1888,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
 
     // Mount the OrcaTool registry under /api/v1. Same registry as MCP stdio
     // and CLI — one trait impl, three live surfaces (REST + MCP + CLI).
-    let api = match contract::config::Config::load() {
+    let api = match db::startup::load_config() {
         Ok(cfg) => {
             // Reuse the same registry + service-trait setup that the CLI and
             // MCP-stdio surfaces use, otherwise tools that look up services on

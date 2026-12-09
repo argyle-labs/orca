@@ -445,7 +445,7 @@ async fn main() -> Result<()> {
                     && !BUILTIN_COMMANDS.contains(&rest_args[0].as_str())
                     && dispatch::cli::is_dynamic_domain(&rest_args[0]).await);
             if matched {
-                let config = Config::load()?;
+                let config = db::startup::load_config()?;
                 // OrcaTool-routed CLI commands skip the init below; do it here so any tool that touches
                 // host_identity (e.g. system.join --action offer → push_offer) is safe, and so
                 // config-row ownership is reconciled on this path too.
@@ -466,7 +466,7 @@ async fn main() -> Result<()> {
         return hook_cmd::cmd_hook(action);
     }
 
-    let mut config = Config::load()?;
+    let config = db::startup::load_config()?;
     // Capture hostname + load/generate machine_id once at startup so all
     // downstream code (mDNS, mesh scheduler, cert rotation) sees a stable
     // identity regardless of OS hostname churn.
@@ -474,10 +474,6 @@ async fn main() -> Result<()> {
     // Run TOML → DB migrations and auto-registration of detected runtimes.
     db::startup::init(&config);
     stamp_system_id_and_reconcile_config(&config);
-    // Load API key from encrypted DB when not set via environment variable.
-    if config.anthropic_api_key.is_none() {
-        config.anthropic_api_key = db::startup::load_api_key(&config);
-    }
     // Ensure a default profile exists for the implicit local user. v1 is
     // single-user; this becomes per-real-user once auth lands. Failures are
     // logged but non-fatal so commands that don't need a profile (e.g. setup

@@ -150,8 +150,8 @@ impl Model {
 impl Config {
     /// Load config from the environment and filesystem paths only.
     /// No DB access — call `db::startup::init` after this to run migrations
-    /// and `db::startup::load_api_key` to populate `anthropic_api_key` from
-    /// the encrypted DB when no env var is set.
+    /// Process entry points use `db::startup::load_config`, which also fills
+    /// `anthropic_api_key` from the encrypted DB when no env var is set.
     pub fn load() -> Result<Self> {
         // Resolve through the canonical path module so `$ORCA_HOME` /
         // `$ORCA_DB_PATH` move the WHOLE instance (db included), not just the
