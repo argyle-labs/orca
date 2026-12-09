@@ -86,6 +86,12 @@ if ! command -v cargo-nextest >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! command -v cargo-hakari >/dev/null 2>&1; then
+  echo "error: cargo-hakari is not installed, but CI checks the workspace-hack with it." >&2
+  echo "       install it:  cargo install cargo-hakari --locked" >&2
+  exit 1
+fi
+
 select_crates() {
   local base="$1" sha="$2" changed meta
   if [ -z "$base" ]; then
@@ -125,6 +131,10 @@ gate() {
   cargo fmt --all -- --check
   echo "==> test-scope guard"
   ./scripts/check-no-test-scope.sh
+  echo "==> workspace-hack (hakari)"
+  cargo hakari generate --diff
+  cargo hakari manage-deps --dry-run
+  cargo hakari verify
 
   case "$(printf '%s\n' "$selection" | head -1)" in
     workspace*)
