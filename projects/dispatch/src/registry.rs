@@ -1215,18 +1215,43 @@ pub async fn cli_dispatch(name: &str, raw_args: CliArgs, ctx: &ToolCtx) -> Resul
             serde_json::from_str(&s).map_err(|e| anyhow::anyhow!("invalid JSON args: {e}"))?
         }
         CliArgs::Pairs(pairs) => {
+            let schema = mcp_definitions()
+                .into_iter()
+                .find(|d| d.get("name").and_then(Value::as_str) == Some(name))
+                .and_then(|d| d.get("inputSchema").cloned());
             let mut map = serde_json::Map::new();
             for pair in pairs {
                 let (k, v) = pair
                     .split_once('=')
                     .ok_or_else(|| anyhow::anyhow!("expected key=value, got: {pair}"))?;
-                let val: Value = serde_json::from_str(v).unwrap_or(Value::String(v.to_string()));
-                map.insert(k.to_string(), val);
+                map.insert(k.to_string(), pair_value(schema.as_ref(), k, v));
             }
             Value::Object(map)
         }
     };
     dispatch_text(name, args_json, ctx).await
+}
+
+/// A CLI `key=value` value: kept verbatim when the input schema types `key`
+/// as a string (so `id=263599` stays `"263599"`), otherwise parsed as JSON
+/// with a string fallback.
+pub fn pair_value(schema: Option<&Value>, key: &str, raw: &str) -> Value {
+    let declared = schema
+        .and_then(|s| s.get("properties"))
+        .and_then(|p| p.get(key))
+        .and_then(|p| p.get("type"));
+    let string_typed = match declared {
+        Some(Value::String(t)) => t == "string",
+        Some(Value::Array(types)) => {
+            let mut non_null = types.iter().filter(|t| t.as_str() != Some("null"));
+            non_null.next().is_some() && non_null.all(|t| t.as_str() == Some("string"))
+        }
+        _ => false,
+    };
+    if string_typed {
+        return Value::String(raw.to_string());
+    }
+    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
 }
 
 #[cfg(test)]
@@ -1745,6 +1770,26 @@ mod tests {
         }
         assert_eq!(map["a"], serde_json::json!(5));
         assert_eq!(map["b"], serde_json::json!(3));
+    }
+
+    #[test]
+    fn pair_values_follow_the_input_schema_type() {
+        let schema = serde_json::json!({
+            "properties": {
+                "issue_id": { "type": "string" },
+                "label": { "type": ["string", "null"] },
+                "count": { "type": "integer" },
+            }
+        });
+        let s = Some(&schema);
+        assert_eq!(
+            pair_value(s, "issue_id", "263599"),
+            serde_json::json!("263599")
+        );
+        assert_eq!(pair_value(s, "label", "true"), serde_json::json!("true"));
+        assert_eq!(pair_value(s, "count", "5"), serde_json::json!(5));
+        assert_eq!(pair_value(s, "undeclared", "7"), serde_json::json!(7));
+        assert_eq!(pair_value(None, "x", "abc"), serde_json::json!("abc"));
     }
 
     #[test]
