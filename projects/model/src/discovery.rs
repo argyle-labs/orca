@@ -210,34 +210,58 @@ pub struct DiscoveredModel {
 ///
 /// Embedding models are excluded (they can't handle chat completions).
 pub async fn discover_all(config: &Config) -> Vec<DiscoveredModel> {
-    // Collect all (kind, url) pairs to probe: env-var defaults + DB registrations.
+    let mut found: Vec<DiscoveredModel> = probe_endpoints(config)
+        .await
+        .into_iter()
+        .filter_map(|probe| probe.models.ok())
+        .flatten()
+        .collect();
+    found.extend(claude_models(config));
+    found
+}
+
+/// One local backend endpoint and the outcome of listing its models.
+pub struct EndpointProbe {
+    pub backend: String,
+    pub url: String,
+    /// Usable models on success; the listing error when unreachable.
+    pub models: Result<Vec<DiscoveredModel>, String>,
+}
+
+/// Probe every configured local endpoint (env defaults + enabled DB
+/// providers, deduplicated by URL) concurrently.
+pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
     let mut endpoints: Vec<(String, String)> = vec![
         ("lmstudio".into(), config.lmstudio_url.clone()),
         ("ollama".into(), config.ollama_url.clone()),
     ];
 
-    // DB-registered providers override or supplement the env defaults.
     if let Ok(conn) = db::open(&config.db_path)
         && let Ok(providers) = crate::llm::list(&conn)
     {
         for p in providers.into_iter().filter(|p| p.enabled) {
-            // If there's already an entry for this URL, skip (dedup).
             if !endpoints.iter().any(|(_, u)| u == &p.url) {
                 endpoints.push((p.kind.clone(), p.url.clone()));
             }
         }
     }
 
-    // Probe all endpoints concurrently.
-    let probes: Vec<_> = endpoints
-        .into_iter()
-        .map(|(kind, url)| async move {
-            let ids = match kind.as_str() {
-                "ollama" => OllamaBackend::new(&url, "").list_models().await.ok(),
-                _ => LMStudioBackend::new(&url, "").list_models().await.ok(),
-            };
-            ids.unwrap_or_default()
-                .into_iter()
+    join_all(
+        endpoints
+            .into_iter()
+            .map(|(kind, url)| probe_endpoint(kind, url)),
+    )
+    .await
+}
+
+async fn probe_endpoint(kind: String, url: String) -> EndpointProbe {
+    let listed = match kind.as_str() {
+        "ollama" => OllamaBackend::new(&url, "").list_models().await,
+        _ => LMStudioBackend::new(&url, "").list_models().await,
+    };
+    let models = listed
+        .map(|ids| {
+            ids.into_iter()
                 .filter_map(|id| {
                     let caps = classify_model(&id, &kind);
                     if caps.preferred_tasks.is_empty() {
@@ -250,25 +274,30 @@ pub async fn discover_all(config: &Config) -> Vec<DiscoveredModel> {
                         capabilities: caps,
                     })
                 })
-                .collect::<Vec<_>>()
+                .collect()
         })
-        .collect();
-
-    let mut found: Vec<DiscoveredModel> = join_all(probes).await.into_iter().flatten().collect();
-
-    // Claude — available if a key is configured.
-    if config.anthropic_api_key.is_some() {
-        for claude_id in ClaudeBackend::known_models() {
-            found.push(DiscoveredModel {
-                id: claude_id.to_string(),
-                backend: "claude".into(),
-                url: String::new(),
-                capabilities: classify_model(claude_id, "claude"),
-            });
-        }
+        .map_err(|e| format!("{e:#}"));
+    EndpointProbe {
+        backend: kind,
+        url,
+        models,
     }
+}
 
-    found
+/// Claude is available whenever a key is configured; it has no probe.
+pub fn claude_models(config: &Config) -> Vec<DiscoveredModel> {
+    if config.anthropic_api_key.is_none() {
+        return Vec::new();
+    }
+    ClaudeBackend::known_models()
+        .iter()
+        .map(|claude_id| DiscoveredModel {
+            id: claude_id.to_string(),
+            backend: "claude".into(),
+            url: String::new(),
+            capabilities: classify_model(claude_id, "claude"),
+        })
+        .collect()
 }
 
 // ── Selection ─────────────────────────────────────────────────────────────────
