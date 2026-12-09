@@ -22,13 +22,13 @@ pub fn init(config: &Config) {
 pub fn load_config() -> anyhow::Result<Config> {
     let mut config = Config::load()?;
     if config.anthropic_api_key.is_none() {
-        config.anthropic_api_key = stored_api_key(&config);
+        config.anthropic_api_key = stored_api_key();
     }
     Ok(config)
 }
 
-fn stored_api_key(config: &Config) -> Option<String> {
-    let conn = open(&config.db_path).ok()?;
+fn stored_api_key() -> Option<String> {
+    let conn = crate::open_default().ok()?;
     crate::settings::secret_get(&conn, "anthropic_api_key")
         .ok()
         .flatten()
