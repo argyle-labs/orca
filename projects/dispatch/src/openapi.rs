@@ -612,6 +612,64 @@ fn wrap_ref_siblings(v: &mut Value) {
     }
 }
 
+const SCHEMA_KEYS: &[&str] = &[
+    "items",
+    "not",
+    "contains",
+    "propertyNames",
+    "if",
+    "then",
+    "else",
+    "schema",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+];
+const SCHEMA_LIST_KEYS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems"];
+const SCHEMA_MAP_KEYS: &[&str] = &[
+    "properties",
+    "patternProperties",
+    "dependentSchemas",
+    "$defs",
+    "schemas",
+];
+
+/// Rewrite every boolean JSON Schema (`true` / `false`) in a schema position
+/// to its object form (`{}` / `{"not": {}}`). Some OpenAPI generators (Apple's
+/// swift-openapi-generator) can't parse boolean schemas. `additionalProperties`
+/// is left alone: OpenAPI defines a boolean there.
+pub fn replace_boolean_schemas(v: &mut Value) {
+    fn object_form(v: &mut Value) {
+        if let Value::Bool(b) = v {
+            *v = if *b {
+                serde_json::json!({})
+            } else {
+                serde_json::json!({ "not": {} })
+            };
+        }
+    }
+    match v {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                let key = key.as_str();
+                if SCHEMA_KEYS.contains(&key) {
+                    object_form(child);
+                } else if SCHEMA_LIST_KEYS.contains(&key)
+                    && let Value::Array(list) = child
+                {
+                    list.iter_mut().for_each(object_form);
+                } else if SCHEMA_MAP_KEYS.contains(&key)
+                    && let Value::Object(schemas) = child
+                {
+                    schemas.values_mut().for_each(object_form);
+                }
+                replace_boolean_schemas(child);
+            }
+        }
+        Value::Array(arr) => arr.iter_mut().for_each(replace_boolean_schemas),
+        _ => {}
+    }
+}
+
 /// Canonical MCP tool-name mangling: dots become underscores
 /// (`system.mesh.peer.list` → `system_mesh_peer_list`). This is **non-injective** — a name
 /// segment that itself contains an underscore (`containers.reconcile_dry`)
@@ -765,6 +823,26 @@ mod tests {
         assert_eq!(all_of[0]["$ref"], "#/components/schemas/MeshPeerDto");
         assert_eq!(all_of[1]["properties"]["state"]["const"], "joined");
         assert_eq!(all_of[1]["required"][0], "state");
+    }
+
+    #[test]
+    fn boolean_schemas_become_objects_but_additional_properties_stays() {
+        let mut v = json!({
+            "properties": { "body": true, "never": false },
+            "items": true,
+            "anyOf": [true, { "type": "string" }],
+            "additionalProperties": false,
+        });
+        replace_boolean_schemas(&mut v);
+        assert_eq!(
+            v,
+            json!({
+                "properties": { "body": {}, "never": { "not": {} } },
+                "items": {},
+                "anyOf": [{}, { "type": "string" }],
+                "additionalProperties": false,
+            })
+        );
     }
 
     #[test]

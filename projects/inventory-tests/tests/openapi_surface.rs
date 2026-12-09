@@ -229,6 +229,61 @@ fn no_duplicate_schema_names_in_the_spec() {
     );
 }
 
+/// Swift's OpenAPI generator rejects boolean JSON Schemas, so no schema
+/// position in the spec may hold `true` / `false` (`additionalProperties`
+/// excepted: OpenAPI defines a boolean there).
+#[test]
+fn the_spec_has_no_boolean_schemas() {
+    fn walk(v: &Value, path: &str, found: &mut Vec<String>) {
+        let flag = |child: &Value, at: String, found: &mut Vec<String>| {
+            if child.is_boolean() {
+                found.push(at);
+            }
+        };
+        match v {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    let at = format!("{path}/{key}");
+                    match key.as_str() {
+                        "items"
+                        | "not"
+                        | "contains"
+                        | "propertyNames"
+                        | "if"
+                        | "then"
+                        | "else"
+                        | "schema"
+                        | "unevaluatedItems"
+                        | "unevaluatedProperties" => flag(child, at.clone(), found),
+                        "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
+                            for (i, s) in child.as_array().into_iter().flatten().enumerate() {
+                                flag(s, format!("{at}/{i}"), found);
+                            }
+                        }
+                        "properties" | "patternProperties" | "dependentSchemas" | "$defs"
+                        | "schemas" => {
+                            for (k, s) in child.as_object().into_iter().flatten() {
+                                flag(s, format!("{at}/{k}"), found);
+                            }
+                        }
+                        _ => {}
+                    }
+                    walk(child, &at, found);
+                }
+            }
+            Value::Array(arr) => {
+                for (i, child) in arr.iter().enumerate() {
+                    walk(child, &format!("{path}/{i}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(&orca::serve::openapi::orca_spec_json(), "", &mut found);
+    assert!(found.is_empty(), "boolean schemas in the spec: {found:?}");
+}
+
 /// A tool type must not share a schema name with a utoipa-registered
 /// component: the merge keeps the utoipa body, so the tool would be published
 /// with the other type's schema.
