@@ -20,6 +20,7 @@ pub const MAX_MESSAGE_BYTES: usize = 8 * 1024;
 pub const MAX_STDOUT_BYTES: usize = MAX_LINES * (MAX_MESSAGE_BYTES + 4 * 1024);
 const JOURNALCTL_BUDGET: Duration = Duration::from_secs(10);
 const UNREADABLE: &str = "the system journal is not readable by orca on this host";
+const NO_JOURNAL: &str = "this host has no systemd journal (journalctl is not installed)";
 
 #[derive(
     clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
@@ -266,15 +267,25 @@ fn into_output(output: Output, cap: usize) -> anyhow::Result<JournalReadOutput> 
 }
 
 pub async fn read(args: &JournalReadArgs) -> anyhow::Result<JournalReadOutput> {
-    let argv = journalctl_args(args)?;
-    let Some(output) = Command::new(JOURNALCTL)
+    run_journalctl(JOURNALCTL, journalctl_args(args)?, lines_cap(args.lines)).await
+}
+
+async fn run_journalctl(
+    program: &str,
+    argv: Vec<String>,
+    cap: usize,
+) -> anyhow::Result<JournalReadOutput> {
+    let output = match Command::new(program)
         .args(argv)
         .output_within(JOURNALCTL_BUDGET)
-        .await?
-    else {
-        anyhow::bail!("journalctl did not finish within {JOURNALCTL_BUDGET:?}");
+        .await
+    {
+        Ok(Some(output)) => output,
+        Ok(None) => anyhow::bail!("journalctl did not finish within {JOURNALCTL_BUDGET:?}"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => anyhow::bail!(NO_JOURNAL),
+        Err(e) => return Err(e.into()),
     };
-    into_output(output, lines_cap(args.lines))
+    into_output(output, cap)
 }
 
 /// Read this host's systemd journal (or a peer's via `--peer`), filtered by
@@ -501,6 +512,14 @@ mod tests {
         assert!(empty.notice.is_none());
         let none = into_output(exited(1, "", "-- No entries --"), 10).unwrap();
         assert!(none.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_host_without_journalctl_has_no_systemd_journal() {
+        let err = run_journalctl("orca-test-no-such-journalctl", Vec::new(), 1)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), NO_JOURNAL);
     }
 
     #[test]
