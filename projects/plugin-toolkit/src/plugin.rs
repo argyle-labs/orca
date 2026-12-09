@@ -97,13 +97,24 @@ impl Plugin {
     /// `#[orca_tool]` inventory filtered to these prefixes. Call once with all
     /// prefixes, or repeatedly — they accumulate. Without a call the plugin owns
     /// `"<name>."`.
+    ///
+    /// # Panics
+    /// On an empty prefix or one without a trailing `.` — either would claim
+    /// tools outside the plugin's namespace.
     #[must_use]
     pub fn tools<I, S>(mut self, prefixes: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.prefixes.extend(prefixes.into_iter().map(Into::into));
+        for prefix in prefixes.into_iter().map(Into::into) {
+            assert!(
+                prefix.len() > 1 && prefix.ends_with('.'),
+                "plugin `{}`: tool prefix {prefix:?} must be non-empty and end in \".\"",
+                self.name
+            );
+            self.prefixes.push(prefix);
+        }
         self
     }
 
@@ -980,6 +991,18 @@ mod tests {
             [CAP_WEDGE_RECOVER]
         );
         assert!(runtime_capabilities(DemoRuntime::default()).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "must be non-empty")]
+    fn tools_rejects_an_empty_prefix() {
+        drop(Plugin::named("arr").tools([""]));
+    }
+
+    #[test]
+    #[should_panic(expected = "end in")]
+    fn tools_rejects_a_prefix_without_a_trailing_dot() {
+        drop(Plugin::named("arr").tools(["sonarr"]));
     }
 
     #[test]
