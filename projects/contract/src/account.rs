@@ -46,6 +46,52 @@ pub struct KindCapabilities {
     pub rollback_secret: bool,
     #[serde(default)]
     pub verify: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_policy: Option<SecretPolicy>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretCharset {
+    Alphanumeric,
+    UrlSafe,
+    Hex,
+    Printable,
+}
+
+impl SecretCharset {
+    pub fn alphabet(self) -> Vec<u8> {
+        match self {
+            SecretCharset::Alphanumeric => (b'A'..=b'Z')
+                .chain(b'a'..=b'z')
+                .chain(b'0'..=b'9')
+                .collect(),
+            SecretCharset::UrlSafe => (b'A'..=b'Z')
+                .chain(b'a'..=b'z')
+                .chain(b'0'..=b'9')
+                .chain([b'-', b'_'])
+                .collect(),
+            SecretCharset::Hex => (b'0'..=b'9').chain(b'a'..=b'f').collect(),
+            SecretCharset::Printable => (b'!'..=b'~').collect(),
+        }
+    }
+}
+
+pub const MAX_SECRET_LEN: usize = 1024;
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecretPolicy {
+    pub length: usize,
+    pub charset: SecretCharset,
+}
+
+impl Default for SecretPolicy {
+    fn default() -> Self {
+        Self {
+            length: 32,
+            charset: SecretCharset::UrlSafe,
+        }
+    }
 }
 
 impl AccountDecl {
@@ -71,6 +117,14 @@ impl AccountDecl {
             if self.capabilities[..i].iter().any(|p| p.kind == c.kind) {
                 return Err(format!("capabilities for {:?} declared twice", c.kind));
             }
+            if let Some(policy) = c.secret_policy
+                && !(MIN_SECRET_LEN..=MAX_SECRET_LEN).contains(&policy.length)
+            {
+                return Err(format!(
+                    "secret policy for {:?} asks for {} characters; allowed is {MIN_SECRET_LEN} to {MAX_SECRET_LEN}",
+                    c.kind, policy.length
+                ));
+            }
             if !self.account_kinds.contains(&c.kind) {
                 return Err(format!(
                     "capabilities for {:?}, which is not in account_kinds",
@@ -90,6 +144,7 @@ impl KindCapabilities {
             regenerate: false,
             rollback_secret: false,
             verify: false,
+            secret_policy: None,
         }
     }
 }
@@ -478,25 +533,10 @@ pub fn deregister_provider(name: &str) -> bool {
 
 pub type ConsumerAuthorizer = Arc<dyn Fn(&str, &Id) -> bool + Send + Sync>;
 
-static AUTHORIZER: LazyLock<RwLock<Option<ConsumerAuthorizer>>> =
-    LazyLock::new(|| RwLock::new(None));
-
-pub fn set_consumer_authorizer(authorizer: Option<ConsumerAuthorizer>) {
-    *AUTHORIZER.write().expect("account authorizer poisoned") = authorizer;
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConsumerSet {
     pub held: Vec<(String, ConsumerDecl)>,
     pub rejected: Vec<(String, ConsumerDecl)>,
-}
-
-pub async fn consumers_of(account: &AccountRef) -> Result<ConsumerSet> {
-    let authorizer = AUTHORIZER
-        .read()
-        .expect("account authorizer poisoned")
-        .clone();
-    consumers_in(&providers(), authorizer.as_ref(), account).await
 }
 
 pub async fn consumers_in(
@@ -1820,20 +1860,6 @@ mod tests {
             err.contains("account-claim-broken") && err.contains("settings file unreadable"),
             "{err}"
         );
-    }
-
-    #[tokio::test]
-    async fn account_consumers_of_reads_the_global_registry_and_authorizer() {
-        let _guard = GLOBALS.lock().await;
-        let (unit, held, _) = claim_fixtures();
-        register_provider(claimer("account-claim-global", vec![held.clone()]));
-        set_consumer_authorizer(None);
-        assert!(consumers_of(&unit).await.is_err());
-        set_consumer_authorizer(Some(Arc::new(|_: &str, _: &Id| true)));
-        let got = consumers_of(&unit).await.unwrap();
-        assert_eq!(got.held, vec![("account-claim-global".to_string(), held)]);
-        deregister_provider("account-claim-global");
-        set_consumer_authorizer(None);
     }
 
     #[tokio::test]

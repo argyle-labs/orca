@@ -5,6 +5,22 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountState {
+    Pending,
+    Active,
+}
+
+impl AccountState {
+    fn as_str(self) -> &'static str {
+        match self {
+            AccountState::Pending => "pending",
+            AccountState::Active => "active",
+        }
+    }
+}
+
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +34,7 @@ pub struct Account {
     pub secret_ref: String,
     pub managed: bool,
     pub enabled: bool,
+    pub state: AccountState,
     pub tags: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -32,6 +49,17 @@ impl Account {
     }
 }
 
+#[derive::snake_aliases]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Holder {
+    pub account_id: Id,
+    pub consumer_unit_id: Id,
+    pub provider: String,
+    pub setting: String,
+    pub created_at: i64,
+}
+
 #[derive(Default)]
 pub struct Filter<'a> {
     pub unit_id: Option<&'a Id>,
@@ -39,18 +67,23 @@ pub struct Filter<'a> {
     pub tag: Option<&'a str>,
 }
 
-const COLUMNS: &str = "id, unit_id, name, kind, provider, roles, secret_ref, managed, enabled, tags, created_at, updated_at";
+const COLUMNS: &str = "id, unit_id, name, kind, provider, roles, secret_ref, managed, enabled, state, tags, created_at, updated_at";
+
+fn conversion(i: usize, e: impl std::error::Error + Send + Sync + 'static) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+}
 
 fn json_col<T: serde::de::DeserializeOwned>(i: usize, s: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(s).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
-    })
+    serde_json::from_str(s).map_err(|e| conversion(i, e))
+}
+
+fn text_col<T: serde::de::DeserializeOwned>(i: usize, s: String) -> rusqlite::Result<T> {
+    serde_json::from_value(serde_json::Value::String(s)).map_err(|e| conversion(i, e))
 }
 
 fn id_col(i: usize, s: &str) -> rusqlite::Result<Id> {
-    s.parse().map_err(|e: utils::id::InvalidId| {
-        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
-    })
+    s.parse()
+        .map_err(|e: utils::id::InvalidId| conversion(i, e))
 }
 
 fn kind_text(kind: AccountKind) -> Result<String> {
@@ -60,38 +93,32 @@ fn kind_text(kind: AccountKind) -> Result<String> {
     }
 }
 
-fn kind_col(i: usize, s: String) -> rusqlite::Result<AccountKind> {
-    serde_json::from_value(serde_json::Value::String(s)).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
-    })
-}
-
 fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     let id: String = r.get(0)?;
     let unit_id: String = r.get(1)?;
-    let kind: String = r.get(3)?;
     let roles: String = r.get(5)?;
-    let tags: String = r.get(9)?;
+    let tags: String = r.get(10)?;
     Ok(Account {
         id: id_col(0, &id)?,
         unit_id: id_col(1, &unit_id)?,
         name: r.get(2)?,
-        kind: kind_col(3, kind)?,
+        kind: text_col(3, r.get(3)?)?,
         provider: r.get(4)?,
         roles: json_col(5, &roles)?,
         secret_ref: r.get(6)?,
         managed: r.get(7)?,
         enabled: r.get(8)?,
-        tags: json_col(9, &tags)?,
-        created_at: r.get(10)?,
-        updated_at: r.get(11)?,
+        state: text_col(9, r.get(9)?)?,
+        tags: json_col(10, &tags)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
     })
 }
 
 pub fn insert(conn: &Connection, a: &Account) -> Result<()> {
     conn.execute(
         &format!(
-            "INSERT INTO accounts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+            "INSERT INTO accounts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
         ),
         params![
             a.id.as_str(),
@@ -103,6 +130,7 @@ pub fn insert(conn: &Connection, a: &Account) -> Result<()> {
             a.secret_ref,
             a.managed,
             a.enabled,
+            a.state.as_str(),
             serde_json::to_string(&a.tags)?,
             a.created_at,
             a.updated_at,
@@ -125,15 +153,26 @@ pub fn require(conn: &Connection, id: &Id) -> Result<Account> {
     get(conn, id)?.ok_or_else(|| anyhow::anyhow!("no account with id {id}"))
 }
 
-pub fn exists_on_unit(conn: &Connection, unit_id: &Id, name: &str) -> Result<bool> {
-    Ok(conn
+pub fn conflict(
+    conn: &Connection,
+    unit_id: &Id,
+    name: &str,
+    secret_ref: &str,
+) -> Result<Option<String>> {
+    let clash: Option<(String, String)> = conn
         .query_row(
-            "SELECT 1 FROM accounts WHERE unit_id = ?1 AND name = ?2",
-            params![unit_id.as_str(), name],
-            |_| Ok(()),
+            "SELECT unit_id, name FROM accounts WHERE (unit_id = ?1 AND name = ?2) OR secret_ref = ?3",
+            params![unit_id.as_str(), name, secret_ref],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?
-        .is_some())
+        .optional()?;
+    Ok(clash.map(|(unit, existing)| {
+        if unit == unit_id.as_str() && existing == name {
+            format!("unit {unit_id} already has an account named '{name}'")
+        } else {
+            format!("secret '{secret_ref}' already backs account '{existing}' on unit {unit}")
+        }
+    }))
 }
 
 pub fn list(conn: &Connection, filter: &Filter<'_>) -> Result<Vec<Account>> {
@@ -153,12 +192,13 @@ pub fn list(conn: &Connection, filter: &Filter<'_>) -> Result<Vec<Account>> {
 
 pub fn update(conn: &Connection, a: &Account) -> Result<()> {
     conn.execute(
-        "UPDATE accounts SET roles = ?2, enabled = ?3, tags = ?4, updated_at = ?5 WHERE id = ?1",
+        "UPDATE accounts SET roles = ?2, enabled = ?3, tags = ?4, state = ?5, updated_at = ?6 WHERE id = ?1",
         params![
             a.id.as_str(),
             serde_json::to_string(&a.roles)?,
             a.enabled,
             serde_json::to_string(&a.tags)?,
+            a.state.as_str(),
             a.updated_at,
         ],
     )?;
@@ -169,13 +209,176 @@ pub fn delete(conn: &Connection, id: &Id) -> Result<bool> {
     Ok(conn.execute("DELETE FROM accounts WHERE id = ?1", params![id.as_str()])? > 0)
 }
 
-pub fn units_managed_by(conn: &Connection) -> Result<Vec<(String, Id)>> {
-    let mut stmt = conn.prepare("SELECT DISTINCT provider, unit_id FROM accounts")?;
-    let rows = stmt
-        .query_map([], |r| {
-            let unit: String = r.get(1)?;
-            Ok((r.get::<_, String>(0)?, id_col(1, &unit)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+fn row_to_holder(r: &rusqlite::Row<'_>) -> rusqlite::Result<Holder> {
+    let account: String = r.get(0)?;
+    let unit: String = r.get(1)?;
+    Ok(Holder {
+        account_id: id_col(0, &account)?,
+        consumer_unit_id: id_col(1, &unit)?,
+        provider: r.get(2)?,
+        setting: r.get(3)?,
+        created_at: r.get(4)?,
+    })
+}
+
+pub fn holders_of(conn: &Connection, account_id: &Id) -> Result<Vec<Holder>> {
+    let mut stmt = conn.prepare(
+        "SELECT account_id, consumer_unit_id, provider, setting, created_at FROM account_holders
+         WHERE account_id = ?1 ORDER BY consumer_unit_id, setting",
+    )?;
+    Ok(stmt
+        .query_map(params![account_id.as_str()], row_to_holder)?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn insert_holder(conn: &Connection, h: &Holder) -> Result<()> {
+    conn.execute(
+        "INSERT INTO account_holders (account_id, consumer_unit_id, provider, setting, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            h.account_id.as_str(),
+            h.consumer_unit_id.as_str(),
+            h.provider,
+            h.setting,
+            h.created_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn delete_holder(conn: &Connection, account_id: &Id, unit: &Id, setting: &str) -> Result<bool> {
+    Ok(conn.execute(
+        "DELETE FROM account_holders WHERE account_id = ?1 AND consumer_unit_id = ?2 AND setting = ?3",
+        params![account_id.as_str(), unit.as_str(), setting],
+    )? > 0)
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalStep {
+    Started,
+    Stored,
+    Applied,
+    Verified,
+    RollingBack,
+    Done,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalStatus {
+    Running,
+    Rotated,
+    Failed,
+    RolledBack,
+    RollbackIncomplete,
+    Recovered,
+}
+
+#[derive::snake_aliases]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Rotation {
+    pub id: Id,
+    pub account_id: Id,
+    pub secret_ref: String,
+    pub step: JournalStep,
+    pub status: JournalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub started_at: i64,
+    pub updated_at: i64,
+}
+
+fn enum_text<T: Serialize>(v: T) -> Result<String> {
+    match serde_json::to_value(v)? {
+        serde_json::Value::String(s) => Ok(s),
+        other => bail!("journal value encodes as {other}"),
+    }
+}
+
+fn row_to_rotation(r: &rusqlite::Row<'_>) -> rusqlite::Result<Rotation> {
+    let id: String = r.get(0)?;
+    let account: String = r.get(1)?;
+    Ok(Rotation {
+        id: id_col(0, &id)?,
+        account_id: id_col(1, &account)?,
+        secret_ref: r.get(2)?,
+        step: text_col(3, r.get(3)?)?,
+        status: text_col(4, r.get(4)?)?,
+        error: r.get(5)?,
+        started_at: r.get(6)?,
+        updated_at: r.get(7)?,
+    })
+}
+
+pub fn begin_rotation(conn: &Connection, account: &Account, now: i64) -> Result<Rotation> {
+    if let Some(open) = running_rotation(conn, &account.id)? {
+        bail!(
+            "account {} has an unfinished rotation {} (step {:?}); run `account recover` once no rotation is in progress",
+            account.id,
+            open.id,
+            open.step
+        );
+    }
+    let rotation = Rotation {
+        id: utils::id::new().parse()?,
+        account_id: account.id.clone(),
+        secret_ref: account.secret_ref.clone(),
+        step: JournalStep::Started,
+        status: JournalStatus::Running,
+        error: None,
+        started_at: now,
+        updated_at: now,
+    };
+    conn.execute(
+        "INSERT INTO account_rotations (id, account_id, secret_ref, step, status, started_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![
+            rotation.id.as_str(),
+            rotation.account_id.as_str(),
+            rotation.secret_ref,
+            enum_text(rotation.step)?,
+            enum_text(rotation.status)?,
+            now,
+        ],
+    )?;
+    Ok(rotation)
+}
+
+pub fn record_rotation(
+    conn: &Connection,
+    id: &Id,
+    step: JournalStep,
+    status: JournalStatus,
+    error: Option<&str>,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE account_rotations SET step = ?2, status = ?3, error = COALESCE(?4, error), updated_at = ?5 WHERE id = ?1",
+        params![id.as_str(), enum_text(step)?, enum_text(status)?, error, now],
+    )?;
+    Ok(())
+}
+
+pub fn running_rotation(conn: &Connection, account_id: &Id) -> Result<Option<Rotation>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, account_id, secret_ref, step, status, error, started_at, updated_at
+             FROM account_rotations WHERE status = 'running' AND (account_id = ?1
+               OR secret_ref = (SELECT secret_ref FROM accounts WHERE id = ?1))",
+            params![account_id.as_str()],
+            row_to_rotation,
+        )
+        .optional()?)
+}
+
+pub fn rotations_of(conn: &Connection, account_id: &Id) -> Result<Vec<Rotation>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, secret_ref, step, status, error, started_at, updated_at
+         FROM account_rotations WHERE account_id = ?1 ORDER BY started_at DESC, id DESC",
+    )?;
+    Ok(stmt
+        .query_map(params![account_id.as_str()], row_to_rotation)?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
 }

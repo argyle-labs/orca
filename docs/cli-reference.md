@@ -63,7 +63,7 @@ Core domains (always present). Verbs shown are representative — use
 | `secrets` | list, detail, upsert, delete | encrypted secret store |
 | `auth` | login, logout | session auth (`auth.session`, `auth.token`, `auth.invite` and `auth.trusted_proxies` sub-nouns manage sessions, API tokens, invite links and the proxies whose X-Forwarded-For is believed) |
 | `pki` | list, create | CA / peer certificate material |
-| `account` | list, detail, create, update, delete, rotate, verify | credentials on every unit; `rotate` stores, applies to the owner and every holder, verifies, and rolls everything back on failure |
+| `account` | list, detail, create, update, delete, rotate, recover, verify | credentials on every unit; `account.holder` records which units hold a credential, `account.rotation` lists the rotation journal |
 
 ### Fleet & mesh
 | Noun | Verbs | What |
