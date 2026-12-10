@@ -219,17 +219,19 @@ async fn action_list(
 
 // ── action.complete ──────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ActionCompleteArgs {
     /// Id of the pending action item.
     #[arg(long)]
-    pub id: String,
+    pub id: utils::id::Id,
     /// Plain values the item asks for, as `name=value`; repeatable.
     #[arg(long = "value")]
+    #[serde(default)]
     pub values: Vec<String>,
     /// Secret values the item asks for, as `name=value`; repeatable.
     #[arg(long = "secret-value")]
+    #[serde(default)]
     pub secret_values: Vec<String>,
 }
 
@@ -571,11 +573,11 @@ fn release(conn: &db::Conn, id: &str, outcome: &str) {
 
 // ── action.dismiss ───────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ActionDismissArgs {
     #[arg(long)]
-    pub id: String,
+    pub id: utils::id::Id,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
