@@ -1,3 +1,5 @@
+import { SHELL_INTERPRETERS, isShellShebang } from "./shell-shebang.ts";
+
 export type Lang =
   | "rust"
   | "shell"
@@ -37,7 +39,7 @@ const EXTENSIONS: Record<string, Lang> = {
   nix: "nix",
   ini: "ini",
 };
-const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
+const SHELLS = new Set([...SHELL_INTERPRETERS, "zsh"]);
 const GENERATED_HEADER = /^\s*(?:\/\/|#|\/\*|<!--|;)\s*(?:@generated\b|DO NOT EDIT\b)/;
 const REGEX_PRECEDERS = "(,=:[!&|?{};+-*%<>~^";
 const REGEX_KEYWORDS = new Set([
@@ -71,25 +73,6 @@ export function langForPath(path: string): Lang | "extensionless" | undefined {
   return EXTENSIONS[name.slice(dot + 1).toLowerCase()];
 }
 
-function basename(path: string | undefined): string {
-  return (path ?? "").split("/").pop() ?? "";
-}
-
-export function isShellShebang(src: string): boolean {
-  const end = src.indexOf("\n");
-  const first = end === -1 ? src : src.slice(0, end);
-  if (!first.startsWith("#!")) return false;
-  const words = first.slice(2).trim().split(/\s+/);
-  let i = 0;
-  if (basename(words[0]) === "env") {
-    i = 1;
-    while (i < words.length && (words[i].startsWith("-") || words[i].includes("="))) {
-      i += ["-u", "-C", "-P"].includes(words[i]) ? 2 : 1;
-    }
-  }
-  return i < words.length && SHELLS.has(basename(words[i]));
-}
-
 export function isGenerated(src: string): boolean {
   const end = src.indexOf("\n");
   return GENERATED_HEADER.test(end === -1 ? src : src.slice(0, end));
@@ -98,7 +81,7 @@ export function isGenerated(src: string): boolean {
 export function classify(path: string, src: string): Lang | undefined {
   if (isGenerated(src)) return undefined;
   const lang = langForPath(path);
-  if (lang === "extensionless") return isShellShebang(src) ? "shell" : undefined;
+  if (lang === "extensionless") return isShellShebang(src, SHELLS) ? "shell" : undefined;
   return lang;
 }
 
