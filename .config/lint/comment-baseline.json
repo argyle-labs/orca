@@ -1,7 +1,7 @@
 {
   ".cargo/config.toml": 56,
   ".config/nextest.toml": 3,
-  ".githooks/pre-commit": 18,
+  ".githooks/pre-commit": 13,
   ".githooks/pre-push": 30,
   ".github/actions/build-orca-target/action.yml": 15,
   ".github/actions/generate-changelog/action.yml": 1,
@@ -611,10 +611,10 @@
   "scripts/macos-codesign-setup.sh": 1,
   "scripts/publish-crates.sh": 25,
   "scripts/release-lib.sh": 111,
-  "scripts/release-local.sh": 41,
+  "scripts/release-local.sh": 21,
   "scripts/scaffold-plugin.sh": 44,
   "scripts/setup.sh": 26,
   "scripts/test-changed.sh": 22,
-  "scripts/test-codesign-orca.sh": 2,
+  "scripts/test-codesign-orca.sh": 1,
   "scripts/unraid-install-plg.sh": 27
 }
