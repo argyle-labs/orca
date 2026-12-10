@@ -377,7 +377,7 @@ run_release_checks() {
   log "cargo fmt --check"
   cargo fmt --all -- --check
   log "cargo clippy"
-  RUSTFLAGS="-D warnings" cargo clippy --all-targets -- -D warnings
+  cargo clippy --all-targets -- -D warnings
   log "SDK isolation"
   _sdk_tree=$(cargo tree -p orca-sdk 2>&1 || true)
   if echo "$_sdk_tree" | grep -qE "orca-server|orca-commands|orca-conversation|orca-agents|orca-scanner|rust-embed"; then
