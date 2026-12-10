@@ -666,8 +666,8 @@ async fn mcp_jsonrpc_handler(
             "progress_probe"
         );
     }
-    let cfg = match contract::config::Config::load() {
-        Ok(c) => Arc::new(c),
+    let cfg = match db::startup::shared_config() {
+        Ok(c) => c,
         Err(e) => {
             return (
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -897,6 +897,9 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = db::ensure_rollback_journal() {
         tracing::warn!("rollback-journal conversion failed at startup: {e:#}");
     }
+    if let Err(e) = db::startup::shared_config() {
+        tracing::warn!("config load failed at startup: {e:#}");
+    }
     // Initialize the process-wide DB connection pool BEFORE any task that
     // touches the DB spawns. Pays the SQLCipher KDF + page-cache allocation
     // once at startup instead of on every tool call.
@@ -986,9 +989,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         }),
     );
     plugin_loader::tool_call::set_ctx_factory(Box::new(|| {
-        Ok(crate::mcp::build_tool_ctx(Arc::new(
-            contract::config::Config::load()?,
-        )))
+        Ok(crate::mcp::build_tool_ctx(db::startup::shared_config()?))
     }));
     system::system_info::spawn_refresher();
     // Only this host's OWN status is captured on a timer, kept local, and
@@ -1182,9 +1183,8 @@ fn spawn_scheduler_runtime() {
             .ok()
             .map(|id| id.to_string())
     }));
-    match contract::config::Config::load() {
+    match db::startup::shared_config() {
         Ok(cfg) => {
-            let cfg = Arc::new(cfg);
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
             std::mem::drop(system::scheduler::spawn(ctx));
             info!("[scheduler] in-process cron scheduler armed (60s tick)");
@@ -1888,12 +1888,11 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
 
     // Mount the OrcaTool registry under /api/v1. Same registry as MCP stdio
     // and CLI — one trait impl, three live surfaces (REST + MCP + CLI).
-    let api = match contract::config::Config::load() {
+    let api = match db::startup::shared_config() {
         Ok(cfg) => {
             // Reuse the same registry + service-trait setup that the CLI and
             // MCP-stdio surfaces use, otherwise tools that look up services on
             // ToolCtx (lifecycle, profile, pki, etc.) return 500.
-            let cfg = Arc::new(cfg);
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
             // Share the ctx with the mesh relay so peer-relayed tool calls
             // dispatch in-process instead of looping back over HTTPS with

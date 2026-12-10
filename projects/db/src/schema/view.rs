@@ -1085,8 +1085,7 @@ domainsFile = "~/domains.json"
 
     // ── load_db_configs / build_schema_* against an isolated orca.db ─────────
 
-    // Serializes tests that mutate process-global env (HOME / ORCA_CONFIG).
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::TEST_ENV_LOCK as ENV_LOCK;
 
     #[test]
     fn load_db_configs_reads_rows_from_db() {
