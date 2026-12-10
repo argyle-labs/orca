@@ -614,8 +614,10 @@ fn wrap_ref_siblings(v: &mut Value) {
     }
 }
 
-const SCHEMA_KEYS: &[&str] = &[
+/// Keywords whose value is one schema.
+pub const SCHEMA_KEYS: &[&str] = &[
     "items",
+    "additionalItems",
     "not",
     "contains",
     "propertyNames",
@@ -626,14 +628,27 @@ const SCHEMA_KEYS: &[&str] = &[
     "unevaluatedItems",
     "unevaluatedProperties",
 ];
-const SCHEMA_LIST_KEYS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems"];
-const SCHEMA_MAP_KEYS: &[&str] = &[
+/// Keywords whose value is a list of schemas.
+pub const SCHEMA_LIST_KEYS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems"];
+/// Keywords whose value maps names to schemas (`dependencies` values may also
+/// be property-name lists, which hold no schema).
+pub const SCHEMA_MAP_KEYS: &[&str] = &[
     "properties",
     "patternProperties",
     "dependentSchemas",
+    "dependencies",
     "$defs",
+    "definitions",
     "schemas",
 ];
+/// Keywords whose value is instance data, never a schema. `x-*` extensions
+/// are data too.
+pub const DATA_KEYS: &[&str] = &["example", "examples", "default", "const", "enum"];
+
+/// True when `key` holds instance data rather than schema.
+pub fn is_data_key(key: &str) -> bool {
+    DATA_KEYS.contains(&key) || key.starts_with("x-")
+}
 
 /// Rewrite every boolean JSON Schema (`true` / `false`) in a schema position
 /// to its object form (`{}` / `{"not": {}}`). Some OpenAPI generators (Apple's
@@ -648,11 +663,15 @@ pub fn replace_boolean_schemas(v: &mut Value) {
                 serde_json::json!({ "not": {} })
             };
         }
+        replace_boolean_schemas(v);
     }
     match v {
         Value::Object(map) => {
             for (key, child) in map.iter_mut() {
                 let key = key.as_str();
+                if is_data_key(key) {
+                    continue;
+                }
                 if SCHEMA_KEYS.contains(&key) {
                     object_form(child);
                 } else if SCHEMA_LIST_KEYS.contains(&key)
@@ -662,9 +681,17 @@ pub fn replace_boolean_schemas(v: &mut Value) {
                 } else if SCHEMA_MAP_KEYS.contains(&key)
                     && let Value::Object(schemas) = child
                 {
+                    // Map keys are names, not keywords: a property named
+                    // `default` is still a schema.
                     schemas.values_mut().for_each(object_form);
+                } else if key == "responses"
+                    && let Value::Object(responses) = child
+                {
+                    // The `default` response is an object, not data.
+                    responses.values_mut().for_each(replace_boolean_schemas);
+                } else {
+                    replace_boolean_schemas(child);
                 }
-                replace_boolean_schemas(child);
             }
         }
         Value::Array(arr) => arr.iter_mut().for_each(replace_boolean_schemas),
@@ -843,6 +870,38 @@ mod tests {
                 "items": {},
                 "anyOf": [{}, { "type": "string" }],
                 "additionalProperties": false,
+            })
+        );
+    }
+
+    #[test]
+    fn data_keys_are_left_alone_but_same_named_properties_are_schemas() {
+        let mut v = json!({
+            "default": true,
+            "const": false,
+            "enum": [true, false],
+            "examples": [{ "items": true }],
+            "x-flag": { "items": true },
+            "additionalItems": false,
+            "definitions": { "Any": true },
+            "dependencies": { "a": true, "b": ["c"] },
+            "properties": { "default": true },
+            "responses": { "default": { "schema": true } },
+        });
+        replace_boolean_schemas(&mut v);
+        assert_eq!(
+            v,
+            json!({
+                "default": true,
+                "const": false,
+                "enum": [true, false],
+                "examples": [{ "items": true }],
+                "x-flag": { "items": true },
+                "additionalItems": { "not": {} },
+                "definitions": { "Any": {} },
+                "dependencies": { "a": {}, "b": ["c"] },
+                "properties": { "default": {} },
+                "responses": { "default": { "schema": {} } },
             })
         );
     }

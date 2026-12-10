@@ -234,41 +234,39 @@ fn no_duplicate_schema_names_in_the_spec() {
 /// excepted: OpenAPI defines a boolean there).
 #[test]
 fn the_spec_has_no_boolean_schemas() {
+    use dispatch::openapi::{SCHEMA_KEYS, SCHEMA_LIST_KEYS, SCHEMA_MAP_KEYS, is_data_key};
+    fn schema(v: &Value, at: String, found: &mut Vec<String>) {
+        if v.is_boolean() {
+            found.push(at.clone());
+        }
+        walk(v, &at, found);
+    }
     fn walk(v: &Value, path: &str, found: &mut Vec<String>) {
-        let flag = |child: &Value, at: String, found: &mut Vec<String>| {
-            if child.is_boolean() {
-                found.push(at);
-            }
-        };
         match v {
             Value::Object(map) => {
                 for (key, child) in map {
                     let at = format!("{path}/{key}");
-                    match key.as_str() {
-                        "items"
-                        | "not"
-                        | "contains"
-                        | "propertyNames"
-                        | "if"
-                        | "then"
-                        | "else"
-                        | "schema"
-                        | "unevaluatedItems"
-                        | "unevaluatedProperties" => flag(child, at.clone(), found),
-                        "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
-                            for (i, s) in child.as_array().into_iter().flatten().enumerate() {
-                                flag(s, format!("{at}/{i}"), found);
-                            }
-                        }
-                        "properties" | "patternProperties" | "dependentSchemas" | "$defs"
-                        | "schemas" => {
-                            for (k, s) in child.as_object().into_iter().flatten() {
-                                flag(s, format!("{at}/{k}"), found);
-                            }
-                        }
-                        _ => {}
+                    let key = key.as_str();
+                    if is_data_key(key) {
+                        continue;
                     }
-                    walk(child, &at, found);
+                    if SCHEMA_KEYS.contains(&key) {
+                        schema(child, at, found);
+                    } else if SCHEMA_LIST_KEYS.contains(&key) && child.is_array() {
+                        for (i, s) in child.as_array().into_iter().flatten().enumerate() {
+                            schema(s, format!("{at}/{i}"), found);
+                        }
+                    } else if SCHEMA_MAP_KEYS.contains(&key) && child.is_object() {
+                        for (k, s) in child.as_object().into_iter().flatten() {
+                            schema(s, format!("{at}/{k}"), found);
+                        }
+                    } else if key == "responses" && child.is_object() {
+                        for (k, r) in child.as_object().into_iter().flatten() {
+                            walk(r, &format!("{at}/{k}"), found);
+                        }
+                    } else {
+                        walk(child, &at, found);
+                    }
                 }
             }
             Value::Array(arr) => {
