@@ -86,7 +86,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Test checker
-        run: node --experimental-strip-types --no-warnings --test lint/comments.test.ts
+        run: node --experimental-strip-types --no-warnings --test lint/comments.test.ts lint/rustfmt-attributes.test.ts
       - name: Resolve base
         env:
           EVENT: ${{ github.event_name }}
@@ -122,6 +122,7 @@ jobs:
             ./scripts/check-no-real-ips.sh
             ./scripts/check-no-test-scope.sh
             ./scripts/test-codesign-orca.sh
+            ./scripts/test-format-staged.sh
           cargo-checks: |
             check -p orca-notifications --no-default-features
             check -p orca-plugin-toolkit --no-default-features --features tools,notify
