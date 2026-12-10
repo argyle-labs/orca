@@ -543,7 +543,11 @@ pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
         .context("locate cargo binary (install rustup and ensure ~/.cargo/bin is reachable)")?;
     let bin_dir = checkout_bin_dir(
         &checkout_target_dir(&cargo_bin, &checkout)?,
-        std::env::var("CARGO_BUILD_TARGET").ok().as_deref(),
+        configured_build_target(
+            std::env::var("CARGO_BUILD_TARGET").ok(),
+            cargo_config_files(&checkout),
+        )?
+        .as_deref(),
     );
     let cargo_dir = cargo_bin.parent().unwrap_or(std::path::Path::new("/"));
     let augmented_path = match std::env::var_os("PATH") {
@@ -803,6 +807,45 @@ fn checkout_bin_dir(target_dir: &Path, build_target: Option<&str>) -> PathBuf {
         Some(triple) if !triple.is_empty() => target_dir.join(triple).join("debug"),
         _ => target_dir.join("debug"),
     }
+}
+
+fn cargo_config_files(checkout: &Path) -> Vec<PathBuf> {
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+    checkout
+        .ancestors()
+        .map(|dir| dir.join(".cargo"))
+        .chain(cargo_home)
+        .flat_map(|dir| [dir.join("config.toml"), dir.join("config")])
+        .collect()
+}
+
+fn configured_build_target(
+    env_target: Option<String>,
+    config_files: Vec<PathBuf>,
+) -> Result<Option<String>> {
+    if let Some(target) = env_target.filter(|t| !t.is_empty()) {
+        return Ok(Some(target));
+    }
+    for file in config_files.iter().filter(|f| f.is_file()) {
+        let raw = std::fs::read_to_string(file)
+            .with_context(|| format!("read cargo config {}", file.display()))?;
+        let config: toml::Table = toml::from_str(&raw)
+            .with_context(|| format!("parse cargo config {}", file.display()))?;
+        let target = match config.get("build").and_then(|b| b.get("target")) {
+            Some(toml::Value::String(triple)) => Some(triple.clone()),
+            Some(toml::Value::Array(triples)) => triples
+                .first()
+                .and_then(toml::Value::as_str)
+                .map(str::to_string),
+            _ => None,
+        };
+        if target.is_some() {
+            return Ok(target);
+        }
+    }
+    Ok(None)
 }
 
 /// The target dir `cargo run` in `checkout` builds into, honoring
@@ -1673,6 +1716,68 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let err = overlay_exec_env(&overlay_with_bin(empty.path()), None).unwrap_err();
         assert!(err.to_string().contains("no orca binary"), "{err}");
+    }
+
+    fn cargo_config(dir: &Path, body: &str) -> PathBuf {
+        let file = dir.join("config.toml");
+        std::fs::write(&file, body).unwrap();
+        file
+    }
+
+    #[test]
+    fn build_target_comes_from_the_nearest_cargo_config() {
+        let near = tempfile::tempdir().unwrap();
+        let far = tempfile::tempdir().unwrap();
+        let files = vec![
+            near.path().join("missing.toml"),
+            cargo_config(
+                near.path(),
+                "[build]\ntarget = \"x86_64-unknown-linux-gnu\"\n",
+            ),
+            cargo_config(far.path(), "[build]\ntarget = \"aarch64-apple-darwin\"\n"),
+        ];
+        assert_eq!(
+            configured_build_target(None, files).unwrap().as_deref(),
+            Some("x86_64-unknown-linux-gnu")
+        );
+    }
+
+    #[test]
+    fn cargo_build_target_env_overrides_cargo_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = vec![cargo_config(
+            dir.path(),
+            "[build]\ntarget = \"aarch64-apple-darwin\"\n",
+        )];
+        assert_eq!(
+            configured_build_target(Some("wasm32-wasip1".into()), files)
+                .unwrap()
+                .as_deref(),
+            Some("wasm32-wasip1")
+        );
+    }
+
+    #[test]
+    fn a_target_list_builds_into_its_first_triple() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = vec![cargo_config(
+            dir.path(),
+            "[build]\ntarget = [\"aarch64-apple-darwin\", \"x86_64-apple-darwin\"]\n",
+        )];
+        assert_eq!(
+            configured_build_target(None, files).unwrap().as_deref(),
+            Some("aarch64-apple-darwin")
+        );
+    }
+
+    #[test]
+    fn no_configured_target_builds_into_the_host_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = vec![cargo_config(dir.path(), "[build]\njobs = 4\n")];
+        assert_eq!(
+            configured_build_target(Some(String::new()), files).unwrap(),
+            None
+        );
     }
 
     #[test]
