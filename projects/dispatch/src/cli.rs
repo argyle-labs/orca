@@ -750,10 +750,12 @@ pub async fn fetch_unit_ops() -> Vec<crate::unit_surface::UnitOp> {
 /// `<kind>` is a top-level command owned by the live unit surface (`vm`, `lxc`,
 /// `container`, …). Returns `None` unless `<kind>.<op>` is one of `routes`
 /// (caller falls through to the static op tree).
+#[allow(clippy::disallowed_types)]
 pub async fn dispatch_unit(
     matches: &ArgMatches,
     ctx: Arc<ToolCtx>,
     routes: &[String],
+    input_schemas: &HashMap<String, serde_json::Value>,
 ) -> Option<Result<()>> {
     let (kind, kind_sub) = matches.subcommand()?;
     let (op, op_sub) = kind_sub.subcommand()?;
@@ -761,7 +763,7 @@ pub async fn dispatch_unit(
     if !routes.contains(&name) {
         return None;
     }
-    let args = match build_unit_args(op_sub, None) {
+    let args = match build_unit_args(op_sub, input_schemas.get(&name)) {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };
@@ -2098,14 +2100,14 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "vm", "create"]);
         // routes do not include "vm.create" → fall through to the static tree.
-        let out = dispatch_unit(&m, test_ctx(), &["lxc.create".to_string()]).await;
+        let out = dispatch_unit(&m, test_ctx(), &["lxc.create".to_string()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
     #[tokio::test]
     async fn dispatch_unit_returns_none_when_no_top_subcommand() {
         let m = Command::new("orca").get_matches_from(["orca"]);
-        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()]).await;
+        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
@@ -2113,7 +2115,7 @@ mod tests {
     async fn dispatch_unit_missing_op_falls_through() {
         let cmd = Command::new("orca").subcommand(Command::new("vm"));
         let m = cmd.get_matches_from(["orca", "vm"]);
-        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()]).await;
+        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
@@ -2126,7 +2128,11 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "container", "update"]);
         let routes = ["container.start".to_string()];
-        assert!(dispatch_unit(&m, test_ctx(), &routes).await.is_none());
+        assert!(
+            dispatch_unit(&m, test_ctx(), &routes, &HashMap::new())
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -2139,7 +2145,7 @@ mod tests {
                 .subcommand(Command::new("create").arg(clap::Arg::new("json").long("json"))),
         );
         let m = cmd.get_matches_from(["orca", "vm", "create", "--json", "{not json"]);
-        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()])
+        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()], &HashMap::new())
             .await
             .expect("kind matched → Some")
             .unwrap_err();
@@ -2888,7 +2894,8 @@ mod tests {
         let m = cmd.get_matches_from(["orca", "vm", "create"]);
         set_daemon_client(Box::new(MockDaemon));
         let kinds = ["vm.create".to_string()];
-        with_reachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds))
+        let schemas = HashMap::new();
+        with_reachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds, &schemas))
             .expect("kind matched → Some")
             .expect("reachable mock daemon round-trip succeeds");
     }
@@ -2904,7 +2911,8 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "zzznotreal", "create"]);
         let kinds = ["zzznotreal.create".to_string()];
-        let err = with_unreachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds))
+        let schemas = HashMap::new();
+        let err = with_unreachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds, &schemas))
             .expect("kind matched → Some")
             .unwrap_err();
         assert!(

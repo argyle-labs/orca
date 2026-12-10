@@ -889,8 +889,12 @@ async fn dispatch_op(argv: Vec<String>, config: Config) -> Result<()> {
             )
         })
         .collect();
-    let (tree, unit_routes, plugin_domains) =
-        command_tree(op_cli::fetch_unit_ops().await, plugin_ops);
+    let unit_ops = op_cli::fetch_unit_ops().await;
+    let unit_input_schemas = unit_ops
+        .iter()
+        .map(|op| (op.name.clone(), op.input_schema.clone()))
+        .collect();
+    let (tree, unit_routes, plugin_domains) = command_tree(unit_ops, plugin_ops);
     let matches = parse_op(tree, &argv)?.unwrap_or_else(|e| e.exit());
 
     // Reuse the MCP path's ToolCtx builder so every service trait (Docker,
@@ -902,7 +906,9 @@ async fn dispatch_op(argv: Vec<String>, config: Config) -> Result<()> {
 
     // The managed-unit kinds route through the daemon's REST path, not the CliOp
     // inventory, so try them first (only claims `<kind>.<op>` names in `unit_routes`).
-    if let Some(r) = op_cli::dispatch_unit(&matches, ctx.clone(), &unit_routes).await {
+    if let Some(r) =
+        op_cli::dispatch_unit(&matches, ctx.clone(), &unit_routes, &unit_input_schemas).await
+    {
         return r;
     }
     if let Some(r) = op_cli::dispatch_diagnostics(&matches, ctx.clone()).await {
