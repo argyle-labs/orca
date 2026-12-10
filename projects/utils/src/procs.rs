@@ -87,8 +87,8 @@ mod platform {
 
     #[repr(C)]
     struct Timebase {
-        numer: u32,
-        denom: u32,
+        numerator: u32,
+        denominator: u32,
     }
 
     unsafe extern "C" {
@@ -172,14 +172,19 @@ mod platform {
 
     fn ticks_to_duration(ticks: u64) -> Duration {
         static TIMEBASE: OnceLock<(u64, u64)> = OnceLock::new();
-        let (numer, denom) = *TIMEBASE.get_or_init(|| {
-            let mut tb = Timebase { numer: 0, denom: 0 };
+        let (numerator, denominator) = *TIMEBASE.get_or_init(|| {
+            let mut tb = Timebase {
+                numerator: 0,
+                denominator: 0,
+            };
             match unsafe { mach_timebase_info(&mut tb) } {
-                0 if tb.denom != 0 => (u64::from(tb.numer), u64::from(tb.denom)),
+                0 if tb.denominator != 0 => (u64::from(tb.numerator), u64::from(tb.denominator)),
                 _ => (1, 1),
             }
         });
-        Duration::from_nanos((u128::from(ticks) * u128::from(numer) / u128::from(denom)) as u64)
+        Duration::from_nanos(
+            (u128::from(ticks) * u128::from(numerator) / u128::from(denominator)) as u64,
+        )
     }
 
     fn c_chars(raw: &[libc::c_char]) -> String {

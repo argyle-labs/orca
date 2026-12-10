@@ -2612,6 +2612,22 @@ mod registry_tests {
     }
 
     #[test]
+    fn accounts_migration_adds_then_drops_the_table() {
+        let has_table = |c: &Connection| {
+            c.prepare(
+                "SELECT id, unit_id, name, kind, provider, secret_ref, managed, tags FROM accounts",
+            )
+            .is_ok()
+        };
+        let conn = test_conn();
+        assert!(has_table(&conn));
+        revert_through(&conn, "accounts");
+        assert!(!has_table(&conn));
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert!(has_table(&conn));
+    }
+
+    #[test]
     fn plugin_tools_tool_id_migration_adds_then_drops_the_column() {
         let has_tool_id = |c: &Connection| c.prepare("SELECT tool_id FROM plugin_tools").is_ok();
         let conn = test_conn();

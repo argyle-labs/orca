@@ -1080,21 +1080,21 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
                 }
                 Err(e) => tracing::warn!("[mesh] stale-self eviction: db open failed: {e:#}"),
             }
-            match system::mesh::mdns::Mdns::start(ad) {
-                Ok(handle) => {
-                    info!("[mesh] mDNS responder + discoverer up");
-                    // Park the handle in a process-static slot so the
-                    // ServiceDaemon (and its browse task) live for the
-                    // daemon lifetime. Dropping it tears down the
-                    // responder + discoverer within ~1s; `republish` is
-                    // also unreachable without a stable handle.
-                    static MDNS: std::sync::OnceLock<system::mesh::mdns::Mdns> =
-                        std::sync::OnceLock::new();
-                    if MDNS.set(handle).is_err() {
-                        tracing::warn!("[mesh] mDNS handle already parked");
+            if dev::mode::is_dev_overlay_instance() {
+                info!("[mesh] dev overlay instance: mDNS disabled (no discovery)");
+            } else {
+                match system::mesh::mdns::Mdns::start(ad) {
+                    Ok(handle) => {
+                        info!("[mesh] mDNS responder + discoverer up");
+                        static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<
+                            system::mesh::mdns::Mdns,
+                        > = std::sync::OnceLock::new();
+                        if MDNS_HANDLE_KEPT_ALIVE.set(handle).is_err() {
+                            tracing::warn!("[mesh] mDNS handle already parked");
+                        }
                     }
+                    Err(e) => tracing::warn!("[mesh] mDNS start failed: {e:#}"),
                 }
-                Err(e) => tracing::warn!("[mesh] mDNS start failed: {e:#}"),
             }
         }
         Err(e) => tracing::warn!("[mesh] cannot build mDNS advertisement: {e:#}"),

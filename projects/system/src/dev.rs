@@ -116,8 +116,6 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
     }
     std::fs::rename(&tmp, &current).context("failed to replace binary")?;
 
-    // Unraid persists binaries in appdata (orca-writeable). No sudo needed.
-    // See [[project-unraid-persistence-via-appdata]].
     #[cfg(target_os = "linux")]
     if crate::update::is_unraid() {
         let persist_dir = std::path::Path::new("/mnt/user/appdata/orca/bin");

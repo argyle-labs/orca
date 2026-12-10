@@ -18,6 +18,7 @@ pub mod build_info;
 /// Base64 encode/decode (standard + url-safe). orca-owned; the base64 lib is
 /// hidden.
 pub mod encoding;
+pub mod env_flag;
 #[cfg(feature = "xml")]
 pub use roxmltree;
 pub mod hash;

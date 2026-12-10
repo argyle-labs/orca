@@ -526,17 +526,17 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 fn matching_chars(a: &[char], b: &[char]) -> usize {
     let mut queue = vec![(0, a.len(), 0, b.len())];
     let mut total = 0;
-    while let Some((alo, ahi, blo, bhi)) = queue.pop() {
-        let (i, j, k) = longest_match(a, b, alo, ahi, blo, bhi);
+    while let Some((a_lo, a_hi, b_lo, b_hi)) = queue.pop() {
+        let (i, j, k) = longest_match(a, b, a_lo, a_hi, b_lo, b_hi);
         if k == 0 {
             continue;
         }
         total += k;
-        if alo < i && blo < j {
-            queue.push((alo, i, blo, j));
+        if a_lo < i && b_lo < j {
+            queue.push((a_lo, i, b_lo, j));
         }
-        if i + k < ahi && j + k < bhi {
-            queue.push((i + k, ahi, j + k, bhi));
+        if i + k < a_hi && j + k < b_hi {
+            queue.push((i + k, a_hi, j + k, b_hi));
         }
     }
     total
@@ -545,19 +545,19 @@ fn matching_chars(a: &[char], b: &[char]) -> usize {
 fn longest_match(
     a: &[char],
     b: &[char],
-    alo: usize,
-    ahi: usize,
-    blo: usize,
-    bhi: usize,
+    a_lo: usize,
+    a_hi: usize,
+    b_lo: usize,
+    b_hi: usize,
 ) -> (usize, usize, usize) {
-    let (mut bi, mut bj, mut bk) = (alo, blo, 0);
-    let mut prev = vec![0usize; bhi - blo + 1];
-    for (i, ca) in a.iter().enumerate().take(ahi).skip(alo) {
-        let mut cur = vec![0usize; bhi - blo + 1];
-        for (j, cb) in b.iter().enumerate().take(bhi).skip(blo) {
+    let (mut bi, mut bj, mut bk) = (a_lo, b_lo, 0);
+    let mut prev = vec![0usize; b_hi - b_lo + 1];
+    for (i, ca) in a.iter().enumerate().take(a_hi).skip(a_lo) {
+        let mut cur = vec![0usize; b_hi - b_lo + 1];
+        for (j, cb) in b.iter().enumerate().take(b_hi).skip(b_lo) {
             if ca == cb {
-                let k = prev[j - blo] + 1;
-                cur[j - blo + 1] = k;
+                let k = prev[j - b_lo] + 1;
+                cur[j - b_lo + 1] = k;
                 if k > bk {
                     (bi, bj, bk) = (i + 1 - k, j + 1 - k, k);
                 }

@@ -1,3 +1,4 @@
+---
 name: Isolate Rust toolchain home
 description: >
   Point CARGO_HOME and RUSTUP_HOME at a per-job directory under $RUNNER_TEMP.

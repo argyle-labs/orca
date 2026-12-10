@@ -2945,7 +2945,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     #[serial_test::serial(env)]
-    async fn the_copy_takes_the_staging_directorys_contents_not_the_directory() {
+    async fn the_copy_takes_the_staging_directory_contents_not_the_directory() {
         // `docker cp <dir> c:/` puts the staging dir itself at `/` under its
         // temp name and SUCCEEDS, restoring nothing. The trailing `/.` is what
         // copies the contents, and nothing else would catch its loss.

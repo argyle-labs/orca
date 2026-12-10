@@ -19,17 +19,17 @@ path = "src/lib.rs"
 
 [dependencies]
 plugin-toolkit = { workspace = true, features = ["tools"] }
-contract       = { workspace = true }
-derive         = { workspace = true }
+contract = { workspace = true }
+derive = { workspace = true }
 
 system = { workspace = true }
 
-schemars   = { workspace = true }
-serde      = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
 
-anyhow      = { workspace = true }
-clap        = { workspace = true }
-tracing     = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]

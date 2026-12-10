@@ -16,22 +16,24 @@ plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 # Live in-daemon schema surface + liveness discriminator. `openapi::inject_*`
 # build the running spec from static tool inventory + the live plugin unit
 # catalog (`unit_surface::unit_ops`); no cycle — dispatch never deps this crate.
-dispatch  = { workspace = true, default-features = true }
-contract  = { workspace = true }
-derive    = { workspace = true }
+dispatch = { workspace = true, default-features = true }
+contract = { workspace = true }
+derive = { workspace = true }
 # Config-row + per-noun schema reads run against the daemon's pooled
 # in-process connection (mirrors `system`).
-db        = { workspace = true, default-features = true }
+db = { workspace = true, default-features = true }
 
-schemars   = { workspace = true }
-serde      = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
-toml       = { workspace = true }
+toml = { workspace = true }
 jsonschema = { workspace = true }
-anyhow     = { workspace = true }
-clap       = { workspace = true }
-tracing    = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["plugin-toolkit"]

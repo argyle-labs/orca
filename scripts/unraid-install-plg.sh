@@ -116,7 +116,17 @@ ssh "root@$HOST" "plugin remove orca.plg 2>/dev/null || true"
 echo "→ scp binary to $HOST"
 ssh "root@$HOST" "mkdir -p /boot/config/plugins/orca/bin"
 scp "$OUT/orca" "root@$HOST:$LOCAL_BIN_PATH"
-ssh "root@$HOST" "chmod 0755 $LOCAL_BIN_PATH"
+sh_assign() {
+  local escaped="${2//\'/\'\\\'\'}"
+  printf "%s='%s'\n" "$1" "$escaped"
+}
+
+{
+  sh_assign bin "$LOCAL_BIN_PATH"
+  cat <<'EOF'
+chmod 0755 "$bin"
+EOF
+} | ssh "root@$HOST" sh -s
 
 echo "→ plugin install on $HOST"
 ssh "root@$HOST" "plugin install /tmp/orca.plg"

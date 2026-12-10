@@ -1,3 +1,4 @@
+---
 name: Setup Rust release toolchain
 description: >
   Installs Rust + the requested target, zigbuild (for Linux cross-compiles), mold

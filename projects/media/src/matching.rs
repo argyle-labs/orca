@@ -137,10 +137,10 @@ pub fn judge(target: &MatchTarget, cand: &MatchCandidate, policy: &MatchPolicy) 
     // Creator surname: only when both a target creator and its surname exist.
     if policy.require_creator_surname
         && let Some(tc) = target.creator.as_deref()
-        && let Some(sur) = surname(tc)
+        && let Some(family_name) = surname(tc)
     {
         let cand_creator = cand.creator.as_deref().map(normalize).unwrap_or_default();
-        let hit = cand_creator.split(' ').any(|tok| tok == sur);
+        let hit = cand_creator.split(' ').any(|tok| tok == family_name);
         if !hit {
             return mk(Some(RejectReason::CreatorMismatch));
         }

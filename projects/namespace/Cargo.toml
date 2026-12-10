@@ -16,17 +16,17 @@ path = "src/lib.rs"
 [dependencies]
 plugin-toolkit = { workspace = true, features = ["tools"] }
 contract = { workspace = true }
-derive    = { workspace = true }
-schemars      = { workspace = true }
-serde         = { workspace = true }
+derive = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
 
 utils = { workspace = true, default-features = true }
-db         = { workspace = true, default-features = true }
-anyhow     = { workspace = true }
-rusqlite   = { workspace = true }
-thiserror  = { workspace = true }
-tracing    = { workspace = true }
-clap       = { workspace = true }
+db = { workspace = true, default-features = true }
+anyhow = { workspace = true }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
@@ -34,3 +34,6 @@ tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["plugin-toolkit"]

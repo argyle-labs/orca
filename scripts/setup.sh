@@ -21,12 +21,10 @@ case "${1:-}" in
   *) echo "unknown arg: $1" >&2; exit 2 ;;
 esac
 
-OS=""
 PKG=""
 case "$(uname -s)" in
-  Darwin) OS="macos"; PKG="brew" ;;
+  Darwin) PKG="brew" ;;
   Linux)
-    OS="linux"
     if   [[ -f /etc/arch-release || -f /etc/cachyos-release ]]; then PKG="pacman"
     elif [[ -f /etc/debian_version ]];                            then PKG="apt"
     else                                                                PKG="unknown"
@@ -146,8 +144,8 @@ install_one() {
   echo "  → installing $tool ($pkg)"
   case "$PKG" in
     brew)   brew install "$pkg" ;;
-    pacman) sudo pacman -S --needed --noconfirm $pkg ;;
-    apt)    sudo apt-get install -y $pkg ;;
+    pacman) sudo pacman -S --needed --noconfirm "$pkg" ;;
+    apt)    sudo apt-get install -y "$pkg" ;;
   esac
 }
 

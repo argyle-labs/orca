@@ -1,4 +1,4 @@
-.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release rc promote audit lint format format-check test test-changed coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install \
+.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release rc promote audit lint lint-no-compile format format-check test test-changed coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install \
   ci release-build release-build-host release-sdk-ts release-sdk-kotlin release-checksums release-stage release-publish release-clean
 
 INSTALL_PATH := $(HOME)/.local/bin/orca
@@ -306,21 +306,20 @@ lint:
 format:
 	@echo "→ rustfmt (workspace)..."
 	@cargo fmt --all
-	@if command -v taplo >/dev/null 2>&1; then \
-	  echo "→ taplo (TOML)..."; \
-	  taplo fmt; \
-	else \
-	  echo "→ skipping TOML (install taplo: 'cargo install taplo-cli --locked')"; \
-	fi
+	@scripts/install-lint-tools.sh --check taplo
+	@echo "→ taplo (TOML)..."
+	@taplo fmt
 
 # Verify formatting without writing — used by CI.
 format-check:
+	@scripts/install-lint-tools.sh --check taplo
 	@echo "→ rustfmt --check..."
 	@cargo fmt --all -- --check
-	@if command -v taplo >/dev/null 2>&1; then \
-	  echo "→ taplo --check..."; \
-	  taplo fmt --check; \
-	fi
+	@echo "→ taplo --check..."
+	@taplo fmt --check
+
+lint-no-compile:
+	@./scripts/check-no-compile.sh
 
 test:
 	@echo "→ cargo nextest..."
