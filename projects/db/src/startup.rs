@@ -43,8 +43,9 @@ fn with_stored_api_key(mut config: Config) -> Config {
     config
 }
 
-/// Never creates the database: a missing file means nothing is stored, and
-/// creating it here would run before the daemon's journal-mode conversion.
+/// Never creates the database: a missing file means nothing is stored. The
+/// connection closes before returning, so it cannot block the daemon's later
+/// journal-mode conversion.
 fn stored_api_key() -> Option<String> {
     let exists = crate::default_db_path().is_ok_and(|path| path.exists());
     if !exists {
@@ -244,10 +245,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         store_key(&db_path, "sk-env-path");
-        // SAFETY: the only test in this binary that touches ORCA_DB_PATH.
+        let _lock = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        struct RestoreDbPath(Option<std::ffi::OsString>);
+        impl Drop for RestoreDbPath {
+            fn drop(&mut self) {
+                // SAFETY: TEST_ENV_LOCK is held for the guard's whole life.
+                unsafe {
+                    match self.0.take() {
+                        Some(v) => std::env::set_var("ORCA_DB_PATH", v),
+                        None => std::env::remove_var("ORCA_DB_PATH"),
+                    }
+                }
+            }
+        }
+        let _restore = RestoreDbPath(std::env::var_os("ORCA_DB_PATH"));
+        // SAFETY: TEST_ENV_LOCK serializes every env-mutating test in this crate.
         unsafe { std::env::set_var("ORCA_DB_PATH", &db_path) };
         let config = with_stored_api_key(config_with_key(None));
-        unsafe { std::env::remove_var("ORCA_DB_PATH") };
         assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env-path"));
     }
 }
