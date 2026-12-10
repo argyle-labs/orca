@@ -1,3 +1,4 @@
+---
 name: Release
 run-name: Release ${{ github.event.release.tag_name || inputs.version }}
 
@@ -83,11 +84,13 @@ jobs:
           if [ -z "$KEYCHAIN_PASSWORD" ]; then
             case "$TAG" in
               *-rc.*)
-                echo "::warning::ORCA_CODESIGN_KEYCHAIN_PASSWORD unset; darwin build is ad-hoc signed and macOS TCC grants will not persist across updates"
+                printf '%s %s\n' "::warning::ORCA_CODESIGN_KEYCHAIN_PASSWORD unset; darwin build is ad-hoc signed" \
+                  "and macOS TCC grants will not persist across updates"
                 exit 0
                 ;;
               *)
-                echo "::error::ORCA_CODESIGN_KEYCHAIN_PASSWORD unset; stable releases must be signed with the orca identity"
+                printf '%s %s\n' "::error::ORCA_CODESIGN_KEYCHAIN_PASSWORD unset;" \
+                  "stable releases must be signed with the orca identity"
                 exit 1
                 ;;
             esac
@@ -99,7 +102,8 @@ jobs:
           security set-keychain-settings -lut 3600 "$kc"
           hash=$(codesign_identity_hash "$IDENTITY" "$kc")
           if [ -z "$hash" ]; then
-            echo "::error::codesigning identity '$IDENTITY' not found in $kc; run scripts/macos-codesign-setup.sh on the runner"
+            printf '%s %s\n' "::error::codesigning identity '$IDENTITY' not found in $kc;" \
+              "run scripts/macos-codesign-setup.sh on the runner"
             exit 1
           fi
           echo "ORCA_CODESIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"

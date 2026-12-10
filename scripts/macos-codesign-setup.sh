@@ -7,7 +7,7 @@ usage() {
 }
 
 [ "$(uname -s)" = "Darwin" ] || { echo "error: macOS only" >&2; exit 1; }
-[ $# -eq 1 ] && [ -f "$1" ] || usage
+if [ $# -ne 1 ] || [ ! -f "$1" ]; then usage; fi
 : "${ORCA_CODESIGN_KEYCHAIN_PASSWORD:?set ORCA_CODESIGN_KEYCHAIN_PASSWORD}"
 : "${ORCA_CODESIGN_P12_PASSWORD:?set ORCA_CODESIGN_P12_PASSWORD}"
 

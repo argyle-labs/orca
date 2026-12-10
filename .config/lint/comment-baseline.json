@@ -610,7 +610,7 @@
   "scripts/linux-coverage.sh": 9,
   "scripts/macos-codesign-setup.sh": 1,
   "scripts/publish-crates.sh": 25,
-  "scripts/release-lib.sh": 112,
+  "scripts/release-lib.sh": 111,
   "scripts/release-local.sh": 41,
   "scripts/scaffold-plugin.sh": 44,
   "scripts/setup.sh": 26,

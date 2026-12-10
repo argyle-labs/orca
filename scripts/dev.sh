@@ -59,7 +59,7 @@ start_system_daemon() {
   case "$OS_KIND" in
     macos)
       local plist="$HOME/Library/LaunchAgents/com.orca.daemon.plist"
-      [[ -f "$plist" ]] && launchctl load "$plist" 2>/dev/null || true
+      if [[ -f "$plist" ]]; then launchctl load "$plist" 2>/dev/null || true; fi
       ;;
     linux)
       systemctl --user start orca-daemon.service 2>/dev/null || true

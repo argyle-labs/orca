@@ -1,0 +1,12 @@
+---
+extends: default
+
+ignore: |
+  projects/openapi/tests/plex-api-spec.yaml
+  target/
+
+rules:
+  line-length:
+    max: 120
+  truthy:
+    check-keys: false

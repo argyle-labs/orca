@@ -1,3 +1,4 @@
+---
 name: Build orca target
 description: >
   Writes the release version into Cargo.toml, then builds a single orca target

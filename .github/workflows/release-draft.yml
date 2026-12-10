@@ -1,3 +1,4 @@
+---
 name: Release draft
 run-name: Release draft RC · ${{ github.sha }}
 

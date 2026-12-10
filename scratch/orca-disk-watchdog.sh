@@ -49,7 +49,7 @@ fi
 
 # --- Tier 1: docker container logs > 50M (truncate, never delete) ---
 log "tier 1: truncating oversized docker json logs"
-for f in $(find /var/lib/docker/containers -name '*-json.log' -size +50M 2>/dev/null); do
+find /var/lib/docker/containers -name '*-json.log' -size +50M 2>/dev/null | while IFS= read -r f; do
   run ": > '$f'"
 done
 over_target || { log "recovered after tier 1 (now $(root_pct)%)"; exit 0; }

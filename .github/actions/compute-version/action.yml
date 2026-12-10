@@ -1,3 +1,4 @@
+---
 name: Compute release version
 description: >
   Wraps scripts/release-lib.sh compute_rc_version. Single source of truth for
