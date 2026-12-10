@@ -120,7 +120,6 @@ pub struct UncoveredTools {
     pub tools: Vec<String>,
 }
 
-/// A daemon `Welcome` that lacks capabilities this toolkit relies on.
 #[derive(Debug, thiserror::Error)]
 #[error("daemon does not offer required capabilities {missing:?}")]
 pub struct MissingCapabilities {
@@ -1008,7 +1007,7 @@ mod tests {
         let (plugin_end, orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || serve_on(plugin_end, spec()));
         let mut orca = orca_end;
-        let _ = read_frame(&mut orca).unwrap().unwrap(); // Hello
+        let _ = read_frame(&mut orca).unwrap().unwrap();
         let offered: Vec<String> = required_caps()
             .into_iter()
             .filter(|c| c != crate::abi::TOOL_CALL)

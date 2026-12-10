@@ -504,8 +504,6 @@ async fn send_within(
     }
 }
 
-/// `args` with each field the wire requires and the fixture left out set to its
-/// explicit empty value, so a test states only the fields it exercises.
 #[cfg(test)]
 pub(crate) fn complete_args(cap: &str, mut args: Value) -> Value {
     use plugin_toolkit::serde_json::json;

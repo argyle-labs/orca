@@ -22,8 +22,6 @@
 
 use schemars::{JsonSchema, Schema};
 
-/// Reads an `Option` field whose key must be present, `null` for none; serde
-/// otherwise treats a missing `Option` key as `None`.
 fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -40,7 +38,6 @@ fn non_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
     Ok(value)
 }
 
-/// A role a tool may require, as `#[orca_tool(role = ...)]` declares it.
 #[derive(
     serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
 )]
@@ -72,7 +69,6 @@ impl ToolRole {
 /// `schemars::schema_for!` produces.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct ToolDef {
-    /// Stable UUIDv7 committed in the tool's source.
     #[serde(deserialize_with = "non_empty")]
     pub id: String,
     /// Fully-qualified tool name, e.g. `"jellyfin.server_info"`.
@@ -86,7 +82,6 @@ pub struct ToolDef {
     pub role: ToolRole,
     /// Whether the tool executes by default and plans under `dryRun: true`.
     pub execute_gated: bool,
-    /// Declared risk (`low`/`medium`/`high`).
     pub risk: String,
     pub dry_run_aware: bool,
     /// Whether the tool writes to an external managed system.
@@ -100,15 +95,6 @@ pub struct ToolDef {
     pub remote_admin: bool,
 }
 
-/// JSON shape of a single domain backend a plugin contributes, in the plugin's
-/// backends array. The loader's domain dispatch table maps
-/// [`BackendDef::domain`] to a `register_from_def` constructor that builds a
-/// JSON-proxy backend; the proxy routes each operation back to the plugin over
-/// the subprocess wire under [`BackendDef::invoke_prefix`].
-///
-/// One canonical contract, deserialized identically on both sides. Every field
-/// is required on the wire (`null` for an absent `Option`); a plugin builds it
-/// with `..Default::default()` and serializes the whole struct.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct BackendDef {
     /// Domain registry this backend belongs to, e.g. `"storage"` or
@@ -139,11 +125,6 @@ pub struct BackendDef {
     /// deploy_target: `launch` / `stop` / `restart` / `logs` / `shell` /
     /// `metrics` / `snapshot` / `migrate`).
     pub capabilities: Vec<String>,
-    /// storage **mount-style** axis: how the backend's mounts are realized on the
-    /// host. Empty or `"kernel_mount"` = a kernel mount driven through autofs (nfs,
-    /// smb — the default); `"userspace_process"` = realized by a helper process the
-    /// backend supervises (a future object-store gateway). Empty for domains that
-    /// don't mount.
     pub mount_style: String,
     /// storage **net-fstypes** axis: the kernel filesystem-type strings this
     /// backend's mounts appear as in the mount table (nfs: `["nfs4","nfs"]`, smb:
@@ -151,11 +132,6 @@ pub struct BackendDef {
     /// which mount-table entries are network shares — so no fstype literal lives in
     /// core. Empty for domains that don't mount and for a disk/object backend.
     pub net_fstypes: Vec<String>,
-    /// storage **default-source-port** axis: the TCP port core probes to test a
-    /// source this backend owns (nfs: `2049`, smb: `445`). The port is fstype
-    /// grammar the plugin holds, not core — core resolves it from the backend
-    /// owning the fstype before probing. `None` for domains that don't
-    /// mount and for a backend with no probe transport (disk/object).
     #[serde(deserialize_with = "present")]
     pub default_source_port: Option<u16>,
     /// Tool-name prefix the proxy uses when calling back through `invoke`. The
@@ -163,13 +139,6 @@ pub struct BackendDef {
     /// the operation's JSON args. Lets one plugin host several backends that
     /// each map to a distinct tool family.
     pub invoke_prefix: String,
-    /// deploy_target **provisioning** axis: the typed, per-runtime placement +
-    /// sizing profile a deploy target carries (Proxmox: node / endpoint /
-    /// storage / cores / memory). Distinct from a workload's *what* (image,
-    /// env, mounts): this is the *where/how* orca provisions a VM/LXC on the
-    /// target. Core owns the shape (a variant per runtime) — no plugin-owned
-    /// kind, no opaque JSON. `None` for domains that don't provision and
-    /// for a container target that needs no sizing.
     #[serde(deserialize_with = "present")]
     pub provisioning: Option<ProvisioningConfig>,
     pub data_roots: Vec<String>,
@@ -427,8 +396,6 @@ impl SecretOp {
     }
 }
 
-/// The reply to a [`SecretOp`]. `value` carries the resolved secret for `Get`
-/// (`null` when there is none); `found` carries the boolean for `Exists`/`Delete`.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct SecretReply {
     #[serde(deserialize_with = "present")]
@@ -449,7 +416,6 @@ pub struct HttpRequest {
     pub url: String,
     /// Request headers as ordered `(name, value)` pairs (repeats preserved).
     pub headers: Vec<(String, String)>,
-    /// Raw request body, base64 on the wire. Empty = no body.
     #[serde(with = "b64")]
     pub body: Vec<u8>,
     /// Per-request timeout in milliseconds. `None` = core's default.
@@ -459,18 +425,11 @@ pub struct HttpRequest {
     pub insecure: bool,
     #[serde(deserialize_with = "present")]
     pub max_body_bytes: Option<u64>,
-    /// `false` returns the first response (e.g. a 302 + `Set-Cookie`)
-    /// unfollowed.
     pub follow_redirects: bool,
     #[serde(deserialize_with = "present")]
     pub connect_timeout_ms: Option<u64>,
     #[serde(deserialize_with = "present")]
     pub retry: Option<bool>,
-    /// SHA-256 of the server's leaf certificate DER, 64 lowercase hex. Core
-    /// accepts only that certificate: no CA, hostname, validity-period, or
-    /// revocation check, so rotate the pin when the cert rotates. Redirects
-    /// succeed only to hosts serving the same leaf. Requires an https URL;
-    /// exclusive with `insecure`.
     #[serde(deserialize_with = "present")]
     pub pin_sha256: Option<String>,
 }
@@ -483,8 +442,6 @@ pub const PRIVILEGED_APPLY: &str = "privileged.apply";
 
 pub const TOOL_CALL: &str = "tool.call";
 
-/// Capabilities a plugin refuses to run without; the daemon's `Welcome` must
-/// offer every one.
 pub const REQUIRED_CAPABILITIES: &[&str] = &[LXC_EXEC, LXC_PUSH, PRIVILEGED_APPLY, TOOL_CALL];
 
 /// Raw outcome of a root helper the daemon ran for a privileged capability.
@@ -525,7 +482,6 @@ pub struct HttpStreamRequest {
     #[serde(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
     pub insecure: bool,
-    /// `false` relays the first response unfollowed.
     pub follow_redirects: bool,
 }
 

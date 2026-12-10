@@ -25,8 +25,6 @@ pub struct PluginToolPolicy {
     pub dry_run_aware: bool,
     pub data_mutation: bool,
     pub local_only: bool,
-    /// An `any` tool outside the execute gate that declares a data mutation;
-    /// mesh refuses it without a caller.
     pub read_unconfirmed: bool,
     pub tool_callable: bool,
     pub remote_admin: bool,

@@ -297,8 +297,6 @@ impl ApiOp {
 
 const NON_SECRET_COLUMNS: &[&str] = &["tokenid"];
 
-/// Refuses an op whose `policy.role` is not a [`ToolRole`] a surface may
-/// require, naming the op. A surface op never runs for role `any`.
 fn check_op_roles(doc: &Value) -> Result<()> {
     let ops = doc
         .get("ops")
