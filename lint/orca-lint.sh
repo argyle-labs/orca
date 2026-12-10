@@ -25,7 +25,7 @@ rust_checks() {
     return
   fi
   while IFS= read -r flag; do flags+=("$flag"); done <<<"$output"
-  check rustfmt cargo fmt --all -- --check
+  check rustfmt cargo fmt --all -- --check --config-path "$ORCA_ROOT/rustfmt.toml"
   check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}"
   local deny_config
   deny_config="$(mktemp)"
@@ -41,7 +41,7 @@ rust_checks() {
 
 shellcheck_flags() {
   local key value
-  while IFS='=' read -r key value; do
+  while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
       external-sources) [ "$value" = true ] && echo "--external-sources" ;;
       source-path) echo "--source-path=$value" ;;
@@ -67,7 +67,7 @@ shell_checks() {
     return
   fi
   while IFS= read -r line; do [ -n "$line" ] && rc_flags+=("$line"); done <<<"$output"
-  check shellcheck shellcheck ${rc_flags[@]+"${rc_flags[@]}"} "${scripts[@]}"
+  check shellcheck shellcheck --norc ${rc_flags[@]+"${rc_flags[@]}"} "${scripts[@]}"
 }
 
 ui_checks() {
@@ -90,7 +90,7 @@ ui_checks() {
 }
 
 [ -f Cargo.toml ] && rust_checks
-check typos typos --config "$ORCA_ROOT/_typos.toml"
+check typos typos --isolated --config "$ORCA_ROOT/_typos.toml"
 check taplo taplo fmt --check --config "$ORCA_ROOT/taplo.toml"
 check yamllint yamllint --strict -c "$ORCA_ROOT/.yamllint.yaml" .
 check comments node_ts "$ORCA_ROOT/lint/comments.ts"
