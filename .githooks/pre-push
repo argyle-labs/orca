@@ -86,6 +86,12 @@ if ! command -v cargo-nextest >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! command -v cargo-hakari >/dev/null 2>&1; then
+  echo "error: cargo-hakari is not installed, but CI checks the workspace-hack with it." >&2
+  echo "       install it:  cargo install --locked cargo-hakari@0.9.39" >&2
+  exit 1
+fi
+
 select_crates() {
   local base="$1" sha="$2" changed meta
   if [ -z "$base" ]; then
@@ -144,6 +150,14 @@ gate() {
       for c in "${crates[@]}"; do scope+=(-p "$c"); done
       ;;
   esac
+
+  if [ -f .config/hakari.toml ]; then
+    echo "==> workspace-hack (hakari)"
+    local fix="run \`cargo hakari generate && cargo hakari manage-deps --yes\` and commit"
+    cargo hakari generate --diff || { echo "error: workspace-hack stale: $fix" >&2; return 1; }
+    cargo hakari manage-deps --dry-run || { echo "error: workspace-hack deps stale: $fix" >&2; return 1; }
+    cargo hakari verify
+  fi
 
   echo "==> clippy (-D warnings)"
   RUSTFLAGS="-D warnings" cargo clippy --tests --locked "${scope[@]}" -- -D warnings
