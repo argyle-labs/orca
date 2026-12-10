@@ -32,10 +32,9 @@ if [ "${#shas[@]}" -eq 0 ]; then
 fi
 
 for i in "${!shas[@]}"; do
-  node --experimental-strip-types --no-warnings lint/comments.ts check --rev "${shas[$i]}"
-  if [ -n "${bases[$i]}" ]; then
-    node --experimental-strip-types --no-warnings lint/comments.ts diff --base "${bases[$i]}" --head "${shas[$i]}"
-  fi
+  comment_base="${bases[$i]:-origin/main}"
+  node --experimental-strip-types --no-warnings lint/comments.ts check --rev "${shas[$i]}" --base "$comment_base"
+  node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$comment_base" --head "${shas[$i]}"
 done
 
 GATE_DIR="$ROOT/target/prepush"

@@ -86,11 +86,19 @@ jobs:
           fetch-depth: 0
       - name: Test checker
         run: node --experimental-strip-types --no-warnings --test lint/comments.test.ts
+      - name: Resolve base
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then base="origin/$BASE_REF"; else base="$BEFORE"; fi
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=origin/main; fi
+          echo "COMMENT_BASE=$base" >> "$GITHUB_ENV"
       - name: Baseline
-        run: node --experimental-strip-types --no-warnings lint/comments.ts check
+        run: node --experimental-strip-types --no-warnings lint/comments.ts check --base "$COMMENT_BASE"
       - name: Added comments
-        if: github.event_name == 'pull_request'
-        run: node --experimental-strip-types --no-warnings lint/comments.ts diff --base "origin/${{ github.base_ref }}" --head HEAD
+        run: node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$COMMENT_BASE" --head HEAD
 
   lint:
     runs-on: ci-large

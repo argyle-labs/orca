@@ -17,7 +17,11 @@ mapfile -t STAGED < <(git diff --cached --name-only --diff-filter=ACMR)
 [ ${#STAGED[@]} -eq 0 ] && exit 0
 
 node --experimental-strip-types --no-warnings lint/comments.ts diff --staged
-node --experimental-strip-types --no-warnings lint/comments.ts check --staged
+if git rev-parse -q --verify HEAD >/dev/null; then
+  node --experimental-strip-types --no-warnings lint/comments.ts check --staged --base HEAD
+else
+  node --experimental-strip-types --no-warnings lint/comments.ts check --staged
+fi
 
 has_ext() {
   local pat=$1
