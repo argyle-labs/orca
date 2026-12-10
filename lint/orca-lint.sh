@@ -27,7 +27,14 @@ rust_checks() {
   while IFS= read -r flag; do flags+=("$flag"); done <<<"$output"
   check rustfmt cargo fmt --all -- --check
   check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}"
-  check cargo-deny cargo deny --manifest-path "$REPO_ROOT/Cargo.toml" check --config "$ORCA_ROOT/deny.toml"
+  local deny_config
+  deny_config="$(mktemp)"
+  if node_ts "$ORCA_ROOT/lint/deny-config.ts" "$ORCA_ROOT/lint/rules/deny.toml" "$REPO_ROOT/.config/lint/deny.toml" "$deny_config"; then
+    check cargo-deny cargo deny --manifest-path "$REPO_ROOT/Cargo.toml" --config "$deny_config" check
+  else
+    failed+=(deny-config)
+  fi
+  rm -f "$deny_config"
   check architecture node_ts "$ORCA_ROOT/lint/architecture.ts"
   check shared-types node_ts "$ORCA_ROOT/lint/shared-types.ts"
 }
