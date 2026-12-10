@@ -40,9 +40,6 @@ pub const CAPABILITIES: &[&str] = &[
     "ws.close",
     "agents.register",
     API_CALL,
-    plugin_toolkit::abi::HTTP_BODY_B64,
-    plugin_toolkit::abi::HTTP_NO_FOLLOW,
-    plugin_toolkit::abi::HTTP_PIN,
     plugin_toolkit::abi::LXC_EXEC,
     plugin_toolkit::abi::LXC_PUSH,
     plugin_toolkit::abi::PRIVILEGED_APPLY,
@@ -274,7 +271,6 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
             let req: HttpRequest = serde_json::from_value(args)
                 .map_err(|e| anyhow!("http.request: bad request payload: {e}"))?;
             let max_body = clamp_max_body(req.max_body_bytes);
-            let body_b64 = req.body_b64;
             let reserve = max_body.unwrap_or(utils::http::MAX_RESPONSE_BYTES);
             let share = plugin_body_share(principal);
             let pin = req
@@ -316,12 +312,7 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
             if let Some(n) = max_body {
                 builder = builder.max_body(n);
             }
-            if let Some(follow) = req.follow_redirects {
-                builder = builder.follow_redirects(follow);
-            }
-            if insecure {
-                builder = builder.follow_redirects(false);
-            }
+            builder = builder.follow_redirects(req.follow_redirects && !insecure);
             let resp = run_on_cap_runtime(async move {
                 let _permits =
                     reserve_plugin_body_budget(share, body_budget(), reserve, BODY_BUDGET_WAIT)
@@ -336,11 +327,7 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
                 headers: resp.header_pairs,
                 body: resp.body,
             };
-            Ok(if body_b64 {
-                serde_json::to_value(reply)?
-            } else {
-                serde_json::to_value(reply.legacy())?
-            })
+            Ok(serde_json::to_value(reply)?)
         }
         "ws.open" => {
             let req: WsOpen = serde_json::from_value(args)
@@ -422,7 +409,7 @@ fn exec_http_stream(
     on_chunk: &mut dyn FnMut(u64, Value) -> Result<()>,
 ) -> Result<()> {
     let insecure = crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
-    let mut builder = utils::http::shared()
+    let builder = utils::http::shared()
         .raw_request(utils::http::RawRequest {
             method: req.method,
             url: req.url,
@@ -432,10 +419,8 @@ fn exec_http_stream(
             insecure,
             ..Default::default()
         })
-        .map_err(|e| anyhow!("http.stream: {e}"))?;
-    if insecure {
-        builder = builder.follow_redirects(false);
-    }
+        .map_err(|e| anyhow!("http.stream: {e}"))?
+        .follow_redirects(req.follow_redirects && !insecure);
 
     // `on_chunk` is borrowed and not `Send`, so the stream is driven on the cap
     // runtime and each chunk is relayed back to run `on_chunk` on this thread.
@@ -519,6 +504,55 @@ async fn send_within(
     }
 }
 
+/// `args` with each field the wire requires and the fixture left out set to its
+/// explicit empty value, so a test states only the fields it exercises.
+#[cfg(test)]
+pub(crate) fn complete_args(cap: &str, mut args: Value) -> Value {
+    use plugin_toolkit::serde_json::json;
+    let required = match cap {
+        "http.request" => json!({
+            "headers": [], "body": "", "timeout_ms": null, "insecure": false,
+            "max_body_bytes": null, "follow_redirects": true, "connect_timeout_ms": null,
+            "retry": null, "pin_sha256": null,
+        }),
+        "http.stream" => json!({
+            "headers": [], "body": [], "timeout_ms": null, "insecure": false,
+            "follow_redirects": true,
+        }),
+        "ws.open" => json!({
+            "headers": [], "insecure": false, "timeout_ms": null, "max_message_bytes": null,
+        }),
+        "ws.recv" => json!({ "timeout_ms": null }),
+        "ws.close" => json!({ "code": null }),
+        "agents.register" => json!({
+            "agents_json": "", "hooks_json": "", "skills_json": "", "commands_json": "",
+            "prompt_fragments_json": "",
+        }),
+        _ => json!({}),
+    };
+    if let (Some(args), Some(required)) = (args.as_object_mut(), required.as_object()) {
+        for (key, value) in required {
+            args.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    args
+}
+
+#[cfg(test)]
+pub(crate) fn handle_cap_full(cap: &str, args: Value, principal: &str) -> Result<Value> {
+    handle_cap(cap, complete_args(cap, args), principal)
+}
+
+#[cfg(test)]
+pub(crate) fn handle_cap_stream_full(
+    cap: &str,
+    args: Value,
+    principal: &str,
+    on_chunk: &mut dyn FnMut(u64, Value) -> Result<()>,
+) -> Result<()> {
+    handle_cap_stream(cap, complete_args(cap, args), principal, on_chunk)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,28 +599,24 @@ mod tests {
             .mount(&server)
             .await;
         let url = format!("{}/login", server.uri());
-        for body_b64 in [true, false] {
-            let args = json!({
-                "method": "POST",
-                "url": url,
-                "follow_redirects": false,
-                "body_b64": body_b64,
-            });
-            let reply = tokio::task::spawn_blocking(move || handle_cap("http.request", args, "p"))
-                .await
-                .unwrap()
-                .unwrap();
-            let resp: HttpResponse = serde_json::from_value(reply.clone()).unwrap();
-            assert_eq!(resp.status, 302, "b64={body_b64}");
-            let cookies: Vec<&str> = resp
-                .headers
-                .iter()
-                .filter(|(k, _)| k == "set-cookie")
-                .map(|(_, v)| v.as_str())
-                .collect();
-            assert_eq!(cookies, ["a=1", "b=2"], "b64={body_b64}");
-            assert_eq!(reply["body"].is_string(), body_b64);
-        }
+        let args = json!({
+            "method": "POST",
+            "url": url,
+            "follow_redirects": false,
+        });
+        let reply = tokio::task::spawn_blocking(move || handle_cap_full("http.request", args, "p"))
+            .await
+            .unwrap()
+            .unwrap();
+        let resp: HttpResponse = serde_json::from_value(reply).unwrap();
+        assert_eq!(resp.status, 302);
+        let cookies: Vec<&str> = resp
+            .headers
+            .iter()
+            .filter(|(k, _)| k == "set-cookie")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(cookies, ["a=1", "b=2"]);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -615,7 +645,7 @@ mod tests {
             }
             Ok(())
         };
-        handle_cap_stream(
+        handle_cap_stream_full(
             "http.stream",
             json!({"method": "GET", "url": url}),
             "p",
@@ -629,7 +659,7 @@ mod tests {
 
     #[test]
     fn unknown_capability_errors() {
-        let err = handle_cap("bogus.cap", json!({}), "p")
+        let err = handle_cap_full("bogus.cap", json!({}), "p")
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown capability"), "got: {err}");
@@ -637,7 +667,7 @@ mod tests {
 
     #[test]
     fn agents_register_refuses_foreign_provider_name() {
-        let err = handle_cap(
+        let err = handle_cap_full(
             "agents.register",
             json!({"name": "victim-xyz", "hooks_json": "[]"}),
             "attacker-xyz",
@@ -666,7 +696,7 @@ mod tests {
 
     #[test]
     fn agents_register_accepts_own_provider_name() {
-        handle_cap(
+        handle_cap_full(
             "agents.register",
             json!({"name": "self-xyz", "agents_json": r#"[{"name":"self-agent-xyz","body":"b","origin":"spoofed"}]"#}),
             "self-xyz",
@@ -683,7 +713,7 @@ mod tests {
     #[test]
     fn pin_requires_https_url() {
         let req = json!({"method": "GET", "url": "http://h/", "pin_sha256": "ab".repeat(32)});
-        let err = handle_cap("http.request", req, "pin-http")
+        let err = handle_cap_full("http.request", req, "pin-http")
             .unwrap_err()
             .to_string();
         assert!(err.contains("requires an https URL"), "got: {err}");
@@ -693,7 +723,7 @@ mod tests {
     fn http_request_rejects_malformed_payload() {
         // Missing required `url`/`method` fails at deserialization — pure
         // routing/validation, no network.
-        let err = handle_cap("http.request", json!({"method": "GET"}), "p")
+        let err = handle_cap_full("http.request", json!({"method": "GET"}), "p")
             .unwrap_err()
             .to_string();
         assert!(
@@ -706,7 +736,7 @@ mod tests {
     fn malformed_op_payload_errors_before_execution() {
         // A db.op whose payload isn't a valid DbOp fails at deserialization —
         // no db needed, so this is a pure routing/validation check.
-        let err = handle_cap("db.op", json!({"not": "a valid op"}), "p")
+        let err = handle_cap_full("db.op", json!({"not": "a valid op"}), "p")
             .unwrap_err()
             .to_string();
         assert!(err.contains("db.op: bad op payload"), "got: {err}");
@@ -716,7 +746,7 @@ mod tests {
     fn secret_op_refuses_foreign_name() {
         let dir = tempfile::tempdir().unwrap();
         let err = db::with_thread_db_path(&dir.path().join("secret-op.db"), || {
-            handle_cap(
+            handle_cap_full(
                 "secret.op",
                 serde_json::to_value(SecretOp::Get {
                     name: "jellyfin.api_key".into(),
@@ -757,7 +787,7 @@ mod tests {
     fn secret_op_rejects_malformed_payload() {
         // A secret.op whose payload isn't a valid SecretOp fails at
         // deserialization before any secret store is touched — pure routing.
-        let err = handle_cap("secret.op", json!({"not": "a valid op"}), "p")
+        let err = handle_cap_full("secret.op", json!({"not": "a valid op"}), "p")
             .unwrap_err()
             .to_string();
         assert!(err.contains("secret.op: bad op payload"), "got: {err}");
@@ -767,7 +797,7 @@ mod tests {
     fn agents_register_rejects_malformed_payload() {
         // A wrongly-typed field fails at deserialization before anything is
         // registered — pure routing/validation.
-        let err = handle_cap("agents.register", json!({"name": 123}), "p")
+        let err = handle_cap_full("agents.register", json!({"name": 123}), "p")
             .unwrap_err()
             .to_string();
         assert!(err.contains("agents.register: bad payload"), "got: {err}");
@@ -776,7 +806,7 @@ mod tests {
     #[test]
     fn stream_unknown_capability_errors() {
         let mut sink = |_seq: u64, _v: Value| Ok(());
-        let err = handle_cap_stream("bogus.cap", json!({}), "p", &mut sink)
+        let err = handle_cap_stream_full("bogus.cap", json!({}), "p", &mut sink)
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown streaming capability"), "got: {err}");
@@ -819,7 +849,7 @@ mod tests {
     fn http_request_insecure_refused_without_a_marked_endpoint() {
         let db = tempfile::NamedTempFile::new().unwrap();
         let err = db::with_thread_db_path(db.path(), || {
-            handle_cap(
+            handle_cap_full(
                 "http.request",
                 json!({"method": "GET", "url": "https://10.0.0.1/", "insecure": true}),
                 "unmarked",
@@ -835,7 +865,7 @@ mod tests {
         let db = tempfile::NamedTempFile::new().unwrap();
         let mut sink = |_: u64, _: Value| -> Result<()> { Ok(()) };
         let err = db::with_thread_db_path(db.path(), || {
-            handle_cap_stream(
+            handle_cap_stream_full(
                 "http.stream",
                 json!({"method": "GET", "url": "https://10.0.0.1/", "insecure": true}),
                 "unmarked",
@@ -851,7 +881,7 @@ mod tests {
     fn http_request_insecure_does_not_follow_a_redirect() {
         let url = oneshot_http(REDIRECT_TO_UNMARKED);
         let reply = crate::tls_policy::with_marked("redir", &marked_routes(&url), || {
-            handle_cap(
+            handle_cap_full(
                 "http.request",
                 json!({"method": "GET", "url": url, "insecure": true, "follow_redirects": true}),
                 "redir",
@@ -873,7 +903,7 @@ mod tests {
             Ok(())
         };
         crate::tls_policy::with_marked("redir", &marked_routes(&url), || {
-            handle_cap_stream(
+            handle_cap_stream_full(
                 "http.stream",
                 json!({"method": "GET", "url": url, "insecure": true}),
                 "redir",
@@ -888,7 +918,7 @@ mod tests {
     fn http_request_relays_status_headers_and_body() {
         let url =
             oneshot_http(b"HTTP/1.1 201 Created\r\nContent-Length: 5\r\nX-Test: yes\r\n\r\nhello");
-        let reply = handle_cap("http.request", json!({"method": "GET", "url": url}), "p")
+        let reply = handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p")
             .expect("request succeeds");
         let resp: HttpResponse = serde_json::from_value(reply).expect("decode HttpResponse");
         assert_eq!(resp.status, 201);
@@ -903,41 +933,32 @@ mod tests {
     }
 
     #[test]
-    fn http_request_replies_legacy_array_to_old_plugin() {
+    fn http_request_replies_base64() {
         let url = oneshot_http(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
-        let reply = handle_cap("http.request", json!({"method": "GET", "url": url}), "p").unwrap();
-        assert_eq!(reply["body"], json!([104, 105]));
-    }
-
-    #[test]
-    fn http_request_replies_base64_when_plugin_advertises() {
-        let url = oneshot_http(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
-        let reply = handle_cap(
-            "http.request",
-            json!({"method": "GET", "url": url, "body_b64": true}),
-            "p",
-        )
-        .unwrap();
+        let reply =
+            handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p").unwrap();
         assert_eq!(reply["body"], json!("aGk="));
         let resp: HttpResponse = serde_json::from_value(reply).unwrap();
         assert_eq!(resp.body, b"hi");
     }
 
     #[test]
-    fn http_request_accepts_base64_and_legacy_request_body() {
-        for body in [json!("aGk="), json!([104, 105])] {
-            let req: HttpRequest =
-                serde_json::from_value(json!({"method": "POST", "url": "http://x/", "body": body}))
-                    .unwrap();
-            assert_eq!(req.body, b"hi");
-        }
+    fn http_request_refuses_an_array_request_body() {
+        let err = handle_cap_full(
+            "http.request",
+            json!({"method": "POST", "url": "http://x/", "body": [104, 105]}),
+            "p",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("bad request payload"), "{err}");
     }
 
     #[test]
-    fn capabilities_advertise_base64_body() {
-        assert!(CAPABILITIES.contains(&plugin_toolkit::abi::HTTP_BODY_B64));
-        assert!(CAPABILITIES.contains(&plugin_toolkit::abi::HTTP_NO_FOLLOW));
-        assert!(CAPABILITIES.contains(&plugin_toolkit::abi::HTTP_PIN));
+    fn capabilities_offer_everything_a_plugin_requires() {
+        for cap in plugin_toolkit::abi::REQUIRED_CAPABILITIES {
+            assert!(CAPABILITIES.contains(cap), "{cap}");
+        }
     }
 
     #[test]
@@ -945,7 +966,7 @@ mod tests {
         // A 4xx is returned as a normal response, not an Err — a delegating
         // plugin sees the status verbatim.
         let url = oneshot_http(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
-        let reply = handle_cap("http.request", json!({"method": "GET", "url": url}), "p")
+        let reply = handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p")
             .expect("request succeeds even for 4xx");
         let resp: HttpResponse = serde_json::from_value(reply).expect("decode HttpResponse");
         assert_eq!(resp.status, 404);
@@ -960,7 +981,7 @@ mod tests {
     #[test]
     fn http_request_over_default_cap_fails() {
         let url = oneshot_http(oversized_response(9 * 1024 * 1024));
-        let err = handle_cap("http.request", json!({"method": "GET", "url": url}), "p")
+        let err = handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p")
             .unwrap_err()
             .to_string();
         assert!(
@@ -973,7 +994,7 @@ mod tests {
     fn http_request_raised_cap_succeeds() {
         let len = 9 * 1024 * 1024;
         let url = oneshot_http(oversized_response(len));
-        let reply = handle_cap(
+        let reply = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": url, "max_body_bytes": 16 * 1024 * 1024}),
             "p",
@@ -1000,7 +1021,7 @@ mod tests {
             MAX_BODY_CEILING + 1
         );
         let url = oneshot_http(Box::leak(header.into_bytes().into_boxed_slice()));
-        let err = handle_cap(
+        let err = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": url, "max_body_bytes": u64::MAX}),
             "p",
@@ -1091,7 +1112,7 @@ mod tests {
     #[test]
     fn http_request_releases_budget_on_error() {
         for _ in 0..3 {
-            handle_cap(
+            handle_cap_full(
                 "http.request",
                 json!({"method": "GET", "url": "http://127.0.0.1:1/", "max_body_bytes": MAX_BODY_CEILING, "timeout_ms": 2000}),
                 "p",
@@ -1099,7 +1120,7 @@ mod tests {
             .unwrap_err();
         }
         let url = oneshot_http(oversized_response(9 * 1024 * 1024));
-        handle_cap("http.request", json!({"method": "GET", "url": url}), "p").unwrap_err();
+        handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p").unwrap_err();
         let full = BODY_BUDGET_BYTES as usize;
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while body_budget().available_permits() < full && std::time::Instant::now() < deadline {
@@ -1114,7 +1135,7 @@ mod tests {
 
     #[test]
     fn http_request_timeout_carries_its_kind() {
-        handle_cap(
+        handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": "http://127.0.0.1:1/", "retry": false}),
             "p",
@@ -1122,7 +1143,7 @@ mod tests {
         .unwrap_err();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
-        let err = handle_cap(
+        let err = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": url, "timeout_ms": 20, "retry": false}),
             "p",
@@ -1146,7 +1167,7 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let err = handle_cap(
+        let err = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": format!("http://127.0.0.1:{port}/"), "retry": false}),
             "p",
@@ -1165,7 +1186,7 @@ mod tests {
 
     #[test]
     fn http_request_pin_with_insecure_is_rejected() {
-        let err = handle_cap(
+        let err = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": "https://10.0.0.1/", "insecure": true, "pin_sha256": "ab".repeat(32)}),
             "p",
@@ -1177,7 +1198,7 @@ mod tests {
 
     #[test]
     fn http_request_malformed_pin_is_rejected() {
-        let err = handle_cap(
+        let err = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": "https://10.0.0.1/", "pin_sha256": "AB".repeat(32)}),
             "p",
@@ -1194,17 +1215,23 @@ mod tests {
     }
 
     #[test]
-    fn http_request_payload_without_max_body_deserializes() {
-        let req: HttpRequest =
-            serde_json::from_value(json!({"method": "GET", "url": "http://x/"})).expect("decode");
-        assert_eq!(req.max_body_bytes, None);
+    fn http_request_without_a_body_is_rejected() {
+        let mut args = complete_args("http.request", json!({"method": "GET", "url": "http://x/"}));
+        args.as_object_mut().unwrap().remove("body");
+        let err = handle_cap("http.request", args, "p")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("bad request payload") && err.contains("body"),
+            "{err}"
+        );
     }
 
     #[test]
     fn http_request_bad_url_errors() {
         // A syntactically invalid URL fails when the client builds the request,
         // surfacing an "http.request:" prefixed error — no network reached.
-        let err = handle_cap(
+        let err = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": "not a valid url"}),
             "p",
@@ -1217,7 +1244,7 @@ mod tests {
     #[test]
     fn http_request_connection_refused_errors() {
         // Port 1 on loopback refuses; the send fails and the error is surfaced.
-        let err = handle_cap(
+        let err = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": "http://127.0.0.1:1/", "timeout_ms": 2000}),
             "p",
@@ -1243,7 +1270,7 @@ mod tests {
                 }
                 Ok(())
             };
-            handle_cap_stream(
+            handle_cap_stream_full(
                 "http.stream",
                 json!({"method": "GET", "url": url}),
                 "p",
@@ -1264,7 +1291,7 @@ mod tests {
         // stops and that error propagates out of handle_cap_stream.
         let url = oneshot_http(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc");
         let mut sink = |_seq: u64, _v: Value| -> Result<()> { Err(anyhow!("sink boom")) };
-        let err = handle_cap_stream(
+        let err = handle_cap_stream_full(
             "http.stream",
             json!({"method": "GET", "url": url}),
             "p",
@@ -1278,7 +1305,7 @@ mod tests {
     #[test]
     fn http_stream_bad_url_errors() {
         let mut sink = |_seq: u64, _v: Value| -> Result<()> { Ok(()) };
-        let err = handle_cap_stream(
+        let err = handle_cap_stream_full(
             "http.stream",
             json!({"method": "GET", "url": "not a valid url"}),
             "p",
@@ -1298,7 +1325,7 @@ mod tests {
             called = true;
             Ok(())
         };
-        let err = handle_cap_stream("http.stream", json!({"method": "GET"}), "p", &mut sink)
+        let err = handle_cap_stream_full("http.stream", json!({"method": "GET"}), "p", &mut sink)
             .unwrap_err()
             .to_string();
         assert!(

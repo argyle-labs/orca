@@ -92,7 +92,7 @@ pub mod reqwest {
         pub(crate) headers: HeaderMap,
         pub(crate) body: Vec<u8>,
         pub(crate) max_body_bytes: Option<u64>,
-        pub(crate) follow_redirects: Option<bool>,
+        pub(crate) follow_redirects: bool,
         pub(crate) timeout: Option<::std::time::Duration>,
     }
 
@@ -181,7 +181,7 @@ pub mod reqwest {
                 },
                 body: Vec::new(),
                 max_body_bytes: None,
-                follow_redirects: None,
+                follow_redirects: true,
                 timeout: self.timeout,
                 connect_timeout: self.connect_timeout,
                 error: None,
@@ -206,7 +206,6 @@ pub mod reqwest {
                     .map(|d| d.as_millis() as u64),
                 insecure: self.insecure,
                 max_body_bytes: request.max_body_bytes,
-                body_b64: true,
                 follow_redirects: request.follow_redirects,
                 connect_timeout_ms: self.connect_timeout.map(|d| d.as_millis() as u64),
                 retry: None,
@@ -275,7 +274,7 @@ pub mod reqwest {
         headers: HeaderMap,
         body: Vec<u8>,
         max_body_bytes: Option<u64>,
-        follow_redirects: Option<bool>,
+        follow_redirects: bool,
         timeout: Option<::std::time::Duration>,
         connect_timeout: Option<::std::time::Duration>,
         error: Option<String>,
@@ -325,7 +324,7 @@ pub mod reqwest {
             self
         }
         pub fn follow_redirects(mut self, on: bool) -> Self {
-            self.follow_redirects = Some(on);
+            self.follow_redirects = on;
             self
         }
         /// Set a form-urlencoded body (progenitor's `RequestBuilderExt::form`).
@@ -974,11 +973,8 @@ mod tests {
             .follow_redirects(false)
             .build()
             .unwrap();
-        assert_eq!(req.follow_redirects, Some(false));
-        assert_eq!(
-            client.get("http://x/").build().unwrap().follow_redirects,
-            None
-        );
+        assert!(!req.follow_redirects);
+        assert!(client.get("http://x/").build().unwrap().follow_redirects);
     }
 
     #[test]
@@ -1152,7 +1148,7 @@ mod tests {
         crate::capsink::with_cap_sink(
             Box::new(move |_: &str, json: &str| {
                 *sink_seen.lock().unwrap() = json.to_string();
-                Ok(r#"{"status":200,"headers":[],"body":[]}"#.to_string())
+                Ok(r#"{"status":200,"headers":[],"body":""}"#.to_string())
             }),
             send,
         );

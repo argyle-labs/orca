@@ -1,0 +1,21 @@
+{
+  "plugins": ["orca-thin-plugin-fixture"],
+  "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
+  "layers": [
+    ["orca-workspace-hack"],
+    ["orca-verb-shape", "orca-plugin-abi", "orca-plugin-proto", "orca-wol"],
+    ["orca-derive"],
+    ["orca-utils"],
+    ["orca-contract", "orca-graphql", "orca-openapi", "orca-media", "orca-storage", "orca-deploy-target"],
+    ["orca-dispatch", "orca-container-runtime", "orca-acquisition", "orca-service"],
+    ["orca-macro-runtime"],
+    ["orca-db"],
+    ["orca-secrets", "orca-notifications", "orca-hosts", "orca-mcp", "orca-identities", "orca-route"],
+    ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
+    ["orca-agents", "orca-namespace", "orca-files", "orca-config-source", "orca-model", "orca-spec", "orca-containers", "orca-auth", "orca-plugins", "orca-dev", "orca-inventory"],
+    ["orca-conversation", "orca-plugin-loader"],
+    ["orca-system"],
+    ["orca-server"],
+    ["orca-inventory-tests"]
+  ]
+}

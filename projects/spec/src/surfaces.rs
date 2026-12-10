@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 use anyhow::{Context, Result, anyhow, bail};
 use contract::{CallerIdentity, ToolCtx};
 use openapi::surface::{ApiOp, ApiSurface, EndpointBinding, SurfaceKind};
-use plugin_abi::{DbOp, DbRow, DbValue, SecretOp};
+use plugin_abi::{DbOp, DbRow, DbValue, SecretOp, ToolRole};
 use serde::Serialize;
 use serde_json::Value;
 use utils::route::Route;
@@ -327,24 +327,14 @@ fn lookup_in(plugin: &str, surface: Option<&str>, tool: &str) -> Result<(Arc<Api
         .ok_or_else(|| anyhow!("plugin `{plugin}` has no api-surface tool `{tool}`"))
 }
 
-fn canonical_role(role: &str) -> Option<&'static str> {
-    match role {
-        "super-admin" => Some("super-admin"),
-        "admin" => Some("admin"),
-        "user" | "member" => Some("user"),
-        "read" | "read-only" => Some("read"),
-        _ => None,
-    }
-}
-
-pub fn required_role(kind: SurfaceKind, op: &ApiOp) -> &'static str {
-    let declared = canonical_role(&op.policy.role);
+pub fn required_role(kind: SurfaceKind, op: &ApiOp) -> ToolRole {
+    let declared = op.policy.role;
     if kind == SurfaceKind::Openapi && op.method.eq_ignore_ascii_case("GET") {
-        return declared.unwrap_or("admin");
+        return declared;
     }
     match declared {
-        Some("super-admin") => "super-admin",
-        _ => "admin",
+        ToolRole::SuperAdmin => ToolRole::SuperAdmin,
+        _ => ToolRole::Admin,
     }
 }
 
@@ -355,7 +345,7 @@ fn gate(
     dry_run: bool,
     execute_confirmed: bool,
 ) -> Result<()> {
-    let required = required_role(surface.kind, op);
+    let required = required_role(surface.kind, op).as_str();
     let deny = |reason: String| -> Result<()> {
         Err(Forbidden {
             tool: op.tool.clone(),
@@ -424,7 +414,7 @@ pub async fn call(
     let (found, index) = lookup_in(plugin, surface, op)?;
     let target = &found.ops[index];
     let sensitive =
-        found.execute_gated(target) || required_role(found.kind, target) == "super-admin";
+        found.execute_gated(target) || required_role(found.kind, target) == ToolRole::SuperAdmin;
     if sensitive && !inv.reaches.contains(&target.tool) {
         return Err(Forbidden {
             tool: target.tool.clone(),
@@ -755,7 +745,7 @@ mod tests {
             "tool": "p.t",
             "method": method,
             "path": "/",
-            "policy": {"role": role, "data_mutation": data_mutation}
+            "policy": {"role": role, "data_mutation": data_mutation, "execute_gated": false, "local_only": false}
         }))
         .unwrap()
     }
@@ -780,7 +770,7 @@ mod tests {
                         "method": "GET",
                         "path": "/items/{id}",
                         "params": [{"name": "id", "in": "path", "schema": {"type": "integer"}}],
-                        "policy": {"role": "read"}
+                        "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
                     },
                     {
                         "tool": format!("{plugin}.create"),
@@ -790,7 +780,7 @@ mod tests {
                             {"name": "name", "in": "body", "required": true},
                             {"name": "password", "in": "body"}
                         ],
-                        "policy": {"role": "read", "data_mutation": true}
+                        "policy": {"role": "read", "data_mutation": true, "execute_gated": false, "local_only": false}
                     }
                 ]
             })
@@ -829,21 +819,21 @@ mod tests {
     }
 
     #[test]
-    fn floor_forces_admin_on_writes_and_unknown_get_roles() {
+    fn floor_forces_admin_on_writes_and_non_openapi_reads() {
         let k = SurfaceKind::Openapi;
-        assert_eq!(required_role(k, &op("GET", "read", false)), "read");
-        assert_eq!(required_role(k, &op("get", "user", false)), "user");
-        assert_eq!(required_role(k, &op("GET", "any", false)), "admin");
-        assert_eq!(required_role(k, &op("GET", "", false)), "admin");
-        assert_eq!(required_role(k, &op("POST", "read", true)), "admin");
-        assert_eq!(required_role(k, &op("DELETE", "any", true)), "admin");
+        assert_eq!(required_role(k, &op("GET", "read", false)), ToolRole::Read);
+        assert_eq!(
+            required_role(k, &op("get", "admin", false)),
+            ToolRole::Admin
+        );
+        assert_eq!(required_role(k, &op("POST", "read", true)), ToolRole::Admin);
         assert_eq!(
             required_role(k, &op("PUT", "super-admin", true)),
-            "super-admin"
+            ToolRole::SuperAdmin
         );
         assert_eq!(
             required_role(SurfaceKind::Graphql, &op("POST", "read", false)),
-            "admin"
+            ToolRole::Admin
         );
     }
 
@@ -894,7 +884,6 @@ mod tests {
         let sys = Invocation::system();
         assert!(sys.is_system());
         assert!(gate(&s, &op("GET", "read", false), &sys, false, false).is_ok());
-        assert!(gate(&s, &op("GET", "user", false), &sys, false, false).is_err());
         assert!(gate(&s, &op("GET", "admin", false), &sys, false, false).is_err());
         assert!(gate(&s, &op("GET", "super-admin", false), &sys, false, false).is_err());
         let mut gated_read = op("GET", "read", false);
@@ -973,7 +962,7 @@ mod tests {
     async fn args_cannot_grant_local_or_second_factor() {
         let mut s = surface("spoof", "spoof.{endpoint}.token");
         s.ops[0].policy.local_only = true;
-        s.ops[1].policy.role = "super-admin".into();
+        s.ops[1].policy.role = ToolRole::SuperAdmin;
         register("spoof", s).unwrap();
         let root = caller("super-admin", false);
         let remote = Invocation::from_ctx(&ctx(&root, true, false, false)).unwrap();

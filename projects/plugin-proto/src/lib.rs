@@ -32,11 +32,9 @@ use std::io::{self, Read, Write};
 pub mod session;
 pub use session::{Caps, serve};
 
-/// Wire-protocol version. Compatibility is negotiated at the handshake by
-/// MAJOR: a plugin and daemon interoperate iff their protocol majors match.
-/// This replaces the compiled `abi_stable` layout/version gate — a plugin built
-/// against protocol `1.x` connects to any daemon on `1.y`.
-pub const PROTOCOL_VERSION: &str = "1.0";
+/// Wire-protocol version. A plugin and daemon interoperate only when their
+/// versions are identical; both sides refuse any other peer at the handshake.
+pub const PROTOCOL_VERSION: &str = "2.0";
 
 pub const API_SURFACE_FORMAT: &str = "orca.api-surface/v1";
 
@@ -52,45 +50,30 @@ pub const MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
 /// `ToolDef` that already crosses the FFI as a string, so porting is lossless.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolDef {
-    /// Stable UUIDv7 committed in the plugin's source; `None` from a plugin
-    /// that has not adopted tool ids.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    /// Stable UUIDv7 committed in the tool's source.
+    pub id: String,
     pub name: String,
     pub description: String,
     /// JSON Schema (Draft 2020-12) for the tool's args.
     pub input_schema: Value,
     /// JSON Schema for the tool's output.
     pub output_schema: Value,
-    /// Role required to invoke the tool (`any`/`read`/`admin`). `None` from a
-    /// plugin built before roles crossed the wire.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
+    pub role: plugin_abi::ToolRole,
     /// Whether the tool executes by default and plans under `dryRun: true`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execute_gated: Option<bool>,
-    /// Declared risk (`low`/`medium`/`high`); `None` from a plugin built before
-    /// the manifest carried it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub risk: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub execute_gated: bool,
+    /// Declared risk (`low`/`medium`/`high`).
+    pub risk: String,
     pub dry_run_aware: bool,
     /// Whether the tool writes to an external managed system, which a
     /// `can_mutate` identity may invoke despite an `admin` role.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data_mutation: Option<bool>,
+    pub data_mutation: bool,
     /// Whether the tool is refused over `mesh/exec`, so a paired peer cannot
     /// run it on this host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_only: Option<bool>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_only: bool,
     pub reaches: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_callable: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_admin: Option<bool>,
+    pub tool_callable: bool,
+    pub remote_admin: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -127,19 +110,23 @@ pub struct ApiCall {
     pub surface: Option<String>,
     pub op: String,
     pub endpoint: String,
-    #[serde(default = "empty_args")]
     pub args: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolCall {
     pub tool: String,
-    #[serde(default = "empty_args")]
     pub args: Value,
 }
 
-fn empty_args() -> Value {
-    Value::Object(serde_json::Map::new())
+/// Reads an `Option` field whose key must be present, `null` for none; serde
+/// otherwise treats a missing `Option` key as `None`.
+fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d)
 }
 
 /// The identity an [`Frame::Invoke`] acts for, resolved by the daemon from the
@@ -150,7 +137,6 @@ pub struct VerifiedCaller {
     pub user_id: String,
     pub username: String,
     pub role: String,
-    #[serde(default)]
     pub can_mutate: bool,
 }
 
@@ -166,7 +152,6 @@ pub enum Frame {
         plugin: String,
         /// Plugin's own semantic version.
         version: String,
-        #[serde(default)]
         manifest: Vec<ToolDef>,
         /// The plugin's domain backends (topology / unit / host_facts / …),
         /// each element the **verbatim** backend-def JSON the daemon parses into
@@ -174,34 +159,27 @@ pub enum Frame {
         /// so every field of the daemon's richer shape (kind / runtime /
         /// endpoint / capabilities / …) survives the wire losslessly, exactly as
         /// it already does across the cdylib FFI as a JSON string.
-        #[serde(default)]
         backends: Vec<Value>,
         /// Declared SQL schema, verbatim (applied by the daemon). `null` = none.
-        #[serde(default, skip_serializing_if = "Value::is_null")]
         schema: Value,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         api_surfaces: Vec<ApiSurfaceRef>,
-        /// Count of `#[orca_tool]`s linked into the plugin binary. Absent from
-        /// plugins built before it existed, so the daemon skips the check then.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        inventory_count: Option<usize>,
+        /// Count of `#[orca_tool]`s linked into the plugin binary; the daemon
+        /// refuses a plugin whose manifest length differs.
+        inventory_count: usize,
     },
     /// orca → plugin, accepts the handshake. Lists capabilities the daemon offers.
     Welcome {
         protocol: String,
-        #[serde(default)]
         capabilities: Vec<String>,
     },
     /// orca → plugin: invoke a tool. `id` is the daemon's request id. `caller`
-    /// is absent when the request carried no verified identity; omitted on the
-    /// wire then, so older plugins see the frame unchanged.
+    /// is `None` when the request carried no verified identity.
     Invoke {
         id: u64,
         tool: String,
         args: Value,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present")]
         caller: Option<VerifiedCaller>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         call_chain: Vec<String>,
     },
     /// plugin → orca: result of an [`Frame::Invoke`] with the matching `id`.
@@ -210,45 +188,41 @@ pub enum Frame {
         ok: bool,
         /// The tool output when `ok`; when not `ok`, optionally the structured
         /// `OrcaError` (kind, code, remediation) behind `error`.
-        #[serde(default, skip_serializing_if = "Value::is_null")]
         value: Value,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present")]
         error: Option<String>,
         /// The failure's `contract::ErrorKind` (snake_case) when the plugin knows
-        /// it, so the host can answer e.g. a 400 instead of a 500. Absent from
-        /// older plugins; an unrecognized kind is treated as absent.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// it, so the host can answer e.g. a 400 instead of a 500. An
+        /// unrecognized kind is treated as `None`.
+        #[serde(deserialize_with = "present")]
         error_kind: Option<String>,
     },
     /// plugin → orca: call a host capability. `id` is the plugin's request id;
-    /// `invoke` is the id of the [`Frame::Invoke`] the call serves, absent from
-    /// older plugins.
+    /// `invoke` is the id of the [`Frame::Invoke`] the call serves, `None`
+    /// outside any invoke.
     Cap {
         id: u64,
         cap: String,
         args: Value,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present")]
         invoke: Option<u64>,
     },
     /// orca → plugin: result of a [`Frame::Cap`] with the matching `id`.
     CapResult {
         id: u64,
         ok: bool,
-        #[serde(default, skip_serializing_if = "Value::is_null")]
         value: Value,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present")]
         error: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present")]
         error_kind: Option<String>,
     },
     /// orca → plugin: one chunk of a STREAMING capability's result, correlated
     /// to the plugin's [`Frame::Cap`] by `id`. A streaming capability answers a
     /// `Cap` with zero or more `CapStreamChunk` frames (each carrying an opaque
     /// `data` payload — an HTTP body slice, an SSE event, a log line) followed by
-    /// exactly one [`Frame::CapStreamEnd`]. This is purely additive: a plugin
-    /// that only ever makes one-shot capability calls never sees these frames,
-    /// and the daemon only emits them for a capability the plugin opted into by
-    /// name (e.g. `http.stream`). `seq` is a monotonic per-stream index so the
+    /// exactly one [`Frame::CapStreamEnd`]. The daemon only emits them for a
+    /// streaming capability (e.g. `http.stream`). `seq` is a monotonic per-stream index so the
     /// plugin can detect a gap; the first chunk is `seq == 0`.
     CapStreamChunk {
         id: u64,
@@ -262,7 +236,7 @@ pub enum Frame {
     CapStreamEnd {
         id: u64,
         ok: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present")]
         error: Option<String>,
     },
     SurfaceGet {
@@ -272,16 +246,14 @@ pub enum Frame {
     Surface {
         id: u64,
         ok: bool,
-        #[serde(default, skip_serializing_if = "String::is_empty")]
         body: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present")]
         error: Option<String>,
     },
     /// plugin → orca: structured log line (fire-and-forget, no `id`).
     Log {
         level: String,
         msg: String,
-        #[serde(default, skip_serializing_if = "Value::is_null")]
         fields: Value,
     },
     /// orca → plugin: begin graceful shutdown.
@@ -289,8 +261,7 @@ pub enum Frame {
 }
 
 /// `msg` of the [`Frame::Log`] a plugin sends while a tool runs, so the host's
-/// idle timeout only fires on a silent plugin. A trace-level `Log` keeps it
-/// harmless to hosts that predate it.
+/// idle timeout only fires on a silent plugin.
 pub const HEARTBEAT_MSG: &str = "orca.heartbeat";
 
 impl Frame {
@@ -303,20 +274,28 @@ impl Frame {
     }
 }
 
-/// Whether two protocol version strings interoperate — MAJOR must match.
-/// Missing/malformed versions are treated as incompatible (fail closed).
-pub fn protocol_compatible(a: &str, b: &str) -> bool {
-    fn major(v: &str) -> Option<u64> {
-        v.split('.').next()?.trim().parse().ok()
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("incompatible protocol: peer speaks {peer}, this side speaks {ours}")]
+pub struct IncompatibleProtocol {
+    pub peer: String,
+    pub ours: String,
+}
+
+/// Refuses a peer whose protocol version is not exactly [`PROTOCOL_VERSION`].
+pub fn check_protocol(peer: &str) -> Result<(), IncompatibleProtocol> {
+    if peer == PROTOCOL_VERSION {
+        return Ok(());
     }
-    match (major(a), major(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => false,
-    }
+    Err(IncompatibleProtocol {
+        peer: peer.to_string(),
+        ours: PROTOCOL_VERSION.to_string(),
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
+    #[error(transparent)]
+    Incompatible(#[from] IncompatibleProtocol),
     #[error("io: {0}")]
     Io(#[from] io::Error),
     #[error("frame exceeds MAX_FRAME_BYTES ({len} > {max})")]
@@ -393,39 +372,49 @@ mod tests {
         assert_eq!(&got, f);
     }
 
+    fn tool_def() -> ToolDef {
+        ToolDef {
+            id: "019a5c1e-7b3a-7c4d-8e2f-0123456789ab".into(),
+            name: "proxmox.get_facts".into(),
+            description: "host facts".into(),
+            input_schema: json!({"type": "object"}),
+            output_schema: json!({"type": "object"}),
+            role: plugin_abi::ToolRole::Admin,
+            execute_gated: true,
+            risk: "medium".into(),
+            dry_run_aware: false,
+            data_mutation: true,
+            local_only: true,
+            reaches: vec!["proxmox.vm_stop".into()],
+            tool_calls: Vec::new(),
+            tool_callable: false,
+            remote_admin: false,
+        }
+    }
+
     #[test]
-    fn tool_def_without_id_parses_and_omits_id_when_serialized() {
-        let old = json!({
-            "name": "x.y", "description": "", "input_schema": {}, "output_schema": {}
-        });
-        let def: ToolDef = serde_json::from_value(old).unwrap();
-        assert_eq!(def.id, None);
-        assert!(serde_json::to_value(&def).unwrap().get("id").is_none());
+    fn tool_def_without_id_is_refused() {
+        let mut body = serde_json::to_value(tool_def()).unwrap();
+        body.as_object_mut().unwrap().remove("id");
+        let err = serde_json::from_value::<ToolDef>(body).unwrap_err();
+        assert!(err.to_string().contains("id"), "{err}");
+    }
+
+    #[test]
+    fn tool_def_without_role_is_refused() {
+        let mut body = serde_json::to_value(tool_def()).unwrap();
+        body.as_object_mut().unwrap().remove("role");
+        let err = serde_json::from_value::<ToolDef>(body).unwrap_err();
+        assert!(err.to_string().contains("role"), "{err}");
     }
 
     #[test]
     fn frames_roundtrip() {
         roundtrip(&Frame::Hello {
-            protocol: "1.0".into(),
+            protocol: PROTOCOL_VERSION.into(),
             plugin: "proxmox".into(),
             version: "0.1.1-rc.3".into(),
-            manifest: vec![ToolDef {
-                id: Some("019a5c1e-7b3a-7c4d-8e2f-0123456789ab".into()),
-                name: "proxmox.get_facts".into(),
-                description: "host facts".into(),
-                input_schema: json!({"type": "object"}),
-                output_schema: json!({"type": "object"}),
-                role: Some("admin".into()),
-                execute_gated: Some(true),
-                risk: None,
-                dry_run_aware: false,
-                data_mutation: Some(true),
-                local_only: Some(true),
-                reaches: vec!["proxmox.vm_stop".into()],
-                tool_calls: Vec::new(),
-                tool_callable: None,
-                remote_admin: None,
-            }],
+            manifest: vec![tool_def()],
             backends: vec![json!({
                 "domain": "host_facts",
                 "name": "proxmox",
@@ -440,7 +429,7 @@ mod tests {
                 sha256: "ab".repeat(32),
                 format: "orca.api-surface/v1".into(),
             }],
-            inventory_count: Some(3),
+            inventory_count: 3,
         });
         roundtrip(&Frame::SurfaceGet {
             id: 7,
@@ -509,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn invoke_without_caller_omits_the_field() {
+    fn invoke_without_caller_sends_null() {
         let body = serde_json::to_value(Frame::Invoke {
             id: 1,
             tool: "t.x".into(),
@@ -518,117 +507,82 @@ mod tests {
             call_chain: Vec::new(),
         })
         .unwrap();
-        assert!(body.get("caller").is_none(), "{body}");
+        assert_eq!(body["caller"], Value::Null, "{body}");
+        assert_eq!(body["call_chain"], json!([]), "{body}");
     }
 
     #[test]
-    fn old_invoke_frame_decodes_with_no_caller() {
-        let old = br#"{"kind":"invoke","id":9,"tool":"t.x","args":{"a":1}}"#;
-        let f: Frame = serde_json::from_slice(old).unwrap();
-        assert_eq!(
-            f,
-            Frame::Invoke {
-                id: 9,
-                tool: "t.x".into(),
-                args: json!({"a": 1}),
-                caller: None,
-                call_chain: Vec::new(),
-            }
-        );
-    }
-
-    /// An older plugin's decoder knows only `{id, tool, args}`; the extra
-    /// `caller` key must not break it.
-    #[test]
-    fn invoke_with_caller_decodes_in_an_old_shape() {
-        #[derive(Deserialize)]
-        #[serde(tag = "kind", rename_all = "snake_case")]
-        enum OldFrame {
-            Invoke { id: u64, tool: String, args: Value },
-        }
-        let bytes = serde_json::to_vec(&Frame::Invoke {
-            id: 2,
-            tool: "t.x".into(),
-            args: json!({}),
-            caller: Some(VerifiedCaller {
-                user_id: "u1".into(),
-                username: "alice".into(),
-                role: "member".into(),
-                can_mutate: false,
-            }),
-            call_chain: Vec::new(),
-        })
-        .unwrap();
-        let OldFrame::Invoke { id, tool, args } = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!((id, tool.as_str(), args), (2, "t.x", json!({})));
+    fn invoke_missing_caller_key_is_refused() {
+        let frame = br#"{"kind":"invoke","id":9,"tool":"t.x","args":{},"call_chain":[]}"#;
+        let err = serde_json::from_slice::<Frame>(frame).unwrap_err();
+        assert!(err.to_string().contains("caller"), "{err}");
     }
 
     #[test]
-    fn old_hello_decodes_with_no_api_surfaces() {
-        let old = br#"{"kind":"hello","protocol":"1.0","plugin":"p","version":"1","manifest":[],"backends":[]}"#;
-        let Frame::Hello { api_surfaces, .. } = serde_json::from_slice(old).unwrap() else {
-            panic!("not a hello")
-        };
-        assert!(api_surfaces.is_empty());
-    }
-
-    #[test]
-    fn hello_without_api_surfaces_omits_the_field() {
+    fn hello_sends_empty_lists_and_null_schema() {
         let body = serde_json::to_value(Frame::Hello {
-            protocol: "1.0".into(),
+            protocol: PROTOCOL_VERSION.into(),
             plugin: "p".into(),
             version: "1".into(),
             manifest: vec![],
             backends: vec![],
             schema: Value::Null,
             api_surfaces: vec![],
-            inventory_count: None,
+            inventory_count: 0,
         })
         .unwrap();
-        assert!(body.get("api_surfaces").is_none(), "{body}");
+        assert_eq!(body["api_surfaces"], json!([]), "{body}");
+        assert_eq!(body["backends"], json!([]), "{body}");
+        assert_eq!(body["schema"], Value::Null, "{body}");
     }
 
     #[test]
-    fn hello_with_api_surfaces_decodes_in_an_old_shape() {
-        #[derive(Deserialize)]
-        #[serde(tag = "kind", rename_all = "snake_case")]
-        enum OldFrame {
-            Hello {
-                plugin: String,
-                manifest: Vec<ToolDef>,
-            },
-        }
-        let bytes = serde_json::to_vec(&Frame::Hello {
-            protocol: "1.0".into(),
+    fn hello_missing_schema_is_refused() {
+        let frame = br#"{"kind":"hello","protocol":"2.0","plugin":"p","version":"1","manifest":[],"backends":[],"api_surfaces":[],"inventory_count":0}"#;
+        let err = serde_json::from_slice::<Frame>(frame).unwrap_err();
+        assert!(err.to_string().contains("schema"), "{err}");
+    }
+
+    #[test]
+    fn hello_with_an_unknown_tool_role_is_refused() {
+        let mut tool = serde_json::to_value(tool_def()).unwrap();
+        tool["role"] = json!("user");
+        let mut hello = serde_json::to_value(Frame::Hello {
+            protocol: PROTOCOL_VERSION.into(),
             plugin: "p".into(),
             version: "1".into(),
             manifest: vec![],
             backends: vec![],
             schema: Value::Null,
-            api_surfaces: vec![ApiSurfaceRef {
-                name: "s".into(),
-                sha256: "00".into(),
-                format: "f".into(),
-            }],
-            inventory_count: None,
+            api_surfaces: vec![],
+            inventory_count: 1,
         })
         .unwrap();
-        let OldFrame::Hello { plugin, manifest } = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!((plugin.as_str(), manifest.len()), ("p", 0));
+        hello["manifest"] = json!([tool]);
+        let err = serde_json::from_value::<Frame>(hello).unwrap_err();
+        assert!(err.to_string().contains("unknown variant `user`"), "{err}");
     }
 
     #[test]
-    fn old_tool_def_decodes_with_no_role() {
-        let old = br#"{"name":"t.x","description":"d","input_schema":{},"output_schema":{}}"#;
-        let d: ToolDef = serde_json::from_slice(old).unwrap();
-        assert_eq!(
-            (d.role, d.execute_gated, d.data_mutation),
-            (None, None, None)
-        );
-        assert_eq!(d.risk, None);
-        let with_risk = br#"{"name":"t.x","description":"d","input_schema":{},"output_schema":{},"risk":"high"}"#;
-        let d: ToolDef = serde_json::from_slice(with_risk).unwrap();
-        assert_eq!(d.risk.as_deref(), Some("high"));
+    fn hello_with_a_tool_missing_a_policy_field_is_refused() {
+        for field in ["execute_gated", "data_mutation"] {
+            let mut tool = serde_json::to_value(tool_def()).unwrap();
+            tool.as_object_mut().unwrap().remove(field);
+            let mut hello = serde_json::to_value(Frame::Hello {
+                protocol: PROTOCOL_VERSION.into(),
+                plugin: "p".into(),
+                version: "1".into(),
+                manifest: vec![],
+                backends: vec![],
+                schema: Value::Null,
+                api_surfaces: vec![],
+                inventory_count: 1,
+            })
+            .unwrap();
+            hello["manifest"] = json!([tool]);
+            let err = serde_json::from_value::<Frame>(hello).unwrap_err();
+            assert!(err.to_string().contains(field), "{field}: {err}");
+        }
     }
 
     #[test]
@@ -649,10 +603,21 @@ mod tests {
     }
 
     #[test]
-    fn protocol_compat_by_major() {
-        assert!(protocol_compatible("1.0", "1.7"));
-        assert!(protocol_compatible("1.0", "1.0"));
-        assert!(!protocol_compatible("1.0", "2.0"));
-        assert!(!protocol_compatible("1.0", "garbage"));
+    fn protocol_requires_an_exact_match() {
+        check_protocol(PROTOCOL_VERSION).unwrap();
+        for peer in ["1.0", "2.1", "3.0", "garbage", ""] {
+            let err = check_protocol(peer).unwrap_err();
+            assert_eq!(
+                err,
+                IncompatibleProtocol {
+                    peer: peer.into(),
+                    ours: PROTOCOL_VERSION.into(),
+                }
+            );
+        }
+        assert_eq!(
+            check_protocol("1.0").unwrap_err().to_string(),
+            format!("incompatible protocol: peer speaks 1.0, this side speaks {PROTOCOL_VERSION}")
+        );
     }
 }

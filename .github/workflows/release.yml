@@ -196,3 +196,26 @@ jobs:
         with:
           tag: ${{ env.TAG }}
           registry-token: ${{ secrets.CI_REGISTRY_TOKEN }}
+
+  eslint-config:
+    needs: publish
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Publish @argyle-labs/eslint-config
+        working-directory: projects/eslint-config
+        shell: bash
+        env:
+          NPM_TOKEN: ${{ secrets.CI_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          npm version --no-git-tag-version "${TAG#v}"
+          npm config set //gitea.scottkey.me/api/packages/argyle-labs/npm/:_authToken "$NPM_TOKEN"
+          npm publish --tag "$(case "$TAG" in *-*) echo next ;; *) echo latest ;; esac)"

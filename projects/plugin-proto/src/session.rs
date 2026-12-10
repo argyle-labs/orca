@@ -17,7 +17,7 @@
 
 use serde_json::Value;
 
-use crate::{Frame, PROTOCOL_VERSION, ProtoError, protocol_compatible, read_frame, write_frame};
+use crate::{Frame, ProtoError, check_protocol, read_frame, write_frame};
 
 /// Capability channel handed to the invoke handler: lets a tool call back into
 /// orca for a host capability (`http.request`, `db.op`, `secret.get`, …) as a
@@ -145,7 +145,7 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
 /// Drive the plugin session to completion over `stream`.
 ///
 /// 1. sends `hello` (must be [`Frame::Hello`]),
-/// 2. awaits [`Frame::Welcome`] and checks protocol major compatibility,
+/// 2. awaits [`Frame::Welcome`] and requires its exact protocol version,
 /// 3. loops: on [`Frame::Invoke`] runs `handler(tool, args, caps)` and replies
 ///    with [`Frame::Result`]; on [`Frame::Shutdown`] returns cleanly; on a
 ///    clean EOF returns cleanly.
@@ -164,13 +164,7 @@ where
     write_frame(&mut stream, &hello)?;
 
     match read_frame(&mut stream)? {
-        Some(Frame::Welcome { protocol, .. }) => {
-            if !protocol_compatible(&protocol, PROTOCOL_VERSION) {
-                return Err(ProtoError::Handshake(format!(
-                    "daemon protocol {protocol} incompatible with plugin {PROTOCOL_VERSION}"
-                )));
-            }
-        }
+        Some(Frame::Welcome { protocol, .. }) => check_protocol(&protocol)?,
         Some(other) => {
             return Err(ProtoError::Handshake(format!(
                 "expected Welcome, got {}",
@@ -249,6 +243,7 @@ fn frame_kind(f: &Frame) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PROTOCOL_VERSION;
     use serde_json::json;
     use std::io::Cursor;
     use std::os::unix::net::UnixStream;
@@ -263,17 +258,17 @@ mod tests {
             backends: vec![],
             schema: Value::Null,
             api_surfaces: Vec::new(),
-            inventory_count: None,
+            inventory_count: 0,
         }
     }
 
     #[test]
     fn handshake_rejects_incompatible_welcome() {
-        // Preload a Welcome with an incompatible major on the read side.
+        // Preload a Welcome with a different protocol on the read side.
         let mut buf = Vec::new();
         buf.extend(crate::encode(&hello()).unwrap()); // (ignored on read side)
         let welcome = crate::encode(&Frame::Welcome {
-            protocol: "2.0".into(),
+            protocol: "1.0".into(),
             capabilities: vec![],
         })
         .unwrap();
@@ -299,7 +294,7 @@ mod tests {
             read: Cursor::new(welcome),
         };
         let err = serve(mock, hello(), |_, _, _| Ok(Value::Null)).unwrap_err();
-        assert!(matches!(err, ProtoError::Handshake(_)));
+        assert!(matches!(err, ProtoError::Incompatible(_)), "{err}");
     }
 
     #[test]
@@ -311,7 +306,7 @@ mod tests {
         write_frame(
             &mut orca,
             &Frame::Welcome {
-                protocol: "1.0".into(),
+                protocol: PROTOCOL_VERSION.into(),
                 capabilities: vec![],
             },
         )
@@ -365,7 +360,7 @@ mod tests {
         write_frame(
             &mut orca,
             &Frame::Welcome {
-                protocol: "1.0".into(),
+                protocol: PROTOCOL_VERSION.into(),
                 capabilities: vec!["http.request".into()],
             },
         )

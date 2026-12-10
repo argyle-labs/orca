@@ -382,24 +382,20 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             dispatch::tool_roles::install([("tcall2.root", "super-admin")]);
-            let policy = |name: &str, role: &str, callable: bool| {
+            use dispatch::tool_roles::ToolRole;
+            let policy = |name: &str, role: ToolRole, callable: bool| {
                 (
                     name.to_string(),
-                    dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                        name,
-                        Some(role),
-                        Some(true),
-                        Some(true),
-                    )
-                    .tool_callable(Some(callable)),
+                    dispatch::tool_roles::PluginToolPolicy::from_manifest(role, true, true)
+                        .tool_callable(callable),
                 )
             };
             dispatch::tool_roles::install_plugin_tools([
-                policy("tcall.detail", "read", true),
-                policy("tcall.update", "admin", true),
-                policy("tcall.plain", "admin", false),
-                policy("tcall2.root", "admin", true),
-                policy("secrets.detail", "admin", false),
+                policy("tcall.detail", ToolRole::Read, true),
+                policy("tcall.update", ToolRole::Admin, true),
+                policy("tcall.plain", ToolRole::Admin, false),
+                policy("tcall2.root", ToolRole::Admin, true),
+                policy("secrets.detail", ToolRole::Admin, false),
             ]);
         });
     }
@@ -446,23 +442,21 @@ mod tests {
             (
                 "service.create".to_string(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    "service.create",
-                    Some("admin"),
-                    None,
-                    None,
+                    dispatch::tool_roles::ToolRole::Admin,
+                    false,
+                    false,
                 )
-                .tool_callable(Some(true)),
+                .tool_callable(true),
             ),
             (
                 "tcall.safe".to_string(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    "tcall.safe",
-                    Some("read"),
-                    Some(false),
-                    Some(false),
+                    dispatch::tool_roles::ToolRole::Read,
+                    false,
+                    false,
                 )
-                .tool_callable(Some(true))
-                .remote_admin(Some(true)),
+                .tool_callable(true)
+                .remote_admin(true),
             ),
         ]);
         let err = refusal!(prepare(

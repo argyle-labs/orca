@@ -89,17 +89,11 @@ pub struct LxcExecResult {
     pub stderr: String,
     /// Set when the op was refused or could not run; empty on a clean run.
     pub error: String,
-    #[serde(default)]
     pub stdout_b64: String,
-    #[serde(default)]
     pub stderr_b64: String,
-    #[serde(default)]
     pub stdout_len: usize,
-    #[serde(default)]
     pub stderr_len: usize,
-    #[serde(default)]
     pub stdout_truncated: bool,
-    #[serde(default)]
     pub stderr_truncated: bool,
 }
 

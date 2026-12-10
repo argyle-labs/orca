@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ::openapi::surface::{
     ApiOp, ApiSurface, Base, FORMAT, OpBody, OpOutput, Param, ParamIn, Policy, ResponseKind,
-    SurfaceKind,
+    SurfaceKind, ToolRole,
 };
 pub use ::openapi::surface::{
     Auth as SurfaceAuth, AuthScheme, EndpointBinding, EndpointFields, ResponseRules,
@@ -280,7 +280,11 @@ fn classify_gets(
             ));
         }
         op.policy = Policy {
-            role: if allowed { "read" } else { "admin" }.to_string(),
+            role: if allowed {
+                ToolRole::Read
+            } else {
+                ToolRole::Admin
+            },
             execute_gated: gated,
             data_mutation: false,
             local_only: false,
@@ -624,13 +628,13 @@ mod tests {
     fn policies_follow_markers_and_verb_shape() {
         let t = table(None);
         let create = &t.find("pve.create_vm").unwrap().policy;
-        assert_eq!(create.role, "admin");
+        assert_eq!(create.role, ToolRole::Admin);
         assert!(create.execute_gated && create.data_mutation);
         let list = &t.find("pve.list_v_ms").unwrap().policy;
-        assert_eq!(list.role, "admin");
+        assert_eq!(list.role, ToolRole::Admin);
         assert!(list.execute_gated && !list.data_mutation);
         let get = &t.find("pve.get").unwrap().policy;
-        assert_eq!(get.role, "read");
+        assert_eq!(get.role, ToolRole::Read);
         assert!(!get.execute_gated);
         assert!(t.find("pve.secrets").unwrap().internal);
     }

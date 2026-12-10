@@ -326,8 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn an_advertised_core_runs_apply_over_the_cap() {
-        crate::capsink::set_core_privileged(&[crate::abi::PRIVILEGED_APPLY.to_string()]);
+    fn apply_runs_over_the_cap() {
         let out = crate::capsink::with_cap_sink(
             Box::new(|cap: &str, json: &str| {
                 assert_eq!(cap, crate::abi::PRIVILEGED_APPLY);
@@ -336,7 +335,6 @@ mod tests {
             }),
             || crate::reactor::block_on(apply::<()>("unraid", "ping", None)),
         );
-        crate::capsink::set_core_privileged(&[]);
         assert_eq!(out.unwrap(), "pong");
     }
 

@@ -1,0 +1,6 @@
+layer orca-agents -> orca-namespace
+layer orca-auth -> orca-files
+layer orca-dev -> orca-files
+layer orca-inventory -> orca-system
+layer orca-model -> orca-files
+layer orca-plugins -> orca-files

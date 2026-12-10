@@ -16,6 +16,7 @@ name = "inventory_tests"
 path = "src/lib.rs"
 
 [dependencies]
+serde         = { workspace = true }
 serde_json    = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
