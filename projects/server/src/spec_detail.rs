@@ -8,48 +8,48 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct SpecDetailReport {
-    /// Orca's own OpenAPI JSON document, pretty-printed.
+    #[schemars(description = "Orca's own OpenAPI JSON document, pretty-printed.")]
     pub spec: String,
 }
 
-/// Which spec surface `spec.detail` reports. `openapi` (default) dumps orca's
-/// own OpenAPI JSON; `graphql` parses a registered `<repo>.graphql` SDL.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+#[orca(
+    description = "Which spec surface `spec.detail` reports. `openapi` (default) dumps orca's own OpenAPI JSON; `graphql` parses a registered `<repo>.graphql` SDL."
+)]
 pub enum SpecDetailFormat {
     #[default]
     Openapi,
     Graphql,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SpecDetailArgs {
-    /// Which spec surface to report. Defaults to `openapi`.
     #[arg(long, value_enum, default_value = "openapi")]
     #[serde(default)]
+    #[orca(description = "Which spec surface to report. Defaults to `openapi`.")]
     pub format: SpecDetailFormat,
-    /// `format=graphql`: the repo whose `<repo>.graphql` schema to parse.
     #[arg(long)]
     #[serde(default)]
+    #[orca(description = "`format=graphql`: the repo whose `<repo>.graphql` schema to parse.")]
     pub repo: Option<String>,
 }
 
-/// `spec.detail` payload — one variant per `format`.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(description = "`spec.detail` payload — one variant per `format`.")]
 pub enum SpecDetailOutput {
     Openapi(SpecDetailReport),
     Graphql(spec::GraphQlInfoData),
 }
 
-/// Detail for a spec surface. `format=openapi` (default) dumps orca's own OpenAPI
-/// JSON document (used by build pipelines that don't want to spin up the HTTP
-/// server); `format=graphql` parses a registered `<repo>.graphql` SDL into a
-/// structured types/queries/mutations view.
-#[orca_tool(domain = "spec", verb = "detail")]
+#[orca_tool(
+    domain = "spec",
+    verb = "detail",
+    description = "Detail for a spec surface. `format=openapi` (default) dumps orca's own OpenAPI JSON document (used by build pipelines that don't want to spin up the HTTP server); `format=graphql` parses a registered `<repo>.graphql` SDL into a structured types/queries/mutations view."
+)]
 async fn spec_detail(
     args: SpecDetailArgs,
     _ctx: &contract::ToolCtx,

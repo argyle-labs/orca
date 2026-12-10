@@ -1021,39 +1021,31 @@ fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
 #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FleetUpdateStatusOutput {
-    /// The roll itself, exactly as the run record has it.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The roll itself, exactly as the run record has it.")]
     pub run: Option<crate::fleet::FleetUpdateOutput>,
-    /// Absolute path of the record this came from.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Absolute path of the record this came from.")]
     pub run_record: Option<String>,
-    /// Seconds since the record was last written. A roll updates it after every
-    /// host, so a small age means one is probably still running and a large one
-    /// means this is the last completed roll. Stated as an age rather than
-    /// "running: true/false" because a controller killed mid-roll leaves a
-    /// record that nothing will ever finish, and claiming it is live would be a
-    /// guess.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Seconds since the record was last written. A roll updates it after every host, so a small age means one is probably still running and a large one means this is the last completed roll. Stated as an age rather than \"running: true/false\" because a controller killed mid-roll leaves a record that nothing will ever finish, and claiming it is live would be a guess."
+    )]
     pub record_age_secs: Option<u64>,
-    /// Why there is nothing to report, when there is nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why there is nothing to report, when there is nothing.")]
     pub note: Option<String>,
 }
 
-#[derive(clap::Args, serde::Serialize, serde::Deserialize, schemars::JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FleetUpdateStatusArgs {}
 
-/// Report the outcome of the most recent fleet roll on this host.
-///
-/// A fleet roll takes longer than an MCP client's idle timeout, so the client
-/// aborts and the operator is left genuinely unsure what applied — the call
-/// reported failure while having done real, partial work (#626). The roll
-/// already writes a run record after EVERY host; nothing could read it back, so
-/// recovering the outcome meant SSH and a JSON file by hand.
-///
-/// Read-only: it reports what a roll recorded, and never starts or resumes one.
-#[orca_tool(domain = "system", verb = "update.status")]
+#[orca_tool(
+    domain = "system",
+    verb = "update.status",
+    description = "Report the outcome of the most recent fleet roll on this host.\n\nA fleet roll takes longer than an MCP client's idle timeout, so the client aborts and the operator is left genuinely unsure what applied — the call reported failure while having done real, partial work (#626). The roll already writes a run record after EVERY host; nothing could read it back, so recovering the outcome meant SSH and a JSON file by hand.\n\nRead-only: it reports what a roll recorded, and never starts or resumes one."
+)]
 async fn fleet_update_status(
     _args: FleetUpdateStatusArgs,
     _ctx: &contract::ToolCtx,

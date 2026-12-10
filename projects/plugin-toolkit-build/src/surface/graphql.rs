@@ -479,13 +479,13 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
     let marker_path = format!("{qualifier}::{marker}");
 
     let mut fields = format!(
-        "    /// Registered endpoint name (from `{plugin_name}.list`); used when no explicit `from`.\n    \
+        "    #[schemars(description = \"Registered endpoint name (from `{plugin_name}.list`); used when no explicit `from`.\")]\n    \
          pub endpoint: Option<String>,\n    \
-         /// Explicit base-URL override (wins over `endpoint`); pair with `api_key`.\n    \
+         #[schemars(description = \"Explicit base-URL override (wins over `endpoint`); pair with `api_key`.\")]\n    \
          pub from: Option<String>,\n    \
-         /// Explicit API key for the `from` override.\n    \
+         #[schemars(description = \"Explicit API key for the `from` override.\")]\n    \
          pub api_key: Option<String>,\n    \
-         /// Accept self-signed TLS for the `from` override.\n    \
+         #[schemars(description = \"Accept self-signed TLS for the `from` override.\")]\n    \
          pub insecure: Option<bool>,\n"
     );
     for (name, ty) in var_fields {
@@ -515,6 +515,7 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
         ""
     };
     let kind = if *is_mutation { "mutation" } else { "query" };
+    let description = format!("Auto-generated from the `{marker}` GraphQL {kind}.");
 
     format!(
         "#[derive(Serialize, Deserialize, JsonSchema)]\n\
@@ -522,8 +523,7 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
          #[schemars(crate = \"::plugin_toolkit::schemars\")]\n\
          #[allow(non_camel_case_types)]\n\
          pub struct {args_ident} {{\n{fields}}}\n\n\
-         /// Auto-generated from the `{marker}` GraphQL {kind}.\n\
-         #[orca_tool(domain = \"{plugin_name}\", verb = \"{module}\", cli = \"skip\"{role}{data_mutation})]\n\
+         #[orca_tool(domain = \"{plugin_name}\", verb = \"{module}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{module}(args: {args_ident}, _ctx: &ToolCtx) -> Result<{mod_path}::ResponseData> {{\n    \
          let client = crate::tools::surface_client(args.endpoint, args.from, args.api_key, args.insecure).await?;\n    \
          let vars = {vars_expr};\n    \

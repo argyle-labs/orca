@@ -36,69 +36,71 @@ use derive::orca_tool;
 // `PathInitialized`/`McpRegistration`) defined locally; the dedup pass
 // collapsed them onto the install-status types.
 
-/// Storage footprint snapshot — surfaces orca.db and log-dir sizes so
-/// operators can spot bloat. Per project_db_size_and_retention: orca.db
-/// stays small, logs go to files with size+retention.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[schemars(
+    description = "Storage footprint snapshot — surfaces orca.db and log-dir sizes so operators can spot bloat. Per project_db_size_and_retention: orca.db stays small, logs go to files with size+retention."
+)]
 pub struct StorageReport {
-    /// Size of `orca.db` (including SQLite WAL/SHM if alongside) in bytes.
+    #[schemars(
+        description = "Size of `orca.db` (including SQLite WAL/SHM if alongside) in bytes."
+    )]
     pub db_size_bytes: u64,
     pub db_path: String,
-    /// Recursive size of `{home}/.orca/logs/` in bytes.
+    #[schemars(description = "Recursive size of `{home}/.orca/logs/` in bytes.")]
     pub logs_dir_bytes: u64,
     pub logs_dir_path: String,
-    /// UNIX epoch seconds of the last retention sweep. `None` until the
-    /// sweep job lands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "UNIX epoch seconds of the last retention sweep. `None` until the sweep job lands."
+    )]
     pub last_retention_sweep_at: Option<i64>,
 }
 
-/// Lean topology facts surfaced on the roster's `system.detail` and carried
-/// through the mesh roster (`MeshPeerDto`/`MeshInstance`) so parent-inference,
-/// cluster grouping, and host-card rendering work without fetching the fat
-/// `SystemInfoReport`. Every field here is one the roster/topology consumers
-/// actually read — the heavy host facts (hardware, processes, interfaces,
-/// history, charts) live on `system.info.detail` and are never dialed on a
-/// read path. Projected from a collected `SystemInfoReport` via `From`.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[schemars(
+    description = "Lean topology facts surfaced on the roster's `system.detail` and carried through the mesh roster (`MeshPeerDto`/`MeshInstance`) so parent-inference, cluster grouping, and host-card rendering work without fetching the fat `SystemInfoReport`. Every field here is one the roster/topology consumers actually read — the heavy host facts (hardware, processes, interfaces, history, charts) live on `system.info.detail` and are never dialed on a read path. Projected from a collected `SystemInfoReport` via `From`."
+)]
 pub struct TopologyFacts {
-    /// OS hostname (`System::host_name`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "OS hostname (`System::host_name`).")]
     pub hostname: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fqdn: Option<String>,
-    /// Canonical system-type tag (`proxmox-ve`, `unraid`, `macos`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Canonical system-type tag (`proxmox-ve`, `unraid`, `macos`, ...).")]
     pub system_type: Option<String>,
-    /// Human label for `system_type` (server-owned).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Human label for `system_type` (server-owned).")]
     pub system_type_label: Option<String>,
-    /// Cluster membership (self-reported, mesh-propagated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Cluster membership (self-reported, mesh-propagated).")]
     pub cluster: Option<String>,
-    /// Hypervisor / container kind (`kvm`, `lxc`, `docker`, `none`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Hypervisor / container kind (`kvm`, `lxc`, `docker`, `none`, ...).")]
     pub virtualization: Option<String>,
-    /// Inferred parent peer id (mac-match on claims). Written by the mesh
-    /// inference pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Inferred parent peer id (mac-match on claims). Written by the mesh inference pass."
+    )]
     pub parent_peer_id: Option<String>,
-    /// Kind of parent edge (`hypervisor` / `host`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Kind of parent edge (`hypervisor` / `host`).")]
     pub parent_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_ipv4: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_ipv6: Option<String>,
-    /// This host's interface MACs — the join key inference matches against
-    /// other peers' claims.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "This host's interface MACs — the join key inference matches against other peers' claims."
+    )]
     pub macs: Vec<String>,
-    /// Things this host claims to run (VMs/containers/LXCs). Each claim's
-    /// `macs` is matched against peers' `macs` to build the topology tree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Things this host claims to run (VMs/containers/LXCs). Each claim's `macs` is matched against peers' `macs` to build the topology tree."
+    )]
     pub claims: Vec<contract::TopologyClaim>,
 }
 
@@ -137,149 +139,141 @@ pub struct SystemStatusReport {
     pub mcp: McpStatus,
 
     // ── Runtime (formerly system.runtime.detail) ────────────────────────────
-    /// Orca version from `utils::build_info::version()`.
+    #[schemars(description = "Orca version from `utils::build_info::version()`.")]
     pub version: String,
-    /// Build target triple of this binary (e.g. `aarch64-apple-darwin`).
+    #[schemars(description = "Build target triple of this binary (e.g. `aarch64-apple-darwin`).")]
     pub target: String,
-    /// "embedded" when this binary was built with the `ui` feature on, "disabled" otherwise.
+    #[schemars(
+        description = "\"embedded\" when this binary was built with the `ui` feature on, \"disabled\" otherwise."
+    )]
     pub frontend: String,
-    /// Daemon operating mode: "daemon" | "parked" | "dev". `None` when the
-    /// state file is absent (binary not running as the registered daemon).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Daemon operating mode: \"daemon\" | \"parked\" | \"dev\". `None` when the state file is absent (binary not running as the registered daemon)."
+    )]
     pub mode: Option<String>,
-    /// Release channel marker (`stable` | `beta`). `None` when no channel
-    /// marker has been written. (Legacy `rc`/`prerelease` markers read as
-    /// `beta`; a legacy `dev` marker reads as `stable`.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Release channel marker (`stable` | `beta`). `None` when no channel marker has been written. (Legacy `rc`/`prerelease` markers read as `beta`; a legacy `dev` marker reads as `stable`.)"
+    )]
     pub channel: Option<String>,
-    /// Active version pin if any (`orca update --pin`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Active version pin if any (`orca update --pin`).")]
     pub pinned_to: Option<String>,
-    /// Lean topology facts for roster/inference/host-card rendering. The fat
-    /// host snapshot (hardware/process/interfaces/history) lives on
-    /// `system.info.detail`, fetched on demand — never embedded here, so this
-    /// report stays small enough to traverse the mesh and never dials on a
-    /// read path.
+    #[schemars(
+        description = "Lean topology facts for roster/inference/host-card rendering. The fat host snapshot (hardware/process/interfaces/history) lives on `system.info.detail`, fetched on demand — never embedded here, so this report stays small enough to traverse the mesh and never dials on a read path."
+    )]
     pub topology: TopologyFacts,
-    /// orca.db + logs dir footprint. Used by UI host drawer + alerts.
+    #[schemars(description = "orca.db + logs dir footprint. Used by UI host drawer + alerts.")]
     pub storage: StorageReport,
-    /// Doctor entries (ok/warn/error) covering vault, agents, logs dir,
-    /// memory root, and auth config. Was a standalone `system.diagnostic`
-    /// tool; folded in here per the flat-namespace consolidation.
+    #[schemars(
+        description = "Doctor entries (ok/warn/error) covering vault, agents, logs dir, memory root, and auth config. Was a standalone `system.diagnostic` tool; folded in here per the flat-namespace consolidation."
+    )]
     pub diagnostic: Vec<DoctorEntry>,
-    /// Operator-visible host name (from the `display_name` addressing
-    /// channel, falling back to OS `hostname`).
+    #[schemars(
+        description = "Operator-visible host name (from the `display_name` addressing channel, falling back to OS `hostname`)."
+    )]
     pub display_name: String,
-    /// Stable machine identifier persisted to `~/.orca/machine_id`.
+    #[schemars(description = "Stable machine identifier persisted to `~/.orca/machine_id`.")]
     pub machine_id: String,
-    /// Every addressing channel for this host (LAN, Tailscale, manual
-    /// overrides, etc.). Was `system.host.detail.channels`.
+    #[schemars(
+        description = "Every addressing channel for this host (LAN, Tailscale, manual overrides, etc.). Was `system.host.detail.channels`."
+    )]
     pub channels: Vec<HostChannel>,
-    /// Runtime snapshot of the orca daemon: running / pid / port /
-    /// uptime_seconds. Was `system.daemon.status`. The `mode` and
-    /// `version` of the running daemon are sourced into the parent
-    /// fields above.
+    #[schemars(
+        description = "Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. Was `system.daemon.status`. The `mode` and `version` of the running daemon are sourced into the parent fields above."
+    )]
     pub daemon: DaemonRuntimeStatus,
 }
 
-/// Which lean, read-only facet `system.detail` reports. All are cheap
-/// (local DB / on-disk state only) and never dial. The fat host snapshot stays
-/// on `system.info.detail`; the paginated log/metric streams stay on
-/// `system.logs` / `system.history` — none of those fold in here. Host
-/// liveness moved out to its own first-class verb `system.health`.
-#[derive(
-    Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum,
-)]
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+#[orca(
+    description = "Which lean, read-only facet `system.detail` reports. All are cheap (local DB / on-disk state only) and never dial. The fat host snapshot stays on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history` — none of those fold in here. Host liveness moved out to its own first-class verb `system.health`."
+)]
 pub enum SystemDetailView {
-    /// The lean install/state/config snapshot (default).
     #[default]
+    #[orca(description = "The lean install/state/config snapshot (default).")]
     Summary,
-    /// The per-host capability registry (was `system.capability_list`).
+    #[orca(description = "The per-host capability registry (was `system.capability_list`).")]
     Capabilities,
-    /// Resolved retention policy (was `system.retention_get`/`retention_list`).
+    #[orca(
+        description = "Resolved retention policy (was `system.retention_get`/`retention_list`)."
+    )]
     Retention,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SystemDetailArgs {
-    /// Which facet to report. Defaults to `summary`.
     #[arg(long, value_enum, default_value = "summary")]
     #[serde(default)]
+    #[orca(description = "Which facet to report. Defaults to `summary`.")]
     pub view: SystemDetailView,
-    /// Report on ONE system, by its id (the stable `machineId` UUID). Omit to
-    /// report on this system.
-    ///
-    /// The system is the RESOURCE, never a host selector: this names the thing
-    /// being asked about and orca resolves it to a route internally, the same
-    /// way `system.health --id` does. A caller never says *where* to run (#647).
     #[arg(long)]
+    #[orca(
+        description = "Report on ONE system, by its id (the stable `machineId` UUID). Omit to report on this system.\n\nThe system is the RESOURCE, never a host selector: this names the thing being asked about and orca resolves it to a route internally, the same way `system.health --id` does. A caller never says *where* to run (#647)."
+    )]
     pub id: Option<SystemId>,
 }
 
-/// Lean host liveness/health probe returned by `system.health`. Cheap enough to
-/// answer at memory speed on any host, and peer-dispatchable so a controller can
-/// probe a remote host's health over the mesh (`orca --peer <host> system
-/// health`). This is the reframed replacement for the retired user-facing
-/// `mesh ping` ("ping applies to a host, not the mesh"); the same daemon
-/// liveness + identity/version signals the wire probe reported, surfaced as a
-/// first-class typed host-health verb.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Lean host liveness/health probe returned by `system.health`. Cheap enough to answer at memory speed on any host, and peer-dispatchable so a controller can probe a remote host's health over the mesh (`orca --peer <host> system health`). This is the reframed replacement for the retired user-facing `mesh ping` (\"ping applies to a host, not the mesh\"); the same daemon liveness + identity/version signals the wire probe reported, surfaced as a first-class typed host-health verb."
+)]
 pub struct HealthReport {
-    /// True when the orca daemon is running on this host.
+    #[schemars(description = "True when the orca daemon is running on this host.")]
     pub healthy: bool,
-    /// Orca version from `utils::build_info::version()`.
+    #[schemars(description = "Orca version from `utils::build_info::version()`.")]
     pub version: String,
-    /// Operator-visible host name (display_name channel, falling back to OS
-    /// hostname).
+    #[schemars(
+        description = "Operator-visible host name (display_name channel, falling back to OS hostname)."
+    )]
     pub display_name: String,
-    /// Stable machine identifier persisted to `~/.orca/machine_id`.
+    #[schemars(description = "Stable machine identifier persisted to `~/.orca/machine_id`.")]
     pub machine_id: String,
-    /// Runtime snapshot: running / pid / port / uptime_seconds.
+    #[schemars(description = "Runtime snapshot: running / pid / port / uptime_seconds.")]
     pub daemon: DaemonRuntimeStatus,
-    /// Unix epoch milliseconds this probe was taken.
+    #[schemars(description = "Unix epoch milliseconds this probe was taken.")]
     pub checked_at_ms: i64,
-    /// Headroom of the filesystem hosting `~/.orca`. `None` when the probe
-    /// fails or no mount matches — a disk probe error never fails the health
-    /// call, and older decoders ignore the field.
+    #[schemars(
+        description = "Headroom of the filesystem hosting `~/.orca`. `None` when the probe fails or no mount matches — a disk probe error never fails the health call, and older decoders ignore the field."
+    )]
     pub disk: Option<DiskHealth>,
 }
 
-/// Disk headroom for the filesystem hosting `~/.orca`, so a near-full host or
-/// CI runner is visible over `--peer` before it wedges.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Disk headroom for the filesystem hosting `~/.orca`, so a near-full host or CI runner is visible over `--peer` before it wedges."
+)]
 pub struct DiskHealth {
-    /// Mount point of the filesystem hosting `~/.orca`.
+    #[schemars(description = "Mount point of the filesystem hosting `~/.orca`.")]
     pub path: String,
     pub total_gb: u64,
     pub avail_gb: u64,
-    /// Percent used, round((total-avail)/total*100); 0 when total is 0.
+    #[schemars(description = "Percent used, round((total-avail)/total*100); 0 when total is 0.")]
     pub used_pct: u8,
 }
 
-/// Untagged so the default `view=summary` serializes as a bare
-/// `SystemStatusReport` — preserving every existing wire decoder (the mesh
-/// `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call).
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(
+    description = "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call)."
+)]
 pub enum SystemDetailOutput {
     Summary(Box<SystemStatusReport>),
     Capabilities(CapabilityListOutput),
     Retention(RetentionListOutput),
 }
 
-/// Snapshot of orca's installation and state. `view=summary` (default) reports
-/// the lean install/state/config snapshot: binary, ~/.claude/CLAUDE.md, vault
-/// dir, agents symlink, PKI init, MCP registration, plus runtime/daemon state
-/// and lean topology facts. `view=capabilities` / `view=retention` surface the
-/// host capability registry and retention policy. Lean, peer-dispatchable host
-/// liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/
-/// interfaces/history) and SVG chart projections live on `system.info.detail`;
-/// the paginated log/metric streams stay on `system.logs` / `system.history`.
-#[orca_tool(domain = "system", verb = "detail")]
+#[orca_tool(
+    domain = "system",
+    verb = "detail",
+    description = "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, ~/.claude/CLAUDE.md, vault dir, agents symlink, PKI init, MCP registration, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy. Lean, peer-dispatchable host liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/ interfaces/history) and SVG chart projections live on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history`."
+)]
 async fn system_detail(
     args: SystemDetailArgs,
     ctx: &contract::ToolCtx,
@@ -316,66 +310,65 @@ async fn system_detail(
     }
 }
 
-/// Which system(s) to report on.
-///
-/// The system is the RESOURCE, never a host selector: `--id` names the thing
-/// being asked about, and orca resolves that id to a route internally. There is
-/// no way — and no need — for a caller to say *where* to run the probe (#647).
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[orca(
+    description = "Which system(s) to report on.\n\nThe system is the RESOURCE, never a host selector: `--id` names the thing being asked about, and orca resolves that id to a route internally. There is no way — and no need — for a caller to say *where* to run the probe (#647)."
+)]
 pub struct SystemHealthArgs {
-    /// Report on ONE system, by its id (the stable `machineId` UUID). Omit to
-    /// report on EVERY system in the mesh.
     #[arg(long)]
+    #[orca(
+        description = "Report on ONE system, by its id (the stable `machineId` UUID). Omit to report on EVERY system in the mesh."
+    )]
     pub id: Option<SystemId>,
 }
 
-/// One system's row in a mesh-wide health report.
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "One system's row in a mesh-wide health report.")]
 pub struct MeshHealthRow {
-    /// Display hostname of the system.
+    #[schemars(description = "Display hostname of the system.")]
     pub host: String,
-    /// The system's id (the local row carries this host's machine id). Empty
-    /// only on the row reporting a roster read failure, which names no system.
+    #[schemars(
+        description = "The system's id (the local row carries this host's machine id). Empty only on the row reporting a roster read failure, which names no system."
+    )]
     pub id: String,
-    /// The system's own health report. `None` when it could not be reached.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The system's own health report. `None` when it could not be reached."
+    )]
     pub health: Option<HealthReport>,
-    /// Why this system could not be reported on. The sweep continues past it,
-    /// so one unreachable system never hides the health of the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Why this system could not be reported on. The sweep continues past it, so one unreachable system never hides the health of the rest."
+    )]
     pub error: Option<String>,
 }
 
-/// Health of every system in the mesh — what a bare `orca system health`
-/// answers.
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Health of every system in the mesh — what a bare `orca system health` answers."
+)]
 pub struct MeshHealthReport {
     pub systems: Vec<MeshHealthRow>,
 }
 
-/// Untagged so ONE system's health still serializes as a bare [`HealthReport`],
-/// preserving every existing decoder of this verb.
-///
-/// `Mesh` is ordered FIRST: its `systems` field is required, so a single-system
-/// payload can never decode as `Mesh`, whereas the reverse is not guaranteed.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(
+    description = "Untagged so ONE system's health still serializes as a bare [`HealthReport`], preserving every existing decoder of this verb.\n\n`Mesh` is ordered FIRST: its `systems` field is required, so a single-system payload can never decode as `Mesh`, whereas the reverse is not guaranteed."
+)]
 pub enum SystemHealthResult {
     Mesh(Box<MeshHealthReport>),
     One(Box<HealthReport>),
 }
 
-/// Host liveness/reachability probe. Reports whether the orca daemon is up on
-/// this host plus its identity (machine_id), display name, version, and daemon
-/// runtime snapshot — the reframed, first-class replacement for the retired
-/// user-facing ping verb. Cheap: local daemon state only for one system.
-/// `orca system health` reports on EVERY system in the mesh; `--id <id>` reports
-/// on one. The caller names the system it is asking ABOUT — it never selects a
-/// host to run on, and orca resolves the id to a route internally (#647).
-#[orca_tool(domain = "system", verb = "health")]
+#[orca_tool(
+    domain = "system",
+    verb = "health",
+    description = "Host liveness/reachability probe. Reports whether the orca daemon is up on this host plus its identity (machine_id), display name, version, and daemon runtime snapshot — the reframed, first-class replacement for the retired user-facing ping verb. Cheap: local daemon state only for one system. `orca system health` reports on EVERY system in the mesh; `--id <id>` reports on one. The caller names the system it is asking ABOUT — it never selects a host to run on, and orca resolves the id to a route internally (#647)."
+)]
 async fn system_health(
     args: SystemHealthArgs,
     ctx: &contract::ToolCtx,
@@ -664,52 +657,60 @@ async fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusR
 
 // ── web-route ownership ────────────────────────────────────────────────────
 
-/// One registered web-route path and who serves it. Surfaces contested paths so
-/// the user can see e.g. "path `/` is served by peacock, contested by otherui".
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One registered web-route path and who serves it. Surfaces contested paths so the user can see e.g. \"path `/` is served by peacock, contested by otherui\"."
+)]
 pub struct WebRouteStatus {
-    /// The exact route path.
+    #[schemars(description = "The exact route path.")]
     pub path: String,
-    /// Provider currently serving it (the active owner).
+    #[schemars(description = "Provider currently serving it (the active owner).")]
     pub active_owner: String,
-    /// Other providers that also claimed this exact path, set aside non-fatally
-    /// until the user chooses. Empty when the path is uncontested.
+    #[schemars(
+        description = "Other providers that also claimed this exact path, set aside non-fatally until the user chooses. Empty when the path is uncontested."
+    )]
     pub contenders: Vec<String>,
 }
 
-/// Result of the `web` tool: the full route table plus, when a selection was
-/// made, which path/owner was applied.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(
+    description = "Result of the `web` tool: the full route table plus, when a selection was made, which path/owner was applied."
+)]
 pub struct WebRouteReport {
-    /// Every registered exact path and its active owner + contenders.
+    #[schemars(description = "Every registered exact path and its active owner + contenders.")]
     pub routes: Vec<WebRouteStatus>,
-    /// Set when this call assigned an owner (`path` was provided).
+    #[schemars(description = "Set when this call assigned an owner (`path` was provided).")]
     pub selected: Option<WebRouteStatus>,
-    /// Human-readable notes (e.g. why a selection was refused).
+    #[schemars(description = "Human-readable notes (e.g. why a selection was refused).")]
     pub notes: Vec<String>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct WebRouteArgs {
-    /// Exact route path to assign an owner for (e.g. `/`). Omit to read-only
-    /// probe the route table.
     #[arg(long)]
+    #[schemars(
+        description = "Exact route path to assign an owner for (e.g. `/`). Omit to read-only probe the route table."
+    )]
+    #[arg(
+        help = "Exact route path to assign an owner for (e.g. `/`). Omit to read-only probe the route table."
+    )]
     pub path: Option<String>,
-    /// Provider name to make the active owner of `--path`. Requires `--path`.
     #[arg(long)]
+    #[schemars(
+        description = "Provider name to make the active owner of `--path`. Requires `--path`."
+    )]
+    #[arg(help = "Provider name to make the active owner of `--path`. Requires `--path`.")]
     pub owner: Option<String>,
 }
 
-/// [MUTATES STATE] The single web-route ownership tool. Mutates only when
-/// `--path` and `--owner` are both given: it makes that provider the active
-/// owner of that exact path and persists the choice; a bad selection is refused
-/// non-fatally (the incumbent keeps serving). Omit both args and it is a pure
-/// read, reporting every registered path, its active owner, and any contenders.
-/// Mirrors how a contested `/` is resolved: the user picks a different UI plugin
-/// here.
-#[orca_tool(domain = "web", verb = "update", refresh_runtime = true)]
+#[orca_tool(
+    domain = "web",
+    verb = "update",
+    refresh_runtime = true,
+    description = "[MUTATES STATE] The single web-route ownership tool. Mutates only when `--path` and `--owner` are both given: it makes that provider the active owner of that exact path and persists the choice; a bad selection is refused non-fatally (the incumbent keeps serving). Omit both args and it is a pure read, reporting every registered path, its active owner, and any contenders. Mirrors how a contested `/` is resolved: the user picks a different UI plugin here."
+)]
 async fn web_update(
     args: WebRouteArgs,
     _ctx: &contract::ToolCtx,

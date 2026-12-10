@@ -53,12 +53,11 @@ pub use utils::route::{Route, Routes};
 
 // ── Model ───────────────────────────────────────────────────────────────────
 
-/// The lifecycle operations a backend advertises it supports. Consumers branch
-/// on capability before invoking. `Deploy` means the backend can produce a
-/// [`WorkloadSpec`] (i.e. it runs as a container/VM via a deploy target);
-/// device/host-only services (mikrotik, a host UPS daemon) omit it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "The lifecycle operations a backend advertises it supports. Consumers branch on capability before invoking. `Deploy` means the backend can produce a [`WorkloadSpec`] (i.e. it runs as a container/VM via a deploy target); device/host-only services (mikrotik, a host UPS daemon) omit it."
+)]
 pub enum ServiceCapability {
     Deploy,
     Backup,
@@ -121,18 +120,19 @@ pub fn runtime_str(r: Runtime) -> String {
 // `Routes::primary_url` / `Routes::publish_port` carry the two conveniences the
 // old type provided.
 
-/// A backup artifact produced by [`ServiceBackend::backup`], restorable via
-/// [`ServiceBackend::restore`]. The path is on the deploy target's filesystem.
 // Sent daemon -> plugin on restore and persisted as a backup sidecar. Wire
 // stays snake_case until every service plugin is re-released. camelCase is
 // accepted.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A backup artifact produced by [`ServiceBackend::backup`], restorable via [`ServiceBackend::restore`]. The path is on the deploy target's filesystem."
+)]
 pub struct BackupArtifact {
     pub service: String,
     pub instance: String,
     pub path: String,
-    /// Sortable `YYYYMMDD-HHMMSS` stamp.
+    #[schemars(description = "Sortable `YYYYMMDD-HHMMSS` stamp.")]
     pub timestamp: String,
     #[serde(default)]
     pub size_bytes: u64,
@@ -140,49 +140,43 @@ pub struct BackupArtifact {
     pub checksum: String,
 }
 
-/// Health/diagnostics result of [`ServiceBackend::status`].
-///
-/// This is how a plugin exposes ALL of its information through the single
-/// `service.*` surface (and therefore to the orca MCP) — no per-plugin tools.
-/// `healthy`/`detail` are the uniform summary every backend reports; `info`
-/// carries arbitrary, plugin-specific structured data (a jellyfin plugin puts
-/// its libraries + transcode health here, a homeassistant plugin its entities,
-/// an arr plugin its indexers/health) so rich reads survive the API-surface
-/// limit by riding the one generic verb instead of a bespoke tool.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Health/diagnostics result of [`ServiceBackend::status`].\n\nThis is how a plugin exposes ALL of its information through the single `service.*` surface (and therefore to the orca MCP) — no per-plugin tools. `healthy`/`detail` are the uniform summary every backend reports; `info` carries arbitrary, plugin-specific structured data (a jellyfin plugin puts its libraries + transcode health here, a homeassistant plugin its entities, an arr plugin its indexers/health) so rich reads survive the API-surface limit by riding the one generic verb instead of a bespoke tool."
+)]
 pub struct ServiceStatus {
     pub healthy: bool,
     #[serde(default)]
     pub detail: String,
-    /// Plugin-specific structured detail, surfaced through `service.status`.
-    /// Fully typed (never opaque JSON): a tagged enum whose variants orca owns,
-    /// one per data kind, so every shape is known.
     #[serde(default)]
+    #[schemars(
+        description = "Plugin-specific structured detail, surfaced through `service.status`. Fully typed (never opaque JSON): a tagged enum whose variants orca owns, one per data kind, so every shape is known."
+    )]
     pub info: ServiceInfo,
 }
 
-/// Typed, plugin-specific `service.status` detail.
-///
-/// HARD RULE: no opaque JSON anywhere — every plugin's rich data is modeled as a
-/// concrete typed variant here, owned centrally, so the full schema is always
-/// known. A variant is added as each rich plugin (jellyfin/plex media,
-/// homeassistant entities, arr indexers, …) is converted to the single surface.
-/// `None` is the default for backends that report only health.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[schemars(
+    description = "Typed, plugin-specific `service.status` detail.\n\nHARD RULE: no opaque JSON anywhere — every plugin's rich data is modeled as a concrete typed variant here, owned centrally, so the full schema is always known. A variant is added as each rich plugin (jellyfin/plex media, homeassistant entities, arr indexers, …) is converted to the single surface. `None` is the default for backends that report only health."
+)]
 pub enum ServiceInfo {
-    /// Backend reported only health — no structured detail.
     #[default]
+    #[schemars(description = "Backend reported only health — no structured detail.")]
     None,
 }
 
-/// Descriptor row for `service.list` / topology — a backend's own self-report.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Descriptor row for `service.list` / topology — a backend's own self-report."
+)]
 pub struct ServiceProvider {
     pub name: String,
-    /// Runtimes this software can be placed on (via a matching deploy target).
+    #[schemars(
+        description = "Runtimes this software can be placed on (via a matching deploy target)."
+    )]
     pub runtimes: Vec<Runtime>,
     pub default_port: u16,
     pub endpoint: String,

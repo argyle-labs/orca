@@ -66,34 +66,36 @@ use std::sync::Arc;
 
 // ── Decision-table types ──────────────────────────────────────────────────
 
-/// Closed enum of actions the reconciler can take per container. The
-/// reconciler stamps exactly one of these per candidate row; opaque
-/// blob variants are deliberately absent ([[feedback-no-serde-json-value]]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Closed enum of actions the reconciler can take per container. The reconciler stamps exactly one of these per candidate row; opaque blob variants are deliberately absent ([[feedback-no-serde-json-value]])."
+)]
 pub enum ReconcileAction {
-    /// Container was successfully started (or, in dry mode, would have
-    /// been started).
+    #[schemars(
+        description = "Container was successfully started (or, in dry mode, would have been started)."
+    )]
     Started,
-    /// Restart policy is `no`/`on-failure`; reconciler left it alone.
+    #[schemars(description = "Restart policy is `no`/`on-failure`; reconciler left it alone.")]
     SkippedPolicy,
-    /// Container carries `orca.skip=true` or `orca.heal=manual`;
-    /// reconciler left it alone.
+    #[schemars(
+        description = "Container carries `orca.skip=true` or `orca.heal=manual`; reconciler left it alone."
+    )]
     SkippedLabel,
-    /// At least one bind mount source returned ESTALE; the start was
-    /// gated and the container left in its observed state.
+    #[schemars(
+        description = "At least one bind mount source returned ESTALE; the start was gated and the container left in its observed state."
+    )]
     BlockedStaleMount,
-    /// Container was a tentative start (exited non-zero) and the
-    /// breaker returned [`BreakerDecision::Hold`]. C3 wires this but
-    /// the stub breaker never returns it; C4 flips it on.
+    #[schemars(
+        description = "Container was a tentative start (exited non-zero) and the breaker returned [`BreakerDecision::Hold`]. C3 wires this but the stub breaker never returns it; C4 flips it on."
+    )]
     HeldPendingBreaker,
-    /// Candidate not eligible — already running, paused, mid-
-    /// transition, or in an unknown state.
+    #[schemars(
+        description = "Candidate not eligible — already running, paused, mid- transition, or in an unknown state."
+    )]
     NoOp,
 }
 
-/// Typed reason field on a [`ReconcileRow`]. Each variant carries
-/// exactly the context the operator needs to understand the action.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -101,39 +103,45 @@ pub enum ReconcileAction {
     rename_all_fields = "camelCase",
     tag = "kind"
 )]
+#[schemars(
+    description = "Typed reason field on a [`ReconcileRow`]. Each variant carries exactly the context the operator needs to understand the action."
+)]
 pub enum ReconcileReason {
-    /// Started, no breaker involvement.
+    #[schemars(description = "Started, no breaker involvement.")]
     StartedClean,
-    /// Started after a non-zero exit; breaker armed and returned
-    /// `Proceed`.
+    #[schemars(
+        description = "Started after a non-zero exit; breaker armed and returned `Proceed`."
+    )]
     StartedTentative { exit_code: Option<i32> },
-    /// Restart policy is `no`/`on-failure`.
+    #[schemars(description = "Restart policy is `no`/`on-failure`.")]
     PolicyNotAutoStart { policy: RestartPolicy },
-    /// `orca.skip=true` or `orca.heal=manual` label override.
+    #[schemars(description = "`orca.skip=true` or `orca.heal=manual` label override.")]
     LabelOverride { reason: SkipLabelReason },
-    /// Stale mount(s) blocked the start.
+    #[schemars(description = "Stale mount(s) blocked the start.")]
     StaleMount { blocked_sources: Vec<PathBuf> },
-    /// Breaker returned `Hold` for a tentative start.
+    #[schemars(description = "Breaker returned `Hold` for a tentative start.")]
     BreakerHeld { exit_code: Option<i32> },
-    /// Container is in a state the reconciler does not act on.
+    #[schemars(description = "Container is in a state the reconciler does not act on.")]
     NotACandidate { state: ContainerState },
 }
 
-/// Which label triggered a skip. Closed — there are exactly two label
-/// gates in C3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Which label triggered a skip. Closed — there are exactly two label gates in C3."
+)]
 pub enum SkipLabelReason {
-    /// `orca.skip=true` — operator escape hatch, never touch.
+    #[schemars(description = "`orca.skip=true` — operator escape hatch, never touch.")]
     Skip,
-    /// `orca.heal=manual` — notify-only, never act.
+    #[schemars(description = "`orca.heal=manual` — notify-only, never act.")]
     Manual,
 }
 
-/// One row in [`ReconcileOutput::rows`]: the action the reconciler
-/// took (or would have taken in dry mode) for one container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One row in [`ReconcileOutput::rows`]: the action the reconciler took (or would have taken in dry mode) for one container."
+)]
 pub struct ReconcileRow {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -143,43 +151,43 @@ pub struct ReconcileRow {
     pub reason: ReconcileReason,
 }
 
-/// Per-adapter `list()` failure surfaced alongside the rows from the
-/// adapters that succeeded. Mirrors
-/// [`crate::AdapterListError`] but carries [`RuntimeKind`] typed so
-/// the reconciler can reason about it without re-parsing the string.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Per-adapter `list()` failure surfaced alongside the rows from the adapters that succeeded. Mirrors [`crate::AdapterListError`] but carries [`RuntimeKind`] typed so the reconciler can reason about it without re-parsing the string."
+)]
 pub struct AdapterFailure {
     pub runtime: RuntimeKind,
     pub message: String,
 }
 
-/// Result of one reconcile pass — typed, exhaustively enumerated, no
-/// opaque JSON value types anywhere on the surface.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Result of one reconcile pass — typed, exhaustively enumerated, no opaque JSON value types anywhere on the surface."
+)]
 pub struct ReconcileOutput {
-    /// True when the call ran in dry mode (no `.start()` calls, no
-    /// breaker arming). Stale-mount probes still ran — they're read-
-    /// only.
+    #[schemars(
+        description = "True when the call ran in dry mode (no `.start()` calls, no breaker arming). Stale-mount probes still ran — they're read- only."
+    )]
     pub dry_run: bool,
-    /// One row per container the reconciler considered.
+    #[schemars(description = "One row per container the reconciler considered.")]
     pub rows: Vec<ReconcileRow>,
-    /// Adapter `list()` failures. An adapter erroring on `list` does
-    /// not fail the whole reconcile.
+    #[schemars(
+        description = "Adapter `list()` failures. An adapter erroring on `list` does not fail the whole reconcile."
+    )]
     pub adapter_errors: Vec<AdapterFailure>,
-    /// Adapter `start()` failures captured during execution. Empty in
-    /// dry mode.
+    #[schemars(
+        description = "Adapter `start()` failures captured during execution. Empty in dry mode."
+    )]
     pub start_errors: Vec<StartFailure>,
 }
 
-/// A `.start()` call that the adapter rejected. The row that triggered
-/// the call is still in [`ReconcileOutput::rows`] with action
-/// [`ReconcileAction::Started`] because the reconciler's *decision*
-/// was to start it; the failure to actually start is recorded
-/// separately so consumers can pair the two.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A `.start()` call that the adapter rejected. The row that triggered the call is still in [`ReconcileOutput::rows`] with action [`ReconcileAction::Started`] because the reconciler's *decision* was to start it; the failure to actually start is recorded separately so consumers can pair the two."
+)]
 pub struct StartFailure {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -1400,63 +1408,57 @@ fn render_held_pending_breaker_body(p: &HeldPendingBreakerPayload) -> String {
 
 // ── Tool surface: container.update{action=reconcile|reconcile_dry|unhold|unwedge} ──
 
-/// The `container.update` action. Folds the former imperative container verbs
-/// (`containers.reconcile` / `reconcile_dry` / `unhold` / `unwedge`) onto the
-/// six-verb `update{action=…}` shape.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args, crate = ::macro_runtime)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[orca(
+    description = "The `container.update` action. Folds the former imperative container verbs (`containers.reconcile` / `reconcile_dry` / `unhold` / `unwedge`) onto the six-verb `update{action=…}` shape."
+)]
 pub enum ContainerUpdateAction {
-    /// One reconcile pass across every registered adapter.
+    #[orca(description = "One reconcile pass across every registered adapter.")]
     Reconcile,
-    /// Plan-only reconcile: classify + probe (read-only), never start.
+    #[orca(description = "Plan-only reconcile: classify + probe (read-only), never start.")]
     ReconcileDry,
-    /// Clear a `Held` breaker record so the reconciler stops short-circuiting.
+    #[orca(description = "Clear a `Held` breaker record so the reconciler stops short-circuiting.")]
     Unhold,
-    /// Manually trigger recovery for a wedged container.
+    #[orca(description = "Manually trigger recovery for a wedged container.")]
     Unwedge,
 }
 
-/// Arguments for `container.update`. Fields are validated per action: `runtime`
-/// alone (optional) for `reconcile`/`reconcile_dry`; `(host, runtime,
-/// container_id)` all required for `unhold`/`unwedge`.
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
+#[orca(
+    description = "Arguments for `container.update`. Fields are validated per action: `runtime` alone (optional) for `reconcile`/`reconcile_dry`; `(host, runtime, container_id)` all required for `unhold`/`unwedge`."
+)]
 pub struct ContainerUpdateArgs {
-    /// Which update action to run.
     #[arg(long, value_enum)]
+    #[orca(description = "Which update action to run.")]
     pub action: Option<ContainerUpdateAction>,
-    /// Runtime kind (`docker`, `lxc`, `podman`, `nspawn`). For reconcile it
-    /// filters adapters (omit = all); for unhold/unwedge it is required and
-    /// names the target record.
     #[arg(long)]
+    #[orca(
+        description = "Runtime kind (`docker`, `lxc`, `podman`, `nspawn`). For reconcile it filters adapters (omit = all); for unhold/unwedge it is required and names the target record."
+    )]
     pub runtime: Option<String>,
-    /// Host the container lives on. Required for `unhold`/`unwedge`.
     #[arg(long)]
+    #[orca(description = "Host the container lives on. Required for `unhold`/`unwedge`.")]
     pub host: Option<String>,
-    /// Runtime-native container id (docker id, lxc vmid as a string). Required
-    /// for `unhold`/`unwedge`.
     #[arg(long)]
+    #[orca(
+        description = "Runtime-native container id (docker id, lxc vmid as a string). Required for `unhold`/`unwedge`."
+    )]
     pub container_id: Option<String>,
 }
 
-/// Untagged so each variant serializes as its bare payload.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(description = "Untagged so each variant serializes as its bare payload.")]
 pub enum ContainerUpdateOutput {
     Reconcile(ReconcileOutput),
     Unhold(ContainersUnholdOutput),
     Unwedge(ContainersUnwedgeOutput),
 }
 
-/// [MUTATES STATE] Drive a container-lifecycle imperative. `reconcile`/`reconcile_dry` run a
-/// (real / plan-only) reconcile pass across every registered adapter;
-/// `unhold` clears a `Held` breaker record; `unwedge` manually triggers
-/// recovery for a wedged container — routing through the same free fns the
-/// auto-recovery loop uses (one handler, many skins,
-/// [[feedback-cli-api-mcp-one-path]]).
-#[derive::orca_tool(domain = "container", verb = "update", crate = ::macro_runtime)]
+#[derive::orca_tool(domain = "container", verb = "update", crate = ::macro_runtime, description = "[MUTATES STATE] Drive a container-lifecycle imperative. `reconcile`/`reconcile_dry` run a (real / plan-only) reconcile pass across every registered adapter; `unhold` clears a `Held` breaker record; `unwedge` manually triggers recovery for a wedged container — routing through the same free fns the auto-recovery loop uses (one handler, many skins, [[feedback-cli-api-mcp-one-path]]).")]
 async fn container_update(
     args: ContainerUpdateArgs,
     ctx: &contract::ToolCtx,
@@ -1598,42 +1600,43 @@ fn require_record_keys<'a>(
     Ok((host, runtime, container_id))
 }
 
-/// Tool-facing view of a cleared `BreakerRecord`. Flattened to the
-/// fields an operator cares about; timestamps are RFC 3339 strings
-/// (`Container` uses the same string-projection pattern at
-/// `lib.rs:220-240`).
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Tool-facing view of a cleared `BreakerRecord`. Flattened to the fields an operator cares about; timestamps are RFC 3339 strings (`Container` uses the same string-projection pattern at `lib.rs:220-240`)."
+)]
 pub struct ContainersUnholdOutput {
     pub host: String,
     pub runtime: String,
     pub container_id: String,
-    /// Status after the unhold — always `"watching"`.
+    #[schemars(description = "Status after the unhold — always `\"watching\"`.")]
     pub status: String,
-    /// `held_since` from the cleared record, RFC 3339. `None` if the
-    /// record's prior held_since was unset (shouldn't happen for a
-    /// real Held record, but the type doesn't enforce that).
+    #[schemars(
+        description = "`held_since` from the cleared record, RFC 3339. `None` if the record's prior held_since was unset (shouldn't happen for a real Held record, but the type doesn't enforce that)."
+    )]
     pub previously_held_since: Option<String>,
 }
 
-/// Outcome of one `unwedge` action. Flat — `Liveness` is projected to strings
-/// at the boundary just like the runtime field.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Outcome of one `unwedge` action. Flat — `Liveness` is projected to strings at the boundary just like the runtime field."
+)]
 pub struct ContainersUnwedgeOutput {
     pub host: String,
     pub runtime: String,
     pub container_id: String,
-    /// True iff the post-attempt liveness probe came back `Live`.
+    #[schemars(description = "True iff the post-attempt liveness probe came back `Live`.")]
     pub recovered: bool,
-    /// Wall-clock seconds from start of the attempt to post-probe.
+    #[schemars(description = "Wall-clock seconds from start of the attempt to post-probe.")]
     pub attempt_duration_secs: f64,
-    /// `live` / `wedged` / `unknown` / `not_applicable` — what
-    /// liveness reported after the recovery call returned.
+    #[schemars(
+        description = "`live` / `wedged` / `unknown` / `not_applicable` — what liveness reported after the recovery call returned."
+    )]
     pub post_probe: String,
-    /// Adapter error message when the recovery call itself failed.
-    /// `None` when the recovery call returned Ok, regardless of
-    /// `recovered`.
+    #[schemars(
+        description = "Adapter error message when the recovery call itself failed. `None` when the recovery call returned Ok, regardless of `recovered`."
+    )]
     pub error: Option<String>,
 }
 

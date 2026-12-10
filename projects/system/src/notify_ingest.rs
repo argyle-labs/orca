@@ -63,17 +63,17 @@ fn raise_input_for(source: &str, ing: Ingested) -> RaiseInput {
     }
 }
 
-/// Per-source ingestion outcome.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "Per-source ingestion outcome.")]
 pub struct SourceIngestReport {
     pub source: String,
-    /// Keys raised (created/reactivated) this pass.
+    #[schemars(description = "Keys raised (created/reactivated) this pass.")]
     pub raised: Vec<String>,
-    /// Keys auto-dismissed because the source no longer reports them.
+    #[schemars(description = "Keys auto-dismissed because the source no longer reports them.")]
     pub cleared: Vec<String>,
-    /// Set when the source's poll failed; its rows were left untouched.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Set when the source's poll failed; its rows were left untouched.")]
     pub error: Option<String>,
 }
 

@@ -55,10 +55,11 @@ impl std::str::FromStr for Severity {
     }
 }
 
-/// One finding as a scanner reports it for a unit. `id` is a CVE or check id;
-/// `package`/`file` name what it was found in.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One finding as a scanner reports it for a unit. `id` is a CVE or check id; `package`/`file` name what it was found in."
+)]
 pub struct ScannedFinding {
     pub id: String,
     pub severity: Severity,
@@ -74,18 +75,11 @@ pub struct ScannedFinding {
     pub fixed_version: Option<String>,
 }
 
-/// What a scanner returns for one unit.
-///
-/// Resolution contract — which previously-open findings from this scanner on
-/// this unit are marked resolved when absent from `findings`:
-/// - `coverage: Some(targets)`: only findings whose `package` or `file` is in
-///   `targets`. Findings outside the declared coverage are left open.
-/// - `coverage: None` and `complete: true`: every open finding for
-///   (unit, scanner).
-/// - `coverage: None` and `complete: false`: none; the report only adds and
-///   refreshes.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "What a scanner returns for one unit.\n\nResolution contract — which previously-open findings from this scanner on\nthis unit are marked resolved when absent from `findings`:\n- `coverage: Some(targets)`: only findings whose `package` or `file` is in\n  `targets`. Findings outside the declared coverage are left open.\n- `coverage: None` and `complete: true`: every open finding for\n  (unit, scanner).\n- `coverage: None` and `complete: false`: none; the report only adds and\n  refreshes."
+)]
 pub struct ScanReport {
     pub findings: Vec<ScannedFinding>,
     #[serde(default)]

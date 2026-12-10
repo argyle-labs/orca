@@ -20,7 +20,7 @@ pub struct ProvisionRequest {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ProvisionOutcome {
     NotAvailable,
-    /// The link is shown to the invitee once and never stored by orca.
+    #[schemars(description = "The link is shown to the invitee once and never stored by orca.")]
     Provisioned {
         setup_url: String,
     },

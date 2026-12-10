@@ -29,7 +29,9 @@ pub struct Endpoint {
     pub tags: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// The system that created the endpoint; only it can repoint or delete it fleet-wide.
+    #[schemars(
+        description = "The system that created the endpoint; only it can repoint or delete it fleet-wide."
+    )]
     pub origin_system_id: String,
 }
 
@@ -383,10 +385,13 @@ pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> 
 pub struct LlmProvider {
     pub provider_id: String,
     pub instance_id: String,
-    /// `None` when the instance's host is unset or names no single known system.
+    #[schemars(
+        description = "`None` when the instance's host is unset or names no single known system."
+    )]
     pub system_id: Option<SystemId>,
-    /// Relative to `system_id`: calls are forwarded to that system over the
-    /// mesh, so a loopback URL reaches that system's own loopback.
+    #[schemars(
+        description = "Relative to `system_id`: calls are forwarded to that system over the mesh, so a loopback URL reaches that system's own loopback."
+    )]
     pub base_url: String,
     pub protocol: String,
 }
@@ -421,11 +426,11 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
         .collect())
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EndpointListArgs {
-    /// Only endpoints of this instance (id or `<provider>/<instance>`).
     #[arg(long)]
+    #[orca(description = "Only endpoints of this instance (id or `<provider>/<instance>`).")]
     pub instance: Option<String>,
 }
 
@@ -435,8 +440,12 @@ pub struct EndpointListOutput {
     pub endpoints: Vec<Endpoint>,
 }
 
-/// List typed endpoints on service instances.
-#[orca_tool(domain = "service.instance.endpoint", verb = "list", role = "read")]
+#[orca_tool(
+    domain = "service.instance.endpoint",
+    verb = "list",
+    role = "read",
+    description = "List typed endpoints on service instances."
+)]
 async fn service_instance_endpoint_list(
     args: EndpointListArgs,
     _ctx: &contract::ToolCtx,
@@ -455,19 +464,26 @@ async fn service_instance_endpoint_list(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointCreateArgs {
-    /// Owning instance: id or `<provider>/<instance>`.
     #[arg(long)]
+    #[schemars(description = "Owning instance: id or `<provider>/<instance>`.")]
+    #[arg(help = "Owning instance: id or `<provider>/<instance>`")]
     pub instance: String,
-    /// Base URL: https to any host, or http to a private address or LAN name.
-    /// No credentials, query, or fragment.
     #[arg(long)]
+    #[schemars(
+        description = "Base URL: https to any host, or http to a private address or LAN name. No credentials, query, or fragment."
+    )]
+    #[arg(
+        help = "Base URL: https to any host, or http to a private address or LAN name. No credentials, query, or fragment."
+    )]
     pub url: String,
-    /// Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.
     #[arg(long)]
+    #[schemars(description = "Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.")]
+    #[arg(help = "Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.")]
     pub protocol: String,
-    /// Repeatable. `llm` marks the endpoint as an LLM provider.
     #[arg(long = "tag", action = clap::ArgAction::Append)]
     #[serde(default)]
+    #[schemars(description = "Repeatable. `llm` marks the endpoint as an LLM provider.")]
+    #[arg(help = "Repeatable. `llm` marks the endpoint as an LLM provider.")]
     pub tags: Vec<String>,
     #[arg(long)]
     #[serde(default)]
@@ -480,8 +496,11 @@ pub struct EndpointOutput {
     pub endpoint: Endpoint,
 }
 
-/// Add a typed endpoint to a service instance.
-#[orca_tool(domain = "service.instance.endpoint", verb = "create")]
+#[orca_tool(
+    domain = "service.instance.endpoint",
+    verb = "create",
+    description = "Add a typed endpoint to a service instance."
+)]
 async fn service_instance_endpoint_create(
     args: EndpointCreateArgs,
     _ctx: &contract::ToolCtx,
@@ -511,13 +530,17 @@ pub struct EndpointUpdateArgs {
     #[arg(long)]
     #[serde(default)]
     pub protocol: Option<String>,
-    /// Replaces the whole tag set. Repeatable; `tags: []` clears every tag.
     #[arg(long = "tag", action = clap::ArgAction::Append)]
     #[serde(default)]
+    #[schemars(
+        description = "Replaces the whole tag set. Repeatable; `tags: []` clears every tag."
+    )]
+    #[arg(help = "Replaces the whole tag set. Repeatable; `tags: []` clears every tag.")]
     pub tags: Option<Vec<String>>,
-    /// Empty string clears the label.
     #[arg(long)]
     #[serde(default)]
+    #[schemars(description = "Empty string clears the label.")]
+    #[arg(help = "Empty string clears the label")]
     pub label: Option<String>,
 }
 
@@ -528,8 +551,11 @@ pub struct EndpointUpdateOutput {
     pub applied: Vec<String>,
 }
 
-/// Update a typed endpoint on a service instance.
-#[orca_tool(domain = "service.instance.endpoint", verb = "update")]
+#[orca_tool(
+    domain = "service.instance.endpoint",
+    verb = "update",
+    description = "Update a typed endpoint on a service instance."
+)]
 async fn service_instance_endpoint_update(
     args: EndpointUpdateArgs,
     ctx: &contract::ToolCtx,
@@ -562,8 +588,11 @@ pub struct EndpointDeleteOutput {
     pub changed: bool,
 }
 
-/// Remove a typed endpoint from a service instance.
-#[orca_tool(domain = "service.instance.endpoint", verb = "delete")]
+#[orca_tool(
+    domain = "service.instance.endpoint",
+    verb = "delete",
+    description = "Remove a typed endpoint from a service instance."
+)]
 async fn service_instance_endpoint_delete(
     args: EndpointDeleteArgs,
     ctx: &contract::ToolCtx,

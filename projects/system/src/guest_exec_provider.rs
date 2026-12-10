@@ -200,34 +200,40 @@ impl GuestExec for ProxmoxGuestExec {
 
 // ── Tool surface ──────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GuestExecArgs {
-    /// Target guest id (a Proxmox vmid — LXC or VM; the backend is chosen from
-    /// the unit registry's kind for this id).
     #[arg(long)]
+    #[orca(
+        description = "Target guest id (a Proxmox vmid — LXC or VM; the backend is chosen from the unit registry's kind for this id)."
+    )]
     pub id: String,
-    /// Command + args to run inside the guest. `argv[0]` must be on the
-    /// lxc-exec allowlist or the seam refuses it.
     #[arg(long = "arg", value_name = "ARG")]
+    #[orca(
+        description = "Command + args to run inside the guest. `argv[0]` must be on the lxc-exec allowlist or the seam refuses it."
+    )]
     pub argv: Vec<String>,
-    /// Overall deadline in milliseconds. Omit for the provider default.
     #[arg(long)]
+    #[orca(description = "Overall deadline in milliseconds. Omit for the provider default.")]
     pub timeout_ms: Option<u64>,
-    /// PVE endpoint the guest lives in. Only the VM/guest-agent backend needs it.
     #[arg(long)]
+    #[orca(
+        description = "PVE endpoint the guest lives in. Only the VM/guest-agent backend needs it."
+    )]
     pub scope: Option<String>,
-    /// PVE node within the scope. For an LXC, the orca member of that name runs
-    /// the request; omitted, this host does.
     #[arg(long)]
+    #[orca(
+        description = "PVE node within the scope. For an LXC, the orca member of that name runs the request; omitted, this host does."
+    )]
     pub node: Option<String>,
 }
 
-/// [MUTATES STATE] Run an allowlisted command inside a guest, returning its captured
-/// stdout/stderr/exit code. Routes to the LXC seam or the VM guest-agent backend
-/// by the guest's kind. Admin-only and side-effecting — mirrors the `orca admin
-/// lxc-exec` privilege boundary.
-#[orca_tool(domain = "guest", verb = "exec", role = "admin")]
+#[orca_tool(
+    domain = "guest",
+    verb = "exec",
+    role = "admin",
+    description = "[MUTATES STATE] Run an allowlisted command inside a guest, returning its captured stdout/stderr/exit code. Routes to the LXC seam or the VM guest-agent backend by the guest's kind. Admin-only and side-effecting — mirrors the `orca admin lxc-exec` privilege boundary."
+)]
 async fn guest_exec_run(args: GuestExecArgs, ctx: &ToolCtx) -> Result<ExecOutput> {
     let provider = provider_for(&args.id).await;
     if let Some(node) = remote_node(
@@ -260,17 +266,19 @@ const PACKAGE_SOURCES: &[&[&str]] = &[
     &["rpm", "-qa", "--qf", crate::lxc_exec::RPM_QA_FORMAT],
 ];
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GuestReadPackagesArgs {
-    /// Target guest id (a Proxmox vmid — LXC or VM).
     #[arg(long)]
+    #[orca(description = "Target guest id (a Proxmox vmid — LXC or VM).")]
     pub id: String,
-    /// PVE endpoint the guest lives in. Only the VM/guest-agent backend needs it.
     #[arg(long)]
+    #[orca(
+        description = "PVE endpoint the guest lives in. Only the VM/guest-agent backend needs it."
+    )]
     pub scope: Option<String>,
-    /// PVE node within the scope. Only the VM/guest-agent backend needs it.
     #[arg(long)]
+    #[orca(description = "PVE node within the scope. Only the VM/guest-agent backend needs it.")]
     pub node: Option<String>,
 }
 
@@ -284,13 +292,13 @@ pub struct GuestPackagesOutput {
     pub truncated: bool,
 }
 
-/// Read a guest's OS release and installed-package databases through a fixed command set.
 #[orca_tool(
     domain = "guest",
     verb = "read_packages",
     role = "admin",
     execute_gated = false,
-    tool_callable = true
+    tool_callable = true,
+    description = "Read a guest's OS release and installed-package databases through a fixed command set."
 )]
 async fn guest_read_packages(
     args: GuestReadPackagesArgs,
@@ -337,37 +345,44 @@ async fn guest_read_packages(
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GuestWriteFileArgs {
-    /// Target guest id (a Proxmox vmid — LXC or VM; the backend is chosen from
-    /// the unit registry's kind for this id).
     #[arg(long)]
+    #[orca(
+        description = "Target guest id (a Proxmox vmid — LXC or VM; the backend is chosen from the unit registry's kind for this id)."
+    )]
     pub id: String,
-    /// Absolute destination path inside the guest.
     #[arg(long)]
+    #[orca(description = "Absolute destination path inside the guest.")]
     pub path: String,
-    /// File contents. Slice-2 CLI surface takes UTF-8 text mapped to bytes; a
-    /// future slice can add a base64/`@file` form for binary/secret payloads.
     #[arg(long)]
+    #[orca(
+        description = "File contents. Slice-2 CLI surface takes UTF-8 text mapped to bytes; a future slice can add a base64/`@file` form for binary/secret payloads."
+    )]
     pub contents: String,
-    /// POSIX mode as an octal string (e.g. `0640`). Omit for the guest default.
     #[arg(long)]
+    #[orca(
+        description = "POSIX mode as an octal string (e.g. `0640`). Omit for the guest default."
+    )]
     pub mode: Option<String>,
-    /// Owner as `user` or `user:group`. Omit for the guest default.
     #[arg(long)]
+    #[orca(description = "Owner as `user` or `user:group`. Omit for the guest default.")]
     pub owner: Option<String>,
-    /// PVE endpoint the guest lives in. Only the VM/guest-agent backend needs it.
     #[arg(long)]
+    #[orca(
+        description = "PVE endpoint the guest lives in. Only the VM/guest-agent backend needs it."
+    )]
     pub scope: Option<String>,
-    /// PVE node within the scope. For an LXC, the orca member of that name runs
-    /// the request; omitted, this host does.
     #[arg(long)]
+    #[orca(
+        description = "PVE node within the scope. For an LXC, the orca member of that name runs the request; omitted, this host does."
+    )]
     pub node: Option<String>,
-    /// Push the bytes even if they do not parse as the format `path`'s extension
-    /// declares. The escape hatch for repairing an already-corrupt file with an
-    /// intermediate state; every use is logged at WARN with the parse error.
     #[arg(long)]
+    #[orca(
+        description = "Push the bytes even if they do not parse as the format `path`'s extension declares. The escape hatch for repairing an already-corrupt file with an intermediate state; every use is logged at WARN with the parse error."
+    )]
     pub allow_unparseable: bool,
 }
 
@@ -391,14 +406,12 @@ fn check_contents_parse(path: &str, contents: &[u8], allow_unparseable: bool) ->
     Ok(())
 }
 
-/// [MUTATES STATE] Write a file into a guest — the confined `pct push` seam for an LXC, the
-/// guest-agent `file-write` for a VM. Admin-only and side-effecting — mirrors the
-/// `orca admin lxc-push` privilege boundary; the payload never rides argv.
 #[orca_tool(
     domain = "guest",
     verb = "write_file",
     role = "admin",
-    tool_callable = true
+    tool_callable = true,
+    description = "[MUTATES STATE] Write a file into a guest — the confined `pct push` seam for an LXC, the guest-agent `file-write` for a VM. Admin-only and side-effecting — mirrors the `orca admin lxc-push` privilege boundary; the payload never rides argv."
 )]
 async fn guest_write_file(args: GuestWriteFileArgs, ctx: &ToolCtx) -> Result<()> {
     check_contents_parse(&args.path, args.contents.as_bytes(), args.allow_unparseable)?;

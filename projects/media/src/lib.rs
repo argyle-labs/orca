@@ -76,10 +76,11 @@ pub use sequence::{
 
 // ── Domain model ─────────────────────────────────────────────────────────────
 
-/// The media *type* axis — carried on `BackendDef::kind`. This is the primary
-/// axis the aggregation surface groups by (`media.detail --media-type audiobooks`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`)."
+)]
 pub enum MediaType {
     Movies,
     Tv,
@@ -105,14 +106,15 @@ impl MediaType {
     }
 }
 
-/// The role a backend plays *for a given media type* — the second axis of the
-/// domain. A backend may play both (rare, e.g. plex serves and can request).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "The role a backend plays *for a given media type* — the second axis of the domain. A backend may play both (rare, e.g. plex serves and can request)."
+)]
 pub enum MediaRole {
-    /// Acquirer: searches for and downloads/queues this media type.
+    #[schemars(description = "Acquirer: searches for and downloads/queues this media type.")]
     DownloadedBy,
-    /// Server/player-backend: serves/streams this media type to devices.
+    #[schemars(description = "Server/player-backend: serves/streams this media type to devices.")]
     ServedBy,
 }
 
@@ -125,42 +127,40 @@ impl MediaRole {
     }
 }
 
-/// Capability strings a backend advertises (domain-interpreted). Carries both the
-/// role markers and the concrete verbs; the media crate parses them off
-/// `BackendDef::capabilities`. Role markers (`DownloadedBy`/`ServedBy`) double as
-/// capabilities so a backend's role set is derivable from `capabilities()` alone,
-/// mirroring how the `web` domain rides existing `BackendDef` axes with no new
-/// ABI field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Capability strings a backend advertises (domain-interpreted). Carries both the role markers and the concrete verbs; the media crate parses them off `BackendDef::capabilities`. Role markers (`DownloadedBy`/`ServedBy`) double as capabilities so a backend's role set is derivable from `capabilities()` alone, mirroring how the `web` domain rides existing `BackendDef` axes with no new ABI field."
+)]
 pub enum MediaCapability {
     // Role markers.
     DownloadedBy,
     ServedBy,
     // served_by verbs.
-    /// Return reachable base URL(s) for device setup.
+    #[schemars(description = "Return reachable base URL(s) for device setup.")]
     Url,
-    /// Return per-user credentials (orca-managed) for device setup.
+    #[schemars(description = "Return per-user credentials (orca-managed) for device setup.")]
     Credentials,
     // Shared library verbs.
-    /// Enumerate the backend's library for this media type.
+    #[schemars(description = "Enumerate the backend's library for this media type.")]
     List,
-    /// Free-text search (acquisition or library lookup).
+    #[schemars(description = "Free-text search (acquisition or library lookup).")]
     Search,
-    /// Add an item to the library (queue a download / import a file).
+    #[schemars(description = "Add an item to the library (queue a download / import a file).")]
     LibraryAdd,
-    /// Remove an item from the library.
+    #[schemars(description = "Remove an item from the library.")]
     LibraryRemove,
-    /// Re-match / fix an item's metadata identity.
+    #[schemars(description = "Re-match / fix an item's metadata identity.")]
     FixMatch,
-    /// Report acquisition/library status.
+    #[schemars(description = "Report acquisition/library status.")]
     Status,
-    /// Contribute this backend's partial [`MediaUnit`] view (identity +
-    /// variants + how it serves them) for cross-backend convergence.
+    #[schemars(
+        description = "Contribute this backend's partial [`MediaUnit`] view (identity + variants + how it serves them) for cross-backend convergence."
+    )]
     Units,
-    /// Re-read ONE item from disk after an acquirer mutated its path. Scoped to
-    /// the affected item deliberately: a whole-library refresh is minutes of IO
-    /// per PROPER upgrade, and upgrades are routine.
+    #[schemars(
+        description = "Re-read ONE item from disk after an acquirer mutated its path. Scoped to the affected item deliberately: a whole-library refresh is minutes of IO per PROPER upgrade, and upgrades are routine."
+    )]
     Rescan,
 }
 
@@ -187,20 +187,22 @@ impl MediaCapability {
     }
 }
 
-/// A descriptor row for one registered media backend — the `media.*` list view.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A descriptor row for one registered media backend — the `media.*` list view."
+)]
 pub struct MediaProvider {
-    /// App identity (`audiobookshelf`, `lazylibrarian`, `plex`).
+    #[schemars(description = "App identity (`audiobookshelf`, `lazylibrarian`, `plex`).")]
     pub name: String,
-    /// The media type this registration handles.
+    #[schemars(description = "The media type this registration handles.")]
     pub media_type: MediaType,
-    /// Roles this backend plays for the type.
+    #[schemars(description = "Roles this backend plays for the type.")]
     pub roles: Vec<MediaRole>,
-    /// Verbs advertised.
+    #[schemars(description = "Verbs advertised.")]
     pub capabilities: Vec<MediaCapability>,
-    /// Non-secret base endpoint for display (`http://10.0.0.6:13378`).
+    #[schemars(description = "Non-secret base endpoint for display (`http://10.0.0.6:13378`).")]
     pub endpoint: String,
 }
 
@@ -208,66 +210,59 @@ pub struct MediaProvider {
 /// has been rebuilt against the new name.
 pub type Provider = MediaProvider;
 
-/// A reachable URL for a served-by backend, for device setup. `primary` is the
-/// best guess; `alternates` are additional reachable paths (LAN, tailscale, FQDN).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A reachable URL for a served-by backend, for device setup. `primary` is the best guess; `alternates` are additional reachable paths (LAN, tailscale, FQDN)."
+)]
 pub struct MediaUrl {
     pub primary: String,
     #[serde(default)]
     pub alternates: Vec<String>,
 }
 
-/// Per-user credentials for a served-by backend, so a device can be set up. The
-/// password is a [`SecretRef`] the secrets domain resolves — the media backend
-/// never inlines a plaintext secret. orca owns/propagates the actual value.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Per-user credentials for a served-by backend, so a device can be set up. The password is a [`SecretRef`] the secrets domain resolves — the media backend never inlines a plaintext secret. orca owns/propagates the actual value."
+)]
 pub struct MediaCredentials {
-    /// The username orca manages for this user on this backend.
+    #[schemars(description = "The username orca manages for this user on this backend.")]
     pub username: String,
-    /// Reference to the password secret (resolved via the secrets domain), if the
-    /// backend uses a password. Never a plaintext value on the wire.
     #[serde(default)]
+    #[schemars(
+        description = "Reference to the password secret (resolved via the secrets domain), if the backend uses a password. Never a plaintext value on the wire."
+    )]
     pub password_ref: Option<SecretRef>,
-    /// Reachable URL(s) to point the device at.
+    #[schemars(description = "Reachable URL(s) to point the device at.")]
     pub url: MediaUrl,
 }
 
 pub use utils::secret::SecretRef;
 
-/// One item in a media library / search result. Deliberately minimal + generic
-/// across types; type-specific detail rides `extra`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "One item in a media library / search result. Deliberately minimal + generic across types; type-specific detail rides `extra`."
+)]
 pub struct MediaItem {
-    /// Backend-local id (library item id, download id).
+    #[schemars(description = "Backend-local id (library item id, download id).")]
     pub id: String,
-    /// Display title.
+    #[schemars(description = "Display title.")]
     pub title: String,
-    /// Owning-backend-defined status (`downloaded`/`wanted`/`missing`/…), free text.
     #[serde(default)]
+    #[schemars(
+        description = "Owning-backend-defined status (`downloaded`/`wanted`/`missing`/…), free text."
+    )]
     pub status: Option<String>,
-    /// Filesystem path the backend believes this item's media lives at, as the
-    /// backend sees it.
-    ///
-    /// Exists so a library row can be checked against the filesystem at all: a
-    /// server whose DB points at a file that no longer exists reports the item as
-    /// present and healthy right up until playback fails with
-    /// `Error opening input: No such file or directory`. Without a path on the
-    /// model there is nothing to compare, so that check was not expressible.
-    ///
-    /// `None` is normal and not a defect — plenty of backends address items by id
-    /// and never expose a path (and [`Source`] carries a stream/share URL, which
-    /// is not one). An absent path means "unknown", never "missing", so a
-    /// consumer must skip such rows rather than report them broken. Paths are
-    /// also backend-local: a container's `/media/x.mkv` need not resolve in
-    /// orca's namespace, so only the owning backend can judge existence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Filesystem path the backend believes this item's media lives at, as the backend sees it.\n\nExists so a library row can be checked against the filesystem at all: a server whose DB points at a file that no longer exists reports the item as present and healthy right up until playback fails with `Error opening input: No such file or directory`. Without a path on the model there is nothing to compare, so that check was not expressible.\n\n`None` is normal and not a defect — plenty of backends address items by id and never expose a path (and [`Source`] carries a stream/share URL, which is not one). An absent path means \"unknown\", never \"missing\", so a consumer must skip such rows rather than report them broken. Paths are also backend-local: a container's `/media/x.mkv` need not resolve in orca's namespace, so only the owning backend can judge existence."
+    )]
     pub path: Option<String>,
 }
 
-/// Outcome of a library mutation (add/remove/fix-match).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "Outcome of a library mutation (add/remove/fix-match).")]
 pub struct MediaMutation {
     pub ok: bool,
     #[serde(default)]
@@ -282,18 +277,19 @@ pub struct MediaMutation {
 // acquirer is the only component that knows the path changed, so it must say so;
 // this is that message, travelling the `served_by` half of the capability graph.
 
-/// How an acquirer mutated the file — enough for a server to decide whether to
-/// re-read, re-locate, or forget the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "How an acquirer mutated the file — enough for a server to decide whether to re-read, re-locate, or forget the item."
+)]
 pub enum PathChange {
-    /// Upgraded in place under a new name (the PROPER/REPACK case).
+    #[schemars(description = "Upgraded in place under a new name (the PROPER/REPACK case).")]
     Replaced,
-    /// Same bytes, new name (a rename/organize pass).
+    #[schemars(description = "Same bytes, new name (a rename/organize pass).")]
     Renamed,
-    /// Gone with no successor — the library row is now orphaned.
+    #[schemars(description = "Gone with no successor — the library row is now orphaned.")]
     Deleted,
-    /// New file with no predecessor (a fresh import).
+    #[schemars(description = "New file with no predecessor (a fresh import).")]
     Added,
 }
 
@@ -308,33 +304,34 @@ impl PathChange {
     }
 }
 
-/// Which item to rescan, carrying BOTH locators because backends disagree on how
-/// they address an item: Plex/Jellyfin can refresh a path subtree, while
-/// identity-keyed servers (ABS, komga) only know external ids. Either locator
-/// alone is enough to act on — see [`RescanTarget::is_addressable`] — so an
-/// acquirer supplies whatever it has rather than the intersection.
 // Sent daemon -> plugin. Wire stays snake_case until every media plugin is
 // re-released: an older plugin drops `externalIds`/`oldPath`/`newPath` and
 // rescans nothing. camelCase is accepted.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Which item to rescan, carrying BOTH locators because backends disagree on how they address an item: Plex/Jellyfin can refresh a path subtree, while identity-keyed servers (ABS, komga) only know external ids. Either locator alone is enough to act on — see [`RescanTarget::is_addressable`] — so an acquirer supplies whatever it has rather than the intersection."
+)]
 pub struct RescanTarget {
-    /// What changed. `Deleted` means "drop/re-locate", not "re-read".
+    #[schemars(description = "What changed. `Deleted` means \"drop/re-locate\", not \"re-read\".")]
     pub change: PathChange,
-    /// Identity locator: canonical external ids of the affected work.
     #[serde(default)]
+    #[schemars(description = "Identity locator: canonical external ids of the affected work.")]
     pub external_ids: Vec<ExternalId>,
-    /// Path locator, pre-mutation. Present for `Replaced`/`Renamed`/`Deleted` —
-    /// this is the string a stale library row still holds, so it is what a
-    /// path-keyed backend matches on.
     #[serde(default)]
+    #[schemars(
+        description = "Path locator, pre-mutation. Present for `Replaced`/`Renamed`/`Deleted` — this is the string a stale library row still holds, so it is what a path-keyed backend matches on."
+    )]
     pub old_path: Option<String>,
-    /// Path locator, post-mutation. Present for `Replaced`/`Renamed`/`Added`.
     #[serde(default)]
+    #[schemars(
+        description = "Path locator, post-mutation. Present for `Replaced`/`Renamed`/`Added`."
+    )]
     pub new_path: Option<String>,
-    /// Human-readable title, for logs and for backends that can only fuzzy-match.
-    /// Never a locator on its own.
     #[serde(default)]
+    #[schemars(
+        description = "Human-readable title, for logs and for backends that can only fuzzy-match. Never a locator on its own."
+    )]
     pub title: Option<String>,
 }
 
@@ -347,20 +344,21 @@ impl RescanTarget {
     }
 }
 
-/// Per-backend result of one path-invalidation fan-out. A backend that refused or
-/// was unreachable is a row here, not a failed call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Per-backend result of one path-invalidation fan-out. A backend that refused or was unreachable is a row here, not a failed call."
+)]
 pub struct RescanOutcome {
-    /// Backend app name that was asked.
+    #[schemars(description = "Backend app name that was asked.")]
     pub provider: String,
-    /// Whether that backend accepted and performed the rescan.
+    #[schemars(description = "Whether that backend accepted and performed the rescan.")]
     pub ok: bool,
-    /// Backend-supplied detail on success.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Backend-supplied detail on success.")]
     pub message: Option<String>,
-    /// Non-fatal failure from this one backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Non-fatal failure from this one backend.")]
     pub error: Option<String>,
 }
 
@@ -374,129 +372,152 @@ pub struct RescanOutcome {
 // one holistic object. A movie + its subtitles is ONE unit; a 4K + a 1080p copy
 // is ONE unit; the same title served by Plex AND over NFS is ONE unit.
 
-/// One external identifier that canonicalizes the work. The MERGE KEY: two
-/// variants sharing any `(source, id)` are the same unit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "One external identifier that canonicalizes the work. The MERGE KEY: two variants sharing any `(source, id)` are the same unit."
+)]
 pub struct ExternalId {
-    /// Id namespace (`tmdb` / `imdb` / `tvdb` / `musicbrainz` / `isbn` /
-    /// `comicvine` / `audible_asin` / …).
+    #[schemars(
+        description = "Id namespace (`tmdb` / `imdb` / `tvdb` / `musicbrainz` / `isbn` / `comicvine` / `audible_asin` / …)."
+    )]
     pub source: String,
     pub id: String,
 }
 
-/// A series/sequence position, tying a unit to the cross-format reading-order
-/// convergence (e.g. Stormlight #1). Kept generic across media types.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A series/sequence position, tying a unit to the cross-format reading-order convergence (e.g. Stormlight #1). Kept generic across media types."
+)]
 pub struct SeriesRef {
     pub name: String,
     #[serde(default)]
     pub sequence: Option<String>,
 }
 
-/// What a unit IS — the identity every variant resolves to.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "What a unit IS — the identity every variant resolves to.")]
 pub struct MediaIdentity {
     pub title: String,
     #[serde(default)]
     pub year: Option<u16>,
-    /// Canonical external ids — the cross-server/​cross-format merge keys.
     #[serde(default)]
+    #[schemars(
+        description = "Canonical external ids — the cross-server/\u{200B}cross-format merge keys."
+    )]
     pub external_ids: Vec<ExternalId>,
-    /// Series/sequence position, when part of a series.
     #[serde(default)]
+    #[schemars(description = "Series/sequence position, when part of a series.")]
     pub series: Option<SeriesRef>,
 }
 
-/// Kind of a media track within a variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(description = "Kind of a media track within a variant.")]
 pub enum TrackKind {
     Video,
     Audio,
-    /// Subtitles — part of the SAME unit as the video they accompany.
+    #[schemars(description = "Subtitles — part of the SAME unit as the video they accompany.")]
     Subtitle,
 }
 
-/// One track (video / audio / subtitle) of a variant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "One track (video / audio / subtitle) of a variant.")]
 pub struct Track {
     pub kind: TrackKind,
-    /// BCP-47/ISO language tag when known (`en`, `es`).
     #[serde(default)]
+    #[schemars(description = "BCP-47/ISO language tag when known (`en`, `es`).")]
     pub language: Option<String>,
-    /// Embedded in the container vs a sidecar file (e.g. an external `.srt`).
     #[serde(default)]
+    #[schemars(
+        description = "Embedded in the container vs a sidecar file (e.g. an external `.srt`)."
+    )]
     pub embedded: bool,
-    /// Sidecar file location, when the track is a separate file.
     #[serde(default)]
+    #[schemars(description = "Sidecar file location, when the track is a separate file.")]
     pub location: Option<Location>,
 }
 
-/// Where bytes physically live — a reference into the storage domain. The same
-/// variant may exist in several locations (replicated across shares/hosts).
 #[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Where bytes physically live — a reference into the storage domain. The same variant may exist in several locations (replicated across shares/hosts)."
+)]
 pub struct Location {
-    /// Storage-domain provider name backing this path (`nfs` / `smb`), when known.
     #[serde(default)]
+    #[schemars(
+        description = "Storage-domain provider name backing this path (`nfs` / `smb`), when known."
+    )]
     pub storage_backend: Option<String>,
-    /// Host the path is realized on, when known.
     #[serde(default)]
+    #[schemars(description = "Host the path is realized on, when known.")]
     pub host: Option<String>,
-    /// Absolute path to the file on that storage.
+    #[schemars(description = "Absolute path to the file on that storage.")]
     pub path: String,
 }
 
-/// One concrete manifestation of a unit: a quality/format variant plus its tracks
-/// and where it lives. A 4K copy and a 1080p copy are two variants of one unit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "One concrete manifestation of a unit: a quality/format variant plus its tracks and where it lives. A 4K copy and a 1080p copy are two variants of one unit."
+)]
 pub struct Variant {
-    /// Quality/edition marker (`2160p` / `1080p` / `FLAC` / `epub` / `cbz`).
     #[serde(default)]
+    #[schemars(
+        description = "Quality/edition marker (`2160p` / `1080p` / `FLAC` / `epub` / `cbz`)."
+    )]
     pub quality: Option<String>,
-    /// Container/format (`mkv` / `m4b` / `epub`).
     #[serde(default)]
+    #[schemars(description = "Container/format (`mkv` / `m4b` / `epub`).")]
     pub container: Option<String>,
-    /// Tracks (video/audio/subtitle) — subtitles included here belong to this unit.
     #[serde(default)]
+    #[schemars(
+        description = "Tracks (video/audio/subtitle) — subtitles included here belong to this unit."
+    )]
     pub tracks: Vec<Track>,
-    /// Physical location(s) of this variant's bytes.
     #[serde(default)]
+    #[schemars(description = "Physical location(s) of this variant's bytes.")]
     pub locations: Vec<Location>,
 }
 
-/// How a unit is served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(description = "How a unit is served.")]
 pub enum SourceKind {
-    /// Streamed/transcoded by a media-server app (Plex/Jellyfin/Navidrome/ABS/…).
+    #[schemars(
+        description = "Streamed/transcoded by a media-server app (Plex/Jellyfin/Navidrome/ABS/…)."
+    )]
     AppStream,
-    /// Served as a raw file over a storage protocol (SMB/NFS) — the file share is
-    /// itself a way this unit is served.
+    #[schemars(
+        description = "Served as a raw file over a storage protocol (SMB/NFS) — the file share is itself a way this unit is served."
+    )]
     FileShare,
 }
 
-/// One way a unit is served: by which server/share, over which method, at what URL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "One way a unit is served: by which server/share, over which method, at what URL."
+)]
 pub struct Source {
     pub method: SourceKind,
-    /// The server app name (`plex`) or storage backend name (`smb`) doing the source.
+    #[schemars(
+        description = "The server app name (`plex`) or storage backend name (`smb`) doing the source."
+    )]
     pub by: String,
-    /// Stream URL or share URL (`smb://host/share/path`, `nfs://host:/export/path`).
     #[serde(default)]
+    #[schemars(
+        description = "Stream URL or share URL (`smb://host/share/path`, `nfs://host:/export/path`)."
+    )]
     pub url: Option<String>,
 }
 
-/// THE convergence object: a canonical piece of media with everything known about
-/// it — what it is, its variants (resolutions/formats/tracks), where the
-/// bytes live, and who serves it and how. Assembled by merging each backend's
-/// partial view (see [`merge_units`]) by [`MediaIdentity`] external ids.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "THE convergence object: a canonical piece of media with everything known about it — what it is, its variants (resolutions/formats/tracks), where the bytes live, and who serves it and how. Assembled by merging each backend's partial view (see [`merge_units`]) by [`MediaIdentity`] external ids."
+)]
 pub struct MediaUnit {
     pub media_type: MediaType,
     pub identity: MediaIdentity,
@@ -504,14 +525,15 @@ pub struct MediaUnit {
     pub variants: Vec<Variant>,
     #[serde(default)]
     pub sources: Vec<Source>,
-    /// Acquirer app name(s) that actually contributed a view of THIS unit — the
-    /// per-unit half of the relation, which the media-type registration cannot
-    /// answer ("sonarr can acquire tv" ≠ "sonarr got this episode").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Acquirer app name(s) that actually contributed a view of THIS unit — the per-unit half of the relation, which the media-type registration cannot answer (\"sonarr can acquire tv\" ≠ \"sonarr got this episode\")."
+    )]
     pub downloaded_by: Vec<String>,
-    /// Server app name(s) that actually hold/serve THIS unit. Narrower than
-    /// `sources`, which also carries method+url and raw file-share sourcing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Server app name(s) that actually hold/serve THIS unit. Narrower than `sources`, which also carries method+url and raw file-share sourcing."
+    )]
     pub served_by: Vec<String>,
 }
 
@@ -825,14 +847,15 @@ pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn MediaBackend>> {
         .collect()
 }
 
-/// A library row whose media file is gone — the item a server still advertises
-/// as playable but cannot open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A library row whose media file is gone — the item a server still advertises as playable but cannot open."
+)]
 pub struct StaleRow {
-    /// Backend-local item id, for addressing the fix.
+    #[schemars(description = "Backend-local item id, for addressing the fix.")]
     pub id: String,
     pub title: String,
-    /// The path the backend's DB holds, which does not exist.
+    #[schemars(description = "The path the backend's DB holds, which does not exist.")]
     pub path: String,
 }
 

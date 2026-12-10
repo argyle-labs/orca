@@ -33,66 +33,74 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// One parsed privilege rule, from either sudoers or doas.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "One parsed privilege rule, from either sudoers or doas.")]
 pub struct PrivilegeRule {
-    /// File the rule came from.
+    #[schemars(description = "File the rule came from.")]
     pub source: String,
-    /// 1-indexed line within that file.
+    #[schemars(description = "1-indexed line within that file.")]
     pub line: usize,
-    /// `sudoers` or `doas`.
+    #[schemars(description = "`sudoers` or `doas`.")]
     pub system: String,
-    /// Who the rule grants to: a username, or `%group` / `:group` for a group.
+    #[schemars(
+        description = "Who the rule grants to: a username, or `%group` / `:group` for a group."
+    )]
     pub principal: String,
-    /// True when `principal` names a group rather than a user.
+    #[schemars(description = "True when `principal` names a group rather than a user.")]
     pub is_group: bool,
-    /// Whether the rule skips password entry (`NOPASSWD:` / doas `nopass`).
+    #[schemars(
+        description = "Whether the rule skips password entry (`NOPASSWD:` / doas `nopass`)."
+    )]
     pub nopasswd: bool,
-    /// Commands granted. `["ALL"]` means unrestricted.
+    #[schemars(description = "Commands granted. `[\"ALL\"]` means unrestricted.")]
     pub commands: Vec<String>,
-    /// Verbatim line, for operator context.
+    #[schemars(description = "Verbatim line, for operator context.")]
     pub raw: String,
 }
 
-/// A finding worth acting on.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "A finding worth acting on.")]
 pub struct PrivilegeFinding {
-    /// Machine-readable class: `dangling_target`, `sole_grant`, `nopasswd_all`,
-    /// or `no_group_grant`.
+    #[schemars(
+        description = "Machine-readable class: `dangling_target`, `sole_grant`, `nopasswd_all`, or `no_group_grant`."
+    )]
     pub kind: String,
-    /// `high` | `medium` | `info`.
+    #[schemars(description = "`high` | `medium` | `info`.")]
     pub severity: String,
     pub principal: String,
-    /// Where it was found, when tied to a specific rule.
+    #[schemars(description = "Where it was found, when tied to a specific rule.")]
     pub source: Option<String>,
     pub line: Option<usize>,
-    /// What is wrong, in one sentence.
+    #[schemars(description = "What is wrong, in one sentence.")]
     pub detail: String,
 }
 
-/// Result of an audit on one host.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "Result of an audit on one host.")]
 pub struct PrivilegeAudit {
     pub host: String,
-    /// Every rule parsed, in discovery order.
+    #[schemars(description = "Every rule parsed, in discovery order.")]
     pub rules: Vec<PrivilegeRule>,
-    /// Findings, most severe first.
+    #[schemars(description = "Findings, most severe first.")]
     pub findings: Vec<PrivilegeFinding>,
-    /// Files that exist but could not be read (usually `0440 root:root` while the
-    /// daemon runs unprivileged). Coverage is PARTIAL whenever this is non-empty.
+    #[schemars(
+        description = "Files that exist but could not be read (usually `0440 root:root` while the daemon runs unprivileged). Coverage is PARTIAL whenever this is non-empty."
+    )]
     pub unreadable: Vec<String>,
-    /// True when every discovered file was readable.
+    #[schemars(description = "True when every discovered file was readable.")]
     pub complete: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IdentityPrivilegeAuditArgs {
-    /// Override the filesystem root to audit. Primarily for tests; defaults to `/`.
     #[arg(long)]
+    #[orca(
+        description = "Override the filesystem root to audit. Primarily for tests; defaults to `/`."
+    )]
     pub root: Option<String>,
 }
 
@@ -422,15 +430,12 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
     }
 }
 
-/// Report every sudo/doas grant on the host this runs on, flagging dangling
-/// targets and sole grants. Pure filesystem read: `audit` is a read-shaped verb,
-/// so it is neither gated nor a mutation. `role = "read"` because the grant list
-/// maps out which accounts can become root.
 #[orca_tool(
     domain = "identity.privilege",
     verb = "audit",
     role = "read",
-    remote_admin = true
+    remote_admin = true,
+    description = "Report every sudo/doas grant on the host this runs on, flagging dangling targets and sole grants. Pure filesystem read: `audit` is a read-shaped verb, so it is neither gated nor a mutation. `role = \"read\"` because the grant list maps out which accounts can become root."
 )]
 async fn identity_privilege_audit(
     args: IdentityPrivilegeAuditArgs,
@@ -451,7 +456,7 @@ async fn identity_privilege_audit(
     Ok(audit)
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IdentityPrivilegeRepairArgs {
     #[arg(long)]
@@ -460,9 +465,6 @@ pub struct IdentityPrivilegeRepairArgs {
 
 fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
 
-/// Rewrite only `/etc/sudoers.d/orca` (and its Unraid flash copy and boot block)
-/// for the service user. `dryRun` returns the current and rendered bodies and
-/// their line diff without writing.
 #[orca_tool(
     domain = "identity.privilege",
     verb = "repair",
@@ -471,7 +473,8 @@ fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
     data_mutation = false,
     execute_gated = false,
     dry_run_aware = true,
-    dry_run_neutralize = neutralize_privilege_repair
+    dry_run_neutralize = neutralize_privilege_repair,
+    description = "Rewrite only `/etc/sudoers.d/orca` (and its Unraid flash copy and boot block) for the service user. `dryRun` returns the current and rendered bodies and their line diff without writing.",
 )]
 async fn identity_privilege_repair(
     args: IdentityPrivilegeRepairArgs,

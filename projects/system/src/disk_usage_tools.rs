@@ -16,11 +16,11 @@ const DEFAULT_MAX_SECS: u64 = 20;
 const MIN_MAX_SECS: u64 = 1;
 const MAX_MAX_SECS: u64 = 120;
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DiskUsageArgs {
-    /// Defaults to the home directory.
     #[arg(long)]
+    #[orca(description = "Defaults to the home directory.")]
     pub path: Option<String>,
     #[arg(long)]
     pub limit: Option<usize>,
@@ -44,7 +44,9 @@ pub struct DiskUsageOutput {
     pub entries: Vec<DiskUsageEntry>,
     pub filesystem_total_bytes: Option<u64>,
     pub filesystem_available_bytes: Option<u64>,
-    /// Set when the time budget cut the scan short; affected sizes are a lower bound.
+    #[schemars(
+        description = "Set when the time budget cut the scan short; affected sizes are a lower bound."
+    )]
     pub truncated: bool,
 }
 
@@ -118,7 +120,11 @@ fn breakdown(path: &Path, limit: usize, max_secs: u64) -> (Vec<DiskUsageEntry>, 
     (entries, truncated)
 }
 
-#[orca_tool(domain = "system", verb = "disk_usage")]
+#[orca_tool(
+    domain = "system",
+    verb = "disk_usage",
+    description = "Report the largest entries under a path, sorted by size."
+)]
 async fn system_disk_usage(
     args: DiskUsageArgs,
     _ctx: &contract::ToolCtx,

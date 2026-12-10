@@ -22,13 +22,14 @@ pub fn classify_gets(src: &str, allow: &BTreeSet<String>, gated: &BTreeSet<Strin
     let mut source = String::with_capacity(src.len());
     let mut unused: BTreeSet<String> = allow.union(gated).cloned().collect();
     let (mut gets, mut rewritten) = (0, 0);
-    let mut pending: Option<&str> = None;
     for line in src.lines() {
-        if let Some(rest) = line.strip_prefix("/// Auto-generated from `") {
-            pending = rest.strip_prefix("GET ").and_then(|r| r.strip_suffix("`."));
-            gets += usize::from(pending.is_some());
-        } else if line.starts_with("#[orca_tool(") {
-            if let Some(path) = pending.take() {
+        if line.starts_with("#[orca_tool(") {
+            let get_path = line
+                .split_once("description = \"Auto-generated from `GET ")
+                .and_then(|(_, rest)| rest.split_once("`.\""))
+                .map(|(path, _)| path);
+            gets += usize::from(get_path.is_some());
+            if let Some(path) = get_path {
                 let attrs = line
                     .strip_suffix(")]")
                     .unwrap_or_else(|| panic!("multi-line orca_tool attribute: {line}"));
@@ -63,8 +64,6 @@ pub fn classify_gets(src: &str, allow: &BTreeSet<String>, gated: &BTreeSet<Strin
                 ));
                 continue;
             }
-        } else if !line.starts_with("#[") && !line.starts_with("///") {
-            pending = None;
         }
         source.push_str(line);
         source.push('\n');

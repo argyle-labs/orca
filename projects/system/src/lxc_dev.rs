@@ -11,7 +11,6 @@
 use anyhow::{Result, bail};
 use contract::ToolCtx;
 use derive::orca_tool;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -176,22 +175,25 @@ pub async fn execute_privileged_dev_passthrough(
 
 // ── Tool surface ──────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LxcDevPassthroughArgs {
-    /// Target Proxmox LXC vmid.
     #[arg(long)]
+    #[orca(description = "Target Proxmox LXC vmid.")]
     pub vmid: u32,
-    /// Host device path to bind. Must be on [`DEV_PASSTHROUGH_ALLOWLIST`] exactly.
     #[arg(long)]
+    #[orca(
+        description = "Host device path to bind. Must be on [`DEV_PASSTHROUGH_ALLOWLIST`] exactly."
+    )]
     pub dev_path: String,
 }
 
-/// [MUTATES STATE] Bind a host device node into an LXC guest's `dev0` slot —
-/// mirrors the `orca admin lxc-dev-passthrough` privilege boundary. Admin-only
-/// and side-effecting; the device path is checked against a fixed allowlist
-/// root-side.
-#[orca_tool(domain = "lxc", verb = "dev_passthrough", role = "admin")]
+#[orca_tool(
+    domain = "lxc",
+    verb = "dev_passthrough",
+    role = "admin",
+    description = "[MUTATES STATE] Bind a host device node into an LXC guest's `dev0` slot — mirrors the `orca admin lxc-dev-passthrough` privilege boundary. Admin-only and side-effecting; the device path is checked against a fixed allowlist root-side."
+)]
 async fn lxc_dev_passthrough(args: LxcDevPassthroughArgs, _ctx: &ToolCtx) -> Result<()> {
     let op = LxcDevPassthroughOp {
         vmid: args.vmid,

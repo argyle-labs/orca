@@ -57,20 +57,24 @@ fn parse_media_type(s: &str) -> anyhow::Result<MediaType> {
 
 // ── list ─────────────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MediaListArgs {
-    /// Filter to one media type (movies/tv/music/podcasts/audiobooks/ebooks/comics).
     #[arg(long)]
+    #[orca(
+        description = "Filter to one media type (movies/tv/music/podcasts/audiobooks/ebooks/comics)."
+    )]
     pub media_type: Option<String>,
-    /// Filter to one role (`downloaded_by` / `served_by`).
     #[arg(long)]
+    #[orca(description = "Filter to one role (`downloaded_by` / `served_by`).")]
     pub role: Option<String>,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -84,9 +88,11 @@ pub struct MediaListOutput {
     pub total: Option<u64>,
 }
 
-/// Every registered media provider (app × media-type × role) and its
-/// capabilities. Empty before any media plugin has bootstrapped.
-#[orca_tool(domain = "media", verb = "list")]
+#[orca_tool(
+    domain = "media",
+    verb = "list",
+    description = "Every registered media provider (app × media-type × role) and its capabilities. Empty before any media plugin has bootstrapped."
+)]
 async fn media_list(
     args: MediaListArgs,
     _ctx: &contract::ToolCtx,
@@ -130,33 +136,40 @@ async fn media_list(
 
 // ── detail (level 1: the media type) ───────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MediaDetailArgs {
-    /// Media type to resolve the relation for.
     #[arg(long)]
+    #[orca(description = "Media type to resolve the relation for.")]
     pub media_type: String,
-    /// Resolve reachable URL + orca-managed credentials for this user, so a device
-    /// can be set up. Omit to just list the servers.
     #[arg(long)]
+    #[orca(
+        description = "Resolve reachable URL + orca-managed credentials for this user, so a device can be set up. Omit to just list the servers."
+    )]
     pub user: Option<String>,
 }
 
-/// One server for a media type, with the reachable URL and (when `--user` was
-/// given) that user's orca-managed credentials for device setup.
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One server for a media type, with the reachable URL and (when `--user` was given) that user's orca-managed credentials for device setup."
+)]
 pub struct ServedByEntry {
     pub provider: MediaProvider,
-    /// Reachable URL(s), resolved when the backend supports the `url` capability.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Reachable URL(s), resolved when the backend supports the `url` capability."
+    )]
     pub url: Option<MediaUrl>,
-    /// Per-user credentials, resolved when `--user` was given and the backend
-    /// supports the `credentials` capability.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Per-user credentials, resolved when `--user` was given and the backend supports the `credentials` capability."
+    )]
     pub credentials: Option<MediaCredentials>,
-    /// Non-fatal per-backend resolution error, if url/credentials couldn't resolve.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Non-fatal per-backend resolution error, if url/credentials couldn't resolve."
+    )]
     pub error: Option<String>,
 }
 
@@ -164,21 +177,21 @@ pub struct ServedByEntry {
 #[serde(rename_all = "camelCase")]
 pub struct MediaDetailOutput {
     pub media_type: String,
-    /// Acquirers registered for this type — capability, not fact. Empty is a
-    /// legitimate answer (nothing registered yet), never an error.
+    #[schemars(
+        description = "Acquirers registered for this type — capability, not fact. Empty is a legitimate answer (nothing registered yet), never an error."
+    )]
     pub downloaded_by: Vec<MediaProvider>,
-    /// Servers registered for this type. Multi-provider is normal (tv is served
-    /// by BOTH plex and jellyfin).
+    #[schemars(
+        description = "Servers registered for this type. Multi-provider is normal (tv is served by BOTH plex and jellyfin)."
+    )]
     pub served_by: Vec<ServedByEntry>,
 }
 
-/// The media TYPE as an entity: both halves of the served-by/downloaded-by
-/// relation at the registration level — what *can* acquire and what *can* serve
-/// it, each server with its reachable URL and, with `--user`, the orca-managed
-/// per-user credentials to set up a device.
-/// `media detail --media-type audiobooks --user skey` returns skey's username +
-/// URL for Audiobookshelf alongside the acquirers that feed it.
-#[orca_tool(domain = "media", verb = "detail")]
+#[orca_tool(
+    domain = "media",
+    verb = "detail",
+    description = "The media TYPE as an entity: both halves of the served-by/downloaded-by relation at the registration level — what *can* acquire and what *can* serve it, each server with its reachable URL and, with `--user`, the orca-managed per-user credentials to set up a device. `media detail --media-type audiobooks --user skey` returns skey's username + URL for Audiobookshelf alongside the acquirers that feed it."
+)]
 async fn media_detail(
     args: MediaDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -227,27 +240,31 @@ async fn media_detail(
 
 // ── unit convergence ─────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MediaUnitListArgs {
-    /// Filter to one media type.
     #[arg(long)]
+    #[orca(description = "Filter to one media type.")]
     pub media_type: Option<String>,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaUnitListOutput {
-    /// Canonical media units, merged across every backend that contributes a view.
+    #[schemars(
+        description = "Canonical media units, merged across every backend that contributes a view."
+    )]
     pub units: Vec<MediaUnit>,
-    /// Non-fatal per-backend errors gathering unit views.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[schemars(description = "Non-fatal per-backend errors gathering unit views.")]
     pub errors: Vec<MediaUnitError>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
@@ -309,12 +326,11 @@ async fn gather_units(want_type: Option<MediaType>) -> (Vec<MediaUnit>, Vec<Medi
     (units, errors)
 }
 
-/// The convergence view: every canonical media UNIT, merged across all backends
-/// that contribute a unit view (`units` capability). One unit collapses a work's
-/// variants (resolutions/formats/subtitle tracks), its file locations, every way
-/// it is served (app stream and/or raw file over SMB/NFS) and who actually got
-/// and holds it into a single holistic object.
-#[orca_tool(domain = "media.unit", verb = "list")]
+#[orca_tool(
+    domain = "media.unit",
+    verb = "list",
+    description = "The convergence view: every canonical media UNIT, merged across all backends that contribute a unit view (`units` capability). One unit collapses a work's variants (resolutions/formats/subtitle tracks), its file locations, every way it is served (app stream and/or raw file over SMB/NFS) and who actually got and holds it into a single holistic object."
+)]
 async fn media_unit_list(
     args: MediaUnitListArgs,
     _ctx: &contract::ToolCtx,
@@ -339,16 +355,18 @@ async fn media_unit_list(
 
 // ── unit detail (level 2: the managed unit) ──────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MediaUnitDetailArgs {
-    /// External id as `<source>:<id>` (`imdb:tt0133093`, `asin:B0785PYZQ4`) — the
-    /// pair the merge indexes on. There is no synthetic stable unit id.
     #[arg(long)]
+    #[orca(
+        description = "External id as `<source>:<id>` (`imdb:tt0133093`, `asin:B0785PYZQ4`) — the pair the merge indexes on. There is no synthetic stable unit id."
+    )]
     pub id: String,
-    /// Narrow the fan-out to one media type. Optional; also disambiguates an id
-    /// reused across types.
     #[arg(long)]
+    #[orca(
+        description = "Narrow the fan-out to one media type. Optional; also disambiguates an id reused across types."
+    )]
     pub media_type: Option<String>,
 }
 
@@ -356,16 +374,18 @@ pub struct MediaUnitDetailArgs {
 #[serde(rename_all = "camelCase")]
 pub struct MediaUnitDetailOutput {
     pub unit: MediaUnit,
-    /// Non-fatal per-backend errors gathering unit views — the unit may be a
-    /// partial picture if a server was unreachable.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[schemars(
+        description = "Non-fatal per-backend errors gathering unit views — the unit may be a partial picture if a server was unreachable."
+    )]
     pub errors: Vec<MediaUnitError>,
 }
 
-/// One managed media UNIT addressed by external id, carrying its own resolved
-/// `downloadedBy` / `servedBy` — the concrete fact ("where did THIS book come
-/// from, where can I play it"), which the type-level relation cannot answer.
-#[orca_tool(domain = "media.unit", verb = "detail")]
+#[orca_tool(
+    domain = "media.unit",
+    verb = "detail",
+    description = "One managed media UNIT addressed by external id, carrying its own resolved `downloadedBy` / `servedBy` — the concrete fact (\"where did THIS book come from, where can I play it\"), which the type-level relation cannot answer."
+)]
 async fn media_unit_detail(
     args: MediaUnitDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -425,29 +445,32 @@ async fn media_unit_detail(
 
 // ── unit rescan (the path-invalidation event) ────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MediaUnitRescanArgs {
-    /// Media type of the affected item — selects which servers get told.
     #[arg(long)]
+    #[orca(description = "Media type of the affected item — selects which servers get told.")]
     pub media_type: String,
-    /// External id as `<source>:<id>` (`tvdb:121361`). Repeatable. The locator for
-    /// identity-keyed servers; omit if you only know paths.
     #[arg(long = "id")]
+    #[orca(
+        description = "External id as `<source>:<id>` (`tvdb:121361`). Repeatable. The locator for identity-keyed servers; omit if you only know paths."
+    )]
     pub id: Vec<String>,
-    /// Path the item had BEFORE the mutation — the string stale library rows still
-    /// hold, so it is what a path-keyed server matches on.
     #[arg(long)]
+    #[orca(
+        description = "Path the item had BEFORE the mutation — the string stale library rows still hold, so it is what a path-keyed server matches on."
+    )]
     pub old_path: Option<String>,
-    /// Path the item has AFTER the mutation.
     #[arg(long)]
+    #[orca(description = "Path the item has AFTER the mutation.")]
     pub new_path: Option<String>,
-    /// What happened: `replaced` (PROPER/REPACK upgrade), `renamed`, `deleted`,
-    /// `added`. Inferred from which paths were supplied when omitted.
     #[arg(long)]
+    #[orca(
+        description = "What happened: `replaced` (PROPER/REPACK upgrade), `renamed`, `deleted`, `added`. Inferred from which paths were supplied when omitted."
+    )]
     pub change: Option<String>,
-    /// Title of the affected work, for logs and fuzzy-matching servers.
     #[arg(long)]
+    #[orca(description = "Title of the affected work, for logs and fuzzy-matching servers.")]
     pub title: Option<String>,
 }
 
@@ -455,12 +478,13 @@ pub struct MediaUnitRescanArgs {
 #[serde(rename_all = "camelCase")]
 pub struct MediaUnitRescanOutput {
     pub media_type: String,
-    /// The event as it was fanned out, echoed so a caller can see what the
-    /// servers were actually told.
+    #[schemars(
+        description = "The event as it was fanned out, echoed so a caller can see what the servers were actually told."
+    )]
     pub target: RescanTarget,
-    /// One row per server that was asked, successes and failures alike. Empty is
-    /// a legitimate answer: no registered server for this type advertises
-    /// `rescan` yet.
+    #[schemars(
+        description = "One row per server that was asked, successes and failures alike. Empty is a legitimate answer: no registered server for this type advertises `rescan` yet."
+    )]
     pub results: Vec<RescanOutcome>,
 }
 
@@ -489,14 +513,11 @@ fn parse_change(s: &str) -> anyhow::Result<PathChange> {
     }
 }
 
-/// [MUTATES STATE] Tell every server of this media type that ONE item's path changed, so each
-/// re-reads just that item. Fire this from an acquirer (or a webhook) whenever a
-/// file is replaced, renamed or deleted — a PROPER/REPACK upgrade leaves every
-/// library row pointing at a filename that no longer exists, and playback then
-/// fails with `Error opening input: No such file or directory` even though the
-/// bytes are right there. A server that cannot rescan is skipped, and one that is
-/// unreachable is a row in `results`, never a failed call.
-#[orca_tool(domain = "media.unit", verb = "rescan")]
+#[orca_tool(
+    domain = "media.unit",
+    verb = "rescan",
+    description = "[MUTATES STATE] Tell every server of this media type that ONE item's path changed, so each re-reads just that item. Fire this from an acquirer (or a webhook) whenever a file is replaced, renamed or deleted — a PROPER/REPACK upgrade leaves every library row pointing at a filename that no longer exists, and playback then fails with `Error opening input: No such file or directory` even though the bytes are right there. A server that cannot rescan is skipped, and one that is unreachable is a row in `results`, never a failed call."
+)]
 async fn media_unit_rescan(
     args: MediaUnitRescanArgs,
     _ctx: &contract::ToolCtx,

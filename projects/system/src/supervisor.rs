@@ -29,12 +29,14 @@ pub enum Init {
     Unknown,
 }
 
-/// One service the init system considers broken.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[schemars(description = "One service the init system considers broken.")]
 pub struct BrokenService {
-    /// Service name as the init system spells it — what a repair must pass back.
+    #[schemars(
+        description = "Service name as the init system spells it — what a repair must pass back."
+    )]
     pub name: String,
-    /// What the init system said, verbatim enough to act on.
+    #[schemars(description = "What the init system said, verbatim enough to act on.")]
     pub detail: String,
 }
 
@@ -214,31 +216,32 @@ fn run_step(argv: &[String]) -> Option<String> {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct ServiceRestartArgs {
-    /// Service name as the init system spells it (e.g. `act_runner`).
     #[arg(long)]
+    #[schemars(description = "Service name as the init system spells it (e.g. `act_runner`).")]
+    #[arg(help = "Service name as the init system spells it (e.g. `act_runner`).")]
     pub name: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct ServiceRestartOutput {
     pub name: String,
-    /// Service manager that ran the restart.
+    #[schemars(description = "Service manager that ran the restart.")]
     pub init: String,
-    /// The commands actually run, in order — so the answer says what it did.
+    #[schemars(
+        description = "The commands actually run, in order — so the answer says what it did."
+    )]
     pub steps: Vec<String>,
     pub restarted: bool,
-    /// Why not, when `restarted` is false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why not, when `restarted` is false.")]
     pub error: Option<String>,
 }
 
-/// [MUTATES STATE] Restart a service this host's init system manages.
-///
-/// Exists because `system.detail` can now name a crashed service but nothing
-/// could act on it without SSH, which our own operating rule treats as
-/// break-glass (#631). The OpenRC `zap`-before-`start` dance is in
-/// [`restart_plan`], so the caller never has to know it.
-#[orca_tool(domain = "system", verb = "service.restart")]
+#[orca_tool(
+    domain = "system",
+    verb = "service.restart",
+    description = "[MUTATES STATE] Restart a service this host's init system manages.\n\nExists because `system.detail` can now name a crashed service but nothing could act on it without SSH, which our own operating rule treats as break-glass (#631). The OpenRC `zap`-before-`start` dance is in [`restart_plan`], so the caller never has to know it."
+)]
 async fn service_restart(
     args: ServiceRestartArgs,
     _ctx: &contract::ToolCtx,

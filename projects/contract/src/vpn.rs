@@ -21,46 +21,46 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-/// Request a tunnel session for `client_pubkey`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(description = "Request a tunnel session for `client_pubkey`.")]
 pub struct SessionReq {
-    /// Preferred server region; `None` = provider's choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Preferred server region; `None` = provider's choice.")]
     pub region: Option<String>,
-    /// Only pick a server that supports port forwarding.
     #[serde(default)]
+    #[schemars(description = "Only pick a server that supports port forwarding.")]
     pub require_port_forward: bool,
     pub client_pubkey: String,
 }
 
-/// Settings issued for one tunnel session.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Settings issued for one tunnel session.")]
 pub struct Session {
     pub endpoint_host: String,
     pub endpoint_port: u16,
     pub server_pubkey: String,
-    /// Client tunnel address in CIDR form.
+    #[schemars(description = "Client tunnel address in CIDR form.")]
     pub local_address: String,
     #[serde(default)]
     pub dns: Vec<String>,
-    /// Server's in-tunnel address, used for port-forward requests.
+    #[schemars(description = "Server's in-tunnel address, used for port-forward requests.")]
     pub server_vip: String,
-    /// Server certificate common name, used for port-forward requests.
+    #[schemars(description = "Server certificate common name, used for port-forward requests.")]
     pub server_cn: String,
-    /// Unix seconds the session expires; `None` = no stated expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Unix seconds the session expires; `None` = no stated expiry.")]
     pub expires_at: Option<u64>,
 }
 
-/// Request a forwarded port on the server a [`Session`] landed on.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Request a forwarded port on the server a [`Session`] landed on.")]
 pub struct PortForwardReq {
     pub server_cn: String,
     pub server_vip: String,
 }
 
-/// A forwarded port and how often it must be refreshed to stay open.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "A forwarded port and how often it must be refreshed to stay open.")]
 pub struct PortForward {
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,15 +68,15 @@ pub struct PortForward {
     pub refresh_secs: u32,
 }
 
-/// Arguments to open a session, routed to the named provider.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Arguments to open a session, routed to the named provider.")]
 pub struct SessionArgs {
     pub provider: String,
     pub session: SessionReq,
 }
 
-/// Arguments to request a forwarded port, routed to the named provider.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Arguments to request a forwarded port, routed to the named provider.")]
 pub struct PortForwardArgs {
     pub provider: String,
     pub port_forward: PortForwardReq,

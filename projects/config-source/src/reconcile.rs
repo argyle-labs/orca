@@ -90,23 +90,26 @@ pub struct SchemaInvalid {
     pub host_owner: String,
     pub noun: String,
     pub name: String,
-    /// One human-readable message per schema violation.
+    #[schemars(description = "One human-readable message per schema violation.")]
     pub errors: Vec<String>,
 }
 
-/// The read-only reconcile plan. Nothing here is executed tonight.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "The read-only reconcile plan. Nothing here is executed tonight.")]
 pub struct DiffPlan {
-    /// In repo, absent from the live store → would be created.
+    #[schemars(description = "In repo, absent from the live store → would be created.")]
     pub to_add: Vec<RowRef>,
-    /// In both, JSON differs → would be replaced.
+    #[schemars(description = "In both, JSON differs → would be replaced.")]
     pub to_change: Vec<RowRef>,
-    /// Live authoritative rows (owned, non-replica) with no repo counterpart →
-    /// REPORTED as removable. Never executed in this slice.
+    #[schemars(
+        description = "Live authoritative rows (owned, non-replica) with no repo counterpart → REPORTED as removable. Never executed in this slice."
+    )]
     pub to_delete: Vec<RowRef>,
-    /// Repo rows that failed schema validation → excluded from add/change.
+    #[schemars(
+        description = "Repo rows that failed schema validation → excluded from add/change."
+    )]
     pub schema_invalid: Vec<SchemaInvalid>,
 }
 

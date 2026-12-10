@@ -11,28 +11,32 @@ use derive::orca_struct;
 #[orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotifySendArgs {
-    /// Event class — one of `heartbeat`, `drift`, `rotation`, `lifecycle`,
-    /// `alert`, `approval`. Defaults to `alert`.
     #[arg(long)]
+    #[orca(
+        description = "Event class — one of `heartbeat`, `drift`, `rotation`, `lifecycle`, `alert`, `approval`. Defaults to `alert`."
+    )]
     pub class: Option<String>,
-    /// Severity — one of `info`, `warn`, `error`, `critical`. Defaults to `info`.
     #[arg(long)]
+    #[orca(
+        description = "Severity — one of `info`, `warn`, `error`, `critical`. Defaults to `info`."
+    )]
     pub severity: Option<String>,
-    /// Short title — rendered as the notification heading.
     #[arg(long)]
+    #[orca(description = "Short title — rendered as the notification heading.")]
     pub title: String,
-    /// Optional markdown-rendered body.
     #[arg(long)]
+    #[orca(description = "Optional markdown-rendered body.")]
     pub body: Option<String>,
-    /// Host this event is about (not necessarily this host).
     #[arg(long)]
+    #[orca(description = "Host this event is about (not necessarily this host).")]
     pub host: Option<String>,
-    /// Emitter identifier, e.g. `reconciler:lxc`. Defaults to `notify.send`.
     #[arg(long)]
+    #[orca(description = "Emitter identifier, e.g. `reconciler:lxc`. Defaults to `notify.send`.")]
     pub source: Option<String>,
-    /// Optional tap-through URL surfaced as the click target on backends
-    /// that support one (ntfy `X-Click`).
     #[arg(long)]
+    #[orca(
+        description = "Optional tap-through URL surfaced as the click target on backends that support one (ntfy `X-Click`)."
+    )]
     pub click: Option<String>,
 }
 
@@ -48,8 +52,9 @@ pub struct NotifySendBackendResult {
 #[orca_struct(crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifySendOutput {
-    /// True when the global dispatcher was installed and ran. False when
-    /// notifications are unconfigured on this host (no backends to send to).
+    #[orca(
+        description = "True when the global dispatcher was installed and ran. False when notifications are unconfigured on this host (no backends to send to)."
+    )]
     pub configured: bool,
     pub results: Vec<NotifySendBackendResult>,
 }

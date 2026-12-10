@@ -28,10 +28,11 @@ use anyhow::Result;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct ClusterEntry {
-    /// Logical endpoint name (e.g. the proxmox endpoint the cluster was
-    /// fetched from). Multiple endpoints can report the same cluster.
+    #[schemars(
+        description = "Logical endpoint name (e.g. the proxmox endpoint the cluster was fetched from). Multiple endpoints can report the same cluster."
+    )]
     pub endpoint: String,
-    /// Cluster name. `None` for standalone hosts that report no cluster.
+    #[schemars(description = "Cluster name. `None` for standalone hosts that report no cluster.")]
     pub name: Option<String>,
     pub quorate: Option<bool>,
     pub nodes: Vec<ClusterNode>,

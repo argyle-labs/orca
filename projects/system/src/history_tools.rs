@@ -13,35 +13,41 @@ use derive::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SystemHistoryArgs {
-    /// Max samples to return (clamped to [1, 5000]; default 200).
     #[arg(long)]
+    #[orca(description = "Max samples to return (clamped to [1, 5000]; default 200).")]
     pub limit: Option<usize>,
-    /// Opaque cursor from a previous page's `nextCursor` (a `ts_ms` upper
-    /// bound). Omit for the newest window; pass back to page older.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor` (a `ts_ms` upper bound). Omit for the newest window; pass back to page older."
+    )]
     pub cursor: Option<i64>,
-    /// Lower bound: only samples at/after this unix-seconds time. Omit for the
-    /// beginning of retained history.
     #[arg(long)]
+    #[orca(
+        description = "Lower bound: only samples at/after this unix-seconds time. Omit for the beginning of retained history."
+    )]
     pub since: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemHistoryOutput {
-    /// Samples, newest-first.
+    #[schemars(description = "Samples, newest-first.")]
     pub points: Vec<SystemHistoryPoint>,
-    /// Cursor for the next (older) page, or `None` when the window is
-    /// exhausted. Pass back as `cursor`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Cursor for the next (older) page, or `None` when the window is exhausted. Pass back as `cursor`."
+    )]
     pub next_cursor: Option<i64>,
 }
 
-/// Read a cursor-paginated window of the host's `system` metric history.
-#[orca_tool(domain = "system", verb = "history")]
+#[orca_tool(
+    domain = "system",
+    verb = "history",
+    description = "Read a cursor-paginated window of the host's `system` metric history."
+)]
 async fn system_history(
     args: SystemHistoryArgs,
     _ctx: &contract::ToolCtx,

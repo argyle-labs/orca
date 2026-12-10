@@ -31,19 +31,21 @@ pub struct ConfigRowOut {
     pub updated_by: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 pub struct ConfigListArgs {
-    /// Filter by noun (service, schedule, backup_job, nfs_watch, …).
     #[arg(long)]
+    #[orca(description = "Filter by noun (service, schedule, backup_job, nfs_watch, …).")]
     pub noun: Option<String>,
-    /// Filter by owning system id.
     #[arg(long)]
+    #[orca(description = "Filter by owning system id.")]
     pub host: Option<String>,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -52,19 +54,21 @@ pub struct ConfigListArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ConfigListOutput {
     pub rows: Vec<ConfigRowOut>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigGetArgs {
-    /// Row noun (service, schedule, backup_job, …).
+    #[schemars(description = "Row noun (service, schedule, backup_job, …).")]
+    #[arg(help = "Row noun (service, schedule, backup_job, …)")]
     pub noun: String,
-    /// Row name (e.g. "plex", "host.backup").
+    #[schemars(description = "Row name (e.g. \"plex\", \"host.backup\").")]
+    #[arg(help = "Row name (e.g. \"plex\", \"host.backup\").")]
     pub name: String,
 }
 
@@ -82,11 +86,16 @@ pub struct ConfigGetOutput {
 pub struct ConfigSetArgs {
     pub noun: String,
     pub name: String,
-    /// JSON payload for the row. Must be a valid JSON document.
+    #[schemars(description = "JSON payload for the row. Must be a valid JSON document.")]
+    #[arg(help = "JSON payload for the row. Must be a valid JSON document.")]
     pub json: String,
-    /// Owning system id. Defaults to this host. Must equal this host until
-    /// cross-host routing lands (§3.3).
     #[arg(long)]
+    #[schemars(
+        description = "Owning system id. Defaults to this host. Must equal this host until cross-host routing lands (§3.3)."
+    )]
+    #[arg(
+        help = "Owning system id. Defaults to this host. Must equal this host until cross-host routing lands (§3.3)."
+    )]
     pub host: Option<String>,
 }
 
@@ -100,8 +109,9 @@ pub struct ConfigSetOutput {
 pub struct ConfigDeleteArgs {
     pub noun: String,
     pub name: String,
-    /// Owning system id. Defaults to this host.
     #[arg(long)]
+    #[schemars(description = "Owning system id. Defaults to this host.")]
+    #[arg(help = "Owning system id. Defaults to this host.")]
     pub host: Option<String>,
 }
 
@@ -142,8 +152,11 @@ fn is_csp_row(noun: &str, name: &str) -> bool {
 
 // ── Tools ────────────────────────────────────────────────────────────────────
 
-/// List config rows. Optionally filter by noun and/or host_owner.
-#[orca_tool(domain = "config", verb = "list")]
+#[orca_tool(
+    domain = "config",
+    verb = "list",
+    description = "List config rows. Optionally filter by noun and/or host_owner."
+)]
 async fn config_list(
     args: ConfigListArgs,
     _ctx: &contract::ToolCtx,
@@ -166,8 +179,11 @@ async fn config_list(
     })
 }
 
-/// Fetch a single config row by noun+name.
-#[orca_tool(domain = "config", verb = "detail")]
+#[orca_tool(
+    domain = "config",
+    verb = "detail",
+    description = "Fetch a single config row by noun+name."
+)]
 async fn config_get(
     args: ConfigGetArgs,
     _ctx: &contract::ToolCtx,
@@ -206,10 +222,11 @@ fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
     anyhow::bail!("config row not writable")
 }
 
-/// [MUTATES STATE] Upsert a config row. Refuses to write rows owned by a different host
-/// — cross-host writes route via the mesh once peer-tool dispatch
-/// lands (§3.3).
-#[orca_tool(domain = "config", verb = "upsert")]
+#[orca_tool(
+    domain = "config",
+    verb = "upsert",
+    description = "[MUTATES STATE] Upsert a config row. Refuses to write rows owned by a different host — cross-host writes route via the mesh once peer-tool dispatch lands (§3.3)."
+)]
 async fn config_set(
     args: ConfigSetArgs,
     ctx: &contract::ToolCtx,
@@ -260,8 +277,11 @@ async fn config_set(
     Ok(ConfigSetOutput { row, created })
 }
 
-/// [MUTATES STATE] Delete a config row owned by the local host.
-#[orca_tool(domain = "config", verb = "delete")]
+#[orca_tool(
+    domain = "config",
+    verb = "delete",
+    description = "[MUTATES STATE] Delete a config row owned by the local host."
+)]
 async fn config_delete(
     args: ConfigDeleteArgs,
     ctx: &contract::ToolCtx,

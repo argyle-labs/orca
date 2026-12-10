@@ -37,30 +37,25 @@ use anyhow::{Context, Result, anyhow, bail};
 use contract::backup::{BackupRecord, BackupSelector, BackupWriter, Retention, STAGE_LOCK_FILE};
 use utils::time::Timestamp;
 
-/// One backup a prune selected for removal but could not remove.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "One backup a prune selected for removal but could not remove.")]
 pub struct PruneFailure {
     pub id: String,
     pub path: String,
     pub error: String,
 }
-/// What a prune INTENDED versus what it achieved.
-///
-/// A prune that selects 107 snapshots and removes none is a total failure, but
-/// reported as a count of warnings it is indistinguishable from partial success
-/// — that is exactly how a fleet-wide retention policy looked applied for weeks
-/// while every snapshot stayed on disk (#610). Carrying both numbers makes the
-/// difference impossible to lose: `selected` is the intent, `removed` is the
-/// outcome, and anything short of equality is a failure, never a warning.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "What a prune INTENDED versus what it achieved.\n\nA prune that selects 107 snapshots and removes none is a total failure, but reported as a count of warnings it is indistinguishable from partial success — that is exactly how a fleet-wide retention policy looked applied for weeks while every snapshot stayed on disk (#610). Carrying both numbers makes the difference impossible to lose: `selected` is the intent, `removed` is the outcome, and anything short of equality is a failure, never a warning."
+)]
 pub struct PruneReport {
-    /// How many backups the retention policy chose to remove.
+    #[schemars(description = "How many backups the retention policy chose to remove.")]
     pub selected: usize,
-    /// The backups actually gone from the store.
+    #[schemars(description = "The backups actually gone from the store.")]
     pub removed: Vec<BackupRecord>,
-    /// Per-backup reasons for every removal that did not happen.
+    #[schemars(description = "Per-backup reasons for every removal that did not happen.")]
     pub failures: Vec<PruneFailure>,
 }
 

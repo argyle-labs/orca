@@ -22,9 +22,8 @@ const JOURNALCTL_BUDGET: Duration = Duration::from_secs(10);
 const UNREADABLE: &str = "the system journal is not readable by orca on this host";
 const NO_JOURNAL: &str = "this host has no systemd journal (journalctl is not installed)";
 
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {
     Emerg,
@@ -66,38 +65,40 @@ impl Priority {
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default, Clone, Debug)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct JournalReadArgs {
-    /// Only entries from this systemd unit, e.g. `systemd-logind.service`.
     #[arg(long)]
+    #[orca(description = "Only entries from this systemd unit, e.g. `systemd-logind.service`.")]
     pub unit: Option<String>,
-    /// Entries at or after this time, in any form `journalctl --since` takes
-    /// (`-1h`, `today`, `2026-12-01 08:00`).
     #[arg(long)]
+    #[orca(
+        description = "Entries at or after this time, in any form `journalctl --since` takes (`-1h`, `today`, `2026-12-01 08:00`)."
+    )]
     pub since: Option<String>,
-    /// Entries at or before this time, same forms as `since`.
     #[arg(long)]
+    #[orca(description = "Entries at or before this time, same forms as `since`.")]
     pub until: Option<String>,
-    /// Only entries at this priority or more severe.
     #[arg(long, value_enum)]
+    #[orca(description = "Only entries at this priority or more severe.")]
     pub priority: Option<Priority>,
-    /// Only entries whose message matches this pattern (journalctl `--grep`).
     #[arg(long)]
+    #[orca(description = "Only entries whose message matches this pattern (journalctl `--grep`).")]
     pub grep: Option<String>,
-    /// Most recent entries to return. Default 200, clamped to [1, 1000].
     #[arg(long)]
+    #[orca(description = "Most recent entries to return. Default 200, clamped to [1, 1000].")]
     pub lines: Option<usize>,
-    /// Only kernel messages.
     #[arg(long)]
     #[serde(default)]
+    #[orca(description = "Only kernel messages.")]
     pub kernel: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct JournalEntry {
-    /// Microseconds since the Unix epoch.
+    #[schemars(description = "Microseconds since the Unix epoch.")]
     pub realtime_usec: u64,
     pub priority: Option<Priority>,
     pub unit: Option<String>,
@@ -108,11 +109,12 @@ pub struct JournalEntry {
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct JournalReadOutput {
-    /// Oldest first.
+    #[schemars(description = "Oldest first.")]
     pub entries: Vec<JournalEntry>,
-    /// journalctl's own warning, e.g. that this user cannot see the system
-    /// journal.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "journalctl's own warning, e.g. that this user cannot see the system journal."
+    )]
     pub notice: Option<String>,
 }
 
@@ -295,10 +297,12 @@ async fn run_journalctl(
     into_output(output, cap)
 }
 
-/// Read this host's systemd journal (or a peer's via `--peer`), filtered by
-/// unit, time window, priority, and a message pattern. Returns at most 1000
-/// entries, oldest first, with secrets redacted.
-#[orca_tool(domain = "system.journal", verb = "read", role = "admin")]
+#[orca_tool(
+    domain = "system.journal",
+    verb = "read",
+    role = "admin",
+    description = "Read this host's systemd journal (or a peer's via `--peer`), filtered by unit, time window, priority, and a message pattern. Returns at most 1000 entries, oldest first, with secrets redacted."
+)]
 async fn system_journal_read(
     args: JournalReadArgs,
     _ctx: &contract::ToolCtx,

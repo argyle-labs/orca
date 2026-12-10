@@ -21,8 +21,9 @@ pub struct ModelRow {
     pub is_default: bool,
     pub enabled: bool,
     pub created_at: String,
-    /// True when an API key is stored for this model. The key value is
-    /// never returned; callers see only presence.
+    #[schemars(
+        description = "True when an API key is stored for this model. The key value is never returned; callers see only presence."
+    )]
     pub api_key_in_db: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key_masked: Option<String>,
@@ -75,21 +76,23 @@ fn validate_provider(provider: &str, endpoint: Option<&str>) -> anyhow::Result<(
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(default)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelListArgs {
-    /// Filter by provider.
     #[arg(long)]
+    #[orca(description = "Filter by provider.")]
     pub provider: Option<String>,
-    /// Only enabled rows.
     #[arg(long)]
+    #[orca(description = "Only enabled rows.")]
     pub enabled_only: bool,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -98,16 +101,19 @@ pub struct ModelListArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ModelListOutput {
     pub models: Vec<ModelRow>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
-/// List installed models (filter by provider / enabled) — THIN + paginated.
-#[orca_tool(domain = "model", verb = "list")]
+#[orca_tool(
+    domain = "model",
+    verb = "list",
+    description = "List installed models (filter by provider / enabled) — THIN + paginated."
+)]
 async fn model_list(
     args: ModelListArgs,
     _ctx: &contract::ToolCtx,
@@ -148,8 +154,11 @@ pub struct ModelDetailArgs {
     pub id: String,
 }
 
-/// Show one installed model.
-#[orca_tool(domain = "model", verb = "detail")]
+#[orca_tool(
+    domain = "model",
+    verb = "detail",
+    description = "Show one installed model."
+)]
 async fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
     let conn = db::open_default()?;
     let row = db::models::get(&conn, &args.id)?
@@ -164,26 +173,42 @@ async fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCreateArgs {
-    /// User-chosen id, unique. Examples: "claude-opus", "local-llama3-70b".
+    #[schemars(
+        description = "User-chosen id, unique. Examples: \"claude-opus\", \"local-llama3-70b\"."
+    )]
+    #[arg(help = "User-chosen id, unique. Examples: \"claude-opus\", \"local-llama3-70b\".")]
     pub id: String,
-    /// One of: anthropic, lmstudio, ollama, claude-code.
     #[arg(long)]
+    #[schemars(description = "One of: anthropic, lmstudio, ollama, claude-code.")]
+    #[arg(help = "One of: anthropic, lmstudio, ollama, claude-code")]
     pub provider: String,
-    /// Required for lmstudio/ollama; rejected for anthropic/claude-code. A URL,
-    /// or `member://<system-id>:<port>[/<path>]` for a server on a mesh member,
-    /// which is woken for the request when its `wakeFor` policy allows `model`.
     #[arg(long)]
+    #[schemars(
+        description = "Required for lmstudio/ollama; rejected for anthropic/claude-code. A URL, or `member://<system-id>:<port>[/<path>]` for a server on a mesh member, which is woken for the request when its `wakeFor` policy allows `model`."
+    )]
+    #[arg(
+        help = "Required for lmstudio/ollama; rejected for anthropic/claude-code. A URL, or `member://<system-id>:<port>[/<path>]` for a server on a mesh member, which is woken for the request when its `wakeFor` policy allows `model`."
+    )]
     pub endpoint: Option<String>,
-    /// Provider-specific model name (e.g. "claude-opus-4-7", "llama3:70b").
-    /// Empty allowed for claude-code (no upstream model).
     #[arg(long, default_value = "")]
+    #[schemars(
+        description = "Provider-specific model name (e.g. \"claude-opus-4-7\", \"llama3:70b\"). Empty allowed for claude-code (no upstream model)."
+    )]
+    #[arg(
+        help = "Provider-specific model name (e.g. \"claude-opus-4-7\", \"llama3:70b\"). Empty allowed for claude-code (no upstream model)."
+    )]
     pub model_name: String,
-    /// Mark this row the global default. Clears any previous default.
     #[arg(long)]
+    #[schemars(description = "Mark this row the global default. Clears any previous default.")]
+    #[arg(help = "Mark this row the global default. Clears any previous default.")]
     pub is_default: bool,
-    /// API key stored in the encrypted orca DB. Only meaningful for
-    /// `anthropic`; ignored for local providers and claude-code.
     #[arg(long)]
+    #[schemars(
+        description = "API key stored in the encrypted orca DB. Only meaningful for `anthropic`; ignored for local providers and claude-code."
+    )]
+    #[arg(
+        help = "API key stored in the encrypted orca DB. Only meaningful for `anthropic`; ignored for local providers and claude-code."
+    )]
     pub api_key: Option<String>,
 }
 
@@ -192,8 +217,11 @@ pub struct ModelCreateOutput {
     pub id: String,
 }
 
-/// [MUTATES STATE] Install a new model. Errors if `id` already exists.
-#[orca_tool(domain = "model", verb = "create")]
+#[orca_tool(
+    domain = "model",
+    verb = "create",
+    description = "[MUTATES STATE] Install a new model. Errors if `id` already exists."
+)]
 async fn model_create(
     args: ModelCreateArgs,
     _ctx: &contract::ToolCtx,
@@ -243,17 +271,21 @@ pub struct ModelUpdateArgs {
     pub is_default: Option<bool>,
     #[arg(long)]
     pub enabled: Option<bool>,
-    /// Replace the stored API key.
     #[arg(long)]
+    #[schemars(description = "Replace the stored API key.")]
+    #[arg(help = "Replace the stored API key")]
     pub api_key: Option<String>,
-    /// Drop the stored API key.
     #[arg(long)]
+    #[schemars(description = "Drop the stored API key.")]
+    #[arg(help = "Drop the stored API key")]
     pub clear_api_key: bool,
 }
 
-/// [MUTATES STATE] Modify an existing model. Errors if `id` is unknown;
-/// use `model.create` to install one.
-#[orca_tool(domain = "model", verb = "update")]
+#[orca_tool(
+    domain = "model",
+    verb = "update",
+    description = "[MUTATES STATE] Modify an existing model. Errors if `id` is unknown; use `model.create` to install one."
+)]
 async fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
     let mut conn = db::open_default()?;
     let mut row = db::models::get(&conn, &args.id)?.ok_or_else(|| {
@@ -305,8 +337,11 @@ pub struct ModelDeleteOutput {
     pub deleted: bool,
 }
 
-/// [MUTATES STATE] Remove a model row and its stored API key.
-#[orca_tool(domain = "model", verb = "delete")]
+#[orca_tool(
+    domain = "model",
+    verb = "delete",
+    description = "[MUTATES STATE] Remove a model row and its stored API key."
+)]
 async fn model_delete(
     args: ModelDeleteArgs,
     _ctx: &contract::ToolCtx,
@@ -327,19 +362,19 @@ async fn model_delete(
 // model.backends_check — live reachability probe
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// One probed backend and the models it currently serves.
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[schemars(description = "One probed backend and the models it currently serves.")]
 pub struct BackendStatus {
-    /// Backend kind: "anthropic" / "lmstudio" / "ollama".
+    #[schemars(description = "Backend kind: \"anthropic\" / \"lmstudio\" / \"ollama\".")]
     pub backend: String,
-    /// Base URL probed (empty for the Anthropic API).
+    #[schemars(description = "Base URL probed (empty for the Anthropic API).")]
     pub url: String,
-    /// Whether the backend answered its model listing.
+    #[schemars(description = "Whether the backend answered its model listing.")]
     pub reachable: bool,
-    /// Usable (non-embedding) model identifiers served right now.
+    #[schemars(description = "Usable (non-embedding) model identifiers served right now.")]
     pub models: Vec<String>,
-    /// Why the backend is unreachable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why the backend is unreachable.")]
     pub error: Option<String>,
 }
 
@@ -347,27 +382,23 @@ pub struct BackendStatus {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackendsCheckOutput {
-    /// One entry per distinct backend endpoint discovered.
+    #[schemars(description = "One entry per distinct backend endpoint discovered.")]
     pub backends: Vec<BackendStatus>,
-    /// Total count of usable models across all reachable backends.
+    #[schemars(description = "Total count of usable models across all reachable backends.")]
     pub total_models: u32,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(default)]
 pub struct BackendsCheckArgs {}
 
-/// Probe every configured LLM backend (DB-registered providers + the
-/// `LMSTUDIO_URL` / `OLLAMA_URL` env defaults + the Anthropic API if a key is
-/// configured) and report which are reachable and what they serve right now.
-/// Availability is dynamic, so this reflects live state at call time, not
-/// stored configuration.
 // `role = "read"`: the result names every configured backend endpoint.
 #[orca_tool(
     domain = "model",
     verb = "backends_check",
     role = "read",
-    remote_admin = true
+    remote_admin = true,
+    description = "Probe every configured LLM backend (DB-registered providers + the `LMSTUDIO_URL` / `OLLAMA_URL` env defaults + the Anthropic API if a key is configured) and report which are reachable and what they serve right now. Availability is dynamic, so this reflects live state at call time, not stored configuration."
 )]
 async fn model_backends_check(
     _args: BackendsCheckArgs,

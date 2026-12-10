@@ -35,8 +35,8 @@ pub struct SyncTargetError {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 pub struct SyncStatusArgs {
-    /// `None` matches every target, not none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "`None` matches every target, not none.")]
     pub source: Option<String>,
 }
 

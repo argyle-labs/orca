@@ -59,7 +59,6 @@ fn every_data_mutation_verb_documents_itself_as_mutating() {
         if ALLOWLIST.iter().any(|(n, _)| *n == entry.name) {
             continue;
         }
-        // A verb with no doc comment gets its own name as the description.
         let description = (entry.make_erased)().description();
         if !description.starts_with(MARKER) {
             missing.push(entry.name);
@@ -68,7 +67,7 @@ fn every_data_mutation_verb_documents_itself_as_mutating() {
     missing.sort_unstable();
     assert!(
         missing.is_empty(),
-        "{} data-mutation verbs do not start their doc comment with `{MARKER}`: {missing:#?}",
+        "{} data-mutation verbs do not start their description with `{MARKER}`: {missing:#?}",
         missing.len()
     );
 }

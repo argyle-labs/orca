@@ -293,26 +293,28 @@ pub(crate) fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow:
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageLockArgs {
     #[arg(long)]
     pub path: String,
-    /// Who holds the lease, e.g. a job or user name.
     #[arg(long)]
+    #[orca(description = "Who holds the lease, e.g. a job or user name.")]
     pub holder: String,
-    /// Lease length. Default 1h; capped by the quota config's `maxLeaseSecs`
-    /// (default 24h).
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Lease length. Default 1h; capped by the quota config's `maxLeaseSecs` (default 24h)."
+    )]
     pub ttl_secs: Option<u64>,
 }
 
-/// [MUTATES STATE] Lease a path on this member so the storage quota janitor
-/// leaves it, everything under it and anything containing it alone until the
-/// lease expires or is unlocked. Without orca, holding an exclusive flock on an
-/// `.orca-in-use` file inside a directory protects it the same way.
-#[orca_tool(domain = "storage", verb = "lock", role = "admin")]
+#[orca_tool(
+    domain = "storage",
+    verb = "lock",
+    role = "admin",
+    description = "[MUTATES STATE] Lease a path on this member so the storage quota janitor leaves it, everything under it and anything containing it alone until the lease expires or is unlocked. Without orca, holding an exclusive flock on an `.orca-in-use` file inside a directory protects it the same way."
+)]
 async fn storage_lock(args: StorageLockArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<Lease> {
     let max = crate::storage_quota::max_lease_secs()?;
     let ttl = args.ttl_secs.unwrap_or(DEFAULT_LEASE_TTL_SECS.min(max));
@@ -324,15 +326,19 @@ async fn storage_lock(args: StorageLockArgs, _ctx: &contract::ToolCtx) -> anyhow
     .await?
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageUnlockArgs {
     #[arg(long)]
     pub id: uuid::Uuid,
 }
 
-/// [MUTATES STATE] Release a storage lease by id.
-#[orca_tool(domain = "storage", verb = "unlock", role = "admin")]
+#[orca_tool(
+    domain = "storage",
+    verb = "unlock",
+    role = "admin",
+    description = "[MUTATES STATE] Release a storage lease by id."
+)]
 async fn storage_unlock(
     args: StorageUnlockArgs,
     _ctx: &contract::ToolCtx,
@@ -340,20 +346,24 @@ async fn storage_unlock(
     tokio::task::spawn_blocking(move || LeaseStore::local()?.release(args.id)).await?
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageLockResetArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageLockResetOutput {
-    /// Where the unreadable lease file now lives.
+    #[schemars(description = "Where the unreadable lease file now lives.")]
     pub moved_to: String,
 }
 
-/// [MUTATES STATE] Move a corrupt lease file aside (as a uniquely named
-/// `.corrupt` file) and start with no leases. Every lease it held is dropped.
-#[orca_tool(domain = "storage.lock", verb = "reset", role = "admin", risk = "high")]
+#[orca_tool(
+    domain = "storage.lock",
+    verb = "reset",
+    role = "admin",
+    risk = "high",
+    description = "[MUTATES STATE] Move a corrupt lease file aside (as a uniquely named `.corrupt` file) and start with no leases. Every lease it held is dropped."
+)]
 async fn storage_lock_reset(
     _args: StorageLockResetArgs,
     _ctx: &contract::ToolCtx,
@@ -364,7 +374,7 @@ async fn storage_lock_reset(
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageLockListArgs {}
 
@@ -372,12 +382,14 @@ pub struct StorageLockListArgs {}
 #[serde(rename_all = "camelCase")]
 pub struct StorageLockListOutput {
     pub active: Vec<Lease>,
-    /// Leases past their expiry; they protect nothing and are dropped by the
-    /// next executing quota run.
+    #[schemars(
+        description = "Leases past their expiry; they protect nothing and are dropped by the next executing quota run."
+    )]
     pub expired: Vec<Lease>,
-    /// Active leases at or above a quota root; they protect nothing. Empty
-    /// when the quota config cannot be loaded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Active leases at or above a quota root; they protect nothing. Empty when the quota config cannot be loaded."
+    )]
     pub covering_root: Vec<Lease>,
 }
 
@@ -396,8 +408,12 @@ fn listing(leases: Vec<Lease>, now: u64, janitor_roots: &[PathBuf]) -> StorageLo
     }
 }
 
-/// Storage leases on this member.
-#[orca_tool(domain = "storage.lock", verb = "list", role = "admin")]
+#[orca_tool(
+    domain = "storage.lock",
+    verb = "list",
+    role = "admin",
+    description = "Storage leases on this member."
+)]
 async fn storage_lock_list(
     _args: StorageLockListArgs,
     _ctx: &contract::ToolCtx,

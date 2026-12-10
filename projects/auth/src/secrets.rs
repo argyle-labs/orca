@@ -20,11 +20,13 @@ use derive::orca_tool;
 #[serde(rename_all = "camelCase")]
 pub struct SecretEntry {
     pub name: String,
-    /// Backend kind. `"inline"` stores the value in the encrypted DB; any other
-    /// kind (e.g. `"onepassword"`, `"bitwarden"`, `"vault"`) is resolved at read
-    /// time by the matching registered `secrets_backend` plugin.
+    #[schemars(
+        description = "Backend kind. `\"inline\"` stores the value in the encrypted DB; any other kind (e.g. `\"onepassword\"`, `\"bitwarden\"`, `\"vault\"`) is resolved at read time by the matching registered `secrets_backend` plugin."
+    )]
     pub backend: String,
-    /// Backend-specific reference (e.g. `op://Personal/orca-gh/token`). Empty for inline.
+    #[schemars(
+        description = "Backend-specific reference (e.g. `op://Personal/orca-gh/token`). Empty for inline."
+    )]
     pub ref_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -33,14 +35,16 @@ pub struct SecretEntry {
 
 // ── secret.list ─────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SecretListArgs {
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -49,11 +53,11 @@ pub struct SecretListArgs {
 #[serde(rename_all = "camelCase")]
 pub struct SecretListReport {
     pub secrets: Vec<SecretEntry>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -78,25 +82,35 @@ pub struct SecretGetReport {
 #[serde(rename_all = "camelCase")]
 pub struct SecretWriteArgs {
     pub name: String,
-    /// Backend kind. Defaults to "inline".
     #[serde(default = "default_inline")]
     #[arg(long, default_value = "inline")]
+    #[schemars(description = "Backend kind. Defaults to \"inline\".")]
+    #[arg(help = "Backend kind. Defaults to \"inline\".")]
     pub backend: String,
-    /// Required for `inline`. Ignored for external backends (which use `ref_path`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(
+        description = "Required for `inline`. Ignored for external backends (which use `ref_path`)."
+    )]
+    #[arg(help = "Required for `inline`. Ignored for external backends (which use `ref_path`).")]
     pub value: Option<String>,
-    /// CLI only: read the value from stdin instead of `--value`, so the secret
-    /// never lands in `argv` where any local process can read it via `ps`.
-    /// Consumed into `value` in the calling process (see the manual CliOp at
-    /// the bottom of this file) and never serialized, so REST/MCP — which have
-    /// no stdin — can't be asked to honour it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[arg(long)]
+    #[schemars(
+        description = "CLI only: read the value from stdin instead of `--value`, so the secret never lands in `argv` where any local process can read it via `ps`. Consumed into `value` in the calling process (see the manual CliOp at the bottom of this file) and never serialized, so REST/MCP — which have no stdin — can't be asked to honour it."
+    )]
+    #[arg(
+        help = "CLI only: read the value from stdin instead of `--value`, so the secret never lands in `argv` where any local process can read it via `ps`. Consumed into `value` in the calling process (see the manual CliOp at the bottom of this file) and never serialized, so REST/MCP — which have no stdin — can't be asked to honour it."
+    )]
     pub value_stdin: bool,
-    /// Required for external backends (e.g. `op://Personal/orca-gh/token`). Ignored for inline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(
+        description = "Required for external backends (e.g. `op://Personal/orca-gh/token`). Ignored for inline."
+    )]
+    #[arg(
+        help = "Required for external backends (e.g. `op://Personal/orca-gh/token`). Ignored for inline."
+    )]
     pub ref_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -122,9 +136,10 @@ pub struct SecretPutArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub value: Option<String>,
-    /// CLI only: read the value from stdin instead of `--value`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[arg(long)]
+    #[schemars(description = "CLI only: read the value from stdin instead of `--value`.")]
+    #[arg(help = "CLI only: read the value from stdin instead of `--value`")]
     pub value_stdin: bool,
 }
 
@@ -139,7 +154,7 @@ pub struct SecretValueChangeReport {
     pub backend: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 pub struct SecretBackendListArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -168,9 +183,11 @@ pub struct SecretDeleteReport {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct SecretGrantArgs {
-    /// Plugin id that may read the secret.
+    #[schemars(description = "Plugin id that may read the secret.")]
+    #[arg(help = "Plugin id that may read the secret")]
     pub holder: String,
-    /// Name of an existing secret outside the holder's namespace.
+    #[schemars(description = "Name of an existing secret outside the holder's namespace.")]
+    #[arg(help = "Name of an existing secret outside the holder's namespace")]
     pub name: String,
 }
 
@@ -181,7 +198,7 @@ pub struct SecretGrantReport {
     pub changed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(default)]
 pub struct SecretGrantListArgs {
     #[arg(long)]
@@ -377,9 +394,13 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
 
 // ── Native dispatch ─────────────────────────────────────────────────────────
 
-/// List configured secrets (names + backends + metadata). Never returns values.
 // Admin despite being read-shaped: `ref_path` discloses external vault layout.
-#[orca_tool(domain = "secrets", verb = "list", role = "admin")]
+#[orca_tool(
+    domain = "secrets",
+    verb = "list",
+    role = "admin",
+    description = "List configured secrets (names + backends + metadata). Never returns values."
+)]
 async fn secret_list(
     args: SecretListArgs,
     _ctx: &contract::ToolCtx,
@@ -408,9 +429,13 @@ async fn secret_list(
     })
 }
 
-/// [SENSITIVE] Fetch a secret value by name. Resolves via the configured backend.
 // Admin despite being read-shaped: returns the plaintext value.
-#[orca_tool(domain = "secrets", verb = "detail", role = "admin")]
+#[orca_tool(
+    domain = "secrets",
+    verb = "detail",
+    role = "admin",
+    description = "[SENSITIVE] Fetch a secret value by name. Resolves via the configured backend."
+)]
 async fn secret_detail(
     args: SecretGetArgs,
     _ctx: &contract::ToolCtx,
@@ -482,17 +507,14 @@ async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<SecretMutationRep
     })
 }
 
-/// [MUTATES STATE] Idempotent upsert — create the secret if absent, replace it if
-/// present. The single canonical write, used for credential rotation. For
-/// 'inline' backend, `value` is required; for external backends, `ref_path` is
-/// required (e.g. 'op://Vault/Item/field'). Local-only: never reachable over mesh/exec.
 #[orca_tool(
     domain = "secrets",
     verb = "upsert",
     cli = manual,
     role = "super-admin",
     local_only = true,
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Idempotent upsert — create the secret if absent, replace it if present. The single canonical write, used for credential rotation. For 'inline' backend, `value` is required; for external backends, `ref_path` is required (e.g. 'op://Vault/Item/field'). Local-only: never reachable over mesh/exec.",
 )]
 async fn secret_upsert(
     args: SecretWriteArgs,
@@ -501,16 +523,14 @@ async fn secret_upsert(
     write_secret(args).await
 }
 
-/// [SENSITIVE] [MUTATES STATE] Write a new value for an existing secret through
-/// its backend, keeping the replaced value restorable with `secrets restore`.
-/// Fails cleanly when the backend reports write as unavailable.
 #[orca_tool(
     domain = "secrets",
     verb = "put",
     cli = manual,
     role = "super-admin",
     local_only = true,
-    data_mutation = false
+    data_mutation = false,
+    description = "[SENSITIVE] [MUTATES STATE] Write a new value for an existing secret through its backend, keeping the replaced value restorable with `secrets restore`. Fails cleanly when the backend reports write as unavailable.",
 )]
 async fn secret_put(
     args: SecretPutArgs,
@@ -527,14 +547,13 @@ async fn secret_put(
     })
 }
 
-/// [SENSITIVE] [MUTATES STATE] Restore the value a secret held before its last
-/// `secrets put`.
 #[orca_tool(
     domain = "secrets",
     verb = "restore",
     role = "super-admin",
     local_only = true,
-    data_mutation = false
+    data_mutation = false,
+    description = "[SENSITIVE] [MUTATES STATE] Restore the value a secret held before its last `secrets put`."
 )]
 async fn secret_restore(
     args: SecretRestoreArgs,
@@ -547,8 +566,12 @@ async fn secret_restore(
     })
 }
 
-/// List secrets backends on this host with their resolve/put/restore capability.
-#[orca_tool(domain = "secrets.backends", verb = "list", role = "admin")]
+#[orca_tool(
+    domain = "secrets.backends",
+    verb = "list",
+    role = "admin",
+    description = "List secrets backends on this host with their resolve/put/restore capability."
+)]
 async fn secret_backend_list(
     _args: SecretBackendListArgs,
     _ctx: &contract::ToolCtx,
@@ -712,14 +735,13 @@ const _: () = {
 stdin_value_cli!(SecretUpsert, "upsert");
 stdin_value_cli!(SecretPut, "put");
 
-/// [MUTATES STATE] Remove a secret. The inline value is zeroed; for external backends
-/// only the orca registration is removed (the upstream vault is untouched).
 #[orca_tool(
     domain = "secrets",
     verb = "delete",
     role = "super-admin",
     local_only = true,
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Remove a secret. The inline value is zeroed; for external backends only the orca registration is removed (the upstream vault is untouched)."
 )]
 async fn secret_delete(
     args: SecretDeleteArgs,
@@ -742,12 +764,12 @@ fn caller_name(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow!("no caller identity"))
 }
 
-/// [MUTATES STATE] Grant a plugin read access to an existing secret outside its namespace.
 #[orca_tool(
     domain = "secrets.grant",
     verb = "create",
     role = "admin",
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Grant a plugin read access to an existing secret outside its namespace."
 )]
 async fn secret_grant_create(
     args: SecretGrantArgs,
@@ -764,12 +786,12 @@ async fn secret_grant_create(
     })
 }
 
-/// [MUTATES STATE] Revoke a plugin's grant on a secret.
 #[orca_tool(
     domain = "secrets.grant",
     verb = "delete",
     role = "admin",
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Revoke a plugin's grant on a secret."
 )]
 async fn secret_grant_delete(
     args: SecretGrantArgs,
@@ -786,8 +808,12 @@ async fn secret_grant_delete(
     })
 }
 
-/// List secret grants, optionally for one holder. Never returns values.
-#[orca_tool(domain = "secrets.grant", verb = "list", role = "admin")]
+#[orca_tool(
+    domain = "secrets.grant",
+    verb = "list",
+    role = "admin",
+    description = "List secret grants, optionally for one holder. Never returns values."
+)]
 async fn secret_grant_list(
     args: SecretGrantListArgs,
     _ctx: &contract::ToolCtx,

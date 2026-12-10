@@ -32,39 +32,40 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-/// A typed capability a service exposes from the core, declared at
-/// registration. "Primitives from core" — the generic building blocks core
-/// owns, never opaque JSON.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[schemars(
+    description = "A typed capability a service exposes from the core, declared at registration. \"Primitives from core\" — the generic building blocks core owns, never opaque JSON."
+)]
 pub enum ServicePrimitive {
-    /// A reachable HTTP(S) API surface. `path` e.g. `"/api/v3"`.
+    #[schemars(description = "A reachable HTTP(S) API surface. `path` e.g. `\"/api/v3\"`.")]
     HttpApi { path: String },
-    /// A webhook/callback the service can emit.
+    #[schemars(description = "A webhook/callback the service can emit.")]
     Webhook { event: String },
-    /// A metrics endpoint (prometheus etc). `path` e.g. `"/metrics"`.
+    #[schemars(description = "A metrics endpoint (prometheus etc). `path` e.g. `\"/metrics\"`.")]
     Metrics { path: String },
-    /// A health/readiness probe. `path` e.g. `"/ping"`.
+    #[schemars(description = "A health/readiness probe. `path` e.g. `\"/ping\"`.")]
     Health { path: String },
 }
 
-/// One service identity a plugin registers at runtime, bound to an endpoint.
-///
-/// This is a wire + FFI shape (crosses the JSON proxy and, later, gossip) — keep
-/// it additive: every non-essential field is `#[serde(default, …)]` so an older
-/// peer's payload still deserializes.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[schemars(
+    description = "One service identity a plugin registers at runtime, bound to an endpoint.\n\nThis is a wire + FFI shape (crosses the JSON proxy and, later, gossip) — keep it additive: every non-essential field is `#[serde(default, …)]` so an older peer's payload still deserializes."
+)]
 pub struct ServiceRegistration {
-    /// Logical role/type, e.g. `"sonarr"`, `"adguard"`. A free string owned by
-    /// the plugin; core does not enumerate roles.
+    #[schemars(
+        description = "Logical role/type, e.g. `\"sonarr\"`, `\"adguard\"`. A free string owned by the plugin; core does not enumerate roles."
+    )]
     pub role: String,
-    /// Host or IP the service is reached at. Correlated against a peer's
-    /// hostname and every known network address, the same resolution
-    /// [`crate::topology::TopologyClaim::runs_on`] gets.
+    #[schemars(
+        description = "Host or IP the service is reached at. Correlated against a peer's hostname and every known network address, the same resolution [`crate::topology::TopologyClaim::runs_on`] gets."
+    )]
     pub host: String,
-    /// Port the service listens on — the join key against a claim's endpoints.
+    #[schemars(
+        description = "Port the service listens on — the join key against a claim's endpoints."
+    )]
     pub port: u16,
-    /// Provider that registered this (registry key component + display).
+    #[schemars(description = "Provider that registered this (registry key component + display).")]
     pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,

@@ -26,117 +26,123 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-/// How serious a [`Finding`] is. Ordered least→most severe.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[schemars(description = "How serious a [`Finding`] is. Ordered least→most severe.")]
 pub enum Severity {
-    /// Healthy — the checked state matches known-good.
+    #[schemars(description = "Healthy — the checked state matches known-good.")]
     Ok,
-    /// Informational nudge; nothing wrong, an optional improvement.
+    #[schemars(description = "Informational nudge; nothing wrong, an optional improvement.")]
     Info,
-    /// Degraded — works but should be fixed (the common actionable case).
+    #[schemars(description = "Degraded — works but should be fixed (the common actionable case).")]
     Warn,
-    /// Broken — needs attention.
+    #[schemars(description = "Broken — needs attention.")]
     Crit,
 }
 
-/// A repair fulfilled by invoking a managed-unit action on another capability —
-/// possibly a *different* provider than the one that diagnosed the finding —
-/// rather than the diagnosing provider's own `repair(id)`.
-///
-/// This is how a service provider proposes a fix that only its *runtime* can
-/// apply: e.g. the Plex plugin detects its transcode scratch is undersized and
-/// suggests growing the RAM of the LXC/VM that runs it, targeting that unit's
-/// [`crate::unit::ACTION_SET_RESOURCES`] action. The service provider only
-/// *proposes*; it never dispatches the runtime change itself. The surface layer
-/// gates on [`RepairSpec::automatic`] / [`RepairSpec::privileged`] and, on
-/// approval, dispatches this managed-unit action instead of calling `repair`.
-/// Keeps "orca defines what, plugins define how": the proposer names a typed
-/// capability call; core routes it to whichever provider owns the unit.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(
+    description = "A repair fulfilled by invoking a managed-unit action on another capability — possibly a *different* provider than the one that diagnosed the finding — rather than the diagnosing provider's own `repair(id)`.\n\nThis is how a service provider proposes a fix that only its *runtime* can apply: e.g. the Plex plugin detects its transcode scratch is undersized and suggests growing the RAM of the LXC/VM that runs it, targeting that unit's [`crate::unit::ACTION_SET_RESOURCES`] action. The service provider only *proposes*; it never dispatches the runtime change itself. The surface layer gates on [`RepairSpec::automatic`] / [`RepairSpec::privileged`] and, on approval, dispatches this managed-unit action instead of calling `repair`. Keeps \"orca defines what, plugins define how\": the proposer names a typed capability call; core routes it to whichever provider owns the unit."
+)]
 pub struct DelegatedRepair {
-    /// The managed unit the action targets (e.g. the LXC/VM running the service).
+    #[schemars(
+        description = "The managed unit the action targets (e.g. the LXC/VM running the service)."
+    )]
     pub unit: crate::unit::UnitId,
-    /// The [`crate::unit::Verb::Update`] action to invoke on it (e.g.
-    /// [`crate::unit::ACTION_SET_RESOURCES`]).
+    #[schemars(
+        description = "The [`crate::unit::Verb::Update`] action to invoke on it (e.g. [`crate::unit::ACTION_SET_RESOURCES`])."
+    )]
     pub action: String,
-    /// Schema-validated JSON payload for the action, matching the target
-    /// provider's declared schema. Carried as a JSON string across the FFI
-    /// boundary (the same convention as [`crate::unit::UpdateArgs::payload`]).
-    /// `None` = no payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Schema-validated JSON payload for the action, matching the target provider's declared schema. Carried as a JSON string across the FFI boundary (the same convention as [`crate::unit::UpdateArgs::payload`]). `None` = no payload."
+    )]
     pub payload: Option<String>,
 }
 
-/// How to remediate a [`Finding`]. The `id` is passed back to `repair` to run it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(
+    description = "How to remediate a [`Finding`]. The `id` is passed back to `repair` to run it."
+)]
 pub struct RepairSpec {
-    /// Stable id for this repair, unique within its provider. Passed to
-    /// `repair` to execute it (e.g. `"alsa-headroom"`, `"cpu-mode"`).
+    #[schemars(
+        description = "Stable id for this repair, unique within its provider. Passed to `repair` to execute it (e.g. `\"alsa-headroom\"`, `\"cpu-mode\"`)."
+    )]
     pub id: String,
-    /// Human-readable description of what running the repair does.
+    #[schemars(description = "Human-readable description of what running the repair does.")]
     pub description: String,
-    /// Safe to run automatically (no privilege, no destructive side effects).
-    /// `false` = surface it but require an explicit user action (confirmation).
+    #[schemars(
+        description = "Safe to run automatically (no privilege, no destructive side effects). `false` = surface it but require an explicit user action (confirmation)."
+    )]
     pub automatic: bool,
-    /// Needs elevated privilege (admin / sudo / root) to apply.
+    #[schemars(description = "Needs elevated privilege (admin / sudo / root) to apply.")]
     pub privileged: bool,
-    /// When set, this repair is fulfilled by dispatching a managed-unit action on
-    /// another capability (see [`DelegatedRepair`]) rather than the diagnosing
-    /// provider's own `repair(id)`. `None` = the provider repairs it in-place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "When set, this repair is fulfilled by dispatching a managed-unit action on another capability (see [`DelegatedRepair`]) rather than the diagnosing provider's own `repair(id)`. `None` = the provider repairs it in-place."
+    )]
     pub delegate: Option<DelegatedRepair>,
 }
 
-/// One diagnosed condition. Providers return a `Vec<Finding>` from `diagnose`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(
+    description = "One diagnosed condition. Providers return a `Vec<Finding>` from `diagnose`."
+)]
 pub struct Finding {
-    /// Stable check id, unique within its provider (e.g. `"scx"`, `"cpu-mode"`).
+    #[schemars(
+        description = "Stable check id, unique within its provider (e.g. `\"scx\"`, `\"cpu-mode\"`)."
+    )]
     pub id: String,
-    /// Provider that emitted this finding (registry key, e.g. `"raccoon"`).
+    #[schemars(
+        description = "Provider that emitted this finding (registry key, e.g. `\"raccoon\"`)."
+    )]
     pub provider: String,
     pub severity: Severity,
     pub title: String,
     pub detail: String,
-    /// How to fix it, when fixable. `None` for `Ok`/`Info` or unfixable states.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "How to fix it, when fixable. `None` for `Ok`/`Info` or unfixable states."
+    )]
     pub repair: Option<RepairSpec>,
 }
 
-/// Result of running a repair.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Result of running a repair.")]
 pub struct RepairOutcome {
-    /// The `RepairSpec.id` that was run.
+    #[schemars(description = "The `RepairSpec.id` that was run.")]
     pub id: String,
-    /// Provider that ran it.
+    #[schemars(description = "Provider that ran it.")]
     pub provider: String,
-    /// Whether the repair applied successfully.
+    #[schemars(description = "Whether the repair applied successfully.")]
     pub ok: bool,
-    /// Human-readable result (what was done, or why it couldn't be).
+    #[schemars(description = "Human-readable result (what was done, or why it couldn't be).")]
     pub message: String,
 }
 
-/// Filter for a `diagnose` fan-out. Empty = diagnose everything.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(description = "Filter for a `diagnose` fan-out. Empty = diagnose everything.")]
 pub struct DiagnoseArgs {
-    /// Restrict to a single provider by registry name. `None` = all providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Restrict to a single provider by registry name. `None` = all providers."
+    )]
     pub provider: Option<String>,
 }
 
-/// Arguments to run one repair, routed to the provider that owns `repair_id`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(
+    description = "Arguments to run one repair, routed to the provider that owns `repair_id`."
+)]
 pub struct RepairArgs {
-    /// Provider registry name that owns the repair.
+    #[schemars(description = "Provider registry name that owns the repair.")]
     pub provider: String,
-    /// The `RepairSpec.id` to run.
+    #[schemars(description = "The `RepairSpec.id` to run.")]
     pub repair_id: String,
-    /// Explicit confirmation to execute a repair that is not `automatic` (the
-    /// suggest-then-confirm gate). Required only for a [`DelegatedRepair`] whose
-    /// spec has `automatic == false`; ignored for automatic and in-place repairs.
-    /// Without it, such a repair returns a plan-only outcome describing the
-    /// pending action instead of executing.
     #[serde(default)]
+    #[schemars(
+        description = "Explicit confirmation to execute a repair that is not `automatic` (the suggest-then-confirm gate). Required only for a [`DelegatedRepair`] whose spec has `automatic == false`; ignored for automatic and in-place repairs. Without it, such a repair returns a plan-only outcome describing the pending action instead of executing."
+    )]
     pub confirm: bool,
 }
 

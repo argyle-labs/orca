@@ -10,12 +10,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Opaque JSON passthrough wrapper for genuinely free-form upstream payloads
-/// (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent).
-/// Using `Value` here is intentional — the upstream schema is not owned by orca.
 #[allow(clippy::disallowed_types)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
+#[schemars(
+    description = "Opaque JSON passthrough wrapper for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent). Using `Value` here is intentional — the upstream schema is not owned by orca."
+)]
 pub struct JsonAny(pub Value);
 
 #[allow(clippy::disallowed_types)]

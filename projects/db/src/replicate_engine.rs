@@ -66,14 +66,15 @@ fn transport() -> Option<Arc<dyn ReplicationTransport>> {
     TRANSPORT.get().cloned()
 }
 
-/// Per-peer outcome of a single sync (push or pull). `orca system mesh update --action sync` returns these
-/// directly so operators see exactly what happened.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Per-peer outcome of a single sync (push or pull). `orca system mesh update --action sync` returns these directly so operators see exactly what happened."
+)]
 pub struct PeerSyncReport {
     pub peer_id: String,
     pub hostname: String,
-    /// `in_sync` (0 merged), `merged` (n>0), `skipped`, `error`.
+    #[schemars(description = "`in_sync` (0 merged), `merged` (n>0), `skipped`, `error`.")]
     pub status: String,
     pub merged: usize,
     #[serde(skip_serializing_if = "Option::is_none")]

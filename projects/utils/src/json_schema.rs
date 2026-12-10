@@ -17,10 +17,10 @@ use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// A JSON Schema node. Either the boolean shorthand or an object schema.
 #[derive(Clone, Debug, PartialEq, JsonSchema)]
+#[schemars(description = "A JSON Schema node. Either the boolean shorthand or an object schema.")]
 pub enum JsonSchemaNode {
-    /// `true` accepts everything; `false` rejects everything.
+    #[schemars(description = "`true` accepts everything; `false` rejects everything.")]
     Bool(bool),
     Object(Box<SchemaObject>),
 }
@@ -60,9 +60,9 @@ impl<'de> Deserialize<'de> for JsonSchemaNode {
     }
 }
 
-/// Primitive JSON Schema instance types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
+#[schemars(description = "Primitive JSON Schema instance types.")]
 pub enum InstanceType {
     Null,
     Boolean,
@@ -73,54 +73,60 @@ pub enum InstanceType {
     String,
 }
 
-/// `type` may be a single instance type or an array of them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(description = "`type` may be a single instance type or an array of them.")]
 pub enum SchemaType {
     Single(InstanceType),
     Multi(Vec<InstanceType>),
 }
 
-/// `additionalProperties` is either a bool gate or a nested schema.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(description = "`additionalProperties` is either a bool gate or a nested schema.")]
 pub enum AdditionalProperties {
     Bool(bool),
     Schema(Box<JsonSchemaNode>),
 }
 
-/// `items` (draft-07) is either a single schema or a tuple of schemas. In
-/// 2020-12 the tuple form is `prefixItems` instead — kept separately below.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(
+    description = "`items` (draft-07) is either a single schema or a tuple of schemas. In 2020-12 the tuple form is `prefixItems` instead — kept separately below."
+)]
 pub enum Items {
     Single(Box<JsonSchemaNode>),
     Tuple(Vec<JsonSchemaNode>),
 }
 
-/// `dependencies` (draft-07) — either a list of required keys or a sub-schema.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(
+    description = "`dependencies` (draft-07) — either a list of required keys or a sub-schema."
+)]
 pub enum Dependency {
     Keys(Vec<String>),
     Schema(Box<JsonSchemaNode>),
 }
 
-/// `exclusiveMinimum`/`exclusiveMaximum`: numeric in draft-06+, boolean in draft-4.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(
+    description = "`exclusiveMinimum`/`exclusiveMaximum`: numeric in draft-06+, boolean in draft-4."
+)]
 pub enum ExclusiveLimit {
     Number(f64),
-    /// draft-4 form: the limit is the corresponding `minimum`/`maximum`,
-    /// and this boolean toggles exclusivity.
+    #[schemars(
+        description = "draft-4 form: the limit is the corresponding `minimum`/`maximum`, and this boolean toggles exclusivity."
+    )]
     Legacy(bool),
 }
 
-/// A JSON-typed literal usable as `default`, `const`, or an `enum` entry.
-///
-/// Closed over JSON's six primitive kinds plus recursion. No `Value` leak.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(
+    description = "A JSON-typed literal usable as `default`, `const`, or an `enum` entry.\n\nClosed over JSON's six primitive kinds plus recursion. No `Value` leak."
+)]
 pub enum JsonLiteral {
     Null,
     Bool(bool),
@@ -130,9 +136,10 @@ pub enum JsonLiteral {
     Object(BTreeMap<String, JsonLiteral>),
 }
 
-/// A JSON Schema object. Every keyword is optional; unknown keywords are
-/// captured into `extensions` (typed, recursive — never `Value`).
 #[derive(Clone, Debug, Default, PartialEq, JsonSchema)]
+#[schemars(
+    description = "A JSON Schema object. Every keyword is optional; unknown keywords are captured into `extensions` (typed, recursive — never `Value`)."
+)]
 pub struct SchemaObject {
     // ── Core / identification ────────────────────────────────────────────
     pub schema_uri: Option<String>,                     // $schema
@@ -209,9 +216,9 @@ pub struct SchemaObject {
     pub r#else: Option<Box<JsonSchemaNode>>,
 
     // ── Vendor / unknown ─────────────────────────────────────────────────
-    /// Keywords not in the modeled vocabulary. Each value is itself a typed
-    /// `JsonSchemaNode` if it parses as a schema, or wrapped as a single-
-    /// member `enum` of one `JsonLiteral`. Never `Value`.
+    #[schemars(
+        description = "Keywords not in the modeled vocabulary. Each value is itself a typed `JsonSchemaNode` if it parses as a schema, or wrapped as a single- member `enum` of one `JsonLiteral`. Never `Value`."
+    )]
     pub extensions: BTreeMap<String, JsonSchemaNode>,
 }
 

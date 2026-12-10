@@ -1066,8 +1066,14 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<clap::Comman
             op.description,
             serde_json::to_string_pretty(&op.input_schema).unwrap_or_default()
         );
+        let summary = op
+            .description
+            .split("\n\n")
+            .next()
+            .unwrap_or_default()
+            .to_owned();
         let mut leaf = clap::Command::new(leak(op.verb.clone()))
-            .about(op.description.clone())
+            .about(summary)
             .long_about(help);
         if op.execute_gated {
             leaf = leaf.arg(
@@ -1403,7 +1409,10 @@ macro_rules! register_op {
             use __cp::contract::{OrcaTool, OrcaToolDef};
 
             fn build() -> __cp::clap::Command {
-                let mut cmd = __cp::clap::Command::new($verb).about($summary);
+                let summary: &'static str = $summary;
+                let mut cmd = __cp::clap::Command::new($verb)
+                    .about(summary.split("\n\n").next().unwrap_or(summary))
+                    .long_about(summary);
                 // Added here rather than on `T::Args` because the gate reads
                 // `dryRun` off the raw args, and a gated verb must never
                 // declare the field itself.

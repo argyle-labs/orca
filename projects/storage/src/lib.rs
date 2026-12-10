@@ -63,19 +63,20 @@ pub use replication_status::{
 // of core treating options as an opaque comma-string. All types are plain serde
 // so they cross the plugin JSON/FFI boundary unchanged.
 
-/// How a backend's mounts are realized on the host. Network shares (nfs, smb) are
-/// kernel mounts driven through autofs; a future object-store backend runs a
-/// userspace helper process (e.g. a FUSE/gateway daemon) instead. The default is
-/// [`MountStyle::KernelMount`] so every existing backend keeps today's behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "How a backend's mounts are realized on the host. Network shares (nfs, smb) are kernel mounts driven through autofs; a future object-store backend runs a userspace helper process (e.g. a FUSE/gateway daemon) instead. The default is [`MountStyle::KernelMount`] so every existing backend keeps today's behavior."
+)]
 pub enum MountStyle {
-    /// Realized as a kernel mount (fstab/autofs). The path every network-share
-    /// backend takes today.
     #[default]
+    #[schemars(
+        description = "Realized as a kernel mount (fstab/autofs). The path every network-share backend takes today."
+    )]
     KernelMount,
-    /// Realized by a long-lived userspace process the backend supervises rather
-    /// than a kernel mount entry.
+    #[schemars(
+        description = "Realized by a long-lived userspace process the backend supervises rather than a kernel mount entry."
+    )]
     UserspaceProcess,
 }
 
@@ -145,70 +146,70 @@ pub fn is_valid_secret_file_path(path: &str) -> bool {
     !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// A root-owned secret file a backend needs materialized on the host before its
-/// mount runs (an SMB `credentials=<path>` file, a keytab, …). The generic
-/// secret-file seam: the owning backend resolves its own [`SecretRef`] and renders
-/// `contents`; core writes the bytes to `path` (mode `0600`, path validated via
-/// [`is_valid_secret_file_path`]) before mounting and reaps it on teardown, never
-/// knowing the file's grammar. `path` must be a legal secret-file path under
-/// [`SECRET_FILE_DIR`] — typically [`secret_file_path`] of the mount target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A root-owned secret file a backend needs materialized on the host before its mount runs (an SMB `credentials=<path>` file, a keytab, …). The generic secret-file seam: the owning backend resolves its own [`SecretRef`] and renders `contents`; core writes the bytes to `path` (mode `0600`, path validated via [`is_valid_secret_file_path`]) before mounting and reaps it on teardown, never knowing the file's grammar. `path` must be a legal secret-file path under [`SECRET_FILE_DIR`] — typically [`secret_file_path`] of the mount target."
+)]
 pub struct SecretFile {
     pub path: String,
     pub contents: String,
 }
 
-/// The validated option set core carries between a backend's `validate_spec` and
-/// `render_options`. Core is fstype-agnostic: it holds only the opaque, already
-/// comma-joined option string a backend produced — every backend owns the grammar
-/// of its own options entirely inside its plugin (parsing at declare time,
-/// rendering — including any safety floor — locally). Core neither parses nor
-/// interprets these bytes; it round-trips them verbatim.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "fs")]
+#[schemars(
+    description = "The validated option set core carries between a backend's `validate_spec` and `render_options`. Core is fstype-agnostic: it holds only the opaque, already comma-joined option string a backend produced — every backend owns the grammar of its own options entirely inside its plugin (parsing at declare time, rendering — including any safety floor — locally). Core neither parses nor interprets these bytes; it round-trips them verbatim."
+)]
 pub enum OptionSet {
-    /// The raw comma string a backend rendered (or the declared string verbatim
-    /// for an un-migrated backend). The only form core knows.
+    #[schemars(
+        description = "The raw comma string a backend rendered (or the declared string verbatim for an un-migrated backend). The only form core knows."
+    )]
     Raw {
         #[serde(default)]
         options: Option<String>,
     },
 }
 
-/// A declarative mount as the core store holds it, in typed form — the input to
-/// [`StorageBackend::validate_spec`]. Core builds this from a `managed_mounts` row
-/// (whose `options`/`kind`/`credential` are still strings) and hands it to the
-/// owning backend to validate. Plain serde so it crosses the plugin boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A declarative mount as the core store holds it, in typed form — the input to [`StorageBackend::validate_spec`]. Core builds this from a `managed_mounts` row (whose `options`/`kind`/`credential` are still strings) and hands it to the owning backend to validate. Plain serde so it crosses the plugin boundary."
+)]
 pub struct MountSpec {
-    /// Registered backend that owns this mount (`nfs`, `smb`, …).
+    #[schemars(description = "Registered backend that owns this mount (`nfs`, `smb`, …).")]
     pub backend: String,
-    /// Absolute mountpoint / target path.
+    #[schemars(description = "Absolute mountpoint / target path.")]
     pub target: String,
-    /// Filesystem / transport type (`nfs4`, `cifs`, …).
+    #[schemars(description = "Filesystem / transport type (`nfs4`, `cifs`, …).")]
     pub fstype: String,
-    /// Primary source as the backend expects it (`host:/export`, `//server/share`).
+    #[schemars(
+        description = "Primary source as the backend expects it (`host:/export`, `//server/share`)."
+    )]
     pub source: String,
-    /// Ordered failover sources (secondaries), tried after `source`.
     #[serde(default)]
+    #[schemars(description = "Ordered failover sources (secondaries), tried after `source`.")]
     pub failover_sources: Vec<String>,
-    /// Raw option string as declared in the store (`vers=4.2,hard,_netdev`).
     #[serde(default)]
+    #[schemars(
+        description = "Raw option string as declared in the store (`vers=4.2,hard,_netdev`)."
+    )]
     pub options: Option<String>,
-    /// Credential reference the secrets domain resolves. Never a plaintext secret.
     #[serde(default)]
+    #[schemars(
+        description = "Credential reference the secrets domain resolves. Never a plaintext secret."
+    )]
     pub credential: Option<SecretRef>,
-    /// Typed remount policy (the backend carries it through; core owns the engine).
     #[serde(default)]
+    #[schemars(
+        description = "Typed remount policy (the backend carries it through; core owns the engine)."
+    )]
     pub remount_policy: Option<RemountPolicy>,
     pub enabled: bool,
 }
 
-/// A [`MountSpec`] a backend has validated and normalized: the raw option string
-/// parsed into a typed [`OptionSet`] the backend guarantees it can render. Carries
-/// the same identity fields as the spec so downstream consumers (the autofs
-/// renderer) need only the normalized form.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A [`MountSpec`] a backend has validated and normalized: the raw option string parsed into a typed [`OptionSet`] the backend guarantees it can render. Carries the same identity fields as the spec so downstream consumers (the autofs renderer) need only the normalized form."
+)]
 pub struct NormalizedSpec {
     pub backend: String,
     pub target: String,
@@ -216,15 +217,14 @@ pub struct NormalizedSpec {
     pub source: String,
     #[serde(default)]
     pub failover_sources: Vec<String>,
-    /// The validated, typed option set.
+    #[schemars(description = "The validated, typed option set.")]
     pub options: OptionSet,
     #[serde(default)]
     pub credential: Option<SecretRef>,
-    /// A root-owned secret-file the backend needs materialized before mounting
-    /// (inline-SMB creds). The backend resolves its own [`SecretRef`] and renders
-    /// `contents` here; core writes it 0600 and reaps it, never parsing it. `None`
-    /// for NFS and file/guest-SMB.
     #[serde(default)]
+    #[schemars(
+        description = "A root-owned secret-file the backend needs materialized before mounting (inline-SMB creds). The backend resolves its own [`SecretRef`] and renders `contents` here; core writes it 0600 and reaps it, never parsing it. `None` for NFS and file/guest-SMB."
+    )]
     pub secret_file: Option<SecretFile>,
     #[serde(default)]
     pub remount_policy: Option<RemountPolicy>,
@@ -233,47 +233,53 @@ pub struct NormalizedSpec {
 
 // ── Model ───────────────────────────────────────────────────────────────────
 
-/// The flavour of storage a backend provides. Deliberately coarse — consumers
-/// branch on capability, not kind. Kind exists for display + topology grouping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "The flavour of storage a backend provides. Deliberately coarse — consumers branch on capability, not kind. Kind exists for display + topology grouping."
+)]
 pub enum StorageKind {
-    /// Network file share mounted over the network (NFS export, SMB/CIFS share).
+    #[schemars(
+        description = "Network file share mounted over the network (NFS export, SMB/CIFS share)."
+    )]
     NetworkShare,
-    /// Host-local / hypervisor-managed disk storage (Proxmox storage pools,
-    /// LVM, ZFS, directory). Has no network-share semantics of its own but can
-    /// be enumerated and have its usage reported via an API.
+    #[schemars(
+        description = "Host-local / hypervisor-managed disk storage (Proxmox storage pools, LVM, ZFS, directory). Has no network-share semantics of its own but can be enumerated and have its usage reported via an API."
+    )]
     DiskStorage,
-    /// Object storage (S3-compatible). Reserved for future adapters.
+    #[schemars(description = "Object storage (S3-compatible). Reserved for future adapters.")]
     Object,
 }
 
-/// A capability a backend supports. Consumers check these before invoking an
-/// operation so an unsupported call fails fast rather than at the transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "A capability a backend supports. Consumers check these before invoking an operation so an unsupported call fails fast rather than at the transport."
+)]
 pub enum StorageCapability {
-    /// Enumerate the shares/volumes this backend exposes.
+    #[schemars(description = "Enumerate the shares/volumes this backend exposes.")]
     List,
-    /// Enumerate the exports this host *serves* (NFS `/etc/exports`, SMB shares),
-    /// as distinct from what it mounts.
+    #[schemars(
+        description = "Enumerate the exports this host *serves* (NFS `/etc/exports`, SMB shares), as distinct from what it mounts."
+    )]
     Exports,
-    /// Author the exports this host serves — the write side of [`Exports`].
-    /// Separate from [`Create`]/[`Remove`] (which are share/volume *lifecycle*):
-    /// a backend can publish an export for a volume it did not create, and an
-    /// appliance backend can create volumes it cannot re-export.
+    #[schemars(
+        description = "Author the exports this host serves — the write side of [`Exports`]. Separate from [`Create`]/[`Remove`] (which are share/volume *lifecycle*): a backend can publish an export for a volume it did not create, and an appliance backend can create volumes it cannot re-export."
+    )]
     ExportWrite,
-    /// Mount a share onto a target path on a host.
+    #[schemars(description = "Mount a share onto a target path on a host.")]
     Mount,
-    /// Unmount a previously-mounted share (incl. lazy/forced recovery).
+    #[schemars(description = "Unmount a previously-mounted share (incl. lazy/forced recovery).")]
     Unmount,
-    /// Report capacity/usage for a volume.
+    #[schemars(description = "Report capacity/usage for a volume.")]
     Usage,
-    /// Create a new share/volume.
+    #[schemars(description = "Create a new share/volume.")]
     Create,
-    /// Remove a share/volume.
+    #[schemars(description = "Remove a share/volume.")]
     Remove,
-    /// Probe for and self-heal stale / vanished mounts (lazy-release + remount).
+    #[schemars(
+        description = "Probe for and self-heal stale / vanished mounts (lazy-release + remount)."
+    )]
     RecoverStale,
 }
 
@@ -281,39 +287,40 @@ pub enum StorageCapability {
 /// has been rebuilt against the new name.
 pub type Capability = StorageCapability;
 
-/// Outcome of a [`StorageBackend::recover_stale`] sweep: a stale-mount
-/// health-probe → force-release → remount → re-probe cycle, plus recovery of
-/// declared-but-absent mounts. The reconciler logs this and continues its own
-/// recovery (e.g. a hypervisor lifecycle restart) regardless of the result.
-///
-/// Domain-owned so consumers (proxmox's wedge recovery) depend only on the
-/// `storage` domain, never on a concrete network-share backend.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Outcome of a [`StorageBackend::recover_stale`] sweep: a stale-mount health-probe → force-release → remount → re-probe cycle, plus recovery of declared-but-absent mounts. The reconciler logs this and continues its own recovery (e.g. a hypervisor lifecycle restart) regardless of the result.\n\nDomain-owned so consumers (proxmox's wedge recovery) depend only on the `storage` domain, never on a concrete network-share backend."
+)]
 pub struct RecoverOutcome {
-    /// Mountpoints that were stale on the first probe and healthy after recovery.
+    #[schemars(
+        description = "Mountpoints that were stale on the first probe and healthy after recovery."
+    )]
     pub recovered: Vec<String>,
-    /// Mountpoints still unhealthy after the recovery sequence.
+    #[schemars(description = "Mountpoints still unhealthy after the recovery sequence.")]
     pub still_stale: Vec<String>,
-    /// Mountpoints declared but absent that were successfully remounted.
+    #[schemars(description = "Mountpoints declared but absent that were successfully remounted.")]
     pub remounted: Vec<String>,
-    /// Declared-but-absent mountpoints that could not be remounted.
+    #[schemars(description = "Declared-but-absent mountpoints that could not be remounted.")]
     pub still_missing: Vec<String>,
-    /// Non-fatal errors encountered during recovery.
+    #[schemars(description = "Non-fatal errors encountered during recovery.")]
     pub errors: Vec<String>,
-    /// `true` when nothing was stale and nothing was missing (fast path / no-op).
+    #[schemars(
+        description = "`true` when nothing was stale and nothing was missing (fast path / no-op)."
+    )]
     pub no_stale_found: bool,
 }
 
-/// A storage provider as registered with orca: a named backend, its kind, and
-/// the capabilities it advertises. This is the row `storage.list` surfaces and
-/// the topology aggregator turns into nodes/edges.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A storage provider as registered with orca: a named backend, its kind, and the capabilities it advertises. This is the row `storage.list` surfaces and the topology aggregator turns into nodes/edges."
+)]
 pub struct StorageProvider {
-    /// Unique provider name (matches [`StorageBackend::name`]).
+    #[schemars(description = "Unique provider name (matches [`StorageBackend::name`]).")]
     pub name: String,
     pub kind: StorageKind,
-    /// Human-readable endpoint, e.g. `nfs://10.0.0.5:/export/pool`,
-    /// `smb://nas/media`, `proxmox:node/local-lvm`. Never contains secrets.
+    #[schemars(
+        description = "Human-readable endpoint, e.g. `nfs://10.0.0.5:/export/pool`, `smb://nas/media`, `proxmox:node/local-lvm`. Never contains secrets."
+    )]
     pub endpoint: String,
     pub capabilities: Vec<StorageCapability>,
 }
@@ -326,51 +333,59 @@ pub type Provider = StorageProvider;
 /// has been rebuilt against the new name.
 pub type Health = MountHealth;
 
-/// A single share/volume exposed by a backend.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "A single share/volume exposed by a backend.")]
 pub struct Share {
-    /// Stable id within the backend (export path, share name, storage id).
+    #[schemars(
+        description = "Stable id within the backend (export path, share name, storage id)."
+    )]
     pub id: String,
-    /// Source as it would appear in a mount command / fstab
-    /// (`host:/export`, `//server/share`, …).
+    #[schemars(
+        description = "Source as it would appear in a mount command / fstab (`host:/export`, `//server/share`, …)."
+    )]
     pub source: String,
-    /// Where it is (or should be) mounted, when known.
     #[serde(default)]
+    #[schemars(description = "Where it is (or should be) mounted, when known.")]
     pub target: Option<String>,
-    /// Filesystem / transport type (`nfs`, `nfs4`, `cifs`, `zfs`, `dir`, …).
+    #[schemars(
+        description = "Filesystem / transport type (`nfs`, `nfs4`, `cifs`, `zfs`, `dir`, …)."
+    )]
     pub fstype: String,
-    /// Whether the share is currently mounted at `target` (probed, not assumed).
     #[serde(default)]
+    #[schemars(
+        description = "Whether the share is currently mounted at `target` (probed, not assumed)."
+    )]
     pub mounted: bool,
 }
 
-/// A single export this host *serves* to the network — one NFS `/etc/exports`
-/// line or one SMB share definition. The read-side inverse of a [`Share`]: a
-/// [`Share`] is something a host can mount, an [`ExportEntry`] is something a
-/// host publishes for others to mount. Modeled from the fields an export
-/// definition carries; the owning backend fills what it can read and leaves the
-/// rest empty/`None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A single export this host *serves* to the network — one NFS `/etc/exports` line or one SMB share definition. The read-side inverse of a [`Share`]: a [`Share`] is something a host can mount, an [`ExportEntry`] is something a host publishes for others to mount. Modeled from the fields an export definition carries; the owning backend fills what it can read and leaves the rest empty/`None`."
+)]
 pub struct ExportEntry {
-    /// Exported path on this host (`/export/pool`, the SMB share's `path=`).
+    #[schemars(
+        description = "Exported path on this host (`/export/pool`, the SMB share's `path=`)."
+    )]
     pub path: String,
-    /// Clients/subnets allowed to mount this export (`10.0.0.0/24`, `*`,
-    /// hostnames). Empty when the backend can't enumerate them.
     #[serde(default)]
+    #[schemars(
+        description = "Clients/subnets allowed to mount this export (`10.0.0.0/24`, `*`, hostnames). Empty when the backend can't enumerate them."
+    )]
     pub allowed_clients: Vec<String>,
-    /// Export options as the server declares them (`rw,sync,no_subtree_check`,
-    /// SMB share flags). Empty when none/unknown.
     #[serde(default)]
+    #[schemars(
+        description = "Export options as the server declares them (`rw,sync,no_subtree_check`, SMB share flags). Empty when none/unknown."
+    )]
     pub options: Vec<String>,
-    /// NFS filesystem id (`fsid=`), when the backend knows it.
     #[serde(default)]
+    #[schemars(description = "NFS filesystem id (`fsid=`), when the backend knows it.")]
     pub fsid: Option<String>,
 }
 
-/// Result of a mount/unmount operation. `recovered` is set when the backend had
-/// to run its stale-handle recovery sequence (lazy unmount + remount) to reach
-/// the requested state — surfaced so the reconciler can record self-healing.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Result of a mount/unmount operation. `recovered` is set when the backend had to run its stale-handle recovery sequence (lazy unmount + remount) to reach the requested state — surfaced so the reconciler can record self-healing."
+)]
 pub struct MountOutcome {
     pub target: String,
     pub mounted: bool,
@@ -380,10 +395,10 @@ pub struct MountOutcome {
     pub detail: Option<String>,
 }
 
-/// Capacity/usage snapshot for a volume.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "Capacity/usage snapshot for a volume.")]
 pub struct Usage {
     pub id: String,
     pub total_bytes: u64,
@@ -659,31 +674,32 @@ pub fn deregister_backend(name: &str) -> bool {
 
 // ── Guest mount appliers ─────────────────────────────────────────────────────
 
-/// A network-share mount to be realized INSIDE a guest (an LXC or VM), rather
-/// than on a host. Core's mount convergence builds one per guest-targeted
-/// placement (resolving the referenced share's source/options/credential) and
-/// hands it to a [`GuestMountApplier`]. The applier owns the *how* — e.g. the
-/// proxmox plugin renders an `lxc.mount.entry` into the CT config so an
-/// unprivileged guest gets the mount, lifecycle-tied to the guest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A network-share mount to be realized INSIDE a guest (an LXC or VM), rather than on a host. Core's mount convergence builds one per guest-targeted placement (resolving the referenced share's source/options/credential) and hands it to a [`GuestMountApplier`]. The applier owns the *how* — e.g. the proxmox plugin renders an `lxc.mount.entry` into the CT config so an unprivileged guest gets the mount, lifecycle-tied to the guest."
+)]
 pub struct GuestMountSpec {
-    /// The guest to mount inside — an LXC vmid or VM name, as the applier's
-    /// runtime addresses it.
+    #[schemars(
+        description = "The guest to mount inside — an LXC vmid or VM name, as the applier's runtime addresses it."
+    )]
     pub guest: String,
-    /// Absolute mountpoint INSIDE the guest.
+    #[schemars(description = "Absolute mountpoint INSIDE the guest.")]
     pub target: String,
-    /// The share's backend name (`smb`/`nfs`) — selects the mount grammar.
+    #[schemars(
+        description = "The share's backend name (`smb`/`nfs`) — selects the mount grammar."
+    )]
     pub backend: String,
-    /// The share's kernel filesystem type (`cifs`/`nfs4`).
+    #[schemars(description = "The share's kernel filesystem type (`cifs`/`nfs4`).")]
     pub fstype: String,
-    /// Enabled sources from the share's routes, primary first
-    /// (`//server/share`, `host:/export`).
+    #[schemars(
+        description = "Enabled sources from the share's routes, primary first (`//server/share`, `host:/export`)."
+    )]
     pub sources: Vec<String>,
-    /// The share's rendered `-o` option string (opaque to core).
+    #[schemars(description = "The share's rendered `-o` option string (opaque to core).")]
     pub options: String,
-    /// The share's stored credential reference, if any (the same opaque form a
-    /// `StorageBackend` receives). The applier resolves it and places the secret
-    /// where the guest's mount can read it.
+    #[schemars(
+        description = "The share's stored credential reference, if any (the same opaque form a `StorageBackend` receives). The applier resolves it and places the secret where the guest's mount can read it."
+    )]
     pub credential: Option<String>,
 }
 

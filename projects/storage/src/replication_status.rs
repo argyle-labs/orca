@@ -20,25 +20,27 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, RwLock};
 
-/// Observed sync health of one replication relationship, measured host-local and
-/// on-demand (never a poll-cache). The failover-safety gate consults `healthy`;
-/// `last_sync_ms` / `detail` are for surfacing ("willow↔maple 100%, synced 2m
-/// ago").
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Observed sync health of one replication relationship, measured host-local and on-demand (never a poll-cache). The failover-safety gate consults `healthy`; `last_sync_ms` / `detail` are for surfacing (\"willow↔maple 100%, synced 2m ago\")."
+)]
 pub struct ReplicationStatus {
-    /// Backend that produced this reading (`syncthing`).
+    #[schemars(description = "Backend that produced this reading (`syncthing`).")]
     pub provider: String,
-    /// Whether every member of the relationship is currently in sync — the one
-    /// signal the failover gate requires before permitting an active-route swap.
+    #[schemars(
+        description = "Whether every member of the relationship is currently in sync — the one signal the failover gate requires before permitting an active-route swap."
+    )]
     pub healthy: bool,
-    /// Epoch-millis of the last confirmed sync across members, when the provider
-    /// tracks it ([[time-values-in-milliseconds]]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Epoch-millis of the last confirmed sync across members, when the provider tracks it ([[time-values-in-milliseconds]])."
+    )]
     pub last_sync_ms: Option<i64>,
-    /// Human-readable state for display / diagnostics, when the provider offers
-    /// one. Never secrets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Human-readable state for display / diagnostics, when the provider offers one. Never secrets."
+    )]
     pub detail: Option<String>,
 }
 

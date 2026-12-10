@@ -28,24 +28,26 @@ use anyhow::Result;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A network endpoint a claimed workload listens on. Enables service-identity
-/// correlation: a runtime [`crate::service_identity::ServiceRegistration`] keyed
-/// by `(host, port)` joins to the claim whose `endpoints` contain that port on a
-/// matching host.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[schemars(
+    description = "A network endpoint a claimed workload listens on. Enables service-identity correlation: a runtime [`crate::service_identity::ServiceRegistration`] keyed by `(host, port)` joins to the claim whose `endpoints` contain that port on a matching host."
+)]
 pub struct ClaimEndpoint {
-    /// Container/guest-internal listening port.
+    #[schemars(description = "Container/guest-internal listening port.")]
     pub port: u16,
-    /// Host-published port when the runtime maps one (docker `-p`). `None` = not
-    /// published to the host (reachable only on the workload's own address).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Host-published port when the runtime maps one (docker `-p`). `None` = not published to the host (reachable only on the workload's own address)."
+    )]
     pub published_port: Option<u16>,
-    /// `"tcp"` | `"udp"`. Defaults to `"tcp"`.
     #[serde(default = "default_protocol", skip_serializing_if = "is_tcp")]
+    #[schemars(description = "`\"tcp\"` | `\"udp\"`. Defaults to `\"tcp\"`.")]
     pub protocol: String,
-    /// Bind address the runtime reported (e.g. `"0.0.0.0"`, `"127.0.0.1"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Bind address the runtime reported (e.g. `\"0.0.0.0\"`, `\"127.0.0.1\"`)."
+    )]
     pub host_ip: Option<String>,
 }
 
@@ -64,90 +66,76 @@ fn is_tcp(p: &str) -> bool {
     p == "tcp"
 }
 
-/// One child entity a host claims to run. The inference layer matches each
-/// claim's `macs` against other peers' `interfaces[].mac` to derive
-/// `parent_peer_id`.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(
+    description = "One child entity a host claims to run. The inference layer matches each claim's `macs` against other peers' `interfaces[].mac` to derive `parent_peer_id`."
+)]
 pub struct TopologyClaim {
-    /// `"vm"`, `"container"`, `"lxc"`.
+    #[schemars(description = "`\"vm\"`, `\"container\"`, `\"lxc\"`.")]
     pub kind: String,
-    /// Provider-native id (proxmox vmid, docker container id short, ...). A
-    /// searchable ATTRIBUTE used to correlate the claim across reporters —
-    /// NOT the node's identity. The stable orca id is `uuid`.
+    #[schemars(
+        description = "Provider-native id (proxmox vmid, docker container id short, ...). A searchable ATTRIBUTE used to correlate the claim across reporters — NOT the node's identity. The stable orca id is `uuid`."
+    )]
     pub id: String,
-    /// Stable orca UUIDv7 for this claim, minted once by the source peer (the
-    /// one holding the provider creds) and persisted in `identities::claim_identity`,
-    /// keyed by the natural attributes (provider/provider_instance/kind/id).
-    /// Every viewer of the tree uses this as the node id so they agree. Empty
-    /// only from a pre-uuid reporter mid-rollout; the inventory layer guards.
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(
+        description = "Stable orca UUIDv7 for this claim, minted once by the source peer (the one holding the provider creds) and persisted in `identities::claim_identity`, keyed by the natural attributes (provider/provider_instance/kind/id). Every viewer of the tree uses this as the node id so they agree. Empty only from a pre-uuid reporter mid-rollout; the inventory layer guards."
+    )]
     pub uuid: String,
     pub name: String,
-    /// MAC addresses associated with this child (lowercase, colon-separated).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "MAC addresses associated with this child (lowercase, colon-separated)."
+    )]
     pub macs: Vec<String>,
-    /// Provider that emitted this claim (`"proxmox"`, `"docker"`,
-    /// `"unraid"`, ...).
+    #[schemars(
+        description = "Provider that emitted this claim (`\"proxmox\"`, `\"docker\"`, `\"unraid\"`, ...)."
+    )]
     pub provider: String,
-    /// Provider instance id. For docker = `"local"`; for proxmox = the
-    /// endpoint name from `db::proxmox`; for secret-keyed providers = the
-    /// `<instance>` segment of `<provider>.<instance>.<field>`.
+    #[schemars(
+        description = "Provider instance id. For docker = `\"local\"`; for proxmox = the endpoint name from `db::proxmox`; for secret-keyed providers = the `<instance>` segment of `<provider>.<instance>.<field>`."
+    )]
     pub provider_instance: String,
-    /// Hostname of the fleet node this child actually runs on, when the
-    /// provider can determine it. Needed for cluster-shared config sources
-    /// (proxmox pmxcfs is cluster-wide, so every cluster peer reports every
-    /// guest) — the inventory layer parents a non-peer claim node to the
-    /// peer whose hostname matches `runs_on`, falling back to the reporting
-    /// peer when unset. Single-host providers (docker, dockge, standalone)
-    /// leave this `None`; the reporting peer *is* the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Hostname of the fleet node this child actually runs on, when the provider can determine it. Needed for cluster-shared config sources (proxmox pmxcfs is cluster-wide, so every cluster peer reports every guest) — the inventory layer parents a non-peer claim node to the peer whose hostname matches `runs_on`, falling back to the reporting peer when unset. Single-host providers (docker, dockge, standalone) leave this `None`; the reporting peer *is* the host."
+    )]
     pub runs_on: Option<String>,
-    /// Endpoints (ports) this workload listens on, when the provider can see
-    /// them (docker publishes container ports; proxmox/dockge often can't).
-    /// The join key for service-identity correlation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Endpoints (ports) this workload listens on, when the provider can see them (docker publishes container ports; proxmox/dockge often can't). The join key for service-identity correlation."
+    )]
     pub endpoints: Vec<ClaimEndpoint>,
-    /// Reachable paths for this workload, when the provider can resolve them.
-    /// Same shared [`Route`] type + channel vocabulary peers carry (`lan_v4`/
-    /// `lan_v6`/`tailscale_*`/`fqdn`); lets claim nodes surface routes like peers.
     #[serde(default, skip_serializing_if = "Routes::is_empty")]
+    #[schemars(
+        description = "Reachable paths for this workload, when the provider can resolve them. Same shared [`Route`] type + channel vocabulary peers carry (`lan_v4`/ `lan_v6`/`tailscale_*`/`fqdn`); lets claim nodes surface routes like peers."
+    )]
     pub routes: Routes,
-    /// Container image / template ref, when known (docker inspect
-    /// `Config.Image`). Informational; not used for role guessing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Container image / template ref, when known (docker inspect `Config.Image`). Informational; not used for role guessing."
+    )]
     pub image: Option<String>,
-    /// Provider labels/metadata (docker labels, PVE tags). Sorted key→value.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(
+        description = "Provider labels/metadata (docker labels, PVE tags). Sorted key→value."
+    )]
     pub labels: BTreeMap<String, String>,
-    /// Optional cheap service-role hint the provider derives from a well-known
-    /// label (e.g. `orca.role`). The authoritative role comes from a runtime
-    /// [`crate::service_identity::ServiceRegistration`], which overrides this at
-    /// correlation time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Optional cheap service-role hint the provider derives from a well-known label (e.g. `orca.role`). The authoritative role comes from a runtime [`crate::service_identity::ServiceRegistration`], which overrides this at correlation time."
+    )]
     pub service_role: Option<String>,
-    /// Host-scoped compose-stack correlation key. A DESCRIPTIVE ATTRIBUTE that
-    /// groups the containers of one logical service/stack together — NOT an id
-    /// (respects the pure-uuidv7 identity rule; the stack node's identity is a
-    /// uuidv7 minted via `unit_identity::resolve_or_mint`, keyed BY this string).
-    ///
-    /// Canonical form is produced by [`TopologyClaim::normalize_service_identity`]
-    /// so docker and dockge — which see the same stack from different angles —
-    /// emit byte-identical keys and dedup onto one stack node. Preferred source
-    /// is the compose working-directory path (`/opt/stacks/<project>`); the
-    /// fallback is the bare compose project name. Both are host-scoped by
-    /// prefixing the host so the same stack name on two hosts stays distinct.
-    /// `None` = the provider can't attribute the workload to a stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Host-scoped compose-stack correlation key. A DESCRIPTIVE ATTRIBUTE that groups the containers of one logical service/stack together — NOT an id (respects the pure-uuidv7 identity rule; the stack node's identity is a uuidv7 minted via `unit_identity::resolve_or_mint`, keyed BY this string).\n\nCanonical form is produced by [`TopologyClaim::normalize_service_identity`] so docker and dockge — which see the same stack from different angles — emit byte-identical keys and dedup onto one stack node. Preferred source is the compose working-directory path (`/opt/stacks/<project>`); the fallback is the bare compose project name. Both are host-scoped by prefixing the host so the same stack name on two hosts stays distinct. `None` = the provider can't attribute the workload to a stack."
+    )]
     pub service_identity: Option<String>,
-    /// Normalized runtime run-state, when the provider can observe it. Cross-
-    /// provider vocabulary — providers map their native status onto it:
-    /// `"running"` (docker `running`, PVE `running`), `"stopped"` (docker
-    /// `exited`/`created`/`dead`, PVE `stopped`), `"paused"` (docker `paused`,
-    /// PVE `paused`/`suspended`). `None` = the provider can't tell (e.g. the
-    /// pmxcfs conf-reader sees config, not runtime), which the inventory layer
-    /// renders as `Unknown` rather than assuming down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Normalized runtime run-state, when the provider can observe it. Cross- provider vocabulary — providers map their native status onto it: `\"running\"` (docker `running`, PVE `running`), `\"stopped\"` (docker `exited`/`created`/`dead`, PVE `stopped`), `\"paused\"` (docker `paused`, PVE `paused`/`suspended`). `None` = the provider can't tell (e.g. the pmxcfs conf-reader sees config, not runtime), which the inventory layer renders as `Unknown` rather than assuming down."
+    )]
     pub state: Option<String>,
 }
 

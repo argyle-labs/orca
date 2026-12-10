@@ -46,7 +46,7 @@ pub struct NamespaceDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub root: String,
-    /// `owner` | `collaborator` | `viewer`
+    #[schemars(description = "`owner` | `collaborator` | `viewer`")]
     pub access: String,
 }
 
@@ -55,11 +55,11 @@ pub struct NamespaceDetail {
 #[serde(rename_all = "camelCase")]
 pub struct NamespaceListReport {
     pub namespaces: Vec<NamespaceSummary>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -75,7 +75,7 @@ pub struct NamespaceMutationResult {
 #[serde(rename_all = "camelCase")]
 pub struct NamespaceShareEntry {
     pub user_id: String,
-    /// `viewer` | `collaborator`
+    #[schemars(description = "`viewer` | `collaborator`")]
     pub role: String,
 }
 
@@ -85,31 +85,34 @@ pub struct NamespaceShareEntry {
 pub struct NamespaceSharesReport {
     pub namespace_id: String,
     pub shares: Vec<NamespaceShareEntry>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
 // ── Args ────────────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NamespaceListArgs {
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct NamespaceShowArgs {
-    /// Namespace id or name. Omit to show the active namespace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Namespace id or name. Omit to show the active namespace.")]
+    #[arg(help = "Namespace id or name. Omit to show the active namespace.")]
     pub spec: Option<String>,
 }
 
@@ -122,20 +125,23 @@ pub struct NamespaceCreateArgs {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct NamespaceSpecArgs {
-    /// Namespace id or name.
+    #[schemars(description = "Namespace id or name.")]
+    #[arg(help = "Namespace id or name")]
     pub spec: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NamespaceAccessListArgs {
-    /// Namespace id or name.
+    #[orca(description = "Namespace id or name.")]
     pub spec: String,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -143,7 +149,8 @@ pub struct NamespaceAccessListArgs {
 pub struct NamespaceShareArgs {
     pub spec: String,
     pub user: String,
-    /// `viewer` | `collaborator`
+    #[schemars(description = "`viewer` | `collaborator`")]
+    #[arg(help = "`viewer` | `collaborator`")]
     pub role: String,
 }
 
@@ -157,8 +164,11 @@ pub struct NamespaceUnshareArgs {
 // Tools — call free fns in `native` directly. No service trait.
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// List all namespaces the current user can access (owned + shared).
-#[orca_tool(domain = "namespace", verb = "list")]
+#[orca_tool(
+    domain = "namespace",
+    verb = "list",
+    description = "List all namespaces the current user can access (owned + shared)."
+)]
 async fn namespace_list(
     args: NamespaceListArgs,
     ctx: &contract::ToolCtx,
@@ -176,8 +186,11 @@ async fn namespace_list(
     })
 }
 
-/// Show details of a namespace (defaults to the active one).
-#[orca_tool(domain = "namespace", verb = "detail")]
+#[orca_tool(
+    domain = "namespace",
+    verb = "detail",
+    description = "Show details of a namespace (defaults to the active one)."
+)]
 async fn namespace_show(
     args: NamespaceShowArgs,
     ctx: &contract::ToolCtx,
@@ -185,8 +198,11 @@ async fn namespace_show(
     native::show(&ctx.config, args.spec.as_deref()).await
 }
 
-/// [MUTATES STATE] Create a new namespace owned by the current user.
-#[orca_tool(domain = "namespace", verb = "create")]
+#[orca_tool(
+    domain = "namespace",
+    verb = "create",
+    description = "[MUTATES STATE] Create a new namespace owned by the current user."
+)]
 async fn namespace_create(
     args: NamespaceCreateArgs,
     ctx: &contract::ToolCtx,
@@ -194,8 +210,11 @@ async fn namespace_create(
     native::create(&ctx.config, &args.name, args.description.as_deref()).await
 }
 
-/// [MUTATES STATE] Delete a namespace (owner only).
-#[orca_tool(domain = "namespace", verb = "delete")]
+#[orca_tool(
+    domain = "namespace",
+    verb = "delete",
+    description = "[MUTATES STATE] Delete a namespace (owner only)."
+)]
 async fn namespace_delete(
     args: NamespaceSpecArgs,
     ctx: &contract::ToolCtx,
@@ -203,8 +222,11 @@ async fn namespace_delete(
     native::delete(&ctx.config, &args.spec).await
 }
 
-/// [MUTATES STATE] Set the active namespace for the current user.
-#[orca_tool(domain = "namespace", verb = "use")]
+#[orca_tool(
+    domain = "namespace",
+    verb = "use",
+    description = "[MUTATES STATE] Set the active namespace for the current user."
+)]
 async fn namespace_use(
     args: NamespaceSpecArgs,
     ctx: &contract::ToolCtx,
@@ -212,13 +234,11 @@ async fn namespace_use(
     native::use_namespace(&ctx.config, &args.spec).await
 }
 
-/// [MUTATES STATE] Grant another user access to a namespace.
-///
-/// `role` is `viewer` (read-only) or `collaborator` (read/write). The word
-/// "share" is intentionally avoided here because orca reserves `share.*`
-/// for filesystem-protocol shares (smb/nfs/s3). Granting another principal
-/// access to a namespace is an access-control change, not a share.
-#[orca_tool(domain = "namespace.access", verb = "create")]
+#[orca_tool(
+    domain = "namespace.access",
+    verb = "create",
+    description = "[MUTATES STATE] Grant another user access to a namespace.\n\n`role` is `viewer` (read-only) or `collaborator` (read/write). The word \"share\" is intentionally avoided here because orca reserves `share.*` for filesystem-protocol shares (smb/nfs/s3). Granting another principal access to a namespace is an access-control change, not a share."
+)]
 async fn namespace_access_create(
     args: NamespaceShareArgs,
     ctx: &contract::ToolCtx,
@@ -226,8 +246,11 @@ async fn namespace_access_create(
     native::share(&ctx.config, &args.spec, &args.user, &args.role).await
 }
 
-/// [MUTATES STATE] Revoke a user's access to a namespace.
-#[orca_tool(domain = "namespace.access", verb = "delete")]
+#[orca_tool(
+    domain = "namespace.access",
+    verb = "delete",
+    description = "[MUTATES STATE] Revoke a user's access to a namespace."
+)]
 async fn namespace_access_delete(
     args: NamespaceUnshareArgs,
     ctx: &contract::ToolCtx,
@@ -235,8 +258,11 @@ async fn namespace_access_delete(
     native::unshare(&ctx.config, &args.spec, &args.user).await
 }
 
-/// List the access grants on a namespace (owner only).
-#[orca_tool(domain = "namespace.access", verb = "list")]
+#[orca_tool(
+    domain = "namespace.access",
+    verb = "list",
+    description = "List the access grants on a namespace (owner only)."
+)]
 async fn namespace_access_list(
     args: NamespaceAccessListArgs,
     ctx: &contract::ToolCtx,

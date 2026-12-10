@@ -29,21 +29,29 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RetentionView {
-    /// `None` for the global default row, `Some(peer)` for a per-peer override.
+    #[schemars(
+        description = "`None` for the global default row, `Some(peer)` for a per-peer override."
+    )]
     pub peer_id: Option<String>,
-    /// Resolved age cap in days. Always present (falls back to built-in default).
+    #[schemars(
+        description = "Resolved age cap in days. Always present (falls back to built-in default)."
+    )]
     pub days: f64,
-    /// Resolved size cap in megabytes. `None` = unlimited.
+    #[schemars(description = "Resolved size cap in megabytes. `None` = unlimited.")]
     pub max_mb: Option<f64>,
-    /// Resolved row count cap. Always present (falls back to safety guard).
+    #[schemars(
+        description = "Resolved row count cap. Always present (falls back to safety guard)."
+    )]
     pub max_rows: i64,
-    /// Instance-global: rows kept per job in `scheduler_runs`. Populated only
-    /// on the global (peerId=null) view; `None` for per-peer rows.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Instance-global: rows kept per job in `scheduler_runs`. Populated only on the global (peerId=null) view; `None` for per-peer rows."
+    )]
     pub scheduler_runs_per_job: Option<i64>,
-    /// Instance-global: `session_events` retention window in days. Populated
-    /// only on the global (peerId=null) view; `None` for per-peer rows.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Instance-global: `session_events` retention window in days. Populated only on the global (peerId=null) view; `None` for per-peer rows."
+    )]
     pub session_events_days: Option<i64>,
 }
 
@@ -71,37 +79,40 @@ pub(crate) fn build_view(conn: &rusqlite::Connection, peer_id: Option<String>) -
 
 // ── set (folded into `system.update{action=set_retention}`) ──────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RetentionSetArgs {
-    /// Peer id to scope this knob to. Omit to write the global default. The CLI
-    /// long is `--retention-peer` to avoid colliding with the global `--peer`
-    /// mesh-dispatch flag (#455); the serde/MCP field stays `peer`.
     #[arg(long = "retention-peer")]
     // An absent key, not `null`: REST strips and validates every body `peer`
     // as a mesh selector, and refuses a non-string one.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`."
+    )]
     pub peer: Option<String>,
-    /// Age cap in days. Pass to set, omit to leave unchanged.
     #[arg(long)]
+    #[orca(description = "Age cap in days. Pass to set, omit to leave unchanged.")]
     pub days: Option<f64>,
-    /// Size cap in megabytes. Pass to set, omit to leave unchanged.
     #[arg(long = "max-mb")]
+    #[orca(description = "Size cap in megabytes. Pass to set, omit to leave unchanged.")]
     pub max_mb: Option<f64>,
-    /// Row count cap. Pass to set, omit to leave unchanged.
     #[arg(long = "max-rows")]
+    #[orca(description = "Row count cap. Pass to set, omit to leave unchanged.")]
     pub max_rows: Option<i64>,
-    /// Instance-global: rows kept per job in `scheduler_runs`. Only valid on
-    /// the global view (omit `peer`); must be positive. Omit to leave unchanged.
     #[arg(long = "scheduler-runs-per-job")]
+    #[orca(
+        description = "Instance-global: rows kept per job in `scheduler_runs`. Only valid on the global view (omit `peer`); must be positive. Omit to leave unchanged."
+    )]
     pub scheduler_runs_per_job: Option<i64>,
-    /// Instance-global: `session_events` retention window in days. Only valid
-    /// on the global view (omit `peer`). Omit to leave unchanged.
     #[arg(long = "session-events-days")]
+    #[orca(
+        description = "Instance-global: `session_events` retention window in days. Only valid on the global view (omit `peer`). Omit to leave unchanged."
+    )]
     pub session_events_days: Option<i64>,
-    /// When true, REMOVE any override and fall back to the global / built-in
-    /// default. Mutually exclusive with the value args.
     #[arg(long, default_value_t = false)]
+    #[orca(
+        description = "When true, REMOVE any override and fall back to the global / built-in default. Mutually exclusive with the value args."
+    )]
     pub unset: bool,
 }
 
@@ -182,9 +193,9 @@ pub(crate) async fn apply_retention_set(
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct RetentionListOutput {
-    /// A single row with `peerId=None` representing the (single-host) global
-    /// retention policy. The list shape is kept for wire compatibility; there
-    /// are no per-peer rows anymore — host_status is local-only.
+    #[schemars(
+        description = "A single row with `peerId=None` representing the (single-host) global retention policy. The list shape is kept for wire compatibility; there are no per-peer rows anymore — host_status is local-only."
+    )]
     pub rows: Vec<RetentionView>,
 }
 

@@ -91,55 +91,64 @@ impl PathClass {
     }
 }
 
-#[derive(clap::Args, Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct QuotaConfig {
-    /// Run the janitor on the scheduler. The verbs work whenever budgets exist.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Run the janitor on the scheduler. The verbs work whenever budgets exist."
+    )]
     pub enabled: Option<bool>,
-    /// Directories every root must resolve strictly inside. `/`, `$HOME`, its
-    /// ancestors and system directories are refused. The most specific scope
-    /// that sets bases replaces every broader scope's bases.
     #[arg(long)]
+    #[orca(
+        description = "Directories every root must resolve strictly inside. `/`, `$HOME`, its ancestors and system directories are refused. The most specific scope that sets bases replaces every broader scope's bases."
+    )]
     pub bases: Vec<String>,
-    /// Minimum free space per volume, percent of its size. Default 15, max 90.
     #[arg(long)]
+    #[orca(
+        description = "Minimum free space per volume, percent of its size. Default 15, max 90."
+    )]
     pub floor_pct: Option<u8>,
-    /// Floor eviction only takes items untouched for at least this long. Default 6h.
     #[arg(long)]
+    #[orca(
+        description = "Floor eviction only takes items untouched for at least this long. Default 6h."
+    )]
     pub floor_min_age_secs: Option<u64>,
-    /// Most bytes floor eviction may delete per run. Default 50 GiB.
     #[arg(long)]
+    #[orca(description = "Most bytes floor eviction may delete per run. Default 50 GiB.")]
     pub floor_max_bytes: Option<u64>,
-    /// Most items floor eviction may delete per run. Default 20.
     #[arg(long)]
+    #[orca(description = "Most items floor eviction may delete per run. Default 20.")]
     pub floor_max_units: Option<u32>,
-    /// Per-class budgets. On the CLI, one JSON object per flag:
-    /// `--budgets '{"class":"cargo-target","budgetBytes":1,"roots":["~/code/*/target"]}'`.
     #[arg(long, value_parser = parse_budget)]
+    #[orca(
+        description = "Per-class budgets. On the CLI, one JSON object per flag: `--budgets '{\"class\":\"cargo-target\",\"budgetBytes\":1,\"roots\":[\"~/code/*/target\"]}'`."
+    )]
     pub budgets: Vec<ClassBudget>,
-    /// Prune every container runtime's build cache down to this many bytes on
-    /// every run. Absent leaves build caches alone. `dockerBuildCacheKeepBytes`
-    /// is read as an alias so rows stored under the earlier key still apply.
     #[arg(long)]
     #[serde(
         alias = "dockerBuildCacheKeepBytes",
         skip_serializing_if = "Option::is_none"
     )]
+    #[orca(
+        description = "Prune every container runtime's build cache down to this many bytes on every run. Absent leaves build caches alone. `dockerBuildCacheKeepBytes` is read as an alias so rows stored under the earlier key still apply."
+    )]
     pub build_cache_keep_bytes: Option<u64>,
-    /// Remove every container runtime's dangling images on every run.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(description = "Remove every container runtime's dangling images on every run.")]
     pub prune_dangling_images: Option<bool>,
-    /// Longest `storage.lock` lease this member grants. Default 24h.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(description = "Longest `storage.lock` lease this member grants. Default 24h.")]
     pub max_lease_secs: Option<u64>,
-    /// Let the scheduled janitor delete on its own. Default false: it proposes
-    /// the plan to a grant holder, who applies it with `storage.quota.enforce`.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Let the scheduled janitor delete on its own. Default false: it proposes the plan to a grant holder, who applies it with `storage.quota.enforce`."
+    )]
     pub auto_apply: Option<bool>,
 }
 
@@ -175,13 +184,14 @@ impl QuotaConfig {
 pub struct ClassBudget {
     pub class: PathClass,
     pub budget_bytes: u64,
-    /// Paths or globs (`~` expanded), e.g. `~/code/*/target`. A `cargo-target`
-    /// root needs `CACHEDIR.TAG` or `.rustc_info.json`; a `sccache` root must be
-    /// named `sccache` or `Mozilla.sccache` and hold only sccache's disk layout;
-    /// `ci-cache` and `tmp` roots need an `.orca-quota-ok` marker file.
+    #[schemars(
+        description = "Paths or globs (`~` expanded), e.g. `~/code/*/target`. A `cargo-target` root needs `CACHEDIR.TAG` or `.rustc_info.json`; a `sccache` root must be named `sccache` or `Mozilla.sccache` and hold only sccache's disk layout; `ci-cache` and `tmp` roots need an `.orca-quota-ok` marker file."
+    )]
     pub roots: Vec<String>,
-    /// Items untouched for longer than this are deleted whatever the class uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Items untouched for longer than this are deleted whatever the class uses."
+    )]
     pub max_age_secs: Option<u64>,
 }
 
@@ -1809,7 +1819,7 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").and_then(|h| std::fs::canonicalize(h).ok())
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageQuotaListArgs {}
 
@@ -1842,11 +1852,13 @@ pub struct VolumeReport {
 pub struct StorageQuotaListOutput {
     pub configured: bool,
     pub enabled: bool,
-    /// Scopes the effective config was merged from, least specific first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "Scopes the effective config was merged from, least specific first.")]
     pub layers: Vec<String>,
-    /// Stored scopes skipped because their writer could not be trusted, as `name@owner`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Stored scopes skipped because their writer could not be trusted, as `name@owner`."
+    )]
     pub ignored_layers: Vec<String>,
     pub floor_pct: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1932,10 +1944,11 @@ fn store_list(generation: u64, key: String, out: &StorageQuotaListOutput) {
     }
 }
 
-/// Usage of each declared path class against its budget, and free space of every
-/// volume a root lives on against the free floor. Reads only; results are cached
-/// for a minute.
-#[orca_tool(domain = "storage.quota", verb = "list")]
+#[orca_tool(
+    domain = "storage.quota",
+    verb = "list",
+    description = "Usage of each declared path class against its budget, and free space of every volume a root lives on against the free floor. Reads only; results are cached for a minute."
+)]
 async fn storage_quota_list(
     _args: StorageQuotaListArgs,
     ctx: &contract::ToolCtx,
@@ -2023,7 +2036,7 @@ async fn quota_list() -> anyhow::Result<StorageQuotaListOutput> {
     Ok(out)
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageQuotaEnforceArgs {}
 
@@ -2039,24 +2052,30 @@ pub struct StorageQuotaEnforceOutput {
     pub build_cache: Vec<BuildCachePrune>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dangling_images: Vec<DanglingImagePrune>,
-    /// Configured bases refused on this member; nothing under them was considered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Configured bases refused on this member; nothing under them was considered."
+    )]
     pub refused_bases: Vec<RefusedRoot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_roots: Vec<RefusedRoot>,
-    /// Storage leases past their expiry: listed on a dry run, dropped otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Storage leases past their expiry: listed on a dry run, dropped otherwise."
+    )]
     pub expired_leases: Vec<crate::storage_lease::Lease>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildCachePrune {
-    /// Runtime that ran the prune; absent when no registered runtime supports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Runtime that ran the prune; absent when no registered runtime supports it."
+    )]
     pub runtime: Option<String>,
     pub keep_bytes: u64,
-    /// Runtime-native cache entry ids planned (dry run) or removed.
+    #[schemars(description = "Runtime-native cache entry ids planned (dry run) or removed.")]
     pub items: Vec<String>,
     pub reclaimed_bytes: u64,
     pub pruned: bool,
@@ -2107,10 +2126,12 @@ async fn prune_build_caches(
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DanglingImagePrune {
-    /// Runtime that ran the prune; absent when no registered runtime supports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Runtime that ran the prune; absent when no registered runtime supports it."
+    )]
     pub runtime: Option<String>,
-    /// Runtime-native image ids planned (dry run) or removed.
+    #[schemars(description = "Runtime-native image ids planned (dry run) or removed.")]
     pub items: Vec<String>,
     pub reclaimed_bytes: u64,
     pub pruned: bool,
@@ -2445,28 +2466,13 @@ async fn record(out: &StorageQuotaEnforceOutput) {
     }
 }
 
-/// [MUTATES STATE] Delete items older than their class's max age, then
-/// least-recently-used items in rebuildable path classes (`cargo-target`,
-/// `ci-cache`, `sccache`, `tmp`) until every class is within budget, then
-/// (bounded by min age and per-run caps) until every volume is above the free
-/// floor. Never touches anything outside a declared root, and skips items whose
-/// cargo/CI lock is held. With `buildCacheKeepBytes` set, also prunes the build
-/// cache of every container runtime that supports it; with `pruneDanglingImages`,
-/// removes their dangling images. `dryRun` lists exactly what would
-/// be deleted and deletes nothing.
-///
-/// Each directory item is renamed to a tombstone while its cargo/CI locks are
-/// held, so a build that starts after that recreates the item fresh rather
-/// than writing into the tree being deleted. An item modified after the scan but
-/// before its removal begins is skipped; a writer that holds no lock while the
-/// item is being removed is not protected. Tombstones left by an interrupted
-/// run are deleted on the next executing run.
 #[orca_tool(
     domain = "storage.quota",
     verb = "enforce",
     role = "admin",
     execute_gated = false,
-    dry_run_aware = true
+    dry_run_aware = true,
+    description = "[MUTATES STATE] Delete items older than their class's max age, then least-recently-used items in rebuildable path classes (`cargo-target`, `ci-cache`, `sccache`, `tmp`) until every class is within budget, then (bounded by min age and per-run caps) until every volume is above the free floor. Never touches anything outside a declared root, and skips items whose cargo/CI lock is held. With `buildCacheKeepBytes` set, also prunes the build cache of every container runtime that supports it; with `pruneDanglingImages`, removes their dangling images. `dryRun` lists exactly what would be deleted and deletes nothing.\n\nEach directory item is renamed to a tombstone while its cargo/CI locks are held, so a build that starts after that recreates the item fresh rather than writing into the tree being deleted. An item modified after the scan but before its removal begins is skipped; a writer that holds no lock while the item is being removed is not protected. Tombstones left by an interrupted run are deleted on the next executing run."
 )]
 async fn storage_quota_enforce(
     _args: StorageQuotaEnforceArgs,
@@ -2553,14 +2559,14 @@ fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow
     Ok(())
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageQuotaConfigUpsertArgs {
-    /// `fleet`, `class:<name>` (e.g. `class:ci-runner`) or `member:<id>`; the
-    /// most specific scope wins per field and per path class. Defaults to this
-    /// member.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "`fleet`, `class:<name>` (e.g. `class:ci-runner`) or `member:<id>`; the most specific scope wins per field and per path class. Defaults to this member."
+    )]
     pub scope: Option<String>,
     #[command(flatten)]
     #[serde(flatten)]
@@ -2576,12 +2582,12 @@ pub struct StorageQuotaConfigUpsertOutput {
     pub warning: Option<String>,
 }
 
-/// [MUTATES STATE] Replace the storage quota config at one scope after
-/// validating it: bases may not be `/`, `$HOME`, its ancestors or system
-/// directories (fleet and class bases are checked for shape only, as existence
-/// is per member), the floor is capped at 90%, and every root must be a valid
-/// path or glob. Only rows this member wrote count; replicated rows are ignored.
-#[orca_tool(domain = "storage.quota.config", verb = "upsert", role = "admin")]
+#[orca_tool(
+    domain = "storage.quota.config",
+    verb = "upsert",
+    role = "admin",
+    description = "[MUTATES STATE] Replace the storage quota config at one scope after validating it: bases may not be `/`, `$HOME`, its ancestors or system directories (fleet and class bases are checked for shape only, as existence is per member), the floor is capped at 90%, and every root must be a valid path or glob. Only rows this member wrote count; replicated rows are ignored."
+)]
 async fn storage_quota_config_upsert(
     args: StorageQuotaConfigUpsertArgs,
     ctx: &contract::ToolCtx,

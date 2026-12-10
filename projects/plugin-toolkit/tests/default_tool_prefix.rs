@@ -19,7 +19,8 @@ pub struct PingOut {
 #[orca_tool(
     domain = "dflt",
     verb = "ping",
-    id = "019a5c1e-7b3a-7c4d-8e2f-000000000101"
+    id = "019a5c1e-7b3a-7c4d-8e2f-000000000101",
+    description = "Ping."
 )]
 pub async fn ping(_args: PingArgs, _ctx: &ToolCtx) -> anyhow::Result<PingOut> {
     Ok(PingOut { ok: true })

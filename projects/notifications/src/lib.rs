@@ -25,31 +25,35 @@ pub mod smtp;
 
 // ── Event shape ─────────────────────────────────────────────────────────────
 
-/// Coarse event taxonomy. Routing rules (§9.3) match on this plus
-/// [`Severity`] plus optional host scope.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Coarse event taxonomy. Routing rules (§9.3) match on this plus [`Severity`] plus optional host scope."
+)]
 pub enum EventClass {
-    /// Low-priority "still alive" ping. Default routing keeps these on ntfy.
+    #[schemars(
+        description = "Low-priority \"still alive\" ping. Default routing keeps these on ntfy."
+    )]
     Heartbeat,
-    /// Reconciler-detected divergence between declared and observed state.
+    #[schemars(description = "Reconciler-detected divergence between declared and observed state.")]
     Drift,
-    /// Credential/cert rotation needing operator awareness.
+    #[schemars(description = "Credential/cert rotation needing operator awareness.")]
     Rotation,
-    /// Host or guest lifecycle transition (install, update, decommission).
+    #[schemars(description = "Host or guest lifecycle transition (install, update, decommission).")]
     Lifecycle,
-    /// Generic operator alert.
+    #[schemars(description = "Generic operator alert.")]
     Alert,
-    /// Pending change awaiting approval (correlated to a `ChangeId`).
+    #[schemars(description = "Pending change awaiting approval (correlated to a `ChangeId`).")]
     Approval,
 }
 
-/// Severity ladder. Backends map this to their native primitive (color,
-/// priority header, subject prefix) per the rendering table in the planned doc.
 #[derive(
     Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
 )]
 #[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Severity ladder. Backends map this to their native primitive (color, priority header, subject prefix) per the rendering table in the planned doc."
+)]
 pub enum Severity {
     Info,
     Warn,

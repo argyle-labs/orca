@@ -72,45 +72,55 @@ pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 1_048_576;
 
 // ── Model ─────────────────────────────────────────────────────────────────
 
-/// Locates one guest in a provider's own namespace. Kept transport-agnostic: the
-/// proxmox VM backend reads `scope` as the PVE endpoint, `node` as the PVE node,
-/// and `id` as the vmid; a docker backend would read `scope` as the docker host
-/// and `id` as the container; an ssh backend reads `id` as the host. The provider
-/// interprets the fields — core never parses them.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(
+    description = "Locates one guest in a provider's own namespace. Kept transport-agnostic: the proxmox VM backend reads `scope` as the PVE endpoint, `node` as the PVE node, and `id` as the vmid; a docker backend would read `scope` as the docker host and `id` as the container; an ssh backend reads `id` as the host. The provider interprets the fields — core never parses them."
+)]
 pub struct GuestRef {
-    /// Provider-scoped locator of the host/cluster the guest lives in (a PVE
-    /// endpoint name, a docker host). `None` for a single-target provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Provider-scoped locator of the host/cluster the guest lives in (a PVE endpoint name, a docker host). `None` for a single-target provider."
+    )]
     pub scope: Option<String>,
-    /// Node within the scope (a PVE node). Providers that don't nest ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Node within the scope (a PVE node). Providers that don't nest ignore it."
+    )]
     pub node: Option<String>,
-    /// The guest's provider-native id (a PVE vmid, a container id/name, a host).
+    #[schemars(
+        description = "The guest's provider-native id (a PVE vmid, a container id/name, a host)."
+    )]
     pub id: String,
 }
 
-/// A command to run inside a guest, plus the loop policy the provider honours.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[schemars(
+    description = "A command to run inside a guest, plus the loop policy the provider honours."
+)]
 pub struct ExecRequest {
-    /// Program + arguments. **Never a secret** — argv is world-visible inside the
-    /// guest (`/proc`) and in the guest-agent + PVE task logs. Pass sensitive
-    /// input over [`input_data`](ExecRequest::input_data) instead.
+    #[schemars(
+        description = "Program + arguments. **Never a secret** — argv is world-visible inside the guest (`/proc`) and in the guest-agent + PVE task logs. Pass sensitive input over [`input_data`](ExecRequest::input_data) instead."
+    )]
     pub command: Vec<String>,
-    /// Bytes fed to the process's stdin. The sanctioned channel for sensitive
-    /// input. Redacted from this type's `Debug`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Bytes fed to the process's stdin. The sanctioned channel for sensitive input. Redacted from this type's `Debug`."
+    )]
     pub input_data: Option<Vec<u8>>,
-    /// Overall deadline in **milliseconds**. `None` = [`DEFAULT_TIMEOUT_MS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Overall deadline in **milliseconds**. `None` = [`DEFAULT_TIMEOUT_MS`]."
+    )]
     pub timeout_ms: Option<u64>,
-    /// Interval between status polls in **milliseconds**. `None` =
-    /// [`DEFAULT_POLL_INTERVAL_MS`]. Ignored by a synchronous transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Interval between status polls in **milliseconds**. `None` = [`DEFAULT_POLL_INTERVAL_MS`]. Ignored by a synchronous transport."
+    )]
     pub poll_interval_ms: Option<u64>,
-    /// Per-stream cap on captured output in **bytes**. `None` =
-    /// [`DEFAULT_MAX_OUTPUT_BYTES`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Per-stream cap on captured output in **bytes**. `None` = [`DEFAULT_MAX_OUTPUT_BYTES`]."
+    )]
     pub max_output_bytes: Option<u64>,
 }
 
@@ -151,52 +161,58 @@ impl std::fmt::Debug for ExecRequest {
     }
 }
 
-/// The result of a [`GuestExec::exec`] — blocking from the caller's view.
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "The result of a [`GuestExec::exec`] — blocking from the caller's view.")]
 pub struct ExecOutput {
-    /// Process exit code, when it terminated normally. `None` if it was killed by
-    /// a signal (see [`signal`](ExecOutput::signal)) or timed out before exiting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Process exit code, when it terminated normally. `None` if it was killed by a signal (see [`signal`](ExecOutput::signal)) or timed out before exiting."
+    )]
     pub exit_code: Option<i64>,
-    /// Signal/exception number, when the process was abnormally terminated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Signal/exception number, when the process was abnormally terminated."
+    )]
     pub signal: Option<i64>,
-    /// Captured stdout (UTF-8 lossy), up to the request's output cap.
+    #[schemars(description = "Captured stdout (UTF-8 lossy), up to the request's output cap.")]
     pub stdout: String,
-    /// Captured stderr (UTF-8 lossy), up to the request's output cap.
+    #[schemars(description = "Captured stderr (UTF-8 lossy), up to the request's output cap.")]
     pub stderr: String,
-    /// The deadline elapsed before the process exited; output is whatever was
-    /// captured up to that point and `exit_code` is `None`.
     #[serde(default)]
+    #[schemars(
+        description = "The deadline elapsed before the process exited; output is whatever was captured up to that point and `exit_code` is `None`."
+    )]
     pub timed_out: bool,
-    /// stdout was truncated (by the guest agent or by the output cap).
     #[serde(default)]
+    #[schemars(description = "stdout was truncated (by the guest agent or by the output cap).")]
     pub stdout_truncated: bool,
-    /// stderr was truncated (by the guest agent or by the output cap).
     #[serde(default)]
+    #[schemars(description = "stderr was truncated (by the guest agent or by the output cap).")]
     pub stderr_truncated: bool,
 }
 
-/// A file to write into a guest, with optional POSIX mode/owner. NOTE: not every
-/// transport sets mode/owner natively (the QEMU guest agent's `file-write` writes
-/// content only), so a provider that lacks native support applies them with a
-/// chained `chmod`/`chown` exec after the write. When `mode`/`owner` are `None`
-/// the guest's defaults (the agent's effective umask/uid) apply.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[schemars(
+    description = "A file to write into a guest, with optional POSIX mode/owner. NOTE: not every transport sets mode/owner natively (the QEMU guest agent's `file-write` writes content only), so a provider that lacks native support applies them with a chained `chmod`/`chown` exec after the write. When `mode`/`owner` are `None` the guest's defaults (the agent's effective umask/uid) apply."
+)]
 pub struct WriteFileRequest {
-    /// Absolute path inside the guest.
+    #[schemars(description = "Absolute path inside the guest.")]
     pub path: String,
-    /// File contents. May carry a secret — redacted from this type's `Debug`.
+    #[schemars(
+        description = "File contents. May carry a secret — redacted from this type's `Debug`."
+    )]
     pub contents: Vec<u8>,
-    /// POSIX mode as an octal string (e.g. `"0640"`). Applied via a chained
-    /// `chmod` when the transport can't set it at write time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "POSIX mode as an octal string (e.g. `\"0640\"`). Applied via a chained `chmod` when the transport can't set it at write time."
+    )]
     pub mode: Option<String>,
-    /// Owner as `user` or `user:group`. Applied via a chained `chown` when the
-    /// transport can't set it at write time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Owner as `user` or `user:group`. Applied via a chained `chown` when the transport can't set it at write time."
+    )]
     pub owner: Option<String>,
 }
 
@@ -300,15 +316,15 @@ async fn targeted<T>(_provider_name: &str, f: BoxFuture<'_, Result<T>>) -> Resul
 // Defined (not `json!`'d) so both halves — the host `GuestExecProxy` (encode) and
 // the plugin-side `dispatch_op` (decode) — share one shape.
 
-/// Args for the `exec` op.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Args for the `exec` op.")]
 pub struct ExecArgs {
     pub guest: GuestRef,
     pub request: ExecRequest,
 }
 
-/// Args for the `write_file` op.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Args for the `write_file` op.")]
 pub struct WriteFileArgs {
     pub guest: GuestRef,
     pub request: WriteFileRequest,

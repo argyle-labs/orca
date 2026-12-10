@@ -91,13 +91,12 @@ pub struct SecurityScanArgs {
     pub scanner: Option<String>,
 }
 
-/// [MUTATES STATE] Run registered security scanners against one unit and
-/// record their findings on this system. Requires the daemon.
 #[orca_tool(
     domain = "security",
     verb = "scan",
     role = "admin",
-    execute_gated = true
+    execute_gated = true,
+    description = "[MUTATES STATE] Run registered security scanners against one unit and record their findings on this system. Requires the daemon."
 )]
 async fn security_scan(
     args: SecurityScanArgs,
@@ -118,7 +117,7 @@ async fn security_scan(
     .await
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SecurityFindingsListArgs {
     #[arg(long)]
@@ -140,13 +139,12 @@ pub struct SecurityFindingsListArgs {
     pub cursor: Option<String>,
 }
 
-/// Security findings recorded on this system, open by default, highest
-/// severity first.
 #[orca_tool(
     domain = "security.findings",
     verb = "list",
     role = "admin",
-    remote_admin = true
+    remote_admin = true,
+    description = "Security findings recorded on this system, open by default, highest severity first."
 )]
 async fn security_findings_list(
     args: SecurityFindingsListArgs,
@@ -179,8 +177,12 @@ pub struct SecurityFindingsDetailArgs {
     pub package: Option<String>,
 }
 
-/// One security finding by unit, scanner, CVE/check id and package.
-#[orca_tool(domain = "security.findings", verb = "detail", role = "admin")]
+#[orca_tool(
+    domain = "security.findings",
+    verb = "detail",
+    role = "admin",
+    description = "One security finding by unit, scanner, CVE/check id and package."
+)]
 async fn security_findings_detail(
     args: SecurityFindingsDetailArgs,
     _ctx: &contract::ToolCtx,

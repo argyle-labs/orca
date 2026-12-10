@@ -22,29 +22,29 @@ use derive::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Whether orca's self-healing controllers may act automatically on this host.
-///
-/// Variants order from most to least autonomous. `Default` is `Notify` (via
-/// `#[default]`, so the derived impl satisfies the workspace `derivable_impls`
-/// lint rather than a hand-written `impl Default`).
-#[derive(
-    Serialize, Deserialize, JsonSchema, clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+#[orca(
+    description = "Whether orca's self-healing controllers may act automatically on this host.\n\nVariants order from most to least autonomous. `Default` is `Notify` (via `#[default]`, so the derived impl satisfies the workspace `derivable_impls` lint rather than a hand-written `impl Default`)."
+)]
 pub enum RemediationPolicy {
-    /// Controller remediates automatically, silently.
     #[value(name = "auto_fix")]
+    #[orca(description = "Controller remediates automatically, silently.")]
     AutoFix,
-    /// Controller remediates automatically AND emits a notification of what was done.
     #[value(name = "auto_fix_notify")]
+    #[orca(
+        description = "Controller remediates automatically AND emits a notification of what was done."
+    )]
     AutoFixNotify,
-    /// Controller does NOT act; emits a dismissable notification carrying the
-    /// PROPOSED remediation action for user approval.
     #[value(name = "notify")]
     #[default]
+    #[orca(
+        description = "Controller does NOT act; emits a dismissable notification carrying the PROPOSED remediation action for user approval."
+    )]
     Notify,
-    /// Controller does not act and does not notify (silent).
     #[value(name = "disabled")]
+    #[orca(description = "Controller does not act and does not notify (silent).")]
     Disabled,
 }
 
@@ -98,7 +98,7 @@ pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
 
 // ── Tools: system.remediation.{get,set} ──────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 pub struct RemediationGetArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -106,13 +106,12 @@ pub struct RemediationGetOutput {
     pub policy: RemediationPolicy,
 }
 
-/// Report this host's self-heal remediation policy. Defaults to `notify` when
-/// the operator has not set one.
 #[orca_tool(
     domain = "system",
     verb = "remediation.get",
     remote_admin = true,
-    tool_callable = true
+    tool_callable = true,
+    description = "Report this host's self-heal remediation policy. Defaults to `notify` when the operator has not set one."
 )]
 async fn remediation_get(
     _args: RemediationGetArgs,
@@ -126,8 +125,9 @@ async fn remediation_get(
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct RemediationSetArgs {
-    /// New remediation policy for this host.
     #[arg(long, value_enum)]
+    #[schemars(description = "New remediation policy for this host.")]
+    #[arg(help = "New remediation policy for this host")]
     pub policy: RemediationPolicy,
 }
 
@@ -136,10 +136,11 @@ pub struct RemediationSetOutput {
     pub policy: RemediationPolicy,
 }
 
-/// [MUTATES STATE] Set this host's self-heal remediation policy. Governs whether orca's
-/// self-healing controllers act automatically, propose the action for approval,
-/// or stay silent.
-#[orca_tool(domain = "system", verb = "remediation.set")]
+#[orca_tool(
+    domain = "system",
+    verb = "remediation.set",
+    description = "[MUTATES STATE] Set this host's self-heal remediation policy. Governs whether orca's self-healing controllers act automatically, propose the action for approval, or stay silent."
+)]
 async fn remediation_set(
     args: RemediationSetArgs,
     _ctx: &contract::ToolCtx,

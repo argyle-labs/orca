@@ -28,6 +28,7 @@ rust_checks() {
   while IFS= read -r flag; do flags+=("$flag"); done <<<"$output"
   check rustfmt env -u RUSTFMT cargo fmt --all -- --check --config-path "$ORCA_ROOT/rustfmt.toml"
   check rustfmt-attributes rustfmt_attributes
+  check doc-descriptions doc_descriptions
   check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}"
   local deny_config
   deny_config="$(mktemp)"
@@ -43,6 +44,10 @@ rust_checks() {
 
 rustfmt_attributes() {
   tracked_files '*.rs' | xargs -0 node --experimental-strip-types --no-warnings "$ORCA_ROOT/lint/rustfmt-attributes.ts"
+}
+
+doc_descriptions() {
+  tracked_files '*.rs' | xargs -0 node --experimental-strip-types --no-warnings "$ORCA_ROOT/lint/doc-descriptions.ts"
 }
 
 shellcheck_flags() {

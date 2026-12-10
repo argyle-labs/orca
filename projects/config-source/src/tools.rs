@@ -34,10 +34,10 @@ use crate::reconcile::{self, DiffPlan, LiveRow, RepoRow, SchemaIndex};
 
 // ── Args / Output ────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 pub struct StatusArgs {
-    /// Path to the meerkat checkout root (the dir containing `config/`).
     #[arg(long)]
+    #[orca(description = "Path to the meerkat checkout root (the dir containing `config/`).")]
     pub repo: Option<String>,
 }
 
@@ -45,31 +45,33 @@ pub struct StatusArgs {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusOutput {
-    /// Whether the daemon is live enough to reconcile (schema registry present).
+    #[schemars(
+        description = "Whether the daemon is live enough to reconcile (schema registry present)."
+    )]
     pub daemon_live: bool,
-    /// Human-readable liveness verdict.
+    #[schemars(description = "Human-readable liveness verdict.")]
     pub liveness: String,
-    /// Resolved checkout root, if one was given.
+    #[schemars(description = "Resolved checkout root, if one was given.")]
     pub repo_path: Option<String>,
-    /// Whether `<repo>/config/` exists.
+    #[schemars(description = "Whether `<repo>/config/` exists.")]
     pub repo_present: bool,
-    /// Rows parsed out of the checkout (0 when absent).
+    #[schemars(description = "Rows parsed out of the checkout (0 when absent).")]
     pub repo_rows: usize,
-    /// Rows currently in the live config store.
+    #[schemars(description = "Rows currently in the live config store.")]
     pub live_config_rows: usize,
-    /// Nouns with a registered schema in the live daemon.
+    #[schemars(description = "Nouns with a registered schema in the live daemon.")]
     pub schemas_registered: usize,
-    /// Live plugin-driven unit ops (reflects loaded providers).
+    #[schemars(description = "Live plugin-driven unit ops (reflects loaded providers).")]
     pub live_unit_ops: usize,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 pub struct DiffArgs {
-    /// Path to the meerkat checkout root (the dir containing `config/`).
     #[arg(long)]
+    #[orca(description = "Path to the meerkat checkout root (the dir containing `config/`).")]
     pub repo: Option<String>,
-    /// Limit the diff to a single host_owner (`config/<host>/`).
     #[arg(long)]
+    #[orca(description = "Limit the diff to a single host_owner (`config/<host>/`).")]
     pub host: Option<String>,
 }
 
@@ -77,23 +79,24 @@ pub struct DiffArgs {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffOutput {
-    /// The reconcile plan. Nothing here is executed — read-only.
     #[serde(flatten)]
+    #[schemars(description = "The reconcile plan. Nothing here is executed — read-only.")]
     pub plan: DiffPlan,
-    /// host_owners considered (directory names under `config/`).
+    #[schemars(description = "host_owners considered (directory names under `config/`).")]
     pub hosts: Vec<String>,
-    /// Rows parsed from the checkout.
+    #[schemars(description = "Rows parsed from the checkout.")]
     pub repo_rows: usize,
-    /// Rows read from the live config store.
+    #[schemars(description = "Rows read from the live config store.")]
     pub live_config_rows: usize,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 pub struct NotImplementedArgs {}
 
-/// Output shape for the not-yet-implemented verbs. These verbs always error;
-/// the typed struct keeps the OpenAPI surface free of opaque JSON.
 #[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Output shape for the not-yet-implemented verbs. These verbs always error; the typed struct keeps the OpenAPI surface free of opaque JSON."
+)]
 pub struct NotImplementedOutput {
     pub implemented: bool,
     pub detail: String,
@@ -101,9 +104,11 @@ pub struct NotImplementedOutput {
 
 // ── Implemented verbs ────────────────────────────────────────────────────────
 
-/// Report ConfigSource readiness: daemon liveness, checkout presence, and the
-/// repo-vs-live row counts. Read-only; never touches the store.
-#[orca_tool(domain = "config.source", verb = "status")]
+#[orca_tool(
+    domain = "config.source",
+    verb = "status",
+    description = "Report ConfigSource readiness: daemon liveness, checkout presence, and the repo-vs-live row counts. Read-only; never touches the store."
+)]
 async fn config_source_status(
     args: StatusArgs,
     _ctx: &contract::ToolCtx,
@@ -141,11 +146,11 @@ async fn config_source_status(
     })
 }
 
-/// Dry-run reconcile: parse `config/<host>/*.toml`, validate each row against
-/// its live noun schema (Draft 2020-12), and diff against the live config store.
-/// Returns `{to_add, to_change, to_delete, schema_invalid}`. Mutates NOTHING —
-/// deletes are reported, never executed.
-#[orca_tool(domain = "config.source", verb = "diff")]
+#[orca_tool(
+    domain = "config.source",
+    verb = "diff",
+    description = "Dry-run reconcile: parse `config/<host>/*.toml`, validate each row against its live noun schema (Draft 2020-12), and diff against the live config store. Returns `{to_add, to_change, to_delete, schema_invalid}`. Mutates NOTHING — deletes are reported, never executed."
+)]
 async fn config_source_diff(
     args: DiffArgs,
     _ctx: &contract::ToolCtx,
@@ -215,10 +220,11 @@ async fn config_source_diff(
 
 // ── Stubbed verbs (surface shape only) ───────────────────────────────────────
 
-/// [MUTATES STATE] [STUB] Write the reconcile plan to the live config store. Not implemented in
-/// the read-only slice — the mutation path (create/update/delete under
-/// `updated_by = "config.source"`) is a follow-up.
-#[orca_tool(domain = "config.source", verb = "apply")]
+#[orca_tool(
+    domain = "config.source",
+    verb = "apply",
+    description = "[MUTATES STATE] [STUB] Write the reconcile plan to the live config store. Not implemented in the read-only slice — the mutation path (create/update/delete under `updated_by = \"config.source\"`) is a follow-up."
+)]
 async fn config_source_apply(
     _args: NotImplementedArgs,
     _ctx: &contract::ToolCtx,
@@ -228,9 +234,11 @@ async fn config_source_apply(
     )
 }
 
-/// [MUTATES STATE] [STUB] Fetch/refresh the meerkat checkout (git pull). Not implemented in the
-/// read-only slice.
-#[orca_tool(domain = "config.source", verb = "pull")]
+#[orca_tool(
+    domain = "config.source",
+    verb = "pull",
+    description = "[MUTATES STATE] [STUB] Fetch/refresh the meerkat checkout (git pull). Not implemented in the read-only slice."
+)]
 async fn config_source_pull(
     _args: NotImplementedArgs,
     _ctx: &contract::ToolCtx,
@@ -238,9 +246,11 @@ async fn config_source_pull(
     anyhow::bail!("config.source.pull is not yet implemented (read-only slice)")
 }
 
-/// [MUTATES STATE] [STUB] PR-writeback of live rows back to git. Not implemented in the
-/// read-only slice.
-#[orca_tool(domain = "config.source", verb = "push")]
+#[orca_tool(
+    domain = "config.source",
+    verb = "push",
+    description = "[MUTATES STATE] [STUB] PR-writeback of live rows back to git. Not implemented in the read-only slice."
+)]
 async fn config_source_push(
     _args: NotImplementedArgs,
     _ctx: &contract::ToolCtx,
@@ -250,9 +260,11 @@ async fn config_source_push(
     )
 }
 
-/// [MUTATES STATE] [STUB] One-shot pull → diff → apply → push. Not implemented in the read-only
-/// slice.
-#[orca_tool(domain = "config.source", verb = "sync")]
+#[orca_tool(
+    domain = "config.source",
+    verb = "sync",
+    description = "[MUTATES STATE] [STUB] One-shot pull → diff → apply → push. Not implemented in the read-only slice."
+)]
 async fn config_source_sync(
     _args: NotImplementedArgs,
     _ctx: &contract::ToolCtx,

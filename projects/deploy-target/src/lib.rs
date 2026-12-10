@@ -71,19 +71,19 @@ pub const OP_ADOPT: &str = "adopt";
 /// without mutating it. The verify-half of the transfer engine polls this.
 pub const OP_STATUS: &str = "status";
 
-/// What actually executes a workload. Orthogonal to [`TargetKind`] (the
-/// management surface) and to the host. This is the axis the migration engine's
-/// per-runtime translators key on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "What actually executes a workload. Orthogonal to [`TargetKind`] (the management surface) and to the host. This is the axis the migration engine's per-runtime translators key on."
+)]
 pub enum Runtime {
-    /// Docker engine.
+    #[schemars(description = "Docker engine.")]
     Docker,
-    /// Podman engine (rootful or rootless).
+    #[schemars(description = "Podman engine (rootful or rootless).")]
     Podman,
-    /// System container (Proxmox `pct` LXC, …).
+    #[schemars(description = "System container (Proxmox `pct` LXC, …).")]
     Lxc,
-    /// Full virtual machine (Proxmox `qm`, libvirt, …).
+    #[schemars(description = "Full virtual machine (Proxmox `qm`, libvirt, …).")]
     Vm,
 }
 
@@ -100,23 +100,25 @@ impl Runtime {
     }
 }
 
-/// How orca provisions and manages a workload on a given [`Runtime`]. Orthogonal
-/// to the runtime: e.g. a `Docker` runtime can be driven via `Dockge`, a raw
-/// `Compose` file, or the plain `Cli`. An `Lxc`/`Vm` runtime is driven via
-/// `Proxmox`. Kept open-ended so new management surfaces don't force a runtime
-/// change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "How orca provisions and manages a workload on a given [`Runtime`]. Orthogonal to the runtime: e.g. a `Docker` runtime can be driven via `Dockge`, a raw `Compose` file, or the plain `Cli`. An `Lxc`/`Vm` runtime is driven via `Proxmox`. Kept open-ended so new management surfaces don't force a runtime change."
+)]
 pub enum TargetKind {
-    /// Driven directly via the runtime's own CLI/API (plain `docker`/`podman`).
+    #[schemars(
+        description = "Driven directly via the runtime's own CLI/API (plain `docker`/`podman`)."
+    )]
     Cli,
-    /// Managed through a Dockge instance (compose stacks behind Dockge's API).
+    #[schemars(
+        description = "Managed through a Dockge instance (compose stacks behind Dockge's API)."
+    )]
     Dockge,
-    /// A `docker-compose.yml` / compose project applied directly.
+    #[schemars(description = "A `docker-compose.yml` / compose project applied directly.")]
     Compose,
-    /// Provisioned through Proxmox (`pct` for LXC, `qm` for VMs).
+    #[schemars(description = "Provisioned through Proxmox (`pct` for LXC, `qm` for VMs).")]
     Proxmox,
-    /// A systemd/podman quadlet unit.
+    #[schemars(description = "A systemd/podman quadlet unit.")]
     Quadlet,
 }
 
@@ -134,36 +136,43 @@ impl TargetKind {
     }
 }
 
-/// A capability a target supports. Consumers check these before invoking an
-/// operation so an unsupported call fails fast rather than at the transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "A capability a target supports. Consumers check these before invoking an operation so an unsupported call fails fast rather than at the transport."
+)]
 pub enum DeployCapability {
-    /// Provision + start a workload on this target.
+    #[schemars(description = "Provision + start a workload on this target.")]
     Launch,
-    /// Stop a running workload (without destroying it).
+    #[schemars(description = "Stop a running workload (without destroying it).")]
     Stop,
-    /// Restart a workload.
+    #[schemars(description = "Restart a workload.")]
     Restart,
-    /// Stream/tail the workload's logs.
+    #[schemars(description = "Stream/tail the workload's logs.")]
     Logs,
-    /// Open an interactive/exec shell into the workload.
+    #[schemars(description = "Open an interactive/exec shell into the workload.")]
     Shell,
-    /// Report resource metrics for the workload.
+    #[schemars(description = "Report resource metrics for the workload.")]
     Metrics,
-    /// Snapshot the workload (pre-migration restore point).
+    #[schemars(description = "Snapshot the workload (pre-migration restore point).")]
     Snapshot,
-    /// Accept a workload migrated in from another runtime (the receiving half
-    /// of the cross-runtime migration engine).
+    #[schemars(
+        description = "Accept a workload migrated in from another runtime (the receiving half of the cross-runtime migration engine)."
+    )]
     Migrate,
-    /// Materialize a new instance from a spec (`provision`). The create-half of
-    /// the transfer engine; a target that can stand up fresh workloads has it.
+    #[schemars(
+        description = "Materialize a new instance from a spec (`provision`). The create-half of the transfer engine; a target that can stand up fresh workloads has it."
+    )]
     Provision,
-    /// Tear an instance down (`destroy`). The retire-half of the transfer engine.
+    #[schemars(
+        description = "Tear an instance down (`destroy`). The retire-half of the transfer engine."
+    )]
     Destroy,
-    /// Adopt an existing, unmanaged instance into management (`adopt`).
+    #[schemars(description = "Adopt an existing, unmanaged instance into management (`adopt`).")]
     Adopt,
-    /// Report an instance's lifecycle state without mutating it (`status`).
+    #[schemars(
+        description = "Report an instance's lifecycle state without mutating it (`status`)."
+    )]
     Status,
 }
 
@@ -188,71 +197,76 @@ impl DeployCapability {
     }
 }
 
-/// The composite identity of a deploy target: the discrete `(host, runtime,
-/// kind)` triple. This is the registry key — compared field-by-field, never
-/// collapsed into a single string. Cheap to clone and `Hash`/`Eq` so it can key
-/// maps and dedupe registrations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "The composite identity of a deploy target: the discrete `(host, runtime, kind)` triple. This is the registry key — compared field-by-field, never collapsed into a single string. Cheap to clone and `Hash`/`Eq` so it can key maps and dedupe registrations."
+)]
 pub struct TargetId {
-    /// The machine the workload runs on. Free-form (orca does not enumerate
-    /// hosts): `host-a`, `host-b`, `host-e`, `host-f`, …
+    #[schemars(
+        description = "The machine the workload runs on. Free-form (orca does not enumerate hosts): `host-a`, `host-b`, `host-e`, `host-f`, …"
+    )]
     pub host: String,
     pub runtime: Runtime,
     pub kind: TargetKind,
 }
 
-/// A deploy target as registered with orca: its composite [`TargetId`], the
-/// endpoint it reaches, and the capabilities it advertises. This is the row
-/// `deploy.list` surfaces and the topology aggregator turns into a node.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A deploy target as registered with orca: its composite [`TargetId`], the endpoint it reaches, and the capabilities it advertises. This is the row `deploy.list` surfaces and the topology aggregator turns into a node."
+)]
 pub struct Target {
     #[serde(default)]
     pub uuid: Uuid,
-    /// Composite identity — `(host, runtime, kind)`, the three independent axes.
+    #[schemars(
+        description = "Composite identity — `(host, runtime, kind)`, the three independent axes."
+    )]
     pub id: TargetId,
-    /// Human-readable endpoint, e.g. `proxmox:pve/lxc`, `docker:unix:///…`,
-    /// `dockge://host:5001`. Never contains secrets.
+    #[schemars(
+        description = "Human-readable endpoint, e.g. `proxmox:pve/lxc`, `docker:unix:///…`, `dockge://host:5001`. Never contains secrets."
+    )]
     pub endpoint: String,
     pub capabilities: Vec<DeployCapability>,
-    /// Typed, per-runtime placement + sizing profile this target provisions
-    /// against (Proxmox: node / endpoint / storage / cores / memory). Absent for
-    /// a container target that needs no sizing. Read alongside the
-    /// [`WorkloadSpec`] at launch: the spec is the *what*, this is the *where/how*.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Typed, per-runtime placement + sizing profile this target provisions against (Proxmox: node / endpoint / storage / cores / memory). Absent for a container target that needs no sizing. Read alongside the [`WorkloadSpec`] at launch: the spec is the *what*, this is the *where/how*."
+    )]
     pub provisioning: Option<ProvisioningConfig>,
-    /// Host directories bind mounts on this target must live under. Empty
-    /// means no host path may be bound.
     #[serde(default)]
+    #[schemars(
+        description = "Host directories bind mounts on this target must live under. Empty means no host path may be bound."
+    )]
     pub data_roots: Vec<String>,
 }
 
-/// A workload as orca asks a target to place it. Runtime-agnostic on purpose:
-/// the same descriptor is handed to any target kind, and each adapter binds it
-/// to its native form (compose service, LXC config, qm/cloud-init, quadlet).
-/// This is the seed of the Stage-4 portable workload spec — kept intentionally
-/// small for Stage 1 (launch round-trips it; richer fields land with migrate).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A workload as orca asks a target to place it. Runtime-agnostic on purpose: the same descriptor is handed to any target kind, and each adapter binds it to its native form (compose service, LXC config, qm/cloud-init, quadlet). This is the seed of the Stage-4 portable workload spec — kept intentionally small for Stage 1 (launch round-trips it; richer fields land with migrate)."
+)]
 pub struct WorkloadSpec {
-    /// Stable workload name within the target.
+    #[schemars(description = "Stable workload name within the target.")]
     pub name: String,
-    /// Image / template / rootfs source (`docker.io/lib/x`, an LXC template,
-    /// a VM image id). Interpreted by the receiving adapter.
     #[serde(default)]
+    #[schemars(
+        description = "Image / template / rootfs source (`docker.io/lib/x`, an LXC template, a VM image id). Interpreted by the receiving adapter."
+    )]
     pub image: Option<String>,
-    /// Environment variables to inject (never secrets in plaintext — secret
-    /// refs are resolved by the adapter at apply time).
     #[serde(default)]
+    #[schemars(
+        description = "Environment variables to inject (never secrets in plaintext — secret refs are resolved by the adapter at apply time)."
+    )]
     pub env: Vec<EnvVar>,
-    /// Mount/volume bindings (`source:target`).
     #[serde(default)]
+    #[schemars(description = "Mount/volume bindings (`source:target`).")]
     pub mounts: Vec<Mount>,
-    /// Published ports (`ip:host_port:container_port[/proto]`). The bind
-    /// address is mandatory; see [`utils::publish::check_publish`].
     #[serde(default)]
+    #[schemars(
+        description = "Published ports (`ip:host_port:container_port[/proto]`). The bind address is mandatory; see [`utils::publish::check_publish`]."
+    )]
     pub ports: Vec<String>,
-    /// Also publish every port on `127.0.0.1`, for same-host clients such as
-    /// a reverse proxy whose upstream is loopback.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "Also publish every port on `127.0.0.1`, for same-host clients such as a reverse proxy whose upstream is loopback."
+    )]
     pub loopback_publish: bool,
 }
 
@@ -271,47 +285,43 @@ impl EnvVar {
     }
 }
 
-/// What kind of thing is being mounted.
-///
-/// A tmpfs is not a bind with a special source — it has no source at all, which
-/// is why this is a kind rather than a flag on [`Mount::source`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "What kind of thing is being mounted.\n\nA tmpfs is not a bind with a special source — it has no source at all, which is why this is a kind rather than a flag on [`Mount::source`]."
+)]
 pub enum MountKind {
-    /// Bind a host path or NAS export (`host:/path`) into the workload.
     #[default]
+    #[schemars(description = "Bind a host path or NAS export (`host:/path`) into the workload.")]
     Bind,
-    /// Attach a runtime-managed named volume. `source` is the volume name.
+    #[schemars(description = "Attach a runtime-managed named volume. `source` is the volume name.")]
     Volume,
-    /// Mount a fresh in-memory filesystem. No source.
-    ///
-    /// Some software requires one and degrades *silently* without it rather
-    /// than failing: PBS keeps its config-version cache in shared memory and
-    /// needs `/run/proxmox-backup` on tmpfs, and without it serves normally
-    /// while traffic control never loads (#603). A spec that cannot say
-    /// "tmpfs here" deploys that service subtly broken.
+    #[schemars(
+        description = "Mount a fresh in-memory filesystem. No source.\n\nSome software requires one and degrades *silently* without it rather than failing: PBS keeps its config-version cache in shared memory and needs `/run/proxmox-backup` on tmpfs, and without it serves normally while traffic control never loads (#603). A spec that cannot say \"tmpfs here\" deploys that service subtly broken."
+    )]
     Tmpfs,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Mount {
-    /// Bind or tmpfs. Defaults to [`MountKind::Bind`], so a spec written before
-    /// tmpfs existed deserializes unchanged.
     #[serde(default)]
+    #[schemars(
+        description = "Bind or tmpfs. Defaults to [`MountKind::Bind`], so a spec written before tmpfs existed deserializes unchanged."
+    )]
     pub kind: MountKind,
-    /// Host source path (or named volume / NAS export). Empty for a tmpfs,
-    /// which has nothing to bind from.
     #[serde(default)]
+    #[schemars(
+        description = "Host source path (or named volume / NAS export). Empty for a tmpfs, which has nothing to bind from."
+    )]
     pub source: String,
-    /// In-workload target path.
+    #[schemars(description = "In-workload target path.")]
     pub target: String,
     #[serde(default)]
     pub read_only: bool,
-    /// Size limit, adapter-native spelling (`64m`, `1g`). Tmpfs only.
-    ///
-    /// `None` leaves the runtime default, which for Docker is half of host RAM
-    /// — fine for a small cache, not something to apply by accident.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Size limit, adapter-native spelling (`64m`, `1g`). Tmpfs only.\n\n`None` leaves the runtime default, which for Docker is half of host RAM — fine for a small cache, not something to apply by accident."
+    )]
     pub size: Option<String>,
 }
 
@@ -930,50 +940,52 @@ impl WorkloadSpec {
     }
 }
 
-/// Outcome of a [`DeployTarget::launch`] / `stop` / `restart` operation.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "Outcome of a [`DeployTarget::launch`] / `stop` / `restart` operation.")]
 pub struct DeployOutcome {
-    /// The workload name acted on.
+    #[schemars(description = "The workload name acted on.")]
     pub workload: String,
-    /// Runtime-native id the target assigned (CT id, container id, VMID).
     #[serde(default)]
+    #[schemars(description = "Runtime-native id the target assigned (CT id, container id, VMID).")]
     pub id: Option<String>,
-    /// State after the operation (`running`, `stopped`, …), best-effort.
     #[serde(default)]
+    #[schemars(description = "State after the operation (`running`, `stopped`, …), best-effort.")]
     pub state: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
 }
 
-/// What to adopt: an existing, orca-unmanaged instance identified by its
-/// runtime-native handle (`pct`/`qm` VMID, container id/name). `name` optionally
-/// assigns the logical workload name orca will track it under; when absent the
-/// adapter derives one from the discovered instance. Runtime-agnostic on purpose
-/// — the receiving adapter interprets `native_id` in its own namespace.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "What to adopt: an existing, orca-unmanaged instance identified by its runtime-native handle (`pct`/`qm` VMID, container id/name). `name` optionally assigns the logical workload name orca will track it under; when absent the adapter derives one from the discovered instance. Runtime-agnostic on purpose — the receiving adapter interprets `native_id` in its own namespace."
+)]
 pub struct AdoptRequest {
-    /// Runtime-native id of the existing instance to bring under management
-    /// (Proxmox VMID/CTID, docker container id or name).
+    #[schemars(
+        description = "Runtime-native id of the existing instance to bring under management (Proxmox VMID/CTID, docker container id or name)."
+    )]
     pub native_id: String,
-    /// Logical workload name to track it as. Defaults to an adapter-derived name.
     #[serde(default)]
+    #[schemars(
+        description = "Logical workload name to track it as. Defaults to an adapter-derived name."
+    )]
     pub name: Option<String>,
 }
 
-/// A target instance's lifecycle state, reported by [`DeployTarget::status`]
-/// without mutating it. Distinct from [`DeployOutcome`] (which describes the
-/// result of an *action*): this is a pure observation the transfer engine's
-/// verify step polls against the destination before retiring the source.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A target instance's lifecycle state, reported by [`DeployTarget::status`] without mutating it. Distinct from [`DeployOutcome`] (which describes the result of an *action*): this is a pure observation the transfer engine's verify step polls against the destination before retiring the source."
+)]
 pub struct TargetStatus {
-    /// The workload the status pertains to.
+    #[schemars(description = "The workload the status pertains to.")]
     pub workload: String,
-    /// Runtime-native id, if the instance exists (CT id, container id, VMID).
     #[serde(default)]
+    #[schemars(
+        description = "Runtime-native id, if the instance exists (CT id, container id, VMID)."
+    )]
     pub id: Option<String>,
-    /// Whether an instance for this workload exists on the target at all.
+    #[schemars(description = "Whether an instance for this workload exists on the target at all.")]
     pub exists: bool,
-    /// Best-effort runtime state (`running`, `stopped`, `unknown`).
+    #[schemars(description = "Best-effort runtime state (`running`, `stopped`, `unknown`).")]
     pub state: String,
     #[serde(default)]
     pub detail: Option<String>,

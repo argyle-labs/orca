@@ -539,16 +539,16 @@ async fn read_crontab(user: &str) -> anyhow::Result<String> {
 
 // ── parsing ──────────────────────────────────────────────────────────────────
 
-/// One job line, enabled or commented out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "One job line, enabled or commented out.")]
 pub struct CronEntry {
-    /// 1-based line number in the crontab text.
+    #[schemars(description = "1-based line number in the crontab text.")]
     pub line_no: usize,
-    /// Five time fields or an `@keyword`, single-space joined.
+    #[schemars(description = "Five time fields or an `@keyword`, single-space joined.")]
     pub schedule: String,
     pub command: String,
-    /// False when the job line is commented out.
+    #[schemars(description = "False when the job line is commented out.")]
     pub enabled: bool,
     pub raw: String,
 }
@@ -637,18 +637,17 @@ pub fn content_hash(text: &str) -> String {
 
 // ── editing ──────────────────────────────────────────────────────────────────
 
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CronAction {
-    /// Uncomment a job.
+    #[orca(description = "Uncomment a job.")]
     Enable,
-    /// Comment a job out.
+    #[orca(description = "Comment a job out.")]
     Disable,
-    /// Append a job.
+    #[orca(description = "Append a job.")]
     Add,
-    /// Delete a job line.
+    #[orca(description = "Delete a job line.")]
     Remove,
 }
 
@@ -803,11 +802,11 @@ pub fn line_diff(before: &str, after: &str) -> Vec<String> {
 
 // ── tools ────────────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SystemCronListArgs {
-    /// Login name whose crontab to read.
     #[arg(long)]
+    #[orca(description = "Login name whose crontab to read.")]
     pub user: String,
 }
 
@@ -815,20 +814,23 @@ pub struct SystemCronListArgs {
 #[serde(rename_all = "camelCase")]
 pub struct SystemCronListOutput {
     pub user: String,
-    /// Job lines, enabled and commented out. Env, comment and blank lines are
-    /// only in `raw`.
+    #[schemars(
+        description = "Job lines, enabled and commented out. Env, comment and blank lines are only in `raw`."
+    )]
     pub entries: Vec<CronEntry>,
     pub raw: String,
-    /// sha256 of `raw`; pass as `expectedCurrent` to `system.cron.update`.
+    #[schemars(
+        description = "sha256 of `raw`; pass as `expectedCurrent` to `system.cron.update`."
+    )]
     pub hash: String,
 }
 
-/// Read a user's crontab on this host.
 #[orca_tool(
     domain = "system.cron",
     verb = "list",
     role = "admin",
-    remote_admin = true
+    remote_admin = true,
+    description = "Read a user's crontab on this host."
 )]
 async fn system_cron_list(
     args: SystemCronListArgs,
@@ -844,31 +846,33 @@ async fn system_cron_list(
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CronEditArgs {
-    /// Login name whose crontab to edit.
     #[arg(long)]
+    #[orca(description = "Login name whose crontab to edit.")]
     pub user: String,
-    /// Edit to make: `enable`, `disable`, `add` or `remove`.
     #[arg(long, value_enum)]
+    #[orca(description = "Edit to make: `enable`, `disable`, `add` or `remove`.")]
     pub action: Option<CronAction>,
-    /// `enable`/`disable`/`remove`: select the job on this 1-based line.
     #[arg(long)]
+    #[orca(description = "`enable`/`disable`/`remove`: select the job on this 1-based line.")]
     pub line: Option<usize>,
-    /// `enable`/`disable`/`remove`: select the job whose command is exactly
-    /// this. `add`: the command to run.
     #[arg(long)]
+    #[orca(
+        description = "`enable`/`disable`/`remove`: select the job whose command is exactly this. `add`: the command to run."
+    )]
     pub command: Option<String>,
-    /// `add`: five time fields or an `@keyword`.
     #[arg(long)]
+    #[orca(description = "`add`: five time fields or an `@keyword`.")]
     pub schedule: Option<String>,
-    /// `disable`: comment line written above the disabled job.
     #[arg(long)]
+    #[orca(description = "`disable`: comment line written above the disabled job.")]
     pub marker: Option<String>,
-    /// `update`: hash from `system.cron.list`/`diff`; the edit is refused if
-    /// the live crontab no longer matches it.
     #[arg(long)]
+    #[orca(
+        description = "`update`: hash from `system.cron.list`/`diff`; the edit is refused if the live crontab no longer matches it."
+    )]
     pub expected_current: Option<String>,
 }
 
@@ -919,15 +923,17 @@ impl CronEditArgs {
 #[serde(rename_all = "camelCase")]
 pub struct CronChangeOutput {
     pub user: String,
-    /// False when the edit was a no-op.
+    #[schemars(description = "False when the edit was a no-op.")]
     pub changed: bool,
-    /// True only when the new crontab was installed and read back identical.
+    #[schemars(
+        description = "True only when the new crontab was installed and read back identical."
+    )]
     pub applied: bool,
     pub before: String,
     pub after: String,
-    /// Changed lines, `-` removed / `+` added.
+    #[schemars(description = "Changed lines, `-` removed / `+` added.")]
     pub diff: Vec<String>,
-    /// sha256 of `before`.
+    #[schemars(description = "sha256 of `before`.")]
     pub expected_current: String,
 }
 
@@ -973,13 +979,12 @@ fn plan_against(
     Ok(out)
 }
 
-/// Preview a crontab edit: the before/after text and diff, plus the
-/// `expectedCurrent` hash to hand to `system.cron.update`. Changes nothing.
 #[orca_tool(
     domain = "system.cron",
     verb = "diff",
     role = "admin",
-    remote_admin = true
+    remote_admin = true,
+    description = "Preview a crontab edit: the before/after text and diff, plus the `expectedCurrent` hash to hand to `system.cron.update`. Changes nothing."
 )]
 async fn system_cron_diff(
     args: CronEditArgs,
@@ -991,18 +996,14 @@ async fn system_cron_diff(
     plan(&args.user, before, &edit)
 }
 
-/// [MUTATES STATE] Edit a user's crontab: enable, disable, add or remove a job.
-/// Requires `expectedCurrent` (from `system.cron.list`/`diff`) and refuses if
-/// the crontab changed since. Installs via `crontab -`, reads it back, and
-/// reinstalls the previous crontab if the read-back differs. Users other than
-/// the daemon's own must be listed in `/etc/orca/cron-users`; root never is.
 // Control-plane write: `data_mutation = false` keeps the `can_mutate` opt-in
 // from reaching it, so only a real admin can rewrite a crontab.
 #[orca_tool(
     domain = "system.cron",
     verb = "update",
     role = "admin",
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Edit a user's crontab: enable, disable, add or remove a job. Requires `expectedCurrent` (from `system.cron.list`/`diff`) and refuses if the crontab changed since. Installs via `crontab -`, reads it back, and reinstalls the previous crontab if the read-back differs. Users other than the daemon's own must be listed in `/etc/orca/cron-users`; root never is."
 )]
 async fn system_cron_update(
     args: CronEditArgs,

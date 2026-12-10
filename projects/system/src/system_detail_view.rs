@@ -39,21 +39,23 @@ pub struct ChartPoint {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartSeries {
-    /// Pre-scaled SVG-space points, ordered oldest → newest.
+    #[schemars(description = "Pre-scaled SVG-space points, ordered oldest → newest.")]
     pub points: Vec<ChartPoint>,
-    /// Indices into `points` where a gap exists. `gaps[i] = N` means the
-    /// renderer should break the path between `points[N-1]` and `points[N]`.
+    #[schemars(
+        description = "Indices into `points` where a gap exists. `gaps[i] = N` means the renderer should break the path between `points[N-1]` and `points[N]`."
+    )]
     pub gaps: Vec<usize>,
-    /// Evenly-spaced relative-time labels for the x axis (e.g.
-    /// `["-5m", "-3m", "-1m", "now"]`). Length 0 when the series has fewer
-    /// than 2 points.
+    #[schemars(
+        description = "Evenly-spaced relative-time labels for the x axis (e.g. `[\"-5m\", \"-3m\", \"-1m\", \"now\"]`). Length 0 when the series has fewer than 2 points."
+    )]
     pub x_axis_labels: Vec<String>,
-    /// Y-axis ceiling used for scaling. Clamped to a floor of 1.0 to avoid
-    /// div-by-zero on flat-zero series.
+    #[schemars(
+        description = "Y-axis ceiling used for scaling. Clamped to a floor of 1.0 to avoid div-by-zero on flat-zero series."
+    )]
     pub vmax: f32,
-    /// Most recent raw value (pre-scaling). `None` when the series is empty
-    /// or every sample lacked this metric. Lets the client render a
-    /// "current value" label without re-fetching the raw history.
+    #[schemars(
+        description = "Most recent raw value (pre-scaling). `None` when the series is empty or every sample lacked this metric. Lets the client render a \"current value\" label without re-fetching the raw history."
+    )]
     pub last_value: Option<f32>,
 }
 
@@ -70,14 +72,15 @@ pub struct GpuSeries {
 pub struct SystemChartsView {
     pub cpu: ChartSeries,
     pub mem: ChartSeries,
-    /// 1-min load average normalised to a 0–100% scale. Empty series until
-    /// the history ring starts retaining a load field — `SystemHistoryPoint`
-    /// does not record it today, so the points vector is always empty here.
+    #[schemars(
+        description = "1-min load average normalised to a 0–100% scale. Empty series until the history ring starts retaining a load field — `SystemHistoryPoint` does not record it today, so the points vector is always empty here."
+    )]
     pub load: ChartSeries,
     pub gpus: Vec<GpuSeries>,
     pub samples_count: usize,
-    /// Time span between earliest and latest sample (seconds). Zero when the
-    /// series has fewer than 2 points.
+    #[schemars(
+        description = "Time span between earliest and latest sample (seconds). Zero when the series has fewer than 2 points."
+    )]
     pub window_secs: i64,
 }
 

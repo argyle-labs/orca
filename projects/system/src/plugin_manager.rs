@@ -499,22 +499,24 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
 
 // ── plugin.list ────────────────────────────────────────────────────────────
 
-/// Per-plugin load status reported by `plugin.list`.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "Per-plugin load status reported by `plugin.list`.")]
 pub enum PluginLoadStatus {
-    /// Present on disk and currently loaded in-process.
+    #[schemars(description = "Present on disk and currently loaded in-process.")]
     Loaded,
-    /// In the catalog but neither installed nor loaded.
+    #[schemars(description = "In the catalog but neither installed nor loaded.")]
     NotInstalled,
-    /// Installed on disk but not loaded — usually a failed compat gate, or
-    /// installed after startup with no live registration yet.
+    #[schemars(
+        description = "Installed on disk but not loaded — usually a failed compat gate, or installed after startup with no live registration yet."
+    )]
     InstalledNotLoaded,
 }
 
-/// A tool a loaded plugin contributes; `id` is its committed UUIDv7 when the
-/// plugin declares one.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+#[schemars(
+    description = "A tool a loaded plugin contributes; `id` is its committed UUIDv7 when the plugin declares one."
+)]
 pub struct PluginToolRef {
     pub id: Option<String>,
     pub name: String,
@@ -533,50 +535,59 @@ fn tool_refs(live: Option<&plugin_loader::LoadedPluginInfo>) -> Vec<PluginToolRe
     .unwrap_or_default()
 }
 
-/// Full per-plugin record returned by `plugin.detail` — the heavy shape, incl.
-/// the plugin's full `tools` list and compat ranges. `plugin.list` returns the
-/// thin [`PluginListRow`] instead; call `plugin.detail <name>` for this.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Full per-plugin record returned by `plugin.detail` — the heavy shape, incl. the plugin's full `tools` list and compat ranges. `plugin.list` returns the thin [`PluginListRow`] instead; call `plugin.detail <name>` for this."
+)]
 pub struct PluginDetailOutput {
-    /// Plugin / target-software name.
+    #[schemars(description = "Plugin / target-software name.")]
     pub name: String,
-    /// Catalog metadata, when this name is a known first-party plugin. Sideloaded
-    /// third-party plugins not in the catalog have `None`.
+    #[schemars(
+        description = "Catalog metadata, when this name is a known first-party plugin. Sideloaded third-party plugins not in the catalog have `None`."
+    )]
     pub catalog: Option<CatalogEntry>,
-    /// Loaded semver, when live in-process.
+    #[schemars(description = "Loaded semver, when live in-process.")]
     pub installed_version: Option<String>,
-    /// Target-software compat range, when loaded.
+    #[schemars(description = "Target-software compat range, when loaded.")]
     pub target_compat: Option<String>,
-    /// orca-version compat range the loaded plugin declared.
+    #[schemars(description = "orca-version compat range the loaded plugin declared.")]
     pub orca_compat: Option<String>,
-    /// Tools this plugin contributes, when loaded. (Heavy — detail only.)
+    #[schemars(description = "Tools this plugin contributes, when loaded. (Heavy — detail only.)")]
     pub tools: Vec<PluginToolRef>,
-    /// Whether the plugin is a known first-party catalog entry, sideloaded, or
-    /// merely planned.
+    #[schemars(
+        description = "Whether the plugin is a known first-party catalog entry, sideloaded, or merely planned."
+    )]
     pub status: PluginLoadStatus,
-    /// True when this plugin is not in the catalog (a sideloaded third party).
+    #[schemars(
+        description = "True when this plugin is not in the catalog (a sideloaded third party)."
+    )]
     pub sideloaded: bool,
 }
 
-/// One thin row in `plugin.list`: identity + status + a tool COUNT (never the
-/// full tool array — that lives on `plugin.detail`, keeping list thin + fast).
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One thin row in `plugin.list`: identity + status + a tool COUNT (never the full tool array — that lives on `plugin.detail`, keeping list thin + fast)."
+)]
 pub struct PluginListRow {
-    /// Plugin / target-software name.
+    #[schemars(description = "Plugin / target-software name.")]
     pub name: String,
-    /// Catalog metadata, when this name is a known first-party plugin.
+    #[schemars(description = "Catalog metadata, when this name is a known first-party plugin.")]
     pub catalog: Option<CatalogEntry>,
-    /// Loaded semver, when live in-process.
+    #[schemars(description = "Loaded semver, when live in-process.")]
     pub installed_version: Option<String>,
-    /// Number of tools this plugin contributes when loaded (0 otherwise). The
-    /// tool NAMES are on `plugin.detail`.
+    #[schemars(
+        description = "Number of tools this plugin contributes when loaded (0 otherwise). The tool NAMES are on `plugin.detail`."
+    )]
     pub tool_count: usize,
-    /// Whether the plugin is a known first-party catalog entry, sideloaded, or
-    /// merely planned.
+    #[schemars(
+        description = "Whether the plugin is a known first-party catalog entry, sideloaded, or merely planned."
+    )]
     pub status: PluginLoadStatus,
-    /// True when this plugin is not in the catalog (a sideloaded third party).
+    #[schemars(
+        description = "True when this plugin is not in the catalog (a sideloaded third party)."
+    )]
     pub sideloaded: bool,
 }
 
@@ -594,34 +605,39 @@ impl PluginListRow {
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginListArgs {
-    /// Max plugins to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max plugins to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginListOutput {
-    /// Thin rows for this page (catalog joined with installed + loaded state).
+    #[schemars(
+        description = "Thin rows for this page (catalog joined with installed + loaded state)."
+    )]
     pub plugins: Vec<PluginListRow>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total plugins across all pages (catalog is small + fully known).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total plugins across all pages (catalog is small + fully known).")]
     pub total: Option<u64>,
 }
 
-/// List the first-party catalog joined with installed + loaded plugins — THIN +
-/// paginated. Each row carries a `tool_count`; call `plugin.detail <name>` for a
-/// plugin's full tool list and compat ranges.
-#[orca_tool(domain = "plugin", verb = "list")]
+#[orca_tool(
+    domain = "plugin",
+    verb = "list",
+    description = "List the first-party catalog joined with installed + loaded plugins — THIN + paginated. Each row carries a `tool_count`; call `plugin.detail <name>` for a plugin's full tool list and compat ranges."
+)]
 async fn plugin_list(args: PluginListArgs, _ctx: &ToolCtx) -> Result<PluginListOutput> {
     let catalog = catalog_resolved().await;
     let loaded = plugin_loader::loaded_plugins();
@@ -643,13 +659,16 @@ async fn plugin_list(args: PluginListArgs, _ctx: &ToolCtx) -> Result<PluginListO
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginDetailArgs {
-    /// Plugin / target-software name to inspect.
+    #[schemars(description = "Plugin / target-software name to inspect.")]
+    #[arg(help = "Plugin / target-software name to inspect")]
     pub name: String,
 }
 
-/// Full detail for ONE plugin — the heavy shape (full tool list + compat ranges).
-/// The fan-out companion to the thin `plugin.list`.
-#[orca_tool(domain = "plugin", verb = "detail")]
+#[orca_tool(
+    domain = "plugin",
+    verb = "detail",
+    description = "Full detail for ONE plugin — the heavy shape (full tool list + compat ranges). The fan-out companion to the thin `plugin.list`."
+)]
 async fn plugin_detail(args: PluginDetailArgs, _ctx: &ToolCtx) -> Result<PluginDetailOutput> {
     let catalog = catalog_resolved().await;
     let loaded = plugin_loader::loaded_plugins();
@@ -757,90 +776,121 @@ pub(crate) fn installed_software_on_disk() -> Vec<String> {
 
 // ── plugin.create{action=install|invoke} ────────────────────────────────────
 
-/// The `plugin.create` action.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[orca(description = "The `plugin.create` action.")]
 pub enum PluginCreateAction {
-    /// Install a plugin (sideload `--file` or catalog `--name`).
+    #[orca(description = "Install a plugin (sideload `--file` or catalog `--name`).")]
     Install,
-    /// Invoke a loaded plugin verb by name (the generic mesh seam).
+    #[orca(description = "Invoke a loaded plugin verb by name (the generic mesh seam).")]
     Invoke,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginCreateArgs {
-    /// Which create action to run: `install` or `invoke`.
     #[arg(long, value_enum)]
+    #[schemars(description = "Which create action to run: `install` or `invoke`.")]
+    #[arg(help = "Which create action to run: `install` or `invoke`")]
     pub action: PluginCreateAction,
-    /// `install`: absolute path to an executable plugin to **sideload**. Needs
-    /// `name`; without it the file is only probed.
     #[arg(long)]
     #[serde(default)]
+    #[schemars(
+        description = "`install`: absolute path to an executable plugin to **sideload**. Needs `name`; without it the file is only probed."
+    )]
+    #[arg(
+        help = "`install`: absolute path to an executable plugin to **sideload**. Needs `name`; without it the file is only probed."
+    )]
     pub file: Option<String>,
-    /// `install`: the plugin's name — the catalog entry to fetch (alone), or
-    /// the name a `file` sideload must declare in its handshake.
     #[arg(long)]
     #[serde(default)]
+    #[schemars(
+        description = "`install`: the plugin's name — the catalog entry to fetch (alone), or the name a `file` sideload must declare in its handshake."
+    )]
+    #[arg(
+        help = "`install`: the plugin's name — the catalog entry to fetch (alone), or the name a `file` sideload must declare in its handshake"
+    )]
     pub name: Option<String>,
-    /// `install` with `--name`: explicit plugin version/tag. Omit for newest.
     #[arg(long)]
     #[serde(default)]
+    #[schemars(
+        description = "`install` with `--name`: explicit plugin version/tag. Omit for newest."
+    )]
+    #[arg(help = "`install` with `--name`: explicit plugin version/tag. Omit for newest.")]
     pub version: Option<String>,
-    /// `install` with `--name` and no `--version`: include pre-release tags.
     #[arg(long, default_value_t = false)]
     #[serde(default)]
+    #[schemars(
+        description = "`install` with `--name` and no `--version`: include pre-release tags."
+    )]
+    #[arg(help = "`install` with `--name` and no `--version`: include pre-release tags")]
     pub prerelease: bool,
-    /// `install` with `--file`: allow overwriting an already-installed plugin
-    /// with the same name.
     #[arg(long, default_value_t = false)]
     #[serde(default)]
+    #[schemars(
+        description = "`install` with `--file`: allow overwriting an already-installed plugin with the same name."
+    )]
+    #[arg(
+        help = "`install` with `--file`: allow overwriting an already-installed plugin with the same name"
+    )]
     pub replace: bool,
-    /// `install` with `--name`: accept a release published without a
-    /// `.minisig` signature. Development builds only.
     #[arg(long, default_value_t = false)]
     #[serde(default)]
+    #[schemars(
+        description = "`install` with `--name`: accept a release published without a `.minisig` signature. Development builds only."
+    )]
+    #[arg(
+        help = "`install` with `--name`: accept a release published without a `.minisig` signature. Development builds only."
+    )]
     pub allow_unsigned: bool,
-    /// `invoke`: fully-qualified verb of a loaded plugin, e.g.
-    /// `proxmox.put_set_timezone`.
     #[arg(long)]
     #[serde(default)]
+    #[schemars(
+        description = "`invoke`: fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
+    )]
+    #[arg(
+        help = "`invoke`: fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
+    )]
     pub tool: Option<String>,
-    /// `invoke`: argument object forwarded verbatim to the plugin verb. On the
-    /// CLI, pass a JSON object string (`--args '{"node":"frigg"}'`).
     #[serde(default)]
     #[arg(long, default_value = "{}", value_parser = parse_json_object)]
+    #[schemars(
+        description = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"frigg\"}'`)."
+    )]
+    #[arg(
+        help = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"frigg\"}'`)."
+    )]
     pub args: serde_json::Value,
-    /// `install`: apply it. Omitted or false returns an ExecutionPlan and
-    /// installs nothing. Ignored by `invoke`: the plugin verb gates itself, so
-    /// pass its own opt-in inside `args`.
     #[arg(long, default_value_t = false)]
     #[serde(default)]
+    #[schemars(
+        description = "`install`: apply it. Omitted or false returns an ExecutionPlan and installs nothing. Ignored by `invoke`: the plugin verb gates itself, so pass its own opt-in inside `args`."
+    )]
+    #[arg(
+        help = "`install`: apply it. Omitted or false returns an ExecutionPlan and installs nothing. Ignored by `invoke`: the plugin verb gates itself, so pass its own opt-in inside `args`."
+    )]
     pub execute: bool,
 }
 
-/// `plugin.create` payload — one variant per `action`.
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(untagged)]
+#[schemars(description = "`plugin.create` payload — one variant per `action`.")]
 pub enum PluginCreateOutput {
     Install(PluginInstallOutput),
     Invoke(PluginInvokeOutput),
     Plan(contract::plan::ExecutionPlan),
 }
 
-/// [MUTATES STATE] Create a plugin artifact. `action=install` sideloads (`--file`) or
-/// catalog-installs (`--name`) a plugin, registering its tools live.
-/// `action=invoke` runs a loaded plugin verb by name — the static `remote_ok`
-/// core seam that makes any peer's dynamically-loaded plugin verbs reachable
-/// over the mesh: call it with `peer: <host>` and the universal peer-dispatch
-/// stanza relays it to the peer, which dispatches the named verb through its own
-/// loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`.
 // Not intercepted by the generic gate: `invoke` reaches plugin verbs that are
 // reads or gate themselves, so an outer gate would plan a `docker.list` and hide
 // the plugin's own plan. Only `install` is gated, here.
-#[orca_tool(domain = "plugin", verb = "create", execute_gated = false)]
+#[orca_tool(
+    domain = "plugin",
+    verb = "create",
+    execute_gated = false,
+    description = "[MUTATES STATE] Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`."
+)]
 async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCreateOutput> {
     match args.action {
         PluginCreateAction::Install if !args.execute => {
@@ -882,12 +932,19 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInvokeArgs {
-    /// Fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`.
+    #[schemars(
+        description = "Fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
+    )]
+    #[arg(help = "Fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`.")]
     pub tool: String,
-    /// Argument object forwarded verbatim to the plugin verb. On the CLI, pass a
-    /// JSON object string (`--args '{"node":"frigg"}'`); defaults to `{}`.
     #[serde(default)]
     #[arg(long, default_value = "{}", value_parser = parse_json_object)]
+    #[schemars(
+        description = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"frigg\"}'`); defaults to `{}`."
+    )]
+    #[arg(
+        help = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"frigg\"}'`); defaults to `{}`."
+    )]
     pub args: serde_json::Value,
 }
 
@@ -904,9 +961,9 @@ fn parse_json_object(s: &str) -> std::result::Result<serde_json::Value, String> 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInvokeOutput {
-    /// The verb that was invoked.
+    #[schemars(description = "The verb that was invoked.")]
     pub tool: String,
-    /// The plugin verb's return value, verbatim.
+    #[schemars(description = "The plugin verb's return value, verbatim.")]
     pub result: serde_json::Value,
 }
 
@@ -941,53 +998,60 @@ async fn plugin_invoke(args: PluginInvokeArgs, ctx: &ToolCtx) -> Result<PluginIn
 
 // ── plugin.install ───────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginInstallArgs {
-    /// Absolute path to an executable plugin to **sideload**. Needs `name`;
-    /// without it the file is only probed. The plugin is spawned and handshaked
-    /// before the file is accepted.
     #[arg(long)]
+    #[orca(
+        description = "Absolute path to an executable plugin to **sideload**. Needs `name`; without it the file is only probed. The plugin is spawned and handshaked before the file is accepted."
+    )]
     pub file: Option<String>,
-    /// The plugin's name: the catalog entry to fetch (alone — downloads the
-    /// GitHub release asset matching this daemon's target triple), or the name a
-    /// `file` sideload must declare in its handshake.
     #[arg(long)]
+    #[orca(
+        description = "The plugin's name: the catalog entry to fetch (alone — downloads the GitHub release asset matching this daemon's target triple), or the name a `file` sideload must declare in its handshake."
+    )]
     pub name: Option<String>,
-    /// With `--name`: explicit plugin version/tag to install (e.g. `0.1.1-rc.2`).
-    /// Omit for the newest release.
     #[arg(long)]
+    #[orca(
+        description = "With `--name`: explicit plugin version/tag to install (e.g. `0.1.1-rc.2`). Omit for the newest release."
+    )]
     pub version: Option<String>,
-    /// With `--name` and no `--version`: include pre-release (`-rc`) tags when
-    /// picking the newest release. Off by default (stable only).
     #[arg(long, default_value_t = false)]
+    #[orca(
+        description = "With `--name` and no `--version`: include pre-release (`-rc`) tags when picking the newest release. Off by default (stable only)."
+    )]
     pub prerelease: bool,
-    /// With `--file`: allow overwriting an already-installed plugin with the
-    /// same name.
     #[arg(long, default_value_t = false)]
+    #[orca(
+        description = "With `--file`: allow overwriting an already-installed plugin with the same name."
+    )]
     pub replace: bool,
-    /// With `--name`: accept a release published without a `.minisig`
-    /// signature. Development builds only.
     #[arg(long, default_value_t = false)]
+    #[orca(
+        description = "With `--name`: accept a release published without a `.minisig` signature. Development builds only."
+    )]
     pub allow_unsigned: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInstallOutput {
-    /// The installed plugin's `target_software`.
+    #[schemars(description = "The installed plugin's `target_software`.")]
     pub software: String,
-    /// The installed plugin's semver.
+    #[schemars(description = "The installed plugin's semver.")]
     pub version: String,
-    /// Tools registered live by the install.
+    #[schemars(description = "Tools registered live by the install.")]
     pub tools: Vec<String>,
-    /// Absolute path the plugin executable was copied to in the install dir.
+    #[schemars(
+        description = "Absolute path the plugin executable was copied to in the install dir."
+    )]
     pub installed_path: String,
-    /// True — sideload registers tools immediately, no restart needed.
+    #[schemars(description = "True — sideload registers tools immediately, no restart needed.")]
     pub loaded_live: bool,
-    /// Whether the installed release carried a verified signature. An
-    /// unsigned one is not trusted for privileged ops.
     #[serde(default)]
+    #[schemars(
+        description = "Whether the installed release carried a verified signature. An unsigned one is not trusted for privileged ops."
+    )]
     pub signed: bool,
 }
 
@@ -1304,47 +1368,53 @@ pub(crate) async fn install_from_catalog(
 
 // ── plugin.update ────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginUpdateArgs {
-    /// Catalog / target-software name of the plugin to update.
+    #[orca(description = "Catalog / target-software name of the plugin to update.")]
     pub name: String,
-    /// Actually install the resolved target version. DRY RUN by default: a bare
-    /// `orca plugin update <name>` resolves installed→newest and reports whether
-    /// an update is available WITHOUT installing. Pass `--execute` to apply.
     #[arg(long)]
+    #[orca(
+        description = "Actually install the resolved target version. DRY RUN by default: a bare `orca plugin update <name>` resolves installed→newest and reports whether an update is available WITHOUT installing. Pass `--execute` to apply."
+    )]
     pub execute: bool,
-    /// Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest
-    /// release on the resolved channel (same semantics as `plugin.install`).
     #[arg(long)]
+    #[orca(
+        description = "Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest release on the resolved channel (same semantics as `plugin.install`)."
+    )]
     pub version: Option<String>,
-    /// Include pre-release (`-rc`) tags when resolving the newest version. Off by
-    /// default (stable only), mirroring `plugin.install`.
     #[arg(long, default_value_t = false)]
+    #[orca(
+        description = "Include pre-release (`-rc`) tags when resolving the newest version. Off by default (stable only), mirroring `plugin.install`."
+    )]
     pub prerelease: bool,
-    /// Accept a release published without a `.minisig` signature. Development
-    /// builds only.
     #[arg(long, default_value_t = false)]
+    #[orca(
+        description = "Accept a release published without a `.minisig` signature. Development builds only."
+    )]
     pub allow_unsigned: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUpdateOutput {
-    /// The plugin's `target_software`.
+    #[schemars(description = "The plugin's `target_software`.")]
     pub name: String,
-    /// Currently-installed semver, or `None` when not installed on this host.
+    #[schemars(
+        description = "Currently-installed semver, or `None` when not installed on this host."
+    )]
     pub installed_version: Option<String>,
-    /// The version an `--execute` would move to (newest, or the pinned tag).
-    /// Empty when the plugin has no catalog release source.
+    #[schemars(
+        description = "The version an `--execute` would move to (newest, or the pinned tag). Empty when the plugin has no catalog release source."
+    )]
     pub target_version: String,
-    /// True when `target_version` is strictly newer than `installed_version`
-    /// (or the plugin is not yet installed). Uses the same semver comparator as
-    /// the daemon self-update.
+    #[schemars(
+        description = "True when `target_version` is strictly newer than `installed_version` (or the plugin is not yet installed). Uses the same semver comparator as the daemon self-update."
+    )]
     pub update_available: bool,
-    /// False for a dry run; true when the install actually ran.
+    #[schemars(description = "False for a dry run; true when the install actually ran.")]
     pub executed: bool,
-    /// Human-readable summary of what happened / would happen.
+    #[schemars(description = "Human-readable summary of what happened / would happen.")]
     pub note: String,
 }
 
@@ -1379,11 +1449,6 @@ fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
     args.execute = false;
 }
 
-/// [MUTATES STATE] Update ONE installed plugin to the newest release (or a pinned
-/// `--version`). DRY RUN by default — resolves installed→target and reports
-/// whether an update is available without touching disk; pass `--execute` to
-/// install. Peer-dispatchable: call with `peer: <host>` to update the plugin on
-/// that host. The install path is the same catalog-fetch `plugin.install` uses.
 // Not intercepted by the GENERIC gate: this verb already implements dry-run by
 // default and its plan is richer than `ExecutionPlan::generic` could be — the
 // generic one carries `detailed: false` and no changes, so gating here would
@@ -1397,7 +1462,8 @@ fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
     verb = "update",
     execute_gated = false,
     dry_run_aware = true,
-    dry_run_neutralize = neutralize_plugin_update
+    dry_run_neutralize = neutralize_plugin_update,
+    description = "[MUTATES STATE] Update ONE installed plugin to the newest release (or a pinned `--version`). DRY RUN by default — resolves installed→target and reports whether an update is available without touching disk; pass `--execute` to install. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses.",
 )]
 async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {
     let entry = find_catalog_entry(catalog_resolved().await, &args.name, false);
@@ -1515,54 +1581,59 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
 // `system.serve_release` for the orca binary. See
 // [[github-token-proxy-delegate-on-miss]].
 
-/// Args for [`plugin_serve_asset`].
 // Wire stays snake_case for one release: delegated fetch crosses versions in
 // both directions, and a previous-release peer drops camelCase keys
 // (`repoUrl`, `assetB64`). camelCase is accepted.
 #[derive::camel_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
+#[orca(description = "Args for [`plugin_serve_asset`].")]
 pub struct PluginServeAssetArgs {
-    /// Plugin name (also its `target_software` and release-asset prefix).
     #[arg(long)]
+    #[orca(description = "Plugin name (also its `target_software` and release-asset prefix).")]
     pub name: String,
-    /// Ignored: the holder resolves the repo from its own catalog by `name`.
     #[arg(long)]
+    #[orca(description = "Ignored: the holder resolves the repo from its own catalog by `name`.")]
     pub repo_url: String,
-    /// Rust target triple of the REQUESTER (e.g. `x86_64-unknown-linux-musl`).
-    /// The holder may be a different arch, so the caller MUST specify the asset
-    /// it needs.
     #[arg(long)]
+    #[orca(
+        description = "Rust target triple of the REQUESTER (e.g. `x86_64-unknown-linux-musl`). The holder may be a different arch, so the caller MUST specify the asset it needs."
+    )]
     pub target: String,
-    /// Explicit version/tag (leading `v` optional). Omit for the newest release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[orca(
+        description = "Explicit version/tag (leading `v` optional). Omit for the newest release."
+    )]
     pub version: Option<String>,
-    /// Include prerelease (`-rc`) tags when resolving the newest release.
     #[serde(default)]
     #[arg(long)]
+    #[orca(description = "Include prerelease (`-rc`) tags when resolving the newest release.")]
     pub prerelease: bool,
 }
 
-/// Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw
-/// plugin executable; `sha256` is the hex digest the holder verified (callers
-/// MUST re-verify after decode before installing).
 // Same one-release snake_case wire as `PluginServeAssetArgs`.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[schemars(
+    description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing)."
+)]
 pub struct PluginServeAssetOutput {
     pub asset_b64: String,
     pub sha256: String,
     pub version: String,
-    /// The release's `<asset>.minisig`, unchecked by the holder; the caller
-    /// verifies it before installing. Absent from older holders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The release's `<asset>.minisig`, unchecked by the holder; the caller verifies it before installing. Absent from older holders."
+    )]
     pub minisig: Option<String>,
 }
 
-/// Serve a plugin release asset from GitHub on behalf of a peer that lacks the
-/// `github_token` secret. Fetches the asset for the requested `target` using
-/// the holder's own token, then returns the verified bytes base64-encoded.
-#[orca_tool(domain = "plugin", verb = "serve_asset", remote_admin = true)]
+#[orca_tool(
+    domain = "plugin",
+    verb = "serve_asset",
+    remote_admin = true,
+    description = "Serve a plugin release asset from GitHub on behalf of a peer that lacks the `github_token` secret. Fetches the asset for the requested `target` using the holder's own token, then returns the verified bytes base64-encoded."
+)]
 async fn plugin_serve_asset(
     args: PluginServeAssetArgs,
     _ctx: &ToolCtx,
@@ -1683,50 +1754,50 @@ fn asset_label(name: &str, triple: &str) -> String {
 
 // ── plugin.delete{action=uninstall} ──────────────────────────────────────────
 
-/// The `plugin.delete` action.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+#[orca(description = "The `plugin.delete` action.")]
 pub enum PluginDeleteAction {
-    /// Remove a plugin: delete its executable and unregister its tools.
     #[default]
+    #[orca(description = "Remove a plugin: delete its executable and unregister its tools.")]
     Uninstall,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginUninstallArgs {
-    /// Which delete action to run. Defaults to `uninstall`.
     #[arg(long, value_enum, default_value = "uninstall")]
     #[serde(default)]
+    #[orca(description = "Which delete action to run. Defaults to `uninstall`.")]
     pub action: PluginDeleteAction,
-    /// `target_software` name of the plugin to remove, e.g. `"jellyfin"`.
     #[arg(long)]
+    #[orca(description = "`target_software` name of the plugin to remove, e.g. `\"jellyfin\"`.")]
     pub name: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUninstallOutput {
-    /// The plugin removed.
+    #[schemars(description = "The plugin removed.")]
     pub software: String,
-    /// True if a file was deleted from the install dir.
+    #[schemars(description = "True if a file was deleted from the install dir.")]
     pub removed_from_disk: bool,
-    /// True if the plugin was unregistered from the live tool registry.
+    #[schemars(description = "True if the plugin was unregistered from the live tool registry.")]
     pub unloaded: bool,
-    /// Secret grants held by the plugin, now revoked.
     #[serde(default)]
+    #[schemars(description = "Secret grants held by the plugin, now revoked.")]
     pub revoked_grants: Vec<String>,
-    /// The plugin's own `plug__<id>__*` tables, now dropped.
     #[serde(default)]
+    #[schemars(description = "The plugin's own `plug__<id>__*` tables, now dropped.")]
     pub dropped_tables: Vec<String>,
 }
 
-/// [MUTATES STATE] Remove a plugin: delete its executable from the install dir and unregister
-/// its tools from the live registry. Idempotent — reports what it actually
-/// removed.
-#[orca_tool(domain = "plugin", verb = "delete")]
+#[orca_tool(
+    domain = "plugin",
+    verb = "delete",
+    description = "[MUTATES STATE] Remove a plugin: delete its executable from the install dir and unregister its tools from the live registry. Idempotent — reports what it actually removed."
+)]
 async fn plugin_uninstall(
     args: PluginUninstallArgs,
     _ctx: &ToolCtx,
@@ -1801,41 +1872,45 @@ fn purge_plugin_data(
 
 // ── plugin.file_fetch ─────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginFileFetchArgs {
-    /// Plugin name, resolved via the catalog (same lookup as every other
-    /// `plugin.*` tool).
     #[arg(long)]
+    #[orca(
+        description = "Plugin name, resolved via the catalog (same lookup as every other `plugin.*` tool)."
+    )]
     pub name: String,
-    /// File path within the repo root.
     #[arg(long, default_value = "compose.yml")]
+    #[orca(description = "File path within the repo root.")]
     pub path: String,
-    /// Explicit git ref/tag/branch. Omit for the repo's default branch.
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     #[arg(long = "ref")]
+    #[orca(description = "Explicit git ref/tag/branch. Omit for the repo's default branch.")]
     pub ref_: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginFileFetchOutput {
-    /// The file's content, decoded to UTF-8.
+    #[schemars(description = "The file's content, decoded to UTF-8.")]
     pub content: String,
-    /// The ref that was requested; absent when the repo's default branch was used.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The ref that was requested; absent when the repo's default branch was used."
+    )]
     pub ref_requested: Option<String>,
-    /// Git blob sha of the file's content at the resolved ref, when the host
-    /// reports one. This is the file's blob sha, not a commit sha.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Git blob sha of the file's content at the resolved ref, when the host reports one. This is the file's blob sha, not a commit sha."
+    )]
     pub blob_sha: Option<String>,
 }
 
-/// Fetch a single file's raw content from a plugin's repo at a ref — e.g. a
-/// `compose.yml` the install flow needs but that never ships as a release
-/// asset. Reads the repo's hosting API directly (GitHub or Gitea, whichever
-/// `release_source_api` resolves to), not a release.
-#[orca_tool(domain = "plugin", verb = "file_fetch")]
+#[orca_tool(
+    domain = "plugin",
+    verb = "file_fetch",
+    description = "Fetch a single file's raw content from a plugin's repo at a ref — e.g. a `compose.yml` the install flow needs but that never ships as a release asset. Reads the repo's hosting API directly (GitHub or Gitea, whichever `release_source_api` resolves to), not a release."
+)]
 async fn plugin_file_fetch(
     args: PluginFileFetchArgs,
     _ctx: &ToolCtx,

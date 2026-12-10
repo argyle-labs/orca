@@ -10,23 +10,19 @@ use thiserror::Error;
 
 // ── Runtime kinds ──────────────────────────────────────────────────────────
 
-/// Which container runtime backs an adapter / container row.
-///
-/// `RuntimeKind` is the single discriminator the reconciler keys on when it
-/// picks a remediation primitive (e.g. `docker start` vs `pct start` vs
-/// `machinectl start`). Adding a new runtime in the future means adding a
-/// variant here, implementing [`RuntimeAdapter`] for it, and teaching
-/// [`detect_available_runtimes`] to probe for it.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Which container runtime backs an adapter / container row.\n\n`RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it."
+)]
 pub enum RuntimeKind {
-    /// Docker Engine / Moby (CLI today, Engine API later).
+    #[schemars(description = "Docker Engine / Moby (CLI today, Engine API later).")]
     Docker,
-    /// Proxmox / mainline LXC (`pct` / `lxc-ls`).
+    #[schemars(description = "Proxmox / mainline LXC (`pct` / `lxc-ls`).")]
     Lxc,
-    /// Podman (rootless or rootful).
+    #[schemars(description = "Podman (rootless or rootful).")]
     Podman,
-    /// systemd-nspawn (`machinectl`).
+    #[schemars(description = "systemd-nspawn (`machinectl`).")]
     Nspawn,
 }
 
@@ -60,22 +56,19 @@ impl RuntimeKind {
 
 // ── Container model ────────────────────────────────────────────────────────
 
-/// Restart policy as declared by the runtime, normalized across docker / lxc /
-/// podman / nspawn.
-///
-/// The reconciler treats `UnlessStopped` and `Always` as "desired = running"
-/// (§2.1 source of truth). `No` and `OnFailure` are read-only signals — the
-/// reconciler will not auto-restart these.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
+#[schemars(
+    description = "Restart policy as declared by the runtime, normalized across docker / lxc / podman / nspawn.\n\nThe reconciler treats `UnlessStopped` and `Always` as \"desired = running\" (§2.1 source of truth). `No` and `OnFailure` are read-only signals — the reconciler will not auto-restart these."
+)]
 pub enum RestartPolicy {
-    /// `--restart no` (docker), `lxc.start.auto=0` (lxc), etc.
+    #[schemars(description = "`--restart no` (docker), `lxc.start.auto=0` (lxc), etc.")]
     No,
-    /// `--restart on-failure[:max-retries]`.
+    #[schemars(description = "`--restart on-failure[:max-retries]`.")]
     OnFailure,
-    /// `--restart unless-stopped`.
+    #[schemars(description = "`--restart unless-stopped`.")]
     UnlessStopped,
-    /// `--restart always`, `lxc.start.auto=1`.
+    #[schemars(description = "`--restart always`, `lxc.start.auto=1`.")]
     Always,
 }
 
@@ -87,84 +80,87 @@ impl RestartPolicy {
     }
 }
 
-/// Observed lifecycle state, normalized across runtimes.
-///
-/// docker's full set (`created`, `restarting`, `running`, `removing`, `paused`,
-/// `exited`, `dead`) maps directly. lxc's `STOPPED`/`RUNNING`/`FROZEN`/`ABORTING`/
-/// `STARTING`/`STOPPING` map to the closest equivalents.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Observed lifecycle state, normalized across runtimes.\n\ndocker's full set (`created`, `restarting`, `running`, `removing`, `paused`, `exited`, `dead`) maps directly. lxc's `STOPPED`/`RUNNING`/`FROZEN`/`ABORTING`/ `STARTING`/`STOPPING` map to the closest equivalents."
+)]
 pub enum ContainerState {
-    /// Created but never started (docker `created`, lxc `STOPPED` for a
-    /// freshly-created CT).
+    #[schemars(
+        description = "Created but never started (docker `created`, lxc `STOPPED` for a freshly-created CT)."
+    )]
     Created,
-    /// Mid-start.
+    #[schemars(description = "Mid-start.")]
     Starting,
-    /// Live and (per runtime) considered running.
+    #[schemars(description = "Live and (per runtime) considered running.")]
     Running,
-    /// Paused / frozen.
+    #[schemars(description = "Paused / frozen.")]
     Paused,
-    /// Currently shutting down.
+    #[schemars(description = "Currently shutting down.")]
     Stopping,
-    /// Stopped after running. Distinguished from `Created` because the
-    /// reconciler treats clean exits and crashloops differently (§2.1
-    /// auto-start vs circuit breaker).
+    #[schemars(
+        description = "Stopped after running. Distinguished from `Created` because the reconciler treats clean exits and crashloops differently (§2.1 auto-start vs circuit breaker)."
+    )]
     Exited,
-    /// Runtime reports the container as dead / unrecoverable without
-    /// re-creation.
+    #[schemars(
+        description = "Runtime reports the container as dead / unrecoverable without re-creation."
+    )]
     Dead,
-    /// Runtime returned a state string we have no mapping for. Recorded
-    /// verbatim so operators can see what the raw value was — the reconciler
-    /// treats this as "do not act" rather than guessing.
+    #[schemars(
+        description = "Runtime returned a state string we have no mapping for. Recorded verbatim so operators can see what the raw value was — the reconciler treats this as \"do not act\" rather than guessing."
+    )]
     Unknown,
 }
 
-/// One bind mount or volume on a container. The mount source is the key the
-/// mounts reconciler uses to build the (mount → dependents) edge for the
-/// dep graph ([[self-healing-reconciler.md]] §2.2).
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One bind mount or volume on a container. The mount source is the key the mounts reconciler uses to build the (mount → dependents) edge for the dep graph ([[self-healing-reconciler.md]] §2.2)."
+)]
 pub struct ContainerMount {
-    /// Host-side path (docker `Source`, lxc `mp*` host part).
+    #[schemars(description = "Host-side path (docker `Source`, lxc `mp*` host part).")]
     pub source: PathBuf,
-    /// Container-side path.
+    #[schemars(description = "Container-side path.")]
     pub target: PathBuf,
-    /// True when the mount is read-only.
+    #[schemars(description = "True when the mount is read-only.")]
     pub read_only: bool,
 }
 
-/// One open published port (host:container, protocol).
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "One open published port (host:container, protocol).")]
 pub struct ContainerPort {
-    /// Host address the port binds. Absent when the runtime did not report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Host address the port binds. Absent when the runtime did not report it."
+    )]
     pub host_ip: Option<String>,
     pub host_port: u16,
     pub container_port: u16,
-    /// `"tcp"` / `"udp"`. Free-form to admit runtime-specific values without
-    /// constraining the model prematurely.
+    #[schemars(
+        description = "`\"tcp\"` / `\"udp\"`. Free-form to admit runtime-specific values without constraining the model prematurely."
+    )]
     pub protocol: String,
 }
 
-/// Boot-time ordering declared by the runtime. Proxmox LXC `startup:
-/// order=N,up=M,down=K` is the motivating shape (§2.1, §2.2 dep ordering);
-/// docker has no equivalent and leaves every field `None`. Modeled as typed
-/// fields rather than a raw string so the reconciler can compare across
-/// runtimes without re-parsing.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Boot-time ordering declared by the runtime. Proxmox LXC `startup: order=N,up=M,down=K` is the motivating shape (§2.1, §2.2 dep ordering); docker has no equivalent and leaves every field `None`. Modeled as typed fields rather than a raw string so the reconciler can compare across runtimes without re-parsing."
+)]
 pub struct StartupOrdering {
-    /// Lower-first start order. Proxmox `startup: order=<N>`.
+    #[schemars(description = "Lower-first start order. Proxmox `startup: order=<N>`.")]
     pub order: Option<u32>,
-    /// Seconds to wait after starting this CT before the host considers it
-    /// up enough to start the next ordered peer. Proxmox `up=<seconds>`.
+    #[schemars(
+        description = "Seconds to wait after starting this CT before the host considers it up enough to start the next ordered peer. Proxmox `up=<seconds>`."
+    )]
     pub up_delay_secs: Option<u32>,
-    /// Seconds to wait after issuing shutdown before the host kills the CT.
-    /// Proxmox `down=<seconds>`.
+    #[schemars(
+        description = "Seconds to wait after issuing shutdown before the host kills the CT. Proxmox `down=<seconds>`."
+    )]
     pub down_delay_secs: Option<u32>,
 }
 
@@ -175,57 +171,40 @@ impl StartupOrdering {
     }
 }
 
-/// Normalized container row — the unit every adapter returns and every
-/// reconciler consumes.
-///
-/// Field selection is the §2.1 minimum needed to decide an action:
-///
-/// - `id` / `name` / `runtime` / `host` — identity and dispatch.
-/// - `state` / `restart_policy` — auto-start decision.
-/// - `image` — surfaced for operator context and crashloop classification.
-/// - `labels` — `orca.skip`, `orca.heal=manual`, `orca.heal.drain=long`
-///   gates live here (§2.1 + §2.2 active-write drain).
-/// - `mounts` — dep-graph input for the mounts reconciler.
-/// - `ports` — surfaced for inventory aggregation; not used by the §2.1
-///   loop directly.
-/// - `started_at` / `finished_at` — crashloop window math (§2.1 circuit
-///   breaker).
-/// - `restart_count` — same.
-/// - `exit_code` — distinguishes clean exit from crash for the breaker.
-/// - `startup` — boot ordering (LXC), feeds the §2.2 forward/reverse
-///   restart sequence.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Normalized container row — the unit every adapter returns and every reconciler consumes.\n\nField selection is the §2.1 minimum needed to decide an action:\n\n- `id` / `name` / `runtime` / `host` — identity and dispatch.\n- `state` / `restart_policy` — auto-start decision.\n- `image` — surfaced for operator context and crashloop classification.\n- `labels` — `orca.skip`, `orca.heal=manual`, `orca.heal.drain=long`\n  gates live here (§2.1 + §2.2 active-write drain).\n- `mounts` — dep-graph input for the mounts reconciler.\n- `ports` — surfaced for inventory aggregation; not used by the §2.1\n  loop directly.\n- `started_at` / `finished_at` — crashloop window math (§2.1 circuit\n  breaker).\n- `restart_count` — same.\n- `exit_code` — distinguishes clean exit from crash for the breaker.\n- `startup` — boot ordering (LXC), feeds the §2.2 forward/reverse\n  restart sequence."
+)]
 pub struct Container {
     pub id: String,
     pub name: String,
     pub runtime: RuntimeKind,
-    /// Hostname of the machine running this container. Stamped by the
-    /// adapter from the local host's identity at list time; downstream
-    /// consumers (sort, inventory aggregator) key on this without an
-    /// additional hop. Empty string is reserved for the "unknown host"
-    /// case where the adapter couldn't determine its own hostname.
+    #[schemars(
+        description = "Hostname of the machine running this container. Stamped by the adapter from the local host's identity at list time; downstream consumers (sort, inventory aggregator) key on this without an additional hop. Empty string is reserved for the \"unknown host\" case where the adapter couldn't determine its own hostname."
+    )]
     pub host: String,
     pub state: ContainerState,
-    /// Operational health, populated by runtime adapters per the layered
-    /// precedence rule in [`contract::health`]. Defaults to
-    /// [`contract::health::Health::Unknown`] until an adapter reports.
     #[serde(default)]
+    #[schemars(
+        description = "Operational health, populated by runtime adapters per the layered precedence rule in [`contract::health`]. Defaults to [`contract::health::Health::Unknown`] until an adapter reports."
+    )]
     pub health: contract::health::Health,
     pub restart_policy: RestartPolicy,
     pub image: Option<String>,
     pub labels: Vec<(String, String)>,
     pub mounts: Vec<ContainerMount>,
     pub ports: Vec<ContainerPort>,
-    /// RFC 3339 timestamp the container last entered `Running`.
+    #[schemars(description = "RFC 3339 timestamp the container last entered `Running`.")]
     pub started_at: Option<String>,
-    /// RFC 3339 timestamp the container last exited.
+    #[schemars(description = "RFC 3339 timestamp the container last exited.")]
     pub finished_at: Option<String>,
     pub restart_count: u32,
     pub exit_code: Option<i32>,
-    /// Boot-time ordering hints (LXC only today). `None` when the runtime
-    /// has no ordering primitive (docker).
+    #[schemars(
+        description = "Boot-time ordering hints (LXC only today). `None` when the runtime has no ordering primitive (docker)."
+    )]
     pub startup: Option<StartupOrdering>,
 }
 
@@ -294,24 +273,25 @@ pub enum AdapterError {
     Refused(String),
 }
 
-/// Filter shape for [`RuntimeAdapter::list`]. C2 adapters honor as many of
-/// these as the underlying runtime supports cheaply; the rest are filtered
-/// client-side after the fetch.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[schemars(
+    description = "Filter shape for [`RuntimeAdapter::list`]. C2 adapters honor as many of these as the underlying runtime supports cheaply; the rest are filtered client-side after the fetch."
+)]
 pub struct ListFilter {
-    /// When true, includes stopped / exited / dead containers. Default is
-    /// to fetch every container regardless of state (matches `docker ps -a`).
+    #[schemars(
+        description = "When true, includes stopped / exited / dead containers. Default is to fetch every container regardless of state (matches `docker ps -a`)."
+    )]
     pub all: bool,
-    /// Only return containers whose labels match all of these `key=value`
-    /// pairs.
+    #[schemars(
+        description = "Only return containers whose labels match all of these `key=value` pairs."
+    )]
     pub labels: Vec<(String, String)>,
 }
 
-/// Maximum number of log lines [`RuntimeAdapter::logs`] returns.
-///
-/// Modeled as a typed wrapper rather than a bare `u32` to make the call
-/// sites' intent obvious and to prevent accidental misuse as a byte budget.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[schemars(
+    description = "Maximum number of log lines [`RuntimeAdapter::logs`] returns.\n\nModeled as a typed wrapper rather than a bare `u32` to make the call sites' intent obvious and to prevent accidental misuse as a byte budget."
+)]
 pub struct LogTail(pub u32);
 
 impl Default for LogTail {
@@ -320,29 +300,27 @@ impl Default for LogTail {
     }
 }
 
-/// Result of a one-shot [`RuntimeAdapter::exec`]: the captured streams plus the
-/// command's exit status. `stdout`/`stderr` are best-effort UTF-8 (lossy);
-/// `exit_code` is `None` only when the runtime couldn't report one (e.g. the
-/// process was still attached when the stream closed).
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Result of a one-shot [`RuntimeAdapter::exec`]: the captured streams plus the command's exit status. `stdout`/`stderr` are best-effort UTF-8 (lossy); `exit_code` is `None` only when the runtime couldn't report one (e.g. the process was still attached when the stream closed)."
+)]
 pub struct ContainerExecOutput {
-    /// Process exit code, when the runtime reported it.
+    #[schemars(description = "Process exit code, when the runtime reported it.")]
     pub exit_code: Option<i64>,
     pub stdout: String,
     pub stderr: String,
 }
 
-/// Result of [`RuntimeAdapter::prune_build_cache`] and
-/// [`RuntimeAdapter::prune_dangling_images`]: bytes reclaimed (or that
-/// would be, on a dry run) and the runtime-native ids of the entries removed
-/// or planned.
 #[derive::snake_aliases]
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Result of [`RuntimeAdapter::prune_build_cache`] and [`RuntimeAdapter::prune_dangling_images`]: bytes reclaimed (or that would be, on a dry run) and the runtime-native ids of the entries removed or planned."
+)]
 pub struct PruneReport {
     pub reclaimed_bytes: u64,
     pub items: Vec<String>,
@@ -471,31 +449,24 @@ pub trait RuntimeAdapter: Send + Sync {
     }
 }
 
-/// Liveness observation produced by [`RuntimeAdapter::probe_liveness`].
-///
-/// Sibling to [`ContainerState`] — kept separate so "runtime says
-/// running" and "userspace responded" remain distinguishable. The
-/// reconciler keys auto-recovery off the `Wedged` value (see the
-/// `wedge` module).
-///
-/// Lives in a side observation (not on `Container`) so existing
-/// adapters don't have to learn a new field, and so the value isn't
-/// stamped into wire payloads that don't need it.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Liveness observation produced by [`RuntimeAdapter::probe_liveness`].\n\nSibling to [`ContainerState`] — kept separate so \"runtime says running\" and \"userspace responded\" remain distinguishable. The reconciler keys auto-recovery off the `Wedged` value (see the `wedge` module).\n\nLives in a side observation (not on `Container`) so existing adapters don't have to learn a new field, and so the value isn't stamped into wire payloads that don't need it."
+)]
 pub enum Liveness {
-    /// Adapter has no liveness concept for this runtime, or the
-    /// container isn't `Running` and the question doesn't apply.
     #[default]
+    #[schemars(
+        description = "Adapter has no liveness concept for this runtime, or the container isn't `Running` and the question doesn't apply."
+    )]
     NotApplicable,
-    /// Probe succeeded within budget — userspace answered.
+    #[schemars(description = "Probe succeeded within budget — userspace answered.")]
     Live,
-    /// Probe ran but exceeded its timeout — PID 1 wedged.
+    #[schemars(description = "Probe ran but exceeded its timeout — PID 1 wedged.")]
     Wedged,
-    /// Probe failed for a non-timeout reason (spawn error, non-zero
-    /// exit, container vanished during the probe). Treated as "do not
-    /// act" by the reconciler — we don't escalate on a transient
-    /// adapter glitch.
+    #[schemars(
+        description = "Probe failed for a non-timeout reason (spawn error, non-zero exit, container vanished during the probe). Treated as \"do not act\" by the reconciler — we don't escalate on a transient adapter glitch."
+    )]
     Unknown,
 }
 

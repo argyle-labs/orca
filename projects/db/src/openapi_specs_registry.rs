@@ -30,7 +30,7 @@ pub struct SpecFilesPresence {
 pub struct SpecMetaRow {
     pub repo: String,
     pub project: String,
-    /// "manual" | "url" | "mcp" | "plugin"
+    #[schemars(description = "\"manual\" | \"url\" | \"mcp\" | \"plugin\"")]
     pub source: String,
     pub namespace: String,
     #[serde(skip_serializing_if = "Option::is_none")]

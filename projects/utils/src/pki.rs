@@ -712,10 +712,10 @@ pub fn should_rotate(cert_pem: &str, threshold_days: i64) -> Result<bool> {
 // DB, no network. The DB-backed `secure` policy flag is layered on by the
 // caller (utils has no DB access).
 
-/// One cert's expiry summary.
 #[derive::snake_aliases]
 #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "One cert's expiry summary.")]
 pub struct CertInfo {
     pub cn: String,
     pub fingerprint: String,
@@ -724,23 +724,24 @@ pub struct CertInfo {
     pub days_remaining: i64,
 }
 
-/// Mesh cert + trust status for a host: founder/member flags, each mesh cert's
-/// days-remaining, and the running orca version.
 #[derive::snake_aliases]
 #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Mesh cert + trust status for a host: founder/member flags, each mesh cert's days-remaining, and the running orca version."
+)]
 pub struct MeshCertStatus {
     pub founder: bool,
     pub member: bool,
-    /// Running orca version of the host this status describes. For a
-    /// peer-dispatched (`--peer`) call this is the *remote* host's version,
-    /// since the handler executes on that host.
     #[serde(default)]
+    #[schemars(
+        description = "Running orca version of the host this status describes. For a peer-dispatched (`--peer`) call this is the *remote* host's version, since the handler executes on that host."
+    )]
     pub version: String,
-    /// Tier-2 secrets-storage permission. Independent of cert trust — a fully
-    /// paired host can still refuse to be a secrets sink. Left at its default
-    /// by [`mesh_cert_status`]; the caller fills it from the DB policy.
     #[serde(default)]
+    #[schemars(
+        description = "Tier-2 secrets-storage permission. Independent of cert trust — a fully paired host can still refuse to be a secrets sink. Left at its default by [`mesh_cert_status`]; the caller fills it from the DB policy."
+    )]
     pub secure: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh_ca: Option<CertInfo>,

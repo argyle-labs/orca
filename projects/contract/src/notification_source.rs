@@ -29,10 +29,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-/// Severity ladder for an ingested notification. Matches the store's ladder
-/// (`info < warn < error < critical`); the `system` reconcile maps across.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Severity ladder for an ingested notification. Matches the store's ladder (`info < warn < error < critical`); the `system` reconcile maps across."
+)]
 pub enum Severity {
     Info,
     Warn,
@@ -40,38 +41,46 @@ pub enum Severity {
     Critical,
 }
 
-/// A remediation link carried by an ingested notification. All fields optional;
-/// an all-`None` link means "no fix". Maps onto the store's `Fix`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A remediation link carried by an ingested notification. All fields optional; an all-`None` link means \"no fix\". Maps onto the store's `Fix`."
+)]
 pub struct FixLink {
-    /// External page that documents or performs the fix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "External page that documents or performs the fix.")]
     pub url: Option<String>,
-    /// Diagnostics provider that owns an in-orca repair (pairs with `repair_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Diagnostics provider that owns an in-orca repair (pairs with `repair_id`)."
+    )]
     pub provider: Option<String>,
-    /// `RepairSpec` id to invoke via `diagnostics.repair`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "`RepairSpec` id to invoke via `diagnostics.repair`.")]
     pub repair_id: Option<String>,
-    /// Canonical unit coordinate the fix acts on (pairs with `action`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Canonical unit coordinate the fix acts on (pairs with `action`).")]
     pub unit: Option<String>,
-    /// Action verb to run against `unit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Action verb to run against `unit`.")]
     pub action: Option<String>,
 }
 
-/// One notification pulled from an external source by [`NotificationSource::poll`].
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One notification pulled from an external source by [`NotificationSource::poll`]."
+)]
 pub struct Ingested {
-    /// The source's own id for this notification — the handle passed back to
-    /// [`NotificationSource::dismiss_at_source`]. Also the per-source dedup key.
+    #[schemars(
+        description = "The source's own id for this notification — the handle passed back to [`NotificationSource::dismiss_at_source`]. Also the per-source dedup key."
+    )]
     pub source_ref: String,
     pub severity: Severity,
-    /// Whether the user can act on it (drives audience + surfaces the fix link).
     #[serde(default)]
+    #[schemars(
+        description = "Whether the user can act on it (drives audience + surfaces the fix link)."
+    )]
     pub actionable: bool,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

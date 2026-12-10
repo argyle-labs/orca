@@ -43,17 +43,17 @@ impl ApprovalState {
     }
 }
 
-/// Timestamps are milliseconds since the Unix epoch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "Timestamps are milliseconds since the Unix epoch.")]
 pub struct ApprovalRequest {
-    /// UUIDv7.
+    #[schemars(description = "UUIDv7.")]
     pub id: String,
     pub correlation_id: String,
     pub tool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
-    /// Hash of the exact args the approval authorises.
+    #[schemars(description = "Hash of the exact args the approval authorises.")]
     pub args_hash: String,
     pub risk: Risk,
     pub requester_user_id: String,
@@ -66,8 +66,8 @@ pub struct ApprovalRequest {
     pub decided_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<i64>,
-    /// The factor that satisfied the decision's step-up requirement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The factor that satisfied the decision's step-up requirement.")]
     pub decided_factor: Option<Factor>,
 }
 

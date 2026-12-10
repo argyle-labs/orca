@@ -16,27 +16,25 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[derive(clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PackageFormat {
-    /// Debian/Ubuntu — requires dpkg-deb
+    #[orca(description = "Debian/Ubuntu — requires dpkg-deb")]
     Deb,
-    /// RHEL/Fedora/Unraid — requires rpmbuild
+    #[orca(description = "RHEL/Fedora/Unraid — requires rpmbuild")]
     Rpm,
-    /// Alpine — writes APKBUILD, requires abuild
+    #[orca(description = "Alpine — writes APKBUILD, requires abuild")]
     Apk,
-    /// Arch/AUR — writes PKGBUILD, no build tool required
+    #[orca(description = "Arch/AUR — writes PKGBUILD, no build tool required")]
     Pkgbuild,
-    /// macOS Installer — requires pkgbuild (Xcode CLT), optional productsign
+    #[orca(description = "macOS Installer — requires pkgbuild (Xcode CLT), optional productsign")]
     Pkg,
-    /// Homebrew — writes a formula .rb file, no build tool required
+    #[orca(description = "Homebrew — writes a formula .rb file, no build tool required")]
     Homebrew,
-    /// Unraid — writes a `.plg` plugin manifest. Lifecycle is driven by
-    /// emhttpd event hooks (disks_mounted -> start, stopping_svcs -> stop)
-    /// so Unraid owns clean startup AND shutdown, retiring the
-    /// /boot/config/go SHFS-poll hook. See
-    /// [[project-unraid-plugin-install-blocked-on-graphql]] and
-    /// [[project-orca-unraid-unclean-shutdown]].
+    #[orca(
+        description = "Unraid — writes a `.plg` plugin manifest. Lifecycle is driven by emhttpd event hooks (disks_mounted -> start, stopping_svcs -> stop) so Unraid owns clean startup AND shutdown, retiring the /boot/config/go SHFS-poll hook. See [[project-unraid-plugin-install-blocked-on-graphql]] and [[project-orca-unraid-unclean-shutdown]]."
+    )]
     Plg,
 }
 
@@ -44,37 +42,61 @@ pub enum PackageFormat {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageBuildArgs {
-    /// Package format: deb / rpm / apk / pkgbuild / pkg / homebrew. Auto-detected when omitted.
     #[arg(long, value_enum)]
+    #[schemars(
+        description = "Package format: deb / rpm / apk / pkgbuild / pkg / homebrew. Auto-detected when omitted."
+    )]
+    #[arg(
+        help = "Package format: deb / rpm / apk / pkgbuild / pkg / homebrew. Auto-detected when omitted."
+    )]
     pub format: Option<PackageFormat>,
-    /// Write the finished package into this directory.
     #[arg(long, default_value = ".")]
     #[serde(default = "default_out_dir")]
+    #[schemars(description = "Write the finished package into this directory.")]
+    #[arg(help = "Write the finished package into this directory")]
     pub out_dir: PathBuf,
-    /// Binary to package (default: running executable).
     #[arg(long)]
+    #[schemars(description = "Binary to package (default: running executable).")]
+    #[arg(help = "Binary to package (default: running executable)")]
     pub binary: Option<PathBuf>,
-    /// CPU architecture override for cross-compiled binaries (x86_64 or aarch64).
     #[arg(long)]
+    #[schemars(
+        description = "CPU architecture override for cross-compiled binaries (x86_64 or aarch64)."
+    )]
+    #[arg(help = "CPU architecture override for cross-compiled binaries (x86_64 or aarch64)")]
     pub arch: Option<String>,
-    /// Maintainer string embedded in deb/rpm package metadata.
     #[arg(long, default_value = "Orca <noreply@orca.local>")]
     #[serde(default = "default_maintainer")]
+    #[schemars(description = "Maintainer string embedded in deb/rpm package metadata.")]
+    #[arg(help = "Maintainer string embedded in deb/rpm package metadata")]
     pub maintainer: String,
-    /// macOS Developer ID Application identity for codesign (binary signing).
     #[arg(long)]
+    #[schemars(
+        description = "macOS Developer ID Application identity for codesign (binary signing)."
+    )]
+    #[arg(help = "macOS Developer ID Application identity for codesign (binary signing)")]
     pub codesign_identity: Option<String>,
-    /// macOS Developer ID Installer identity for productsign (.pkg signing).
     #[arg(long)]
+    #[schemars(
+        description = "macOS Developer ID Installer identity for productsign (.pkg signing)."
+    )]
+    #[arg(help = "macOS Developer ID Installer identity for productsign (.pkg signing)")]
     pub pkg_sign_identity: Option<String>,
-    /// `.plg` only — URL where the published `.plg` file itself will
-    /// live (Unraid uses this to check for plugin updates). Defaults to
-    /// the github-releases convention for this version.
     #[arg(long)]
+    #[schemars(
+        description = "`.plg` only — URL where the published `.plg` file itself will live (Unraid uses this to check for plugin updates). Defaults to the github-releases convention for this version."
+    )]
+    #[arg(
+        help = "`.plg` only — URL where the published `.plg` file itself will live (Unraid uses this to check for plugin updates). Defaults to the github-releases convention for this version."
+    )]
     pub plg_url: Option<String>,
-    /// `.plg` only — URL where the binary payload will live. Defaults
-    /// to the github-releases convention for the current arch.
     #[arg(long)]
+    #[schemars(
+        description = "`.plg` only — URL where the binary payload will live. Defaults to the github-releases convention for the current arch."
+    )]
+    #[arg(
+        help = "`.plg` only — URL where the binary payload will live. Defaults to the github-releases convention for the current arch."
+    )]
     pub plg_binary_url: Option<String>,
 }
 
@@ -95,11 +117,12 @@ pub struct PackageBuildOutput {
     pub out_dir: PathBuf,
 }
 
-/// [MUTATES STATE] Build a distributable package (deb/rpm/apk/PKGBUILD/pkg/homebrew) from the current orca binary.
-/// Format auto-detected from host OS when not provided. Postinst scripts
-/// delegate to `system install --service-user orca` (which absorbed the old
-/// `system.bootstrap` + supervisor-install responsibilities).
-#[orca_tool(domain = "system", verb = "build", local_only = true)]
+#[orca_tool(
+    domain = "system",
+    verb = "build",
+    local_only = true,
+    description = "[MUTATES STATE] Build a distributable package (deb/rpm/apk/PKGBUILD/pkg/homebrew) from the current orca binary. Format auto-detected from host OS when not provided. Postinst scripts delegate to `system install --service-user orca` (which absorbed the old `system.bootstrap` + supervisor-install responsibilities)."
+)]
 async fn system_build(args: PackageBuildArgs, _ctx: &ToolCtx) -> Result<PackageBuildOutput> {
     let binary = args.binary.map(Ok).unwrap_or_else(std::env::current_exe)?;
     if !binary.exists() {

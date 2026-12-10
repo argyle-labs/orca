@@ -24,29 +24,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-/// A path's POSIX permission facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "A path's POSIX permission facts.")]
 pub struct PermInfo {
-    /// Permission bits (the low 12: rwx triples + setuid/setgid/sticky).
+    #[schemars(description = "Permission bits (the low 12: rwx triples + setuid/setgid/sticky).")]
     pub mode: u32,
-    /// Owning user id.
+    #[schemars(description = "Owning user id.")]
     pub uid: u32,
-    /// Owning group id.
+    #[schemars(description = "Owning group id.")]
     pub gid: u32,
 }
 
-/// A candidate mode inferred from reference peers — "N comparable shares use this
-/// mode, here are examples". The repair presents these, ranked by evidence, for a
-/// human to confirm; it is never applied automatically.
 #[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A candidate mode inferred from reference peers — \"N comparable shares use this mode, here are examples\". The repair presents these, ranked by evidence, for a human to confirm; it is never applied automatically."
+)]
 pub struct PermCandidate {
-    /// The mode the reference peers carry.
+    #[schemars(description = "The mode the reference peers carry.")]
     pub mode: u32,
-    /// How many reference peers use it (the evidence weight).
+    #[schemars(description = "How many reference peers use it (the evidence weight).")]
     pub count: usize,
-    /// A few example peer paths that use it, so the choice is auditable.
+    #[schemars(description = "A few example peer paths that use it, so the choice is auditable.")]
     pub sample_paths: Vec<String>,
 }
 
@@ -168,26 +168,20 @@ pub fn rank_candidates(
     candidates
 }
 
-/// A candidate OWNER inferred from reference peers — "N comparable shares are
-/// owned by this uid:gid". Presented the same way as [`PermCandidate`] and, like
-/// it, never applied automatically.
-///
-/// Ownership needs its own candidate type because it drifts INDEPENDENTLY of
-/// mode, and drifting alone is enough to break writes: on 2026-09-25 a PBS
-/// datastore had correct modes throughout and one directory owned by 99:100
-/// instead of 34:34, so every prune unlink failed with `Permission denied` while
-/// mode-only detection reported nothing wrong (#620).
 #[derive::snake_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A candidate OWNER inferred from reference peers — \"N comparable shares are owned by this uid:gid\". Presented the same way as [`PermCandidate`] and, like it, never applied automatically.\n\nOwnership needs its own candidate type because it drifts INDEPENDENTLY of mode, and drifting alone is enough to break writes: on 2026-09-25 a PBS datastore had correct modes throughout and one directory owned by 99:100 instead of 34:34, so every prune unlink failed with `Permission denied` while mode-only detection reported nothing wrong (#620)."
+)]
 pub struct OwnerCandidate {
-    /// Owning uid the reference peers carry.
+    #[schemars(description = "Owning uid the reference peers carry.")]
     pub uid: u32,
-    /// Owning gid the reference peers carry.
+    #[schemars(description = "Owning gid the reference peers carry.")]
     pub gid: u32,
-    /// How many reference peers use it (the evidence weight).
+    #[schemars(description = "How many reference peers use it (the evidence weight).")]
     pub count: usize,
-    /// A few example peer paths, so the choice is auditable.
+    #[schemars(description = "A few example peer paths, so the choice is auditable.")]
     pub sample_paths: Vec<String>,
 }
 

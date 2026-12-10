@@ -149,37 +149,34 @@ pub struct BackendDef {
     pub backup_exclude: Vec<String>,
 }
 
-/// A typed, per-runtime provisioning profile a deploy target advertises: the
-/// "where/how" a workload is placed and sized on that runtime, orthogonal to a
-/// [`WorkloadSpec`]'s "what". Core owns this shape — a variant per runtime, so a
-/// plugin never smuggles an opaque JSON blob or a plugin-owned kind through
-/// `BackendDef`. The `deploy_target` crate re-exports these types as its domain
-/// config (no duplicate shape); the loader threads a plugin's advertised value
-/// straight through registration to the registered target.
 #[derive(serde::Serialize, serde::Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "A typed, per-runtime provisioning profile a deploy target advertises: the \"where/how\" a workload is placed and sized on that runtime, orthogonal to a [`WorkloadSpec`]'s \"what\". Core owns this shape — a variant per runtime, so a plugin never smuggles an opaque JSON blob or a plugin-owned kind through `BackendDef`. The `deploy_target` crate re-exports these types as its domain config (no duplicate shape); the loader threads a plugin's advertised value straight through registration to the registered target."
+)]
 pub enum ProvisioningConfig {
-    /// Provisioning parameters for a Proxmox VM/LXC target (`pct`/`qm`).
+    #[schemars(description = "Provisioning parameters for a Proxmox VM/LXC target (`pct`/`qm`).")]
     Proxmox(ProxmoxProvisioning),
 }
 
-/// Placement + sizing for a Proxmox VM/LXC deploy target. Carries exactly what a
-/// Proxmox provision needs beyond the generic [`WorkloadSpec`]: which node and
-/// endpoint to provision on, which storage to allocate the rootfs/disk from, and
-/// the CPU/memory sizing profile.
 #[derive(
     serde::Serialize, serde::Deserialize, JsonSchema, Debug, Clone, Default, PartialEq, Eq,
 )]
+#[schemars(
+    description = "Placement + sizing for a Proxmox VM/LXC deploy target. Carries exactly what a Proxmox provision needs beyond the generic [`WorkloadSpec`]: which node and endpoint to provision on, which storage to allocate the rootfs/disk from, and the CPU/memory sizing profile."
+)]
 pub struct ProxmoxProvisioning {
-    /// Proxmox node the guest is provisioned on (e.g. `pve`).
+    #[schemars(description = "Proxmox node the guest is provisioned on (e.g. `pve`).")]
     pub node: String,
-    /// Cluster/API endpoint the node is reached through (non-secret).
+    #[schemars(description = "Cluster/API endpoint the node is reached through (non-secret).")]
     pub endpoint: String,
-    /// Storage pool the rootfs / disk is allocated from (e.g. `local-lvm`).
+    #[schemars(
+        description = "Storage pool the rootfs / disk is allocated from (e.g. `local-lvm`)."
+    )]
     pub storage: String,
-    /// CPU cores to allocate.
+    #[schemars(description = "CPU cores to allocate.")]
     pub cores: u32,
-    /// Memory to allocate, in megabytes.
+    #[schemars(description = "Memory to allocate, in megabytes.")]
     pub memory_mb: u64,
 }
 

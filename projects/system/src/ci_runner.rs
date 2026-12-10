@@ -34,14 +34,14 @@ pub const MACOS_SLOT_SUBPATH: &str = "Library/Caches/orca-ci/target";
 /// path whose absence caused the outage.
 pub const DEFAULT_CACHE_SUBPATH: &str = ".cache/actcache";
 
-/// What a runner says about itself. Deliberately a subset of `.runner`:
-/// `token` and `uuid` are omitted because a health report is read by more eyes
-/// than a credential should be.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[schemars(
+    description = "What a runner says about itself. Deliberately a subset of `.runner`: `token` and `uuid` are omitted because a health report is read by more eyes than a credential should be."
+)]
 pub struct Registration {
     pub id: i64,
     pub name: String,
-    /// Bare labels, as `runs-on` matches them.
+    #[schemars(description = "Bare labels, as `runs-on` matches them.")]
     pub labels: Vec<String>,
     pub address: String,
 }
@@ -223,23 +223,23 @@ pub fn config_dirs(orca_home: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// State of the cache directory — the signal that was missing.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[schemars(description = "State of the cache directory — the signal that was missing.")]
 pub enum CacheHealth {
-    /// Caching is switched off; there is nothing to break.
+    #[schemars(description = "Caching is switched off; there is nothing to break.")]
     Disabled,
-    /// Present and writable.
+    #[schemars(description = "Present and writable.")]
     Ok,
-    /// Configured but absent — act_runner will 500 on every cache request and
-    /// cancel builds that use it, while reporting itself healthy.
+    #[schemars(
+        description = "Configured but absent — act_runner will 500 on every cache request and cancel builds that use it, while reporting itself healthy."
+    )]
     Missing,
-    /// Present but this process cannot write it.
+    #[schemars(description = "Present but this process cannot write it.")]
     NotWritable,
-    /// Could not be examined — typically the runner runs as another user whose
-    /// home orca cannot traverse. Distinct from [`CacheHealth::Missing`] on
-    /// purpose: "I cannot look" and "it is not there" are different claims, and
-    /// reporting the second for the first is a false alarm on a healthy runner.
+    #[schemars(
+        description = "Could not be examined — typically the runner runs as another user whose home orca cannot traverse. Distinct from [`CacheHealth::Missing`] on purpose: \"I cannot look\" and \"it is not there\" are different claims, and reporting the second for the first is a false alarm on a healthy runner."
+    )]
     Unknown(String),
 }
 
@@ -302,13 +302,13 @@ pub fn is_installed(orca_home: Option<&Path>) -> bool {
         .any(|d| d.join(".runner").is_file())
 }
 
-/// Everything orca can say about this host's runner.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Everything orca can say about this host's runner.")]
 pub struct RunnerHealth {
     pub registration: Registration,
     pub cache: CacheHealth,
-    /// Resolved cache directory, when caching is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Resolved cache directory, when caching is on.")]
     pub cache_dir: Option<String>,
 }
 
