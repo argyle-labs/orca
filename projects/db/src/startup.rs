@@ -1,8 +1,10 @@
 //! One-time startup routines: TOML → DB migrations, API key loading, runtime auto-registration.
 //!
 //! Call `init(config)` once at binary startup (after `load_config()`) to run all migrations
-//! and auto-register any detected runtimes. Every process surface (CLI and daemon) builds its
-//! config through `load_config()` so a DB-stored Anthropic key is seen everywhere.
+//! and auto-register any detected runtimes. The CLI builds its config through `load_config()`;
+//! the daemon loads it once through `shared_config()` so every surface sees the same key.
+
+use std::sync::{Arc, OnceLock};
 
 use contract::config::Config;
 
@@ -20,18 +22,43 @@ pub fn init(config: &Config) {
 /// `Config::load()` plus the Anthropic API key from the encrypted DB when
 /// the environment doesn't set one.
 pub fn load_config() -> anyhow::Result<Config> {
-    let mut config = Config::load()?;
+    Ok(with_stored_api_key(Config::load()?))
+}
+
+/// The daemon's config, loaded by the first call and shared by every later
+/// one. A failed load is not cached, so the next caller retries.
+pub fn shared_config() -> anyhow::Result<Arc<Config>> {
+    static SHARED: OnceLock<Arc<Config>> = OnceLock::new();
+    if let Some(config) = SHARED.get() {
+        return Ok(config.clone());
+    }
+    let loaded = Arc::new(load_config()?);
+    Ok(SHARED.get_or_init(|| loaded).clone())
+}
+
+fn with_stored_api_key(mut config: Config) -> Config {
     if config.anthropic_api_key.is_none() {
         config.anthropic_api_key = stored_api_key();
     }
-    Ok(config)
+    config
 }
 
+/// Never creates the database: a missing file means nothing is stored, and
+/// creating it here would run before the daemon's journal-mode conversion.
 fn stored_api_key() -> Option<String> {
-    let conn = crate::open_default().ok()?;
-    crate::settings::secret_get(&conn, "anthropic_api_key")
-        .ok()
-        .flatten()
+    let exists = crate::default_db_path().is_ok_and(|path| path.exists());
+    if !exists {
+        return None;
+    }
+    match crate::open_default()
+        .and_then(|conn| crate::settings::secret_get(&conn, "anthropic_api_key"))
+    {
+        Ok(key) => key,
+        Err(e) => {
+            tracing::debug!("stored anthropic api key unreadable: {e:#}");
+            None
+        }
+    }
 }
 
 fn migrate_toml_servers_to_db(toml_path: &std::path::Path, db_path: &std::path::Path) {
@@ -154,4 +181,73 @@ fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &st
         "migrated {} schema database(s) from orca.toml to orca.db",
         dbs.len()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config_with_key(key: Option<&str>) -> Config {
+        let mut config = Config::load().expect("config load");
+        config.anthropic_api_key = key.map(str::to_string);
+        config
+    }
+
+    fn store_key(db_path: &std::path::Path, key: &str) {
+        let conn = crate::open_unencrypted(db_path).expect("open db");
+        crate::settings::secret_set(&conn, "anthropic_api_key", key).expect("store key");
+    }
+
+    #[test]
+    fn stored_key_fills_missing_env_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        store_key(&db_path, "sk-stored");
+        let config =
+            crate::with_thread_db_path(&db_path, || with_stored_api_key(config_with_key(None)));
+        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-stored"));
+    }
+
+    #[test]
+    fn env_key_wins_over_stored_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        store_key(&db_path, "sk-stored");
+        let config = crate::with_thread_db_path(&db_path, || {
+            with_stored_api_key(config_with_key(Some("sk-env")))
+        });
+        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env"));
+    }
+
+    #[test]
+    fn no_stored_key_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        crate::open_unencrypted(&db_path).expect("create db");
+        let config =
+            crate::with_thread_db_path(&db_path, || with_stored_api_key(config_with_key(None)));
+        assert_eq!(config.anthropic_api_key, None);
+    }
+
+    #[test]
+    fn missing_db_is_none_and_not_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        let config =
+            crate::with_thread_db_path(&db_path, || with_stored_api_key(config_with_key(None)));
+        assert_eq!(config.anthropic_api_key, None);
+        assert!(!db_path.exists());
+    }
+
+    #[test]
+    fn orca_db_path_env_reads_unencrypted_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        store_key(&db_path, "sk-env-path");
+        // SAFETY: the only test in this binary that touches ORCA_DB_PATH.
+        unsafe { std::env::set_var("ORCA_DB_PATH", &db_path) };
+        let config = with_stored_api_key(config_with_key(None));
+        unsafe { std::env::remove_var("ORCA_DB_PATH") };
+        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env-path"));
+    }
 }

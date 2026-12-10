@@ -459,7 +459,7 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
-    // Dispatch hook commands before Config::load() — hooks run in a subprocess context
+    // Dispatch hook commands before load_config() — hooks run in a subprocess context
     // where Keychain access (called inside Config::load) can hang and trigger a SIGKILL timeout.
     // Hook implementations are lightweight (regex, stdin, filesystem) and don't need Config.
     if let Some(Command::Hook { action }) = cli.command {

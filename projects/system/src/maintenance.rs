@@ -196,8 +196,8 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
     if !should_install_baseline(baseline_plugin_present(BASELINE_PLUGIN_NAME)) {
         return Ok(());
     }
-    let ctx = match contract::config::Config::load() {
-        Ok(cfg) => contract::ToolCtx::new(std::sync::Arc::new(cfg)),
+    let ctx = match db::startup::shared_config() {
+        Ok(cfg) => contract::ToolCtx::new(cfg),
         Err(e) => {
             tracing::warn!("[maintenance] baseline plugin: config load failed: {e:#}");
             return Ok(());

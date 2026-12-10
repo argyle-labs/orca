@@ -519,6 +519,17 @@ pub fn open_default() -> Result<Connection> {
     open(&path)
 }
 
+/// The database file `open_default()` would open, without opening it.
+pub fn default_db_path() -> Result<std::path::PathBuf> {
+    if let Some(path) = db_path_override_snapshot() {
+        return Ok(path);
+    }
+    if let Ok(path) = std::env::var("ORCA_DB_PATH") {
+        return Ok(std::path::PathBuf::from(path));
+    }
+    Ok(contract::config::state_dir()?.join(APP_DB_FILE))
+}
+
 /// Ensure the on-disk database uses a rollback journal (DELETE), not WAL.
 ///
 /// `journal_mode` is a PERSISTENT property of the database file. Converting an
