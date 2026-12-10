@@ -3,7 +3,8 @@
   "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
   "layers": [
     ["orca-workspace-hack"],
-    ["orca-verb-shape", "orca-plugin-abi", "orca-plugin-proto", "orca-wol"],
+    ["orca-plugin-abi"],
+    ["orca-verb-shape", "orca-plugin-proto", "orca-wol"],
     ["orca-derive"],
     ["orca-utils"],
     ["orca-contract", "orca-graphql", "orca-openapi", "orca-media", "orca-storage", "orca-deploy-target"],

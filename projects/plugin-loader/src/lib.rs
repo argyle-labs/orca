@@ -1025,10 +1025,6 @@ pub struct LoadReport {
     pub semver: String,
     /// Names of the tools registered from this plugin.
     pub tools: Vec<String>,
-    /// The plugin's declared SQL-table schemas (namespaced to itself). The
-    /// installer applies these via `db::plugin_tables::apply_decl` against the
-    /// real db connection — the loader does not own db lifecycle. `None` for a
-    /// plugin that declares none.
     pub declared_schema: Option<SchemaDecl>,
     pub tool_calls: ToolCallPins,
 }
@@ -1432,8 +1428,6 @@ fn evict_surfaces(software: &str) {
         .retain(|(s, _), _| s != software);
 }
 
-/// A tool the loader derives from a plugin's api-surface op. It carries no
-/// manifest id: the op, not `#[orca_tool]`, declares it.
 #[derive(Debug, Clone)]
 struct SurfaceTool {
     name: String,
@@ -1506,9 +1500,6 @@ fn check_remote_admin(software: &str, tools: &HashMap<String, ToolDef>) -> Resul
     Ok(())
 }
 
-/// The [`dispatch::tool_roles`] policy for each declared tool, so REST, MCP and
-/// mesh gate plugin tools exactly like core ones. Refuses a role-`any` tool
-/// outside the execute gate that mutates data or whose verb is not read-shaped.
 fn tool_policies(
     software: &str,
     tools: &HashMap<String, ToolDef>,
@@ -1547,12 +1538,6 @@ fn tool_policies(
         .collect()
 }
 
-/// Mirror a plugin's declared tools into `orca.db`'s `plugin_tools` table —
-/// the only source `core_tool_catalog()` reads to bridge plugin tools into
-/// the MCP surface. `tool_policies` wires role/authz for CLI/REST/
-/// direct dispatch; this wires MCP visibility. An empty `tools` map clears
-/// the plugin's rows (used on unload). Best-effort: a DB failure here must
-/// not block the plugin from loading, since authz already went through.
 fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>, derived: &[SurfaceTool]) {
     let sensitivity = |data_mutation: bool| {
         if data_mutation {
@@ -1599,9 +1584,6 @@ fn wire_caller(c: &contract::CallerIdentity) -> plugin_proto::VerifiedCaller {
     }
 }
 
-/// Every loaded plugin tool as `{id, name, description, input_schema}`, in load
-/// order; `id` is `null` for a tool derived from an api-surface op. Lets the
-/// host merge dynamic tools into MCP/OpenAPI surfaces.
 pub fn loaded_tool_defs() -> Vec<sj::Value> {
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     reg.plugins
@@ -2011,7 +1993,6 @@ pub fn invoke_plugin(name: &str, args: &sj::Value, ctx: &ToolCtx) -> Option<Resu
 #[cfg(test)]
 static FAKE_PLUGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// A complete admin-only manifest entry for `name`, with `overrides` applied.
 #[cfg(test)]
 fn test_tool_def(name: &str, overrides: sj::Value) -> ToolDef {
     let mut def = sj::json!({

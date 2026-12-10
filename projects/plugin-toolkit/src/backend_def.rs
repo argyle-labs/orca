@@ -14,7 +14,6 @@ use serde_json as sj;
 /// tool-surface plugin): the empty array the loader also synthesizes.
 pub const EMPTY_BACKENDS: &str = "[]";
 
-/// `schemas()` payload for a plugin declaring no plugin-scoped SQL tables.
 pub const EMPTY_SCHEMAS: &str = "null";
 
 /// Serialize a plugin's declared SQL tables into the `schema_json` a plugin

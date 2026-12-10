@@ -142,17 +142,6 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
     }
 }
 
-/// Drive the plugin session to completion over `stream`.
-///
-/// 1. sends `hello` (must be [`Frame::Hello`]),
-/// 2. awaits [`Frame::Welcome`] and requires its exact protocol version,
-/// 3. loops: on [`Frame::Invoke`] runs `handler(tool, args, caps)` and replies
-///    with [`Frame::Result`]; on [`Frame::Shutdown`] returns cleanly; on a
-///    clean EOF returns cleanly.
-///
-/// `handler` returns `Ok(value)` (tool output) or `Err(msg)` (tool error);
-/// either is encoded into the `Result` frame. It may use `caps` to call host
-/// capabilities.
 pub fn serve<S, F>(mut stream: S, hello: Frame, mut handler: F) -> Result<(), ProtoError>
 where
     S: std::io::Read + std::io::Write,
@@ -264,7 +253,6 @@ mod tests {
 
     #[test]
     fn handshake_rejects_incompatible_welcome() {
-        // Preload a Welcome with a different protocol on the read side.
         let mut buf = Vec::new();
         buf.extend(crate::encode(&hello()).unwrap()); // (ignored on read side)
         let welcome = crate::encode(&Frame::Welcome {

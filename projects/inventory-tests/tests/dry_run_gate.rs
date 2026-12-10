@@ -360,11 +360,6 @@ fn find_leaf<'a>(root: &'a clap::Command, tool: &str) -> Option<&'a clap::Comman
     Some(cur)
 }
 
-/// A plugin's manifest is how the daemon learns its tools' roles (orca#763):
-/// every entry must carry the same role, gate and mutation flags the registry
-/// enforces in-process.
-/// The manifest fields these tests check. Core tools may declare no id and any
-/// registry role, so the plugin wire type `abi::ToolDef` does not fit them.
 #[derive(serde::Deserialize)]
 struct ManifestEntry {
     name: String,

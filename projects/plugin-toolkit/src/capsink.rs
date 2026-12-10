@@ -69,8 +69,6 @@ pub type CapStreamSink = Box<
     ) -> std::result::Result<(), String>,
 >;
 
-/// Run a privileged capability through core when a sink is installed; `None`
-/// means no tool is executing, so the caller must take its direct path.
 pub(crate) fn privileged_route(
     cap: &str,
     op_json: &str,

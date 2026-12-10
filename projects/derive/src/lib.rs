@@ -635,9 +635,6 @@ impl Parse for ToolAttr {
     }
 }
 
-/// Lowercase 8-4-4-4-12 hex with version nibble 7 and an RFC 4122 variant.
-/// A canonical UUIDv7-shaped id derived from `tool`, so a generated CRUD tool
-/// carries the same id on every build and member without one being committed.
 pub(crate) fn derived_tool_id(tool: &str) -> String {
     let hash = |seed: u64| {
         tool.bytes().fold(seed, |h, b| {

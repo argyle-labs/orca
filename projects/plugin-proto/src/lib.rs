@@ -32,8 +32,6 @@ use std::io::{self, Read, Write};
 pub mod session;
 pub use session::{Caps, serve};
 
-/// Wire-protocol version. A plugin and daemon interoperate only when their
-/// versions are identical; both sides refuse any other peer at the handshake.
 pub const PROTOCOL_VERSION: &str = "2.0";
 
 pub const API_SURFACE_FORMAT: &str = "orca.api-surface/v1";
@@ -50,7 +48,6 @@ pub const MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
 /// `ToolDef` that already crosses the FFI as a string, so porting is lossless.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolDef {
-    /// Stable UUIDv7 committed in the tool's source.
     pub id: String,
     pub name: String,
     pub description: String,
@@ -61,7 +58,6 @@ pub struct ToolDef {
     pub role: plugin_abi::ToolRole,
     /// Whether the tool executes by default and plans under `dryRun: true`.
     pub execute_gated: bool,
-    /// Declared risk (`low`/`medium`/`high`).
     pub risk: String,
     pub dry_run_aware: bool,
     /// Whether the tool writes to an external managed system, which a
@@ -119,8 +115,6 @@ pub struct ToolCall {
     pub args: Value,
 }
 
-/// Reads an `Option` field whose key must be present, `null` for none; serde
-/// otherwise treats a missing `Option` key as `None`.
 fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -163,8 +157,6 @@ pub enum Frame {
         /// Declared SQL schema, verbatim (applied by the daemon). `null` = none.
         schema: Value,
         api_surfaces: Vec<ApiSurfaceRef>,
-        /// Count of `#[orca_tool]`s linked into the plugin binary; the daemon
-        /// refuses a plugin whose manifest length differs.
         inventory_count: usize,
     },
     /// orca → plugin, accepts the handshake. Lists capabilities the daemon offers.
@@ -172,8 +164,6 @@ pub enum Frame {
         protocol: String,
         capabilities: Vec<String>,
     },
-    /// orca → plugin: invoke a tool. `id` is the daemon's request id. `caller`
-    /// is `None` when the request carried no verified identity.
     Invoke {
         id: u64,
         tool: String,
@@ -191,15 +181,9 @@ pub enum Frame {
         value: Value,
         #[serde(deserialize_with = "present")]
         error: Option<String>,
-        /// The failure's `contract::ErrorKind` (snake_case) when the plugin knows
-        /// it, so the host can answer e.g. a 400 instead of a 500. An
-        /// unrecognized kind is treated as `None`.
         #[serde(deserialize_with = "present")]
         error_kind: Option<String>,
     },
-    /// plugin → orca: call a host capability. `id` is the plugin's request id;
-    /// `invoke` is the id of the [`Frame::Invoke`] the call serves, `None`
-    /// outside any invoke.
     Cap {
         id: u64,
         cap: String,
@@ -217,13 +201,6 @@ pub enum Frame {
         #[serde(deserialize_with = "present")]
         error_kind: Option<String>,
     },
-    /// orca → plugin: one chunk of a STREAMING capability's result, correlated
-    /// to the plugin's [`Frame::Cap`] by `id`. A streaming capability answers a
-    /// `Cap` with zero or more `CapStreamChunk` frames (each carrying an opaque
-    /// `data` payload — an HTTP body slice, an SSE event, a log line) followed by
-    /// exactly one [`Frame::CapStreamEnd`]. The daemon only emits them for a
-    /// streaming capability (e.g. `http.stream`). `seq` is a monotonic per-stream index so the
-    /// plugin can detect a gap; the first chunk is `seq == 0`.
     CapStreamChunk {
         id: u64,
         seq: u64,
@@ -260,8 +237,6 @@ pub enum Frame {
     Shutdown,
 }
 
-/// `msg` of the [`Frame::Log`] a plugin sends while a tool runs, so the host's
-/// idle timeout only fires on a silent plugin.
 pub const HEARTBEAT_MSG: &str = "orca.heartbeat";
 
 impl Frame {
@@ -281,7 +256,6 @@ pub struct IncompatibleProtocol {
     pub ours: String,
 }
 
-/// Refuses a peer whose protocol version is not exactly [`PROTOCOL_VERSION`].
 pub fn check_protocol(peer: &str) -> Result<(), IncompatibleProtocol> {
     if peer == PROTOCOL_VERSION {
         return Ok(());
