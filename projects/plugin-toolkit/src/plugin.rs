@@ -70,7 +70,6 @@ fn with_tool_calls(mut defs: Vec<BackendDef>, tool_calls: &[String]) -> Vec<Back
 
 fn is_namespace_prefix(prefix: &str) -> bool {
     prefix.ends_with('.')
-        && !prefix.trim_end_matches('.').is_empty()
         && !prefix.contains("..")
         && !prefix.starts_with('.')
         && !prefix.chars().any(char::is_whitespace)
@@ -107,8 +106,8 @@ impl Plugin {
     /// `"<name>."`.
     ///
     /// # Panics
-    /// On a prefix that is not dot-separated, whitespace-free names ending in
-    /// `.` — anything else would claim tools outside the plugin's namespace.
+    /// On a prefix that is not one or more non-empty, whitespace-free,
+    /// dot-separated names ending in `.` (e.g. `"sonarr."`, `"media.sonarr."`).
     #[must_use]
     pub fn tools<I, S>(mut self, prefixes: I) -> Self
     where
