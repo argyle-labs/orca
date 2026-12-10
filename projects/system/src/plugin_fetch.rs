@@ -376,10 +376,6 @@ fn is_published_stable(r: &Release) -> bool {
     !r.draft && !r.prerelease
 }
 
-/// The newest published release in `list` (newest first) for the channel.
-/// Drafts are never picked. When `list` is the complete history and holds no
-/// stable release, a stable pick takes the newest prerelease: a plugin with
-/// any published version is installable (#648).
 fn pick_release(list: Vec<Release>, allow_prerelease: bool, complete: bool) -> Option<Release> {
     let published: Vec<Release> = list.into_iter().filter(|r| !r.draft).collect();
     if allow_prerelease {

@@ -1,8 +1,4 @@
 //! One-time startup routines: TOML → DB migrations, API key loading, runtime auto-registration.
-//!
-//! Call `init(config)` once at binary startup (after `load_config()`) to run all migrations
-//! and auto-register any detected runtimes. The CLI builds its config through `load_config()`;
-//! the daemon loads it once through `shared_config()` so every surface sees the same key.
 
 use std::sync::{Arc, OnceLock};
 
@@ -19,14 +15,10 @@ pub fn init(config: &Config) {
     }
 }
 
-/// `Config::load()` plus the Anthropic API key from the encrypted DB when
-/// the environment doesn't set one.
 pub fn load_config() -> anyhow::Result<Config> {
     Ok(with_stored_api_key(Config::load()?))
 }
 
-/// The daemon's config, loaded by the first call and shared by every later
-/// one. A failed load is not cached, so the next caller retries.
 pub fn shared_config() -> anyhow::Result<Arc<Config>> {
     static SHARED: OnceLock<Arc<Config>> = OnceLock::new();
     if let Some(config) = SHARED.get() {
@@ -43,9 +35,6 @@ fn with_stored_api_key(mut config: Config) -> Config {
     config
 }
 
-/// Never creates the database: a missing file means nothing is stored. The
-/// connection closes before returning, so it cannot block the daemon's later
-/// journal-mode conversion.
 fn stored_api_key() -> Option<String> {
     let exists = crate::default_db_path().is_ok_and(|path| path.exists());
     if !exists {
@@ -194,8 +183,6 @@ mod tests {
         config
     }
 
-    /// The thread override outranks ORCA_DB_PATH, but `Config::load` still
-    /// reads env, so these tests serialize with the env-mutating one.
     fn with_db_path_locked<R>(db_path: &std::path::Path, f: impl FnOnce() -> R) -> R {
         let _lock = crate::TEST_ENV_LOCK
             .lock()

@@ -41,13 +41,8 @@ done
 GATE_DIR="$ROOT/target/prepush"
 mkdir -p "$GATE_DIR"
 LOCK="$GATE_DIR/lock"
-# The lock is a symlink whose target is "<pid>:<start time>": `ln -s` creates
-# it with its owner in one atomic step, and the start time stops a reused pid
-# from keeping a dead holder's lock alive.
 proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
 lock_id() { readlink "$LOCK" 2>/dev/null || true; }
-# Without a start time to compare (no `ps`, e.g. a procps-less image), only
-# ESRCH from `kill -0` proves the holder dead; EPERM means it exists.
 pid_exists() {
   local err LC_ALL=C
   err="$(kill -0 "$1" 2>&1)" && return 0
@@ -71,11 +66,7 @@ release_gate() {
   return 0
 }
 trap release_gate EXIT
-# A lock without a readable owner (e.g. a pre-symlink lock dir) is stale once
-# it outlives any real gate run.
 STALE_UNOWNED_SECS=7200
-# A real directory at $LOCK would make `ln -s` create a link inside it and
-# succeed, so it is never treated as acquirable.
 age_secs() {
   echo $(($(date +%s) - $(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || date +%s)))
 }
@@ -85,8 +76,6 @@ until ! legacy_dir_lock && ln -s "$MY_LOCK_ID" "$LOCK" 2>/dev/null; do
   age="$(age_secs "$LOCK")"
   if { [ -n "$holder" ] && ! holder_alive "$holder"; } ||
     { [ -z "$holder" ] && [ -e "$LOCK" ] && [ "$age" -ge "$STALE_UNOWNED_SECS" ]; }; then
-    # Renaming is atomic, so exactly one waiter takes over a stale lock; it
-    # deletes only if what it moved is still the lock it judged stale.
     stale="$LOCK.stale.$$"
     if ! mv "$LOCK" "$stale" 2>/dev/null; then
       sleep 1
@@ -95,9 +84,6 @@ until ! legacy_dir_lock && ln -s "$MY_LOCK_ID" "$LOCK" 2>/dev/null; do
         echo "==> reclaiming gate lock from dead holder ${holder:-unowned}"
         rm -rf "$stale"
       else
-        # A live lock was moved aside: `ln -s` puts it back without clobbering
-        # a lock another waiter took meanwhile. If that fails the moved lock is
-        # kept, never deleted.
         moved="$(readlink "$stale" 2>/dev/null || true)"
         if [ -n "$moved" ] && ln -s "$moved" "$LOCK" 2>/dev/null; then
           rm -f "$stale"
@@ -111,7 +97,6 @@ until ! legacy_dir_lock && ln -s "$MY_LOCK_ID" "$LOCK" 2>/dev/null; do
   echo "==> waiting for another push's gate (holder ${holder:-unknown}, held ${age}s, $LOCK)"
   sleep 5
 done
-# Asides kept after a failed restore outlive their holders; clear old ones.
 for aside in "$LOCK".stale.*; do
   if [ -L "$aside" ] || [ -e "$aside" ]; then
     pid_exists "${aside##*.}" && continue

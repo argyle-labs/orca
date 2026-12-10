@@ -1245,11 +1245,6 @@ pub async fn cli_dispatch(name: &str, raw_args: CliArgs, ctx: &ToolCtx) -> Resul
     dispatch_text(name, args_json, ctx).await
 }
 
-/// A CLI `key=value` value: kept verbatim when the input schema types `key`
-/// as a string (so `id=263599` stays `"263599"`), otherwise parsed as JSON
-/// with a string fallback. A literal `null` is `Value::Null` when the field
-/// admits null. Users type snake_case while core schemas are camelCase, so
-/// `key` matches a property in either spelling.
 pub fn pair_value(schema: Option<&Value>, key: &str, raw: &str) -> Value {
     let declared = schema.and_then(|root| {
         let props = resolve_ref(root, root)?.get("properties")?;
@@ -1272,8 +1267,6 @@ pub fn pair_value(schema: Option<&Value>, key: &str, raw: &str) -> Value {
 
 const MAX_REF_DEPTH: usize = 16;
 
-/// Follows a local `#/$defs/…` or `#/definitions/…` `$ref` chain to its
-/// target; `None` for a dangling, remote, or cyclic ref.
 fn resolve_ref<'a>(root: &'a Value, schema: &'a Value) -> Option<&'a Value> {
     let mut current = schema;
     for _ in 0..MAX_REF_DEPTH {
