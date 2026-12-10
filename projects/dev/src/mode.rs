@@ -403,6 +403,16 @@ fn clear_overlay() {
     }
 }
 
+const DEV_OVERLAY_ENV: &str = "ORCA_DEV_OVERLAY";
+
+pub fn is_dev_overlay_instance() -> bool {
+    is_dev_overlay(|name| std::env::var_os(name))
+}
+
+fn is_dev_overlay(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    utils::env_flag::is_truthy(var(DEV_OVERLAY_ENV).as_deref())
+}
+
 /// Default isolated dev home: `<prod ORCA_HOME>/dev-instance`.
 fn default_dev_home() -> Option<PathBuf> {
     Some(contract::config::orca_home()?.join(DEV_INSTANCE_SUBDIR))
@@ -585,6 +595,7 @@ pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
         // Dev is a STATE (see `update::is_dev`): the updater won't pull a GitHub
         // release over the local build.
         .env("ORCA_DEV", "1")
+        .env(DEV_OVERLAY_ENV, "1")
         .spawn()
         .context("spawn dev daemon supervisor")?;
     let pid = child.id();
@@ -1789,6 +1800,18 @@ mod tests {
             checkout_bin_dir(target, Some("aarch64-apple-darwin")),
             Path::new("/t/aarch64-apple-darwin/debug")
         );
+    }
+
+    #[test]
+    fn only_the_overlay_flag_marks_the_overlay_instance() {
+        let with =
+            |value: &'static str| move |name: &str| (name == DEV_OVERLAY_ENV).then(|| value.into());
+        assert!(is_dev_overlay(with("1")));
+        assert!(!is_dev_overlay(with("0")));
+        assert!(!is_dev_overlay(|_| None));
+        assert!(!is_dev_overlay(
+            |name: &str| (name == "ORCA_DEV").then(|| "1".into())
+        ));
     }
 
     #[test]
