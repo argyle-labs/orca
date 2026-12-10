@@ -1086,11 +1086,6 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
                 match system::mesh::mdns::Mdns::start(ad) {
                     Ok(handle) => {
                         info!("[mesh] mDNS responder + discoverer up");
-                        // Park the handle in a process-static slot so the
-                        // ServiceDaemon (and its browse task) live for the
-                        // daemon lifetime. Dropping it tears down the
-                        // responder + discoverer within ~1s; `republish` is
-                        // also unreachable without a stable handle.
                         static MDNS: std::sync::OnceLock<system::mesh::mdns::Mdns> =
                             std::sync::OnceLock::new();
                         if MDNS.set(handle).is_err() {
