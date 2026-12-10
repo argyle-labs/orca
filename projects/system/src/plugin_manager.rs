@@ -1137,6 +1137,7 @@ pub(crate) async fn install_from_catalog(
     allow_unsigned: bool,
     ctx: &ToolCtx,
 ) -> Result<PluginInstallOutput> {
+    let prerelease = crate::update_state::prerelease_for_this_host(prerelease);
     if !crate::plugin_discovery::is_allowed_plugin_id(name) {
         bail!("'{name}' is not a valid plugin name");
     }
@@ -1440,7 +1441,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         &entry.target_software,
         &entry.repo_url,
         args.version.as_deref(),
-        args.prerelease,
+        crate::update_state::prerelease_for_this_host(args.prerelease),
     )
     .await?;
 

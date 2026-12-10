@@ -8,6 +8,7 @@
 //! the bottom of this file, and a migration entry in `MIGRATIONS` if the table was added
 //! to an already-deployed database.
 
+pub mod action_items;
 pub mod approvals;
 pub mod cache;
 pub mod config_store;
@@ -517,6 +518,21 @@ pub fn open_default() -> Result<Connection> {
     // it — so a custom $ORCA_HOME left the DB behind in $HOME/.orca).
     let path = contract::config::state_dir()?.join(APP_DB_FILE);
     open(&path)
+}
+
+/// Serializes every test in this crate that mutates process-global env.
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The database file `open_default()` would open, without opening it.
+pub fn default_db_path() -> Result<std::path::PathBuf> {
+    if let Some(path) = db_path_override_snapshot() {
+        return Ok(path);
+    }
+    if let Ok(path) = std::env::var("ORCA_DB_PATH") {
+        return Ok(std::path::PathBuf::from(path));
+    }
+    Ok(contract::config::state_dir()?.join(APP_DB_FILE))
 }
 
 /// Ensure the on-disk database uses a rollback journal (DELETE), not WAL.
@@ -2507,6 +2523,22 @@ mod registry_tests {
         assert!(!has_table(&conn));
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert!(has_table(&conn));
+    }
+
+    #[test]
+    fn invites_migration_adds_then_drops_the_tables() {
+        let has_tables = |c: &Connection| {
+            c.prepare("SELECT id, token_hash, uses, max_uses, revoked_at FROM invites")
+                .is_ok()
+                && c.prepare("SELECT invite_id, user_id FROM invite_redemptions")
+                    .is_ok()
+        };
+        let conn = test_conn();
+        assert!(has_tables(&conn));
+        revert_through(&conn, "invites");
+        assert!(!has_tables(&conn));
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert!(has_tables(&conn));
     }
 
     #[test]

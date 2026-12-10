@@ -1,8 +1,10 @@
 //! One-time startup routines: TOML → DB migrations, API key loading, runtime auto-registration.
 //!
-//! Call `init(config)` once at binary startup (after `Config::load()`) to run all migrations
-//! and auto-register any detected runtimes. Call `load_api_key(config)` to read the Anthropic
-//! API key from the encrypted DB when none is provided via environment variable.
+//! Call `init(config)` once at binary startup (after `load_config()`) to run all migrations
+//! and auto-register any detected runtimes. The CLI builds its config through `load_config()`;
+//! the daemon loads it once through `shared_config()` so every surface sees the same key.
+
+use std::sync::{Arc, OnceLock};
 
 use contract::config::Config;
 
@@ -17,13 +19,47 @@ pub fn init(config: &Config) {
     }
 }
 
-/// Read the Anthropic API key from the encrypted DB secrets table.
-/// Returns `None` if the DB can't be opened or no key is stored.
-pub fn load_api_key(config: &Config) -> Option<String> {
-    let conn = open(&config.db_path).ok()?;
-    crate::settings::secret_get(&conn, "anthropic_api_key")
-        .ok()
-        .flatten()
+/// `Config::load()` plus the Anthropic API key from the encrypted DB when
+/// the environment doesn't set one.
+pub fn load_config() -> anyhow::Result<Config> {
+    Ok(with_stored_api_key(Config::load()?))
+}
+
+/// The daemon's config, loaded by the first call and shared by every later
+/// one. A failed load is not cached, so the next caller retries.
+pub fn shared_config() -> anyhow::Result<Arc<Config>> {
+    static SHARED: OnceLock<Arc<Config>> = OnceLock::new();
+    if let Some(config) = SHARED.get() {
+        return Ok(config.clone());
+    }
+    let loaded = Arc::new(load_config()?);
+    Ok(SHARED.get_or_init(|| loaded).clone())
+}
+
+fn with_stored_api_key(mut config: Config) -> Config {
+    if config.anthropic_api_key.is_none() {
+        config.anthropic_api_key = stored_api_key();
+    }
+    config
+}
+
+/// Never creates the database: a missing file means nothing is stored. The
+/// connection closes before returning, so it cannot block the daemon's later
+/// journal-mode conversion.
+fn stored_api_key() -> Option<String> {
+    let exists = crate::default_db_path().is_ok_and(|path| path.exists());
+    if !exists {
+        return None;
+    }
+    match crate::open_default()
+        .and_then(|conn| crate::settings::secret_get(&conn, "anthropic_api_key"))
+    {
+        Ok(key) => key,
+        Err(e) => {
+            tracing::debug!("stored anthropic api key unreadable: {e:#}");
+            None
+        }
+    }
 }
 
 fn migrate_toml_servers_to_db(toml_path: &std::path::Path, db_path: &std::path::Path) {
@@ -146,4 +182,94 @@ fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &st
         "migrated {} schema database(s) from orca.toml to orca.db",
         dbs.len()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config_with_key(key: Option<&str>) -> Config {
+        let mut config = Config::load().expect("config load");
+        config.anthropic_api_key = key.map(str::to_string);
+        config
+    }
+
+    /// The thread override outranks ORCA_DB_PATH, but `Config::load` still
+    /// reads env, so these tests serialize with the env-mutating one.
+    fn with_db_path_locked<R>(db_path: &std::path::Path, f: impl FnOnce() -> R) -> R {
+        let _lock = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::with_thread_db_path(db_path, f)
+    }
+
+    fn store_key(db_path: &std::path::Path, key: &str) {
+        let conn = crate::open_unencrypted(db_path).expect("open db");
+        crate::settings::secret_set(&conn, "anthropic_api_key", key).expect("store key");
+    }
+
+    #[test]
+    fn stored_key_fills_missing_env_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        store_key(&db_path, "sk-stored");
+        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
+        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-stored"));
+    }
+
+    #[test]
+    fn env_key_wins_over_stored_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        store_key(&db_path, "sk-stored");
+        let config = with_db_path_locked(&db_path, || {
+            with_stored_api_key(config_with_key(Some("sk-env")))
+        });
+        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env"));
+    }
+
+    #[test]
+    fn no_stored_key_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        crate::open_unencrypted(&db_path).expect("create db");
+        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
+        assert_eq!(config.anthropic_api_key, None);
+    }
+
+    #[test]
+    fn missing_db_is_none_and_not_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
+        assert_eq!(config.anthropic_api_key, None);
+        assert!(!db_path.exists());
+    }
+
+    #[test]
+    fn orca_db_path_env_reads_unencrypted_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("orca.db");
+        store_key(&db_path, "sk-env-path");
+        let _lock = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        struct RestoreDbPath(Option<std::ffi::OsString>);
+        impl Drop for RestoreDbPath {
+            fn drop(&mut self) {
+                // SAFETY: TEST_ENV_LOCK is held for the guard's whole life.
+                unsafe {
+                    match self.0.take() {
+                        Some(v) => std::env::set_var("ORCA_DB_PATH", v),
+                        None => std::env::remove_var("ORCA_DB_PATH"),
+                    }
+                }
+            }
+        }
+        let _restore = RestoreDbPath(std::env::var_os("ORCA_DB_PATH"));
+        // SAFETY: TEST_ENV_LOCK serializes every env-mutating test in this crate.
+        unsafe { std::env::set_var("ORCA_DB_PATH", &db_path) };
+        let config = with_stored_api_key(config_with_key(None));
+        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env-path"));
+    }
 }

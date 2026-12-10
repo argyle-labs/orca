@@ -5,7 +5,7 @@
 //! name. Exactly one row may be marked `is_default`. The Anthropic API
 //! key lives in `secrets` under `model.<id>.api_key`.
 
-use crate::discovery::discover_all;
+use crate::discovery::{DiscoveredModel, EndpointProbe, claude_models, probe_endpoints};
 use derive::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -329,7 +329,7 @@ async fn model_delete(
 //
 // Complements `model.list` (which lists *registered* DB rows): this reports
 // which backends are actually reachable right now and what models they serve,
-// via `discover_all`. Moved into core from the retired `llm` plugin.
+// via `probe_endpoints`. Moved into core from the retired `llm` plugin.
 
 /// One probed backend and the models it currently serves.
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -338,10 +338,13 @@ pub struct BackendStatus {
     pub backend: String,
     /// Base URL probed (empty for the Anthropic API).
     pub url: String,
-    /// Whether at least one usable (non-embedding) model was discovered.
+    /// Whether the backend answered its model listing.
     pub reachable: bool,
-    /// Model identifiers discovered on this backend right now.
+    /// Usable (non-embedding) model identifiers served right now.
     pub models: Vec<String>,
+    /// Why the backend is unreachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive::snake_aliases]
@@ -374,36 +377,106 @@ async fn model_backends_check(
     _args: BackendsCheckArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<BackendsCheckOutput> {
-    let discovered = discover_all(&ctx.config).await;
+    Ok(backends_report(
+        probe_endpoints(&ctx.config).await,
+        claude_models(&ctx.config),
+    ))
+}
 
-    // Group discovered models by (backend, url) endpoint.
-    let mut grouped: Vec<BackendStatus> = Vec::new();
-    for m in &discovered {
-        if let Some(existing) = grouped
-            .iter_mut()
-            .find(|b| b.backend == m.backend && b.url == m.url)
-        {
-            existing.models.push(m.id.clone());
-        } else {
-            grouped.push(BackendStatus {
-                backend: m.backend.clone(),
-                url: m.url.clone(),
+fn backends_report(
+    probes: Vec<EndpointProbe>,
+    claude: Vec<DiscoveredModel>,
+) -> BackendsCheckOutput {
+    let ids = |models: Vec<DiscoveredModel>| models.into_iter().map(|m| m.id).collect();
+    let mut backends: Vec<BackendStatus> = probes
+        .into_iter()
+        .map(|probe| match probe.models {
+            Ok(models) => BackendStatus {
+                backend: probe.backend,
+                url: probe.url,
                 reachable: true,
-                models: vec![m.id.clone()],
-            });
-        }
+                models: ids(models),
+                error: None,
+            },
+            Err(error) => BackendStatus {
+                backend: probe.backend,
+                url: probe.url,
+                reachable: false,
+                models: Vec::new(),
+                error: Some(error.to_string()),
+            },
+        })
+        .collect();
+    if !claude.is_empty() {
+        backends.push(BackendStatus {
+            backend: "claude".into(),
+            url: String::new(),
+            reachable: true,
+            models: ids(claude),
+            error: None,
+        });
     }
-
-    let total_models = grouped.iter().map(|b| b.models.len() as u32).sum();
-    Ok(BackendsCheckOutput {
-        backends: grouped,
+    let total_models = backends.iter().map(|b| b.models.len() as u32).sum();
+    BackendsCheckOutput {
+        backends,
         total_models,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn discovered(id: &str, backend: &str) -> DiscoveredModel {
+        DiscoveredModel {
+            id: id.into(),
+            backend: backend.into(),
+            url: String::new(),
+            capabilities: crate::discovery::classify_model(id, backend),
+        }
+    }
+
+    #[test]
+    fn backends_report_keeps_unreachable_backends_with_their_error() {
+        let report = backends_report(
+            vec![
+                EndpointProbe {
+                    backend: "lmstudio".into(),
+                    url: "http://a".into(),
+                    models: Ok(vec![discovered("qwen3-8b", "lmstudio")]),
+                },
+                EndpointProbe {
+                    backend: "ollama".into(),
+                    url: "http://b".into(),
+                    models: Err(crate::discovery::ProbeError::Listing(
+                        "connection refused".into(),
+                    )),
+                },
+            ],
+            vec![discovered("claude-opus", "claude")],
+        );
+        let summary: Vec<_> = report
+            .backends
+            .iter()
+            .map(|b| {
+                (
+                    b.backend.as_str(),
+                    b.reachable,
+                    b.models.len(),
+                    b.error.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("lmstudio", true, 1, None),
+                ("ollama", false, 0, Some("connection refused")),
+                ("claude", true, 1, None),
+            ]
+        );
+        assert_eq!(report.total_models, 2);
+    }
 
     // ── key_name ──────────────────────────────────────────────────────────────
 
@@ -649,6 +722,7 @@ mod tests {
             url: "http://localhost:11434".into(),
             reachable: true,
             models: vec!["llama3".into(), "qwen3".into()],
+            error: None,
         })
         .unwrap();
         assert!(s.contains("\"backend\":\"ollama\""), "{s}");
@@ -664,6 +738,7 @@ mod tests {
                 url: "http://x".into(),
                 reachable: true,
                 models: vec!["m".into()],
+                error: None,
             }],
             total_models: 1,
         };

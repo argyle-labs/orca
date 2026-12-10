@@ -1887,9 +1887,8 @@ mod tests {
             let mut req = [0u8; 1024];
             _ = conn.read(&mut req);
             // No response head: no chunk ever reaches the socket, so only the
-            // relay's own deadline can end the cap.
-            thread::sleep(Duration::from_secs(10));
-            drop(conn);
+            // relay's own deadline can end the cap. Hold until the relay hangs up.
+            _ = conn.read_to_end(&mut Vec::new());
         });
 
         let (mut plugin_end, mut orca_end) = UnixStream::pair().unwrap();

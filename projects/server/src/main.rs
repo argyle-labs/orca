@@ -445,28 +445,28 @@ async fn main() -> Result<()> {
                     && !BUILTIN_COMMANDS.contains(&rest_args[0].as_str())
                     && dispatch::cli::is_dynamic_domain(&rest_args[0]).await);
             if matched {
-                let config = Config::load()?;
+                let config = db::startup::load_config()?;
                 // OrcaTool-routed CLI commands skip the init below; do it here so any tool that touches
                 // host_identity (e.g. system.join --action offer → push_offer) is safe, and so
                 // config-row ownership is reconciled on this path too.
                 system::host_identity::init(&config.app_dir)?;
                 stamp_system_id_and_reconcile_config(&config);
                 let rest = rest_args.to_vec();
-                return dispatch_op(rest, config).await;
+                return dispatch_op(rest, std::sync::Arc::new(config)).await;
             }
         }
     }
 
     let cli = Cli::parse();
 
-    // Dispatch hook commands before Config::load() — hooks run in a subprocess context
+    // Dispatch hook commands before load_config() — hooks run in a subprocess context
     // where Keychain access (called inside Config::load) can hang and trigger a SIGKILL timeout.
     // Hook implementations are lightweight (regex, stdin, filesystem) and don't need Config.
     if let Some(Command::Hook { action }) = cli.command {
         return hook_cmd::cmd_hook(action);
     }
 
-    let mut config = Config::load()?;
+    let config = db::startup::shared_config()?;
     // Capture hostname + load/generate machine_id once at startup so all
     // downstream code (mDNS, mesh scheduler, cert rotation) sees a stable
     // identity regardless of OS hostname churn.
@@ -474,10 +474,6 @@ async fn main() -> Result<()> {
     // Run TOML → DB migrations and auto-registration of detected runtimes.
     db::startup::init(&config);
     stamp_system_id_and_reconcile_config(&config);
-    // Load API key from encrypted DB when not set via environment variable.
-    if config.anthropic_api_key.is_none() {
-        config.anthropic_api_key = db::startup::load_api_key(&config);
-    }
     // Ensure a default profile exists for the implicit local user. v1 is
     // single-user; this becomes per-real-user once auth lands. Failures are
     // logged but non-fatal so commands that don't need a profile (e.g. setup
@@ -875,26 +871,40 @@ fn parse_op(
 }
 
 /// Dispatch `orca <domain> <verb> [args]` through the live command tree.
-async fn dispatch_op(argv: Vec<String>, config: Config) -> Result<()> {
+async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Result<()> {
     use dispatch::cli as op_cli;
     use std::sync::Arc;
 
-    let (tree, unit_routes, plugin_domains) = command_tree(
-        op_cli::fetch_unit_ops().await,
-        op_cli::fetch_plugin_verb_ops().await,
-    );
+    let plugin_ops = op_cli::fetch_plugin_verb_ops().await;
+    let plugin_input_schemas = plugin_ops
+        .iter()
+        .map(|op| {
+            (
+                format!("{}.{}", op.domain, op.verb),
+                op.input_schema.clone(),
+            )
+        })
+        .collect();
+    let unit_ops = op_cli::fetch_unit_ops().await;
+    let unit_input_schemas = unit_ops
+        .iter()
+        .map(|op| (op.name.clone(), op.input_schema.clone()))
+        .collect();
+    let (tree, unit_routes, plugin_domains) = command_tree(unit_ops, plugin_ops);
     let matches = parse_op(tree, &argv)?.unwrap_or_else(|e| e.exit());
 
     // Reuse the MCP path's ToolCtx builder so every service trait (Docker,
     // Plugins, McpRegistry, etc.) is registered exactly once. Dispatch goes
     // through `OrcaTool::run` directly, not the inventory walk.
-    let mut ctx = mcp::build_local_tool_ctx(Arc::new(config));
+    let mut ctx = mcp::build_local_tool_ctx(config);
     ctx.set_owner_cli(true);
     let ctx = Arc::new(ctx);
 
     // The managed-unit kinds route through the daemon's REST path, not the CliOp
     // inventory, so try them first (only claims `<kind>.<op>` names in `unit_routes`).
-    if let Some(r) = op_cli::dispatch_unit(&matches, ctx.clone(), &unit_routes).await {
+    if let Some(r) =
+        op_cli::dispatch_unit(&matches, ctx.clone(), &unit_routes, &unit_input_schemas).await
+    {
         return r;
     }
     if let Some(r) = op_cli::dispatch_diagnostics(&matches, ctx.clone()).await {
@@ -908,7 +918,14 @@ async fn dispatch_op(argv: Vec<String>, config: Config) -> Result<()> {
     }
     // Live plugin verbs (`orca <domain> <verb>`) route through the daemon's REST
     // path, like unit ops; only claims top-level names in `plugin_domains`.
-    if let Some(r) = op_cli::dispatch_plugin_verb(&matches, ctx.clone(), &plugin_domains).await {
+    if let Some(r) = op_cli::dispatch_plugin_verb(
+        &matches,
+        ctx.clone(),
+        &plugin_domains,
+        &plugin_input_schemas,
+    )
+    .await
+    {
         return r;
     }
 

@@ -10,6 +10,7 @@
 //! already lives on the tool. With `register_op!`, that file goes away —
 //! Args/Output flow end-to-end across MCP/REST/WASM/CLI from one source.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -749,10 +750,12 @@ pub async fn fetch_unit_ops() -> Vec<crate::unit_surface::UnitOp> {
 /// `<kind>` is a top-level command owned by the live unit surface (`vm`, `lxc`,
 /// `container`, …). Returns `None` unless `<kind>.<op>` is one of `routes`
 /// (caller falls through to the static op tree).
+#[allow(clippy::disallowed_types)]
 pub async fn dispatch_unit(
     matches: &ArgMatches,
     ctx: Arc<ToolCtx>,
     routes: &[String],
+    input_schemas: &HashMap<String, serde_json::Value>,
 ) -> Option<Result<()>> {
     let (kind, kind_sub) = matches.subcommand()?;
     let (op, op_sub) = kind_sub.subcommand()?;
@@ -760,7 +763,7 @@ pub async fn dispatch_unit(
     if !routes.contains(&name) {
         return None;
     }
-    let args = match build_unit_args(op_sub) {
+    let args = match build_unit_args(op_sub, input_schemas.get(&name)) {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };
@@ -1087,7 +1090,7 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<clap::Comman
             clap::Arg::new("pairs")
                 .value_name("KEY=VALUE")
                 .num_args(0..)
-                .help("Args as key=value pairs (values parsed as JSON, else string)"),
+                .help("Args as key=value pairs (string-typed fields stay strings; others parse as JSON, else string)"),
         )
         .arg(system_id_flag())
     }
@@ -1114,8 +1117,11 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<clap::Comman
 }
 
 #[allow(clippy::disallowed_types)]
-fn plugin_verb_args(verb_sub: &ArgMatches) -> Result<serde_json::Value> {
-    let mut args = build_unit_args(verb_sub)?;
+fn plugin_verb_args(
+    verb_sub: &ArgMatches,
+    schema: Option<&serde_json::Value>,
+) -> Result<serde_json::Value> {
+    let mut args = build_unit_args(verb_sub, schema)?;
     let dry_run = verb_sub
         .try_get_one::<bool>(contract::plan::DRY_RUN_FIELD)
         .ok()
@@ -1136,10 +1142,12 @@ fn plugin_verb_args(verb_sub: &ArgMatches) -> Result<serde_json::Value> {
 /// `<domain>.<verb>` call round-trips through the daemon's REST path. Returns
 /// `None` if the top subcommand isn't a plugin domain (caller falls through to the
 /// static op tree).
+#[allow(clippy::disallowed_types)]
 pub async fn dispatch_plugin_verb(
     matches: &ArgMatches,
     ctx: Arc<ToolCtx>,
     domains: &[String],
+    input_schemas: &HashMap<String, serde_json::Value>,
 ) -> Option<Result<()>> {
     // Gate on the top-level segment: a dotted domain nests beneath its first
     // segment (`orca systems …`), so that is the token `domains` carries.
@@ -1155,7 +1163,7 @@ pub async fn dispatch_plugin_verb(
         )));
     };
     let name = format!("{domain}.{verb}");
-    let args = match plugin_verb_args(verb_sub) {
+    let args = match plugin_verb_args(verb_sub, input_schemas.get(&name)) {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };
@@ -1198,16 +1206,19 @@ pub(crate) fn system_id_flag() -> clap::Arg {
 }
 
 /// Parse a unit leaf's args: `--json '{…}'` wins; otherwise `key=value` pairs
-/// (each value parsed as JSON, falling back to a string).
+/// (see [`crate::registry::pair_value`]; `schema` is the tool's input schema when known).
 ///
 /// Unit-op args cross the CLI→daemon boundary as opaque JSON: each op's payload
 /// is typed per-plugin (declared in its schema), but at this generic dispatch
 /// layer the CLI only forwards the free-form object to the daemon's REST
 /// surface — the designated opaque seam, like plugin-loader's file-level allow.
 #[allow(clippy::disallowed_types)]
-fn build_unit_args(m: &ArgMatches) -> Result<serde_json::Value> {
+fn build_unit_args(
+    m: &ArgMatches,
+    schema: Option<&serde_json::Value>,
+) -> Result<serde_json::Value> {
     use serde_json::Value;
-    let mut args = build_unit_payload(m)?;
+    let mut args = build_unit_payload(m, schema)?;
     let system_id = m
         .try_get_one::<String>(crate::registry::SYSTEM_ID_KEY)
         .ok()
@@ -1225,7 +1236,10 @@ fn build_unit_args(m: &ArgMatches) -> Result<serde_json::Value> {
 }
 
 #[allow(clippy::disallowed_types)]
-fn build_unit_payload(m: &ArgMatches) -> Result<serde_json::Value> {
+fn build_unit_payload(
+    m: &ArgMatches,
+    schema: Option<&serde_json::Value>,
+) -> Result<serde_json::Value> {
     use serde_json::{Map, Value};
     if let Some(js) = m.get_one::<String>("json") {
         return serde_json::from_str(js).map_err(|e| anyhow::anyhow!("invalid --json: {e}"));
@@ -1236,9 +1250,7 @@ fn build_unit_payload(m: &ArgMatches) -> Result<serde_json::Value> {
             let (k, v) = pair
                 .split_once('=')
                 .ok_or_else(|| anyhow::anyhow!("expected key=value, got: {pair}"))?;
-            let val: Value =
-                serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.to_string()));
-            map.insert(k.to_string(), val);
+            map.insert(k.to_string(), crate::registry::pair_value(schema, k, v));
         }
     }
     Ok(Value::Object(map))
@@ -1875,7 +1887,7 @@ mod tests {
     #[test]
     fn build_unit_args_json_flag_wins() {
         let m = unit_leaf().get_matches_from(["op", "--json", r#"{"a":1,"b":"x"}"#]);
-        let v = build_unit_args(&m).unwrap();
+        let v = build_unit_args(&m, None).unwrap();
         assert_eq!(v["a"], serde_json::json!(1));
         assert_eq!(v["b"], serde_json::json!("x"));
     }
@@ -1883,14 +1895,14 @@ mod tests {
     #[test]
     fn build_unit_args_invalid_json_errors() {
         let m = unit_leaf().get_matches_from(["op", "--json", "{not json"]);
-        let err = build_unit_args(&m).unwrap_err();
+        let err = build_unit_args(&m, None).unwrap_err();
         assert!(err.to_string().contains("invalid --json"), "{err}");
     }
 
     #[test]
     fn build_unit_args_key_value_pairs_parse_as_json_then_string() {
         let m = unit_leaf().get_matches_from(["op", "n=5", "flag=true", "name=vm1"]);
-        let v = build_unit_args(&m).unwrap();
+        let v = build_unit_args(&m, None).unwrap();
         // Numbers/bools parse as JSON scalars.
         assert_eq!(v["n"], serde_json::json!(5));
         assert_eq!(v["flag"], serde_json::json!(true));
@@ -1901,21 +1913,21 @@ mod tests {
     #[test]
     fn build_unit_args_value_with_equals_splits_on_first() {
         let m = unit_leaf().get_matches_from(["op", "kv=a=b"]);
-        let v = build_unit_args(&m).unwrap();
+        let v = build_unit_args(&m, None).unwrap();
         assert_eq!(v["kv"], serde_json::json!("a=b"));
     }
 
     #[test]
     fn build_unit_args_missing_equals_errors() {
         let m = unit_leaf().get_matches_from(["op", "bogus"]);
-        let err = build_unit_args(&m).unwrap_err();
+        let err = build_unit_args(&m, None).unwrap_err();
         assert!(err.to_string().contains("expected key=value"), "{err}");
     }
 
     #[test]
     fn build_unit_args_empty_is_empty_object() {
         let m = unit_leaf().get_matches_from(["op"]);
-        let v = build_unit_args(&m).unwrap();
+        let v = build_unit_args(&m, None).unwrap();
         assert_eq!(v, serde_json::json!({}));
     }
 
@@ -1925,11 +1937,11 @@ mod tests {
         let id = "0190a1b2-0000-7000-8000-000000000002";
         let m = leaf().get_matches_from(["op", "--system-id", id, "n=1"]);
         assert_eq!(
-            build_unit_args(&m).unwrap(),
+            build_unit_args(&m, None).unwrap(),
             serde_json::json!({ "n": 1, "systemId": id })
         );
         let m = leaf().get_matches_from(["op", "--system-id", id, "--json", r#"{"a":1}"#]);
-        assert_eq!(build_unit_args(&m).unwrap()["systemId"], id);
+        assert_eq!(build_unit_args(&m, None).unwrap()["systemId"], id);
     }
 
     #[test]
@@ -1941,7 +1953,7 @@ mod tests {
             "--json",
             "[1]",
         ]);
-        let err = build_unit_args(&m).unwrap_err();
+        let err = build_unit_args(&m, None).unwrap_err();
         assert!(err.to_string().contains("JSON object"), "got: {err}");
     }
 
@@ -1955,7 +1967,7 @@ mod tests {
         let m = root.get_matches_from(["orca", "docker", "ps", "--system-id", id, "all=true"]);
         let (_, _, leaf) = walk_to_verb(&m).unwrap();
         assert_eq!(
-            build_unit_args(leaf).unwrap(),
+            build_unit_args(leaf, None).unwrap(),
             serde_json::json!({ "all": true, "systemId": id })
         );
     }
@@ -2088,14 +2100,14 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "vm", "create"]);
         // routes do not include "vm.create" → fall through to the static tree.
-        let out = dispatch_unit(&m, test_ctx(), &["lxc.create".to_string()]).await;
+        let out = dispatch_unit(&m, test_ctx(), &["lxc.create".to_string()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
     #[tokio::test]
     async fn dispatch_unit_returns_none_when_no_top_subcommand() {
         let m = Command::new("orca").get_matches_from(["orca"]);
-        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()]).await;
+        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
@@ -2103,7 +2115,7 @@ mod tests {
     async fn dispatch_unit_missing_op_falls_through() {
         let cmd = Command::new("orca").subcommand(Command::new("vm"));
         let m = cmd.get_matches_from(["orca", "vm"]);
-        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()]).await;
+        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
@@ -2116,7 +2128,11 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "container", "update"]);
         let routes = ["container.start".to_string()];
-        assert!(dispatch_unit(&m, test_ctx(), &routes).await.is_none());
+        assert!(
+            dispatch_unit(&m, test_ctx(), &routes, &HashMap::new())
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -2129,7 +2145,7 @@ mod tests {
                 .subcommand(Command::new("create").arg(clap::Arg::new("json").long("json"))),
         );
         let m = cmd.get_matches_from(["orca", "vm", "create", "--json", "{not json"]);
-        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()])
+        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()], &HashMap::new())
             .await
             .expect("kind matched → Some")
             .unwrap_err();
@@ -2228,14 +2244,16 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "agents", "install"]);
         // domains list doesn't include "agents".
-        let out = dispatch_plugin_verb(&m, test_ctx(), &["dockge".to_string()]).await;
+        let out =
+            dispatch_plugin_verb(&m, test_ctx(), &["dockge".to_string()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
     #[tokio::test]
     async fn dispatch_plugin_verb_returns_none_when_no_top_subcommand() {
         let m = Command::new("orca").get_matches_from(["orca"]);
-        let out = dispatch_plugin_verb(&m, test_ctx(), &["agents".to_string()]).await;
+        let out =
+            dispatch_plugin_verb(&m, test_ctx(), &["agents".to_string()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
@@ -2249,7 +2267,7 @@ mod tests {
                 .subcommand(Command::new("install").arg(clap::Arg::new("json").long("json"))),
         );
         let m = cmd.get_matches_from(["orca", "agents", "install", "--json", "{bad"]);
-        let out = dispatch_plugin_verb(&m, test_ctx(), &["agents".to_string()])
+        let out = dispatch_plugin_verb(&m, test_ctx(), &["agents".to_string()], &HashMap::new())
             .await
             .expect("domain matched → Some")
             .unwrap_err();
@@ -2766,11 +2784,17 @@ mod tests {
             .clone()
             .get_matches_from(["orca", "dockge", "deploy", "--json", r#"{"a":1}"#]);
         let (_d, _v, leaf) = walk_to_verb(&m).unwrap();
-        assert_eq!(build_unit_args(leaf).unwrap()["a"], serde_json::json!(1));
+        assert_eq!(
+            build_unit_args(leaf, None).unwrap()["a"],
+            serde_json::json!(1)
+        );
 
         let m2 = root.get_matches_from(["orca", "dockge", "deploy", "k=2"]);
         let (_d2, _v2, leaf2) = walk_to_verb(&m2).unwrap();
-        assert_eq!(build_unit_args(leaf2).unwrap()["k"], serde_json::json!(2));
+        assert_eq!(
+            build_unit_args(leaf2, None).unwrap()["k"],
+            serde_json::json!(2)
+        );
     }
 
     #[test]
@@ -2791,7 +2815,7 @@ mod tests {
                 json,
             ]);
             let (_d, _v, leaf) = walk_to_verb(&m).unwrap();
-            plugin_verb_args(leaf)
+            plugin_verb_args(leaf, None)
         };
         assert!(run("null").is_err());
         assert!(run("[]").is_err());
@@ -2813,11 +2837,16 @@ mod tests {
             .get_matches_from(["orca", "garage", "update", "--dry-run"]);
         let (_d, _v, leaf) = walk_to_verb(&m).unwrap();
         assert!(leaf.get_flag(contract::plan::DRY_RUN_FIELD));
-        assert_eq!(plugin_verb_args(leaf).unwrap()["dryRun"], true);
+        assert_eq!(plugin_verb_args(leaf, None).unwrap()["dryRun"], true);
         let m = root.clone().get_matches_from(["orca", "garage", "update"]);
         let (_d, _v, leaf) = walk_to_verb(&m).unwrap();
         assert!(!leaf.get_flag(contract::plan::DRY_RUN_FIELD));
-        assert!(plugin_verb_args(leaf).unwrap().get("dryRun").is_none());
+        assert!(
+            plugin_verb_args(leaf, None)
+                .unwrap()
+                .get("dryRun")
+                .is_none()
+        );
         assert!(
             root.try_get_matches_from(["orca", "garage", "list", "--dry-run"])
                 .is_err()
@@ -2865,7 +2894,8 @@ mod tests {
         let m = cmd.get_matches_from(["orca", "vm", "create"]);
         set_daemon_client(Box::new(MockDaemon));
         let kinds = ["vm.create".to_string()];
-        with_reachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds))
+        let schemas = HashMap::new();
+        with_reachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds, &schemas))
             .expect("kind matched → Some")
             .expect("reachable mock daemon round-trip succeeds");
     }
@@ -2881,7 +2911,8 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "zzznotreal", "create"]);
         let kinds = ["zzznotreal.create".to_string()];
-        let err = with_unreachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds))
+        let schemas = HashMap::new();
+        let err = with_unreachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds, &schemas))
             .expect("kind matched → Some")
             .unwrap_err();
         assert!(
@@ -2904,9 +2935,11 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "zzzplugin", "go"]);
         let domains = ["zzzplugin".to_string()];
-        let err = with_unreachable_daemon(|| dispatch_plugin_verb(&m, test_ctx(), &domains))
-            .expect("domain matched → Some")
-            .unwrap_err();
+        let schemas = HashMap::new();
+        let err =
+            with_unreachable_daemon(|| dispatch_plugin_verb(&m, test_ctx(), &domains, &schemas))
+                .expect("domain matched → Some")
+                .unwrap_err();
         assert!(
             err.to_string().contains("unknown unit op: zzzplugin.go"),
             "{err}"

@@ -523,6 +523,12 @@ pub use ::utils::id;
 /// Mint a fresh time-ordered uuidv7 (as a String) — the id every generated
 /// shared-endpoint insert stamps as the `endpoints.id` primary key.
 pub use ::utils::id::new as mint_uuidv7;
+/// Secret scrubbing — see [`utils::scrub`].
+///
+/// Re-exported so a plugin redacts against the SAME keyword list the daemon's
+/// log sink and `contract::plan`'s dry-run redactor use. A plugin rolling its
+/// own list is a list that drifts.
+pub use ::utils::json_wire;
 /// Mount-risk classification — see [`utils::mount_audit`].
 ///
 /// Re-exported because the JUDGEMENT must live in one place while only a plugin
@@ -536,11 +542,6 @@ pub use ::utils::mount_audit;
 pub use ::utils::procs;
 #[cfg(feature = "xml")]
 pub use ::utils::roxmltree;
-/// Secret scrubbing — see [`utils::scrub`].
-///
-/// Re-exported so a plugin redacts against the SAME keyword list the daemon's
-/// log sink and `contract::plan`'s dry-run redactor use. A plugin rolling its
-/// own list is a list that drifts.
 pub use ::utils::scrub;
 pub use ::utils::scrub::{EXCERPT_CHARS, Scrubber, excerpt};
 /// Path slugs (`slug`, `slug_hex`) — see [`utils::slug`].

@@ -563,7 +563,20 @@ pub fn tool_manifest_json() -> String {
 /// Dispatch a `tools/call` by name, returning a structured JSON value.
 /// Returns `Err` for unknown tool names.
 pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
-    crate::erased::dry_run_requested(&args)?;
+    if crate::erased::dry_run_requested(&args)? {
+        return dispatch_inner(name, args, ctx).await;
+    }
+    match crate::action_sink::sink() {
+        Some(sink) => {
+            let result = dispatch_inner(name, args, ctx).await;
+            let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
+            crate::action_sink::record(sink, name, caller.as_ref(), result)
+        }
+        None => dispatch_inner(name, args, ctx).await,
+    }
+}
+
+async fn dispatch_inner(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
     #[cfg(feature = "in-process")]
     if ctx.verified_caller().is_some() {
         let Some(key) = CORE_VERB_KEY.get() else {
@@ -1215,18 +1228,160 @@ pub async fn cli_dispatch(name: &str, raw_args: CliArgs, ctx: &ToolCtx) -> Resul
             serde_json::from_str(&s).map_err(|e| anyhow::anyhow!("invalid JSON args: {e}"))?
         }
         CliArgs::Pairs(pairs) => {
+            let schema = mcp_definitions()
+                .into_iter()
+                .find(|d| d.get("name").and_then(Value::as_str) == Some(name))
+                .and_then(|d| d.get("inputSchema").cloned());
             let mut map = serde_json::Map::new();
             for pair in pairs {
                 let (k, v) = pair
                     .split_once('=')
                     .ok_or_else(|| anyhow::anyhow!("expected key=value, got: {pair}"))?;
-                let val: Value = serde_json::from_str(v).unwrap_or(Value::String(v.to_string()));
-                map.insert(k.to_string(), val);
+                map.insert(k.to_string(), pair_value(schema.as_ref(), k, v));
             }
             Value::Object(map)
         }
     };
     dispatch_text(name, args_json, ctx).await
+}
+
+/// A CLI `key=value` value: kept verbatim when the input schema types `key`
+/// as a string (so `id=263599` stays `"263599"`), otherwise parsed as JSON
+/// with a string fallback. A literal `null` is `Value::Null` when the field
+/// admits null. Users type snake_case while core schemas are camelCase, so
+/// `key` matches a property in either spelling.
+pub fn pair_value(schema: Option<&Value>, key: &str, raw: &str) -> Value {
+    let declared = schema.and_then(|root| {
+        let props = resolve_ref(root, root)?.get("properties")?;
+        let prop = props
+            .get(key)
+            .or_else(|| props.get(camel_case(key)))
+            .or_else(|| props.get(snake_case(key)))?;
+        Some((root, prop))
+    });
+    if let Some((root, prop)) = declared {
+        if raw == "null" && admits_null(root, prop) {
+            return Value::Null;
+        }
+        if is_string_schema(root, prop) {
+            return Value::String(raw.to_string());
+        }
+    }
+    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
+}
+
+const MAX_REF_DEPTH: usize = 16;
+
+/// Follows a local `#/$defs/…` or `#/definitions/…` `$ref` chain to its
+/// target; `None` for a dangling, remote, or cyclic ref.
+fn resolve_ref<'a>(root: &'a Value, schema: &'a Value) -> Option<&'a Value> {
+    let mut current = schema;
+    for _ in 0..MAX_REF_DEPTH {
+        let Some(reference) = current.get("$ref").and_then(Value::as_str) else {
+            return Some(current);
+        };
+        current = root.pointer(reference.strip_prefix('#')?)?;
+    }
+    None
+}
+
+fn branches(schema: &Value) -> Option<&Vec<Value>> {
+    schema
+        .get("anyOf")
+        .or_else(|| schema.get("oneOf"))
+        .and_then(Value::as_array)
+}
+
+fn is_null_schema(root: &Value, schema: &Value) -> bool {
+    resolve_ref(root, schema).is_some_and(|s| {
+        s.get("type").and_then(Value::as_str) == Some("null")
+            || s.get("const").is_some_and(Value::is_null)
+    })
+}
+
+fn is_string_schema(root: &Value, schema: &Value) -> bool {
+    let Some(schema) = resolve_ref(root, schema) else {
+        return false;
+    };
+    match schema.get("type") {
+        Some(Value::String(t)) => return t == "string",
+        Some(Value::Array(types)) => {
+            let non_null: Vec<_> = types
+                .iter()
+                .filter(|t| t.as_str() != Some("null"))
+                .collect();
+            return !non_null.is_empty()
+                && non_null.into_iter().all(|t| t.as_str() == Some("string"));
+        }
+        _ => {}
+    }
+    if let Some(value) = schema.get("const") {
+        return value.is_string();
+    }
+    if let Some(parts) = schema.get("allOf").and_then(Value::as_array)
+        && parts.iter().any(|p| is_string_schema(root, p))
+    {
+        return true;
+    }
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        let non_null: Vec<_> = values.iter().filter(|v| !v.is_null()).collect();
+        return !non_null.is_empty() && non_null.into_iter().all(Value::is_string);
+    }
+    if let Some(branches) = branches(schema) {
+        let non_null: Vec<_> = branches
+            .iter()
+            .filter(|b| !is_null_schema(root, b))
+            .collect();
+        return !non_null.is_empty() && non_null.into_iter().all(|b| is_string_schema(root, b));
+    }
+    false
+}
+
+fn admits_null(root: &Value, schema: &Value) -> bool {
+    let Some(schema) = resolve_ref(root, schema) else {
+        return false;
+    };
+    let typed_null = match schema.get("type") {
+        Some(Value::String(t)) => t == "null",
+        Some(Value::Array(types)) => types.iter().any(|t| t.as_str() == Some("null")),
+        _ => false,
+    };
+    typed_null
+        || schema.get("nullable").and_then(Value::as_bool) == Some(true)
+        || schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .is_some_and(|values| values.iter().any(Value::is_null))
+        || branches(schema).is_some_and(|b| b.iter().any(|b| is_null_schema(root, b)))
+}
+
+fn camel_case(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    let mut upper = false;
+    for c in key.chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn snake_case(key: &str) -> String {
+    let mut out = String::with_capacity(key.len() + 4);
+    for c in key.chars() {
+        if c.is_uppercase() {
+            out.push('_');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1745,6 +1900,118 @@ mod tests {
         }
         assert_eq!(map["a"], serde_json::json!(5));
         assert_eq!(map["b"], serde_json::json!(3));
+    }
+
+    #[test]
+    fn pair_values_follow_the_input_schema_type() {
+        let schema = serde_json::json!({
+            "properties": {
+                "issue_id": { "type": "string" },
+                "label": { "type": ["string", "null"] },
+                "count": { "type": "integer" },
+            }
+        });
+        let s = Some(&schema);
+        assert_eq!(
+            pair_value(s, "issue_id", "263599"),
+            serde_json::json!("263599")
+        );
+        assert_eq!(pair_value(s, "label", "true"), serde_json::json!("true"));
+        assert_eq!(pair_value(s, "count", "5"), serde_json::json!(5));
+        assert_eq!(pair_value(s, "undeclared", "7"), serde_json::json!(7));
+        assert_eq!(pair_value(None, "x", "abc"), serde_json::json!("abc"));
+    }
+
+    #[test]
+    fn pair_keys_match_camel_and_snake_properties() {
+        let camel = serde_json::json!({ "properties": { "issueId": { "type": "string" } } });
+        assert_eq!(
+            pair_value(Some(&camel), "issue_id", "42"),
+            serde_json::json!("42")
+        );
+        let snake = serde_json::json!({ "properties": { "issue_id": { "type": "string" } } });
+        assert_eq!(
+            pair_value(Some(&snake), "issueId", "42"),
+            serde_json::json!("42")
+        );
+    }
+
+    #[test]
+    fn pair_values_follow_refs_into_defs_and_definitions() {
+        for defs in ["$defs", "definitions"] {
+            let schema = serde_json::json!({
+                "$ref": format!("#/{defs}/Args"),
+                defs: {
+                    "Args": { "properties": { "id": { "$ref": format!("#/{defs}/Id") } } },
+                    "Id": { "type": "string" },
+                }
+            });
+            assert_eq!(
+                pair_value(Some(&schema), "id", "7"),
+                serde_json::json!("7"),
+                "{defs}"
+            );
+        }
+    }
+
+    #[test]
+    fn pair_values_treat_all_string_branches_as_string() {
+        let schema = serde_json::json!({
+            "properties": {
+                "any": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+                "one": { "oneOf": [{ "type": "string" }, { "type": "string", "format": "uuid" }] },
+                "mixed": { "anyOf": [{ "type": "string" }, { "type": "integer" }] },
+                "named": { "enum": ["1", "2"] },
+                "numbered": { "enum": [1, 2] },
+            }
+        });
+        let s = Some(&schema);
+        assert_eq!(pair_value(s, "any", "1"), serde_json::json!("1"));
+        assert_eq!(pair_value(s, "one", "1"), serde_json::json!("1"));
+        assert_eq!(pair_value(s, "mixed", "1"), serde_json::json!(1));
+        assert_eq!(pair_value(s, "named", "1"), serde_json::json!("1"));
+        assert_eq!(pair_value(s, "numbered", "1"), serde_json::json!(1));
+    }
+
+    #[test]
+    fn a_string_const_or_an_all_of_with_a_string_part_is_a_string() {
+        let schema = serde_json::json!({
+            "properties": {
+                "kind": { "const": "1" },
+                "level": { "const": 1 },
+                "id": { "allOf": [{ "type": "string" }, { "minLength": 1 }] },
+                "n": { "allOf": [{ "type": "integer" }] },
+            }
+        });
+        let s = Some(&schema);
+        assert_eq!(pair_value(s, "kind", "1"), serde_json::json!("1"));
+        assert_eq!(pair_value(s, "level", "1"), serde_json::json!(1));
+        assert_eq!(pair_value(s, "id", "7"), serde_json::json!("7"));
+        assert_eq!(pair_value(s, "n", "7"), serde_json::json!(7));
+    }
+
+    #[test]
+    fn an_integer_or_string_union_parses_json_first() {
+        let schema =
+            serde_json::json!({ "properties": { "v": { "type": ["integer", "string"] } } });
+        let s = Some(&schema);
+        assert_eq!(pair_value(s, "v", "5"), serde_json::json!(5));
+        assert_eq!(pair_value(s, "v", "abc"), serde_json::json!("abc"));
+    }
+
+    #[test]
+    fn a_literal_null_is_null_only_where_the_field_admits_it() {
+        let schema = serde_json::json!({
+            "properties": {
+                "label": { "type": ["string", "null"] },
+                "tag": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+                "name": { "type": "string" },
+            }
+        });
+        let s = Some(&schema);
+        assert_eq!(pair_value(s, "label", "null"), Value::Null);
+        assert_eq!(pair_value(s, "tag", "null"), Value::Null);
+        assert_eq!(pair_value(s, "name", "null"), serde_json::json!("null"));
     }
 
     #[test]

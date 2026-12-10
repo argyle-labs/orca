@@ -36,6 +36,15 @@ pub fn bool_ish(v: &Value) -> Option<bool> {
     }
 }
 
+/// Whether a loosely typed flag is on: `true`, any non-zero number, or
+/// `1`/`true`/`yes`/`on` in any case.
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        other => bool_ish(other) == Some(true),
+    }
+}
+
 pub fn number_ish(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
@@ -46,6 +55,38 @@ pub fn number_ish(v: &Value) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn truthy_accepts_every_on_spelling() {
+        use serde_json::json;
+        for v in [
+            json!(true),
+            json!(1),
+            json!(2),
+            json!(0.5),
+            json!(-1),
+            json!("1"),
+            json!("TRUE"),
+            json!(" Yes "),
+            json!("On"),
+        ] {
+            assert!(truthy(&v), "{v}");
+        }
+        for v in [
+            json!(false),
+            json!(0),
+            json!(0.0),
+            json!("0"),
+            json!("off"),
+            json!("no"),
+            json!("maybe"),
+            json!(null),
+            json!([1]),
+        ] {
+            assert!(!truthy(&v), "{v}");
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

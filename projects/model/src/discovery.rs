@@ -12,6 +12,11 @@
 use crate::backend::{ClaudeBackend, LMStudioBackend, OllamaBackend};
 use contract::config::Config;
 use futures_util::future::join_all;
+use std::time::Duration;
+
+/// The shared HTTP client has no total timeout, so a backend that accepts
+/// the connection and never answers would otherwise stall every probe.
+const PROBE_DEADLINE: Duration = Duration::from_secs(5);
 
 // ── Task classification ───────────────────────────────────────────────────────
 
@@ -210,65 +215,114 @@ pub struct DiscoveredModel {
 ///
 /// Embedding models are excluded (they can't handle chat completions).
 pub async fn discover_all(config: &Config) -> Vec<DiscoveredModel> {
-    // Collect all (kind, url) pairs to probe: env-var defaults + DB registrations.
+    let mut found: Vec<DiscoveredModel> = probe_endpoints(config)
+        .await
+        .into_iter()
+        .filter_map(|probe| probe.models.ok())
+        .flatten()
+        .collect();
+    found.extend(claude_models(config));
+    found
+}
+
+/// Why a backend's model listing failed.
+#[derive(Debug)]
+pub enum ProbeError {
+    Timeout(Duration),
+    Listing(String),
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProbeError::Timeout(deadline) => write!(f, "no answer within {deadline:?}"),
+            ProbeError::Listing(cause) => f.write_str(cause),
+        }
+    }
+}
+
+/// One local backend endpoint and the outcome of listing its models.
+pub struct EndpointProbe {
+    pub backend: String,
+    pub url: String,
+    /// Usable models on success; the listing error when unreachable.
+    pub models: Result<Vec<DiscoveredModel>, ProbeError>,
+}
+
+/// Probe every configured local endpoint (env defaults + enabled DB
+/// providers, deduplicated by URL) concurrently.
+pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
     let mut endpoints: Vec<(String, String)> = vec![
         ("lmstudio".into(), config.lmstudio_url.clone()),
         ("ollama".into(), config.ollama_url.clone()),
     ];
 
-    // DB-registered providers override or supplement the env defaults.
     if let Ok(conn) = db::open(&config.db_path)
         && let Ok(providers) = crate::llm::list(&conn)
     {
         for p in providers.into_iter().filter(|p| p.enabled) {
-            // If there's already an entry for this URL, skip (dedup).
             if !endpoints.iter().any(|(_, u)| u == &p.url) {
                 endpoints.push((p.kind.clone(), p.url.clone()));
             }
         }
     }
 
-    // Probe all endpoints concurrently.
-    let probes: Vec<_> = endpoints
-        .into_iter()
-        .map(|(kind, url)| async move {
-            let ids = match kind.as_str() {
-                "ollama" => OllamaBackend::new(&url, "").list_models().await.ok(),
-                _ => LMStudioBackend::new(&url, "").list_models().await.ok(),
-            };
-            ids.unwrap_or_default()
-                .into_iter()
-                .filter_map(|id| {
-                    let caps = classify_model(&id, &kind);
-                    if caps.preferred_tasks.is_empty() {
-                        return None;
-                    }
-                    Some(DiscoveredModel {
-                        id,
-                        backend: kind.clone(),
-                        url: url.clone(),
-                        capabilities: caps,
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    join_all(
+        endpoints
+            .into_iter()
+            .map(|(kind, url)| probe_endpoint(kind, url, PROBE_DEADLINE)),
+    )
+    .await
+}
 
-    let mut found: Vec<DiscoveredModel> = join_all(probes).await.into_iter().flatten().collect();
-
-    // Claude — available if a key is configured.
-    if config.anthropic_api_key.is_some() {
-        for claude_id in ClaudeBackend::known_models() {
-            found.push(DiscoveredModel {
-                id: claude_id.to_string(),
-                backend: "claude".into(),
-                url: String::new(),
-                capabilities: classify_model(claude_id, "claude"),
-            });
+async fn probe_endpoint(kind: String, url: String, deadline: Duration) -> EndpointProbe {
+    let list = async {
+        match kind.as_str() {
+            "ollama" => OllamaBackend::new(&url, "").list_models().await,
+            _ => LMStudioBackend::new(&url, "").list_models().await,
         }
+    };
+    let models = match tokio::time::timeout(deadline, list).await {
+        Ok(listed) => listed.map_err(|e| ProbeError::Listing(format!("{e:#}"))),
+        Err(_) => Err(ProbeError::Timeout(deadline)),
     }
+    .map(|ids| {
+        ids.into_iter()
+            .filter_map(|id| {
+                let caps = classify_model(&id, &kind);
+                if caps.preferred_tasks.is_empty() {
+                    return None;
+                }
+                Some(DiscoveredModel {
+                    id,
+                    backend: kind.clone(),
+                    url: url.clone(),
+                    capabilities: caps,
+                })
+            })
+            .collect()
+    });
+    EndpointProbe {
+        backend: kind,
+        url,
+        models,
+    }
+}
 
-    found
+/// Claude is available whenever a key is configured; it has no probe.
+pub fn claude_models(config: &Config) -> Vec<DiscoveredModel> {
+    if config.anthropic_api_key.is_none() {
+        return Vec::new();
+    }
+    ClaudeBackend::known_models()
+        .iter()
+        .map(|claude_id| DiscoveredModel {
+            id: claude_id.to_string(),
+            backend: "claude".into(),
+            url: String::new(),
+            capabilities: classify_model(claude_id, "claude"),
+        })
+        .collect()
 }
 
 // ── Selection ─────────────────────────────────────────────────────────────────
@@ -326,6 +380,18 @@ pub fn to_config_model(discovered: &DiscoveredModel) -> contract::config::Model 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_backend_that_never_answers_is_unreachable_at_the_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let probe = probe_endpoint("ollama".into(), url, Duration::ZERO).await;
+        assert!(matches!(
+            probe.models,
+            Err(ProbeError::Timeout(d)) if d == Duration::ZERO
+        ));
+        drop(listener);
+    }
 
     // ── classify_model ────────────────────────────────────────────────────────
 

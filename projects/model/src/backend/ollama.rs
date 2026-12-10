@@ -29,27 +29,30 @@ impl OllamaBackend {
 
     pub async fn list_models(&self) -> Result<Vec<String>> {
         // Prefer native /api/tags endpoint; fall back to OpenAI-compat /v1/models.
-        // `send()` errors on a non-2xx status, so a failed /api/tags simply
-        // drops through to the fallback below.
+        // A non-2xx status (`send()` errors), a non-JSON body, or a body
+        // without a `models` array all drop through to the fallback below.
         let url = utils::url::join(&self.base_url, "api/tags");
-        if let Ok(resp) = self.client.get(&url).send().await {
-            let body: Value = resp.json()?;
-            if let Some(arr) = body["models"].as_array() {
-                return Ok(arr
-                    .iter()
-                    .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
-                    .collect());
-            }
-        }
+        let tags_failure = match self.client.get(&url).send().await {
+            Ok(resp) => match resp.json::<Value>() {
+                Ok(body) => match body["models"].as_array() {
+                    Some(arr) => {
+                        return Ok(arr
+                            .iter()
+                            .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
+                            .collect());
+                    }
+                    None => "no models array".to_string(),
+                },
+                Err(e) => e.to_string(),
+            },
+            Err(e) => e.to_string(),
+        };
 
         // OpenAI-compat fallback
         let url = utils::url::join(&self.base_url, "v1/models");
-        let resp = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .context("failed to connect to Ollama /v1/models")?;
+        let resp = self.client.get(&url).send().await.with_context(|| {
+            format!("Ollama /v1/models unreachable (and /api/tags: {tags_failure})")
+        })?;
         let body: Value = resp.json()?;
         Ok(body["data"]
             .as_array()
@@ -657,6 +660,21 @@ mod tests {
         let b = OllamaBackend::new(url, "m");
         let models = b.list_models().await.unwrap();
         assert_eq!(models, vec!["gpt-oss".to_string(), "phi".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn list_models_falls_back_when_tags_is_not_json() {
+        let url = spawn_server(|path| {
+            if path.contains("api/tags") {
+                (200, "<html>proxy</html>".to_string())
+            } else {
+                (200, r#"{"data":[{"id":"phi"}]}"#.to_string())
+            }
+        })
+        .await;
+        let b = OllamaBackend::new(url, "m");
+        let models = b.list_models().await.unwrap();
+        assert_eq!(models, vec!["phi".to_string()]);
     }
 
     #[tokio::test]

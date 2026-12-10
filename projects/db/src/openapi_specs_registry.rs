@@ -515,9 +515,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    // ORCA_SPECS_DIR / ORCA_DB_PATH are process-global; serialize every test
-    // that mutates them so parallel `cargo test` runs stay deterministic.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::TEST_ENV_LOCK as ENV_LOCK;
 
     /// Point the specs dir + a fresh DB at temp dirs, then run `f`.
     /// `f` receives the specs dir path. Async bodies are driven on a

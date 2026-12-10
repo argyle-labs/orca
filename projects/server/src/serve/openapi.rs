@@ -25,6 +25,8 @@ use ::mcp::client::McpPool;
         auth_routes::ChangePasswordRequest,
         auth_routes::ChangePasswordOk,
         auth_routes::SessionOk,
+        auth_routes::InviteProvisioning,
+        auth_routes::InviteStatusRequest,
         auth_routes::SignupStatus,
         auth_routes::MeOk,
         auth_routes::AuthErrorResponse,
@@ -40,6 +42,7 @@ static SPEC: OnceLock<utoipa::openapi::OpenApi> = OnceLock::new();
 pub(super) fn openapi_router() -> OpenApiRouter<std::sync::Arc<McpPool>> {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(auth_routes::signup_status))
+        .routes(routes!(auth_routes::invite_status))
         .routes(routes!(auth_routes::signup))
         .routes(routes!(auth_routes::signin))
         .routes(routes!(auth_routes::signout))
@@ -64,6 +67,7 @@ pub fn orca_spec_json() -> serde_json::Value {
     dispatch::openapi::inject_tool_paths(&mut value);
     // Live, plugin-driven unit surface — reflects currently-loaded providers.
     dispatch::openapi::inject_unit_paths(&mut value);
+    dispatch::openapi::replace_boolean_schemas(&mut value);
     value["x-orca"] = serde_json::json!({
         "repo": "orca",
         "project": "orca",

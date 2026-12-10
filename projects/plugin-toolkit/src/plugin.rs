@@ -68,6 +68,13 @@ fn with_tool_calls(mut defs: Vec<BackendDef>, tool_calls: &[String]) -> Vec<Back
     defs
 }
 
+fn is_namespace_prefix(prefix: &str) -> bool {
+    prefix.ends_with('.')
+        && !prefix.contains("..")
+        && !prefix.starts_with('.')
+        && !prefix.chars().any(char::is_whitespace)
+}
+
 impl Plugin {
     /// Start building a plugin named `name` (== its `target_software`). Version
     /// defaults to `"0"`; set it with [`version`](Plugin::version) — plugins pass
@@ -97,13 +104,24 @@ impl Plugin {
     /// `#[orca_tool]` inventory filtered to these prefixes. Call once with all
     /// prefixes, or repeatedly — they accumulate. Without a call the plugin owns
     /// `"<name>."`.
+    ///
+    /// # Panics
+    /// On a prefix that is not one or more non-empty, whitespace-free,
+    /// dot-separated names ending in `.` (e.g. `"sonarr."`, `"media.sonarr."`).
     #[must_use]
     pub fn tools<I, S>(mut self, prefixes: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.prefixes.extend(prefixes.into_iter().map(Into::into));
+        for prefix in prefixes.into_iter().map(Into::into) {
+            assert!(
+                is_namespace_prefix(&prefix),
+                "plugin `{}`: tool prefix {prefix:?} must be dot-separated names ending in \".\" (e.g. \"sonarr.\")",
+                self.name
+            );
+            self.prefixes.push(prefix);
+        }
         self
     }
 
@@ -281,11 +299,30 @@ impl Plugin {
     ) -> Self {
         let kind = adapter.kind().as_str();
         let prefix = format!("container_runtime.__backend.{kind}");
+        let capabilities = [
+            (
+                adapter.supports_build_cache_prune(),
+                crate::containers::CAP_BUILD_CACHE_PRUNE,
+            ),
+            (
+                adapter.supports_dangling_image_prune(),
+                crate::containers::CAP_DANGLING_IMAGE_PRUNE,
+            ),
+            (
+                adapter.wedge_recoverer().is_some(),
+                crate::containers::CAP_WEDGE_RECOVER,
+            ),
+        ]
+        .into_iter()
+        .filter(|(supported, _)| *supported)
+        .map(|(_, cap)| cap.to_string())
+        .collect();
         self.defs.push(BackendDef {
             domain: "container_runtime".to_string(),
             name: kind.to_string(),
             kind: kind.to_string(),
             invoke_prefix: prefix.clone(),
+            capabilities,
             ..Default::default()
         });
         self.dispatchers
@@ -834,6 +871,153 @@ mod tests {
             .tools(["sonarr.", "radarr."])
             .into_spec();
         assert_eq!(spec.prefixes, ["sonarr.", "radarr."]);
+    }
+
+    #[cfg(feature = "containers")]
+    #[derive(Default)]
+    struct DemoRuntime {
+        build_cache_prune: bool,
+        dangling_image_prune: bool,
+        wedge_recover: bool,
+    }
+
+    #[cfg(feature = "containers")]
+    #[crate::orca_async]
+    impl crate::containers::WedgeRecoverer for DemoRuntime {
+        async fn attempt_unwedge(
+            &self,
+            _container: &crate::containers::Container,
+        ) -> std::result::Result<(), crate::containers::AdapterError> {
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "containers")]
+    #[crate::orca_async]
+    impl crate::containers::RuntimeAdapter for DemoRuntime {
+        fn kind(&self) -> crate::containers::RuntimeKind {
+            crate::containers::RuntimeKind::Docker
+        }
+        async fn list(
+            &self,
+            _f: &crate::containers::ListFilter,
+        ) -> std::result::Result<Vec<crate::containers::Container>, crate::containers::AdapterError>
+        {
+            Ok(Vec::new())
+        }
+        async fn inspect(
+            &self,
+            id: &str,
+        ) -> std::result::Result<crate::containers::Container, crate::containers::AdapterError>
+        {
+            Err(crate::containers::AdapterError::NotFound(id.into()))
+        }
+        async fn start(
+            &self,
+            _id: &str,
+        ) -> std::result::Result<(), crate::containers::AdapterError> {
+            Ok(())
+        }
+        async fn stop(
+            &self,
+            _id: &str,
+        ) -> std::result::Result<(), crate::containers::AdapterError> {
+            Ok(())
+        }
+        async fn restart(
+            &self,
+            _id: &str,
+        ) -> std::result::Result<(), crate::containers::AdapterError> {
+            Ok(())
+        }
+        async fn logs(
+            &self,
+            _id: &str,
+            _t: crate::containers::LogTail,
+        ) -> std::result::Result<String, crate::containers::AdapterError> {
+            Ok(String::new())
+        }
+        fn supports_build_cache_prune(&self) -> bool {
+            self.build_cache_prune
+        }
+        fn supports_dangling_image_prune(&self) -> bool {
+            self.dangling_image_prune
+        }
+        fn wedge_recoverer(&self) -> Option<&dyn crate::containers::WedgeRecoverer> {
+            self.wedge_recover.then_some(self as _)
+        }
+    }
+
+    #[cfg(feature = "containers")]
+    fn runtime_capabilities(runtime: DemoRuntime) -> Vec<String> {
+        let spec = Plugin::named("docker")
+            .container_runtime(runtime)
+            .into_spec();
+        let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        assert_eq!(defs.len(), 1);
+        defs.into_iter().next().unwrap().capabilities
+    }
+
+    #[cfg(feature = "containers")]
+    #[test]
+    fn container_runtime_declares_every_capability_its_adapter_supports() {
+        use crate::containers::{
+            CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER,
+        };
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                build_cache_prune: true,
+                dangling_image_prune: true,
+                wedge_recover: true,
+            }),
+            [
+                CAP_BUILD_CACHE_PRUNE,
+                CAP_DANGLING_IMAGE_PRUNE,
+                CAP_WEDGE_RECOVER
+            ]
+        );
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                build_cache_prune: true,
+                ..Default::default()
+            }),
+            [CAP_BUILD_CACHE_PRUNE]
+        );
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                dangling_image_prune: true,
+                ..Default::default()
+            }),
+            [CAP_DANGLING_IMAGE_PRUNE]
+        );
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                wedge_recover: true,
+                ..Default::default()
+            }),
+            [CAP_WEDGE_RECOVER]
+        );
+        assert!(runtime_capabilities(DemoRuntime::default()).is_empty());
+    }
+
+    #[test]
+    fn tools_rejects_malformed_prefixes() {
+        for bad in ["", ".", "..", "sonarr", "a..b.", ".a.", "a b.", "a.\t"] {
+            let panicked = std::panic::catch_unwind(|| drop(Plugin::named("arr").tools([bad])));
+            let msg = panicked.expect_err(&format!("{bad:?} must be rejected"));
+            let msg = msg
+                .downcast_ref::<String>()
+                .expect("formatted panic message");
+            assert!(msg.contains("dot-separated names ending in"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn tools_accepts_dotted_namespaces() {
+        let spec = Plugin::named("arr")
+            .tools(["sonarr.", "media.sonarr."])
+            .into_spec();
+        assert_eq!(spec.prefixes, ["sonarr.", "media.sonarr."]);
     }
 
     #[test]

@@ -61,7 +61,7 @@ Core domains (always present). Verbs shown are representative — use
 | Noun | Verbs | What |
 |---|---|---|
 | `secrets` | list, detail, upsert, delete | encrypted secret store |
-| `auth` | login, logout | session auth (`auth.session`, `auth.token` sub-nouns manage sessions/API tokens) |
+| `auth` | login, logout | session auth (`auth.session`, `auth.token`, `auth.invite` and `auth.trusted_proxies` sub-nouns manage sessions, API tokens, invite links and the proxies whose X-Forwarded-For is believed) |
 | `pki` | list, create | CA / peer certificate material |
 
 ### Fleet & mesh
@@ -84,6 +84,7 @@ model.
 | `backup` | list, detail, run | service backup jobs |
 | `storage` | list, detail, exports | NFS / SMB client mounts (`storage mount` + `storage share` sub-nouns own mount/share CRUD) |
 | `notify` | list, create, update | notification endpoint config |
+| `action` | list, complete, dismiss | pending operator actions: the steps a blocked call needs, retried on `complete` ([plugin rules](plugin-authoring/action-required.md)) |
 
 ### Extend
 | Noun | Verbs | What |
