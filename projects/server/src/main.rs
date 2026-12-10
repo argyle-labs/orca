@@ -879,10 +879,22 @@ async fn dispatch_op(argv: Vec<String>, config: Config) -> Result<()> {
     use dispatch::cli as op_cli;
     use std::sync::Arc;
 
-    let (tree, unit_routes, plugin_domains) = command_tree(
-        op_cli::fetch_unit_ops().await,
-        op_cli::fetch_plugin_verb_ops().await,
-    );
+    let plugin_ops = op_cli::fetch_plugin_verb_ops().await;
+    let plugin_input_schemas = plugin_ops
+        .iter()
+        .map(|op| {
+            (
+                format!("{}.{}", op.domain, op.verb),
+                op.input_schema.clone(),
+            )
+        })
+        .collect();
+    let unit_ops = op_cli::fetch_unit_ops().await;
+    let unit_input_schemas = unit_ops
+        .iter()
+        .map(|op| (op.name.clone(), op.input_schema.clone()))
+        .collect();
+    let (tree, unit_routes, plugin_domains) = command_tree(unit_ops, plugin_ops);
     let matches = parse_op(tree, &argv)?.unwrap_or_else(|e| e.exit());
 
     // Reuse the MCP path's ToolCtx builder so every service trait (Docker,
@@ -894,7 +906,9 @@ async fn dispatch_op(argv: Vec<String>, config: Config) -> Result<()> {
 
     // The managed-unit kinds route through the daemon's REST path, not the CliOp
     // inventory, so try them first (only claims `<kind>.<op>` names in `unit_routes`).
-    if let Some(r) = op_cli::dispatch_unit(&matches, ctx.clone(), &unit_routes).await {
+    if let Some(r) =
+        op_cli::dispatch_unit(&matches, ctx.clone(), &unit_routes, &unit_input_schemas).await
+    {
         return r;
     }
     if let Some(r) = op_cli::dispatch_diagnostics(&matches, ctx.clone()).await {
@@ -908,7 +922,14 @@ async fn dispatch_op(argv: Vec<String>, config: Config) -> Result<()> {
     }
     // Live plugin verbs (`orca <domain> <verb>`) route through the daemon's REST
     // path, like unit ops; only claims top-level names in `plugin_domains`.
-    if let Some(r) = op_cli::dispatch_plugin_verb(&matches, ctx.clone(), &plugin_domains).await {
+    if let Some(r) = op_cli::dispatch_plugin_verb(
+        &matches,
+        ctx.clone(),
+        &plugin_domains,
+        &plugin_input_schemas,
+    )
+    .await
+    {
         return r;
     }
 

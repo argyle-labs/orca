@@ -607,7 +607,7 @@ pub fn unit_cli_commands_from(ops: Vec<UnitOp>) -> Vec<clap::Command> {
                     clap::Arg::new("pairs")
                         .value_name("KEY=VALUE")
                         .num_args(0..)
-                        .help("Args as key=value pairs (values parsed as JSON, else string)"),
+                        .help("Args as key=value pairs (string-typed fields stay strings; others parse as JSON, else string)"),
                 )
                 .arg(crate::cli::system_id_flag());
             kind_cmd = kind_cmd.subcommand(leaf_cmd);
