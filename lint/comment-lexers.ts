@@ -71,10 +71,23 @@ export function langForPath(path: string): Lang | "extensionless" | undefined {
   return EXTENSIONS[name.slice(dot + 1).toLowerCase()];
 }
 
+function basename(path: string | undefined): string {
+  return (path ?? "").split("/").pop() ?? "";
+}
+
 export function isShellShebang(src: string): boolean {
   const end = src.indexOf("\n");
   const first = end === -1 ? src : src.slice(0, end);
-  return first.startsWith("#!") && first.split(/[\s/]+/).some((word) => SHELLS.has(word));
+  if (!first.startsWith("#!")) return false;
+  const words = first.slice(2).trim().split(/\s+/);
+  let i = 0;
+  if (basename(words[0]) === "env") {
+    i = 1;
+    while (i < words.length && (words[i].startsWith("-") || words[i].includes("="))) {
+      i += ["-u", "-C", "-P"].includes(words[i]) ? 2 : 1;
+    }
+  }
+  return i < words.length && SHELLS.has(basename(words[i]));
 }
 
 export function isGenerated(src: string): boolean {
