@@ -972,6 +972,13 @@ mod tests {
             }),
             [CAP_DANGLING_IMAGE_PRUNE]
         );
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                wedge_recover: true,
+                ..Default::default()
+            }),
+            [CAP_WEDGE_RECOVER]
+        );
         assert!(runtime_capabilities(DemoRuntime::default()).is_empty());
     }
 
