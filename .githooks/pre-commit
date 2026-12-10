@@ -54,6 +54,11 @@ if has_ext '*.toml' && command -v taplo >/dev/null 2>&1; then
   ran_any=1
 fi
 
+if has_ext '*Cargo.toml' || has_ext 'lint/*' || has_ext '.config/lint/*'; then
+  echo "==> architecture"
+  node --experimental-strip-types --no-warnings lint/architecture.ts
+fi
+
 # Re-stage exactly the paths that were originally staged. Files the formatters
 # touched outside this set are left alone (still in the working tree, not in
 # the commit) — predictable behavior for partial-stage workflows.
