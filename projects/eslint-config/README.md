@@ -20,7 +20,7 @@ export default defineConfig(argyleConfig({ tsconfigRootDir: import.meta.dirname,
 { "extends": "@argyle-labs/eslint-config/tsconfig.json" }
 ```
 
-Install the peer dependencies at the exact versions the consumer pins.
+Peer dependencies are pinned to exact versions. Consumers install those same versions.
 
 ## Publishing
 
