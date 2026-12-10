@@ -2,6 +2,7 @@
 set -uo pipefail
 
 ORCA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$(dirname "${BASH_SOURCE[0]}")/orca-lint-lib.sh"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT" || exit 1
 
@@ -26,7 +27,7 @@ rust_checks() {
   fi
   while IFS= read -r flag; do flags+=("$flag"); done <<<"$output"
   check rustfmt env -u RUSTFMT cargo fmt --all -- --check --config-path "$ORCA_ROOT/rustfmt.toml"
-  check rustfmt-skip no_matches 'rustfmt::skip' '*.rs'
+  check rustfmt-attributes rustfmt_attributes
   check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}"
   local deny_config
   deny_config="$(mktemp)"
@@ -40,13 +41,8 @@ rust_checks() {
   check shared-types node_ts "$ORCA_ROOT/lint/shared-types.ts"
 }
 
-no_matches() {
-  local pattern=$1
-  shift
-  if git grep -nE "$pattern" -- "$@"; then
-    echo "orca-lint: remove the matches above" >&2
-    return 1
-  fi
+rustfmt_attributes() {
+  tracked_files '*.rs' | xargs -0 node --experimental-strip-types --no-warnings "$ORCA_ROOT/lint/rustfmt-attributes.ts"
 }
 
 shellcheck_flags() {
@@ -70,14 +66,14 @@ shellcheck_flags() {
 
 shell_checks() {
   local output line scripts=() rc_flags=()
-  while IFS= read -r -d '' line; do scripts+=("$line"); done < <(git ls-files -z '*.sh')
+  while IFS= read -r -d '' line; do scripts+=("$line"); done < <(shell_scripts)
   [ "${#scripts[@]}" -gt 0 ] || return 0
   if ! output="$(shellcheck_flags)"; then
     failed+=(shellcheck-flags)
     return
   fi
   while IFS= read -r line; do [ -n "$line" ] && rc_flags+=("$line"); done <<<"$output"
-  check shellcheck-directives no_matches '#[[:space:]]*shellcheck[[:space:]].*disable=' '*.sh'
+  check shellcheck-directives no_directives "${scripts[@]}"
   check shellcheck env -u SHELLCHECK_OPTS shellcheck --norc ${rc_flags[@]+"${rc_flags[@]}"} "${scripts[@]}"
 }
 
@@ -101,7 +97,7 @@ ui_checks() {
 }
 
 typos_tracked() {
-  git ls-files -z | xargs -0 typos --isolated --config "$ORCA_ROOT/_typos.toml" --force-exclude --
+  tracked_files | xargs -0 typos --isolated --config "$ORCA_ROOT/_typos.toml" --force-exclude --
 }
 
 [ -f Cargo.toml ] && rust_checks
