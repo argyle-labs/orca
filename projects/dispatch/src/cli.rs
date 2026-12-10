@@ -1205,9 +1205,6 @@ pub(crate) fn system_id_flag() -> clap::Arg {
         .help("UUID of the system to run this on (default: this system)")
 }
 
-/// Parse a unit leaf's args: `--json '{…}'` wins; otherwise `key=value` pairs
-/// (see [`crate::registry::pair_value`]; `schema` is the tool's input schema when known).
-///
 /// Unit-op args cross the CLI→daemon boundary as opaque JSON: each op's payload
 /// is typed per-plugin (declared in its schema), but at this generic dispatch
 /// layer the CLI only forwards the free-form object to the daemon's REST

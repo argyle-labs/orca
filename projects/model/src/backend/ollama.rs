@@ -29,8 +29,6 @@ impl OllamaBackend {
 
     pub async fn list_models(&self) -> Result<Vec<String>> {
         // Prefer native /api/tags endpoint; fall back to OpenAI-compat /v1/models.
-        // A non-2xx status (`send()` errors), a non-JSON body, or a body
-        // without a `models` array all drop through to the fallback below.
         let url = utils::url::join(&self.base_url, "api/tags");
         let tags_failure = match self.client.get(&url).send().await {
             Ok(resp) => match resp.json::<Value>() {
