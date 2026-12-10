@@ -1081,7 +1081,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
                 Err(e) => tracing::warn!("[mesh] stale-self eviction: db open failed: {e:#}"),
             }
             if dev::mode::is_dev_overlay_instance() {
-                info!("[mesh] dev overlay instance: mDNS responder not started");
+                info!("[mesh] dev overlay instance: mDNS disabled (no discovery)");
             } else {
                 match system::mesh::mdns::Mdns::start(ad) {
                     Ok(handle) => {

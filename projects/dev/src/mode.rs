@@ -403,17 +403,17 @@ fn clear_overlay() {
     }
 }
 
-/// True when this process is the isolated dev overlay daemon: `ORCA_DEV` set
-/// and `ORCA_HOME` is a `dev-instance` dir. It shares the host with prod, so it
-/// must not advertise itself on the LAN.
+/// Set by `orca dev enable` on the overlay daemon it spawns.
+const DEV_OVERLAY_ENV: &str = "ORCA_DEV_OVERLAY";
+
+/// True when this process is the isolated dev overlay daemon. It shares the
+/// host with prod, so mDNS is disabled for it (no LAN discovery).
 pub fn is_dev_overlay_instance() -> bool {
-    let dev_flag = std::env::var("ORCA_DEV")
-        .is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
-    is_overlay_home(dev_flag, contract::config::orca_home().as_deref())
+    is_dev_overlay(|name| std::env::var_os(name))
 }
 
-fn is_overlay_home(dev_flag: bool, home: Option<&Path>) -> bool {
-    dev_flag && home.and_then(Path::file_name) == Some(DEV_INSTANCE_SUBDIR.as_ref())
+fn is_dev_overlay(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    utils::env_flag::is_truthy(var(DEV_OVERLAY_ENV).as_deref())
 }
 
 /// Default isolated dev home: `<prod ORCA_HOME>/dev-instance`.
@@ -598,6 +598,7 @@ pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
         // Dev is a STATE (see `update::is_dev`): the updater won't pull a GitHub
         // release over the local build.
         .env("ORCA_DEV", "1")
+        .env(DEV_OVERLAY_ENV, "1")
         .spawn()
         .context("spawn dev daemon supervisor")?;
     let pid = child.id();
@@ -1805,12 +1806,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_dev_flagged_dev_instance_home_is_the_overlay() {
-        let overlay = Path::new("/home/u/.orca/dev-instance");
-        assert!(is_overlay_home(true, Some(overlay)));
-        assert!(!is_overlay_home(false, Some(overlay)));
-        assert!(!is_overlay_home(true, Some(Path::new("/home/u/.orca"))));
-        assert!(!is_overlay_home(true, None));
+    fn only_the_overlay_flag_marks_the_overlay_instance() {
+        let with =
+            |value: &'static str| move |name: &str| (name == DEV_OVERLAY_ENV).then(|| value.into());
+        assert!(is_dev_overlay(with("1")));
+        assert!(!is_dev_overlay(with("0")));
+        assert!(!is_dev_overlay(|_| None));
+        assert!(!is_dev_overlay(
+            |name: &str| (name == "ORCA_DEV").then(|| "1".into())
+        ));
     }
 
     #[test]

@@ -731,10 +731,7 @@ pub(crate) fn write_pending_restart_marker(target: &str) {
 /// The update path uses this to avoid pulling a GitHub release over a dev
 /// build (unless the operator gives an explicit `--version`).
 pub fn is_dev() -> bool {
-    let env_flag = std::env::var("ORCA_DEV")
-        .map(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
-        .unwrap_or(false);
-    env_flag
+    utils::env_flag::is_set("ORCA_DEV")
         || utils::build_info::version().contains("-dev")
         || utils::state::read()
             .ok()
@@ -2307,7 +2304,7 @@ mod tests {
         // suffix of a test binary may still make is_dev() true, so only check
         // that the parse treats them as "off" via a direct re-derivation).
         for v in ["0", "false", "FALSE", ""] {
-            let on = !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false");
+            let on = utils::env_flag::is_truthy(Some(std::ffi::OsStr::new(v)));
             assert!(!on, "value {v:?} must be treated as disabled");
         }
     }
