@@ -1,25 +1,34 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use contract::BoxFuture;
 use contract::account::{
     AccountDecl, AccountKind, AccountOutcome, AccountProvider, ConsumerApplyRequest,
     ConsumerCapabilities, ConsumerDecl, ConsumerVerifyRequest, ConsumersRequest, KindCapabilities,
-    SetSecretRequest, VerifyOutcome, VerifyRequest,
+    SecretCharset, SecretPolicy, SetSecretRequest, VerifyOutcome, VerifyRequest,
 };
 use utils::id::Id;
 
-use super::rotate::{self, Holder, RotateStatus, RotateStep};
-use super::store::{self, Account};
+use super::rotate::{self, HolderRole, RotateStatus, RotateStep};
+use super::store::{self, Account, AccountState, Holder, JournalStatus};
 
 const ORIGINAL: &str = "original-credential-value";
-const SECRET: &str = "acct-secret";
+const SETTING: &str = "indexer_key";
+const POLICY: SecretPolicy = SecretPolicy {
+    length: 40,
+    charset: SecretCharset::Alphanumeric,
+};
 
 #[derive(Default)]
 struct Faults {
     owner_apply: bool,
     consumer_apply: bool,
+    consumer_verify_mismatch: bool,
     echo_value_in_error: bool,
+    rollback_error: bool,
+    restored_none: bool,
+    replace_vault_on_rollback: bool,
 }
 
 #[derive(Default)]
@@ -30,18 +39,26 @@ struct Live {
 
 struct FakeProvider {
     name: String,
+    secret: String,
     holds: Option<(Id, Id)>,
     faults: Mutex<Faults>,
     live: Mutex<Live>,
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+    gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 impl FakeProvider {
-    fn new(name: &str, holds: Option<(Id, Id)>) -> Arc<Self> {
+    fn new(name: &str, secret: &str, holds: Option<(Id, Id)>) -> Arc<Self> {
         Arc::new(Self {
             name: name.to_string(),
+            secret: secret.to_string(),
             holds,
             faults: Mutex::default(),
             live: Mutex::default(),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+            gate: Mutex::new(None),
         })
     }
 
@@ -57,20 +74,46 @@ impl FakeProvider {
             .insert(key.to_string(), value.to_string());
     }
 
-    fn store(
+    async fn store(
         &self,
         key: String,
         value: &str,
         rollback: bool,
         fail: bool,
     ) -> anyhow::Result<AccountOutcome> {
+        let depth = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(depth, Ordering::SeqCst);
+        let gate = self.gate.lock().unwrap().take();
+        if let Some((reached, release)) = gate {
+            reached.notify_one();
+            release.notified().await;
+        }
+        tokio::task::yield_now().await;
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
         self.live.lock().unwrap().attempted.push(value.to_string());
+        let faults = self.faults.lock().unwrap();
+        if rollback && faults.replace_vault_on_rollback {
+            db::pool::Db::process()
+                .write(|c| {
+                    secrets::upsert(c, &self.secret, "inline", "", None)?;
+                    secrets::write_inline_value(c, &self.secret, "operator-replaced-value")
+                })
+                .unwrap();
+        }
+        if rollback && faults.rollback_error {
+            anyhow::bail!("unit could not take back {value}");
+        }
         if fail && !rollback {
-            if self.faults.lock().unwrap().echo_value_in_error {
+            if faults.echo_value_in_error {
                 anyhow::bail!("unit refused password {value}");
             }
             anyhow::bail!("unit refused the change");
         }
+        let restored = match (rollback, faults.restored_none) {
+            (true, false) => Some(true),
+            _ => None,
+        };
+        drop(faults);
         self.live
             .lock()
             .unwrap()
@@ -78,7 +121,7 @@ impl FakeProvider {
             .insert(key, value.to_string());
         Ok(AccountOutcome {
             executed: true,
-            restored: rollback.then_some(true),
+            restored,
             ..Default::default()
         })
     }
@@ -111,6 +154,7 @@ impl AccountProvider for FakeProvider {
                     regenerate: false,
                     rollback_secret: true,
                     verify: true,
+                    secret_policy: Some(POLICY),
                 }],
             })
         })
@@ -126,6 +170,7 @@ impl AccountProvider for FakeProvider {
                 req.rollback,
                 fail,
             )
+            .await
         })
     }
 
@@ -151,7 +196,7 @@ impl AccountProvider for FakeProvider {
                     account: "api".parse().unwrap(),
                 },
                 consumer_unit_id: consumer_unit,
-                setting: "indexer_key".parse().unwrap(),
+                setting: SETTING.parse().unwrap(),
                 capabilities: ConsumerCapabilities {
                     apply: true,
                     verify: true,
@@ -169,6 +214,7 @@ impl AccountProvider for FakeProvider {
             let fail = self.faults.lock().unwrap().consumer_apply;
             let value = req.secret.expect("secret").expose_secret().clone();
             self.store(req.holding.setting.to_string(), &value, req.rollback, fail)
+                .await
         })
     }
 
@@ -177,7 +223,13 @@ impl AccountProvider for FakeProvider {
         req: ConsumerVerifyRequest,
     ) -> BoxFuture<'_, anyhow::Result<VerifyOutcome>> {
         Box::pin(async move {
-            Ok(self.matches(req.holding.setting.as_str(), req.secret.expose_secret()))
+            let mut out = self.matches(req.holding.setting.as_str(), req.secret.expose_secret());
+            if self.faults.lock().unwrap().consumer_verify_mismatch
+                && req.secret.expose_secret() != ORIGINAL
+            {
+                out.matches = false;
+            }
+            Ok(out)
         })
     }
 }
@@ -194,7 +246,7 @@ fn id() -> Id {
     utils::id::new().parse().unwrap()
 }
 
-fn account(unit: &Id, name: &str, provider: &str) -> Account {
+fn account(unit: &Id, name: &str, provider: &str, secret: &str) -> Account {
     Account {
         id: id(),
         unit_id: unit.clone(),
@@ -202,9 +254,10 @@ fn account(unit: &Id, name: &str, provider: &str) -> Account {
         kind: AccountKind::ApiKey,
         provider: provider.to_string(),
         roles: Vec::new(),
-        secret_ref: SECRET.to_string(),
-        managed: false,
+        secret_ref: secret.to_string(),
+        managed: true,
         enabled: true,
+        state: AccountState::Active,
         tags: Vec::new(),
         created_at: 0,
         updated_at: 0,
@@ -215,24 +268,36 @@ fn fixture(tag: &str) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     let conn = db::open_unencrypted(&path).unwrap();
-    secrets::upsert(&conn, SECRET, "inline", "", None).unwrap();
-    secrets::write_inline_value(&conn, SECRET, ORIGINAL).unwrap();
+    let secret = format!("acct-secret-{tag}");
+    secrets::upsert(&conn, &secret, "inline", "", None).unwrap();
+    secrets::write_inline_value(&conn, &secret, ORIGINAL).unwrap();
 
     let owner_unit = id();
     let consumer_unit = id();
-    let owner = FakeProvider::new(&format!("acct-owner-{tag}"), None);
+    let owner = FakeProvider::new(&format!("acct-owner-{tag}"), &secret, None);
     let consumer = FakeProvider::new(
         &format!("acct-consumer-{tag}"),
+        &secret,
         Some((owner_unit.clone(), consumer_unit.clone())),
     );
     owner.seed(&owner_key(&owner_unit, "api"), ORIGINAL);
-    consumer.seed("indexer_key", ORIGINAL);
+    consumer.seed(SETTING, ORIGINAL);
     contract::account::register_provider(owner.clone());
     contract::account::register_provider(consumer.clone());
 
-    let main = account(&owner_unit, "api", owner.name());
+    let main = account(&owner_unit, "api", owner.name(), &secret);
     store::insert(&conn, &main).unwrap();
-    store::insert(&conn, &account(&consumer_unit, "admin", consumer.name())).unwrap();
+    store::insert_holder(
+        &conn,
+        &Holder {
+            account_id: main.id.clone(),
+            consumer_unit_id: consumer_unit,
+            provider: consumer.name().to_string(),
+            setting: SETTING.to_string(),
+            created_at: 0,
+        },
+    )
+    .unwrap();
     Fixture {
         _dir: dir,
         path,
@@ -249,11 +314,11 @@ impl Fixture {
     }
 
     fn consumer_value(&self) -> Option<String> {
-        self.consumer.value("indexer_key")
+        self.consumer.value(SETTING)
     }
 
     async fn stored(&self) -> String {
-        crate::secrets::get_secret(SECRET)
+        crate::secrets::get_secret(&self.account.secret_ref)
             .await
             .unwrap()
             .1
@@ -264,27 +329,44 @@ impl Fixture {
     fn generated(&self) -> String {
         self.owner.live.lock().unwrap().attempted[0].clone()
     }
+
+    fn journal(&self) -> Vec<store::Rotation> {
+        db::pool::Db::process()
+            .read(|c| store::rotations_of(c, &self.account.id))
+            .unwrap()
+    }
+
+    fn assert_restored(&self) {
+        assert_eq!(self.owner_value().as_deref(), Some(ORIGINAL));
+        assert_eq!(self.consumer_value().as_deref(), Some(ORIGINAL));
+    }
 }
 
 #[tokio::test]
-async fn rotate_stores_applies_to_owner_and_consumers_then_verifies() {
+async fn rotate_stores_applies_to_owner_and_holders_then_verifies() {
     let f = fixture("happy");
     db::with_db_path(f.path.clone(), async {
-        let report = rotate::rotate(&f.account, false).await.unwrap();
+        let report = rotate::rotate(f.account.clone(), false).await.unwrap();
         assert_eq!(report.status, RotateStatus::Rotated, "{report:?}");
         let stored = f.stored().await;
         assert_ne!(stored, ORIGINAL);
-        assert!(stored.chars().count() >= 32);
+        assert_eq!(stored.len(), POLICY.length);
+        assert!(
+            stored.chars().all(|c| c.is_ascii_alphanumeric()),
+            "{stored}"
+        );
         assert_eq!(f.owner_value().as_deref(), Some(stored.as_str()));
         assert_eq!(f.consumer_value().as_deref(), Some(stored.as_str()));
-        assert_eq!(report.targets.len(), 2);
-        assert_eq!(report.targets[1].holder, Holder::Consumer);
+        assert_eq!(report.targets[1].role, HolderRole::Consumer);
         assert!(report.targets.iter().all(|t| t.applied && t.verified));
         let json = serde_json::to_string(&report).unwrap();
         assert!(
             !json.contains(&stored) && !json.contains(ORIGINAL),
             "{json}"
         );
+        let journal = f.journal();
+        assert_eq!(journal.len(), 1);
+        assert_eq!(journal[0].status, JournalStatus::Rotated);
     })
     .await;
 }
@@ -293,12 +375,32 @@ async fn rotate_stores_applies_to_owner_and_consumers_then_verifies() {
 async fn dry_run_lists_targets_and_changes_nothing() {
     let f = fixture("dry");
     db::with_db_path(f.path.clone(), async {
-        let report = rotate::rotate(&f.account, true).await.unwrap();
+        let report = rotate::rotate(f.account.clone(), true).await.unwrap();
         assert_eq!(report.status, RotateStatus::Planned);
-        assert_eq!(report.targets.len(), 2);
-        assert_eq!(report.targets[1].setting.as_deref(), Some("indexer_key"));
+        assert_eq!(report.targets[1].setting.as_deref(), Some(SETTING));
         assert_eq!(f.stored().await, ORIGINAL);
-        assert_eq!(f.owner_value().as_deref(), Some(ORIGINAL));
+        f.assert_restored();
+        assert!(f.owner.live.lock().unwrap().attempted.is_empty());
+        assert!(f.journal().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unmanaged_disabled_and_pending_accounts_are_refused() {
+    let f = fixture("refused");
+    db::with_db_path(f.path.clone(), async {
+        let changes: [fn(&mut Account); 3] = [
+            |a: &mut Account| a.managed = false,
+            |a: &mut Account| a.enabled = false,
+            |a: &mut Account| a.state = AccountState::Pending,
+        ];
+        for change in changes {
+            let mut account = f.account.clone();
+            change(&mut account);
+            assert!(rotate::rotate(account, false).await.is_err());
+        }
+        assert_eq!(f.stored().await, ORIGINAL);
         assert!(f.owner.live.lock().unwrap().attempted.is_empty());
     })
     .await;
@@ -309,17 +411,18 @@ async fn owner_apply_failure_restores_the_stored_value() {
     let f = fixture("owner-fail");
     f.owner.faults.lock().unwrap().owner_apply = true;
     db::with_db_path(f.path.clone(), async {
-        let report = rotate::rotate(&f.account, false).await.unwrap();
+        let report = rotate::rotate(f.account.clone(), false).await.unwrap();
         assert_eq!(report.status, RotateStatus::RolledBack, "{report:?}");
         assert_eq!(
             report.failure.as_ref().unwrap().step,
             RotateStep::ApplyOwner
         );
         assert_eq!(report.vault_restored, Some(true));
+        assert_eq!(report.targets[0].restore_verified, Some(true));
         assert_eq!(f.stored().await, ORIGINAL);
-        assert_eq!(f.owner_value().as_deref(), Some(ORIGINAL));
-        assert_eq!(f.consumer_value().as_deref(), Some(ORIGINAL));
+        f.assert_restored();
         assert!(f.consumer.live.lock().unwrap().attempted.is_empty());
+        assert_eq!(f.journal()[0].status, JournalStatus::RolledBack);
     })
     .await;
 }
@@ -329,37 +432,124 @@ async fn consumer_failure_rolls_back_owner_consumer_and_stored_value() {
     let f = fixture("consumer-fail");
     f.consumer.faults.lock().unwrap().consumer_apply = true;
     db::with_db_path(f.path.clone(), async {
-        let report = rotate::rotate(&f.account, false).await.unwrap();
+        let report = rotate::rotate(f.account.clone(), false).await.unwrap();
         assert_eq!(report.status, RotateStatus::RolledBack, "{report:?}");
-        let failure = report.failure.as_ref().unwrap();
-        assert_eq!(failure.step, RotateStep::ApplyConsumer);
-        assert_eq!(failure.unit_id.as_ref(), Some(&report.targets[1].unit_id));
-        assert_eq!(report.targets[0].rolled_back, Some(true));
-        assert_eq!(report.targets[1].rolled_back, Some(true));
+        assert_eq!(
+            report.failure.as_ref().unwrap().step,
+            RotateStep::ApplyConsumer
+        );
+        assert!(report.targets.iter().all(|t| t.rolled_back == Some(true)));
         assert_eq!(report.vault_restored, Some(true));
         assert_eq!(f.stored().await, ORIGINAL);
-        assert_eq!(f.owner_value().as_deref(), Some(ORIGINAL));
-        assert_eq!(f.consumer_value().as_deref(), Some(ORIGINAL));
+        f.assert_restored();
     })
     .await;
 }
 
 #[tokio::test]
-async fn verify_reports_a_consumer_holding_a_stale_value_as_drift() {
+async fn verify_failure_rolls_back_every_verified_target() {
+    let f = fixture("verify-fail");
+    f.consumer.faults.lock().unwrap().consumer_verify_mismatch = true;
+    db::with_db_path(f.path.clone(), async {
+        let report = rotate::rotate(f.account.clone(), false).await.unwrap();
+        assert_eq!(report.status, RotateStatus::RolledBack, "{report:?}");
+        assert_eq!(report.failure.as_ref().unwrap().step, RotateStep::Verify);
+        assert!(report.targets[0].verified);
+        assert!(report.targets.iter().all(|t| t.rolled_back == Some(true)));
+        assert!(
+            report
+                .targets
+                .iter()
+                .all(|t| t.restore_verified == Some(true))
+        );
+        assert_eq!(f.stored().await, ORIGINAL);
+        f.assert_restored();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rollback_apply_error_is_incomplete_and_scrubbed() {
+    let f = fixture("rollback-error");
+    {
+        let mut faults = f.consumer.faults.lock().unwrap();
+        faults.consumer_apply = true;
+        faults.rollback_error = true;
+    }
+    db::with_db_path(f.path.clone(), async {
+        let report = rotate::rotate(f.account.clone(), false).await.unwrap();
+        assert_eq!(
+            report.status,
+            RotateStatus::RollbackIncomplete,
+            "{report:?}"
+        );
+        assert_eq!(report.targets[1].rolled_back, Some(false));
+        let errors = report.rollback_errors.join("\n");
+        assert!(errors.contains("could not take back"), "{errors}");
+        assert!(!errors.contains(ORIGINAL), "{errors}");
+        assert_eq!(f.journal()[0].status, JournalStatus::RollbackIncomplete);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rollback_without_restored_is_incomplete() {
+    let f = fixture("restored-none");
+    {
+        let mut faults = f.owner.faults.lock().unwrap();
+        faults.owner_apply = true;
+        faults.restored_none = true;
+    }
+    db::with_db_path(f.path.clone(), async {
+        let report = rotate::rotate(f.account.clone(), false).await.unwrap();
+        assert_eq!(
+            report.status,
+            RotateStatus::RollbackIncomplete,
+            "{report:?}"
+        );
+        assert_eq!(report.targets[0].rolled_back, Some(false));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_vault_restore_is_incomplete() {
+    let f = fixture("vault-fail");
+    {
+        let mut faults = f.owner.faults.lock().unwrap();
+        faults.owner_apply = true;
+        faults.replace_vault_on_rollback = true;
+    }
+    db::with_db_path(f.path.clone(), async {
+        let report = rotate::rotate(f.account.clone(), false).await.unwrap();
+        assert_eq!(
+            report.status,
+            RotateStatus::RollbackIncomplete,
+            "{report:?}"
+        );
+        assert_eq!(report.vault_restored, Some(false));
+        let errors = report.rollback_errors.join("\n");
+        assert!(errors.contains(&f.account.secret_ref), "{errors}");
+        assert!(!errors.contains(&f.generated()), "{errors}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn verify_reports_a_holder_with_a_stale_value_as_drift() {
     let f = fixture("drift");
-    f.consumer.seed("indexer_key", "stale-credential-value");
+    f.consumer.seed(SETTING, "stale-credential-value");
     db::with_db_path(f.path.clone(), async {
         let report = rotate::verify(&f.account).await.unwrap();
         assert!(!report.in_sync);
         assert_eq!(report.targets[0].matches, Some(true));
         assert_eq!(report.targets[1].matches, Some(false));
-        assert_eq!(report.targets[1].holder, Holder::Consumer);
     })
     .await;
 }
 
 #[tokio::test]
-async fn a_provider_error_never_carries_the_value_into_the_report() {
+async fn a_provider_error_never_carries_the_value_or_its_encodings() {
     let f = fixture("scrub");
     {
         let mut faults = f.owner.faults.lock().unwrap();
@@ -367,7 +557,7 @@ async fn a_provider_error_never_carries_the_value_into_the_report() {
         faults.echo_value_in_error = true;
     }
     db::with_db_path(f.path.clone(), async {
-        let report = rotate::rotate(&f.account, false).await.unwrap();
+        let report = rotate::rotate(f.account.clone(), false).await.unwrap();
         let generated = f.generated();
         let error = &report.failure.as_ref().unwrap().error;
         assert!(error.contains("unit refused password"), "{error}");
@@ -379,24 +569,110 @@ async fn a_provider_error_never_carries_the_value_into_the_report() {
         );
     })
     .await;
+    let value = utils::secret::Secret::new(ORIGINAL.to_string());
+    let scrub = rotate::Scrub::of([&value]);
+    let hex = utils::hash::hex_encode(ORIGINAL.as_bytes());
+    for leaked in [hex.clone(), hex.to_uppercase()] {
+        let text = scrub.text(&format!("got {leaked} back"));
+        assert!(!text.contains(&leaked), "{text}");
+    }
 }
 
 #[tokio::test]
-async fn a_holder_without_an_account_on_its_unit_blocks_rotation() {
-    let f = fixture("unauthorized");
+async fn an_unrecorded_holder_blocks_rotation() {
+    let f = fixture("unbound");
     db::with_db_path(f.path.clone(), async {
         db::pool::Db::process()
             .write(|c| {
-                c.execute("DELETE FROM accounts WHERE name = 'admin'", [])?;
+                c.execute("DELETE FROM account_holders", [])?;
                 Ok(())
             })
             .unwrap();
-        let err = rotate::rotate(&f.account, false).await.unwrap_err();
+        let err = rotate::rotate(f.account.clone(), false).await.unwrap_err();
         assert!(
-            err.to_string().contains("has no account on that unit"),
+            err.to_string().contains("no holder binding records it"),
             "{err}"
         );
         assert_eq!(f.stored().await, ORIGINAL);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_rotations_of_one_account_run_one_at_a_time() {
+    let f = fixture("concurrent");
+    db::with_db_path(f.path.clone(), async {
+        let (a, b) = tokio::join!(
+            rotate::rotate(f.account.clone(), false),
+            rotate::rotate(f.account.clone(), false)
+        );
+        assert_eq!(a.unwrap().status, RotateStatus::Rotated);
+        assert_eq!(b.unwrap().status, RotateStatus::Rotated);
+        assert_eq!(f.owner.max_in_flight.load(Ordering::SeqCst), 1);
+        let stored = f.stored().await;
+        assert_eq!(f.owner_value().as_deref(), Some(stored.as_str()));
+        assert_eq!(f.consumer_value().as_deref(), Some(stored.as_str()));
+        assert_eq!(f.journal().len(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_cancelled_request_does_not_abandon_the_rotation() {
+    let f = fixture("cancel");
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *f.consumer.gate.lock().unwrap() = Some((reached.clone(), release.clone()));
+    db::with_db_path(f.path.clone(), async {
+        let account = f.account.clone();
+        let request = tokio::spawn(db::with_db_path(f.path.clone(), async move {
+            rotate::rotate(account, false).await
+        }));
+        reached.notified().await;
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        release.notify_one();
+        let _wait = super::lock::lock_rotation(f.account.id.as_str(), &f.account.secret_ref)
+            .await
+            .unwrap();
+        assert_eq!(f.journal()[0].status, JournalStatus::Rotated);
+        let stored = f.stored().await;
+        assert_eq!(f.consumer_value().as_deref(), Some(stored.as_str()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn recover_finishes_an_interrupted_rotation() {
+    let f = fixture("recover");
+    db::with_db_path(f.path.clone(), async {
+        let rotation = db::pool::Db::process()
+            .tx(|c| store::begin_rotation(c, &f.account, 0))
+            .unwrap();
+        crate::secrets::put_secret(&f.account.secret_ref, "half-rotated-value")
+            .await
+            .unwrap();
+        f.owner
+            .seed(&owner_key(&f.account.unit_id, "api"), "half-rotated-value");
+        db::pool::Db::process()
+            .write(|c| {
+                store::record_rotation(
+                    c,
+                    &rotation.id,
+                    store::JournalStep::Applied,
+                    JournalStatus::Running,
+                    None,
+                    1,
+                )
+            })
+            .unwrap();
+        assert!(rotate::rotate(f.account.clone(), false).await.is_err());
+        let report = rotate::recover(&f.account).await.unwrap();
+        assert_eq!(report.status, RotateStatus::Recovered, "{report:?}");
+        assert_eq!(f.stored().await, ORIGINAL);
+        f.assert_restored();
+        assert_eq!(f.journal()[0].status, JournalStatus::Recovered);
+        assert!(rotate::recover(&f.account).await.is_err());
     })
     .await;
 }

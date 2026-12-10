@@ -19,55 +19,102 @@ fn ctx(role: &str) -> contract::ToolCtx {
 
 const ID: &str = "019a0000-0000-7000-8000-000000000000";
 
-fn verbs() -> Vec<(&'static str, serde_json::Value)> {
-    let create = serde_json::json!({
-        "unitId": ID,
-        "name": "api",
-        "kind": "api_key",
-        "provider": "probe",
-        "secretRef": "probe",
-    });
-    let by_id = serde_json::json!({ "id": ID });
-    let mut out = vec![
-        ("account.list", serde_json::json!({})),
-        ("account.detail", by_id.clone()),
-        ("account.verify", by_id.clone()),
-    ];
-    for (tool, args) in [
-        ("account.create", create),
-        ("account.update", by_id.clone()),
-        ("account.delete", by_id.clone()),
-        ("account.rotate", by_id),
-    ] {
-        out.push((tool, args.clone()));
-        let mut dry = args;
-        dry["dryRun"] = serde_json::json!(true);
-        out.push((tool, dry));
+const WRITE_VERBS: &[&str] = &[
+    "account.create",
+    "account.update",
+    "account.delete",
+    "account.rotate",
+    "account.recover",
+    "account.holder.create",
+    "account.holder.delete",
+];
+
+const READ_VERBS: &[&str] = &[
+    "account.list",
+    "account.detail",
+    "account.verify",
+    "account.holder.list",
+    "account.rotation.list",
+];
+
+fn args(tool: &str) -> serde_json::Value {
+    match tool {
+        "account.list" => serde_json::json!({}),
+        "account.create" => serde_json::json!({
+            "unitId": ID,
+            "name": "api",
+            "kind": "api_key",
+            "provider": "probe",
+            "secretRef": "probe",
+        }),
+        "account.holder.create" | "account.holder.delete" => serde_json::json!({
+            "accountId": ID,
+            "consumerUnitId": ID,
+            "provider": "probe",
+            "setting": "key",
+        }),
+        "account.holder.list" | "account.rotation.list" => serde_json::json!({ "accountId": ID }),
+        _ => serde_json::json!({ "id": ID }),
     }
-    out
+}
+
+fn with_dry_run(mut args: serde_json::Value) -> serde_json::Value {
+    args["dryRun"] = serde_json::json!(true);
+    args
+}
+
+fn assert_refused(err: anyhow::Error, tool: &str) {
+    let text = err.to_string();
+    assert!(text.contains("permission denied (ref "), "{tool}: {err:#}");
+    for named in ["admin", "read-only", "user"] {
+        assert!(!text.contains(named), "{tool} refusal names a role: {text}");
+    }
 }
 
 #[tokio::test]
-async fn non_admins_are_refused_every_account_verb_and_dry_run() {
+async fn only_super_admins_reach_account_writes_and_their_dry_runs() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
     db::with_db_path(path, async {
+        for role in ["admin", "user", "read-only"] {
+            for tool in WRITE_VERBS {
+                for call in [args(tool), with_dry_run(args(tool))] {
+                    let err = dispatch::dispatch(tool, call, &ctx(role))
+                        .await
+                        .expect_err(tool);
+                    assert_refused(err, tool);
+                }
+            }
+        }
         for role in ["user", "read-only"] {
-            for (tool, args) in verbs() {
-                let err = dispatch::dispatch(tool, args.clone(), &ctx(role))
+            for tool in READ_VERBS {
+                let err = dispatch::dispatch(tool, args(tool), &ctx(role))
                     .await
                     .expect_err(tool);
-                let text = err.to_string();
-                assert!(
-                    text.contains("permission denied (ref "),
-                    "{tool} {args}: {err:#}"
-                );
-                for named in ["admin", "read-only", "user"] {
-                    assert!(!text.contains(named), "{tool} refusal names a role: {text}");
-                }
+                assert_refused(err, tool);
             }
         }
     })
     .await;
+}
+
+#[test]
+fn account_writes_are_local_only_and_reads_are_admin() {
+    let local_only = dispatch::local_only_names();
+    for tool in WRITE_VERBS {
+        assert!(
+            local_only.contains(tool),
+            "{tool} is reachable over mesh/exec"
+        );
+        assert_eq!(dispatch::required_role(tool), Some("super-admin"), "{tool}");
+    }
+    for tool in READ_VERBS {
+        assert_eq!(dispatch::required_role(tool), Some("admin"), "{tool}");
+    }
+}
+
+#[test]
+fn rotate_neutralizes_forwarded_dry_runs() {
+    assert!(dispatch::dry_run_neutralized_names().contains(&"account.rotate"));
 }
