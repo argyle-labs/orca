@@ -3,6 +3,7 @@ name = "orca-service"
 version.workspace = true
 publish = ["gitea"]
 edition.workspace = true
+license.workspace = true
 
 [lib]
 name = "service"

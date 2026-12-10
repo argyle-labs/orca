@@ -293,8 +293,8 @@ docker-clean:
 	$(DOCKER) system df
 
 audit:
-	@echo "→ cargo audit..."
-	@cargo audit --manifest-path projects/server/Cargo.toml
+	@echo "→ cargo deny..."
+	@./scripts/cargo-deny.sh
 
 lint:
 	@echo "→ clippy..."
@@ -455,8 +455,6 @@ install: install-hooks
 	@. $$HOME/.nvm/nvm.sh && nvm install $(NODE_VERSION) --no-progress && nvm use $(NODE_VERSION) && nvm alias default $(NODE_VERSION)
 	@echo "→ cargo-watch..."
 	@cargo install --list 2>/dev/null | grep -q "^cargo-watch" || cargo install cargo-watch
-	@echo "→ cargo-audit..."
-	@cargo install --list 2>/dev/null | grep -q "^cargo-audit" || cargo install cargo-audit
 	@echo "→ sccache..."
 	@cargo install --list 2>/dev/null | grep -q "^sccache" || cargo install sccache --locked
 	@echo "→ cargo-nextest..."

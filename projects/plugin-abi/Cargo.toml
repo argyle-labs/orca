@@ -3,6 +3,7 @@ name = "orca-plugin-abi"
 version.workspace = true
 publish = ["gitea"]
 edition.workspace = true
+license.workspace = true
 
 [lib]
 name = "plugin_abi"

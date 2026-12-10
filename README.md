@@ -156,7 +156,7 @@ Build and run from a checkout:
 ```sh
 git clone https://github.com/argyle-labs/orca && cd orca
 make init      # verify/install build prerequisites (rust, node, etc.)
-make install   # install git hooks + toolchain + cargo tooling (cargo-watch, cargo-audit, sccache)
+make install   # install git hooks + toolchain + cargo tooling (cargo-watch, sccache)
 make dev       # hot-reload dev mode: Rust API on :12000 + peacock Vite dev server on :12004
 ```
 
@@ -212,7 +212,7 @@ Contribution workflow, PR acceptance criteria, and the coverage policy:
 | `make lint` | clippy (`-D warnings`) |
 | `make format` | rustfmt (+ taplo for TOML) |
 | `make check` | `cargo check --workspace` (no link) |
-| `make audit` | cargo audit |
+| `make audit` | cargo deny |
 | `make migration [up\|down\|status\|<slug>]` | Apply/scaffold DB migrations |
 | `make clean` | Remove build artifacts |
 | `make sync` | Refresh synced OpenAPI specs from upstream repos |

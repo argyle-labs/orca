@@ -3,6 +3,7 @@ name = "orca-thin-plugin-fixture"
 version.workspace = true
 publish = false
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 plugin-toolkit = { workspace = true, features = ["tools", "db", "containers", "delegated-http", "graphql"] }
