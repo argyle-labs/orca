@@ -1,16 +1,16 @@
+pub mod lock;
 pub mod rotate;
 pub mod store;
 
-use anyhow::{Result, bail};
-use contract::account::{AccountKind, CreateRequest, DeleteRequest, UpdateRequest};
+use anyhow::{Result, anyhow, bail};
+use contract::account::{AccountKind, CreateRequest, DeleteRequest, NonEmpty, UpdateRequest};
 use derive::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::id::Id;
-use utils::secret::Secret;
 
-pub use rotate::{AccountRotateReport, AccountVerifyReport};
-pub use store::Account;
+pub use rotate::{AccountRotateReport, AccountVerifyReport, Scrub};
+pub use store::{Account, AccountState, Holder, Rotation};
 
 fn parse_kind(s: &str) -> Result<AccountKind, String> {
     match serde_json::from_value(serde_json::Value::String(s.to_string())) {
@@ -27,6 +27,40 @@ fn caller_name(ctx: &contract::ToolCtx) -> String {
 
 fn load(id: &Id) -> Result<Account> {
     db::pool::Db::process().read(|c| store::require(c, id))
+}
+
+fn now() -> i64 {
+    utils::time::now_millis_since_epoch()
+}
+
+fn audit_failure<T>(
+    ctx: &contract::ToolCtx,
+    action: &str,
+    id: &str,
+    result: Result<T>,
+) -> Result<T> {
+    if let Err(e) = &result {
+        let error = utils::scrub::redact_values(&format!("{e:#}"), &[]);
+        tracing::warn!(target: "audit", caller = %caller_name(ctx), id = %id, error = %error, "{action} failed");
+    }
+    result
+}
+
+async fn scrub_for(secret_ref: &str) -> Scrub {
+    match crate::secrets::get_secret(secret_ref).await {
+        Ok((_, value)) => Scrub::of([&value]),
+        Err(_) => Scrub::of([]),
+    }
+}
+
+fn ensure_secret_exists(secret_ref: &str) -> Result<()> {
+    if db::pool::Db::process()
+        .read(|c| secrets::get(c, secret_ref))?
+        .is_none()
+    {
+        bail!("the secret '{secret_ref}' this account references no longer exists");
+    }
+    Ok(())
 }
 
 async fn ensure_provider_serves(provider: &str, kind: AccountKind) -> Result<()> {
@@ -67,6 +101,18 @@ pub struct AccountListOutput {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct AccountIdArgs {
     pub id: Id,
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct AccountRotateArgs {
+    pub id: Id,
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
+}
+
+fn neutralize_rotate(args: &mut AccountRotateArgs) {
+    args.preview = true;
 }
 
 #[derive::snake_aliases]
@@ -110,12 +156,58 @@ pub struct AccountUpdateArgs {
     pub tags: Option<Vec<String>>,
 }
 
+#[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct AccountDeleteOutput {
+    pub deleted: bool,
+    pub secret_ref: String,
+    pub secret_exists: bool,
+}
+
+#[derive::snake_aliases]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountHolderArgs {
+    #[arg(long)]
+    pub account_id: Id,
+    #[arg(long)]
+    pub consumer_unit_id: Id,
+    #[arg(long)]
+    pub provider: String,
+    #[arg(long)]
+    pub setting: String,
+}
+
+#[derive::snake_aliases]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountHolderListArgs {
+    #[arg(long)]
+    pub account_id: Id,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AccountHolderListOutput {
+    pub holders: Vec<Holder>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AccountHolderDeleteOutput {
     pub deleted: bool,
 }
 
-#[orca_tool(domain = "account", verb = "list", role = "admin")]
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AccountRotationListOutput {
+    pub rotations: Vec<Rotation>,
+}
+
+#[orca_tool(
+    domain = "account",
+    verb = "list",
+    role = "admin",
+    description = "List accounts on every unit, filtered by unit, kind or tag. Never returns a credential value."
+)]
 async fn account_list(
     args: AccountListArgs,
     _ctx: &contract::ToolCtx,
@@ -144,52 +236,21 @@ async fn account_list(
     })
 }
 
-#[orca_tool(domain = "account", verb = "detail", role = "admin")]
+#[orca_tool(
+    domain = "account",
+    verb = "detail",
+    role = "admin",
+    description = "One account by id. Never returns a credential value."
+)]
 async fn account_detail(args: AccountIdArgs, _ctx: &contract::ToolCtx) -> Result<Account> {
     load(&args.id)
 }
 
-#[orca_tool(
-    domain = "account",
-    verb = "create",
-    role = "admin",
-    execute_gated = true,
-    data_mutation = false
-)]
-async fn account_create(args: AccountCreateArgs, ctx: &contract::ToolCtx) -> Result<Account> {
-    let name: contract::account::NonEmpty = args.name.parse().map_err(anyhow::Error::msg)?;
+async fn create(args: AccountCreateArgs) -> Result<Account> {
+    let name: NonEmpty = args.name.parse().map_err(anyhow::Error::msg)?;
     ensure_provider_serves(&args.provider, args.kind).await?;
-    db::pool::Db::process().read(|c| {
-        if secrets::get(c, &args.secret_ref)?.is_none() {
-            bail!("no secret named '{}'", args.secret_ref);
-        }
-        if store::exists_on_unit(c, &args.unit_id, name.as_str())? {
-            bail!(
-                "unit {} already has an account named '{name}'",
-                args.unit_id
-            );
-        }
-        Ok(())
-    })?;
-    if args.managed {
-        let (_, value) = crate::secrets::get_secret(&args.secret_ref).await?;
-        let known = [value.expose_secret().as_str()];
-        rotate::provider_named(&args.provider)?
-            .create(CreateRequest {
-                account: contract::account::AccountRef {
-                    unit_id: args.unit_id.clone(),
-                    account: name.clone(),
-                },
-                kind: args.kind,
-                roles: args.roles.clone(),
-                secret: Some(Secret::new(value.expose_secret().clone())),
-                dry_run: false,
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!(utils::scrub::redact_values(&format!("{e:#}"), &known)))?;
-    }
-    let now = utils::time::now_millis_since_epoch();
-    let account = Account {
+    let now = now();
+    let mut account = Account {
         id: utils::id::new().parse()?,
         unit_id: args.unit_id,
         name: name.to_string(),
@@ -199,27 +260,91 @@ async fn account_create(args: AccountCreateArgs, ctx: &contract::ToolCtx) -> Res
         secret_ref: args.secret_ref,
         managed: args.managed,
         enabled: true,
+        state: if args.managed {
+            AccountState::Pending
+        } else {
+            AccountState::Active
+        },
         tags: args.tags,
         created_at: now,
         updated_at: now,
     };
-    db::pool::Db::process().write(|c| store::insert(c, &account))?;
-    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, unit_id = %account.unit_id, account = %account.name, provider = %account.provider, managed = account.managed, "account create");
+    db::pool::Db::process().tx(|c| {
+        secrets::ensure_write_allowed(c, &account.secret_ref)?;
+        if secrets::get(c, &account.secret_ref)?.is_none() {
+            bail!("no secret named '{}'", account.secret_ref);
+        }
+        if let Some(clash) =
+            store::conflict(c, &account.unit_id, &account.name, &account.secret_ref)?
+        {
+            bail!(clash);
+        }
+        store::insert(c, &account)
+    })?;
+    if !account.managed {
+        return Ok(account);
+    }
+    let created = async {
+        let (_, value) = crate::secrets::get_secret(&account.secret_ref).await?;
+        let scrub = Scrub::of([&value]);
+        rotate::provider_named(&account.provider)?
+            .create(CreateRequest {
+                account: account.owner_ref()?,
+                kind: account.kind,
+                roles: account.roles.clone(),
+                secret: Some(value),
+                dry_run: false,
+            })
+            .await
+            .map_err(|e| anyhow!(scrub.error(&e)))
+    }
+    .await;
+    if let Err(e) = created {
+        return match db::pool::Db::process().write(|c| store::delete(c, &account.id)) {
+            Ok(_) => Err(e),
+            Err(db) => Err(anyhow!(
+                "{e:#}; the pending account record {} could not be removed: {db:#}",
+                account.id
+            )),
+        };
+    }
+    account.state = AccountState::Active;
+    account.updated_at = utils::time::now_millis_since_epoch();
+    db::pool::Db::process()
+        .write(|c| store::update(c, &account))
+        .map_err(|e| {
+            anyhow!(
+                "the account was created on unit {} but its orca record {} is still pending: {e:#}",
+                account.unit_id,
+                account.id
+            )
+        })?;
     Ok(account)
 }
 
 #[orca_tool(
     domain = "account",
-    verb = "update",
-    role = "admin",
+    verb = "create",
+    role = "super-admin",
+    local_only = true,
     execute_gated = true,
-    data_mutation = false
+    data_mutation = false,
+    description = "[SENSITIVE] [MUTATES STATE] Record an account on a unit, backed by an orca secret no other account uses. With managed, the provider creates it on the unit from the secret's current value."
 )]
-async fn account_update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Result<Account> {
+async fn account_create(args: AccountCreateArgs, ctx: &contract::ToolCtx) -> Result<Account> {
+    let label = format!("{}/{}", args.unit_id, args.name);
+    let account = audit_failure(ctx, "account create", &label, create(args).await)?;
+    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, unit_id = %account.unit_id, account = %account.name, provider = %account.provider, managed = account.managed, "account create");
+    Ok(account)
+}
+
+async fn update(args: AccountUpdateArgs) -> Result<Account> {
     let mut account = load(&args.id)?;
     let unit_change = args.roles.as_ref().is_some_and(|r| *r != account.roles)
         || args.enabled.is_some_and(|e| e != account.enabled);
-    if account.managed && unit_change {
+    let applied_on_unit = account.managed && unit_change;
+    if applied_on_unit {
+        let scrub = scrub_for(&account.secret_ref).await;
         rotate::provider_named(&account.provider)?
             .update(UpdateRequest {
                 account: account.owner_ref()?,
@@ -227,7 +352,8 @@ async fn account_update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Res
                 enabled: args.enabled,
                 dry_run: false,
             })
-            .await?;
+            .await
+            .map_err(|e| anyhow!(scrub.error(&e)))?;
     }
     if let Some(roles) = args.roles {
         account.roles = roles;
@@ -238,65 +364,278 @@ async fn account_update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Res
     if let Some(tags) = args.tags {
         account.tags = tags;
     }
-    account.updated_at = utils::time::now_millis_since_epoch();
-    db::pool::Db::process().write(|c| store::update(c, &account))?;
-    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, "account update");
+    account.updated_at = now();
+    db::pool::Db::process()
+        .write(|c| store::update(c, &account))
+        .map_err(|e| match applied_on_unit {
+            true => anyhow!(
+                "unit {} was updated but the orca record for account {} was not: {e:#}",
+                account.unit_id,
+                account.id
+            ),
+            false => e,
+        })?;
     Ok(account)
 }
 
 #[orca_tool(
     domain = "account",
-    verb = "delete",
-    role = "admin",
+    verb = "update",
+    role = "super-admin",
+    local_only = true,
     execute_gated = true,
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Change an account's roles, enabled state or tags. A managed account's roles and enabled state are applied on its unit first."
 )]
-async fn account_delete(
-    args: AccountIdArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<AccountDeleteOutput> {
-    let account = load(&args.id)?;
+async fn account_update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Result<Account> {
+    let id = args.id.to_string();
+    let account = audit_failure(ctx, "account update", &id, update(args).await)?;
+    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, "account update");
+    Ok(account)
+}
+
+async fn delete(id: &Id) -> Result<AccountDeleteOutput> {
+    let account = load(id)?;
+    let (holders, running) = db::pool::Db::process().read(|c| {
+        Ok((
+            store::holders_of(c, &account.id)?,
+            store::running_rotation(c, &account.id)?,
+        ))
+    })?;
+    if let Some(r) = running {
+        bail!(
+            "account {} has an unfinished rotation {}; recover it first",
+            account.id,
+            r.id
+        );
+    }
+    if !holders.is_empty() {
+        let list: Vec<String> = holders
+            .iter()
+            .map(|h| {
+                format!(
+                    "unit {} ({}, {})",
+                    h.consumer_unit_id, h.provider, h.setting
+                )
+            })
+            .collect();
+        bail!(
+            "account {} is still held by {}; delete those holder bindings first",
+            account.id,
+            list.join(", ")
+        );
+    }
     if account.managed {
+        let scrub = scrub_for(&account.secret_ref).await;
         rotate::provider_named(&account.provider)?
             .delete(DeleteRequest {
                 account: account.owner_ref()?,
                 dry_run: false,
             })
-            .await?;
+            .await
+            .map_err(|e| anyhow!(scrub.error(&e)))?;
     }
-    let deleted = db::pool::Db::process().write(|c| store::delete(c, &account.id))?;
-    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, deleted, "account delete");
-    Ok(AccountDeleteOutput { deleted })
+    let deleted = db::pool::Db::process()
+        .write(|c| store::delete(c, &account.id))
+        .map_err(|e| match account.managed {
+            true => anyhow!(
+                "account {} was deleted from unit {} but its orca record remains: {e:#}",
+                account.id,
+                account.unit_id
+            ),
+            false => e,
+        })?;
+    let secret_exists = db::pool::Db::process()
+        .read(|c| secrets::get(c, &account.secret_ref))?
+        .is_some();
+    Ok(AccountDeleteOutput {
+        deleted,
+        secret_ref: account.secret_ref,
+        secret_exists,
+    })
+}
+
+#[orca_tool(
+    domain = "account",
+    verb = "delete",
+    role = "super-admin",
+    local_only = true,
+    execute_gated = true,
+    data_mutation = false,
+    description = "[MUTATES STATE] Forget an account. Refused while other units hold it or a rotation is unfinished. A managed account is deleted from its unit first. The secret is left in place and reported."
+)]
+async fn account_delete(
+    args: AccountIdArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<AccountDeleteOutput> {
+    let out = audit_failure(
+        ctx,
+        "account delete",
+        args.id.as_str(),
+        delete(&args.id).await,
+    )?;
+    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %args.id, deleted = out.deleted, "account delete");
+    Ok(out)
 }
 
 #[orca_tool(
     domain = "account",
     verb = "rotate",
-    role = "admin",
+    role = "super-admin",
+    local_only = true,
     risk = "high",
     execute_gated = false,
     dry_run_aware = true,
-    data_mutation = false
+    dry_run_neutralize = neutralize_rotate,
+    data_mutation = false,
+    description = "[SENSITIVE] [MUTATES STATE] Rotate a managed account's credential: store a new value keeping the previous one restorable, apply it on the owning unit and every bound holder, then verify all of them. Any failure restores every unit and the stored value. dryRun lists the units that would change."
 )]
 async fn account_rotate(
-    args: AccountIdArgs,
+    args: AccountRotateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<AccountRotateReport> {
-    let account = load(&args.id)?;
-    let report = rotate::rotate(&account, ctx.dry_run()).await?;
-    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, status = ?report.status, targets = report.targets.len(), "account rotate");
+    let rotated = async {
+        let account = load(&args.id)?;
+        ensure_secret_exists(&account.secret_ref)?;
+        rotate::rotate(account, ctx.dry_run() || args.preview).await
+    }
+    .await;
+    let report = audit_failure(ctx, "account rotate", args.id.as_str(), rotated)?;
+    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %args.id, status = ?report.status, targets = report.targets.len(), "account rotate");
     Ok(report)
 }
 
-#[orca_tool(domain = "account", verb = "verify", role = "admin")]
+#[orca_tool(
+    domain = "account",
+    verb = "recover",
+    role = "super-admin",
+    local_only = true,
+    risk = "high",
+    execute_gated = true,
+    data_mutation = false,
+    description = "[SENSITIVE] [MUTATES STATE] Finish an interrupted rotation: restore the stored value held before it and push that value to the owning unit and every bound holder. Refused while any orca process on this host is still rotating the account."
+)]
+async fn account_recover(
+    args: AccountIdArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<AccountRotateReport> {
+    let recovered = async { rotate::recover(&load(&args.id)?).await }.await;
+    let report = audit_failure(ctx, "account recover", args.id.as_str(), recovered)?;
+    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %args.id, status = ?report.status, "account recover");
+    Ok(report)
+}
+
+#[orca_tool(
+    domain = "account",
+    verb = "verify",
+    role = "admin",
+    description = "Check that the live credential on the owning unit and every bound holder matches the stored value. Reports drift per unit; never returns a value."
+)]
 async fn account_verify(
     args: AccountIdArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<AccountVerifyReport> {
-    let account = load(&args.id)?;
-    let report = rotate::verify(&account).await?;
-    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, in_sync = report.in_sync, "account verify");
+    let verified = async {
+        let account = load(&args.id)?;
+        ensure_secret_exists(&account.secret_ref)?;
+        rotate::verify(&account).await
+    }
+    .await;
+    let report = audit_failure(ctx, "account verify", args.id.as_str(), verified)?;
+    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %args.id, in_sync = report.in_sync, "account verify");
     Ok(report)
+}
+
+#[orca_tool(
+    domain = "account.rotation",
+    verb = "list",
+    role = "admin",
+    description = "The rotation journal of one account, newest first: each rotation's last step and outcome."
+)]
+async fn account_rotation_list(
+    args: AccountHolderListArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<AccountRotationListOutput> {
+    Ok(AccountRotationListOutput {
+        rotations: db::pool::Db::process().read(|c| store::rotations_of(c, &args.account_id))?,
+    })
+}
+
+#[orca_tool(
+    domain = "account.holder",
+    verb = "list",
+    role = "admin",
+    description = "The units recorded as holding an account's credential, with the provider and setting each holds it in."
+)]
+async fn account_holder_list(
+    args: AccountHolderListArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<AccountHolderListOutput> {
+    Ok(AccountHolderListOutput {
+        holders: db::pool::Db::process().read(|c| store::holders_of(c, &args.account_id))?,
+    })
+}
+
+#[orca_tool(
+    domain = "account.holder",
+    verb = "create",
+    role = "super-admin",
+    local_only = true,
+    execute_gated = true,
+    data_mutation = false,
+    description = "[MUTATES STATE] Record that a unit holds an account's credential in a provider setting. Rotation pushes new values only to recorded holders and refuses when a provider declares an unrecorded one."
+)]
+async fn account_holder_create(args: AccountHolderArgs, ctx: &contract::ToolCtx) -> Result<Holder> {
+    let label = args.account_id.to_string();
+    let created = async {
+        let setting: NonEmpty = args.setting.parse().map_err(anyhow::Error::msg)?;
+        rotate::provider_named(&args.provider)?;
+        let holder = Holder {
+            account_id: args.account_id,
+            consumer_unit_id: args.consumer_unit_id,
+            provider: args.provider,
+            setting: setting.to_string(),
+            created_at: now(),
+        };
+        db::pool::Db::process().tx(|c| {
+            let account = store::require(c, &holder.account_id)?;
+            if account.unit_id == holder.consumer_unit_id {
+                bail!("the owning unit cannot also hold its own account");
+            }
+            store::insert_holder(c, &holder)
+        })?;
+        Ok(holder)
+    }
+    .await;
+    let holder = audit_failure(ctx, "account holder create", &label, created)?;
+    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %holder.account_id, unit_id = %holder.consumer_unit_id, provider = %holder.provider, setting = %holder.setting, "account holder create");
+    Ok(holder)
+}
+
+#[orca_tool(
+    domain = "account.holder",
+    verb = "delete",
+    role = "super-admin",
+    local_only = true,
+    execute_gated = true,
+    data_mutation = false,
+    description = "[MUTATES STATE] Forget that a unit holds an account's credential. The unit's setting is not changed."
+)]
+async fn account_holder_delete(
+    args: AccountHolderArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<AccountHolderDeleteOutput> {
+    let deleted = db::pool::Db::process().write(|c| {
+        store::delete_holder(c, &args.account_id, &args.consumer_unit_id, &args.setting)
+    });
+    let deleted = audit_failure(
+        ctx,
+        "account holder delete",
+        args.account_id.as_str(),
+        deleted,
+    )?;
+    tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %args.account_id, unit_id = %args.consumer_unit_id, setting = %args.setting, deleted, "account holder delete");
+    Ok(AccountHolderDeleteOutput { deleted })
 }
 
 #[cfg(test)]

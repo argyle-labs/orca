@@ -290,6 +290,7 @@ struct ToolAttr {
     /// markdown description body. Set via `#[orca_tool(..., title = "...")]`;
     /// when absent, the canonical tool name (`<domain>.<verb>`) is used.
     title: Option<LitStr>,
+    description: Option<LitStr>,
     /// Crate path the macro emits against. Defaults to `::plugin_toolkit`
     /// (plugin-author surface). Domain crates that live underneath
     /// `plugin-toolkit` (and therefore can't depend on it without a Cargo
@@ -320,6 +321,7 @@ impl Parse for ToolAttr {
         let mut id: Option<LitStr> = None;
         let mut risk: Option<&'static str> = None;
         let mut title: Option<LitStr> = None;
+        let mut description: Option<LitStr> = None;
         let mut crate_path: Option<syn::Path> = None;
         for nv in items {
             let key = nv
@@ -572,6 +574,9 @@ impl Parse for ToolAttr {
                 "title" => {
                     title = Some(lit_str(&nv.value)?);
                 }
+                "description" => {
+                    description = Some(lit_str(&nv.value)?);
+                }
                 "crate" => {
                     crate_path = Some(parse_path(&nv.value)?);
                 }
@@ -624,6 +629,7 @@ impl Parse for ToolAttr {
             id,
             risk,
             title,
+            description,
             crate_path: crate_path.unwrap_or_else(|| syn::parse_quote!(::plugin_toolkit)),
         })
     }
@@ -1242,7 +1248,12 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
         )
     })?;
 
-    let description = collect_doc(&item.attrs).unwrap_or_else(|| fn_name_str.clone());
+    let description = attr
+        .description
+        .as_ref()
+        .map(LitStr::value)
+        .or_else(|| collect_doc(&item.attrs))
+        .unwrap_or_else(|| fn_name_str.clone());
 
     // Explicit `title = "..."` from the macro attr. Emitted as
     // `Option<&'static str>` so the OpenAPI renderer can fall back to the
@@ -1782,6 +1793,16 @@ mod tests {
     }
 
     // ── collect_doc ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn tool_attr_description_is_a_string_literal() {
+        let attr = parse_attr(quote!(domain = "x", verb = "y", description = "Does y.")).unwrap();
+        assert_eq!(
+            attr.description.map(|d| d.value()).as_deref(),
+            Some("Does y.")
+        );
+        assert!(parse_attr(quote!(domain = "x", verb = "y", description = 3)).is_err());
+    }
 
     #[test]
     fn collect_doc_returns_none_for_no_doc_attrs() {
