@@ -68,6 +68,13 @@ fn with_tool_calls(mut defs: Vec<BackendDef>, tool_calls: &[String]) -> Vec<Back
     defs
 }
 
+fn is_namespace_prefix(prefix: &str) -> bool {
+    prefix.ends_with('.')
+        && !prefix.contains("..")
+        && !prefix.starts_with('.')
+        && !prefix.chars().any(char::is_whitespace)
+}
+
 impl Plugin {
     /// Start building a plugin named `name` (== its `target_software`). Version
     /// defaults to `"0"`; set it with [`version`](Plugin::version) — plugins pass
@@ -97,13 +104,24 @@ impl Plugin {
     /// `#[orca_tool]` inventory filtered to these prefixes. Call once with all
     /// prefixes, or repeatedly — they accumulate. Without a call the plugin owns
     /// `"<name>."`.
+    ///
+    /// # Panics
+    /// On a prefix that is not one or more non-empty, whitespace-free,
+    /// dot-separated names ending in `.` (e.g. `"sonarr."`, `"media.sonarr."`).
     #[must_use]
     pub fn tools<I, S>(mut self, prefixes: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.prefixes.extend(prefixes.into_iter().map(Into::into));
+        for prefix in prefixes.into_iter().map(Into::into) {
+            assert!(
+                is_namespace_prefix(&prefix),
+                "plugin `{}`: tool prefix {prefix:?} must be dot-separated names ending in \".\" (e.g. \"sonarr.\")",
+                self.name
+            );
+            self.prefixes.push(prefix);
+        }
         self
     }
 
@@ -980,6 +998,26 @@ mod tests {
             [CAP_WEDGE_RECOVER]
         );
         assert!(runtime_capabilities(DemoRuntime::default()).is_empty());
+    }
+
+    #[test]
+    fn tools_rejects_malformed_prefixes() {
+        for bad in ["", ".", "..", "sonarr", "a..b.", ".a.", "a b.", "a.\t"] {
+            let panicked = std::panic::catch_unwind(|| drop(Plugin::named("arr").tools([bad])));
+            let msg = panicked.expect_err(&format!("{bad:?} must be rejected"));
+            let msg = msg
+                .downcast_ref::<String>()
+                .expect("formatted panic message");
+            assert!(msg.contains("dot-separated names ending in"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn tools_accepts_dotted_namespaces() {
+        let spec = Plugin::named("arr")
+            .tools(["sonarr.", "media.sonarr."])
+            .into_spec();
+        assert_eq!(spec.prefixes, ["sonarr.", "media.sonarr."]);
     }
 
     #[test]
