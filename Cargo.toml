@@ -406,6 +406,7 @@ str_to_string = "warn"
 lossy_float_literal = "warn"
 rest_pat_in_fully_bound_structs = "warn"
 verbose_file_reads = "warn"
+cargo_common_metadata = "allow"
 
 [profile.release]
 # opt-level = 2 vs 3: ~2-3% slower at runtime for I/O-bound server code,
