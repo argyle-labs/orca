@@ -12,6 +12,11 @@
 use crate::backend::{ClaudeBackend, LMStudioBackend, OllamaBackend};
 use contract::config::Config;
 use futures_util::future::join_all;
+use std::time::Duration;
+
+/// The shared HTTP client has no total timeout, so a backend that accepts
+/// the connection and never answers would otherwise stall every probe.
+const PROBE_DEADLINE: Duration = Duration::from_secs(5);
 
 // ── Task classification ───────────────────────────────────────────────────────
 
@@ -249,16 +254,21 @@ pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
     join_all(
         endpoints
             .into_iter()
-            .map(|(kind, url)| probe_endpoint(kind, url)),
+            .map(|(kind, url)| probe_endpoint(kind, url, PROBE_DEADLINE)),
     )
     .await
 }
 
-async fn probe_endpoint(kind: String, url: String) -> EndpointProbe {
-    let listed = match kind.as_str() {
-        "ollama" => OllamaBackend::new(&url, "").list_models().await,
-        _ => LMStudioBackend::new(&url, "").list_models().await,
+async fn probe_endpoint(kind: String, url: String, deadline: Duration) -> EndpointProbe {
+    let list = async {
+        match kind.as_str() {
+            "ollama" => OllamaBackend::new(&url, "").list_models().await,
+            _ => LMStudioBackend::new(&url, "").list_models().await,
+        }
     };
+    let listed = tokio::time::timeout(deadline, list)
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer within {deadline:?}")));
     let models = listed
         .map(|ids| {
             ids.into_iter()
@@ -355,6 +365,16 @@ pub fn to_config_model(discovered: &DiscoveredModel) -> contract::config::Model 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_backend_that_never_answers_is_unreachable_at_the_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let probe = probe_endpoint("ollama".into(), url, Duration::ZERO).await;
+        let err = probe.models.unwrap_err();
+        assert!(err.contains("no answer within"), "{err}");
+        drop(listener);
+    }
 
     // ── classify_model ────────────────────────────────────────────────────────
 

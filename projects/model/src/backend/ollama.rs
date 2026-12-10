@@ -32,14 +32,14 @@ impl OllamaBackend {
         // `send()` errors on a non-2xx status, so a failed /api/tags simply
         // drops through to the fallback below.
         let url = utils::url::join(&self.base_url, "api/tags");
-        if let Ok(resp) = self.client.get(&url).send().await {
-            let body: Value = resp.json()?;
-            if let Some(arr) = body["models"].as_array() {
-                return Ok(arr
-                    .iter()
-                    .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
-                    .collect());
-            }
+        if let Ok(resp) = self.client.get(&url).send().await
+            && let Ok(body) = resp.json::<Value>()
+            && let Some(arr) = body["models"].as_array()
+        {
+            return Ok(arr
+                .iter()
+                .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
+                .collect());
         }
 
         // OpenAI-compat fallback
@@ -657,6 +657,21 @@ mod tests {
         let b = OllamaBackend::new(url, "m");
         let models = b.list_models().await.unwrap();
         assert_eq!(models, vec!["gpt-oss".to_string(), "phi".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn list_models_falls_back_when_tags_is_not_json() {
+        let url = spawn_server(|path| {
+            if path.contains("api/tags") {
+                (200, "<html>proxy</html>".to_string())
+            } else {
+                (200, r#"{"data":[{"id":"phi"}]}"#.to_string())
+            }
+        })
+        .await;
+        let b = OllamaBackend::new(url, "m");
+        let models = b.list_models().await.unwrap();
+        assert_eq!(models, vec!["phi".to_string()]);
     }
 
     #[tokio::test]
