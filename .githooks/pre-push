@@ -160,7 +160,7 @@ gate() {
   fi
 
   echo "==> clippy (-D warnings)"
-  RUSTFLAGS="-D warnings" cargo clippy --tests --locked "${scope[@]}" -- -D warnings
+  cargo clippy --tests --locked "${scope[@]}" -- -D warnings
 
   echo "==> tests (nextest)"
   run_bounded 600 cargo nextest run --locked "${scope[@]}" --no-fail-fast
