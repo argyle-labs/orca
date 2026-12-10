@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { classify, commentLines } from "./comment-lexers.ts";
+import { classify, commentLines, isShellShebang } from "./comment-lexers.ts";
 import {
   DIFF_ARGS,
   check,
@@ -294,4 +294,16 @@ test("check and diff read the baseline and exceptions from the checked rev or in
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("shell shebang is read from the interpreter", () => {
+  assert.equal(isShellShebang("#!/bin/sh\n"), true);
+  assert.equal(isShellShebang("#! /usr/bin/bash -e\n"), true);
+  assert.equal(isShellShebang("#!/usr/bin/env bash\n"), true);
+  assert.equal(isShellShebang("#!/usr/bin/env -S LC_ALL=C zsh -f\n"), true);
+  assert.equal(isShellShebang("#!/usr/bin/env -u HOME dash\n"), true);
+  assert.equal(isShellShebang("#!/usr/bin/env python3 sh\n"), false);
+  assert.equal(isShellShebang("#!/usr/bin/python3 /bin/sh\n"), false);
+  assert.equal(isShellShebang("#!/opt/sh/bin/python3\n"), false);
+  assert.equal(isShellShebang("echo\n#!/bin/sh\n"), false);
 });
