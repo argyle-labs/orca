@@ -16,6 +16,9 @@ cd "$ROOT"
 mapfile -t STAGED < <(git diff --cached --name-only --diff-filter=ACMR)
 [ ${#STAGED[@]} -eq 0 ] && exit 0
 
+node --experimental-strip-types --no-warnings lint/comments.ts diff --staged
+node --experimental-strip-types --no-warnings lint/comments.ts check --staged
+
 has_ext() {
   local pat=$1
   for f in "${STAGED[@]}"; do
