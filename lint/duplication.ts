@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 interface JscpdRules {
-  version: string;
   formats: string[];
   minTokens: number;
   ignore: string[];
@@ -21,7 +20,10 @@ interface Options {
   update: boolean;
 }
 
-const RULES_DIR = join(dirname(fileURLToPath(import.meta.url)), "rules");
+const LINT_DIR = dirname(fileURLToPath(import.meta.url));
+const RULES_DIR = join(LINT_DIR, "rules");
+const JSCPD_BIN = join(LINT_DIR, "node_modules", ".bin", "jscpd");
+const SCANNED_EXTENSIONS = [".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".svelte"];
 
 function parseOptions(argv: string[]): Options {
   const options: Options = {
@@ -39,21 +41,31 @@ function parseOptions(argv: string[]): Options {
   return options;
 }
 
+function installJscpd(): void {
+  if (existsSync(JSCPD_BIN)) return;
+  execFileSync("npm", ["ci", "--prefix", LINT_DIR, "--no-audit", "--no-fund"], { stdio: ["ignore", "ignore", "inherit"] });
+}
+
+function trackedSources(): string[] {
+  return execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 })
+    .split("\0")
+    .filter((path) => SCANNED_EXTENSIONS.some((extension) => path.endsWith(extension)));
+}
+
 function writeBaseline(rules: JscpdRules, baselinePath: string): void {
   execFileSync(
-    "npx",
+    JSCPD_BIN,
     [
-      "--yes",
-      `jscpd@${rules.version}`,
       "--format", rules.formats.join(","),
       "--min-tokens", String(rules.minTokens),
       "--ignore", rules.ignore.join(","),
+      "--no-gitignore",
       "--reporters", "silent",
       "--baseline", baselinePath,
       "--update-baseline",
-      ".",
+      ...trackedSources(),
     ],
-    { stdio: ["ignore", "ignore", "inherit"] },
+    { stdio: ["ignore", "ignore", "inherit"], maxBuffer: 256 * 1024 * 1024 },
   );
 }
 
@@ -66,6 +78,7 @@ function fingerprints(path: string): Map<string, number> {
 function main(): number {
   const options = parseOptions(process.argv.slice(2));
   const rules = JSON.parse(readFileSync(options.rulesPath, "utf8")) as JscpdRules;
+  installJscpd();
 
   if (options.update) {
     mkdirSync(dirname(options.baselinePath), { recursive: true });
@@ -85,7 +98,7 @@ function main(): number {
     const removed = [...baseline].filter(([print, count]) => count > (current.get(print) ?? 0));
     for (const [print] of added) console.error(`duplication: new clone ${print}`);
     for (const [print] of removed) console.error(`duplication: clone ${print} is gone, rerun with --update`);
-    if (added.length > 0) console.error(`duplication: npx jscpd@${rules.version} --baseline ${options.baselinePath} --reporters console . lists them`);
+    if (added.length > 0) console.error(`duplication: ${JSCPD_BIN} --baseline ${options.baselinePath} --reporters console . lists them`);
     if (added.length > 0 || removed.length > 0) return 1;
     console.log(`duplication: ok (${current.size} baselined)`);
     return 0;

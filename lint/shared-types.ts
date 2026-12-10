@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 interface CargoPackage {
   name: string;
@@ -16,8 +17,13 @@ interface Options {
   update: boolean;
 }
 
-const TYPE_DEFINITION = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/gm;
-const SKIPPED_DIRS = new Set(["target", "node_modules", ".git"]);
+const TYPE_DEFINITION = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:struct|enum|union|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)/gm;
+const TEST_MODULE = /#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/g;
+const TEST_DOUBLE = /Fake|Spy|Mock|Stub/;
+const SKIPPED_DIRS = new Set(["target", "node_modules", ".git", "tests", "benches"]);
+const TEST_FILE = /(^|_)tests?\.rs$|^tests?_/;
+const ORCA_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const ORCA_OWNER_PREFIX = "orca:";
 
 function parseOptions(argv: string[]): Options {
   const options: Options = { baselinePath: ".config/lint/shared-types.baseline", update: false };
@@ -30,8 +36,8 @@ function parseOptions(argv: string[]): Options {
   return options;
 }
 
-function readPackages(): CargoPackage[] {
-  const stdout = execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], {
+function readPackages(manifestPath: string): CargoPackage[] {
+  const stdout = execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps", "--manifest-path", manifestPath], {
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   });
@@ -45,24 +51,49 @@ function rustFiles(dir: string, ownedByOther: Set<string>): string[] {
       if (SKIPPED_DIRS.has(entry.name) || ownedByOther.has(path)) return [];
       return rustFiles(path, ownedByOther);
     }
-    return entry.name.endsWith(".rs") ? [path] : [];
+    return entry.name.endsWith(".rs") && !TEST_FILE.test(entry.name) ? [path] : [];
   });
 }
 
-function definitionsByName(packages: CargoPackage[]): Map<string, Set<string>> {
+function withoutTestModules(source: string): string {
+  let result = "";
+  let cursor = 0;
+  for (const match of source.matchAll(TEST_MODULE)) {
+    if (match.index < cursor) continue;
+    let depth = 1;
+    let end = match.index + match[0].length;
+    while (end < source.length && depth > 0) {
+      if (source[end] === "{") depth += 1;
+      else if (source[end] === "}") depth -= 1;
+      end += 1;
+    }
+    result += source.slice(cursor, match.index);
+    cursor = end;
+  }
+  return result + source.slice(cursor);
+}
+
+function collectDefinitions(packages: CargoPackage[], ownerPrefix: string, owners: Map<string, Set<string>>): void {
   const roots = packages.map((pkg) => ({ name: pkg.name, dir: dirname(pkg.manifest_path) }));
   const allDirs = new Set(roots.map((root) => root.dir));
-  const owners = new Map<string, Set<string>>();
   for (const root of roots) {
     const nested = new Set([...allDirs].filter((dir) => dir !== root.dir));
     for (const file of rustFiles(root.dir, nested)) {
-      for (const match of readFileSync(file, "utf8").matchAll(TYPE_DEFINITION)) {
+      for (const match of withoutTestModules(readFileSync(file, "utf8")).matchAll(TYPE_DEFINITION)) {
+        if (TEST_DOUBLE.test(match[1])) continue;
         const crates = owners.get(match[1]) ?? new Set<string>();
-        crates.add(root.name);
+        crates.add(`${ownerPrefix}${root.name}`);
         owners.set(match[1], crates);
       }
     }
   }
+}
+
+function definitionsByName(): Map<string, Set<string>> {
+  const owners = new Map<string, Set<string>>();
+  const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+  collectDefinitions(readPackages(join(repoRoot, "Cargo.toml")), "", owners);
+  if (realpathSync(repoRoot) !== realpathSync(ORCA_ROOT)) collectDefinitions(readPackages(join(ORCA_ROOT, "Cargo.toml")), ORCA_OWNER_PREFIX, owners);
   return owners;
 }
 
@@ -73,8 +104,8 @@ function readBaseline(path: string): Set<string> {
 
 function main(): number {
   const options = parseOptions(process.argv.slice(2));
-  const current = [...definitionsByName(readPackages())]
-    .filter(([, crates]) => crates.size > 1)
+  const current = [...definitionsByName()]
+    .filter(([, crates]) => crates.size > 1 && [...crates].some((owner) => !owner.startsWith(ORCA_OWNER_PREFIX)))
     .map(([name, crates]) => `${name}: ${[...crates].sort().join(" ")}`)
     .sort();
 
