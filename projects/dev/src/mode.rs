@@ -759,11 +759,25 @@ pub fn cmd_dev_overlay_status() -> Result<DevOverlayStatus> {
 pub fn dev_overlay_exec_env() -> Result<Vec<(String, String)>> {
     let overlay =
         read_overlay()?.context("no dev overlay running — run `orca dev enable` first")?;
-    let checkout_bin = overlay.checkout.join("target").join("debug");
-    let path = std::env::join_paths(std::iter::once(checkout_bin).chain(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    )))
-    .context("join PATH with the checkout's target/debug")?;
+    let target_dir = checkout_target_dir(&overlay.checkout)?;
+    overlay_exec_env(&overlay, &target_dir, std::env::var_os("PATH"))
+}
+
+fn overlay_exec_env(
+    overlay: &DevOverlay,
+    target_dir: &Path,
+    inherited_path: Option<std::ffi::OsString>,
+) -> Result<Vec<(String, String)>> {
+    let checkout_bin = target_dir.join("debug");
+    anyhow::ensure!(
+        checkout_bin.join("orca").is_file(),
+        "no orca binary in {} — build the checkout first",
+        checkout_bin.display()
+    );
+    let inherited = inherited_path.unwrap_or_default();
+    let rest = std::env::split_paths(&inherited).filter(|p| *p != checkout_bin);
+    let path = std::env::join_paths(std::iter::once(checkout_bin.clone()).chain(rest))
+        .context("join PATH with the checkout's build dir")?;
     Ok(vec![
         ("PATH".into(), path.to_string_lossy().into()),
         (
@@ -774,6 +788,30 @@ pub fn dev_overlay_exec_env() -> Result<Vec<(String, String)>> {
         ("ORCA_HTTPS_PORT".into(), overlay.https_port.to_string()),
         ("ORCA_MESH_PORT".into(), overlay.mesh_port.to_string()),
     ])
+}
+
+/// The target dir `cargo run` in `checkout` builds into, honoring
+/// `CARGO_TARGET_DIR` and `build.target-dir` exactly as the overlay build does.
+fn checkout_target_dir(checkout: &Path) -> Result<PathBuf> {
+    #[derive(Deserialize)]
+    struct Metadata {
+        target_directory: PathBuf,
+    }
+    let cargo_bin =
+        resolve_cargo_bin().context("locate cargo to resolve the checkout's target dir")?;
+    let out = Command::new(cargo_bin)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(checkout)
+        .output()
+        .context("run cargo metadata")?;
+    anyhow::ensure!(
+        out.status.success(),
+        "cargo metadata in {} failed: {}",
+        checkout.display(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    let meta: Metadata = serde_json::from_slice(&out.stdout).context("parse cargo metadata")?;
+    Ok(meta.target_directory)
 }
 
 #[cfg(test)]
@@ -1563,12 +1601,8 @@ mod tests {
         assert!(err.to_string().contains("no dev overlay running"));
     }
 
-    #[test]
-    fn dev_overlay_exec_env_projects_home_and_ports() {
-        let env = EnvGuard::new();
-        let home = tempfile::tempdir().unwrap();
-        env.set("ORCA_HOME", home.path());
-        write_overlay(&DevOverlay {
+    fn demo_overlay() -> DevOverlay {
+        DevOverlay {
             checkout: PathBuf::from("/src/orca"),
             dev_home: PathBuf::from("/dev/home"),
             http_port: 13000,
@@ -1577,18 +1611,50 @@ mod tests {
             pid: 1,
             pgid: 1,
             started_at: utils::time::now(),
-        })
-        .unwrap();
-        let pairs = dev_overlay_exec_env().unwrap();
+        }
+    }
+
+    fn target_with_orca() -> tempfile::TempDir {
+        let target = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(target.path().join("debug")).unwrap();
+        std::fs::write(target.path().join("debug/orca"), b"").unwrap();
+        target
+    }
+
+    #[test]
+    fn overlay_exec_env_projects_home_and_ports() {
+        let target = target_with_orca();
+        let pairs = overlay_exec_env(&demo_overlay(), target.path(), None).unwrap();
         let map: std::collections::HashMap<_, _> = pairs.into_iter().collect();
         assert_eq!(map["ORCA_HOME"], "/dev/home");
         assert_eq!(map["ORCA_HTTP_PORT"], "13000");
         assert_eq!(map["ORCA_MESH_PORT"], "13002");
-        assert!(
-            map["PATH"].starts_with("/src/orca/target/debug"),
-            "checkout CLI must lead PATH: {}",
-            map["PATH"]
+    }
+
+    #[test]
+    fn overlay_exec_env_leads_path_with_the_checkout_build_once() {
+        let target = target_with_orca();
+        let bin = target.path().join("debug");
+        let inherited = std::env::join_paths([
+            PathBuf::from("/usr/bin"),
+            bin.clone(),
+            PathBuf::from("/bin"),
+        ])
+        .unwrap();
+        let pairs = overlay_exec_env(&demo_overlay(), target.path(), Some(inherited)).unwrap();
+        let map: std::collections::HashMap<_, _> = pairs.into_iter().collect();
+        let path: Vec<PathBuf> = std::env::split_paths(&map["PATH"]).collect();
+        assert_eq!(
+            path,
+            [bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
         );
+    }
+
+    #[test]
+    fn overlay_exec_env_errors_without_a_built_orca() {
+        let target = tempfile::tempdir().unwrap();
+        let err = overlay_exec_env(&demo_overlay(), target.path(), None).unwrap_err();
+        assert!(err.to_string().contains("no orca binary"), "{err}");
     }
 
     #[test]
