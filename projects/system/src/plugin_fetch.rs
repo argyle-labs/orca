@@ -42,6 +42,8 @@ struct Release {
     #[serde(default)]
     prerelease: bool,
     #[serde(default)]
+    draft: bool,
+    #[serde(default)]
     assets: Vec<Asset>,
 }
 
@@ -338,26 +340,56 @@ async fn resolve_release(
                 .context("parse release json")?)
         }
         None => {
-            let list: Vec<Release> = get(format!("{api}/releases?per_page=30"))
+            let mut list: Vec<Release> = Vec::new();
+            let mut complete = false;
+            for page in 1..=MAX_RELEASE_PAGES {
+                let batch: Vec<Release> = get(format!(
+                    "{api}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
+                ))
                 .send()
                 .await
                 .with_context(|| format!("list releases from {api}"))?
                 .json()
                 .context("parse releases json")?;
-            pick_release(list, allow_prerelease)
-                .with_context(|| format!("no releases published for {name} — nothing to resolve"))
+                complete = batch.len() < RELEASES_PER_PAGE;
+                list.extend(batch);
+                if complete || allow_prerelease || list.iter().any(is_published_stable) {
+                    break;
+                }
+            }
+            let listed = list.len();
+            pick_release(list, allow_prerelease, complete).with_context(|| {
+                if listed == 0 {
+                    format!("no releases published for {name} — nothing to resolve")
+                } else {
+                    format!("no stable release of {name} among its newest {listed} releases")
+                }
+            })
         }
     }
 }
 
-/// The newest release in `list` (newest first) for the channel. A stable pick
-/// falls back to the newest prerelease when nothing stable is published: a
-/// plugin with any published version is installable (#648).
-fn pick_release(list: Vec<Release>, allow_prerelease: bool) -> Option<Release> {
-    if allow_prerelease || list.iter().all(|r| r.prerelease) {
-        return list.into_iter().next();
+const RELEASES_PER_PAGE: usize = 100;
+const MAX_RELEASE_PAGES: usize = 5;
+
+fn is_published_stable(r: &Release) -> bool {
+    !r.draft && !r.prerelease
+}
+
+/// The newest published release in `list` (newest first) for the channel.
+/// Drafts are never picked. When `list` is the complete history and holds no
+/// stable release, a stable pick takes the newest prerelease: a plugin with
+/// any published version is installable (#648).
+fn pick_release(list: Vec<Release>, allow_prerelease: bool, complete: bool) -> Option<Release> {
+    let published: Vec<Release> = list.into_iter().filter(|r| !r.draft).collect();
+    if allow_prerelease {
+        return published.into_iter().next();
     }
-    list.into_iter().find(|r| !r.prerelease)
+    let only_prereleases = published.iter().all(|r| r.prerelease);
+    if complete && only_prereleases {
+        return published.into_iter().next();
+    }
+    published.into_iter().find(is_published_stable)
 }
 
 /// Resolve + download the plugin release asset matching this daemon's target.
@@ -643,34 +675,56 @@ async fn fetch_file_from(
 mod tests {
     use super::*;
 
-    fn releases(tags: &[(&str, bool)]) -> Vec<Release> {
-        tags.iter()
-            .map(|(tag, prerelease)| Release {
-                tag_name: tag.to_string(),
-                prerelease: *prerelease,
-                assets: Vec::new(),
-            })
-            .collect()
+    fn release(tag: &str, prerelease: bool, draft: bool) -> Release {
+        Release {
+            tag_name: tag.to_string(),
+            prerelease,
+            draft,
+            assets: Vec::new(),
+        }
     }
 
-    fn picked(tags: &[(&str, bool)], allow_prerelease: bool) -> Option<String> {
-        pick_release(releases(tags), allow_prerelease).map(|r| r.tag_name)
+    fn picked(list: Vec<Release>, allow_prerelease: bool, complete: bool) -> Option<String> {
+        pick_release(list, allow_prerelease, complete).map(|r| r.tag_name)
     }
 
     #[test]
     fn a_beta_host_picks_the_newest_rc_and_a_stable_host_the_newest_stable() {
-        let list = [("v0.3.0-rc.2", true), ("v0.2.1", false), ("v0.2.0", false)];
-        assert_eq!(picked(&list, true).as_deref(), Some("v0.3.0-rc.2"));
-        assert_eq!(picked(&list, false).as_deref(), Some("v0.2.1"));
+        let list = || {
+            vec![
+                release("v0.3.0-rc.2", true, false),
+                release("v0.2.1", false, false),
+                release("v0.2.0", false, false),
+            ]
+        };
+        assert_eq!(picked(list(), true, true).as_deref(), Some("v0.3.0-rc.2"));
+        assert_eq!(picked(list(), false, true).as_deref(), Some("v0.2.1"));
     }
 
     #[test]
-    fn a_stable_host_takes_a_prerelease_when_nothing_stable_is_published() {
-        assert_eq!(
-            picked(&[("v0.1.0-rc.1", true)], false).as_deref(),
-            Some("v0.1.0-rc.1")
-        );
-        assert_eq!(picked(&[], false), None);
+    fn drafts_are_never_picked() {
+        let list = || {
+            vec![
+                release("v0.4.0", false, true),
+                release("v0.4.0-rc.1", true, true),
+                release("v0.3.0", false, false),
+            ]
+        };
+        assert_eq!(picked(list(), false, true).as_deref(), Some("v0.3.0"));
+        assert_eq!(picked(list(), true, true).as_deref(), Some("v0.3.0"));
+    }
+
+    #[test]
+    fn a_stable_host_takes_a_prerelease_only_when_the_history_has_no_stable() {
+        let rcs = || {
+            vec![
+                release("v0.1.0-rc.2", true, false),
+                release("v0.1.0-rc.1", true, false),
+            ]
+        };
+        assert_eq!(picked(rcs(), false, true).as_deref(), Some("v0.1.0-rc.2"));
+        assert_eq!(picked(rcs(), false, false), None);
+        assert_eq!(picked(Vec::new(), false, true), None);
     }
 
     #[test]
