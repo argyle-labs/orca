@@ -18,8 +18,13 @@ check() {
 }
 
 rust_checks() {
-  local flags
-  mapfile -t flags < <(node_ts "$ORCA_ROOT/lint/clippy-flags.ts" "$ORCA_ROOT/Cargo.toml")
+  local output flag flags=()
+  if ! output="$(node_ts "$ORCA_ROOT/lint/clippy-flags.ts" "$ORCA_ROOT/Cargo.toml" "$REPO_ROOT/Cargo.toml")" || [ -z "$output" ]; then
+    echo "orca-lint: could not derive clippy flags from orca's [workspace.lints]" >&2
+    failed+=(clippy-flags)
+    return
+  fi
+  while IFS= read -r flag; do flags+=("$flag"); done <<<"$output"
   check rustfmt cargo fmt --all -- --check
   check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}"
   check cargo-deny cargo deny --manifest-path "$REPO_ROOT/Cargo.toml" check --config "$ORCA_ROOT/deny.toml"
@@ -27,12 +32,35 @@ rust_checks() {
   check shared-types node_ts "$ORCA_ROOT/lint/shared-types.ts"
 }
 
+shellcheck_flags() {
+  local key value
+  while IFS='=' read -r key value; do
+    case "$key" in
+      external-sources) [ "$value" = true ] && echo "--external-sources" ;;
+      source-path) echo "--source-path=$value" ;;
+      enable) echo "--enable=$value" ;;
+      disable) echo "--exclude=$value" ;;
+      shell) echo "--shell=$value" ;;
+      severity) echo "--severity=$value" ;;
+      '') ;;
+      *)
+        echo "orca-lint: unsupported .shellcheckrc key: $key" >&2
+        return 1
+        ;;
+    esac
+  done <"$ORCA_ROOT/.shellcheckrc"
+}
+
 shell_checks() {
-  local scripts rc_flags
-  mapfile -t scripts < <(git ls-files '*.sh')
+  local output line scripts=() rc_flags=()
+  while IFS= read -r -d '' line; do scripts+=("$line"); done < <(git ls-files -z '*.sh')
   [ "${#scripts[@]}" -gt 0 ] || return 0
-  mapfile -t rc_flags < <(sed -n 's/^\([a-z-]*\)=\(.*\)$/--\1=\2/p' "$ORCA_ROOT/.shellcheckrc")
-  check shellcheck shellcheck "${rc_flags[@]}" "${scripts[@]}"
+  if ! output="$(shellcheck_flags)"; then
+    failed+=(shellcheck-flags)
+    return
+  fi
+  while IFS= read -r line; do [ -n "$line" ] && rc_flags+=("$line"); done <<<"$output"
+  check shellcheck shellcheck ${rc_flags[@]+"${rc_flags[@]}"} "${scripts[@]}"
 }
 
 ui_checks() {
@@ -51,7 +79,7 @@ ui_checks() {
     else
       check "tsc:$dir" npm exec --prefix "$dir" -- tsc --noEmit -p "$dir"
     fi
-  done < <(git ls-files 'package.json' '*/package.json' | grep -E '(^|/)package\.json$')
+  done < <(git ls-files 'package.json' '*/package.json')
 }
 
 [ -f Cargo.toml ] && rust_checks

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 interface LintSetting {
   tool: string;
@@ -8,7 +8,8 @@ interface LintSetting {
 }
 
 const LEVEL_FLAGS: Record<string, string> = { allow: "-A", warn: "-W", deny: "-D", forbid: "-F" };
-const SECTION = /^\[workspace\.lints\.([a-z]+)\]\s*$/;
+const SECTION = /^\[(?:workspace\.)?lints\.([a-z]+)\]\s*$/;
+const STRICTNESS = ["allow", "warn", "deny", "forbid"];
 const PLAIN = /^([A-Za-z0-9_]+)\s*=\s*"([a-z]+)"\s*$/;
 const DETAILED = /^([A-Za-z0-9_]+)\s*=\s*\{(.*)\}\s*$/;
 
@@ -48,9 +49,21 @@ function flagFor(setting: LintSetting): string {
   return `${flag}${name}`;
 }
 
-const manifestPath = process.argv[2];
-if (manifestPath === undefined) throw new Error("usage: clippy-flags.ts <orca Cargo.toml>");
-const flags = workspaceLints(readFileSync(manifestPath, "utf8"))
+function strictest(orca: LintSetting[], repo: LintSetting[]): LintSetting[] {
+  const merged = new Map<string, LintSetting>();
+  for (const setting of [...orca, ...repo]) {
+    const key = `${setting.tool}::${setting.name}`;
+    const current = merged.get(key);
+    if (current === undefined || STRICTNESS.indexOf(setting.level) > STRICTNESS.indexOf(current.level)) merged.set(key, setting);
+  }
+  return [...merged.values()];
+}
+
+const [orcaManifest, repoManifest] = process.argv.slice(2);
+if (orcaManifest === undefined || repoManifest === undefined) throw new Error("usage: clippy-flags.ts <orca Cargo.toml> <repo Cargo.toml>");
+const repoLints = existsSync(repoManifest) ? workspaceLints(readFileSync(repoManifest, "utf8")) : [];
+const flags = strictest(workspaceLints(readFileSync(orcaManifest, "utf8")), repoLints)
   .sort((left, right) => left.priority - right.priority)
   .map(flagFor);
+if (flags.length === 0) throw new Error("no lint settings found in orca's [workspace.lints]");
 console.log(flags.join("\n"));
