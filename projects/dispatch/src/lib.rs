@@ -45,6 +45,7 @@ pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 pub(crate) static UNIT_REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+pub mod action_sink;
 pub mod cli;
 pub mod diagnostics_surface;
 mod erased;
@@ -58,6 +59,7 @@ pub mod unit_surface;
 pub mod ups_surface;
 pub mod vpn_surface;
 
+pub use action_sink::{ActionSink, set_action_sink};
 pub use erased::{ErasedTool, ToolWrapper, dry_run_marked, require_dry_run_marked, value_to_text};
 pub use inventory_slice::ToolRegistration;
 #[cfg(feature = "in-process")]

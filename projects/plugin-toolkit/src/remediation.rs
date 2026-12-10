@@ -2,7 +2,10 @@
 //! intact to every surface: REST JSON body, MCP `structuredContent`, CLI
 //! numbered steps.
 
-pub use contract::{Blocked, ManualStep, ManualSteps, Remediation};
+pub use contract::{
+    Blocked, Completion, CompletionInput, FollowUpCall, ManualStep, ManualSteps, MissingAccess,
+    Remediation, SaveTarget,
+};
 
 /// A tool error saying the capability is unavailable and how to unblock it.
 ///

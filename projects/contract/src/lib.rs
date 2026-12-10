@@ -99,7 +99,10 @@ pub mod json_any;
 pub mod paging;
 /// Structured way out of a blocked state (automatic op or manual steps).
 pub mod remediation;
-pub use remediation::{Blocked, ManualStep, ManualSteps, Remediation};
+pub use remediation::{
+    ACTION_REQUIRED_FIELD, ActionItem, ActionState, Blocked, Completion, CompletionInput,
+    FollowUpCall, ManualStep, ManualSteps, MissingAccess, Remediation, SaveTarget,
+};
 /// Dry-run plan returned by execute-gated tools (see `plan::ExecutionPlan`).
 pub mod plan;
 /// Per-verb risk level.

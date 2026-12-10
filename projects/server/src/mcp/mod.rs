@@ -476,12 +476,8 @@ pub async fn handle_jsonrpc(
                 };
                 let ctx_ref: &ToolCtx = ctx_owned.as_ref().unwrap_or(tool_ctx);
                 // MCP wants text — Value::String passes through, structs pretty-print.
-                let result = dispatch::dispatch_text(name, clean_args, ctx_ref).await;
-                match result {
-                    Ok(text) => reply(
-                        id,
-                        json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-                    ),
+                match dispatch::dispatch(name, clean_args, ctx_ref).await {
+                    Ok(value) => reply(id, tool_ok_result(value)),
                     Err(e) => reply(id, tool_error_result(&e)),
                 }
             } else if in_daemon {
@@ -715,6 +711,21 @@ async fn call_core_tool_via_daemon(name: &str, args: &Value) -> Result<Option<Va
 fn structured_daemon_error(payload: &Value) -> Option<contract::OrcaError> {
     payload.get("remediation")?;
     serde_json::from_value(payload.clone()).ok()
+}
+
+/// The `tools/call` result for a successful tool. Follow-up steps under
+/// `actionRequired` also ride as `structuredContent` so agents relay them intact.
+fn tool_ok_result(value: Value) -> Value {
+    let text = dispatch::value_to_text(&value);
+    if value.get(contract::ACTION_REQUIRED_FIELD).is_some() {
+        json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": false,
+            "structuredContent": value,
+        })
+    } else {
+        json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+    }
 }
 
 /// The `tools/call` result for a failed tool. A classified error with a

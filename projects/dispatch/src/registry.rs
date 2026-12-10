@@ -563,7 +563,20 @@ pub fn tool_manifest_json() -> String {
 /// Dispatch a `tools/call` by name, returning a structured JSON value.
 /// Returns `Err` for unknown tool names.
 pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
-    crate::erased::dry_run_requested(&args)?;
+    if crate::erased::dry_run_requested(&args)? {
+        return dispatch_inner(name, args, ctx).await;
+    }
+    match crate::action_sink::sink() {
+        Some(sink) => {
+            let result = dispatch_inner(name, args, ctx).await;
+            let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
+            crate::action_sink::record(sink, name, caller.as_ref(), result)
+        }
+        None => dispatch_inner(name, args, ctx).await,
+    }
+}
+
+async fn dispatch_inner(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
     #[cfg(feature = "in-process")]
     if ctx.verified_caller().is_some() {
         let Some(key) = CORE_VERB_KEY.get() else {

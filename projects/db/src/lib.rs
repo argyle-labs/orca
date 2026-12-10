@@ -8,6 +8,7 @@
 //! the bottom of this file, and a migration entry in `MIGRATIONS` if the table was added
 //! to an already-deployed database.
 
+pub mod action_items;
 pub mod approvals;
 pub mod cache;
 pub mod config_store;
