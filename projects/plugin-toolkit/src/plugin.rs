@@ -856,8 +856,22 @@ mod tests {
     }
 
     #[cfg(feature = "containers")]
+    #[derive(Default)]
     struct DemoRuntime {
-        prunes: bool,
+        build_cache_prune: bool,
+        dangling_image_prune: bool,
+        wedge_recover: bool,
+    }
+
+    #[cfg(feature = "containers")]
+    #[crate::orca_async]
+    impl crate::containers::WedgeRecoverer for DemoRuntime {
+        async fn attempt_unwedge(
+            &self,
+            _container: &crate::containers::Container,
+        ) -> std::result::Result<(), crate::containers::AdapterError> {
+            Ok(())
+        }
     }
 
     #[cfg(feature = "containers")]
@@ -906,33 +920,59 @@ mod tests {
             Ok(String::new())
         }
         fn supports_build_cache_prune(&self) -> bool {
-            self.prunes
+            self.build_cache_prune
         }
         fn supports_dangling_image_prune(&self) -> bool {
-            self.prunes
+            self.dangling_image_prune
+        }
+        fn wedge_recoverer(&self) -> Option<&dyn crate::containers::WedgeRecoverer> {
+            self.wedge_recover.then_some(self as _)
         }
     }
 
     #[cfg(feature = "containers")]
-    fn runtime_capabilities(prunes: bool) -> Vec<String> {
+    fn runtime_capabilities(runtime: DemoRuntime) -> Vec<String> {
         let spec = Plugin::named("docker")
-            .container_runtime(DemoRuntime { prunes })
+            .container_runtime(runtime)
             .into_spec();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        assert_eq!(defs.len(), 1);
         defs.into_iter().next().unwrap().capabilities
     }
 
     #[cfg(feature = "containers")]
     #[test]
-    fn container_runtime_declares_the_prunes_its_adapter_supports() {
+    fn container_runtime_declares_every_capability_its_adapter_supports() {
+        use crate::containers::{
+            CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER,
+        };
         assert_eq!(
-            runtime_capabilities(true),
+            runtime_capabilities(DemoRuntime {
+                build_cache_prune: true,
+                dangling_image_prune: true,
+                wedge_recover: true,
+            }),
             [
-                crate::containers::CAP_BUILD_CACHE_PRUNE,
-                crate::containers::CAP_DANGLING_IMAGE_PRUNE,
+                CAP_BUILD_CACHE_PRUNE,
+                CAP_DANGLING_IMAGE_PRUNE,
+                CAP_WEDGE_RECOVER
             ]
         );
-        assert!(runtime_capabilities(false).is_empty());
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                build_cache_prune: true,
+                ..Default::default()
+            }),
+            [CAP_BUILD_CACHE_PRUNE]
+        );
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                dangling_image_prune: true,
+                ..Default::default()
+            }),
+            [CAP_DANGLING_IMAGE_PRUNE]
+        );
+        assert!(runtime_capabilities(DemoRuntime::default()).is_empty());
     }
 
     #[test]
