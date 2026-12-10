@@ -30,6 +30,69 @@ pub struct ManualStep {
     /// How to confirm the step took effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<String>,
+    /// Where `command` runs (e.g. "any Proxmox cluster node").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The account `command` runs as (e.g. "root").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as: Option<String>,
+}
+
+/// The access the blocked call lacked.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum MissingAccess {
+    Permission {
+        principal: String,
+        privilege: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+    },
+    /// A setting only the superuser may apply, whatever the grants.
+    RootOnly { setting: String, superuser: String },
+}
+
+/// Where a value passed back on completion is kept.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SaveTarget {
+    Secret { name: String },
+    Setting { key: String },
+}
+
+/// A value the operator passes back when the steps are done.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletionInput {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_to: Option<SaveTarget>,
+    /// The retry argument this value fills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct FollowUpCall {
+    pub tool: String,
+    pub args: JsonAny,
+}
+
+/// What finishes the action: values to pass back, a read that proves the steps
+/// took effect, and the call orca retries once they have.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Completion {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<CompletionInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<FollowUpCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<FollowUpCall>,
 }
 
 /// Ordered operator steps that unblock a capability orca cannot apply itself.
@@ -44,6 +107,13 @@ pub struct ManualSteps {
     pub unblocks: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_access: Option<Box<MissingAccess>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<Box<Completion>>,
+    /// The pending action item orca keeps for these steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
 }
 
 impl ManualSteps {
@@ -53,6 +123,9 @@ impl ManualSteps {
             steps: Vec::new(),
             unblocks: None,
             warning: None,
+            missing_access: None,
+            completion: None,
+            action_id: None,
         }
     }
 
@@ -64,6 +137,8 @@ impl ManualSteps {
             command: None,
             file: None,
             verify: None,
+            host: None,
+            run_as: None,
         });
         self
     }
@@ -83,6 +158,24 @@ impl ManualSteps {
     /// Panics if no step was added yet.
     pub fn verify(mut self, verify: impl Into<String>) -> Self {
         self.last().verify = Some(verify.into());
+        self
+    }
+
+    /// Panics if no step was added yet.
+    pub fn on(mut self, host: impl Into<String>, run_as: impl Into<String>) -> Self {
+        let step = self.last();
+        step.host = Some(host.into());
+        step.run_as = Some(run_as.into());
+        self
+    }
+
+    pub fn missing_access(mut self, access: MissingAccess) -> Self {
+        self.missing_access = Some(Box::new(access));
+        self
+    }
+
+    pub fn completion(mut self, completion: Completion) -> Self {
+        self.completion = Some(Box::new(completion));
         self
     }
 
@@ -134,6 +227,18 @@ impl fmt::Display for Remediation {
             }
             Self::Manual(m) => {
                 writeln!(f, "Manual steps required: {}", m.reason)?;
+                match m.missing_access.as_deref() {
+                    Some(MissingAccess::Permission {
+                        principal,
+                        privilege,
+                        path,
+                        ..
+                    }) => writeln!(f, "Missing: {principal} lacks {privilege} on {path}")?,
+                    Some(MissingAccess::RootOnly { setting, superuser }) => {
+                        writeln!(f, "Missing: only {superuser} can set {setting}")?
+                    }
+                    None => {}
+                }
                 if let Some(w) = &m.warning {
                     writeln!(f, "Warning: {w}")?;
                 }
@@ -146,9 +251,29 @@ impl fmt::Display for Remediation {
                     if let Some(cmd) = &s.command {
                         writeln!(f, "     run:     {cmd}")?;
                     }
+                    if let Some(host) = &s.host {
+                        writeln!(f, "     on:      {host}")?;
+                    }
+                    if let Some(user) = &s.run_as {
+                        writeln!(f, "     as:      {user}")?;
+                    }
                     if let Some(v) = &s.verify {
                         writeln!(f, "     verify:  {v}")?;
                     }
+                }
+                if let Some(c) = &m.completion {
+                    for input in &c.inputs {
+                        writeln!(f, "Pass back: {} ({})", input.label, input.name)?;
+                    }
+                    if let Some(r) = &c.retry {
+                        writeln!(f, "When done, orca retries `{}`", r.tool)?;
+                    }
+                }
+                if let Some(id) = &m.action_id {
+                    writeln!(
+                        f,
+                        "Pending action {id}: `orca action complete --id {id}` when done"
+                    )?;
                 }
                 if let Some(u) = &m.unblocks {
                     write!(f, "This unblocks: {u}")?;
@@ -157,6 +282,66 @@ impl fmt::Display for Remediation {
             }
         }
     }
+}
+
+/// Output field a successful call uses to carry follow-up [`Remediation`]
+/// (e.g. a create that left out a root-only setting).
+pub const ACTION_REQUIRED_FIELD: &str = "actionRequired";
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionState {
+    Pending,
+    /// Claimed by one `action.complete` while its check and retry run.
+    Running,
+    Completed,
+    Dismissed,
+}
+
+impl ActionState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "pending" => Some(Self::Pending),
+            "running" => Some(Self::Running),
+            "completed" => Some(Self::Completed),
+            "dismissed" => Some(Self::Dismissed),
+            _ => None,
+        }
+    }
+}
+
+/// A persisted [`ManualSteps`] the operator still has to carry out.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionItem {
+    pub id: String,
+    /// Same blocked call, same steps: the item is raised once.
+    pub dedup_key: String,
+    /// The tool whose call was blocked.
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    pub detail: String,
+    pub steps: ManualSteps,
+    /// Who made the blocked call; the retry runs only within their role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub state: ActionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// Success-path answer for a status/availability query whose capability is
@@ -279,5 +464,45 @@ mod tests {
         assert!(text.contains("  2. Restart\n"));
         assert!(text.contains("     run:     /etc/rc.d/rc.libvirt restart\n"));
         assert!(text.ends_with("This unblocks: vm.list"));
+    }
+
+    #[test]
+    fn access_gap_round_trips_and_renders_host_user_and_retry() {
+        let m = ManualSteps::new("token lacks SDN.Use")
+            .missing_access(MissingAccess::Permission {
+                principal: "orca@pve!orca".into(),
+                privilege: "SDN.Use".into(),
+                path: "/sdn/zones/localnetwork/vmbr0".into(),
+                role: Some("PVESDNUser".into()),
+            })
+            .step("Grant", "grant to the token")
+            .command("sudo /usr/sbin/pveum acl modify /sdn/zones/localnetwork/vmbr0 --tokens 'orca@pve!orca' --roles PVESDNUser")
+            .on("a cluster node", "a sudoer")
+            .completion(Completion {
+                inputs: vec![],
+                check: None,
+                retry: Some(FollowUpCall {
+                    tool: "proxmox.post_create_vm_nodes_node_lxc".into(),
+                    args: serde_json::json!({"node": "thor"}).into(),
+                }),
+            });
+        let v = serde_json::to_value(Remediation::from(m.clone())).unwrap();
+        assert_eq!(v["missingAccess"]["type"], "permission");
+        assert_eq!(v["steps"][0]["runAs"], "a sudoer");
+        assert_eq!(
+            v["completion"]["retry"]["tool"],
+            "proxmox.post_create_vm_nodes_node_lxc"
+        );
+        let Remediation::Manual(back) = serde_json::from_value(v).unwrap() else {
+            panic!("expected manual")
+        };
+        assert_eq!(back, m);
+        let text = Remediation::from(m).to_string();
+        assert!(
+            text.contains("Missing: orca@pve!orca lacks SDN.Use on /sdn/zones/localnetwork/vmbr0")
+        );
+        assert!(text.contains("     on:      a cluster node\n"));
+        assert!(text.contains("     as:      a sudoer\n"));
+        assert!(text.contains("When done, orca retries `proxmox.post_create_vm_nodes_node_lxc`"));
     }
 }

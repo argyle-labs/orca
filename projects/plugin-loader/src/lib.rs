@@ -32,6 +32,7 @@ pub mod privileged;
 pub mod supervisor;
 mod tls_policy;
 pub mod tool_call;
+pub mod upstream_remediation;
 mod ws;
 
 use std::collections::HashMap;
@@ -1873,7 +1874,25 @@ async fn execute_surface(
     ctx: &ToolCtx,
 ) -> Result<sj::Value> {
     let invocation = spec::surfaces::Invocation::from_ctx(ctx)?;
-    match spec::surfaces::execute(software, name, args, &invocation).await? {
+    let err = match spec::surfaces::execute(software, name, args.clone(), &invocation).await {
+        Ok(outcome) => return surface_value(outcome),
+        Err(e) => e,
+    };
+    let Some(up) = err.downcast_ref::<spec::surfaces::UpstreamError>() else {
+        return Err(err);
+    };
+    let Some(action) = upstream_remediation::lookup(software, up, &args, ctx).await else {
+        return Err(err);
+    };
+    if let Some(rerun) = upstream_remediation::rerun_args(&args, &action) {
+        let outcome = spec::surfaces::execute(software, name, rerun, &invocation).await?;
+        return upstream_remediation::follow_up(name, surface_value(outcome)?, action.steps);
+    }
+    Err(upstream_remediation::blocked(action, name, &args))
+}
+
+fn surface_value(outcome: spec::surfaces::Outcome) -> Result<sj::Value> {
+    match outcome {
         spec::surfaces::Outcome::Response(value) => Ok(value),
         spec::surfaces::Outcome::Plan(plan) => Ok(sj::to_value(plan)?),
     }

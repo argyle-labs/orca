@@ -296,6 +296,16 @@ pub fn deregister(plugin: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `tool` is an op of any registered api surface: its output is the
+/// upstream's reply passed through.
+pub fn is_surface_tool(tool: &str) -> bool {
+    SURFACES.read().is_ok_and(|reg| {
+        reg.values()
+            .flat_map(|s| s.values())
+            .any(|s| s.ops.iter().any(|o| o.tool == tool))
+    })
+}
+
 fn lookup(plugin: &str, tool: &str) -> Result<(Arc<ApiSurface>, usize)> {
     lookup_in(plugin, None, tool)
 }

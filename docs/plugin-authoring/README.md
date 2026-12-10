@@ -32,11 +32,14 @@ how to *write* one.
 5. [Backend plugins](backends.md) — secrets / service / storage / backup.
 6. [Toolkit capabilities](toolkit-capabilities.md) — the capabilities orca
    exposes and the tools/macros the toolkit gives a plugin author.
+7. [Access gaps and action items](action-required.md) — answering an access
+   refusal with the operator's exact steps, root-only actions, bootstrap
+   privileges and the access-coverage check.
 
 ## Manifest plugins & shared surfaces
 
-7. [Manifest plugins](manifest-plugins.md) — `orca-plugin.toml`, MCP servers.
-8. [Agents & plugin data](agents-and-data.md) — contributing agents and storing
+8. [Manifest plugins](manifest-plugins.md) — `orca-plugin.toml`, MCP servers.
+9. [Agents & plugin data](agents-and-data.md) — contributing agents and storing
    per-plugin data.
 
 ## Keeping this doc honest

@@ -84,6 +84,7 @@ model.
 | `backup` | list, detail, run | service backup jobs |
 | `storage` | list, detail, exports | NFS / SMB client mounts (`storage mount` + `storage share` sub-nouns own mount/share CRUD) |
 | `notify` | list, create, update | notification endpoint config |
+| `action` | list, complete, dismiss | pending operator actions: the steps a blocked call needs, retried on `complete` ([plugin rules](plugin-authoring/action-required.md)) |
 
 ### Extend
 | Noun | Verbs | What |

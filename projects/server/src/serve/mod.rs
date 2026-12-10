@@ -979,6 +979,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Install the cdylib-plugin fallback into `dispatch` so loaded plugin tools
     // share the one REST/MCP/CLI dispatch entrypoint without dispatch having to
     // depend on plugin-loader (which would be a cycle). The host owns the wiring.
+    system::action_items::install_sink();
     dispatch::set_dynamic_dispatch(
         Box::new(plugin_loader::invoke_plugin),
         Box::new(|| {

@@ -12,6 +12,7 @@
 //!
 //! Modules will be filled in by subsequent slices.
 
+pub mod action_items;
 pub mod autofs;
 pub mod backup;
 pub mod capability;
