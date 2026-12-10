@@ -13,14 +13,14 @@ path = "src/lib.rs"
 # daemon, so its CRUD needs the in-process pooled-connection fallback (no
 # capability sink / host FFI channel in-core). Plugins never enable this.
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
-dispatch   = { workspace = true, default-features = true }
+dispatch = { workspace = true, default-features = true }
 plugin-loader = { workspace = true }
-contract  = { workspace = true }
-derive     = { workspace = true }
-inventory  = { workspace = true }
-schemars       = { workspace = true }
-serde          = { workspace = true }
-serde_json     = { workspace = true }
+contract = { workspace = true }
+derive = { workspace = true }
+inventory = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 utils = { workspace = true, default-features = true }
 wol = { workspace = true }
@@ -55,14 +55,14 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-clap         = { workspace = true }
+clap = { workspace = true }
 sysinfo = { workspace = true }
 if-addrs = { workspace = true }
 sha2 = { workspace = true }
 minisign-verify = { workspace = true }
 md-5 = { workspace = true }
-colored      = { workspace = true }
-regex        = { workspace = true }
+colored = { workspace = true }
+regex = { workspace = true }
 glob = { workspace = true }
 
 # `orca logs` TUI. ratatui/crossterm are already workspace deps (the
@@ -103,3 +103,6 @@ libc = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["md-5"]

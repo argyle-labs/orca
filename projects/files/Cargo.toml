@@ -11,40 +11,40 @@ path = "src/lib.rs"
 [dependencies]
 plugin-toolkit = { workspace = true, features = ["tools"] }
 contract = { workspace = true }
-derive    = { workspace = true }
-db        = { workspace = true, default-features = true }
-utils     = { workspace = true, default-features = true }
+derive = { workspace = true }
+db = { workspace = true, default-features = true }
+utils = { workspace = true, default-features = true }
 
-schemars      = { workspace = true }
-serde         = { workspace = true }
-serde_json    = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 anyhow = { workspace = true }
 # Forced-past-validation writes must leave a trace (#563): an unparseable
 # config written deliberately and one written by accident look identical later.
 tracing = { workspace = true }
 rusqlite = { workspace = true }
-thiserror   = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true }
-clap        = { workspace = true }
+clap = { workspace = true }
 
 # Embedded docs
-rust-embed  = { workspace = true }
+rust-embed = { workspace = true }
 
 # Tree schemas
-utoipa      = { workspace = true }
+utoipa = { workspace = true }
 
 # Markdown stripping
-regex       = { workspace = true }
+regex = { workspace = true }
 
 # fd-relative confinement to registered roots (`confine.rs`)
-libc        = { workspace = true }
+libc = { workspace = true }
 
 # Atomic writes
-tempfile    = { workspace = true }
+tempfile = { workspace = true }
 
 # Filesystem watch
-notify      = { workspace = true }
+notify = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 # Glob ignore patterns
@@ -54,3 +54,6 @@ workspace = true
 
 [dev-dependencies]
 db = { workspace = true, default-features = true, features = ["test-util"] }
+
+[package.metadata.cargo-machete]
+ignored = ["plugin-toolkit"]

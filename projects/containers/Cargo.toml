@@ -11,23 +11,23 @@ path = "src/lib.rs"
 [dependencies]
 macro-runtime = { workspace = true }
 container-runtime = { workspace = true }
-serde       = { workspace = true }
-serde_json  = { workspace = true }
-thiserror   = { workspace = true }
-anyhow      = { workspace = true }
-tokio       = { workspace = true }
-tracing     = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
 # Light core only (`utils::{atomic,time}` — the sole modules this crate uses).
 # `utils`' default feature is `full`, which pulls yaml/toml/xml/git/pki/reqwest.
 # `containers` is a dependency of `plugin-toolkit`, so taking defaults here made
 # every THIN plugin link an XML parser (roxmltree, via `config_format`) plus the
 # http/git stacks — breaking the plugins-stay-thin rule from a transitive default.
-utils       = { workspace = true }
+utils = { workspace = true }
 
 # `#[orca_tool]` machinery.
-contract    = { workspace = true, features = ["in-process"] }
-derive      = { workspace = true }
-schemars    = { workspace = true }
+contract = { workspace = true, features = ["in-process"] }
+derive = { workspace = true }
+schemars = { workspace = true }
 
 # Backend-agnostic notification dispatcher. C3 wires every reconciler
 # event through `Dispatcher` — no ntfy/email/slack-specific code lands in
@@ -43,7 +43,7 @@ notifications = { workspace = true }
 # per inspect vs forking a subprocess per container, and (c) batching /
 # event streaming for C3+ falls out of the same client.
 
-clap        = { workspace = true }
+clap = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }

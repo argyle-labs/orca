@@ -183,7 +183,6 @@ fn clear_cookie_value() -> String {
     )
 }
 
-/// Build the 429 response with `Retry-After` header for throttled signins.
 pub(crate) fn throttled_response(retry_after_secs: u64) -> Response {
     let mut resp = err(StatusCode::TOO_MANY_REQUESTS, "too many signin attempts");
     if let Ok(v) = retry_after_secs.to_string().parse() {

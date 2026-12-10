@@ -161,3 +161,15 @@ jobs:
         run: node --experimental-strip-types --no-warnings lint/duplication.ts
       - name: Shared types
         run: node --experimental-strip-types --no-warnings lint/shared-types.ts
+
+  lint-no-compile:
+    name: lint (no-compile)
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    steps:
+      - name: No-compile lint
+        uses: argyle-labs/.github/.github/actions/job-lint-no-compile@main

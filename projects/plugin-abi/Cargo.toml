@@ -14,8 +14,8 @@ path = "src/lib.rs"
 # input/output schema type. A plugin that needs nothing but the wire types links
 # these two crates and nothing of orca core.
 [dependencies]
-schemars   = { workspace = true }
-serde      = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
 
 [lints]
 workspace = true

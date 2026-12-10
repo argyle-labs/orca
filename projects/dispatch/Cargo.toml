@@ -34,23 +34,22 @@ in-process = ["contract/in-process", "dep:tokio"]
 server = ["dep:axum", "dep:tower"]
 
 [dependencies]
-uuid          = { workspace = true }
+uuid = { workspace = true }
 contract = { workspace = true }
 plugin-abi = { workspace = true }
 utils = { workspace = true }
-verb-shape = { workspace = true }
-anyhow        = { workspace = true }
-axum          = { workspace = true, optional = true }
-futures       = { workspace = true }
-tower         = { workspace = true, optional = true }
-inventory     = { workspace = true }
-schemars      = { workspace = true }
-serde         = { workspace = true }
-serde_json    = { workspace = true }
+anyhow = { workspace = true }
+axum = { workspace = true, optional = true }
+futures = { workspace = true }
+tower = { workspace = true, optional = true }
+inventory = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
-tracing       = { workspace = true }
-tokio         = { workspace = true, optional = true }
-clap          = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, optional = true }
+clap = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }

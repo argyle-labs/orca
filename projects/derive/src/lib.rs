@@ -251,12 +251,6 @@ struct ToolAttr {
     /// canonical case. Default off so secret/config writes don't pay for it.
     /// Meaningless on `local_only` tools (compile-time rejected).
     refresh_runtime: bool,
-    /// Opt-in: `#[orca_tool(..., data_mutation = true)]` marks this tool a
-    /// **data mutation** (a write against an external managed system). Data
-    /// mutations default to `role = "admin"` but become invokable by a
-    /// non-admin identity that holds the `can_mutate` opt-in capability. Set by
-    /// the surface generators on mutating operations; control-plane admin tools
-    /// leave it off so the opt-in can't reach them. Default off.
     data_mutation: Option<bool>,
     /// `#[orca_tool(..., execute_gated = true)]` lets this verb be previewed:
     /// it executes by default, and with `dryRun: true` returns an
@@ -1020,7 +1014,7 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
     };
-    let key_lits: Vec<&String> = ::std::iter::once(&cfg.pk)
+    let key_literals: Vec<&String> = ::std::iter::once(&cfg.pk)
         .chain(cfg.unique.as_ref())
         .collect();
     let peer_delete = if let Some(pred) = &cfg.peer_delete {
@@ -1200,7 +1194,7 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
                     name: #table,
                     export: #ty::__replicate_export,
                     merge: #ty::__replicate_merge,
-                    keys: &[ #( #key_lits ),* ],
+                    keys: &[ #( #key_literals ),* ],
                     peer_delete: #peer_delete,
                 }
             }

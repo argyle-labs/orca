@@ -31,27 +31,27 @@ replication = ["dep:rusqlite", "dep:tracing"]
 
 [dependencies]
 # Workspace crates the macros emit paths into.
-contract    = { workspace = true }
-derive      = { workspace = true }
-dispatch    = { workspace = true }
+contract = { workspace = true }
+derive = { workspace = true }
+dispatch = { workspace = true }
 # Light utils seam — only the tree-shaken core (no contract/tokio/glob) — so
 # generated replication code can stamp the canonical unix-millis lww clock
 # (`now_millis_since_epoch`) instead of hand-rolling `SystemTime`.
-utils       = { workspace = true }
+utils = { workspace = true }
 
 # Ecosystem crates the macros emit paths into.
-anyhow      = { workspace = true }
+anyhow = { workspace = true }
 async-trait = { workspace = true }
-clap        = { workspace = true }
-inventory   = { workspace = true }
-rusqlite    = { workspace = true, optional = true }
-schemars    = { workspace = true }
-serde       = { workspace = true }
-serde_json  = { workspace = true }
-tokio       = { workspace = true, features = ["rt"] }
+clap = { workspace = true }
+inventory = { workspace = true }
+rusqlite = { workspace = true, optional = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
 # Only the replication merge codegen logs (per-row skip on a poison collision);
 # gated with the `replication` feature so thin plugins don't link it.
-tracing     = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 [lints]
 workspace = true
