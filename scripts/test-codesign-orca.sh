@@ -62,8 +62,7 @@ printf '%s\\n' "\${out[@]}" > "$log"
 STUB
 chmod +x "$stub_dir/security"
 
-# shellcheck disable=SC2016
-for value in 'pa"ss' 'b\ack\\slash' 'with space' '100%s' '$HOME $(id)' 'mix "\ $x %d\"'; do
+for value in 'pa"ss' 'b\ack\\slash' 'with space' '100%s' "\$HOME \$(id)" "mix \"\\ \$x %d\\\""; do
   printf 'unlock-keychain -p %s %s\n' "$(secq "$value")" "$(secq "/k/$value")" | PATH="$stub_dir:$PATH" security -i
   expected="$(printf 'unlock-keychain\n-p\n%s\n/k/%s' "$value" "$value")"
   actual="$(cat "$log")"
