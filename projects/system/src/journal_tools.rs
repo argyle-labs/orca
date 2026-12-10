@@ -255,7 +255,7 @@ fn into_output(output: Output, cap: usize) -> anyhow::Result<JournalReadOutput> 
         .iter()
         .any(|needle| stderr.contains(needle));
         if denied {
-            anyhow::bail!(UNREADABLE);
+            return Err(contract::OrcaError::forbidden(UNREADABLE).into());
         }
         anyhow::bail!("journalctl failed (exit {:?})", output.status.code);
     }
@@ -281,8 +281,15 @@ async fn run_journalctl(
         .await
     {
         Ok(Some(output)) => output,
-        Ok(None) => anyhow::bail!("journalctl did not finish within {JOURNALCTL_BUDGET:?}"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => anyhow::bail!(NO_JOURNAL),
+        Ok(None) => {
+            return Err(contract::OrcaError::timeout(format!(
+                "journalctl did not finish within {JOURNALCTL_BUDGET:?}"
+            ))
+            .into());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(contract::OrcaError::unavailable(NO_JOURNAL).into());
+        }
         Err(e) => return Err(e.into()),
     };
     into_output(output, cap)
@@ -303,6 +310,11 @@ async fn system_journal_read(
 mod tests {
     use super::*;
     use plugin_toolkit::process::ExitStatus;
+
+    fn kind_and_message(e: &anyhow::Error) -> Option<(contract::ErrorKind, &str)> {
+        e.downcast_ref::<contract::OrcaError>()
+            .map(|oe| (oe.kind, oe.message.as_str()))
+    }
 
     fn exited(code: i32, stdout: &str, stderr: &str) -> Output {
         Output {
@@ -500,9 +512,11 @@ mod tests {
             ),
             10,
         )
-        .unwrap_err()
-        .to_string();
-        assert_eq!(denied, UNREADABLE);
+        .unwrap_err();
+        assert_eq!(
+            kind_and_message(&denied),
+            Some((contract::ErrorKind::Forbidden, UNREADABLE))
+        );
         let other = into_output(exited(2, "", "Failed to parse /etc/x"), 10)
             .unwrap_err()
             .to_string();
@@ -519,7 +533,10 @@ mod tests {
         let err = run_journalctl("orca-test-no-such-journalctl", Vec::new(), 1)
             .await
             .unwrap_err();
-        assert_eq!(err.to_string(), NO_JOURNAL);
+        assert_eq!(
+            kind_and_message(&err),
+            Some((contract::ErrorKind::Unavailable, NO_JOURNAL))
+        );
     }
 
     #[test]
