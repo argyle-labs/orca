@@ -1,5 +1,3 @@
-//! Boolean environment flags: set and not `""`, `"0"`, or `"false"`.
-
 use std::ffi::OsStr;
 
 pub fn is_set(name: &str) -> bool {

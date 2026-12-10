@@ -403,11 +403,8 @@ fn clear_overlay() {
     }
 }
 
-/// Set by `orca dev enable` on the overlay daemon it spawns.
 const DEV_OVERLAY_ENV: &str = "ORCA_DEV_OVERLAY";
 
-/// True when this process is the isolated dev overlay daemon. It shares the
-/// host with prod, so mDNS is disabled for it (no LAN discovery).
 pub fn is_dev_overlay_instance() -> bool {
     is_dev_overlay(|name| std::env::var_os(name))
 }
