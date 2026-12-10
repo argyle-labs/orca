@@ -403,6 +403,19 @@ fn clear_overlay() {
     }
 }
 
+/// True when this process is the isolated dev overlay daemon: `ORCA_DEV` set
+/// and `ORCA_HOME` is a `dev-instance` dir. It shares the host with prod, so it
+/// must not advertise itself on the LAN.
+pub fn is_dev_overlay_instance() -> bool {
+    let dev_flag = std::env::var("ORCA_DEV")
+        .is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
+    is_overlay_home(dev_flag, contract::config::orca_home().as_deref())
+}
+
+fn is_overlay_home(dev_flag: bool, home: Option<&Path>) -> bool {
+    dev_flag && home.and_then(Path::file_name) == Some(DEV_INSTANCE_SUBDIR.as_ref())
+}
+
 /// Default isolated dev home: `<prod ORCA_HOME>/dev-instance`.
 fn default_dev_home() -> Option<PathBuf> {
     Some(contract::config::orca_home()?.join(DEV_INSTANCE_SUBDIR))
@@ -1789,6 +1802,15 @@ mod tests {
             checkout_bin_dir(target, Some("aarch64-apple-darwin")),
             Path::new("/t/aarch64-apple-darwin/debug")
         );
+    }
+
+    #[test]
+    fn only_a_dev_flagged_dev_instance_home_is_the_overlay() {
+        let overlay = Path::new("/home/u/.orca/dev-instance");
+        assert!(is_overlay_home(true, Some(overlay)));
+        assert!(!is_overlay_home(false, Some(overlay)));
+        assert!(!is_overlay_home(true, Some(Path::new("/home/u/.orca"))));
+        assert!(!is_overlay_home(true, None));
     }
 
     #[test]
