@@ -971,6 +971,15 @@ mod tests {
         assert_eq!(session_count("ws-quiet"), 1);
     }
 
+    /// Poll until the reader has queued past `limit` bytes, i.e. has pushed
+    /// the overflowing message.
+    fn wait_for_overflow(principal: &str, limit: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while budget_used(principal) <= limit && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Receive until the session errors; panics if it never does.
     fn recv_until_error(session: u64, principal: &str) -> String {
         for _ in 0..=MAX_BACKLOG + 1 {
@@ -988,7 +997,7 @@ mod tests {
             size: 1,
         });
         let s = open(&url, "ws-flood-count");
-        std::thread::sleep(Duration::from_secs(1));
+        wait_for_overflow("ws-flood-count", MAX_BACKLOG);
         let err = recv_until_error(s, "ws-flood-count");
         assert!(err.contains("unread"), "got: {err}");
         assert_eq!(session_count("ws-flood-count"), 0);
@@ -1001,7 +1010,7 @@ mod tests {
             size: 200_000,
         });
         let s = open(&url, "ws-flood-bytes");
-        std::thread::sleep(Duration::from_secs(1));
+        wait_for_overflow("ws-flood-bytes", MAX_BACKLOG_BYTES);
         let err = recv_until_error(s, "ws-flood-bytes");
         assert!(err.contains("unread"), "got: {err}");
     }
