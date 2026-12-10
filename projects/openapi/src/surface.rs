@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utils::json_wire::{bool_ish, number_ish, push_query, wire_string};
 
+pub use plugin_abi::ToolRole;
 pub use plugin_proto::API_SURFACE_FORMAT as FORMAT;
 
 const MAX_DEPTH: usize = 128;
@@ -258,12 +259,9 @@ impl ResponseKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    pub role: String,
-    #[serde(default)]
+    pub role: ToolRole,
     pub execute_gated: bool,
-    #[serde(default)]
     pub data_mutation: bool,
-    #[serde(default)]
     pub local_only: bool,
 }
 
@@ -299,9 +297,33 @@ impl ApiOp {
 
 const NON_SECRET_COLUMNS: &[&str] = &["tokenid"];
 
+/// Refuses an op whose `policy.role` is not a [`ToolRole`] a surface may
+/// require, naming the op. A surface op never runs for role `any`.
+fn check_op_roles(doc: &Value) -> Result<()> {
+    let ops = doc
+        .get("ops")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for op in ops {
+        let tool = op.get("tool").and_then(Value::as_str).unwrap_or_default();
+        let Some(role) = op.pointer("/policy/role") else {
+            continue;
+        };
+        match serde_json::from_value::<ToolRole>(role.clone()) {
+            Ok(ToolRole::Any) => bail!("api-surface: op `{tool}` declares role `any`"),
+            Ok(_) => {}
+            Err(_) => bail!("api-surface: op `{tool}` declares unknown role {role}"),
+        }
+    }
+    Ok(())
+}
+
 impl ApiSurface {
     pub fn parse(text: &str) -> Result<Self> {
-        let surface: Self = serde_json::from_str(text).context("api-surface: invalid document")?;
+        let doc: Value = serde_json::from_str(text).context("api-surface: invalid document")?;
+        check_op_roles(&doc)?;
+        let surface: Self = serde_json::from_value(doc).context("api-surface: invalid document")?;
         if surface.format != FORMAT {
             bail!(
                 "api-surface: unsupported format `{}` (want `{FORMAT}`)",
@@ -817,7 +839,7 @@ mod tests {
                             {"name": "full", "in": "query", "schema": {"type": "boolean"}}
                         ],
                         "output": {"schema": {"$ref": "#/components/schemas/VmStatus"}},
-                        "policy": {"role": "user"}
+                        "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
                     },
                     {
                         "tool": "proxmox.list_vms",
@@ -825,7 +847,7 @@ mod tests {
                         "path": "/nodes/{node}/qemu",
                         "params": [{"name": "node", "in": "path"}],
                         "output": {"schema": {"type": "array", "items": {"$ref": "#/$defs/VmStatus"}}},
-                        "policy": {"role": "user"}
+                        "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
                     },
                     {
                         "tool": "proxmox.create_role",
@@ -837,7 +859,7 @@ mod tests {
                         ],
                         "body": {"schema": {"type": "object"}, "content_type": "application/x-www-form-urlencoded"},
                         "output": {"schema": {"type": "object"}},
-                        "policy": {"role": "admin", "execute_gated": true, "data_mutation": true}
+                        "policy": {"role": "admin", "execute_gated": true, "data_mutation": true, "local_only": false}
                     }
                 ]
             })
@@ -885,7 +907,7 @@ mod tests {
     fn parse_reads_policy_and_defaults() {
         let s = proxmox();
         let op = s.find("proxmox.create_role").unwrap();
-        assert_eq!(op.policy.role, "admin");
+        assert_eq!(op.policy.role, ToolRole::Admin);
         assert!(op.policy.execute_gated && op.policy.data_mutation && !op.policy.local_only);
         assert!(!s.find("proxmox.list_vms").unwrap().params[0].required);
         assert!(s.find("missing").is_none());
@@ -921,7 +943,7 @@ mod tests {
                 "format": FORMAT, "surface": "s", "kind": "openapi",
                 "auth": {"scheme": "header", "header": "Authorization", "template": template, "secret": "s.token"},
                 "endpoint": {"columns": columns},
-                "ops": [{"tool": "s.get", "method": "GET", "path": "/x", "policy": {"role": "read"}}]
+                "ops": [{"tool": "s.get", "method": "GET", "path": "/x", "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}}]
             })
             .to_string(),
         )
@@ -1175,14 +1197,14 @@ mod tests {
                         {"name": "body", "in": "body", "required": true}
                     ],
                     "body": {"schema": {"type": "object"}, "param": "body"},
-                    "policy": {"role": "admin"}
+                    "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
                 }, {
                     "tool": "g.render",
                     "method": "POST",
                     "path": "/markdown/raw",
                     "params": [{"name": "body", "in": "body", "required": true}],
                     "body": {"schema": {"type": "string"}, "content_type": "text/plain", "param": "body"},
-                    "policy": {"role": "admin"}
+                    "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
                 }]
             })
             .to_string(),
@@ -1238,7 +1260,7 @@ mod tests {
             one_op(json!({
                 "tool": "s.t", "method": "GET", "path": "/",
                 "params": [{"name": "h", "wire": wire, "in": "header"}],
-                "policy": {"role": "admin"}
+                "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
             }))
         };
         assert!(header("X-Trace").is_ok());
@@ -1260,7 +1282,7 @@ mod tests {
                 .collect();
             one_op(json!({
                 "tool": "s.t", "method": "GET", "path": path,
-                "params": params, "policy": {"role": "admin"}
+                "params": params, "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
             }))
         };
         assert!(path("/a/{x}/{y}", &["y", "x"]).is_ok());
@@ -1275,7 +1297,7 @@ mod tests {
             "tool": "s.t", "method": "POST", "path": "/",
             "params": [{"name": "body", "in": "body"}],
             "body": {"content_type": "application/x-www-form-urlencoded", "param": "body"},
-            "policy": {"role": "admin"}
+            "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
         }))
         .unwrap();
         let op = s.find("s.t").unwrap();
@@ -1307,9 +1329,29 @@ mod tests {
     }
 
     #[test]
+    fn an_op_with_an_unknown_or_any_role_is_refused_naming_the_op() {
+        for (role, expect) in [
+            ("user", "unknown role \"user\""),
+            ("wizard", "unknown role \"wizard\""),
+            ("any", "role `any`"),
+        ] {
+            let err = one_op(json!({
+                "tool": "s.t", "method": "GET", "path": "/",
+                "policy": {"role": role, "execute_gated": false, "data_mutation": false, "local_only": false}
+            }))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains("`s.t`") && err.contains(expect),
+                "{role}: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn writes_and_mutations_are_always_execute_gated() {
         let s = one_op(json!({
-            "tool": "s.t", "method": "DELETE", "path": "/", "policy": {"role": "admin"}
+            "tool": "s.t", "method": "DELETE", "path": "/", "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
         }))
         .unwrap();
         assert!(s.execute_gated(&s.ops[0]));
@@ -1340,7 +1382,7 @@ mod tests {
                         {"name": "id", "in": "body", "required": true},
                         {"name": "disk_id", "wire": "diskId", "in": "body"}
                     ],
-                    "policy": {"role": "user"}
+                    "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
                 }]
             })
             .to_string(),
@@ -1597,7 +1639,7 @@ mod tests {
                     "method": "GET",
                     "path": "/x/{id}",
                     "params": [{"name": "id", "in": "path", "schema": {"$ref": "#/components/schemas/Id"}}],
-                    "policy": {"role": "user"}
+                    "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
                 }]
             })
             .to_string(),

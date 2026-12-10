@@ -4,7 +4,6 @@ use crate::lxc_exec::ORCA_BIN_ENV;
 #[serde(crate = "crate::serde")]
 pub struct LxcPushResult {
     pub ok: bool,
-    #[serde(default)]
     pub error: String,
 }
 
@@ -91,8 +90,7 @@ mod tests {
     }
 
     #[test]
-    fn an_advertised_core_runs_lxc_push_over_the_cap() {
-        crate::capsink::set_core_privileged(&[crate::abi::LXC_PUSH.to_string()]);
+    fn lxc_push_runs_over_the_cap() {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         let seen = sent.clone();
         let out = crate::capsink::with_cap_sink(
@@ -110,7 +108,6 @@ mod tests {
                 ))
             },
         );
-        crate::capsink::set_core_privileged(&[]);
         assert!(out.unwrap().ok);
         let sent = sent.borrow();
         let (cap, json) = sent.split_once(' ').unwrap();

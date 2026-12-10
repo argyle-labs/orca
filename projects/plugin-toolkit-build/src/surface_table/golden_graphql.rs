@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use ::openapi::surface::ApiSurface;
+use ::openapi::surface::{ApiSurface, ToolRole};
 
 use super::golden::existing_tools;
 use super::graphql::{Options, generate};
@@ -30,7 +30,7 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
         .collect();
     for op in &table.ops {
         let mutation = table.is_write(op);
-        if mutation && (op.policy.role != "admin" || !op.policy.execute_gated) {
+        if mutation && (op.policy.role != ToolRole::Admin || !op.policy.execute_gated) {
             problems.push(format!(
                 "{}: mutation is not admin+gated: {:?}",
                 op.tool, op.policy
@@ -43,7 +43,9 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
             } else {
                 "admin"
             };
-            if op.policy.role != role || op.policy.execute_gated != (mutation || !read_shaped) {
+            if op.policy.role.as_str() != role
+                || op.policy.execute_gated != (mutation || !read_shaped)
+            {
                 problems.push(format!("{}: new tool policy {:?}", op.tool, op.policy));
             }
         }

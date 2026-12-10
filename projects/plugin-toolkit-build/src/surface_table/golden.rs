@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use ::openapi::surface::{ApiSurface, ParamIn, Policy};
+use ::openapi::surface::{ApiSurface, ParamIn, Policy, ToolRole};
 use serde_json::{Map, Value};
 
 use super::openapi::{GetLists, Options, build, parse_list};
@@ -135,12 +135,14 @@ pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> 
         .unwrap();
         let verb = kv["verb"].clone();
         let read_shaped = verb_shape::is_read_shaped(&verb);
-        let role = kv
-            .get("role")
-            .cloned()
-            .unwrap_or_else(|| if read_shaped { "any" } else { "admin" }.to_string());
+        let role = match kv.get("role").map(String::as_str) {
+            Some("any") => ToolRole::Read,
+            Some(declared) => serde_json::from_value(serde_json::json!(declared)).unwrap(),
+            None if read_shaped => ToolRole::Read,
+            None => ToolRole::Admin,
+        };
         let policy = Policy {
-            role: if role == "any" { "read".into() } else { role },
+            role,
             execute_gated: kv
                 .get("execute_gated")
                 .map_or(!read_shaped, |v| v == "true"),
@@ -193,7 +195,7 @@ fn diff(raw: &str, flavor: &str, lists: Option<&GetLists>) -> (Vec<String>, BTre
     let mut problems = Vec::new();
     for op in &table.ops {
         let write = op.method != "GET";
-        if write && (op.policy.role != "admin" || !op.policy.execute_gated) {
+        if write && (op.policy.role != ToolRole::Admin || !op.policy.execute_gated) {
             problems.push(format!(
                 "{}: write is not admin+gated: {:?}",
                 op.tool, op.policy
@@ -203,7 +205,7 @@ fn diff(raw: &str, flavor: &str, lists: Option<&GetLists>) -> (Vec<String>, BTre
             let allowed = lists.is_some_and(|l| l.allow.contains(&op.path));
             let gated = write || lists.is_none_or(|l| l.gated.contains(&op.path));
             let role = if allowed { "read" } else { "admin" };
-            if op.policy.role != role || op.policy.execute_gated != gated {
+            if op.policy.role.as_str() != role || op.policy.execute_gated != gated {
                 problems.push(format!("{}: new tool policy {:?}", op.tool, op.policy));
             }
         }

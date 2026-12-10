@@ -31,6 +31,13 @@ if [ "${#shas[@]}" -eq 0 ]; then
   exit 0
 fi
 
+for i in "${!shas[@]}"; do
+  node --experimental-strip-types --no-warnings lint/comments.ts check --rev "${shas[$i]}"
+  if [ -n "${bases[$i]}" ]; then
+    node --experimental-strip-types --no-warnings lint/comments.ts diff --base "${bases[$i]}" --head "${shas[$i]}"
+  fi
+done
+
 GATE_DIR="$ROOT/target/prepush"
 mkdir -p "$GATE_DIR"
 LOCK="$GATE_DIR/lock"

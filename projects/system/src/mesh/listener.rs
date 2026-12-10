@@ -1797,30 +1797,27 @@ mod tests {
             (
                 PLUGIN_ADMIN_TOOL.to_string(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    PLUGIN_ADMIN_TOOL,
-                    Some("admin"),
-                    None,
-                    None,
+                    dispatch::tool_roles::ToolRole::Admin,
+                    false,
+                    false,
                 ),
             ),
             (
                 PLUGIN_ANY_TOOL.to_string(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    PLUGIN_ANY_TOOL,
-                    Some("any"),
-                    None,
-                    None,
+                    dispatch::tool_roles::ToolRole::Any,
+                    false,
+                    false,
                 ),
             ),
             (
                 PLUGIN_LOCAL_TOOL.to_string(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    PLUGIN_LOCAL_TOOL,
-                    Some("any"),
-                    Some(false),
-                    Some(false),
+                    dispatch::tool_roles::ToolRole::Any,
+                    false,
+                    false,
                 )
-                .local_only(Some(true)),
+                .local_only(true),
             ),
         ]);
     }
@@ -2193,7 +2190,11 @@ mod tests {
             TOOL.to_string(),
             dispatch::tool_roles::PluginToolPolicy {
                 role: "user",
-                ..dispatch::tool_roles::PluginToolPolicy::from_manifest(TOOL, None, None, None)
+                ..dispatch::tool_roles::PluginToolPolicy::from_manifest(
+                    dispatch::tool_roles::ToolRole::Admin,
+                    false,
+                    false,
+                )
             },
         )]);
         assert_custody_refused_without_a_ca_proof(TOOL, "user");
@@ -2206,8 +2207,12 @@ mod tests {
         const TOOL: &str = "listener_test_plugin.safe_tool";
         dispatch::tool_roles::install_plugin_tools([(
             TOOL.to_string(),
-            dispatch::tool_roles::PluginToolPolicy::from_manifest(TOOL, Some("admin"), None, None)
-                .remote_admin(Some(true)),
+            dispatch::tool_roles::PluginToolPolicy::from_manifest(
+                dispatch::tool_roles::ToolRole::Admin,
+                false,
+                false,
+            )
+            .remote_admin(true),
         )]);
         with_role_gate_fixture("admin", |conn, mint, _| {
             let env = mint(TOOL);
@@ -3975,26 +3980,10 @@ mod tests {
         dispatch::tool_roles::install_plugin_tools([(
             tool.to_string(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                tool,
-                Some("any"),
-                Some(true),
-                None,
+                dispatch::tool_roles::ToolRole::Any,
+                true,
+                false,
             ),
-        )]);
-        let params = serde_json::json!({ "tool": tool, "args": {} });
-        let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains(DENIED), "got: {err}");
-    }
-
-    #[tokio::test]
-    async fn exec_refuses_an_any_role_plugin_tool_with_a_write_verb_and_no_flags() {
-        install_fake_plugin();
-        let tool = "listener_test_plugin.update";
-        dispatch::tool_roles::install_plugin_tools([(
-            tool.to_string(),
-            dispatch::tool_roles::PluginToolPolicy::from_manifest(tool, Some("any"), None, None),
         )]);
         let params = serde_json::json!({ "tool": tool, "args": {} });
         let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
@@ -4009,10 +3998,9 @@ mod tests {
         dispatch::tool_roles::install_plugin_tools([(
             tool.to_string(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                tool,
-                Some("any"),
-                Some(false),
-                Some(false),
+                dispatch::tool_roles::ToolRole::Any,
+                false,
+                false,
             )
             .dry_run_aware(true),
         )]);
@@ -4021,26 +4009,24 @@ mod tests {
     }
 
     #[test]
-    fn any_role_plugin_tool_explicitly_ungated_needs_an_explicit_read_for_mesh() {
+    fn any_role_plugin_tool_ungated_but_mutating_is_refused_on_mesh() {
         let unconfirmed = "listener_test_plugin.status";
         let confirmed = "listener_test_plugin.detail";
         dispatch::tool_roles::install_plugin_tools([
             (
                 unconfirmed.to_string(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    unconfirmed,
-                    Some("any"),
-                    Some(false),
-                    None,
+                    dispatch::tool_roles::ToolRole::Any,
+                    false,
+                    true,
                 ),
             ),
             (
                 confirmed.to_string(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                    confirmed,
-                    Some("any"),
-                    Some(false),
-                    Some(false),
+                    dispatch::tool_roles::ToolRole::Any,
+                    false,
+                    false,
                 ),
             ),
         ]);
@@ -4063,11 +4049,13 @@ mod tests {
     }
 
     #[test]
-    fn any_role_plugin_tool_with_a_read_verb_and_no_flags_is_not_gated() {
+    fn an_ungated_read_only_any_role_plugin_tool_passes_the_mesh_role_gate() {
         let tool = "listener_test_plugin.list";
-        let policy =
-            dispatch::tool_roles::PluginToolPolicy::from_manifest(tool, Some("any"), None, None);
-        assert!(!policy.execute_gated);
+        let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
+            dispatch::tool_roles::ToolRole::Any,
+            false,
+            false,
+        );
         dispatch::tool_roles::install_plugin_tools([(tool.to_string(), policy)]);
         assert!(!is_mutating_tool(tool));
         assert_eq!(
