@@ -223,9 +223,11 @@ dev_setup() {
     echo "✓ dev-setup: cargo-watch already installed"
   else
     echo "→ dev-setup: installing cargo-watch"
-    "${_home}/.cargo/bin/cargo" install cargo-watch \
-      && echo "✓ dev-setup: cargo-watch installed" \
-      || warn "cargo-watch install failed"
+    if "${_home}/.cargo/bin/cargo" install cargo-watch; then
+      echo "✓ dev-setup: cargo-watch installed"
+    else
+      warn "cargo-watch install failed"
+    fi
   fi
 }
 

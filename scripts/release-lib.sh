@@ -65,8 +65,6 @@ LINUX_TARGETS_ACTIVE=(
 )
 MAC_TARGETS_ACTIVE=(aarch64-apple-darwin)
 
-# Back-compat alias — older callers may still reference LINUX_TARGETS.
-LINUX_TARGETS=("${LINUX_TARGETS_ALL[@]}")
 
 # Default target list for the current host. Callers can override by setting
 # RELEASE_TARGETS="t1 t2 ..." in the environment, or RELEASE_TARGETS_ALL=1 to
@@ -189,14 +187,14 @@ release_cargo_jobs() {
 # ── git + repo state ────────────────────────────────────────────────────────
 
 require_clean_tree() {
-  cd "$REPO_ROOT"
+  cd "$REPO_ROOT" || return
   if ! git diff --quiet || ! git diff --cached --quiet; then
     die "working tree has uncommitted changes — commit or stash first"
   fi
 }
 
 sync_with_origin() {
-  cd "$REPO_ROOT"
+  cd "$REPO_ROOT" || return
   local branch local_sha remote_sha base
   branch=$(git rev-parse --abbrev-ref HEAD)
   [ "$branch" = "main" ] || die "must be on 'main' to release (current: $branch)"
@@ -219,7 +217,7 @@ sync_with_origin() {
 
 drop_stale_local_tag() {
   local tag="$1"
-  cd "$REPO_ROOT"
+  cd "$REPO_ROOT" || return
   if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null 2>&1; then
     if ! git ls-remote --tags --exit-code origin "refs/tags/${tag}" >/dev/null 2>&1; then
       log "dropping stale local tag ${tag} (not on remote — leftover from prior run)"
@@ -290,7 +288,8 @@ write_cargo_version() {
   # the only kind that renders. shields static labels escape "-" as "--".
   local readme="${REPO_ROOT}/README.md"
   if [ -f "$readme" ]; then
-    local enc="v$(printf '%s' "$new" | sed 's/-/--/g')"
+    local enc
+    enc="v$(printf '%s' "$new" | sed 's/-/--/g')"
     if [ "$(uname -s)" = "Darwin" ]; then
       sed -i '' 's#badge/release-[^)]*-blue#badge/release-'"$enc"'-blue#' "$readme"
     else
@@ -345,7 +344,7 @@ write_cargo_version() {
 #     the repo root).
 compute_rc_version() {
   local bump="$1"
-  cd "$REPO_ROOT"
+  cd "$REPO_ROOT" || return
   git fetch --tags --quiet
   local latest_stable
   latest_stable=$(git tag -l 'v[0-9]*' \
@@ -373,7 +372,7 @@ compute_rc_version() {
 # ── checks ──────────────────────────────────────────────────────────────────
 
 run_release_checks() {
-  cd "$REPO_ROOT"
+  cd "$REPO_ROOT" || return
   log "cargo fmt --check"
   cargo fmt --all -- --check
   log "cargo clippy"
@@ -406,7 +405,7 @@ run_release_checks() {
 cargo_build_target() {
   local target="$1"
   local jobs="$2"
-  cd "$REPO_ROOT"
+  cd "$REPO_ROOT" || return
 
   local features_args=()
   [ -n "${RELEASE_NO_DEFAULT_FEATURES:-}" ] && features_args+=(--no-default-features)
@@ -452,7 +451,7 @@ stage_target_asset() {
   local version
   version="$(current_cargo_version)"
   local asset="orca-${version}-${target}"
-  cd "$REPO_ROOT"
+  cd "$REPO_ROOT" || return
   mkdir -p "$DIST_DIR"
   cp "target/${target}/${RELEASE_PROFILE}/orca" "${DIST_DIR}/${asset}"
   # Ad-hoc sign Darwin assets BEFORE hashing so the published sha256 matches
@@ -562,7 +561,7 @@ build_orca_targets() {
   while [ $i -lt ${#targets[@]} ]; do
     local pids=() chunk=()
     local j=0
-    while [ $j -lt $parallel ] && [ $i -lt ${#targets[@]} ]; do
+    while [ "$j" -lt "$parallel" ] && [ "$i" -lt "${#targets[@]}" ]; do
       local t="${targets[$i]}"
       chunk+=("$t")
       ( build_one_target "$t" "$jobs" 2>&1 | sed "s|^|[${t}] |" ) &
@@ -705,7 +704,7 @@ build_os_packages() {
 cleanup_rcs() {
   local stable="$1"; local dry="${2:-}"
   [ -n "$stable" ] || die "cleanup_rcs: stable version required (e.g. 0.0.3)"
-  cd "$REPO_ROOT"
+  cd "$REPO_ROOT" || return
 
   local repo; repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
   local pattern="v${stable}-rc."
@@ -799,7 +798,7 @@ generate_changelog() {
   local targets=("$@")
   [ "${#targets[@]}" -gt 0 ] || mapfile_to_array targets default_targets
 
-  cd "$REPO_ROOT"
+  cd "$REPO_ROOT" || return
   local range commits repo
   if [ "$prev" = "v0.0.0" ]; then range="HEAD"; else range="${prev}..HEAD"; fi
   commits=$(git log "$range" --pretty=format:"%s" | grep -v '^chore: release v' | head -100)

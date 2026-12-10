@@ -121,18 +121,31 @@ REMOTE_INSTALLER="/tmp/install.sh"
 # Normalize the sha file name so install.sh finds `${FROM_FILE}.sha256` next to it.
 # Then run installer in --from-file mode with the admin pubkey. Tokenless.
 echo "→ installing on $REMOTE_USER@$HOST"
-ssh "$REMOTE_USER@$HOST" "
+sh_assign() {
+  local escaped="${2//\'/\'\\\'\'}"
+  printf "%s='%s'\n" "$1" "$escaped"
+}
+
+{
+  sh_assign remote_bin "$REMOTE_BIN"
+  sh_assign remote_sha "$REMOTE_SHA"
+  sh_assign installer "$REMOTE_INSTALLER"
+  sh_assign version "$VERSION"
+  sh_assign target "$TARGET"
+  sh_assign pubkey "$PUBKEY"
+  cat <<'EOF'
 set -eu
-mv '$REMOTE_BIN' /tmp/orca
-mv '$REMOTE_SHA' /tmp/orca.sha256
-chmod +x '$REMOTE_INSTALLER'
-'$REMOTE_INSTALLER' \
+mv "$remote_bin" /tmp/orca
+mv "$remote_sha" /tmp/orca.sha256
+chmod +x "$installer"
+"$installer" \
   --from-file /tmp/orca \
-  --version '$VERSION' \
-  --target '$TARGET' \
+  --version "$version" \
+  --target "$target" \
   --prerelease \
-  --admin-pubkey '$PUBKEY'
-rm -f /tmp/orca /tmp/orca.sha256 '$REMOTE_INSTALLER'
-"
+  --admin-pubkey "$pubkey" </dev/null
+rm -f /tmp/orca /tmp/orca.sha256 "$installer"
+EOF
+} | ssh "$REMOTE_USER@$HOST" sh -s
 
 echo "✓ $HOST deployed ($VERSION, $TARGET)"

@@ -1,3 +1,4 @@
+---
 name: sccache pre-warm dispatch
 
 # Plugins pin plugin-toolkit to an orca tag; warming the shared sccache bucket at
@@ -25,9 +26,10 @@ jobs:
           ORCA_TAG: ${{ github.event.release.tag_name || inputs.orca_tag }}
         run: |
           set -euo pipefail
+          api=https://gitea.scottkey.me/api/v1
           payload=$(jq -n --arg t "$ORCA_TAG" '{ref: "main", inputs: {orca_tag: $t}}')
           code=$(curl -sS -o /tmp/dispatch-resp.json -w '%{http_code}' \
-            -X POST "https://gitea.scottkey.me/api/v1/repos/argyle-labs/.github/actions/workflows/sccache-prewarm.yml/dispatches" \
+            -X POST "$api/repos/argyle-labs/.github/actions/workflows/sccache-prewarm.yml/dispatches" \
             -H "Authorization: token ${GITEA_TOKEN}" \
             -H 'Content-Type: application/json' \
             -d "$payload")

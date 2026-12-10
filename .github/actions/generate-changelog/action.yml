@@ -1,3 +1,4 @@
+---
 name: Generate orca changelog
 description: >
   Wraps scripts/release-lib.sh generate_changelog. Writes /tmp/orca-changelog.md

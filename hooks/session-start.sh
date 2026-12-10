@@ -6,14 +6,19 @@ set -euo pipefail
 
 INPUT=$(cat)
 
-export HOOK_SESSION_ID=$(echo "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('session_id',''))" 2>/dev/null || true)
-export HOOK_CWD=$(echo "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('cwd',''))" 2>/dev/null || true)
-export HOOK_PROMPT=$(echo "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('prompt','')[:800])" 2>/dev/null || true)
+HOOK_SESSION_ID=$(echo "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('session_id',''))" 2>/dev/null || true)
+export HOOK_SESSION_ID
+HOOK_CWD=$(echo "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('cwd',''))" 2>/dev/null || true)
+export HOOK_CWD
+HOOK_PROMPT=$(echo "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('prompt','')[:800])" 2>/dev/null || true)
+export HOOK_PROMPT
 
 [[ -z "$HOOK_SESSION_ID" ]] && exit 0
 
-export HOOK_PROJECT=$(basename "$HOOK_CWD" 2>/dev/null || echo "unknown")
-export HOOK_DATE=$(date +%Y-%m-%d)
+HOOK_PROJECT=$(basename "$HOOK_CWD" 2>/dev/null || echo "unknown")
+export HOOK_PROJECT
+HOOK_DATE=$(date +%Y-%m-%d)
+export HOOK_DATE
 export HOOK_SHORT="${HOOK_SESSION_ID:0:8}"
 export HOOK_LOG_DIR="$HOME/orca/ai/claude/logs/sessions"
 mkdir -p "$HOOK_LOG_DIR"

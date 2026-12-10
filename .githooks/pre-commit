@@ -35,7 +35,7 @@ has_ext() {
     if [[ $pat == */\* ]]; then
       [[ $f == "${pat%/\*}"/* ]] && return 0
     else
-      [[ $f == $pat ]] && return 0
+      [[ $f == *"${pat#\*}" ]] && return 0
     fi
   done
   return 1
@@ -80,3 +80,19 @@ fi
 ./scripts/check-no-real-ips.sh
 
 ./scripts/check-no-compile.sh "${STAGED[@]}"
+
+STAGED_SH=()
+for f in "${STAGED[@]}"; do
+  case "$f" in *.sh | .githooks/*) STAGED_SH+=("$f") ;; esac
+done
+if [ ${#STAGED_SH[@]} -gt 0 ]; then
+  scripts/install-lint-tools.sh --check shellcheck
+  echo "==> shellcheck"
+  shellcheck "${STAGED_SH[@]}"
+fi
+
+if has_ext '*.yml' || has_ext '*.yaml'; then
+  scripts/install-lint-tools.sh --check yamllint
+  echo "==> yamllint"
+  yamllint --strict .
+fi
