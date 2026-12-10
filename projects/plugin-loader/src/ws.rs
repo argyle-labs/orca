@@ -972,13 +972,17 @@ mod tests {
     }
 
     fn poll_until(mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !done() && Instant::now() < deadline {
+        let budget = Duration::from_secs(5);
+        let deadline = Instant::now() + budget;
+        while !done() {
+            assert!(
+                Instant::now() < deadline,
+                "condition not met within {budget:?}"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    /// True once the reader has pushed past a backlog bound for `session`.
     fn backlog_overflowed(principal: &str, session: u64) -> bool {
         with_session(principal, session, "test", |s| {
             let b = &s.backlog;

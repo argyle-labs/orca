@@ -108,10 +108,6 @@ impl Plugin {
     /// `#[orca_tool]` inventory filtered to these prefixes. Call once with all
     /// prefixes, or repeatedly — they accumulate. Without a call the plugin owns
     /// `"<name>."`.
-    ///
-    /// # Panics
-    /// On a prefix that is not one or more `[a-z0-9_-]+` names, each followed
-    /// by `.` (e.g. `"sonarr."`, `"media.sonarr."`).
     #[must_use]
     pub fn tools<I, S>(mut self, prefixes: I) -> Self
     where
