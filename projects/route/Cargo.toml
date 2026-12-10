@@ -24,12 +24,11 @@ contract = { workspace = true }
 # The first-class `Route`/`Routes` primitive a realizer acts on. `route` is a
 # dependency-free leaf module of utils, so default-features off keeps this thin.
 utils = { workspace = true }
-serde       = { workspace = true }
-serde_json  = { workspace = true }
-thiserror   = { workspace = true }
-schemars    = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+schemars = { workspace = true }
 # In-process only: the loaded-plugin JSON proxy's `spawn_blocking`.
-tokio       = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]

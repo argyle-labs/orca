@@ -16,44 +16,44 @@ name = "inventory_tests"
 path = "src/lib.rs"
 
 [dependencies]
-serde         = { workspace = true }
-serde_json    = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 dispatch = { workspace = true, default-features = true }
-contract  = { workspace = true, default-features = true }
-clap      = { workspace = true }
-tokio     = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-inventory     = { workspace = true }
-anyhow        = { workspace = true }
-async-trait   = { workspace = true }
-tempfile      = { workspace = true }
-utils         = { workspace = true, features = ["test-scope"] }
+contract = { workspace = true, default-features = true }
+clap = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+inventory = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+tempfile = { workspace = true }
+utils = { workspace = true, features = ["test-scope"] }
 
 # Link every bucket so its inventory::submit! statics are pulled in.
-agents        = { workspace = true, default-features = true }
-auth          = { workspace = true }
-plugins       = { workspace = true }
-system        = { workspace = true }
+agents = { workspace = true, default-features = true }
+auth = { workspace = true }
+plugins = { workspace = true }
+system = { workspace = true }
 notifications = { workspace = true, default-features = true }
-files         = { workspace = true }
+files = { workspace = true }
 orca-inventory = { workspace = true }
 # The rest of the tool-hosting crates. Needed so the OpenAPI shape guards in
 # tests/openapi_surface.rs walk the WHOLE surface — a bucket that isn't linked
 # here is silently exempt from them.
-db            = { workspace = true, default-features = true }
-spec          = { workspace = true }
-model         = { workspace = true }
-namespace     = { workspace = true }
-conversation  = { workspace = true }
+db = { workspace = true, default-features = true }
+spec = { workspace = true }
+model = { workspace = true }
+namespace = { workspace = true }
+conversation = { workspace = true }
 config-source = { workspace = true }
-containers    = { workspace = true }
-dev           = { workspace = true }
-mcp           = { workspace = true }
+containers = { workspace = true }
+dev = { workspace = true }
+mcp = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools"] }
 # `spec.detail` is an #[orca_tool] hosted in the server crate itself.
-orca          = { workspace = true }
+orca = { workspace = true }
 
 [lints]
 workspace = true

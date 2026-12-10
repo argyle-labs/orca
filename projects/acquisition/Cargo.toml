@@ -9,12 +9,12 @@ name = "acquisition"
 path = "src/lib.rs"
 
 [dependencies]
-contract  = { workspace = true }
-serde     = { workspace = true }
+contract = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
-schemars  = { workspace = true, features = ["uuid1"] }
-url       = { workspace = true, optional = true }
-uuid      = { workspace = true, features = ["serde"] }
+schemars = { workspace = true, features = ["uuid1"] }
+url = { workspace = true, optional = true }
+uuid = { workspace = true, features = ["serde"] }
 
 [features]
 default = ["validate-url"]

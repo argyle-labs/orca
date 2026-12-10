@@ -64,7 +64,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio-rustls = { version = "0.26", default-features = false, features = [
     "ring",
 ] }
-rustls-pki-types = "1"
 rustls-platform-verifier = "0.7"
 rustls-pemfile = "2"
 # Email/SMTP transport for the notifications `smtp` backend. rustls (NOT
@@ -205,7 +204,6 @@ unicode-width = "0.2"
 utoipa-axum = "0.2"
 wiremock = "0.6"
 x509-parser = "0.18"
-zip = { version = "8", default-features = false, features = ["deflate"] }
 
 # Internal crates — declared once here; members use `x.workspace = true`.
 # The key is the flat import name; `package` is the published `orca-*` name.
@@ -351,6 +349,9 @@ resolver = "2"
 # caller would silently win. Promoting to deny means every "I intend to
 # ignore this" must be explicit (`.ok()`, `.expect(...)`, or a typed match)
 # and reviewed.
+[workspace.metadata.cargo-machete]
+ignored = ["orca-workspace-hack"]
+
 [workspace.lints.clippy]
 let_underscore_must_use = "deny"
 

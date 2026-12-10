@@ -634,16 +634,16 @@ mod tests {
     #[test]
     fn ffi_provider_fetches_every_op_kind() {
         let invoke: InvokeThunk = Arc::new(|op: &str, _args: serde_json::Value, _call| match op {
-            "agents" => Ok(serde_json::json!([{"name":"fa","body":"b","origin":"fo"}])),
+            "agents" => Ok(serde_json::json!([{"name":"fa","body":"b","origin":"o"}])),
             "hooks" => Ok(serde_json::json!([{
-                "event":"Stop","command":"c","origin":"fo"
+                "event":"Stop","command":"c","origin":"o"
             }])),
             "skills" => Ok(serde_json::json!([{
-                "name":"fs","files":[],"origin":"fo"
+                "name":"fs","files":[],"origin":"o"
             }])),
-            "commands" => Ok(serde_json::json!([{"name":"fc","body":"b","origin":"fo"}])),
+            "commands" => Ok(serde_json::json!([{"name":"fc","body":"b","origin":"o"}])),
             "prompt_fragments" => Ok(serde_json::json!([{
-                "heading":"FH","body":"b","origin":"fo"
+                "heading":"FH","body":"b","origin":"o"
             }])),
             _ => Ok(serde_json::json!([])),
         });

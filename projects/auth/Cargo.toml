@@ -10,13 +10,12 @@ path = "src/lib.rs"
 
 [dependencies]
 plugin-toolkit = { workspace = true, features = ["tools"] }
-macro-runtime = { workspace = true }
-contract    = { workspace = true }
-tracing     = { workspace = true }
-derive       = { workspace = true }
-schemars         = { workspace = true }
-serde            = { workspace = true }
-serde_json       = { workspace = true }
+contract = { workspace = true }
+tracing = { workspace = true }
+derive = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 utils = { workspace = true, default-features = true }
 files = { workspace = true }
@@ -25,7 +24,7 @@ identities = { workspace = true }
 secrets = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true }
-clap        = { workspace = true }
+clap = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
 url = { workspace = true }
@@ -39,7 +38,7 @@ db = { workspace = true, default-features = true, features = ["test-util"] }
 tempfile = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
-model      = { workspace = true }
+model = { workspace = true }
 
 [lints]
 workspace = true

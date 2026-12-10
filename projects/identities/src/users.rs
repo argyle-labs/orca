@@ -397,7 +397,7 @@ mod tests {
 
         // Lookup by any case finds the same row.
         let by_upper = find_auth_by_username(&conn, "SCOTT").unwrap().unwrap();
-        let by_mixed = find_auth_by_username(&conn, "ScOtT").unwrap().unwrap();
+        let by_mixed = find_auth_by_username(&conn, "sCoTt").unwrap().unwrap();
         assert_eq!(by_upper.id, "u1");
         assert_eq!(by_mixed.id, "u1");
         // Display case is preserved.

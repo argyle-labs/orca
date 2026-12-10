@@ -77,10 +77,10 @@ pub struct CommitAuthor {
 pub fn clone(url: &str, path: &Path, branch: Option<&str>) -> Result<CloneResult, GitError> {
     let mut cb = RemoteCallbacks::new();
     cb.credentials(credentials_cb);
-    let mut fo = FetchOptions::new();
-    fo.remote_callbacks(cb);
+    let mut fetch_opts = FetchOptions::new();
+    fetch_opts.remote_callbacks(cb);
     let mut builder = git2::build::RepoBuilder::new();
-    builder.fetch_options(fo);
+    builder.fetch_options(fetch_opts);
     if let Some(b) = branch {
         builder.branch(b);
     }
@@ -99,11 +99,11 @@ pub fn fetch(repo_path: &Path) -> Result<(), GitError> {
     let mut remote = repo.find_remote("origin")?;
     let mut cb = RemoteCallbacks::new();
     cb.credentials(credentials_cb);
-    let mut fo = FetchOptions::new();
-    fo.remote_callbacks(cb);
+    let mut fetch_opts = FetchOptions::new();
+    fetch_opts.remote_callbacks(cb);
     let arr = remote.fetch_refspecs()?;
     let refspecs: Vec<&str> = arr.iter().flatten().collect();
-    remote.fetch(&refspecs, Some(&mut fo), None)?;
+    remote.fetch(&refspecs, Some(&mut fetch_opts), None)?;
     Ok(())
 }
 
@@ -115,11 +115,11 @@ pub fn pull(repo_path: &Path) -> Result<PullResult, GitError> {
         let mut remote = repo.find_remote("origin")?;
         let mut cb = RemoteCallbacks::new();
         cb.credentials(credentials_cb);
-        let mut fo = FetchOptions::new();
-        fo.remote_callbacks(cb);
+        let mut fetch_opts = FetchOptions::new();
+        fetch_opts.remote_callbacks(cb);
         let arr = remote.fetch_refspecs()?;
         let refspecs: Vec<&str> = arr.iter().flatten().collect();
-        remote.fetch(&refspecs, Some(&mut fo), None)?;
+        remote.fetch(&refspecs, Some(&mut fetch_opts), None)?;
     }
     let head = repo.head()?;
     let branch = head
