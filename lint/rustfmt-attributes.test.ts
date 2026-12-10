@@ -8,6 +8,8 @@ test("finds rustfmt attributes however they are spelled", () => {
   assert.deepEqual(rustfmtAttributeLines("#[rustfmt\n::\nskip]\nfn a() {}\n"), [1]);
   assert.deepEqual(rustfmtAttributeLines("#[cfg_attr(all(), rustfmt::skip)]\nfn a() {}\n"), [1]);
   assert.deepEqual(rustfmtAttributeLines("# [ rustfmt ]\n"), [1]);
+  assert.deepEqual(rustfmtAttributeLines("#[cfg_attr(any(), rustfmt_skip)]\nfn a() {}\n"), [1]);
+  assert.deepEqual(rustfmtAttributeLines("#[rustfmt_skip]\nfn a() {}\n"), [1]);
 });
 
 test("finds a rustfmt path whose last segment is a macro metavariable", () => {

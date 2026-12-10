@@ -15,7 +15,7 @@ format_blob() {
 staged=()
 while IFS= read -r -d '' path; do
   case "$path" in *.rs | projects/sdk-go/*.go | *.toml) staged+=("$path") ;; esac
-done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+done < <(git diff --cached --name-only -z --diff-filter=ACMRT)
 [ "${#staged[@]}" -gt 0 ] || exit 0
 
 index_info="$(mktemp)"

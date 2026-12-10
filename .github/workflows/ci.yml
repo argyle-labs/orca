@@ -88,7 +88,7 @@ jobs:
       - name: Test checker
         run: |
           npm ci --prefix lint --no-audit --no-fund
-          node --experimental-strip-types --no-warnings --test lint/comments.test.ts lint/rustfmt-attributes.test.ts lint/deny-merge.test.ts
+          node --experimental-strip-types --no-warnings --test lint/*.test.ts
       - name: Resolve base
         env:
           EVENT: ${{ github.event_name }}

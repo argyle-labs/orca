@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rustCode } from "./comment-lexers.ts";
 
-const RUSTFMT_ATTRIBUTE = /#\s*!?\s*\[[^\]]*?\brustfmt\b|\brustfmt\s*::/g;
+const RUSTFMT_ATTRIBUTE = /#\s*!?\s*\[[^\]]*?\brustfmt\b|\brustfmt\s*::|\brustfmt_skip\b/g;
 
 export function rustfmtAttributeLines(source: string): number[] {
   const code = rustCode(source);
