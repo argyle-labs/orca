@@ -37,7 +37,7 @@ avoid a red PR:
 
 ```sh
 make format    # rustfmt + taplo
-make lint      # rustfmt --check + clippy -D warnings
+make lint      # lint ratchet: clippy counts never rise above .config/lint-baseline.json
 make test      # cargo nextest + doctests
 make coverage  # llvm-cov workspace floor (see docs/coverage-baseline.md)
 ```
@@ -52,7 +52,7 @@ in [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
 - [ ] **Builds** — the Rust workspace builds (the web UI ships as the out-of-process peacock plugin).
 - [ ] **Formatting** — `cargo fmt --all --check` and `taplo` are clean.
-- [ ] **Lint** — `clippy --tests -- -D warnings` passes with zero warnings.
+- [ ] **Lint** — `make lint` passes: no lint count rises, and any count that fell is lowered in `.config/lint-baseline.json`.
       (No nested `if let` where `collapsible_if` applies — use `&&` let-chains.)
 - [ ] **Tests pass** — `cargo nextest run --workspace` and `cargo test --doc`
       are all green.

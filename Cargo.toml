@@ -301,6 +301,7 @@ members = [
     "projects/plugin-toolkit-build",
     "projects/thin-plugin-fixture",
     "projects/workspace-hack",
+    "projects/lint-ratchet",
 ]
 default-members = [
     "projects/db",
@@ -352,8 +353,59 @@ resolver = "2"
 [workspace.metadata.cargo-machete]
 ignored = ["orca-workspace-hack"]
 
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "warn"
+unused_qualifications = "warn"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+missing_copy_implementations = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unused_lifetimes = "warn"
+unused_import_braces = "warn"
+unused_macro_rules = "warn"
+meta_variable_misuse = "warn"
+unit_bindings = "warn"
+let_underscore_drop = "warn"
+
 [workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
 let_underscore_must_use = "deny"
+too_many_arguments = "warn"
+type_complexity = "warn"
+large_enum_variant = "warn"
+redundant_pub_crate = "allow"
+excessive_nesting = "warn"
+disallowed_methods = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+indexing_slicing = "warn"
+as_conversions = "warn"
+string_slice = "warn"
+wildcard_enum_match_arm = "warn"
+clone_on_ref_ptr = "warn"
+rc_buffer = "warn"
+undocumented_unsafe_blocks = "warn"
+exit = "warn"
+mem_forget = "warn"
+get_unwrap = "warn"
+str_to_string = "warn"
+lossy_float_literal = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+verbose_file_reads = "warn"
 
 [profile.release]
 # opt-level = 2 vs 3: ~2-3% slower at runtime for I/O-bound server code,

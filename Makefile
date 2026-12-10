@@ -297,8 +297,8 @@ audit:
 	@./scripts/cargo-deny.sh
 
 lint:
-	@echo "→ clippy..."
-	@cargo clippy --workspace -- -D warnings
+	@echo "→ lint ratchet..."
+	@cargo run --locked -q -p orca-lint-ratchet -- check --root . --baseline .config/lint-baseline.json
 
 # Format every language in the repo. Run via pre-commit hook (see install-hooks)
 # and on demand. Each formatter is the canonical one for its language —

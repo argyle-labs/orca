@@ -375,8 +375,8 @@ run_release_checks() {
   cd "$REPO_ROOT" || return
   log "cargo fmt --check"
   cargo fmt --all -- --check
-  log "cargo clippy"
-  cargo clippy --all-targets -- -D warnings
+  log "lint ratchet"
+  cargo run --locked -q -p orca-lint-ratchet -- check --root . --baseline .config/lint-baseline.json
   log "SDK isolation"
   _sdk_tree=$(cargo tree -p orca-sdk 2>&1 || true)
   if echo "$_sdk_tree" | grep -qE "orca-server|orca-commands|orca-conversation|orca-agents|orca-scanner|rust-embed"; then

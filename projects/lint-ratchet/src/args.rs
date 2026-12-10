@@ -1,0 +1,69 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use crate::error::RatchetError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    Check,
+    Update,
+}
+
+#[derive(Debug)]
+pub(crate) enum ScopeRequest {
+    Workspace,
+    Since(String),
+    Crates(BTreeSet<String>),
+}
+
+#[derive(Debug)]
+pub(crate) struct Args {
+    pub(crate) action: Action,
+    pub(crate) root: PathBuf,
+    pub(crate) baseline: PathBuf,
+    pub(crate) scope: ScopeRequest,
+}
+
+impl Args {
+    pub(crate) fn parse(mut raw: impl Iterator<Item = String>) -> Result<Self, RatchetError> {
+        let action = match raw.next().as_deref() {
+            Some("check") => Action::Check,
+            Some("update") => Action::Update,
+            other => return Err(usage(&format!("unknown action {other:?}"))),
+        };
+        let mut root = None;
+        let mut baseline = None;
+        let mut since = None;
+        let mut crates = BTreeSet::new();
+        while let Some(flag) = raw.next() {
+            let value = raw
+                .next()
+                .ok_or_else(|| usage(&format!("{flag} needs a value")))?;
+            match flag.as_str() {
+                "--root" => root = Some(PathBuf::from(value)),
+                "--baseline" => baseline = Some(PathBuf::from(value)),
+                "--since" => since = Some(value),
+                "--crate" => {
+                    crates.insert(value);
+                }
+                _ => return Err(usage(&format!("unknown flag {flag}"))),
+            }
+        }
+        let scope = match (since, crates.is_empty()) {
+            (Some(_), false) => return Err(usage("--since and --crate are exclusive")),
+            (Some(reference), true) => ScopeRequest::Since(reference),
+            (None, false) => ScopeRequest::Crates(crates),
+            (None, true) => ScopeRequest::Workspace,
+        };
+        Ok(Self {
+            action,
+            root: root.ok_or_else(|| usage("--root is required"))?,
+            baseline: baseline.ok_or_else(|| usage("--baseline is required"))?,
+            scope,
+        })
+    }
+}
+
+fn usage(problem: &str) -> RatchetError {
+    RatchetError::Usage(problem.to_owned())
+}

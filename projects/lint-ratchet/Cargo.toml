@@ -1,0 +1,20 @@
+[package]
+name = "orca-lint-ratchet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Per-crate, per-lint violation ratchet over clippy output for any cargo workspace"
+
+[[bin]]
+name = "lint-ratchet"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[lints]
+workspace = true
