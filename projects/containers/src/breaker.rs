@@ -1465,7 +1465,7 @@ unrelated chatter
         assert_eq!(
             primed,
             fresh + 1,
-            "overlayed prev_state=Exited should produce exactly one extra fold push (fresh={fresh}, primed={primed})"
+            "overlaid prev_state=Exited should produce exactly one extra fold push (fresh={fresh}, primed={primed})"
         );
     }
 

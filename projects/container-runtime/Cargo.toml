@@ -9,12 +9,12 @@ name = "container_runtime"
 path = "src/lib.rs"
 
 [dependencies]
-contract   = { workspace = true }
-derive     = { workspace = true }
-schemars   = { workspace = true }
-serde      = { workspace = true }
+contract = { workspace = true }
+derive = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror  = { workspace = true }
+thiserror = { workspace = true }
 
 [lints]
 workspace = true

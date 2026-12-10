@@ -592,12 +592,12 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         cols.push("enabled".to_string());
         cols.push("created_at".to_string());
         cols.push(lww.clone());
-        let col_lits: Vec<LitStr> = cols
+        let col_literals: Vec<LitStr> = cols
             .iter()
             .map(|c| LitStr::new(c, Span::call_site()))
             .collect();
         let lww_lit = LitStr::new(lww, Span::call_site());
-        let writable_lits: Vec<LitStr> = input
+        let writable_literals: Vec<LitStr> = input
             .peer_writable
             .iter()
             .map(|c| LitStr::new(c, Span::call_site()))
@@ -617,7 +617,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             fn #export_fn(
                 conn: &#crate_path::rusqlite::Connection,
             ) -> #crate_path::anyhow::Result<#crate_path::serde_json::Value> {
-                #crate_path::replicate_table::export_table(conn, #table, &[#(#col_lits),*], "name")
+                #crate_path::replicate_table::export_table(conn, #table, &[#(#col_literals),*], "name")
             }
             #[allow(clippy::disallowed_types)]
             fn #merge_fn(
@@ -625,7 +625,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 rows: #crate_path::serde_json::Value,
             ) -> #crate_path::anyhow::Result<usize> {
                 #crate_path::replicate_table::merge_table(
-                    conn, #table, &[#(#col_lits),*], "name", #lww_lit, &[#(#writable_lits),*], rows,
+                    conn, #table, &[#(#col_literals),*], "name", #lww_lit, &[#(#writable_literals),*], rows,
                 )
             }
             #crate_path::inventory::submit! {

@@ -15,18 +15,18 @@ path = "src/lib.rs"
 # re-exports the macro needs; the heavy `full` default (containers/graphql/
 # notify/openapi) is off.
 plugin-toolkit = { workspace = true, features = ["tools"] }
-contract    = { workspace = true }
-derive       = { workspace = true }
-schemars         = { workspace = true }
-serde            = { workspace = true }
-serde_json       = { workspace = true }
-sha2             = { workspace = true }
-hex              = { workspace = true }
-tempfile         = { workspace = true }
+contract = { workspace = true }
+derive = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+tempfile = { workspace = true }
 
 db = { workspace = true, default-features = true }
 anyhow = { workspace = true }
-clap        = { workspace = true }
+clap = { workspace = true }
 namespace = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
@@ -35,3 +35,6 @@ workspace = true
 
 [dev-dependencies]
 uuid = { workspace = true }
+
+[package.metadata.cargo-machete]
+ignored = ["plugin-toolkit"]

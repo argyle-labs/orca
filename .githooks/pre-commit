@@ -13,7 +13,10 @@ cd "$ROOT"
 
 # Originally-staged paths. We re-add exactly these after formatting so we
 # don't accidentally pull in the user's unstaged work.
-mapfile -t STAGED < <(git diff --cached --name-only --diff-filter=ACMR)
+STAGED=()
+while IFS= read -r path; do
+  STAGED+=("$path")
+done < <(git diff --cached --name-only --diff-filter=ACMR)
 [ ${#STAGED[@]} -eq 0 ] && exit 0
 
 node --experimental-strip-types --no-warnings lint/comments.ts diff --staged
@@ -52,7 +55,8 @@ if has_ext 'projects/sdk-go/*'; then
   ran_any=1
 fi
 
-if has_ext '*.toml' && command -v taplo >/dev/null 2>&1; then
+if has_ext '*.toml'; then
+  scripts/install-lint-tools.sh --check taplo
   echo "==> taplo"
   taplo fmt
   ran_any=1
@@ -74,3 +78,5 @@ fi
 # INDEX, so staged changes are covered. Previously this ran in CI only, which
 # meant a real address could be committed locally and only surface on push.
 ./scripts/check-no-real-ips.sh
+
+./scripts/check-no-compile.sh "${STAGED[@]}"

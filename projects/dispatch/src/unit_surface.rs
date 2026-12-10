@@ -1190,7 +1190,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn dispatch_update_missing_id_errors() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        let (name, kind) = setup("mis");
+        let (name, kind) = setup("noid");
         let err = unit_dispatch(&format!("{kind}.spin"), &json!({}), None)
             .await
             .expect("is a unit op")

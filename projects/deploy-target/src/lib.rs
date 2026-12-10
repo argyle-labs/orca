@@ -912,8 +912,6 @@ impl WorkloadSpec {
         }
     }
 
-    /// Every problem with this spec's mounts, in declaration order. Empty when
-    /// the spec is applyable.
     /// Every port must name a safe bind address; a bare `host:container`
     /// would publish on every host interface.
     pub fn publish_errors(&self) -> Vec<String> {

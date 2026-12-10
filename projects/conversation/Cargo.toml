@@ -11,24 +11,24 @@ path = "src/lib.rs"
 [dependencies]
 plugin-toolkit = { workspace = true, features = ["tools"] }
 contract = { workspace = true, default-features = true }
-derive    = { workspace = true }
-schemars      = { workspace = true }
-serde         = { workspace = true }
-utils    = { workspace = true, default-features = true }
-model           = { workspace = true }
+derive = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+utils = { workspace = true, default-features = true }
+model = { workspace = true }
 
-anyhow        = { workspace = true }
-clap          = { workspace = true }
-colored       = { workspace = true }
-crossterm     = { workspace = true }
-futures-util  = { workspace = true }
-ratatui       = { workspace = true }
-rustyline     = { workspace = true }
-serde_json    = { workspace = true }
-tokio         = { workspace = true }
-tokio-util    = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+colored = { workspace = true }
+crossterm = { workspace = true }
+futures-util = { workspace = true }
+ratatui = { workspace = true }
+rustyline = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
 unicode-width = { workspace = true }
-agents        = { workspace = true, default-features = true }
+agents = { workspace = true, default-features = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
@@ -38,3 +38,6 @@ namespace = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["plugin-toolkit"]

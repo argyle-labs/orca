@@ -12,10 +12,10 @@ path = "src/lib.rs"
 # Serving core only — the federation `#[orca_tool]` surface moved to the
 # external `argyle-labs/mcp` cdylib, so the macro toolchain deps
 # (plugin-toolkit / derive / dispatch / macro-runtime / inventory) are gone.
-contract   = { workspace = true }
-schemars        = { workspace = true }
-serde           = { workspace = true }
-serde_json      = { workspace = true }
+contract = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 utils = { workspace = true, default-features = true }
 db = { workspace = true, default-features = true }
@@ -24,7 +24,7 @@ rusqlite = { workspace = true }
 tokio = { workspace = true }
 futures-util = { workspace = true }
 tracing = { workspace = true }
-clap          = { workspace = true }
+clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [lints]

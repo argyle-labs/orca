@@ -1,0 +1,25 @@
+[files]
+extend-exclude = [
+    "projects/openapi/tests/plex-api-spec.yaml",
+    "projects/plugin-toolkit-build/tests/fixtures/surface_table/proxmox.openapi.json",
+]
+
+[default]
+extend-ignore-re = [
+    "\\bANDed\\b",
+    "\\bTABLEs\\b",
+    "\\bPNGs\\b",
+    "\\bexportfs\\b",
+    "\\bmis-[a-z]+",
+    "\\(mis\\)",
+    "\"data: hel\"",
+    "\"caf\"",
+    "\"caf\\\\u\\{e9\\}",
+    "/caf\\\\u\\{e9\\}",
+    "\"fo\"",
+    "plug__fo__servers",
+    "\"alph\"",
+]
+
+[default.extend-words]
+unparseable = "unparseable"

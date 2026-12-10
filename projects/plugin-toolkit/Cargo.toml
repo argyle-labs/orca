@@ -99,21 +99,21 @@ testing = []
 # Anchors every plugin needs regardless of profile: the serde/schemars/clap
 # derives `#[plugin_struct]` emits, the FFI seam, the storage domain, and the
 # pure-Rust helpers. None pulls a transitive heavyweight.
-anyhow      = { workspace = true }
+anyhow = { workspace = true }
 async-trait = { workspace = true }
-clap        = { workspace = true }
-inventory   = { workspace = true }
-plugin-abi  = { workspace = true }
+clap = { workspace = true }
+inventory = { workspace = true }
+plugin-abi = { workspace = true }
 plugin-proto = { workspace = true }
-schemars    = { workspace = true }
-serde       = { workspace = true }
-serde_json  = { workspace = true }
-thiserror   = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
 # The shared plugin reactor + the reactor-bound seams (`process`/`io`/`time`)
 # are always compiled, so tokio is a hard dep. Every dynamic plugin links it;
 # a purely-synchronous plugin pays only an idle current-thread runtime.
-tokio       = { workspace = true, features = ["rt-multi-thread", "macros", "time", "process", "io-util"] }
-tracing     = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "process", "io-util"] }
+tracing = { workspace = true }
 tikv-jemallocator = { workspace = true, optional = true }
 # Reactor-free `block_on` for the thin (`in-process`-off) `serve.rs` socket loop:
 # a subprocess plugin drives its serial-dispatch futures on a bare executor with
@@ -121,7 +121,7 @@ tikv-jemallocator = { workspace = true, optional = true }
 # runtime; both drive to completion on the socket-owning thread.
 # The light `utils` core (default-features off → no contract/dispatch/tokio/glob)
 # is re-exported to plugins as `plugin_toolkit::{hash,id,url}`.
-derive      = { workspace = true }
+derive = { workspace = true }
 # The generic storage domain (thin: serde/trait/registry only) stays always-on
 # so storage adapters need no feature flag. `default-features = false` sheds its
 # tokio-bound host-side proxy; toolkit's `in-process` turns it back on.
@@ -136,7 +136,7 @@ deploy-target = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
 
 # ── Gated heavy core (see [features]) ───────────────────────────────────
-rusqlite    = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
 # mallctl reader for the opt-in auto-diagnostics provider (see `jemalloc-stats`).
 tikv-jemalloc-ctl = { workspace = true, optional = true }
 # graphql_client's derive + the build-time codegen (plugin-toolkit-build) emit
@@ -144,36 +144,36 @@ tikv-jemalloc-ctl = { workspace = true, optional = true }
 # here. Plugins never dep it directly.
 graphql_client = { workspace = true, optional = true }
 # Internal infra re-exported (trait anchors, macro definitions, db).
-contract    = { workspace = true, optional = true }
-db          = { workspace = true, default-features = true, optional = true }
+contract = { workspace = true, optional = true }
+db = { workspace = true, default-features = true, optional = true }
 secrets = { workspace = true, optional = true }
 # `default-features = false` sheds dispatch's `full`→`in-process`→`contract/
 # in-process` chain (and tokio) on the thin profile; toolkit's `in-process`
 # re-enables it via `dispatch?/in-process`.
-dispatch    = { workspace = true, optional = true }
+dispatch = { workspace = true, optional = true }
 macro-runtime = { workspace = true, optional = true }
 notifications = { workspace = true, optional = true }
 container-runtime = { workspace = true, optional = true }
 # Runtime primitives — plugins reach these through the toolkit, never directly.
-utils       = { workspace = true, features = ["scrub_text", "reactor"] }
+utils = { workspace = true, features = ["scrub_text", "reactor"] }
 # `default-features = false` drops graphql's `shopify` feature, and with it
 # reqwest + toml. A plugin using the generic GraphQL client (unraid) goes
 # through delegated `utils::http`; only daemon-side `spec` proxies Shopify.
-graphql     = { workspace = true, optional = true }
-openapi     = { workspace = true, optional = true }
-reqwest     = { workspace = true, features = ["cookies", "multipart"], optional = true }
+graphql = { workspace = true, optional = true }
+openapi = { workspace = true, optional = true }
+reqwest = { workspace = true, features = ["cookies", "multipart"], optional = true }
 # Install a process-default rustls CryptoProvider before building a reqwest
 # client — required because reqwest links `rustls-no-provider` and a plugin
 # cdylib carries its own rustls statics (see api_client::ensure_crypto_provider).
-rustls      = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 # Rebuild a `reqwest::Response` after transport-layer body rewriting (envelope
 # unwrap). reqwest 0.13 is built on http 1.x, so this unifies to one version.
-http        = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
 # Progenitor-generated OpenAPI client runtime — re-exported so the codegen's
 # rewritten `::plugin_toolkit::*` paths resolve and plugins drop these deps.
 progenitor-client = { workspace = true, optional = true }
-regress     = { workspace = true, optional = true }
-bytes       = { workspace = true, optional = true }
+regress = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 # Non-optional: the always-on `stream` seam (a plugin drains a domain client's
 # async stream without naming `futures`) needs the `Stream` trait. Tiny — trait
 # defs only, no executor.
@@ -194,10 +194,10 @@ libc = { workspace = true }
 [dev-dependencies]
 # Rotation tests write real files and must not touch the operator's state dir.
 tempfile = { workspace = true }
-tokio    = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 wiremock = { workspace = true }
-rustls   = { workspace = true }
-utils    = { workspace = true, features = ["test-scope"] }
+rustls = { workspace = true }
+utils = { workspace = true, features = ["test-scope"] }
 
 # Pins the full plugin-facing surface (`#[orca_tool]`, ToolCtx, …).
 [[test]]
@@ -218,3 +218,6 @@ required-features = ["tools"]
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["bytes", "progenitor-client"]

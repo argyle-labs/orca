@@ -30,15 +30,15 @@ in-process = ["dep:tokio", "utils/reactor"]
 [dependencies]
 utils = { workspace = true }
 derive = { workspace = true }
-serde       = { workspace = true }
-serde_json  = { workspace = true }
-thiserror   = { workspace = true }
-schemars    = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+schemars = { workspace = true }
 # `spawn_blocking` for the loaded-plugin JSON proxy: the `invoke` thunk is
 # synchronous, so the async StorageProxy offloads it to the blocking pool,
 # bounded by the caller's timeout. In-process only (host-side proxy) — a thin
 # subprocess plugin links no tokio.
-tokio       = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The test suite (gated to `in-process`) drives async via `#[tokio::test]`.

@@ -1,0 +1,8 @@
+exclude = ["projects/workspace-hack/Cargo.toml", "target/**"]
+
+[formatting]
+align_entries = false
+column_width = 120
+array_auto_expand = false
+array_auto_collapse = false
+indent_string = "    "
