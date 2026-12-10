@@ -1,0 +1,113 @@
+A: orca-dispatch orca-plugin-toolkit-build orca-system
+Action: orca-notifications orca-system
+App: orca-dev orca-system
+ApplyOutcome: orca-contract orca-system
+Args: orca-dispatch orca-system
+Auth: orca-openapi orca-plugin-toolkit-build
+B: orca-dispatch orca-plugin-toolkit-build
+Capability: orca-contract orca-utils
+CatalogEntry: orca-contract orca-system
+Cli: orca-server orca-system
+Client: orca-graphql orca-plugin-toolkit orca-plugin-toolkit-build orca-utils
+ClientBuilder: orca-plugin-toolkit orca-utils
+Command: orca-plugin-toolkit orca-server
+CredentialRow: orca-db orca-plugin-toolkit
+E: orca-derive orca-plugin-toolkit-build
+Entry: orca-plugin-toolkit orca-utils
+EnvGuard: orca-dev orca-service
+EnvVar: orca-contract orca-deploy-target
+Event: orca-notifications orca-plugin-toolkit
+Fake: orca-contract orca-service orca-system
+FakeBackend: orca-secrets orca-system
+FakeGuest: orca-contract orca-system
+FakeKind: orca-contract orca-plugin-toolkit
+FakeNas: orca-storage orca-system
+FakeProvider: orca-agents orca-contract
+FakeTarget: orca-plugin-toolkit orca-system
+Field: orca-notifications orca-plugin-toolkit-build
+Finding: orca-contract orca-system
+FixedCert: orca-plugin-loader orca-utils
+Fixture: orca-auth orca-plugin-toolkit
+Forward: orca-containers orca-notifications
+Frame: orca-plugin-proto orca-system
+Guard: orca-db orca-route
+Health: orca-contract orca-server
+Hold: orca-model orca-system
+HomeEnvGuard: orca-mcp orca-system
+IdArg: orca-container-runtime orca-dispatch orca-storage
+Incoming: orca-dev orca-plugin-toolkit
+Inner: orca-dispatch orca-plugin-toolkit orca-utils
+ListFilter: orca-container-runtime orca-notifications
+LxcExecResult: orca-plugin-toolkit orca-system
+LxcPushResult: orca-plugin-toolkit orca-system
+MappingRow: orca-db orca-plugin-toolkit
+Message: orca-model orca-utils
+Metadata: orca-dev orca-media
+MockAdapter: orca-containers orca-system
+MockProvider: orca-contract orca-server
+Model: orca-contract orca-db
+MountKind: orca-deploy-target orca-utils
+MountSpec: orca-storage orca-utils
+Node: orca-dispatch orca-plugin-toolkit-build orca-utils
+Notification: orca-notifications orca-utils
+OpenApiSpecRow: orca-db orca-plugin-toolkit
+Out: orca-dispatch orca-system
+Outcome: orca-spec orca-system
+Outer: orca-dispatch orca-notifications
+P: orca-dispatch orca-plugin-toolkit
+Page: orca-contract orca-db
+Param: orca-openapi orca-plugin-toolkit-build
+Peer: orca-plugin-loader orca-system
+Pending: orca-media orca-system
+Plan: orca-spec orca-system
+PluginCreateArgs: orca-plugins orca-system
+PluginCreateOutput: orca-plugins orca-system
+PluginDetailArgs: orca-plugins orca-system
+PluginDetailOutput: orca-plugins orca-system
+PluginListArgs: orca-plugins orca-system
+PluginListOutput: orca-plugins orca-system
+PluginRow: orca-db orca-plugin-toolkit orca-plugins
+PluginUpdateArgs: orca-plugins orca-system
+PluginUpdateOutput: orca-plugins orca-system
+Probe: orca-contract orca-system orca-utils
+PruneReport: orca-container-runtime orca-system
+Recording: orca-containers orca-contract orca-model
+RecordingBackend: orca-containers orca-notifications
+RecoverOutcome: orca-storage orca-system
+Request: orca-plugin-toolkit orca-utils orca-wol
+RequestBuilder: orca-plugin-toolkit orca-utils
+Response: orca-plugin-toolkit orca-utils
+Restore: orca-plugin-loader orca-plugin-toolkit
+Retention: orca-contract orca-system
+Risk: orca-contract orca-utils
+Role: orca-graphql orca-namespace
+RosterExec: orca-dispatch orca-server
+Route: orca-db orca-notifications orca-system orca-utils
+S: orca-contract orca-derive orca-plugin-toolkit-build
+Sample: orca-db orca-utils
+Scope: orca-media orca-system orca-utils
+Scratch: orca-files orca-utils
+SecretFile: orca-storage orca-system
+ServerRow: orca-mcp orca-plugin-toolkit
+Session: orca-auth orca-contract orca-conversation orca-plugin-loader
+Severity: orca-contract orca-notifications
+Share: orca-storage orca-system
+ShareRow: orca-namespace orca-system
+Sink: orca-plugin-loader orca-utils
+SpecsSection: orca-db orca-graphql
+Spy: orca-dispatch orca-media
+SpyExec: orca-dispatch orca-inventory-tests
+SpyMesh: orca-containers orca-system
+Srv: orca-dev orca-media
+Stamp: orca-dispatch orca-utils
+State: orca-auth orca-notifications
+StatusArgs: orca-config-source orca-storage
+StubMethod: orca-plugin-loader orca-service
+Target: orca-deploy-target orca-dispatch orca-plugin-loader orca-system orca-utils
+Tool: orca-plugin-toolkit-build orca-server
+ToolCall: orca-contract orca-plugin-proto
+ToolDef: orca-contract orca-plugin-abi orca-plugin-proto
+Unit: orca-plugin-toolkit-build orca-system
+Verdict: orca-macro-runtime orca-media
+VerifyOutcome: orca-auth orca-contract
+Wire: orca-model orca-utils

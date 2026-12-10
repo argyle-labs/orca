@@ -146,3 +146,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Architecture
         run: node --experimental-strip-types --no-warnings lint/architecture.ts
+
+  lint-duplication:
+    name: lint (duplication)
+    runs-on: ci-large
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Duplicate code
+        run: node --experimental-strip-types --no-warnings lint/duplication.ts
+      - name: Shared types
+        run: node --experimental-strip-types --no-warnings lint/shared-types.ts
