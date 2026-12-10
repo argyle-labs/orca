@@ -34,22 +34,50 @@ fi
 GATE_DIR="$ROOT/target/prepush"
 mkdir -p "$GATE_DIR"
 LOCK="$GATE_DIR/lock"
-# The holder pid lets a later push reclaim a lock whose hook was killed
-# before its EXIT trap could release it.
-until mkdir "$LOCK" 2>/dev/null; do
-  holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
-  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-    echo "==> reclaiming gate lock from dead pid $holder"
-    rm -rf "$LOCK"
+# The lock is a symlink whose target is "<pid>:<start time>": `ln -s` creates
+# it with its owner in one atomic step, and the start time stops a reused pid
+# from keeping a dead holder's lock alive.
+proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
+lock_id() { readlink "$LOCK" 2>/dev/null || true; }
+holder_alive() {
+  local pid="${1%%:*}" start="${1#*:}"
+  [ -n "$pid" ] && [ "$(proc_start "$pid")" = "$start" ]
+}
+MY_LOCK_ID="$$:$(proc_start $$)"
+GATE_TMP=""
+release_gate() {
+  [ -n "$GATE_TMP" ] && rm -rf "$GATE_TMP"
+  [ "$(lock_id)" = "$MY_LOCK_ID" ] && rm -f "$LOCK"
+  return 0
+}
+trap release_gate EXIT
+# A lock without a readable owner (e.g. a pre-symlink lock dir) is stale once
+# it outlives any real gate run.
+STALE_UNOWNED_SECS=7200
+until ln -s "$MY_LOCK_ID" "$LOCK" 2>/dev/null; do
+  holder="$(lock_id)"
+  age=$(($(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || date +%s)))
+  if { [ -n "$holder" ] && ! holder_alive "$holder"; } ||
+    { [ -z "$holder" ] && [ -e "$LOCK" ] && [ "$age" -ge "$STALE_UNOWNED_SECS" ]; }; then
+    # Renaming is atomic, so exactly one waiter takes over a stale lock; it
+    # deletes only if what it moved is still the lock it judged stale.
+    stale="$LOCK.stale.$$"
+    if mv "$LOCK" "$stale" 2>/dev/null; then
+      if [ "$(readlink "$stale" 2>/dev/null || true)" = "$holder" ]; then
+        echo "==> reclaiming gate lock from dead holder ${holder:-unowned}"
+        rm -rf "$stale"
+      else
+        moved="$(readlink "$stale" 2>/dev/null || true)"
+        { [ -n "$moved" ] && ln -s "$moved" "$LOCK" 2>/dev/null; } || true
+        rm -rf "$stale"
+      fi
+    fi
     continue
   fi
-  age=$(($(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || date +%s)))
-  echo "==> waiting for another push's gate (pid ${holder:-unknown}, held ${age}s, $LOCK)"
+  echo "==> waiting for another push's gate (holder ${holder:-unknown}, held ${age}s, $LOCK)"
   sleep 5
 done
-echo $$ >"$LOCK/pid"
 GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
-trap 'rm -rf "$GATE_TMP" "$LOCK"' EXIT
 export CARGO_TARGET_DIR="$GATE_DIR/target"
 # Tests that open the db must never touch the operator's live ~/.orca.
 export ORCA_HOME="$GATE_TMP/orca-home"
