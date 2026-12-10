@@ -143,6 +143,17 @@ pub fn resolve_channel(explicit: &str) -> Channel {
     read_channel_marker().unwrap_or(Channel::Stable)
 }
 
+/// The explicit `--prerelease` flag OR a Beta channel: a beta host resolves
+/// prereleases without the flag; a stable host stays stable unless asked (#450).
+pub fn resolve_prerelease(flag: bool, channel: Channel) -> bool {
+    flag || channel == Channel::Beta
+}
+
+/// [`resolve_prerelease`] against this host's channel marker.
+pub fn prerelease_for_this_host(flag: bool) -> bool {
+    resolve_prerelease(flag, read_channel_marker().unwrap_or(Channel::Stable))
+}
+
 // ── Semver comparator ─────────────────────────────────────────────────────────
 
 /// Full semver comparison that handles pre-release suffixes (rc).
@@ -228,6 +239,14 @@ pub fn is_update_available(current: &str, latest: &str) -> bool {
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    #[test]
+    fn resolve_prerelease_flag_and_channel() {
+        assert!(resolve_prerelease(true, Channel::Stable));
+        assert!(resolve_prerelease(true, Channel::Beta));
+        assert!(resolve_prerelease(false, Channel::Beta));
+        assert!(!resolve_prerelease(false, Channel::Stable));
+    }
 
     fn isolated_orca_home(scenario: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
