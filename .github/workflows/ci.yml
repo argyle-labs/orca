@@ -123,6 +123,7 @@ jobs:
             ./scripts/check-no-test-scope.sh
             ./scripts/test-codesign-orca.sh
             ./scripts/test-format-staged.sh
+            ./scripts/test-orca-lint-lib.sh
           cargo-checks: |
             check -p orca-notifications --no-default-features
             check -p orca-plugin-toolkit --no-default-features --features tools,notify

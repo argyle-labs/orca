@@ -201,21 +201,41 @@ function rustPrefixed(s: Scanner, word: string): void {
   rustRaw(s, hashes);
 }
 
-function rust(src: string): Set<number> {
+function blank(code: string[], from: number, to: number): void {
+  for (let k = from; k < to; k++) if (code[k] !== "\n") code[k] = " ";
+}
+
+function rustScan(src: string): { found: Set<number>; code: string } {
   const s = new Scanner(src);
+  const code = [...s.chars];
   while (!s.done()) {
     const c = s.at();
+    const start = s.i;
     if (s.startsWith("//")) s.lineComment();
     else if (s.startsWith("/*")) rustNestedBlock(s);
     else if (c === '"') s.quoted('"', true);
     else if (c === "'") rustCharOrLifetime(s);
     else if (isIdent(c)) {
-      const start = s.i;
       while (isIdent(s.at())) s.advance();
+      const literal = s.i;
       rustPrefixed(s, s.chars.slice(start, s.i).join(""));
-    } else s.advance();
+      blank(code, literal, s.i);
+      continue;
+    } else {
+      s.advance();
+      continue;
+    }
+    blank(code, start, s.i);
   }
-  return s.found;
+  return { found: s.found, code: code.join("") };
+}
+
+function rust(src: string): Set<number> {
+  return rustScan(src).found;
+}
+
+export function rustCode(src: string): string {
+  return rustScan(src).code;
 }
 
 interface Heredoc {
