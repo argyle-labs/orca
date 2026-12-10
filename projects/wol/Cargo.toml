@@ -3,6 +3,7 @@ name = "orca-wol"
 version.workspace = true
 publish = false
 edition.workspace = true
+license.workspace = true
 
 [lib]
 name = "wol"

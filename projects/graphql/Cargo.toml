@@ -3,6 +3,7 @@ name = "orca-graphql"
 version.workspace = true
 publish = ["gitea"]
 edition.workspace = true
+license.workspace = true
 
 # Generic GraphQL client integration. Stateless: every call carries the
 # endpoint, headers, query, and variables. Bug fixes to GraphQL transport

@@ -96,3 +96,8 @@ if has_ext '*.yml' || has_ext '*.yaml'; then
   echo "==> yamllint"
   yamllint --strict .
 fi
+
+if has_ext '*Cargo.toml' || has_ext 'Cargo.lock' || has_ext 'lint/rules/deny.toml' || has_ext '.config/lint/deny.toml'; then
+  echo "==> cargo deny"
+  ./scripts/cargo-deny.sh
+fi

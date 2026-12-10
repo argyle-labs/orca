@@ -193,3 +193,15 @@ jobs:
     steps:
       - name: YAML lint
         uses: argyle-labs/.github/.github/actions/job-lint-yaml@main
+
+  lint-deny:
+    name: lint (deny)
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    steps:
+      - name: cargo-deny
+        uses: argyle-labs/.github/.github/actions/job-lint-deny@main
