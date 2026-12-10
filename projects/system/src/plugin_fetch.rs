@@ -40,6 +40,8 @@ const GITHUB_API_VERSION: &str = "2022-11-28";
 struct Release {
     tag_name: String,
     #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     assets: Vec<Asset>,
 }
 
@@ -335,42 +337,27 @@ async fn resolve_release(
                 .json()
                 .context("parse release json")?)
         }
-        None if allow_prerelease => {
+        None => {
             let list: Vec<Release> = get(format!("{api}/releases?per_page=30"))
                 .send()
                 .await
                 .with_context(|| format!("list releases from {api}"))?
                 .json()
                 .context("parse releases json")?;
-            list.into_iter()
-                .next()
-                .with_context(|| format!("no releases published for {name}"))
-        }
-        None => {
-            // `/releases/latest` is STABLE-ONLY: a repo whose releases are all
-            // prereleases 404s there. That is an answer ("no stable release"),
-            // not an internal error, and it must not block an update — a plugin
-            // with any published version is installable (#648). Fall back to the
-            // newest release of any kind, which is exactly what the
-            // `allow_prerelease` arm above resolves.
-            match get(format!("{api}/releases/latest")).send().await {
-                Ok(resp) => Ok(resp.json().context("parse release json")?),
-                Err(utils::http::HttpError::Status { status: 404, .. }) => {
-                    let list: Vec<Release> = get(format!("{api}/releases?per_page=30"))
-                        .send()
-                        .await
-                        .with_context(|| format!("list releases from {api}"))?
-                        .json()
-                        .context("parse releases json")?;
-                    list.into_iter().next().with_context(|| {
-                        format!("no releases published for {name} — nothing to resolve")
-                    })
-                }
-                Err(e) => Err(anyhow::Error::new(e))
-                    .with_context(|| format!("fetch latest release from {api}")),
-            }
+            pick_release(list, allow_prerelease)
+                .with_context(|| format!("no releases published for {name} — nothing to resolve"))
         }
     }
+}
+
+/// The newest release in `list` (newest first) for the channel. A stable pick
+/// falls back to the newest prerelease when nothing stable is published: a
+/// plugin with any published version is installable (#648).
+fn pick_release(list: Vec<Release>, allow_prerelease: bool) -> Option<Release> {
+    if allow_prerelease || list.iter().all(|r| r.prerelease) {
+        return list.into_iter().next();
+    }
+    list.into_iter().find(|r| !r.prerelease)
 }
 
 /// Resolve + download the plugin release asset matching this daemon's target.
@@ -655,6 +642,36 @@ async fn fetch_file_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn releases(tags: &[(&str, bool)]) -> Vec<Release> {
+        tags.iter()
+            .map(|(tag, prerelease)| Release {
+                tag_name: tag.to_string(),
+                prerelease: *prerelease,
+                assets: Vec::new(),
+            })
+            .collect()
+    }
+
+    fn picked(tags: &[(&str, bool)], allow_prerelease: bool) -> Option<String> {
+        pick_release(releases(tags), allow_prerelease).map(|r| r.tag_name)
+    }
+
+    #[test]
+    fn a_beta_host_picks_the_newest_rc_and_a_stable_host_the_newest_stable() {
+        let list = [("v0.3.0-rc.2", true), ("v0.2.1", false), ("v0.2.0", false)];
+        assert_eq!(picked(&list, true).as_deref(), Some("v0.3.0-rc.2"));
+        assert_eq!(picked(&list, false).as_deref(), Some("v0.2.1"));
+    }
+
+    #[test]
+    fn a_stable_host_takes_a_prerelease_when_nothing_stable_is_published() {
+        assert_eq!(
+            picked(&[("v0.1.0-rc.1", true)], false).as_deref(),
+            Some("v0.1.0-rc.1")
+        );
+        assert_eq!(picked(&[], false), None);
+    }
 
     #[test]
     fn split_origin_splits_at_first_path_slash() {

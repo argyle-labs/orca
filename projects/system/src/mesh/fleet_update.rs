@@ -234,13 +234,6 @@ fn acquire_fleet_lock(
     }
 }
 
-/// Effective prerelease resolution for the plugin phase: the explicit
-/// `--prerelease` flag OR the daemon's channel being Beta. A beta host resolves
-/// prereleases without the flag; a stable host stays stable unless asked (#450).
-fn resolve_prerelease(flag: bool, channel: crate::update_state::Channel) -> bool {
-    flag || channel == crate::update_state::Channel::Beta
-}
-
 /// A host to fan out to: its display name and the reference to pass to
 /// `exec_remote` (peer id for a remote peer, `LOCAL_PEER` for this host).
 pub(crate) struct Target {
@@ -745,10 +738,7 @@ pub async fn fleet_update(
     publish_new_progress(&out, &mut progress_seen);
 
     // Resolve prerelease once: explicit flag OR this daemon's channel is beta.
-    let prerelease = resolve_prerelease(
-        prerelease,
-        crate::update_state::read_channel_marker().unwrap_or(crate::update_state::Channel::Stable),
-    );
+    let prerelease = crate::update_state::prerelease_for_this_host(prerelease);
 
     // A dry run applies nothing, so it has no ordering requirement and no reason
     // to be slow. Probing every host concurrently is what makes a fleet-wide
@@ -1397,17 +1387,6 @@ mod tests {
         // Remote entries dispatch by peer_id.
         assert_eq!(targets[0].peer_ref, "id-thor");
         assert!(!targets[0].is_local);
-    }
-
-    #[test]
-    fn resolve_prerelease_flag_and_channel() {
-        use crate::update_state::Channel;
-        // Explicit flag always wins.
-        assert!(resolve_prerelease(true, Channel::Stable));
-        assert!(resolve_prerelease(true, Channel::Beta));
-        // Unset defaults to the daemon channel: beta ⇒ prerelease, stable ⇒ not.
-        assert!(resolve_prerelease(false, Channel::Beta));
-        assert!(!resolve_prerelease(false, Channel::Stable));
     }
 
     #[tokio::test]

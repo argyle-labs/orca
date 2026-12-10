@@ -1132,15 +1132,6 @@ fn check_sideload_name(name: &str, replace: bool) -> Result<()> {
 /// daemon's target triple (via [`crate::plugin_fetch`]), writes it to the
 /// install dir, then spawns + handshakes it exactly like sideload and registers
 /// live. Persistent: the startup scan re-spawns it on the next boot.
-/// A beta-channel host takes prerelease plugin releases without the flag.
-fn prerelease_for_channel(prerelease: bool) -> bool {
-    prerelease
-        || matches!(
-            crate::update_state::read_channel_marker(),
-            Some(crate::update_state::Channel::Beta)
-        )
-}
-
 pub(crate) async fn install_from_catalog(
     name: &str,
     version: Option<&str>,
@@ -1148,7 +1139,7 @@ pub(crate) async fn install_from_catalog(
     allow_unsigned: bool,
     ctx: &ToolCtx,
 ) -> Result<PluginInstallOutput> {
-    let prerelease = prerelease_for_channel(prerelease);
+    let prerelease = crate::update_state::prerelease_for_this_host(prerelease);
     if !crate::plugin_discovery::is_allowed_plugin_id(name) {
         bail!("'{name}' is not a valid plugin name");
     }
@@ -1452,7 +1443,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         &entry.target_software,
         &entry.repo_url,
         args.version.as_deref(),
-        prerelease_for_channel(args.prerelease),
+        crate::update_state::prerelease_for_this_host(args.prerelease),
     )
     .await?;
 
@@ -2228,24 +2219,6 @@ mod tests {
     }
 
     // ── install_dir / installed_software_on_disk (tempdir) ────────────────────
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn a_beta_channel_host_takes_prerelease_without_the_flag() {
-        use crate::update_state::{Channel, write_channel_marker};
-        let _env = crate::test_env::snapshot();
-        let tmp = tempfile::TempDir::new().unwrap();
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            std::env::set_var("ORCA_HOME", tmp.path());
-        }
-        assert!(!prerelease_for_channel(false));
-        write_channel_marker(&Channel::Stable).unwrap();
-        assert!(!prerelease_for_channel(false));
-        assert!(prerelease_for_channel(true));
-        write_channel_marker(&Channel::Beta).unwrap();
-        assert!(prerelease_for_channel(false));
-    }
 
     #[test]
     #[serial_test::serial(env)]
