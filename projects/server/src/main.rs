@@ -357,6 +357,7 @@ fn daemon_log_path() -> Option<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
+    db::allow_live_db();
     utils::privileged::ensure_shippable()?;
     // Unified logging: JSON-line output, EnvFilter from `ORCA_LOG`, a
     // ScrubWriter that redacts well-known sensitive patterns (PVE API
