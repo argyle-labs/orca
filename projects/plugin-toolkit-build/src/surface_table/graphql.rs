@@ -395,7 +395,7 @@ mod tests {
                 ("type_", Some("type"), false)
             ]
         );
-        assert_eq!(del.policy.role, "admin");
+        assert_eq!(del.policy.role, ::openapi::surface::ToolRole::Admin);
         let keys: Vec<_> = t.defs.keys().cloned().collect();
         assert_eq!(
             keys,

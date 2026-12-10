@@ -636,6 +636,28 @@ impl Parse for ToolAttr {
 }
 
 /// Lowercase 8-4-4-4-12 hex with version nibble 7 and an RFC 4122 variant.
+/// A canonical UUIDv7-shaped id derived from `tool`, so a generated CRUD tool
+/// carries the same id on every build and member without one being committed.
+pub(crate) fn derived_tool_id(tool: &str) -> String {
+    let hash = |seed: u64| {
+        tool.bytes().fold(seed, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    let hi = hash(0xcbf2_9ce4_8422_2325);
+    let lo = hash(0x6c62_272e_07bb_0142);
+    let hi = (hi & !0xf000) | 0x7000;
+    let lo = (lo & !(0b11 << 62)) | (0b10 << 62);
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        hi >> 32,
+        (hi >> 16) & 0xffff,
+        hi & 0xffff,
+        lo >> 48,
+        lo & 0xffff_ffff_ffff
+    )
+}
+
 fn is_canonical_uuidv7(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 36
@@ -1640,6 +1662,14 @@ mod tests {
 
     fn parse_id_attr(extra: &str) -> syn::Result<ToolAttr> {
         syn::parse_str(&format!("domain = \"d\", verb = \"list\"{extra}"))
+    }
+
+    #[test]
+    fn derived_crud_tool_ids_are_stable_canonical_uuidv7s() {
+        let id = derived_tool_id("nfs.create");
+        assert!(is_canonical_uuidv7(&id), "{id}");
+        assert_eq!(id, derived_tool_id("nfs.create"));
+        assert_ne!(id, derived_tool_id("nfs.update"));
     }
 
     #[test]

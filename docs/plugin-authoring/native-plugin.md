@@ -39,7 +39,7 @@ belongs in core, reached over a capability seam. A plugin never names `tokio`,
 
 `fn main()` is a short chain on the typed `Plugin` builder terminated by
 `.serve()` — which connects `$ORCA_PLUGIN_SOCKET`, does the `Hello`/`Welcome`
-major-check, and serves `Invoke → dispatch → Result` until `Shutdown`. Don't
+check, and serves `Invoke → dispatch → Result` until `Shutdown`. Don't
 hand-write the loop. Builder:
 [`../../projects/plugin-toolkit/src/plugin.rs`](../../projects/plugin-toolkit/src/plugin.rs).
 

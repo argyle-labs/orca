@@ -4199,6 +4199,7 @@ dependencies = [
  "futures",
  "inventory",
  "orca-contract",
+ "orca-plugin-abi",
  "orca-utils",
  "orca-verb-shape",
  "schemars 1.2.2",
@@ -4334,6 +4335,7 @@ dependencies = [
  "orca-system",
  "orca-utils",
  "orca-workspace-hack",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4466,6 +4468,7 @@ dependencies = [
  "indexmap",
  "oas3",
  "openapiv3",
+ "orca-plugin-abi",
  "orca-plugin-proto",
  "orca-utils",
  "reqwest 0.13.4",
@@ -4523,6 +4526,7 @@ dependencies = [
 name = "orca-plugin-proto"
 version = "0.2.1-rc.21"
 dependencies = [
+ "orca-plugin-abi",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -5322,20 +5326,6 @@ dependencies = [
  "quick-xml 0.41.0",
  "serde",
  "time",
-]
-
-[[package]]
-name = "plugin-toolkit"
-version = "0.2.1-rc.21"
-dependencies = [
- "orca-plugin-toolkit",
-]
-
-[[package]]
-name = "plugin-toolkit-build"
-version = "0.2.1-rc.21"
-dependencies = [
- "orca-plugin-toolkit-build",
 ]
 
 [[package]]

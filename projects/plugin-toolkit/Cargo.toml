@@ -209,6 +209,10 @@ name = "default_tool_prefix"
 required-features = ["full"]
 
 [[test]]
+name = "no_dependency_tools"
+required-features = ["full"]
+
+[[test]]
 name = "thin_plugin_features"
 required-features = ["tools"]
 

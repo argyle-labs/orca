@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use plugin_proto::{
-    ApiSurfaceRef, Frame, HEARTBEAT_MSG, PROTOCOL_VERSION, ProtoError, ToolDef,
-    protocol_compatible, read_frame, write_frame,
+    ApiSurfaceRef, Frame, HEARTBEAT_MSG, PROTOCOL_VERSION, ProtoError, ToolDef, check_protocol,
+    read_frame, write_frame,
 };
 use serde_json::Value;
 
@@ -143,16 +143,13 @@ pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Resu
         return Err(crate::HandshakeReason::ProtocolMismatch
             .tag(anyhow!("first plugin frame was not Hello")));
     };
-    if !protocol_compatible(&protocol, PROTOCOL_VERSION) {
-        return Err(crate::HandshakeReason::ProtocolMismatch.tag(anyhow!(
-            "plugin '{plugin}' speaks protocol {protocol}, daemon speaks {PROTOCOL_VERSION} (incompatible major)"
-        )));
+    if let Err(incompatible) = check_protocol(&protocol) {
+        return Err(crate::HandshakeReason::ProtocolMismatch
+            .tag(anyhow!(incompatible).context(format!("plugin '{plugin}'"))));
     }
-    if let Some(linked) = inventory_count
-        && linked != manifest.len()
-    {
+    if inventory_count != manifest.len() {
         bail!(
-            "plugin '{plugin}' links {linked} tools but advertises {}; refusing to load",
+            "plugin '{plugin}' links {inventory_count} tools but advertises {}; refusing to load",
             manifest.len()
         );
     }
@@ -1054,7 +1051,7 @@ mod tests {
             backends: vec![],
             schema: Value::Null,
             api_surfaces: Vec::new(),
-            inventory_count: None,
+            inventory_count: 0,
         }
     }
 
@@ -1243,7 +1240,7 @@ mod tests {
                     backends,
                     schema,
                     api_surfaces: refs,
-                    inventory_count: None,
+                    inventory_count: 0,
                 },
             )
             .unwrap();
@@ -1262,25 +1259,33 @@ mod tests {
             write_frame(
                 &mut s,
                 &Frame::Hello {
-                    protocol: "2.0".into(),
+                    protocol: "1.0".into(),
                     plugin: "fake".into(),
                     version: "0.1.0".into(),
                     manifest: vec![],
                     backends: vec![],
                     schema: Value::Null,
                     api_surfaces: Vec::new(),
-                    inventory_count: None,
+                    inventory_count: 0,
                 },
             )
             .unwrap();
         });
-        let err = handshake(&mut orca_end, CAPABILITIES)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("incompatible major"), "got: {err}");
+        let err = handshake(&mut orca_end, CAPABILITIES).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<crate::HandshakeReason>(),
+            Some(&crate::HandshakeReason::ProtocolMismatch)
+        );
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!(
+                "plugin 'fake': incompatible protocol: peer speaks 1.0, this side speaks {PROTOCOL_VERSION}"
+            )),
+            "got: {msg}"
+        );
     }
 
-    fn handshake_with_inventory(inventory_count: Option<usize>) -> Result<Handshake> {
+    fn handshake_with_inventory(inventory_count: usize) -> Result<Handshake> {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         thread::spawn(move || {
             let mut s = plugin_end;
@@ -1300,14 +1305,30 @@ mod tests {
 
     #[test]
     fn handshake_refuses_linked_tools_missing_from_manifest() {
-        let err = handshake_with_inventory(Some(5)).unwrap_err().to_string();
+        let err = handshake_with_inventory(5).unwrap_err().to_string();
         assert!(err.contains("links 5 tools but advertises 0"), "got: {err}");
     }
 
     #[test]
-    fn handshake_accepts_matching_or_absent_inventory_count() {
-        handshake_with_inventory(Some(0)).unwrap();
-        handshake_with_inventory(None).unwrap();
+    fn handshake_accepts_matching_inventory_count() {
+        handshake_with_inventory(0).unwrap();
+    }
+
+    #[test]
+    fn handshake_refuses_hello_without_inventory_count() {
+        let (mut plugin_end, mut orca_end) = UnixStream::pair().unwrap();
+        let mut hello = serde_json::to_value(fake_hello()).unwrap();
+        hello.as_object_mut().unwrap().remove("inventory_count");
+        let body = serde_json::to_vec(&hello).unwrap();
+        plugin_end
+            .write_all(&(body.len() as u32).to_le_bytes())
+            .unwrap();
+        plugin_end.write_all(&body).unwrap();
+        let err = handshake(&mut orca_end, CAPABILITIES).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("inventory_count"),
+            "got: {err:#}"
+        );
     }
 
     #[test]
@@ -1530,7 +1551,7 @@ mod tests {
                     "tool": "apip.make",
                     "method": "GET",
                     "path": "/x",
-                    "policy": {"role": "admin"},
+                    "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false},
                     "internal": true
                 }]
             })
@@ -1878,7 +1899,10 @@ mod tests {
                 &Frame::Cap {
                     id: 1,
                     cap: "http.stream".into(),
-                    args: json!({ "method": "GET", "url": url }),
+                    args: crate::capability::complete_args(
+                        "http.stream",
+                        json!({ "method": "GET", "url": url }),
+                    ),
                     invoke: None,
                 },
             )
@@ -2016,7 +2040,8 @@ mod tests {
                     domain_backends: Vec::new(),
                     backend_defs: Vec::new(),
                     surfaces: Vec::new(),
-                    surface_policies: Vec::new(),
+                    tool_policies: Vec::new(),
+                    surface_tools: Vec::new(),
                 },
             );
         }
