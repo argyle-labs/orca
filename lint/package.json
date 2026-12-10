@@ -1,0 +1,7 @@
+{
+  "name": "orca-lint",
+  "private": true,
+  "devDependencies": {
+    "jscpd": "5.4.3"
+  }
+}

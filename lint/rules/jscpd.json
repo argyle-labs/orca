@@ -1,0 +1,5 @@
+{
+  "formats": ["rust", "typescript", "javascript", "svelte"],
+  "minTokens": 100,
+  "ignore": ["**/target/**", "**/node_modules/**", "**/dist/**", "**/build/**", "**/.svelte-kit/**", "**/generated/**"]
+}

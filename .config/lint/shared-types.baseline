@@ -1,0 +1,72 @@
+Action: orca-notifications orca-system
+App: orca-dev orca-system
+ApplyOutcome: orca-contract orca-system
+Auth: orca-openapi orca-plugin-toolkit-build
+BoxFuture: orca-contract orca-model
+Capability: orca-contract orca-media orca-storage orca-utils
+CatalogEntry: orca-contract orca-system
+Client: orca-graphql orca-plugin-toolkit orca-utils
+ClientBuilder: orca-plugin-toolkit orca-utils
+Command: orca-plugin-toolkit orca-server
+CredentialRow: orca-db orca-plugin-toolkit
+Dispatcher: orca-notifications orca-plugin-toolkit
+Entry: orca-deploy-target orca-plugin-toolkit orca-utils
+EnvVar: orca-contract orca-deploy-target
+Event: orca-notifications orca-plugin-toolkit
+ExecOutput: orca-container-runtime orca-contract
+Field: orca-notifications orca-plugin-toolkit-build
+Finding: orca-contract orca-system
+Frame: orca-plugin-proto orca-system
+Health: orca-contract orca-server orca-storage
+IdArg: orca-container-runtime orca-storage
+Incoming: orca-dev orca-plugin-toolkit
+Inner: orca-plugin-toolkit orca-utils
+InvokeThunk: orca-agents orca-containers orca-contract orca-deploy-target orca-media orca-notifications orca-service orca-storage
+ListFilter: orca-container-runtime orca-notifications
+LxcExecResult: orca-plugin-toolkit orca-system
+LxcPushResult: orca-plugin-toolkit orca-system
+MappingRow: orca-db orca-plugin-toolkit
+Message: orca-model orca-utils
+Model: orca-contract orca-db
+MountKind: orca-deploy-target orca-utils
+MountSpec: orca-storage orca-utils
+Notification: orca-notifications orca-utils
+OpenApiSpecRow: orca-db orca-plugin-toolkit
+Page: orca-contract orca-db
+Param: orca-openapi orca-plugin-toolkit-build
+Pending: orca-macro-runtime orca-media orca-system
+Plan: orca-spec orca-system
+PluginCreateArgs: orca-plugins orca-system
+PluginCreateOutput: orca-plugins orca-system
+PluginDetailArgs: orca-plugins orca-system
+PluginDetailOutput: orca-plugins orca-system
+PluginListArgs: orca-plugins orca-system
+PluginListOutput: orca-plugins orca-system
+PluginRow: orca-db orca-plugin-toolkit orca-plugins
+PluginUpdateArgs: orca-plugins orca-system
+PluginUpdateOutput: orca-plugins orca-system
+Provider: orca-media orca-model orca-storage
+PruneReport: orca-container-runtime orca-system
+RecoverOutcome: orca-storage orca-system
+Registry: orca-plugin-loader orca-spec
+Request: orca-plugin-toolkit orca-utils orca-wol
+RequestBuilder: orca-plugin-toolkit orca-utils
+Response: orca-plugin-toolkit orca-utils
+Retention: orca-contract orca-system
+Risk: orca-contract orca-utils
+Route: orca-db orca-notifications orca-system orca-utils
+Sample: orca-db orca-utils
+Scope: orca-media orca-system orca-utils
+SecretFile: orca-storage orca-system
+ServerRow: orca-mcp orca-plugin-toolkit
+Session: orca-auth orca-contract orca-conversation orca-plugin-loader
+Severity: orca-contract orca-notifications
+Share: orca-storage orca-system
+ShareRow: orca-namespace orca-system
+State: orca-auth orca-notifications
+StatusArgs: orca-config-source orca-storage
+Target: orca-deploy-target orca-dispatch orca-plugin-loader orca-system
+ToolCall: orca-contract orca-plugin-proto
+ToolDef: orca-contract orca-plugin-abi orca-plugin-proto
+Verdict: orca-macro-runtime orca-media
+VerifyOutcome: orca-auth orca-contract
