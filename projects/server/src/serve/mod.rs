@@ -1086,9 +1086,10 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
                 match system::mesh::mdns::Mdns::start(ad) {
                     Ok(handle) => {
                         info!("[mesh] mDNS responder + discoverer up");
-                        static MDNS: std::sync::OnceLock<system::mesh::mdns::Mdns> =
-                            std::sync::OnceLock::new();
-                        if MDNS.set(handle).is_err() {
+                        static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<
+                            system::mesh::mdns::Mdns,
+                        > = std::sync::OnceLock::new();
+                        if MDNS_HANDLE_KEPT_ALIVE.set(handle).is_err() {
                             tracing::warn!("[mesh] mDNS handle already parked");
                         }
                     }
