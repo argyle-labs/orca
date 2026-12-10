@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 type DependencyKind = "normal" | "dev" | "build";
@@ -84,9 +84,15 @@ function layerViolations(edges: Edge[], layers: Map<string, number>, workspace: 
     .map((edge) => `layer ${edge.from} -> ${edge.to}`);
 }
 
+function isOrcaRepo(): boolean {
+  const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+  return realpathSync(repoRoot) === realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), ".."));
+}
+
 function unlayeredCrates(workspace: Set<string>, layers: Map<string, number>, plugins: Set<string>): string[] {
+  if (!isOrcaRepo()) return [];
   return [...workspace]
-    .filter((name) => name.startsWith(ORCA_CRATE_PREFIX) && !layers.has(name) && !plugins.has(name))
+    .filter((name) => !layers.has(name) && !plugins.has(name))
     .map((name) => `unlayered ${name}`);
 }
 
