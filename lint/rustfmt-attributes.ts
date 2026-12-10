@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { rustCode } from "./comment-lexers.ts";
 
 const RUSTFMT_ATTRIBUTE = /#\s*!?\s*\[[^\]]*?\brustfmt\b|\brustfmt\s*::/g;
 
 export function rustfmtAttributeLines(source: string): number[] {
-  return Array.from(source.matchAll(RUSTFMT_ATTRIBUTE), (match) => source.slice(0, match.index).split("\n").length);
+  const code = rustCode(source);
+  return Array.from(code.matchAll(RUSTFMT_ATTRIBUTE), (match) => code.slice(0, match.index).split("\n").length);
 }
 
 function run(paths: string[]): number {

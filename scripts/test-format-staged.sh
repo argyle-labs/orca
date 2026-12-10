@@ -6,20 +6,16 @@ repo="$(mktemp -d)"
 trap 'rm -rf "$repo"' EXIT
 cd "$repo"
 git init -q
+git config user.name t
+git config user.email t@t
+git config commit.gpgsign false
 mkdir scripts src
 cp "$root/scripts/format-staged.sh" scripts/
-printf '[workspace.package]\nedition = "2024"\n' >Cargo.toml
+cp "$root/rustfmt.toml" .
 printf 'fn a() {}\n' >src/partial.rs
+printf 'fn same() {}\n' >src/same.rs
 git add -A
-git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm init
-
-printf 'async  fn a( ) {}\n' >src/partial.rs
-git add src/partial.rs
-printf 'async  fn a( ) {}\nfn  unstaged( ) {}\n' >src/partial.rs
-printf 'fn  full( ) {}\n' >src/full.rs
-git add src/full.rs
-
-/bin/bash scripts/format-staged.sh >/dev/null
+git commit -qm init
 
 fail=0
 expect() {
@@ -32,8 +28,47 @@ expect() {
   fi
 }
 
-expect "partial index formatted" "async fn a() {}" "$(git show :src/partial.rs)"
+format() {
+  /bin/bash scripts/format-staged.sh >/dev/null 2>&1
+}
+
+printf 'async  fn a( ) {}\n' >src/partial.rs
+git add src/partial.rs
+printf 'async  fn a( ) {}\nfn  unstaged( ) {}\n' >src/partial.rs
+printf 'fn  full( ) {}\n' >src/full.rs
+printf 'fn  plain( ) {}\n' >src/a.rs
+printf 'fn  bracket( ) {}\n' >'src/[a].rs'
+printf 'fn  target( ) {}\n' >src/target.rs
+ln -s target.rs src/link.rs
+printf 'fn same() {}\n' >src/same.rs
+touch -t 200001010000 src/same.rs src/reference
+git add src/full.rs src/a.rs 'src/[a].rs' src/target.rs src/link.rs src/same.rs
+format
+status=$?
+
+expect "succeeds" 0 "$status"
+expect "partial index formatted with the rustfmt.toml edition" "async fn a() {}" "$(git show :src/partial.rs)"
 expect "partial worktree untouched" "$(printf 'async  fn a( ) {}\nfn  unstaged( ) {}')" "$(cat src/partial.rs)"
 expect "full index formatted" "fn full() {}" "$(git show :src/full.rs)"
 expect "full worktree formatted" "fn full() {}" "$(cat src/full.rs)"
+expect "literal path a.rs formatted" "fn plain() {}" "$(git show :src/a.rs)"
+expect "literal path [a].rs formatted" "fn bracket() {}" "$(git show ':src/[a].rs')"
+expect "symlink stays a symlink" 120000 "$(git ls-files -s src/link.rs | cut -d' ' -f1)"
+expect "unchanged file not rewritten" "" "$(find src/same.rs -newer src/reference)"
+
+git config core.autocrlf true
+printf 'fn  crlf( ) {}\r\n' >src/crlf.rs
+git add src/crlf.rs
+format
+expect "worktree keeps autocrlf line endings" "$(printf 'fn crlf() {}\r')" "$(cat src/crlf.rs)"
+git config core.autocrlf false
+
+printf 'fn  good( ) {}\n' >src/b.rs
+printf 'fn (\n' >src/z.rs
+git add src/b.rs src/z.rs
+status=0
+format || status=$?
+expect "fails on unparseable file" 1 "$([ "$status" -ne 0 ] && echo 1 || echo 0)"
+expect "no index update after a failure" "fn  good( ) {}" "$(git show :src/b.rs)"
+expect "no worktree update after a failure" "fn  good( ) {}" "$(cat src/b.rs)"
 exit "$fail"

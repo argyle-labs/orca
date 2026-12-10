@@ -2,6 +2,7 @@
 set -uo pipefail
 
 ORCA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$(dirname "${BASH_SOURCE[0]}")/orca-lint-lib.sh"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT" || exit 1
 
@@ -42,32 +43,6 @@ rust_checks() {
 
 rustfmt_attributes() {
   tracked_files '*.rs' | xargs -0 node --experimental-strip-types --no-warnings "$ORCA_ROOT/lint/rustfmt-attributes.ts"
-}
-
-tracked_files() {
-  local mode path
-  while IFS=$' \t' read -r -d '' mode _ _ path; do
-    [ "$mode" = 160000 ] || [ ! -e "$path" ] || printf '%s\0' "$path"
-  done < <(git ls-files -s -z -- "$@")
-}
-
-shell_scripts() {
-  local path first shebang='^#!.*(/|[[:space:]])(bash|dash|ksh|sh)([[:space:]]|$)'
-  tracked_files '*.sh' '*.bash' '.githooks/*'
-  while IFS= read -r -d '' path; do
-    case "$path" in *.sh | *.bash | .githooks/*) continue ;; esac
-    [ -e "$path" ] || continue
-    IFS= read -r first <"$path" || true
-    [[ $first =~ $shebang ]] && printf '%s\0' "$path"
-  done < <(git grep -lzI -E '^#!' -- .)
-  return 0
-}
-
-no_directives() {
-  if grep -nHE '#[[:space:]]*shellcheck[[:space:]].*disable=' -- "$@"; then
-    echo "orca-lint: remove the shellcheck directives above" >&2
-    return 1
-  fi
 }
 
 shellcheck_flags() {

@@ -1,7 +1,7 @@
 {
   ".cargo/config.toml": 56,
   ".config/nextest.toml": 3,
-  ".githooks/pre-commit": 6,
+  ".githooks/pre-commit": 3,
   ".githooks/pre-push": 30,
   ".github/actions/build-orca-target/action.yml": 15,
   ".github/actions/generate-changelog/action.yml": 1,
