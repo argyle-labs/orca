@@ -70,7 +70,7 @@ echo "$changed_files" | grep '\.rs$' | xargs -I{} -n1 rustfmt --check {} || {
 }
 
 echo "==> clippy"
-RUSTFLAGS="-D warnings" cargo clippy "${p_args[@]}" --tests -- -D warnings
+cargo clippy "${p_args[@]}" --all-targets -- -D warnings
 
 echo "==> cargo test"
 cargo test "${p_args[@]}" --lib --bins --tests

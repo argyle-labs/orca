@@ -69,10 +69,14 @@ fn with_tool_calls(mut defs: Vec<BackendDef>, tool_calls: &[String]) -> Vec<Back
 }
 
 fn is_namespace_prefix(prefix: &str) -> bool {
-    prefix.ends_with('.')
-        && !prefix.contains("..")
-        && !prefix.starts_with('.')
-        && !prefix.chars().any(char::is_whitespace)
+    prefix.strip_suffix('.').is_some_and(|names| {
+        names.split('.').all(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        })
+    })
 }
 
 impl Plugin {
@@ -104,10 +108,6 @@ impl Plugin {
     /// `#[orca_tool]` inventory filtered to these prefixes. Call once with all
     /// prefixes, or repeatedly — they accumulate. Without a call the plugin owns
     /// `"<name>."`.
-    ///
-    /// # Panics
-    /// On a prefix that is not one or more non-empty, whitespace-free,
-    /// dot-separated names ending in `.` (e.g. `"sonarr."`, `"media.sonarr."`).
     #[must_use]
     pub fn tools<I, S>(mut self, prefixes: I) -> Self
     where
@@ -117,7 +117,7 @@ impl Plugin {
         for prefix in prefixes.into_iter().map(Into::into) {
             assert!(
                 is_namespace_prefix(&prefix),
-                "plugin `{}`: tool prefix {prefix:?} must be dot-separated names ending in \".\" (e.g. \"sonarr.\")",
+                "plugin `{}`: tool prefix {prefix:?} must be [a-z0-9_-] names each ending in \".\" (e.g. \"sonarr.\")",
                 self.name
             );
             self.prefixes.push(prefix);
@@ -1002,22 +1002,27 @@ mod tests {
 
     #[test]
     fn tools_rejects_malformed_prefixes() {
-        for bad in ["", ".", "..", "sonarr", "a..b.", ".a.", "a b.", "a.\t"] {
+        for bad in [
+            "", ".", "..", "sonarr", "a..b.", ".a.", "a b.", "a.\t", "Sonarr.", "a/b.",
+        ] {
             let panicked = std::panic::catch_unwind(|| drop(Plugin::named("arr").tools([bad])));
             let msg = panicked.expect_err(&format!("{bad:?} must be rejected"));
             let msg = msg
                 .downcast_ref::<String>()
                 .expect("formatted panic message");
-            assert!(msg.contains("dot-separated names ending in"), "{msg}");
+            assert!(msg.contains("names each ending in"), "{msg}");
         }
     }
 
     #[test]
     fn tools_accepts_dotted_namespaces() {
         let spec = Plugin::named("arr")
-            .tools(["sonarr.", "media.sonarr."])
+            .tools(["sonarr.", "media.sonarr.", "home_assistant.", "pocket-id."])
             .into_spec();
-        assert_eq!(spec.prefixes, ["sonarr.", "media.sonarr."]);
+        assert_eq!(
+            spec.prefixes,
+            ["sonarr.", "media.sonarr.", "home_assistant.", "pocket-id."]
+        );
     }
 
     #[test]

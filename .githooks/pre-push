@@ -31,6 +31,13 @@ if [ "${#shas[@]}" -eq 0 ]; then
   exit 0
 fi
 
+for i in "${!shas[@]}"; do
+  node --experimental-strip-types --no-warnings lint/comments.ts check --rev "${shas[$i]}"
+  if [ -n "${bases[$i]}" ]; then
+    node --experimental-strip-types --no-warnings lint/comments.ts diff --base "${bases[$i]}" --head "${shas[$i]}"
+  fi
+done
+
 GATE_DIR="$ROOT/target/prepush"
 mkdir -p "$GATE_DIR"
 LOCK="$GATE_DIR/lock"
@@ -107,6 +114,7 @@ done
 # Asides kept after a failed restore outlive their holders; clear old ones.
 for aside in "$LOCK".stale.*; do
   if [ -L "$aside" ] || [ -e "$aside" ]; then
+    pid_exists "${aside##*.}" && continue
     [ "$(age_secs "$aside")" -ge "$STALE_UNOWNED_SECS" ] && rm -rf "$aside"
   fi
 done
@@ -231,7 +239,7 @@ gate() {
   fi
 
   echo "==> clippy (-D warnings)"
-  cargo clippy --tests --locked "${scope[@]}" -- -D warnings
+  cargo clippy --all-targets --locked "${scope[@]}" -- -D warnings
 
   echo "==> tests (nextest)"
   run_bounded 600 cargo nextest run --locked "${scope[@]}" --no-fail-fast

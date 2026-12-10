@@ -689,7 +689,7 @@ async fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability::handle_cap;
+    use crate::capability::handle_cap_full;
     use plugin_toolkit::serde_json::{self, Value, json};
 
     #[derive(Clone, Copy)]
@@ -825,7 +825,7 @@ mod tests {
     }
 
     fn open(url: &str, principal: &str) -> u64 {
-        let reply = handle_cap("ws.open", json!({"url": url}), principal).unwrap();
+        let reply = handle_cap_full("ws.open", json!({"url": url}), principal).unwrap();
         match serde_json::from_value(reply).unwrap() {
             WsChunk::Open { session } => session,
             other => panic!("expected Open, got {other:?}"),
@@ -833,7 +833,7 @@ mod tests {
     }
 
     fn recv(session: u64, principal: &str) -> Result<Value> {
-        handle_cap(
+        handle_cap_full(
             "ws.recv",
             json!({"session": session, "timeout_ms": 5000}),
             principal,
@@ -844,12 +844,12 @@ mod tests {
     fn open_send_echo_then_close() {
         let (url, closed) = server(Peer::Echo);
         let s = open(&url, "ws-echo");
-        handle_cap("ws.send", json!({"session": s, "text": "ping"}), "ws-echo").unwrap();
+        handle_cap_full("ws.send", json!({"session": s, "text": "ping"}), "ws-echo").unwrap();
         assert_eq!(
             recv(s, "ws-echo").unwrap(),
             json!({"t": "text", "text": "ping"})
         );
-        handle_cap(
+        handle_cap_full(
             "ws.send",
             json!({"session": s, "binary": "AP8="}),
             "ws-echo",
@@ -859,12 +859,12 @@ mod tests {
             recv(s, "ws-echo").unwrap(),
             json!({"t": "binary", "bytes": "AP8="})
         );
-        handle_cap("ws.close", json!({"session": s, "code": 4000}), "ws-echo").unwrap();
+        handle_cap_full("ws.close", json!({"session": s, "code": 4000}), "ws-echo").unwrap();
         assert_eq!(
             closed.recv_timeout(Duration::from_secs(5)).unwrap(),
             Some(4000)
         );
-        let err = handle_cap("ws.send", json!({"session": s, "text": "x"}), "ws-echo")
+        let err = handle_cap_full("ws.send", json!({"session": s, "text": "x"}), "ws-echo")
             .unwrap_err()
             .to_string();
         assert!(err.contains("no open session"), "got: {err}");
@@ -879,12 +879,12 @@ mod tests {
             ("ws.recv", json!({"session": s})),
             ("ws.close", json!({"session": s})),
         ] {
-            let err = handle_cap(cap, args, "ws-intruder")
+            let err = handle_cap_full(cap, args, "ws-intruder")
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("no open session"), "{cap}: {err}");
         }
-        handle_cap("ws.send", json!({"session": s, "text": "mine"}), "ws-owner").unwrap();
+        handle_cap_full("ws.send", json!({"session": s, "text": "mine"}), "ws-owner").unwrap();
         assert_eq!(
             recv(s, "ws-owner").unwrap(),
             json!({"t": "text", "text": "mine"})
@@ -894,7 +894,7 @@ mod tests {
     #[test]
     fn bad_urls_error() {
         for url in ["not a url", "http://127.0.0.1:1/", "ws://127.0.0.1:1/"] {
-            let err = handle_cap("ws.open", json!({"url": url}), "ws-bad")
+            let err = handle_cap_full("ws.open", json!({"url": url}), "ws-bad")
                 .unwrap_err()
                 .to_string();
             assert!(err.starts_with("ws.open:"), "{url}: {err}");
@@ -908,7 +908,7 @@ mod tests {
             "http://127.0.0.1:1/x?token=s3cr3t",
             "not a url?token=s3cr3t",
         ] {
-            let err = handle_cap("ws.open", json!({"url": url}), "ws-bad-q")
+            let err = handle_cap_full("ws.open", json!({"url": url}), "ws-bad-q")
                 .unwrap_err()
                 .to_string();
             assert!(!err.contains("s3cr3t"), "{url}: {err}");
@@ -931,7 +931,7 @@ mod tests {
     fn peer_drop_is_an_error() {
         let (url, _closed) = server(Peer::Vanish);
         let s = open(&url, "ws-vanish");
-        handle_cap("ws.send", json!({"session": s, "text": "x"}), "ws-vanish").unwrap();
+        handle_cap_full("ws.send", json!({"session": s, "text": "x"}), "ws-vanish").unwrap();
         let err = recv(s, "ws-vanish").unwrap_err().to_string();
         assert!(err.contains("connection dropped"), "got: {err}");
         assert_eq!(session_count("ws-vanish"), 0);
@@ -947,7 +947,7 @@ mod tests {
         assert_eq!(session_count("ws-exiting"), 0);
         // Dropping the session closes its socket.
         assert!(closed_a.recv_timeout(Duration::from_secs(5)).is_ok());
-        handle_cap(
+        handle_cap_full(
             "ws.send",
             json!({"session": kept, "text": "x"}),
             "ws-staying",
@@ -960,7 +960,7 @@ mod tests {
     fn recv_times_out_without_ending_the_session() {
         let (url, _closed) = server(Peer::Echo);
         let s = open(&url, "ws-quiet");
-        let err = handle_cap(
+        let err = handle_cap_full(
             "ws.recv",
             json!({"session": s, "timeout_ms": 50}),
             "ws-quiet",
@@ -971,13 +971,26 @@ mod tests {
         assert_eq!(session_count("ws-quiet"), 1);
     }
 
-    /// Poll until the reader has queued past `limit` bytes, i.e. has pushed
-    /// the overflowing message.
-    fn wait_for_overflow(principal: &str, limit: usize) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while budget_used(principal) <= limit && Instant::now() < deadline {
+    fn poll_until(mut done: impl FnMut() -> bool) {
+        let budget = Duration::from_secs(5);
+        let deadline = Instant::now() + budget;
+        while !done() {
+            assert!(
+                Instant::now() < deadline,
+                "condition not met within {budget:?}"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn backlog_overflowed(principal: &str, session: u64) -> bool {
+        with_session(principal, session, "test", |s| {
+            let b = &s.backlog;
+            b.count.load(Ordering::Relaxed) > MAX_BACKLOG
+                || b.bytes.load(Ordering::Relaxed) > b.max_bytes
+                || b.plugin.load(Ordering::Relaxed) > PLUGIN_BUDGET
+        })
+        .unwrap_or(false)
     }
 
     /// Receive until the session errors; panics if it never does.
@@ -997,7 +1010,7 @@ mod tests {
             size: 1,
         });
         let s = open(&url, "ws-flood-count");
-        wait_for_overflow("ws-flood-count", MAX_BACKLOG);
+        poll_until(|| backlog_overflowed("ws-flood-count", s));
         let err = recv_until_error(s, "ws-flood-count");
         assert!(err.contains("unread"), "got: {err}");
         assert_eq!(session_count("ws-flood-count"), 0);
@@ -1010,7 +1023,7 @@ mod tests {
             size: 200_000,
         });
         let s = open(&url, "ws-flood-bytes");
-        wait_for_overflow("ws-flood-bytes", MAX_BACKLOG_BYTES);
+        poll_until(|| backlog_overflowed("ws-flood-bytes", s));
         let err = recv_until_error(s, "ws-flood-bytes");
         assert!(err.contains("unread"), "got: {err}");
     }
@@ -1033,7 +1046,7 @@ mod tests {
             count: 1,
             size: DEFAULT_MESSAGE * 2,
         });
-        let reply = handle_cap(
+        let reply = handle_cap_full(
             "ws.open",
             json!({"url": url, "max_message_bytes": 4 << 20}),
             "ws-large",
@@ -1074,10 +1087,7 @@ mod tests {
         let (url, _closed) = server(Peer::Flood { count, size });
         let before = budget_used(principal);
         let s = open(&url, principal);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while budget_used(principal) < before + count * size && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll_until(|| budget_used(principal) >= before + count * size);
         s
     }
 
@@ -1103,7 +1113,7 @@ mod tests {
         let p = "ws-budget-open";
         let s = open_flooded(35, 200_000, p);
         let (url, _closed) = server(Peer::Echo);
-        let err = handle_cap("ws.open", json!({"url": url}), p)
+        let err = handle_cap_full("ws.open", json!({"url": url}), p)
             .unwrap_err()
             .to_string();
         assert!(err.contains("budget"), "got: {err}");
@@ -1112,10 +1122,10 @@ mod tests {
         }
         assert_eq!(budget_used(p), 0);
         let reused = open(&url, p);
-        handle_cap("ws.close", json!({"session": reused}), p).unwrap();
+        handle_cap_full("ws.close", json!({"session": reused}), p).unwrap();
 
         let s = open_flooded(35, 200_000, p);
-        handle_cap("ws.close", json!({"session": s}), p).unwrap();
+        handle_cap_full("ws.close", json!({"session": s}), p).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while budget_used(p) > 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -1129,7 +1139,7 @@ mod tests {
         let (url, _closed) = server(Peer::Echo);
         let s = open(&url, "ws-send-cap");
         let text = "x".repeat(DEFAULT_MESSAGE + 1);
-        let err = handle_cap(
+        let err = handle_cap_full(
             "ws.send",
             json!({"session": s, "text": text}),
             "ws-send-cap",
@@ -1145,7 +1155,7 @@ mod tests {
         let (url, _closed) = server(Peer::Echo);
         let s = open(&url, "ws-close-code");
         for code in [999, 1004, 1005, 1006, 1015, 1016, 2999, 5000] {
-            let err = handle_cap(
+            let err = handle_cap_full(
                 "ws.close",
                 json!({"session": s, "code": code}),
                 "ws-close-code",
@@ -1164,12 +1174,12 @@ mod tests {
     fn sessions_per_plugin_are_capped() {
         let (url, _closed) = server(Peer::Echo);
         let ids: Vec<u64> = (0..MAX_SESSIONS).map(|_| open(&url, "ws-cap")).collect();
-        let err = handle_cap("ws.open", json!({"url": url}), "ws-cap")
+        let err = handle_cap_full("ws.open", json!({"url": url}), "ws-cap")
             .unwrap_err()
             .to_string();
         assert!(err.contains("already holds"), "got: {err}");
         assert!(open(&url, "ws-cap-other") > 0);
-        handle_cap("ws.close", json!({"session": ids[0]}), "ws-cap").unwrap();
+        handle_cap_full("ws.close", json!({"session": ids[0]}), "ws-cap").unwrap();
         open(&url, "ws-cap");
         assert_eq!(session_count("ws-cap"), MAX_SESSIONS);
     }
@@ -1181,7 +1191,7 @@ mod tests {
         let chunk = "A".repeat(200_000);
         let err = (0..500)
             .find_map(|_| {
-                handle_cap(
+                handle_cap_full(
                     "ws.send",
                     json!({"session": s, "binary": chunk}),
                     "ws-stall",
@@ -1197,7 +1207,7 @@ mod tests {
     #[test]
     fn reserved_headers_are_refused() {
         for name in ["Host", "upgrade", "Sec-WebSocket-Key", "Transfer-Encoding"] {
-            let err = handle_cap(
+            let err = handle_cap_full(
                 "ws.open",
                 json!({"url": "ws://127.0.0.1:1/", "headers": [[name, "x"]]}),
                 "ws-headers",
@@ -1207,7 +1217,7 @@ mod tests {
             assert!(err.contains("is set by the host"), "{name}: {err}");
         }
         let (url, _closed) = server(Peer::Echo);
-        let reply = handle_cap(
+        let reply = handle_cap_full(
             "ws.open",
             json!({"url": url, "headers": [
                 ["Authorization", "Bearer t"],
@@ -1233,7 +1243,7 @@ mod tests {
     fn wss_insecure_refuses_a_server_without_the_cert_private_key() {
         let (url, _closed) = serve_with(Peer::Echo, Some(tls_acceptor(true)));
         let err = with_marked_endpoint("ws-tls-impostor", &url, || {
-            handle_cap(
+            handle_cap_full(
                 "ws.open",
                 json!({"url": url, "insecure": true}),
                 "ws-tls-impostor",
@@ -1248,12 +1258,12 @@ mod tests {
     fn wss_insecure_accepts_a_self_signed_server() {
         let (url, _closed) = serve(Peer::Echo, true);
         with_marked_endpoint("ws-tls", &url, || {
-            let reply =
-                handle_cap("ws.open", json!({"url": url, "insecure": true}), "ws-tls").unwrap();
+            let reply = handle_cap_full("ws.open", json!({"url": url, "insecure": true}), "ws-tls")
+                .unwrap();
             let WsChunk::Open { session } = serde_json::from_value(reply).unwrap() else {
                 panic!("expected Open");
             };
-            handle_cap(
+            handle_cap_full(
                 "ws.send",
                 json!({"session": session, "text": "tls"}),
                 "ws-tls",
@@ -1264,7 +1274,7 @@ mod tests {
                 json!({"t": "text", "text": "tls"})
             );
         });
-        let err = handle_cap("ws.open", json!({"url": url}), "ws-tls-strict")
+        let err = handle_cap_full("ws.open", json!({"url": url}), "ws-tls-strict")
             .unwrap_err()
             .to_string();
         assert!(err.contains("TLS handshake"), "got: {err}");
@@ -1277,7 +1287,8 @@ mod tests {
         with_marked_endpoint(principal, &url, || {
             NO_REVOKE_WATCH.set(true);
             let reply =
-                handle_cap("ws.open", json!({"url": url, "insecure": true}), principal).unwrap();
+                handle_cap_full("ws.open", json!({"url": url, "insecure": true}), principal)
+                    .unwrap();
             NO_REVOKE_WATCH.set(false);
             let WsChunk::Open { session } = serde_json::from_value(reply).unwrap() else {
                 panic!("expected Open");
@@ -1287,7 +1298,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            let err = handle_cap(
+            let err = handle_cap_full(
                 "ws.send",
                 json!({"session": session, "text": "x"}),
                 principal,
@@ -1307,7 +1318,8 @@ mod tests {
             let (done_tx, done) = std::sync::mpsc::channel();
             REVOKE_DONE.set(Some(done_tx));
             let reply =
-                handle_cap("ws.open", json!({"url": url, "insecure": true}), principal).unwrap();
+                handle_cap_full("ws.open", json!({"url": url, "insecure": true}), principal)
+                    .unwrap();
             REVOKE_DONE.set(None);
             let WsChunk::Open { .. } = serde_json::from_value(reply).unwrap() else {
                 panic!("expected Open");
@@ -1328,7 +1340,7 @@ mod tests {
         let (url, _closed) = serve(Peer::Echo, true);
         let db = tempfile::NamedTempFile::new().unwrap();
         let err = db::with_thread_db_path(db.path(), || {
-            handle_cap("ws.open", json!({"url": url, "insecure": true}), "ws-tls")
+            handle_cap_full("ws.open", json!({"url": url, "insecure": true}), "ws-tls")
         })
         .unwrap_err()
         .to_string();

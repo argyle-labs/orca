@@ -14,9 +14,8 @@ use serde_json as sj;
 /// tool-surface plugin): the empty array the loader also synthesizes.
 pub const EMPTY_BACKENDS: &str = "[]";
 
-/// `schemas()` payload for a plugin declaring no plugin-scoped SQL tables: the
-/// empty declaration the loader synthesizes for a plugin predating the field.
-pub const EMPTY_SCHEMAS: &str = r#"{"namespace":"","tables":[]}"#;
+/// `schemas()` payload for a plugin declaring no plugin-scoped SQL tables.
+pub const EMPTY_SCHEMAS: &str = "null";
 
 /// Serialize a plugin's declared SQL tables into the `schema_json` a plugin
 /// hands core via `Plugin::schema_json(...)`, which materializes
@@ -534,11 +533,14 @@ mod tests {
     }
 
     #[test]
-    fn empty_schemas_is_a_valid_empty_declaration() {
-        let decl: crate::abi::SchemaDecl =
+    fn empty_schemas_declares_nothing_and_an_unnamed_namespace_is_refused() {
+        let decl: Option<crate::abi::SchemaDecl> =
             serde_json::from_str(EMPTY_SCHEMAS).expect("EMPTY_SCHEMAS parses");
-        assert!(decl.namespace.is_empty());
-        assert!(decl.tables.is_empty());
+        assert!(decl.is_none());
+        assert!(
+            serde_json::from_str::<crate::abi::SchemaDecl>(r#"{"namespace":"","tables":[]}"#)
+                .is_err()
+        );
     }
 
     use crate::contract::BoxFuture;

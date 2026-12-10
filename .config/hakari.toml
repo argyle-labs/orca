@@ -34,6 +34,4 @@ workspace-members = [
     "orca-thin-plugin-fixture",
     "orca-utils",
     "orca-verb-shape",
-    "plugin-toolkit",
-    "plugin-toolkit-build",
 ]

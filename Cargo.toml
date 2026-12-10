@@ -301,10 +301,7 @@ members = [
     "projects/openapi",
     "projects/plugin-toolkit",
     "projects/plugin-toolkit-build",
-    # Old-name shims for plugins pinned to `plugin-toolkit` by git.
-    "projects/compat/plugin-toolkit",
     "projects/thin-plugin-fixture",
-    "projects/compat/plugin-toolkit-build",
     "projects/workspace-hack",
 ]
 default-members = [

@@ -498,19 +498,17 @@ fn install_fake_plugin() {
         (
             PLUGIN_ANY_TOOL.to_string(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                PLUGIN_ANY_TOOL,
-                Some("any"),
-                None,
-                None,
+                dispatch::tool_roles::ToolRole::Any,
+                true,
+                false,
             ),
         ),
         (
             PLUGIN_ADMIN_TOOL.to_string(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                PLUGIN_ADMIN_TOOL,
-                Some("admin"),
-                None,
-                None,
+                dispatch::tool_roles::ToolRole::Admin,
+                false,
+                false,
             ),
         ),
     ]);

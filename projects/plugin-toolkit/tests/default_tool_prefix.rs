@@ -16,7 +16,11 @@ pub struct PingOut {
     pub ok: bool,
 }
 
-#[orca_tool(domain = "dflt", verb = "ping")]
+#[orca_tool(
+    domain = "dflt",
+    verb = "ping",
+    id = "019a5c1e-7b3a-7c4d-8e2f-000000000101"
+)]
 pub async fn ping(_args: PingArgs, _ctx: &ToolCtx) -> anyhow::Result<PingOut> {
     Ok(PingOut { ok: true })
 }
@@ -29,7 +33,10 @@ fn hello_from(plugin: fn() -> Plugin) -> Frame {
         &mut orca_end,
         &Frame::Welcome {
             protocol: PROTOCOL_VERSION.into(),
-            capabilities: vec![],
+            capabilities: plugin_toolkit::abi::REQUIRED_CAPABILITIES
+                .iter()
+                .map(|c| c.to_string())
+                .collect(),
         },
     )
     .unwrap();
@@ -39,7 +46,7 @@ fn hello_from(plugin: fn() -> Plugin) -> Frame {
     hello
 }
 
-fn tool_names(hello: &Frame) -> (Vec<String>, Option<usize>) {
+fn tool_names(hello: &Frame) -> (Vec<String>, usize) {
     let Frame::Hello {
         manifest,
         inventory_count,
@@ -58,7 +65,7 @@ fn tool_names(hello: &Frame) -> (Vec<String>, Option<usize>) {
 fn plugin_without_tools_call_advertises_its_own_namespace() {
     let (names, count) = tool_names(&hello_from(|| Plugin::named("dflt")));
     assert_eq!(names, ["dflt.ping"]);
-    assert_eq!(count, Some(1));
+    assert_eq!(count, 1);
 }
 
 #[test]

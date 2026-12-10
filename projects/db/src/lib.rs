@@ -506,17 +506,21 @@ where
 ///   4. `~/.orca/orca.db` (encrypted, production).
 pub fn open_default() -> Result<Connection> {
     if let Ok(path) = TASK_DB_PATH.try_with(|p| p.clone()) {
+        refuse_live_db(&path, live_db_allowed())?;
         return open_unencrypted(&path);
     }
     if let Some(path) = THREAD_DB_PATH.with(|p| p.borrow().clone()) {
-        return open_unencrypted(std::path::Path::new(&path));
+        let path = std::path::PathBuf::from(path);
+        refuse_live_db(&path, live_db_allowed())?;
+        return open_unencrypted(&path);
     }
     if let Ok(path) = std::env::var("ORCA_DB_PATH") {
-        return open_unencrypted(std::path::Path::new(&path));
+        let path = std::path::PathBuf::from(path);
+        refuse_live_db(&path, live_db_allowed())?;
+        return open_unencrypted(&path);
     }
-    // Canonical resolver: honors $ORCA_HOME (was dirs::home_dir(), which ignored
-    // it — so a custom $ORCA_HOME left the DB behind in $HOME/.orca).
     let path = contract::config::state_dir()?.join(APP_DB_FILE);
+    refuse_live_db(&path, live_db_allowed())?;
     open(&path)
 }
 
@@ -533,6 +537,45 @@ pub fn default_db_path() -> Result<std::path::PathBuf> {
         return Ok(std::path::PathBuf::from(path));
     }
     Ok(contract::config::state_dir()?.join(APP_DB_FILE))
+}
+
+static LIVE_DB_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn allow_live_db() {
+    LIVE_DB_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn live_db_allowed() -> bool {
+    LIVE_DB_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn refuse_live_db(path: &std::path::Path, live_allowed: bool) -> Result<()> {
+    if !live_allowed && !is_under_temp_dir(path) {
+        anyhow::bail!(
+            "db::open_default resolved {} outside the temp dir in a process that never called \
+             db::allow_live_db: refusing a live orca.db — a shipped binary that opens the db \
+             must call db::allow_live_db at startup; tests use db::with_db_path / \
+             with_thread_db_path, or a temp ORCA_HOME / ORCA_DB_PATH",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn is_under_temp_dir(path: &std::path::Path) -> bool {
+    let temp = std::env::temp_dir();
+    let canonical_temp = std::fs::canonicalize(&temp).unwrap_or(temp);
+    canonicalize_existing_prefix(path).starts_with(&canonical_temp)
+}
+
+fn canonicalize_existing_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    path.ancestors()
+        .find_map(|ancestor| {
+            let canonical = std::fs::canonicalize(ancestor).ok()?;
+            let rest = path.strip_prefix(ancestor).ok()?;
+            Some(canonical.join(rest))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Ensure the on-disk database uses a rollback journal (DELETE), not WAL.
@@ -1945,6 +1988,33 @@ pub(crate) struct ReplicaFixture {
 mod registry_tests {
     use super::*;
     use crate::testing::test_conn;
+
+    #[test]
+    fn without_the_opt_in_a_db_outside_the_temp_dir_is_refused() {
+        let live = std::path::Path::new("/Users/someone/.orca").join(APP_DB_FILE);
+        let err = refuse_live_db(&live, false).unwrap_err();
+        assert!(err.to_string().contains("refusing a live"), "{err}");
+    }
+
+    #[test]
+    fn a_temp_dir_db_is_allowed_through_either_spelling_of_the_temp_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        refuse_live_db(&dir.path().join(APP_DB_FILE), false).unwrap();
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        refuse_live_db(&canonical.join(APP_DB_FILE), false).unwrap();
+        refuse_live_db(&dir.path().join("not/yet/created").join(APP_DB_FILE), false).unwrap();
+    }
+
+    #[test]
+    fn the_opted_in_binary_may_open_any_db() {
+        let live = std::path::Path::new("/Users/someone/.orca").join(APP_DB_FILE);
+        refuse_live_db(&live, true).unwrap();
+    }
+
+    #[test]
+    fn test_processes_never_opt_in() {
+        assert!(!live_db_allowed());
+    }
 
     #[test]
     fn kdf_iter_value_selects_by_flag() {

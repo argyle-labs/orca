@@ -57,12 +57,7 @@ async fn plugin_install_surface_end_to_end() {
     // invocable through `dispatch::dispatch`.
     dispatch::set_dynamic_dispatch(
         Box::new(plugin_loader::invoke_plugin),
-        Box::new(|| {
-            plugin_loader::loaded_tool_defs()
-                .iter()
-                .filter_map(|d| serde_json::to_value(d).ok())
-                .collect()
-        }),
+        Box::new(plugin_loader::loaded_tool_defs),
     );
 
     // ── Proof (i): catalog lists jellyfin ────────────────────────────────────

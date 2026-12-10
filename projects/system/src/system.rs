@@ -942,7 +942,7 @@ mod tests {
         };
         // No RemoteExec is registered on this ctx, so a dispatch attempt would
         // error — reaching a report proves it resolved to self.
-        let out = system_detail(args, &ctx).await;
+        let out = db::with_db_path(ctx.config.db_path.clone(), system_detail(args, &ctx)).await;
         assert!(
             out.is_ok(),
             "id `{id}` must answer locally: {:?}",
@@ -957,7 +957,11 @@ mod tests {
         let ctx = empty_ctx();
         // The fn calls real filesystem/env helpers — it must succeed even in
         // hermetic test environments (HOME is set in CI/dev shells).
-        let out = system_detail(SystemDetailArgs::default(), &ctx).await;
+        let out = db::with_db_path(
+            ctx.config.db_path.clone(),
+            system_detail(SystemDetailArgs::default(), &ctx),
+        )
+        .await;
         assert!(out.is_ok(), "system_detail failed: {:?}", out.err());
         match out.unwrap() {
             SystemDetailOutput::Summary(r) => {
@@ -1027,9 +1031,12 @@ mod tests {
         let _env = crate::test_env::snapshot();
         let ctx = empty_ctx();
         let h = local_row(
-            system_health(SystemHealthArgs::default(), &ctx)
-                .await
-                .unwrap(),
+            db::with_db_path(
+                ctx.config.db_path.clone(),
+                system_health(SystemHealthArgs::default(), &ctx),
+            )
+            .await
+            .unwrap(),
         );
         // Tolerate `None` where the sandbox has no matching mount, so this
         // can't flake; when present it must be internally consistent.

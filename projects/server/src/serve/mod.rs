@@ -982,12 +982,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     system::action_items::install_sink();
     dispatch::set_dynamic_dispatch(
         Box::new(plugin_loader::invoke_plugin),
-        Box::new(|| {
-            plugin_loader::loaded_tool_defs()
-                .iter()
-                .filter_map(|d| serde_json::to_value(d).ok())
-                .collect()
-        }),
+        Box::new(plugin_loader::loaded_tool_defs),
     );
     plugin_loader::tool_call::set_ctx_factory(Box::new(|| {
         Ok(crate::mcp::build_tool_ctx(db::startup::shared_config()?))

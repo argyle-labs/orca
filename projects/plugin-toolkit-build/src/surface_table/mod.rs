@@ -13,7 +13,7 @@ mod golden_graphql;
 
 use std::path::{Path, PathBuf};
 
-use ::openapi::surface::{ApiSurface, Policy};
+use ::openapi::surface::{ApiSurface, Policy, ToolRole};
 use anyhow::{Context, Result, bail};
 
 pub fn write(surface: &ApiSurface, out_dir: &Path) -> Result<PathBuf> {
@@ -47,13 +47,13 @@ pub(crate) fn derived_policy(
     data_mutation: bool,
 ) -> Policy {
     let read_shaped = verb_shape::is_read_shaped(tail);
-    let role = match role {
-        "" if read_shaped => "read",
-        "" => "admin",
-        declared => declared,
+    let role = if role.is_empty() && read_shaped {
+        ToolRole::Read
+    } else {
+        ToolRole::Admin
     };
     Policy {
-        role: role.to_string(),
+        role,
         execute_gated: is_write || !read_shaped,
         data_mutation,
         local_only: false,

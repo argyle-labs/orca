@@ -326,10 +326,6 @@ async fn model_delete(
 // ═══════════════════════════════════════════════════════════════════════════
 // model.backends_check — live reachability probe
 // ═══════════════════════════════════════════════════════════════════════════
-//
-// Complements `model.list` (which lists *registered* DB rows): this reports
-// which backends are actually reachable right now and what models they serve,
-// via `probe_endpoints`. Moved into core from the retired `llm` plugin.
 
 /// One probed backend and the models it currently serves.
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
