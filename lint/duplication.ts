@@ -134,4 +134,4 @@ function main(): number {
   }
 }
 
-process.exitCode = main();
+process.exit(main());

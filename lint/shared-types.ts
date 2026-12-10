@@ -190,4 +190,4 @@ function main(): number {
   return 0;
 }
 
-process.exitCode = main();
+process.exit(main());
