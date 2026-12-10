@@ -808,10 +808,9 @@ mod tests {
         dispatch::tool_roles::install_plugin_tools([(
             gated.to_string(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
-                gated,
-                Some("admin"),
-                Some(true),
-                Some(true),
+                dispatch::tool_roles::ToolRole::Admin,
+                true,
+                true,
             ),
         )]);
         assert!(!admissible(
