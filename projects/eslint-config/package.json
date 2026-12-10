@@ -5,11 +5,15 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./index.js",
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
     "./tsconfig.json": "./tsconfig.json"
   },
   "files": [
     "index.js",
+    "index.d.ts",
     "tsconfig.json"
   ],
   "publishConfig": {
@@ -23,5 +27,6 @@
     "globals": "^17.15.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.71.0"
-  }
+  },
+  "types": "./index.d.ts"
 }
