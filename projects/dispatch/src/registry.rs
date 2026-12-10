@@ -1315,6 +1315,14 @@ fn is_string_schema(root: &Value, schema: &Value) -> bool {
         }
         _ => {}
     }
+    if let Some(value) = schema.get("const") {
+        return value.is_string();
+    }
+    if let Some(parts) = schema.get("allOf").and_then(Value::as_array)
+        && parts.iter().any(|p| is_string_schema(root, p))
+    {
+        return true;
+    }
     if let Some(values) = schema.get("enum").and_then(Value::as_array) {
         let non_null: Vec<_> = values.iter().filter(|v| !v.is_null()).collect();
         return !non_null.is_empty() && non_null.into_iter().all(Value::is_string);
@@ -1963,6 +1971,23 @@ mod tests {
         assert_eq!(pair_value(s, "mixed", "1"), serde_json::json!(1));
         assert_eq!(pair_value(s, "named", "1"), serde_json::json!("1"));
         assert_eq!(pair_value(s, "numbered", "1"), serde_json::json!(1));
+    }
+
+    #[test]
+    fn a_string_const_or_an_all_of_with_a_string_part_is_a_string() {
+        let schema = serde_json::json!({
+            "properties": {
+                "kind": { "const": "1" },
+                "level": { "const": 1 },
+                "id": { "allOf": [{ "type": "string" }, { "minLength": 1 }] },
+                "n": { "allOf": [{ "type": "integer" }] },
+            }
+        });
+        let s = Some(&schema);
+        assert_eq!(pair_value(s, "kind", "1"), serde_json::json!("1"));
+        assert_eq!(pair_value(s, "level", "1"), serde_json::json!(1));
+        assert_eq!(pair_value(s, "id", "7"), serde_json::json!("7"));
+        assert_eq!(pair_value(s, "n", "7"), serde_json::json!(7));
     }
 
     #[test]

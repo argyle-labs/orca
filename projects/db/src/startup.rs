@@ -194,6 +194,15 @@ mod tests {
         config
     }
 
+    /// The thread override outranks ORCA_DB_PATH, but `Config::load` still
+    /// reads env, so these tests serialize with the env-mutating one.
+    fn with_db_path_locked<R>(db_path: &std::path::Path, f: impl FnOnce() -> R) -> R {
+        let _lock = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::with_thread_db_path(db_path, f)
+    }
+
     fn store_key(db_path: &std::path::Path, key: &str) {
         let conn = crate::open_unencrypted(db_path).expect("open db");
         crate::settings::secret_set(&conn, "anthropic_api_key", key).expect("store key");
@@ -204,8 +213,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         store_key(&db_path, "sk-stored");
-        let config =
-            crate::with_thread_db_path(&db_path, || with_stored_api_key(config_with_key(None)));
+        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
         assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-stored"));
     }
 
@@ -214,7 +222,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         store_key(&db_path, "sk-stored");
-        let config = crate::with_thread_db_path(&db_path, || {
+        let config = with_db_path_locked(&db_path, || {
             with_stored_api_key(config_with_key(Some("sk-env")))
         });
         assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env"));
@@ -225,8 +233,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         crate::open_unencrypted(&db_path).expect("create db");
-        let config =
-            crate::with_thread_db_path(&db_path, || with_stored_api_key(config_with_key(None)));
+        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
         assert_eq!(config.anthropic_api_key, None);
     }
 
@@ -234,8 +241,7 @@ mod tests {
     fn missing_db_is_none_and_not_created() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
-        let config =
-            crate::with_thread_db_path(&db_path, || with_stored_api_key(config_with_key(None)));
+        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
         assert_eq!(config.anthropic_api_key, None);
         assert!(!db_path.exists());
     }

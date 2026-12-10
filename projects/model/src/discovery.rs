@@ -225,12 +225,28 @@ pub async fn discover_all(config: &Config) -> Vec<DiscoveredModel> {
     found
 }
 
+/// Why a backend's model listing failed.
+#[derive(Debug)]
+pub enum ProbeError {
+    Timeout(Duration),
+    Listing(String),
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProbeError::Timeout(deadline) => write!(f, "no answer within {deadline:?}"),
+            ProbeError::Listing(cause) => f.write_str(cause),
+        }
+    }
+}
+
 /// One local backend endpoint and the outcome of listing its models.
 pub struct EndpointProbe {
     pub backend: String,
     pub url: String,
     /// Usable models on success; the listing error when unreachable.
-    pub models: Result<Vec<DiscoveredModel>, String>,
+    pub models: Result<Vec<DiscoveredModel>, ProbeError>,
 }
 
 /// Probe every configured local endpoint (env defaults + enabled DB
@@ -266,27 +282,26 @@ async fn probe_endpoint(kind: String, url: String, deadline: Duration) -> Endpoi
             _ => LMStudioBackend::new(&url, "").list_models().await,
         }
     };
-    let listed = tokio::time::timeout(deadline, list)
-        .await
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer within {deadline:?}")));
-    let models = listed
-        .map(|ids| {
-            ids.into_iter()
-                .filter_map(|id| {
-                    let caps = classify_model(&id, &kind);
-                    if caps.preferred_tasks.is_empty() {
-                        return None;
-                    }
-                    Some(DiscoveredModel {
-                        id,
-                        backend: kind.clone(),
-                        url: url.clone(),
-                        capabilities: caps,
-                    })
+    let models = match tokio::time::timeout(deadline, list).await {
+        Ok(listed) => listed.map_err(|e| ProbeError::Listing(format!("{e:#}"))),
+        Err(_) => Err(ProbeError::Timeout(deadline)),
+    }
+    .map(|ids| {
+        ids.into_iter()
+            .filter_map(|id| {
+                let caps = classify_model(&id, &kind);
+                if caps.preferred_tasks.is_empty() {
+                    return None;
+                }
+                Some(DiscoveredModel {
+                    id,
+                    backend: kind.clone(),
+                    url: url.clone(),
+                    capabilities: caps,
                 })
-                .collect()
-        })
-        .map_err(|e| format!("{e:#}"));
+            })
+            .collect()
+    });
     EndpointProbe {
         backend: kind,
         url,
@@ -371,8 +386,10 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let probe = probe_endpoint("ollama".into(), url, Duration::ZERO).await;
-        let err = probe.models.unwrap_err();
-        assert!(err.contains("no answer within"), "{err}");
+        assert!(matches!(
+            probe.models,
+            Err(ProbeError::Timeout(d)) if d == Duration::ZERO
+        ));
         drop(listener);
     }
 
