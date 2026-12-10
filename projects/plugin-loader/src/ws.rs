@@ -971,13 +971,22 @@ mod tests {
         assert_eq!(session_count("ws-quiet"), 1);
     }
 
-    /// Poll until the reader has queued past `limit` bytes, i.e. has pushed
-    /// the overflowing message.
-    fn wait_for_overflow(principal: &str, limit: usize) {
+    fn poll_until(mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while budget_used(principal) <= limit && Instant::now() < deadline {
+        while !done() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// True once the reader has pushed past a backlog bound for `session`.
+    fn backlog_overflowed(principal: &str, session: u64) -> bool {
+        with_session(principal, session, "test", |s| {
+            let b = &s.backlog;
+            b.count.load(Ordering::Relaxed) > MAX_BACKLOG
+                || b.bytes.load(Ordering::Relaxed) > b.max_bytes
+                || b.plugin.load(Ordering::Relaxed) > PLUGIN_BUDGET
+        })
+        .unwrap_or(false)
     }
 
     /// Receive until the session errors; panics if it never does.
@@ -997,7 +1006,7 @@ mod tests {
             size: 1,
         });
         let s = open(&url, "ws-flood-count");
-        wait_for_overflow("ws-flood-count", MAX_BACKLOG);
+        poll_until(|| backlog_overflowed("ws-flood-count", s));
         let err = recv_until_error(s, "ws-flood-count");
         assert!(err.contains("unread"), "got: {err}");
         assert_eq!(session_count("ws-flood-count"), 0);
@@ -1010,7 +1019,7 @@ mod tests {
             size: 200_000,
         });
         let s = open(&url, "ws-flood-bytes");
-        wait_for_overflow("ws-flood-bytes", MAX_BACKLOG_BYTES);
+        poll_until(|| backlog_overflowed("ws-flood-bytes", s));
         let err = recv_until_error(s, "ws-flood-bytes");
         assert!(err.contains("unread"), "got: {err}");
     }
@@ -1074,10 +1083,7 @@ mod tests {
         let (url, _closed) = server(Peer::Flood { count, size });
         let before = budget_used(principal);
         let s = open(&url, principal);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while budget_used(principal) < before + count * size && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll_until(|| budget_used(principal) >= before + count * size);
         s
     }
 
