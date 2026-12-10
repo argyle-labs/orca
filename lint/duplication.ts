@@ -18,6 +18,15 @@ interface Options {
   rulesPath: string;
   baselinePath: string;
   update: boolean;
+  report: boolean;
+}
+
+interface PackageManifest {
+  version: string;
+}
+
+interface PackageLock {
+  packages: Record<string, PackageManifest>;
 }
 
 const LINT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -30,10 +39,12 @@ function parseOptions(argv: string[]): Options {
     rulesPath: join(RULES_DIR, "jscpd.json"),
     baselinePath: ".config/lint/jscpd-baseline.json",
     update: false,
+    report: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     if (flag === "--update") options.update = true;
+    else if (flag === "--report") options.report = true;
     else if (flag === "--rules") options.rulesPath = argv[++index];
     else if (flag === "--baseline") options.baselinePath = argv[++index];
     else throw new Error(`unknown argument: ${flag}`);
@@ -41,8 +52,15 @@ function parseOptions(argv: string[]): Options {
   return options;
 }
 
+function installedJscpdVersion(): string | undefined {
+  const manifest = join(LINT_DIR, "node_modules", "jscpd", "package.json");
+  if (!existsSync(JSCPD_BIN) || !existsSync(manifest)) return undefined;
+  return (JSON.parse(readFileSync(manifest, "utf8")) as PackageManifest).version;
+}
+
 function installJscpd(): void {
-  if (existsSync(JSCPD_BIN)) return;
+  const lock = JSON.parse(readFileSync(join(LINT_DIR, "package-lock.json"), "utf8")) as PackageLock;
+  if (installedJscpdVersion() === lock.packages["node_modules/jscpd"]?.version) return;
   execFileSync("npm", ["ci", "--prefix", LINT_DIR, "--no-audit", "--no-fund"], { stdio: ["ignore", "ignore", "inherit"] });
 }
 
@@ -52,21 +70,25 @@ function trackedSources(): string[] {
     .filter((path) => SCANNED_EXTENSIONS.some((extension) => path.endsWith(extension)));
 }
 
+function jscpdArgs(rules: JscpdRules): string[] {
+  return [
+    "--format", rules.formats.join(","),
+    "--min-tokens", String(rules.minTokens),
+    "--ignore", rules.ignore.join(","),
+    "--no-gitignore",
+    ...trackedSources(),
+  ];
+}
+
 function writeBaseline(rules: JscpdRules, baselinePath: string): void {
-  execFileSync(
-    JSCPD_BIN,
-    [
-      "--format", rules.formats.join(","),
-      "--min-tokens", String(rules.minTokens),
-      "--ignore", rules.ignore.join(","),
-      "--no-gitignore",
-      "--reporters", "silent",
-      "--baseline", baselinePath,
-      "--update-baseline",
-      ...trackedSources(),
-    ],
-    { stdio: ["ignore", "ignore", "inherit"], maxBuffer: 256 * 1024 * 1024 },
-  );
+  execFileSync(JSCPD_BIN, ["--reporters", "silent", "--baseline", baselinePath, "--update-baseline", ...jscpdArgs(rules)], {
+    stdio: ["ignore", "ignore", "inherit"],
+    maxBuffer: 256 * 1024 * 1024,
+  });
+}
+
+function report(rules: JscpdRules, baselinePath: string): void {
+  execFileSync(JSCPD_BIN, ["--reporters", "console", "--baseline", baselinePath, ...jscpdArgs(rules)], { stdio: "inherit" });
 }
 
 function fingerprints(path: string): Map<string, number> {
@@ -79,6 +101,11 @@ function main(): number {
   const options = parseOptions(process.argv.slice(2));
   const rules = JSON.parse(readFileSync(options.rulesPath, "utf8")) as JscpdRules;
   installJscpd();
+
+  if (options.report) {
+    report(rules, options.baselinePath);
+    return 0;
+  }
 
   if (options.update) {
     mkdirSync(dirname(options.baselinePath), { recursive: true });
@@ -98,7 +125,7 @@ function main(): number {
     const removed = [...baseline].filter(([print, count]) => count > (current.get(print) ?? 0));
     for (const [print] of added) console.error(`duplication: new clone ${print}`);
     for (const [print] of removed) console.error(`duplication: clone ${print} is gone, rerun with --update`);
-    if (added.length > 0) console.error(`duplication: ${JSCPD_BIN} --baseline ${options.baselinePath} --reporters console . lists them`);
+    if (added.length > 0) console.error(`duplication: node --experimental-strip-types ${join(LINT_DIR, "duplication.ts")} --report --rules ${options.rulesPath} --baseline ${options.baselinePath} lists them`);
     if (added.length > 0 || removed.length > 0) return 1;
     console.log(`duplication: ok (${current.size} baselined)`);
     return 0;

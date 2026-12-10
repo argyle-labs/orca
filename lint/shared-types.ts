@@ -17,8 +17,9 @@ interface Options {
   update: boolean;
 }
 
-const TYPE_DEFINITION = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:struct|enum|union|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)/gm;
-const TEST_MODULE = /#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/g;
+const TYPE_DEFINITION = /^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:struct|enum|union|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+const MODULE_OPENER = /\bmod\s+[A-Za-z_][A-Za-z0-9_]*\s*$/;
+const TEST_MODULE_OPENER = /#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*$/;
 const TEST_DOUBLE = /Fake|Spy|Mock|Stub/;
 const SKIPPED_DIRS = new Set(["target", "node_modules", ".git", "tests", "benches"]);
 const TEST_FILE = /(^|_)tests?\.rs$|^tests?_/;
@@ -55,22 +56,85 @@ function rustFiles(dir: string, ownedByOther: Set<string>): string[] {
   });
 }
 
-function withoutTestModules(source: string): string {
-  let result = "";
-  let cursor = 0;
-  for (const match of source.matchAll(TEST_MODULE)) {
-    if (match.index < cursor) continue;
-    let depth = 1;
-    let end = match.index + match[0].length;
-    while (end < source.length && depth > 0) {
-      if (source[end] === "{") depth += 1;
-      else if (source[end] === "}") depth -= 1;
-      end += 1;
+type Scope = "module" | "test" | "body";
+
+function blankLiteralsAndComments(source: string): string {
+  const out = source.split("");
+  const blank = (from: number, to: number): void => {
+    for (let index = from; index < to; index += 1) if (out[index] !== "\n") out[index] = " ";
+  };
+  let index = 0;
+  while (index < source.length) {
+    const rest = source.slice(index, index + 3);
+    if (rest.startsWith("//")) {
+      const end = source.indexOf("\n", index);
+      const stop = end === -1 ? source.length : end;
+      blank(index, stop);
+      index = stop;
+    } else if (rest.startsWith("/*")) {
+      let depth = 1;
+      let cursor = index + 2;
+      while (cursor < source.length && depth > 0) {
+        if (source.startsWith("/*", cursor)) { depth += 1; cursor += 2; }
+        else if (source.startsWith("*/", cursor)) { depth -= 1; cursor += 2; }
+        else cursor += 1;
+      }
+      blank(index, cursor);
+      index = cursor;
+    } else if (/^b?r#*"/.test(source.slice(index, index + 260)) && !/[A-Za-z0-9_]/.test(source[index - 1] ?? "")) {
+      const opener = /^b?r(#*)"/.exec(source.slice(index))!;
+      const closer = `"${opener[1]}`;
+      const end = source.indexOf(closer, index + opener[0].length);
+      const stop = end === -1 ? source.length : end + closer.length;
+      blank(index, stop);
+      index = stop;
+    } else if (source[index] === '"') {
+      let cursor = index + 1;
+      while (cursor < source.length && source[cursor] !== '"') cursor += source[cursor] === "\\" ? 2 : 1;
+      blank(index, cursor + 1);
+      index = cursor + 1;
+    } else if (source[index] === "'") {
+      const literal = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/.exec(source.slice(index, index + 12));
+      if (literal !== null) blank(index, index + literal[0].length);
+      index += literal === null ? 1 : literal[0].length;
+    } else {
+      index += 1;
     }
-    result += source.slice(cursor, match.index);
-    cursor = end;
   }
-  return result + source.slice(cursor);
+  return out.join("");
+}
+
+function itemLevelDefinitions(source: string): string[] {
+  const code = blankLiteralsAndComments(source);
+  const scopes: Scope[] = [];
+  const names: string[] = [];
+  let statementStart = 0;
+  let lineStart = 0;
+  const atItemLevel = (): boolean => scopes.every((scope) => scope === "module");
+  const checkLine = (from: number): void => {
+    if (!atItemLevel()) return;
+    const end = code.indexOf("\n", from);
+    const match = TYPE_DEFINITION.exec(code.slice(from, end === -1 ? code.length : end));
+    if (match !== null) names.push(match[1]);
+  };
+  checkLine(0);
+  for (let index = 0; index < code.length; index += 1) {
+    const char = code[index];
+    if (char === "{") {
+      const opener = code.slice(statementStart, index);
+      scopes.push(TEST_MODULE_OPENER.test(opener) ? "test" : MODULE_OPENER.test(opener) ? "module" : "body");
+      statementStart = index + 1;
+    } else if (char === "}") {
+      scopes.pop();
+      statementStart = index + 1;
+    } else if (char === ";") {
+      statementStart = index + 1;
+    } else if (char === "\n") {
+      lineStart = index + 1;
+      checkLine(lineStart);
+    }
+  }
+  return names;
 }
 
 function collectDefinitions(packages: CargoPackage[], ownerPrefix: string, owners: Map<string, Set<string>>): void {
@@ -79,11 +143,11 @@ function collectDefinitions(packages: CargoPackage[], ownerPrefix: string, owner
   for (const root of roots) {
     const nested = new Set([...allDirs].filter((dir) => dir !== root.dir));
     for (const file of rustFiles(root.dir, nested)) {
-      for (const match of withoutTestModules(readFileSync(file, "utf8")).matchAll(TYPE_DEFINITION)) {
-        if (TEST_DOUBLE.test(match[1])) continue;
-        const crates = owners.get(match[1]) ?? new Set<string>();
+      for (const name of itemLevelDefinitions(readFileSync(file, "utf8"))) {
+        if (TEST_DOUBLE.test(name)) continue;
+        const crates = owners.get(name) ?? new Set<string>();
         crates.add(`${ownerPrefix}${root.name}`);
-        owners.set(match[1], crates);
+        owners.set(name, crates);
       }
     }
   }
