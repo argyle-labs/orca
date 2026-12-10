@@ -2,6 +2,7 @@
   "name": "orca-lint",
   "private": true,
   "devDependencies": {
-    "jscpd": "5.4.3"
+    "jscpd": "5.4.3",
+    "smol-toml": "1.9.1"
   }
 }
