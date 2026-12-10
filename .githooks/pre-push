@@ -19,7 +19,8 @@ while read -r _lref lsha rref rsha; do
   # archive/* refs only preserve old work and are never merged or released.
   case "$rref" in refs/heads/archive/*) continue ;; esac
   base=""
-  if [ "$rsha" != "$ZERO" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+  if [ "$rsha" != "$ZERO" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null \
+    && git merge-base --is-ancestor "$rsha" "$lsha"; then
     base="$rsha"
   else
     base="$(git merge-base origin/main "$lsha" 2>/dev/null || true)"
