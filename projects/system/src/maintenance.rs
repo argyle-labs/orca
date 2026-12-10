@@ -196,11 +196,6 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
     if !should_install_baseline(baseline_plugin_present(BASELINE_PLUGIN_NAME)) {
         return Ok(());
     }
-    // Match update resolution: a beta-channel host installs the prerelease line.
-    let prerelease = matches!(
-        crate::update_state::read_channel_marker(),
-        Some(crate::update_state::Channel::Beta)
-    );
     let ctx = match contract::config::Config::load() {
         Ok(cfg) => contract::ToolCtx::new(std::sync::Arc::new(cfg)),
         Err(e) => {
@@ -211,7 +206,7 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
     match crate::plugin_manager::install_from_catalog(
         BASELINE_PLUGIN_NAME,
         None,
-        prerelease,
+        false,
         false,
         &ctx,
     )
