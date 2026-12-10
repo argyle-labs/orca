@@ -20,6 +20,7 @@ interface CargoMetadata {
 }
 
 interface ArchitectureRules {
+  plugins: string[];
   seams: string[];
   layers: string[][];
 }
@@ -83,6 +84,12 @@ function layerViolations(edges: Edge[], layers: Map<string, number>, workspace: 
     .map((edge) => `layer ${edge.from} -> ${edge.to}`);
 }
 
+function unlayeredCrates(workspace: Set<string>, layers: Map<string, number>, plugins: Set<string>): string[] {
+  return [...workspace]
+    .filter((name) => name.startsWith(ORCA_CRATE_PREFIX) && !layers.has(name) && !plugins.has(name))
+    .map((name) => `unlayered ${name}`);
+}
+
 function seamViolations(edges: Edge[], layers: Map<string, number>, seams: Set<string>, workspace: Set<string>): string[] {
   return edges
     .filter((edge) => !layers.has(edge.from) && workspace.has(edge.from))
@@ -90,27 +97,50 @@ function seamViolations(edges: Edge[], layers: Map<string, number>, seams: Set<s
     .map((edge) => `seam ${edge.from} -> ${edge.to}`);
 }
 
+function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): string[][] {
+  const index = new Map<string, number>();
+  const lowLink = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const components: string[][] = [];
+  let counter = 0;
+  const connect = (node: string): void => {
+    index.set(node, counter);
+    lowLink.set(node, counter);
+    counter += 1;
+    stack.push(node);
+    onStack.add(node);
+    for (const next of graph.get(node) ?? []) {
+      if (!index.has(next)) {
+        connect(next);
+        lowLink.set(node, Math.min(lowLink.get(node)!, lowLink.get(next)!));
+      } else if (onStack.has(next)) {
+        lowLink.set(node, Math.min(lowLink.get(node)!, index.get(next)!));
+      }
+    }
+    if (lowLink.get(node) !== index.get(node)) return;
+    const component: string[] = [];
+    let member: string;
+    do {
+      member = stack.pop()!;
+      onStack.delete(member);
+      component.push(member);
+    } while (member !== node);
+    components.push(component);
+  };
+  for (const node of nodes) if (!index.has(node)) connect(node);
+  return components;
+}
+
 function cycleViolations(edges: Edge[], workspace: Set<string>): string[] {
   const graph = new Map<string, string[]>();
   for (const edge of edges) {
     if (edge.kind === "dev" || !workspace.has(edge.to) || edge.from === edge.to) continue;
-    graph.set(edge.from, [...(graph.get(edge.from) ?? []), edge.to]);
+    graph.set(edge.from, [...(graph.get(edge.from) ?? []), edge.to].sort());
   }
-  const state = new Map<string, "visiting" | "done">();
-  const cycles: string[] = [];
-  const visit = (node: string, path: string[]): void => {
-    if (state.get(node) === "done") return;
-    if (state.get(node) === "visiting") {
-      const loop = path.slice(path.indexOf(node));
-      cycles.push(`cycle ${[...loop, node].join(" -> ")}`);
-      return;
-    }
-    state.set(node, "visiting");
-    for (const next of graph.get(node) ?? []) visit(next, [...path, node]);
-    state.set(node, "done");
-  };
-  for (const node of [...workspace].sort()) visit(node, []);
-  return cycles;
+  return stronglyConnected(graph, [...workspace].sort())
+    .filter((component) => component.length > 1)
+    .map((component) => `cycle ${component.sort().join(" ")}`);
 }
 
 function readBaseline(path: string): Set<string> {
@@ -126,8 +156,10 @@ function main(): number {
   const layers = layerIndex(rules);
   const seams = new Set(rules.seams);
   const edges = edgesOf(metadata);
+  const plugins = new Set(rules.plugins);
 
   const findings = [
+    ...unlayeredCrates(workspace, layers, plugins),
     ...layerViolations(edges, layers, workspace),
     ...seamViolations(edges, layers, seams, workspace),
     ...cycleViolations(edges, workspace),

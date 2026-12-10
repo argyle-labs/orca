@@ -1,4 +1,5 @@
 {
+  "plugins": ["orca-thin-plugin-fixture"],
   "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
   "layers": [
     ["orca-workspace-hack"],
