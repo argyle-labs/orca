@@ -329,7 +329,7 @@ async fn model_delete(
 //
 // Complements `model.list` (which lists *registered* DB rows): this reports
 // which backends are actually reachable right now and what models they serve,
-// via `discover_all`. Moved into core from the retired `llm` plugin.
+// via `probe_endpoints`. Moved into core from the retired `llm` plugin.
 
 /// One probed backend and the models it currently serves.
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -403,7 +403,7 @@ fn backends_report(
                 url: probe.url,
                 reachable: false,
                 models: Vec::new(),
-                error: Some(error),
+                error: Some(error.to_string()),
             },
         })
         .collect();
@@ -448,7 +448,9 @@ mod tests {
                 EndpointProbe {
                     backend: "ollama".into(),
                     url: "http://b".into(),
-                    models: Err("connection refused".into()),
+                    models: Err(crate::discovery::ProbeError::Listing(
+                        "connection refused".into(),
+                    )),
                 },
             ],
             vec![discovered("claude-opus", "claude")],

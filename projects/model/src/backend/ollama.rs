@@ -32,24 +32,27 @@ impl OllamaBackend {
         // A non-2xx status (`send()` errors), a non-JSON body, or a body
         // without a `models` array all drop through to the fallback below.
         let url = utils::url::join(&self.base_url, "api/tags");
-        if let Ok(resp) = self.client.get(&url).send().await
-            && let Ok(body) = resp.json::<Value>()
-            && let Some(arr) = body["models"].as_array()
-        {
-            return Ok(arr
-                .iter()
-                .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
-                .collect());
-        }
+        let tags_failure = match self.client.get(&url).send().await {
+            Ok(resp) => match resp.json::<Value>() {
+                Ok(body) => match body["models"].as_array() {
+                    Some(arr) => {
+                        return Ok(arr
+                            .iter()
+                            .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
+                            .collect());
+                    }
+                    None => "no models array".to_string(),
+                },
+                Err(e) => e.to_string(),
+            },
+            Err(e) => e.to_string(),
+        };
 
         // OpenAI-compat fallback
         let url = utils::url::join(&self.base_url, "v1/models");
-        let resp = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .context("failed to connect to Ollama /v1/models")?;
+        let resp = self.client.get(&url).send().await.with_context(|| {
+            format!("Ollama /v1/models unreachable (and /api/tags: {tags_failure})")
+        })?;
         let body: Value = resp.json()?;
         Ok(body["data"]
             .as_array()

@@ -452,7 +452,7 @@ async fn main() -> Result<()> {
                 system::host_identity::init(&config.app_dir)?;
                 stamp_system_id_and_reconcile_config(&config);
                 let rest = rest_args.to_vec();
-                return dispatch_op(rest, config).await;
+                return dispatch_op(rest, std::sync::Arc::new(config)).await;
             }
         }
     }
@@ -466,7 +466,7 @@ async fn main() -> Result<()> {
         return hook_cmd::cmd_hook(action);
     }
 
-    let config = db::startup::load_config()?;
+    let config = db::startup::shared_config()?;
     // Capture hostname + load/generate machine_id once at startup so all
     // downstream code (mDNS, mesh scheduler, cert rotation) sees a stable
     // identity regardless of OS hostname churn.
@@ -871,7 +871,7 @@ fn parse_op(
 }
 
 /// Dispatch `orca <domain> <verb> [args]` through the live command tree.
-async fn dispatch_op(argv: Vec<String>, config: Config) -> Result<()> {
+async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Result<()> {
     use dispatch::cli as op_cli;
     use std::sync::Arc;
 
@@ -896,7 +896,7 @@ async fn dispatch_op(argv: Vec<String>, config: Config) -> Result<()> {
     // Reuse the MCP path's ToolCtx builder so every service trait (Docker,
     // Plugins, McpRegistry, etc.) is registered exactly once. Dispatch goes
     // through `OrcaTool::run` directly, not the inventory walk.
-    let mut ctx = mcp::build_local_tool_ctx(Arc::new(config));
+    let mut ctx = mcp::build_local_tool_ctx(config);
     ctx.set_owner_cli(true);
     let ctx = Arc::new(ctx);
 
