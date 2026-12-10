@@ -14,8 +14,6 @@ use contract::config::Config;
 use futures_util::future::join_all;
 use std::time::Duration;
 
-/// The shared HTTP client has no total timeout, so a backend that accepts
-/// the connection and never answers would otherwise stall every probe.
 const PROBE_DEADLINE: Duration = Duration::from_secs(5);
 
 // ── Task classification ───────────────────────────────────────────────────────
@@ -225,7 +223,6 @@ pub async fn discover_all(config: &Config) -> Vec<DiscoveredModel> {
     found
 }
 
-/// Why a backend's model listing failed.
 #[derive(Debug)]
 pub enum ProbeError {
     Timeout(Duration),
@@ -243,16 +240,12 @@ impl std::fmt::Display for ProbeError {
     }
 }
 
-/// One local backend endpoint and the outcome of listing its models.
 pub struct EndpointProbe {
     pub backend: String,
     pub url: String,
-    /// Usable models on success; the listing error when unreachable.
     pub models: Result<Vec<DiscoveredModel>, ProbeError>,
 }
 
-/// Probe every configured local endpoint (env defaults + enabled DB
-/// providers, deduplicated by URL) concurrently.
 pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
     let mut endpoints: Vec<(String, String)> = vec![
         ("lmstudio".into(), config.lmstudio_url.clone()),
@@ -311,7 +304,6 @@ async fn probe_endpoint(kind: String, url: String, deadline: Duration) -> Endpoi
     }
 }
 
-/// Claude is available whenever a key is configured; it has no probe.
 pub fn claude_models(config: &Config) -> Vec<DiscoveredModel> {
     if config.anthropic_api_key.is_none() {
         return Vec::new();

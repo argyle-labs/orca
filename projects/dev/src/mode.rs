@@ -811,8 +811,6 @@ fn overlay_exec_env(
     ])
 }
 
-/// Cargo nests output under the target triple when `--target` /
-/// `CARGO_BUILD_TARGET` is set.
 fn checkout_bin_dir(target_dir: &Path, build_target: Option<&str>) -> PathBuf {
     match build_target {
         Some(triple) if !triple.is_empty() => target_dir.join(triple).join("debug"),
@@ -859,8 +857,6 @@ fn configured_build_target(
     Ok(None)
 }
 
-/// The target dir `cargo run` in `checkout` builds into, honoring
-/// `CARGO_TARGET_DIR` and `build.target-dir`.
 fn checkout_target_dir(cargo_bin: &Path, checkout: &Path) -> Result<PathBuf> {
     #[derive(Deserialize)]
     struct Metadata {

@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
 # Auto-format every staged file using the canonical formatter for its language,
 # then re-stage the original set so the commit captures the formatted bytes.
-#
-# Scope: only languages with staged changes get their formatter run. Each
-# formatter is invoked at workspace scope (cargo fmt --all, gofmt on sdk-go,
-# prettier on frontend src) — partial-file formatting is more trouble than
-# it's worth and our formatters are fast.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -26,6 +21,14 @@ else
   node --experimental-strip-types --no-warnings lint/comments.ts check --staged
 fi
 
+staged_matching() {
+  local prefix=$1 suffix=$2 f
+  for f in "${STAGED[@]}"; do
+    [[ $f == "$prefix"*"$suffix" ]] && printf '%s\n' "$f"
+  done
+  return 0
+}
+
 has_ext() {
   local pat=$1
   for f in "${STAGED[@]}"; do
@@ -45,20 +48,25 @@ ran_any=0
 
 if has_ext '*.rs'; then
   echo "==> rustfmt"
-  cargo fmt --all
+  while IFS= read -r f; do
+    formatted="$(mktemp)"
+    rustfmt --edition 2024 --emit stdout <"$f" >"$formatted"
+    cat "$formatted" >"$f"
+    rm -f "$formatted"
+  done < <(staged_matching '' .rs)
   ran_any=1
 fi
 
 if has_ext 'projects/sdk-go/*'; then
   echo "==> gofmt"
-  (cd projects/sdk-go && gofmt -l -w .)
+  while IFS= read -r f; do gofmt -l -w "$f"; done < <(staged_matching projects/sdk-go/ .go)
   ran_any=1
 fi
 
 if has_ext '*.toml'; then
   scripts/install-lint-tools.sh --check taplo
   echo "==> taplo"
-  taplo fmt
+  while IFS= read -r f; do taplo fmt "$f"; done < <(staged_matching '' .toml)
   ran_any=1
 fi
 

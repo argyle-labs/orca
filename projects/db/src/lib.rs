@@ -524,11 +524,9 @@ pub fn open_default() -> Result<Connection> {
     open(&path)
 }
 
-/// Serializes every test in this crate that mutates process-global env.
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The database file `open_default()` would open, without opening it.
 pub fn default_db_path() -> Result<std::path::PathBuf> {
     if let Some(path) = db_path_override_snapshot() {
         return Ok(path);

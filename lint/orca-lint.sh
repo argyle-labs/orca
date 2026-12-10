@@ -25,7 +25,8 @@ rust_checks() {
     return
   fi
   while IFS= read -r flag; do flags+=("$flag"); done <<<"$output"
-  check rustfmt cargo fmt --all -- --check --config-path "$ORCA_ROOT/rustfmt.toml"
+  check rustfmt env -u RUSTFMT cargo fmt --all -- --check --config-path "$ORCA_ROOT/rustfmt.toml"
+  check rustfmt-skip no_matches 'rustfmt::skip' '*.rs'
   check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}"
   local deny_config
   deny_config="$(mktemp)"
@@ -37,6 +38,15 @@ rust_checks() {
   rm -f "$deny_config"
   check architecture node_ts "$ORCA_ROOT/lint/architecture.ts"
   check shared-types node_ts "$ORCA_ROOT/lint/shared-types.ts"
+}
+
+no_matches() {
+  local pattern=$1
+  shift
+  if git grep -nE "$pattern" -- "$@"; then
+    echo "orca-lint: remove the matches above" >&2
+    return 1
+  fi
 }
 
 shellcheck_flags() {
@@ -67,7 +77,8 @@ shell_checks() {
     return
   fi
   while IFS= read -r line; do [ -n "$line" ] && rc_flags+=("$line"); done <<<"$output"
-  check shellcheck shellcheck --norc ${rc_flags[@]+"${rc_flags[@]}"} "${scripts[@]}"
+  check shellcheck-directives no_matches '#[[:space:]]*shellcheck[[:space:]].*disable=' '*.sh'
+  check shellcheck env -u SHELLCHECK_OPTS shellcheck --norc ${rc_flags[@]+"${rc_flags[@]}"} "${scripts[@]}"
 }
 
 ui_checks() {
@@ -89,8 +100,12 @@ ui_checks() {
   done < <(git ls-files 'package.json' '*/package.json')
 }
 
+typos_tracked() {
+  git ls-files -z | xargs -0 typos --isolated --config "$ORCA_ROOT/_typos.toml" --force-exclude --
+}
+
 [ -f Cargo.toml ] && rust_checks
-check typos typos --isolated --config "$ORCA_ROOT/_typos.toml"
+check typos typos_tracked
 check taplo taplo fmt --check --config "$ORCA_ROOT/taplo.toml"
 check yamllint yamllint --strict -c "$ORCA_ROOT/.yamllint.yaml" .
 check comments node_ts "$ORCA_ROOT/lint/comments.ts"

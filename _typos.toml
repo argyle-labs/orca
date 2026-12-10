@@ -19,7 +19,9 @@ extend-ignore-re = [
     "\"fo\"",
     "plug__fo__servers",
     "\"alph\"",
+    "\"[0-9a-f]{16}\"",
 ]
 
 [default.extend-words]
+ratatui = "ratatui"
 unparseable = "unparseable"

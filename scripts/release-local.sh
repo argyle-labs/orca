@@ -34,8 +34,7 @@ cd "$REPO_ROOT"
 
 # Resolve target list once. RELEASE_TARGETS env overrides defaults.
 if [ -n "${RELEASE_TARGETS:-}" ]; then
-  # shellcheck disable=SC2206
-  TARGETS=( $RELEASE_TARGETS )
+  read -r -a TARGETS <<<"$RELEASE_TARGETS"
 else
   mapfile_to_array TARGETS default_targets
 fi
@@ -122,13 +121,14 @@ cmd_rc() {
   generate_changelog "$PREV_RC" "v${RC}" "rc" "" "${TARGETS[@]}"
 
   log "creating GitHub pre-release v${RC}"
-  # shellcheck disable=SC2046
+  local assets
+  mapfile_to_array assets release_asset_paths "${TARGETS[@]}"
   gh release create "v${RC}" \
     --title "orca v${RC}" \
     --notes-file /tmp/orca-changelog.md \
     --prerelease \
     "${REPO_ROOT}/scripts/install.sh" \
-    $(release_asset_paths "${TARGETS[@]}")
+    "${assets[@]}"
 
   log "done — review the release, then run: scripts/release-local.sh promote"
 }
@@ -187,12 +187,13 @@ cmd_promote() {
   fi
 
   log "creating GitHub release ${stable_tag}"
-  # shellcheck disable=SC2046
+  local assets
+  mapfile_to_array assets release_asset_paths "${TARGETS[@]}"
   gh release create "$stable_tag" \
     --title "orca ${stable_tag}" \
     --notes-file /tmp/orca-changelog.md \
     "${REPO_ROOT}/scripts/install.sh" \
-    $(release_asset_paths "${TARGETS[@]}")
+    "${assets[@]}"
 
   log "marking ${latest_rc} as superseded"
   local repo; repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
