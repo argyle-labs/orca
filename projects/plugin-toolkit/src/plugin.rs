@@ -281,11 +281,30 @@ impl Plugin {
     ) -> Self {
         let kind = adapter.kind().as_str();
         let prefix = format!("container_runtime.__backend.{kind}");
+        let capabilities = [
+            (
+                adapter.supports_build_cache_prune(),
+                crate::containers::CAP_BUILD_CACHE_PRUNE,
+            ),
+            (
+                adapter.supports_dangling_image_prune(),
+                crate::containers::CAP_DANGLING_IMAGE_PRUNE,
+            ),
+            (
+                adapter.wedge_recoverer().is_some(),
+                crate::containers::CAP_WEDGE_RECOVER,
+            ),
+        ]
+        .into_iter()
+        .filter(|(supported, _)| *supported)
+        .map(|(_, cap)| cap.to_string())
+        .collect();
         self.defs.push(BackendDef {
             domain: "container_runtime".to_string(),
             name: kind.to_string(),
             kind: kind.to_string(),
             invoke_prefix: prefix.clone(),
+            capabilities,
             ..Default::default()
         });
         self.dispatchers
@@ -834,6 +853,133 @@ mod tests {
             .tools(["sonarr.", "radarr."])
             .into_spec();
         assert_eq!(spec.prefixes, ["sonarr.", "radarr."]);
+    }
+
+    #[cfg(feature = "containers")]
+    #[derive(Default)]
+    struct DemoRuntime {
+        build_cache_prune: bool,
+        dangling_image_prune: bool,
+        wedge_recover: bool,
+    }
+
+    #[cfg(feature = "containers")]
+    #[crate::orca_async]
+    impl crate::containers::WedgeRecoverer for DemoRuntime {
+        async fn attempt_unwedge(
+            &self,
+            _container: &crate::containers::Container,
+        ) -> std::result::Result<(), crate::containers::AdapterError> {
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "containers")]
+    #[crate::orca_async]
+    impl crate::containers::RuntimeAdapter for DemoRuntime {
+        fn kind(&self) -> crate::containers::RuntimeKind {
+            crate::containers::RuntimeKind::Docker
+        }
+        async fn list(
+            &self,
+            _f: &crate::containers::ListFilter,
+        ) -> std::result::Result<Vec<crate::containers::Container>, crate::containers::AdapterError>
+        {
+            Ok(Vec::new())
+        }
+        async fn inspect(
+            &self,
+            id: &str,
+        ) -> std::result::Result<crate::containers::Container, crate::containers::AdapterError>
+        {
+            Err(crate::containers::AdapterError::NotFound(id.into()))
+        }
+        async fn start(
+            &self,
+            _id: &str,
+        ) -> std::result::Result<(), crate::containers::AdapterError> {
+            Ok(())
+        }
+        async fn stop(
+            &self,
+            _id: &str,
+        ) -> std::result::Result<(), crate::containers::AdapterError> {
+            Ok(())
+        }
+        async fn restart(
+            &self,
+            _id: &str,
+        ) -> std::result::Result<(), crate::containers::AdapterError> {
+            Ok(())
+        }
+        async fn logs(
+            &self,
+            _id: &str,
+            _t: crate::containers::LogTail,
+        ) -> std::result::Result<String, crate::containers::AdapterError> {
+            Ok(String::new())
+        }
+        fn supports_build_cache_prune(&self) -> bool {
+            self.build_cache_prune
+        }
+        fn supports_dangling_image_prune(&self) -> bool {
+            self.dangling_image_prune
+        }
+        fn wedge_recoverer(&self) -> Option<&dyn crate::containers::WedgeRecoverer> {
+            self.wedge_recover.then_some(self as _)
+        }
+    }
+
+    #[cfg(feature = "containers")]
+    fn runtime_capabilities(runtime: DemoRuntime) -> Vec<String> {
+        let spec = Plugin::named("docker")
+            .container_runtime(runtime)
+            .into_spec();
+        let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        assert_eq!(defs.len(), 1);
+        defs.into_iter().next().unwrap().capabilities
+    }
+
+    #[cfg(feature = "containers")]
+    #[test]
+    fn container_runtime_declares_every_capability_its_adapter_supports() {
+        use crate::containers::{
+            CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER,
+        };
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                build_cache_prune: true,
+                dangling_image_prune: true,
+                wedge_recover: true,
+            }),
+            [
+                CAP_BUILD_CACHE_PRUNE,
+                CAP_DANGLING_IMAGE_PRUNE,
+                CAP_WEDGE_RECOVER
+            ]
+        );
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                build_cache_prune: true,
+                ..Default::default()
+            }),
+            [CAP_BUILD_CACHE_PRUNE]
+        );
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                dangling_image_prune: true,
+                ..Default::default()
+            }),
+            [CAP_DANGLING_IMAGE_PRUNE]
+        );
+        assert_eq!(
+            runtime_capabilities(DemoRuntime {
+                wedge_recover: true,
+                ..Default::default()
+            }),
+            [CAP_WEDGE_RECOVER]
+        );
+        assert!(runtime_capabilities(DemoRuntime::default()).is_empty());
     }
 
     #[test]
