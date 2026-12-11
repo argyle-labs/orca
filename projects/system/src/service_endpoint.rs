@@ -318,13 +318,14 @@ pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
         }
     };
     match owner {
+        Owner::Here if ctx.dry_run() => Ok(true),
         Owner::Here => store::delete(&db::open_default()?, id),
         Owner::Origin(origin) => {
             let out: EndpointDeleteOutput = on_origin(
                 ctx,
                 &origin,
                 "service.instance.endpoint.delete",
-                &serde_json::json!({ "id": id }),
+                &serde_json::json!({ "id": id, "dryRun": ctx.dry_run() }),
             )
             .await?;
             Ok(out.changed)
@@ -332,10 +333,6 @@ pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
     }
 }
 
-/// Deletes every endpoint of `instance_id`, each on its origin system. Every
-/// foreign origin is reached first; if any is unreachable nothing is deleted
-/// and the error names it. An origin lost between that check and its delete
-/// can still leave the deletes before it applied.
 pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> Result<usize> {
     let (here, elsewhere): (Vec<_>, Vec<_>) = {
         let conn = db::open_default()?;
@@ -344,21 +341,19 @@ pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> 
             .map(|row| (owner_of(&conn, &row.origin_system_id), row.id))
             .partition(|(owner, _)| matches!(owner, Owner::Here))
     };
-    let origins: BTreeSet<&str> = elsewhere
-        .iter()
-        .filter_map(|(owner, _)| match owner {
-            Owner::Origin(origin) => Some(origin.as_str()),
-            Owner::Here => None,
-        })
-        .collect();
-    for origin in origins {
-        let _: serde::de::IgnoredAny = on_origin(
-            ctx,
-            origin,
-            "service.instance.endpoint.list",
-            &serde_json::json!({ "instance": instance_id }),
-        )
-        .await?;
+    for (owner, id) in &elsewhere {
+        if let Owner::Origin(origin) = owner {
+            dispatch::run_on_system(
+                origin,
+                "service.instance.endpoint.delete",
+                serde_json::json!({ "id": id, "dryRun": true }),
+                ctx,
+            )
+            .await
+            .map_err(|e| {
+                anyhow!("system {origin}, which owns endpoints of {instance_id}, would not allow the delete; nothing was deleted: {e:#}")
+            })?;
+        }
     }
     let mut deleted = 0;
     for (owner, id) in &elsewhere {
@@ -591,6 +586,7 @@ pub struct EndpointDeleteOutput {
 #[orca_tool(
     domain = "service.instance.endpoint",
     verb = "delete",
+    dry_run_aware = true,
     description = "Remove a typed endpoint from a service instance."
 )]
 async fn service_instance_endpoint_delete(
@@ -850,7 +846,7 @@ mod tests {
                 (calls[1].1.as_str(), &calls[1].2),
                 (
                     "service.instance.endpoint.delete",
-                    &serde_json::json!({ "id": ep.id })
+                    &serde_json::json!({ "id": ep.id, "dryRun": false })
                 )
             );
             assert_eq!(list(conn, None).unwrap(), vec![ep]);
@@ -904,12 +900,15 @@ mod tests {
                 .unwrap()
             );
             let calls = origin.calls.lock().unwrap().clone();
-            let tools: Vec<&str> = calls.iter().map(|(_, tool, _)| tool.as_str()).collect();
+            let sent: Vec<(&str, bool)> = calls
+                .iter()
+                .map(|(_, tool, args)| (tool.as_str(), args["dryRun"] == true))
+                .collect();
             assert_eq!(
-                tools,
+                sent,
                 [
-                    "service.instance.endpoint.list",
-                    "service.instance.endpoint.delete"
+                    ("service.instance.endpoint.delete", true),
+                    ("service.instance.endpoint.delete", false)
                 ]
             );
             assert_eq!(calls[1].2["id"], theirs.id.as_str());
@@ -944,9 +943,7 @@ mod tests {
             assert!(format!("{err:#}").contains(DOWN), "{err:#}");
             let calls = origin.calls.lock().unwrap().clone();
             assert!(
-                calls
-                    .iter()
-                    .all(|(_, tool, _)| tool != "service.instance.endpoint.delete"),
+                calls.iter().all(|(_, _, args)| args["dryRun"] == true),
                 "{calls:?}"
             );
             for ep in [&mine, &reachable, &stranded] {

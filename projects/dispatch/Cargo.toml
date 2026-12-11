@@ -32,6 +32,7 @@ full = ["in-process"]
 # folds into `full`/default so in-daemon builds are unchanged. It also pulls the
 # tokio the host's bounded plugin-invoke pool needs.
 in-process = ["contract/in-process", "dep:tokio"]
+core = ["in-process"]
 server = ["dep:axum", "dep:tower"]
 
 [dependencies]

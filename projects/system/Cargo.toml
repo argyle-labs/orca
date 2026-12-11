@@ -14,7 +14,7 @@ path = "src/lib.rs"
 # daemon, so its CRUD needs the in-process pooled-connection fallback (no
 # capability sink / host FFI channel in-core). Plugins never enable this.
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
-dispatch = { workspace = true, default-features = true }
+dispatch = { workspace = true, default-features = true, features = ["core"] }
 plugin-loader = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
