@@ -294,26 +294,7 @@ fn build_deb(
     let debian = staging.join("DEBIAN");
     std::fs::create_dir_all(&debian)?;
 
-    std::fs::write(
-        debian.join("control"),
-        format!(
-            "Package: orca\nVersion: {version}\nArchitecture: {deb_arch}\n\
-             Maintainer: {maintainer}\nPriority: optional\nSection: utils\n\
-             Description: Orca AI daemon\n Mesh-network AI orchestration daemon.\n"
-        ),
-    )?;
-    write_script(
-        &debian.join("postinst"),
-        "#!/bin/sh\nset -e\n\
-         /usr/local/bin/orca system install --execute --service-user orca 2>/dev/null || true\n",
-    )?;
-    write_script(
-        &debian.join("prerm"),
-        "#!/bin/sh\nset -e\n\
-         case \"$1\" in\n\
-         remove|purge) /usr/local/bin/orca system uninstall --execute 2>/dev/null || true ;;\n\
-         esac\n",
-    )?;
+    write_deb_metadata(&debian, &version, deb_arch, maintainer)?;
 
     let bin_dir = staging.join("usr/local/bin");
     std::fs::create_dir_all(&bin_dir)?;
@@ -356,6 +337,35 @@ fn build_deb(
         keep.display(),
         out.display()
     );
+    Ok(())
+}
+
+fn write_deb_metadata(
+    debian: &Path,
+    version: &str,
+    deb_arch: &str,
+    maintainer: &str,
+) -> Result<()> {
+    std::fs::write(
+        debian.join("control"),
+        format!(
+            "Package: orca\nVersion: {version}\nArchitecture: {deb_arch}\n\
+             Maintainer: {maintainer}\nPriority: optional\nSection: utils\n\
+             Description: Orca AI daemon\n Mesh-network AI orchestration daemon.\n"
+        ),
+    )?;
+    write_script(
+        &debian.join("postinst"),
+        "#!/bin/sh\nset -e\n\
+         /usr/local/bin/orca system install --execute --service-user orca 2>/dev/null || true\n",
+    )?;
+    write_script(
+        &debian.join("prerm"),
+        "#!/bin/sh\nset -e\n\
+         case \"$1\" in\n\
+         remove|purge) /usr/local/bin/orca system uninstall --execute 2>/dev/null || true ;;\n\
+         esac\n",
+    )?;
     Ok(())
 }
 
