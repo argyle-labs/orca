@@ -123,6 +123,10 @@ pub enum ReconcileReason {
     BreakerHeld { exit_code: Option<i32> },
     #[schemars(description = "Container is in a state the reconciler does not act on.")]
     NotACandidate { state: ContainerState },
+    #[schemars(
+        description = "Renamed leftover of a compose recreate (`<old-id-prefix>_<name>`); a live container with the same compose project and service replaced it."
+    )]
+    SupersededByCompose { live_id: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -401,12 +405,31 @@ pub async fn reconcile(input: ReconcileInput<'_>) -> ReconcileOutput {
                 continue;
             }
         };
+        let superseded: Vec<(String, String)> = containers
+            .iter()
+            .filter_map(|c| {
+                compose_successor(c, &containers).map(|live| (c.id.clone(), live.id.clone()))
+            })
+            .collect();
         for container in containers {
             live_keys.insert((
                 container.host.clone(),
                 container.runtime,
                 container.id.clone(),
             ));
+            if let Some((_, live_id)) = superseded.iter().find(|(id, _)| *id == container.id) {
+                rows.push(ReconcileRow {
+                    host: container.host.clone(),
+                    runtime: container.runtime,
+                    id: container.id.clone(),
+                    name: container.name.clone(),
+                    action: ReconcileAction::NoOp,
+                    reason: ReconcileReason::SupersededByCompose {
+                        live_id: live_id.clone(),
+                    },
+                });
+                continue;
+            }
             let row = classify(&container);
             // Some classifications need to actually do work (start +
             // probe + breaker). Others just emit an event and move on.
@@ -845,6 +868,21 @@ fn default_wedge_store() -> Box<dyn crate::wedge::WedgeStore> {
             Box::new(crate::wedge::MemoryStore::new())
         }
     }
+}
+
+fn compose_successor<'a>(c: &Container, peers: &'a [Container]) -> Option<&'a Container> {
+    let (prefix, _) = c.name.trim_start_matches('/').split_once('_')?;
+    if prefix.len() != 12 || !c.id.starts_with(prefix) {
+        return None;
+    }
+    let project = c.label("com.docker.compose.project")?;
+    let service = c.label("com.docker.compose.service")?;
+    peers.iter().find(|p| {
+        p.id != c.id
+            && p.label("com.docker.compose.project") == Some(project)
+            && p.label("com.docker.compose.service") == Some(service)
+            && compose_successor(p, peers).is_none()
+    })
 }
 
 /// Pure classification of one container against the decision table.
@@ -2346,6 +2384,64 @@ mod tests {
             }
             other => panic!("expected OtherError, got {other:?}"),
         }
+    }
+
+    fn compose_pair() -> (Container, Container) {
+        let labels = vec![
+            ("com.docker.compose.project", "media"),
+            ("com.docker.compose.service", "radarr"),
+        ];
+        let mut leftover = mk(
+            "4b302fa44bc4_radarr",
+            RestartPolicy::UnlessStopped,
+            ContainerState::Exited,
+            Some(137),
+            labels.clone(),
+            vec![],
+        );
+        leftover.id = "4b302fa44bc4deadbeef".into();
+        let live = mk(
+            "radarr",
+            RestartPolicy::UnlessStopped,
+            ContainerState::Running,
+            None,
+            labels,
+            vec![],
+        );
+        (leftover, live)
+    }
+
+    #[tokio::test]
+    async fn compose_recreate_leftover_is_not_started() {
+        let (leftover, live) = compose_pair();
+        let a = Arc::new(FakeAdapter::new(RuntimeKind::Docker, vec![leftover, live]));
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
+        assert!(a.started_ids().is_empty(), "started {:?}", a.started_ids());
+        let row = out
+            .rows
+            .iter()
+            .find(|r| r.name == "4b302fa44bc4_radarr")
+            .unwrap();
+        assert_eq!(row.action, ReconcileAction::NoOp);
+        assert_eq!(
+            row.reason,
+            ReconcileReason::SupersededByCompose {
+                live_id: "id-radarr".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn hash_prefixed_name_without_a_live_successor_is_still_reconciled() {
+        let (leftover, _) = compose_pair();
+        let a = Arc::new(FakeAdapter::new(RuntimeKind::Docker, vec![leftover]));
+        run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
+        assert_eq!(a.started_ids(), vec!["4b302fa44bc4deadbeef"]);
+    }
+
+    #[test]
+    fn container_update_is_execute_gated() {
+        const { assert!(<ContainerUpdate as contract::OrcaToolDef>::EXECUTE_GATED) };
     }
 
     // ── Dry-run ─────────────────────────────────────────────────────
