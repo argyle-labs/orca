@@ -24,14 +24,16 @@ use graphql::shopify_proxy::GraphqlProxyResult;
 
 // ── Tool args / outputs ───────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ListSpecsArgs {
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -40,11 +42,11 @@ pub struct ListSpecsArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ListSpecsOutput {
     pub specs: Vec<SpecMetaRow>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -208,8 +210,11 @@ mod mcp_sync {
 // Tools
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// List every registered OpenAPI / GraphQL spec — filesystem-resident, DB-backed, and plugin-declared — with per-source metadata.
-#[orca_tool(domain = "spec", verb = "list")]
+#[orca_tool(
+    domain = "spec",
+    verb = "list",
+    description = "List every registered OpenAPI / GraphQL spec — filesystem-resident, DB-backed, and plugin-declared — with per-source metadata."
+)]
 async fn list_specs(
     args: ListSpecsArgs,
     _ctx: &contract::ToolCtx,
@@ -228,8 +233,11 @@ async fn list_specs(
     })
 }
 
-/// [MUTATES STATE] Fetch a JSON OpenAPI spec from `url` and persist it under `name` in orca.db.
-#[orca_tool(domain = "spec", verb = "create")]
+#[orca_tool(
+    domain = "spec",
+    verb = "create",
+    description = "[MUTATES STATE] Fetch a JSON OpenAPI spec from `url` and persist it under `name` in orca.db."
+)]
 async fn spec_create(
     args: RegisterSpecArgs,
     _ctx: &contract::ToolCtx,
@@ -237,8 +245,11 @@ async fn spec_create(
     registry::register_spec(&args.name, &args.url).await
 }
 
-/// [MUTATES STATE] Remove a spec from orca.db. Returns `removed: true` when a row was deleted.
-#[orca_tool(domain = "spec", verb = "delete")]
+#[orca_tool(
+    domain = "spec",
+    verb = "delete",
+    description = "[MUTATES STATE] Remove a spec from orca.db. Returns `removed: true` when a row was deleted."
+)]
 async fn spec_delete(
     args: UnregisterSpecArgs,
     _ctx: &contract::ToolCtx,
@@ -270,27 +281,26 @@ pub async fn graphql_detail(repo: &str) -> anyhow::Result<GraphQlInfoData> {
 
 // ── spec.update{format,action} ────────────────────────────────────────────
 
-/// Which spec surface `spec.update` mutates. `openapi` (default) drives the
-/// registry-backed `action`s; `graphql` runs the Shopify GraphQL proxy.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+#[orca(
+    description = "Which spec surface `spec.update` mutates. `openapi` (default) drives the registry-backed `action`s; `graphql` runs the Shopify GraphQL proxy."
+)]
 pub enum SpecFormat {
     #[default]
     Openapi,
     Graphql,
 }
 
-/// The `spec.update` action (for `format=openapi`).
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[orca(description = "The `spec.update` action (for `format=openapi`).")]
 pub enum SpecUpdateAction {
-    /// Re-fetch a previously-registered spec from its stored URL.
+    #[orca(description = "Re-fetch a previously-registered spec from its stored URL.")]
     Refresh,
-    /// Connect to an MCP server and upsert every advertised repo.
+    #[orca(description = "Connect to an MCP server and upsert every advertised repo.")]
     SyncMcp,
 }
 
@@ -300,69 +310,72 @@ mod spec_update_args_mod {
     use super::*;
     use serde_json::Value;
 
-    #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+    #[derive::orca_struct(args)]
     #[serde(rename_all = "camelCase", default)]
     pub struct SpecUpdateArgs {
-        /// Which spec surface to mutate. Defaults to `openapi`.
         #[arg(long, value_enum, default_value = "openapi")]
         #[serde(default)]
+        #[orca(description = "Which spec surface to mutate. Defaults to `openapi`.")]
         pub format: SpecFormat,
-        /// `format=openapi`: which registry action to run (`refresh`|`sync_mcp`).
         #[arg(long, value_enum)]
         #[serde(default)]
+        #[orca(
+            description = "`format=openapi`: which registry action to run (`refresh`|`sync_mcp`)."
+        )]
         pub action: Option<SpecUpdateAction>,
-        /// `action=refresh`: the registered spec name to re-fetch.
         #[arg(long)]
         #[serde(default)]
+        #[orca(description = "`action=refresh`: the registered spec name to re-fetch.")]
         pub name: Option<String>,
-        /// `action=sync_mcp`: the MCP server to sync specs from.
         #[arg(long)]
         #[serde(default)]
+        #[orca(description = "`action=sync_mcp`: the MCP server to sync specs from.")]
         pub server: Option<String>,
-        /// `format=graphql`: the repo whose `<repo>.graphql` schema to proxy against.
         #[arg(long)]
         #[serde(default)]
+        #[orca(
+            description = "`format=graphql`: the repo whose `<repo>.graphql` schema to proxy against."
+        )]
         pub repo: Option<String>,
-        /// `format=graphql`: the Shopify shop domain.
         #[arg(long)]
         #[serde(default)]
+        #[orca(description = "`format=graphql`: the Shopify shop domain.")]
         pub shop: Option<String>,
-        /// `format=graphql`: the Shopify Admin API token.
         #[arg(long)]
         #[serde(default)]
+        #[orca(description = "`format=graphql`: the Shopify Admin API token.")]
         pub token: Option<String>,
-        /// `format=graphql`: the GraphQL query to send.
         #[arg(long)]
         #[serde(default)]
+        #[orca(description = "`format=graphql`: the GraphQL query to send.")]
         pub query: Option<String>,
-        /// `format=graphql`: GraphQL variables (JSON object). MCP/REST only.
         #[arg(skip)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[orca(description = "`format=graphql`: GraphQL variables (JSON object). MCP/REST only.")]
         pub variables: Option<Value>,
-        /// `format=graphql`: the GraphQL operation name.
         #[arg(long)]
         #[serde(default)]
+        #[orca(description = "`format=graphql`: the GraphQL operation name.")]
         pub operation_name: Option<String>,
     }
 }
 
 pub use spec_update_args_mod::SpecUpdateArgs;
 
-/// `spec.update` payload — one variant per format/action.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(description = "`spec.update` payload — one variant per format/action.")]
 pub enum SpecUpdateOutput {
     Registry(RegisterSpecResult),
     SyncMcp(SyncMcpSpecsResult),
     Graphql(GraphqlProxyResult),
 }
 
-/// [MUTATES STATE] Update a spec surface. `format=openapi` (default) drives the
-/// registry: `action=refresh` re-fetches a registered OpenAPI spec from its
-/// stored URL; `action=sync_mcp` connects to an MCP server and upserts every
-/// advertised repo. `format=graphql` proxies a GraphQL request to a Shopify shop
-/// using the supplied shop+token and returns the raw upstream JSON body.
-#[orca_tool(domain = "spec", verb = "update")]
+#[orca_tool(
+    domain = "spec",
+    verb = "update",
+    description = "[MUTATES STATE] Update a spec surface. `format=openapi` (default) drives the registry: `action=refresh` re-fetches a registered OpenAPI spec from its stored URL; `action=sync_mcp` connects to an MCP server and upserts every advertised repo. `format=graphql` proxies a GraphQL request to a Shopify shop using the supplied shop+token and returns the raw upstream JSON body."
+)]
 async fn spec_update(
     args: SpecUpdateArgs,
     _ctx: &contract::ToolCtx,

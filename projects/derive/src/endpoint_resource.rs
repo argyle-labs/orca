@@ -1168,13 +1168,15 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             #[schemars(crate = #schemars_path_str)]
             #[serde(rename_all = "camelCase", default)]
             pub struct #list_args {
-                /// Max endpoints to return this page (clamped to [1, 200]; default 50).
                 // NB: bare `Option` (not fully-qualified) so clap's derive recognises
                 // this as an optional arg and unwraps to `u32` for value-parser inference.
                 #[arg(long)]
+                #[schemars(description = "Max endpoints to return this page (clamped to [1, 200]; default 50).")]
+                #[arg(help = "Max endpoints to return this page (clamped to [1, 200]; default 50)")]
                 pub limit: Option<u32>,
-                /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
                 #[arg(long)]
+                #[schemars(description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.")]
+                #[arg(help = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.")]
                 pub cursor: Option<String>,
             }
 
@@ -1184,16 +1186,15 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             #[serde(rename_all = "camelCase", default)]
             pub struct #list_output {
                 pub endpoints: ::std::vec::Vec<#entry_ident>,
-                /// Opaque cursor for the next page, or absent on the last page.
                 #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+                #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
                 pub next_cursor: ::std::option::Option<::std::string::String>,
-                /// Total endpoints across all pages.
                 #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+                #[schemars(description = "Total endpoints across all pages.")]
                 pub total: ::std::option::Option<u64>,
             }
 
-            #[doc = #list_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "list", id = #list_id)]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "list", id = #list_id, description = #list_doc)]
             async fn #list_fn(args: #list_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#list_output> {
                 let mut endpoints: ::std::vec::Vec<#entry_ident> = endpoint_db::list()?
                     .into_iter()
@@ -1233,8 +1234,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             #[serde(rename_all = "camelCase")]
             pub struct #detail_output { pub endpoint: #entry_ident }
 
-            #[doc = #detail_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "detail", id = #detail_id)]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "detail", id = #detail_id, description = #detail_doc)]
             async fn #detail_fn(args: #detail_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#detail_output> {
                 let row = endpoint_db::get(&args.name)?
                     .ok_or_else(|| #crate_path::runtime::missing_row_error(#plugin_str_lit, &args.name))?;
@@ -1259,8 +1259,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             pub struct #create_args {
                 #[arg(long)] pub name: ::std::string::String,
                 #( #create_field_decls )*
-                /// Reachable path(s), tried in order. Repeatable: `--route kind=url`
-                /// or a JSON object. e.g. `--route lan=http://10.0.0.5:8989`.
                 // Bare `Vec` + explicit `Append`: clap's derive only recognises a
                 // multi-value arg from a literal `Vec<…>` field type, and a
                 // fully-qualified `::std::vec::Vec` silently degrades it to a scalar.
@@ -1270,6 +1268,8 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                     action = #crate_path::clap::ArgAction::Append,
                 )]
                 #[serde(default)]
+                #[schemars(description = "Reachable path(s), tried in order. Repeatable: `--route kind=url` or a JSON object. e.g. `--route lan=http://10.0.0.5:8989`.")]
+                #[arg(help = "Reachable path(s), tried in order. Repeatable: `--route kind=url` or a JSON object. e.g. `--route lan=http://10.0.0.5:8989`.")]
                 pub routes: Vec<#crate_path::route::Route>,
             }
 
@@ -1279,8 +1279,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             #[serde(rename_all = "camelCase")]
             pub struct #create_output { pub endpoint: #entry_ident }
 
-            #[doc = #create_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "create", id = #create_id)]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "create", id = #create_id, description = #create_doc)]
             async fn #create_fn(args: #create_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#create_output> {
                 #create_validate
                 let row = #row_ident {
@@ -1313,14 +1312,14 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             pub struct #update_args {
                 #[arg(long)] pub name: ::std::string::String,
                 #( #update_field_decls )*
-                /// Replace the reachable-path set. Repeatable: `--route kind=url`
-                /// or a JSON object. Omit to leave routes unchanged.
                 #[arg(
                     long = "route",
                     value_parser = #crate_path::route::parse_route,
                     action = #crate_path::clap::ArgAction::Append,
                 )]
                 #[serde(default)]
+                #[schemars(description = "Replace the reachable-path set. Repeatable: `--route kind=url` or a JSON object. Omit to leave routes unchanged.")]
+                #[arg(help = "Replace the reachable-path set. Repeatable: `--route kind=url` or a JSON object. Omit to leave routes unchanged.")]
                 pub routes: Vec<#crate_path::route::Route>,
                 #[arg(long)] pub enabled: Option<bool>,
             }
@@ -1334,8 +1333,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 pub applied: ::std::vec::Vec<::std::string::String>,
             }
 
-            #[doc = #update_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "update", id = #update_id)]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "update", id = #update_id, description = #update_doc)]
             async fn #update_fn(args: #update_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#update_output> {
                 #create_validate
                 let mut row = endpoint_db::get(&args.name)?
@@ -1385,8 +1383,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             #[serde(rename_all = "camelCase")]
             pub struct #delete_output { pub name: ::std::string::String, pub changed: bool }
 
-            #[doc = #delete_doc]
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "delete", id = #delete_id)]
+            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "delete", id = #delete_id, description = #delete_doc)]
             async fn #delete_fn(args: #delete_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#delete_output> {
                 let changed = endpoint_db::remove(&args.name)?;
                 Ok(#delete_output { name: args.name, changed })

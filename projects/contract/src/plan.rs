@@ -10,18 +10,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::json_any::JsonAny;
 
-/// One thing a verb would do. `target` is the addressable thing being changed
-/// (a host, a container, a datastore path), `action` what would happen to it.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One thing a verb would do. `target` is the addressable thing being changed (a host, a container, a datastore path), `action` what would happen to it."
+)]
 pub struct PlannedChange {
-    /// What would be changed — a host, unit, container, path. Addressable, so
-    /// an operator can tell two otherwise-identical changes apart.
+    #[schemars(
+        description = "What would be changed — a host, unit, container, path. Addressable, so an operator can tell two otherwise-identical changes apart."
+    )]
     pub target: String,
-    /// What would happen to it: `create`, `delete`, `overwrite`, `restart`, …
+    #[schemars(
+        description = "What would happen to it: `create`, `delete`, `overwrite`, `restart`, …"
+    )]
     pub action: String,
-    /// Optional specifics: old → new, sizes, counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Optional specifics: old → new, sizes, counts.")]
     pub detail: Option<String>,
 }
 
@@ -40,38 +44,33 @@ impl PlannedChange {
     }
 }
 
-/// What a gated verb WOULD do. Returned in place of the tool's own output when
-/// the caller asked for a dry run.
-///
-/// `dryRun` is always `true` here — it exists so a caller that cannot tell the
-/// two response shapes apart structurally still has one unambiguous field to
-/// branch on. A response without it applied changes.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run.\n\n`dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes."
+)]
 pub struct ExecutionPlan {
-    /// Always `true`. Nothing was changed.
+    #[schemars(description = "Always `true`. Nothing was changed.")]
     pub dry_run: bool,
-    /// Canonical `<domain>.<verb>` name of the tool that was planned.
+    #[schemars(description = "Canonical `<domain>.<verb>` name of the tool that was planned.")]
     pub tool: String,
-    /// One-line human summary of the intent.
+    #[schemars(description = "One-line human summary of the intent.")]
     pub summary: String,
-    /// The changes this verb would make. **Empty means "this verb has not
-    /// implemented plan detail yet"**, NOT "nothing would change" — those are
-    /// very different claims and a UI must not present the first as the second.
-    /// `detailed` disambiguates them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "The changes this verb would make. **Empty means \"this verb has not implemented plan detail yet\"**, NOT \"nothing would change\" — those are very different claims and a UI must not present the first as the second. `detailed` disambiguates them."
+    )]
     pub changes: Vec<PlannedChange>,
-    /// Whether `changes` is a real enumeration. False = the generic gate
-    /// response; the verb refused nothing, it simply cannot yet describe itself.
+    #[schemars(
+        description = "Whether `changes` is a real enumeration. False = the generic gate response; the verb refused nothing, it simply cannot yet describe itself."
+    )]
     pub detailed: bool,
-    /// The arguments as received, echoed so an operator can confirm the inputs
-    /// before opting in, with every secret-shaped field redacted (the key is
-    /// kept, the value replaced — see [`ExecutionPlan::generic`]). Free-form by
-    /// nature — it is whatever this verb's Args are — which is what `JsonAny`
-    /// is for.
     #[allow(clippy::disallowed_types)]
+    #[schemars(
+        description = "The arguments as received, echoed so an operator can confirm the inputs before opting in, with every secret-shaped field redacted (the key is kept, the value replaced — see [`ExecutionPlan::generic`]). Free-form by nature — it is whatever this verb's Args are — which is what `JsonAny` is for."
+    )]
     pub inputs: JsonAny,
-    /// How to actually apply it.
+    #[schemars(description = "How to actually apply it.")]
     pub how_to_execute: String,
 }
 

@@ -75,52 +75,69 @@ pub struct FsRootEntry {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct FsListArgs {
-    /// Named root alias (e.g. "orca", "docs"). Omit to address path absolutely.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Named root alias (e.g. \"orca\", \"docs\"). Omit to address path absolutely."
+    )]
+    #[arg(help = "Named root alias (e.g. \"orca\", \"docs\"). Omit to address path absolutely.")]
     pub root: Option<String>,
-    /// Path within root, or absolute / `~/`-prefixed when no root.
     #[serde(default)]
+    #[schemars(description = "Path within root, or absolute / `~/`-prefixed when no root.")]
+    #[arg(help = "Path within root, or absolute / `~/`-prefixed when no root")]
     pub path: String,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[schemars(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
+    #[arg(help = "Max items to return this page (clamped to [1, 200]; default 50)")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[schemars(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
+    #[arg(help = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.")]
     pub cursor: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FsListOutput {
-    /// Populated when listing a directory (path supplied).
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "Populated when listing a directory (path supplied).")]
     pub entries: Vec<FsEntry>,
-    /// Populated when listing registered roots (no path/root supplied).
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "Populated when listing registered roots (no path/root supplied).")]
     pub roots: Vec<FsRootEntry>,
-    /// Populated alongside `roots` — global ignore patterns.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "Populated alongside `roots` — global ignore patterns.")]
     pub ignore_patterns: Vec<String>,
-    /// Opaque cursor for the next page of `entries`, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Opaque cursor for the next page of `entries`, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    /// Total entries across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total entries across all pages.")]
     pub total: Option<u64>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct FsTreeArgs {
-    /// Named root alias. When omitted, `path` must be absolute or `~/`-prefixed.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Named root alias. When omitted, `path` must be absolute or `~/`-prefixed."
+    )]
+    #[arg(help = "Named root alias. When omitted, `path` must be absolute or `~/`-prefixed.")]
     pub root: Option<String>,
-    /// Subpath within root, or absolute path. Empty means the root itself.
     #[serde(default)]
+    #[schemars(
+        description = "Subpath within root, or absolute path. Empty means the root itself."
+    )]
+    #[arg(help = "Subpath within root, or absolute path. Empty means the root itself.")]
     pub path: String,
-    /// Pass `true` to skip compaction and return the raw layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Pass `true` to skip compaction and return the raw layout.")]
+    #[arg(help = "Pass `true` to skip compaction and return the raw layout")]
     pub raw: Option<bool>,
 }
 
@@ -131,16 +148,22 @@ pub struct FsTreeOutput {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct FsReadArgs {
-    /// Named root alias. Omit to read by absolute path.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Named root alias. Omit to read by absolute path.")]
+    #[arg(help = "Named root alias. Omit to read by absolute path.")]
     pub root: Option<String>,
-    /// Path within root, or absolute path.
+    #[schemars(description = "Path within root, or absolute path.")]
+    #[arg(help = "Path within root, or absolute path")]
     pub path: String,
-    /// `"llm"` strips decorative markdown to reduce tokens. `"raw"` returns
-    /// bytes as base64 (binary support is v2). Default: plain text.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "`\"llm\"` strips decorative markdown to reduce tokens. `\"raw\"` returns bytes as base64 (binary support is v2). Default: plain text."
+    )]
+    #[arg(
+        help = "`\"llm\"` strips decorative markdown to reduce tokens. `\"raw\"` returns bytes as base64 (binary support is v2). Default: plain text."
+    )]
     pub format: Option<String>,
 }
 
@@ -153,10 +176,16 @@ pub struct FsReadOutput {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct FsSearchArgs {
-    /// Case-insensitive search term.
+    #[schemars(description = "Case-insensitive search term.")]
+    #[arg(help = "Case-insensitive search term")]
     pub query: String,
-    /// Limit to one root (e.g. "orca"|"docs"). Default: search every registered root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Limit to one root (e.g. \"orca\"|\"docs\"). Default: search every registered root."
+    )]
+    #[arg(
+        help = "Limit to one root (e.g. \"orca\"|\"docs\"). Default: search every registered root."
+    )]
     pub root: Option<String>,
 }
 
@@ -185,34 +214,34 @@ pub struct FsStatOutput {
     pub exists: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FsUpdateArgs {
-    /// Write a file: provide `path` (absolute or `~/`-prefixed) + `content`.
     #[arg(long)]
+    #[orca(description = "Write a file: provide `path` (absolute or `~/`-prefixed) + `content`.")]
     pub path: Option<String>,
     #[arg(long)]
     pub content: Option<String>,
 
-    /// Register/update a root: provide `register_root_name` + `register_root_path`
-    /// (+ optional `register_root_description`).
     #[arg(long)]
+    #[orca(
+        description = "Register/update a root: provide `register_root_name` + `register_root_path` (+ optional `register_root_description`)."
+    )]
     pub register_root_name: Option<String>,
     #[arg(long)]
     pub register_root_path: Option<String>,
     #[arg(long)]
     pub register_root_description: Option<String>,
 
-    /// Add a global ignore pattern.
     #[arg(long)]
+    #[orca(description = "Add a global ignore pattern.")]
     pub add_ignore_pattern: Option<String>,
 
-    /// Write the file even if the content does not parse as the format its
-    /// extension declares. The escape hatch for repairing an already-broken
-    /// file through an intermediate state; the forced write is logged at WARN
-    /// and said so in the result.
     #[arg(long)]
     #[serde(default)]
+    #[orca(
+        description = "Write the file even if the content does not parse as the format its extension declares. The escape hatch for repairing an already-broken file through an intermediate state; the forced write is logged at WARN and said so in the result."
+    )]
     pub allow_unparseable: bool,
 }
 
@@ -222,19 +251,19 @@ pub struct FsUpdateOutput {
     pub applied: Vec<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FsDeleteArgs {
-    /// Delete a file at `path` (absolute or `~/`-prefixed).
     #[arg(long)]
+    #[orca(description = "Delete a file at `path` (absolute or `~/`-prefixed).")]
     pub path: Option<String>,
 
-    /// Unregister a root by name.
     #[arg(long)]
+    #[orca(description = "Unregister a root by name.")]
     pub unregister_root: Option<String>,
 
-    /// Remove a global ignore pattern.
     #[arg(long)]
+    #[orca(description = "Remove a global ignore pattern.")]
     pub remove_ignore_pattern: Option<String>,
 }
 
@@ -248,9 +277,13 @@ pub struct FsDeleteOutput {
 // Tools — call free fns in the crate root directly. No service trait.
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// List filesystem resources. No args → registered roots + global ignore
-/// patterns. With `path` (and optional `root`) → directory contents at that path.
-#[orca_tool(domain = "files", verb = "list", role = "read", remote_admin = true)]
+#[orca_tool(
+    domain = "files",
+    verb = "list",
+    role = "read",
+    remote_admin = true,
+    description = "List filesystem resources. No args → registered roots + global ignore patterns. With `path` (and optional `root`) → directory contents at that path."
+)]
 async fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsListOutput> {
     let mut out = FsListOutput::default();
     if args.root.is_none() && args.path.is_empty() {
@@ -272,8 +305,13 @@ async fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Fs
     Ok(out)
 }
 
-/// Recursive directory tree. Compacted by default; pass `raw=true` for the unmodified filesystem layout.
-#[orca_tool(domain = "files", verb = "tree", role = "read", remote_admin = true)]
+#[orca_tool(
+    domain = "files",
+    verb = "tree",
+    role = "read",
+    remote_admin = true,
+    description = "Recursive directory tree. Compacted by default; pass `raw=true` for the unmodified filesystem layout."
+)]
 async fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsTreeOutput> {
     Ok(FsTreeOutput {
         nodes: crate::tree(
@@ -286,8 +324,12 @@ async fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Fs
     })
 }
 
-/// Read a text file. `format="llm"` strips decorative markdown; binary/multi-format reads are deferred to v2.
-#[orca_tool(domain = "files", verb = "read", role = "read")]
+#[orca_tool(
+    domain = "files",
+    verb = "read",
+    role = "read",
+    description = "Read a text file. `format=\"llm\"` strips decorative markdown; binary/multi-format reads are deferred to v2."
+)]
 async fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsReadOutput> {
     let llm = args.format.as_deref() == Some("llm");
     let content = crate::read(&ctx.config, args.root.as_deref(), &args.path, llm).await?;
@@ -298,9 +340,12 @@ async fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Fs
     })
 }
 
-/// Case-insensitive line search across one or all registered roots. Returns hits only —
-/// LLM summarisation surface dropped 2026-05-29; callers can format hits themselves.
-#[orca_tool(domain = "files", verb = "search", role = "read")]
+#[orca_tool(
+    domain = "files",
+    verb = "search",
+    role = "read",
+    description = "Case-insensitive line search across one or all registered roots. Returns hits only — LLM summarisation surface dropped 2026-05-29; callers can format hits themselves."
+)]
 async fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsSearchOutput> {
     let filter = args.root.as_deref().unwrap_or("all");
     let hits = crate::search(&ctx.config, &args.query, filter).await?;
@@ -310,16 +355,22 @@ async fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Resul
     })
 }
 
-/// Metadata for a single path — kind (file/dir), byte size, existence flag.
-#[orca_tool(domain = "files", verb = "stat", role = "read", remote_admin = true)]
+#[orca_tool(
+    domain = "files",
+    verb = "stat",
+    role = "read",
+    remote_admin = true,
+    description = "Metadata for a single path — kind (file/dir), byte size, existence flag."
+)]
 async fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsStatOutput> {
     crate::stat(&ctx.config, args.root.as_deref(), &args.path).await
 }
 
-/// [MUTATES STATE] Combine any of: write a file (`path` + `content`),
-/// register/update a root (`register_root_*`), add a global ignore pattern
-/// (`add_ignore_pattern`).
-#[orca_tool(domain = "files", verb = "update")]
+#[orca_tool(
+    domain = "files",
+    verb = "update",
+    description = "[MUTATES STATE] Combine any of: write a file (`path` + `content`), register/update a root (`register_root_*`), add a global ignore pattern (`add_ignore_pattern`)."
+)]
 async fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsUpdateOutput> {
     let mut out = FsUpdateOutput::default();
 
@@ -368,9 +419,11 @@ async fn fs_update(args: FsUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
     Ok(out)
 }
 
-/// [MUTATES STATE] Combine any of: delete a file (`path`), unregister a root
-/// (`unregister_root`), remove a global ignore pattern (`remove_ignore_pattern`).
-#[orca_tool(domain = "files", verb = "delete")]
+#[orca_tool(
+    domain = "files",
+    verb = "delete",
+    description = "[MUTATES STATE] Combine any of: delete a file (`path`), unregister a root (`unregister_root`), remove a global ignore pattern (`remove_ignore_pattern`)."
+)]
 async fn fs_delete(args: FsDeleteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<FsDeleteOutput> {
     let mut out = FsDeleteOutput::default();
 

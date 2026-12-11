@@ -30,7 +30,7 @@ use derive::orca_tool;
 #[serde(rename_all = "camelCase")]
 pub struct PluginCredEntry {
     pub key: String,
-    /// `true` once the credential has been synced to the plugin runtime.
+    #[schemars(description = "`true` once the credential has been synced to the plugin runtime.")]
     pub synced: bool,
     pub updated_at: String,
 }
@@ -41,9 +41,11 @@ pub struct PluginRow {
     pub id: String,
     pub tier: String,
     pub enabled: bool,
-    /// Stored credential keys (values never returned).
+    #[schemars(description = "Stored credential keys (values never returned).")]
     pub credentials: Vec<PluginCredEntry>,
-    /// Stored data keys (values fetched via `plugin.data.detail` with `data_key`).
+    #[schemars(
+        description = "Stored data keys (values fetched via `plugin.data.detail` with `data_key`)."
+    )]
     pub data_keys: Vec<String>,
 }
 
@@ -81,11 +83,11 @@ fn plugin_exists(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<bool> 
 // plugin.data.list
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(default)]
 pub struct PluginListArgs {
-    /// Filter by tier (omit for all).
     #[arg(long)]
+    #[orca(description = "Filter by tier (omit for all).")]
     pub tier: Option<String>,
 }
 
@@ -94,7 +96,11 @@ pub struct PluginListOutput {
     pub plugins: Vec<PluginRow>,
 }
 
-#[orca_tool(domain = "plugin.data", verb = "list")]
+#[orca_tool(
+    domain = "plugin.data",
+    verb = "list",
+    description = "List plugins with their tier, enabled state, credentials, and data keys."
+)]
 async fn plugin_list(
     args: PluginListArgs,
     _ctx: &contract::ToolCtx,
@@ -122,9 +128,10 @@ async fn plugin_list(
 #[serde(rename_all = "camelCase")]
 pub struct PluginDetailArgs {
     pub id: String,
-    /// Fetch the value of a specific data key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(description = "Fetch the value of a specific data key.")]
+    #[arg(help = "Fetch the value of a specific data key")]
     pub data_key: Option<String>,
 }
 
@@ -132,12 +139,18 @@ pub struct PluginDetailArgs {
 #[serde(rename_all = "camelCase")]
 pub struct PluginDetailOutput {
     pub plugin: PluginRow,
-    /// Populated when `data_key` was supplied — the JSON value at that key.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Populated when `data_key` was supplied — the JSON value at that key."
+    )]
     pub data_value: Option<sj::Value>,
 }
 
-#[orca_tool(domain = "plugin.data", verb = "detail")]
+#[orca_tool(
+    domain = "plugin.data",
+    verb = "detail",
+    description = "Show one installed plugin, optionally with the value stored at `data_key`."
+)]
 async fn plugin_detail(
     args: PluginDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -165,12 +178,14 @@ async fn plugin_detail(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginCreateArgs {
-    /// Manifest URL or local file describing the plugin to install.
     #[arg(long)]
+    #[schemars(description = "Manifest URL or local file describing the plugin to install.")]
+    #[arg(help = "Manifest URL or local file describing the plugin to install")]
     pub manifest: String,
-    /// Optional instance id override (defaults to the manifest's id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(description = "Optional instance id override (defaults to the manifest's id).")]
+    #[arg(help = "Optional instance id override (defaults to the manifest's id)")]
     pub instance_id: Option<String>,
 }
 
@@ -180,10 +195,11 @@ pub struct PluginCreateOutput {
     pub id: String,
 }
 
-/// [MUTATES STATE] Install a plugin from a manifest. Errors if the
-/// resolved id already exists — use `plugin.data.update` to modify an
-/// already-installed plugin.
-#[orca_tool(domain = "plugin.data", verb = "create")]
+#[orca_tool(
+    domain = "plugin.data",
+    verb = "create",
+    description = "[MUTATES STATE] Install a plugin from a manifest. Errors if the resolved id already exists — use `plugin.data.update` to modify an already-installed plugin."
+)]
 async fn plugin_create(
     args: PluginCreateArgs,
     _ctx: &contract::ToolCtx,
@@ -209,28 +225,34 @@ async fn plugin_create(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUpdateArgs {
-    /// Plugin id to modify.
+    #[schemars(description = "Plugin id to modify.")]
+    #[arg(help = "Plugin id to modify")]
     pub id: String,
-    /// Enable / disable the plugin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(description = "Enable / disable the plugin.")]
+    #[arg(help = "Enable / disable the plugin")]
     pub enabled: Option<bool>,
 
-    /// Store a credential value. `cred_key` + `cred_value`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(description = "Store a credential value. `cred_key` + `cred_value`.")]
+    #[arg(help = "Store a credential value. `cred_key` + `cred_value`.")]
     pub cred_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub cred_value: Option<String>,
-    /// Sync stored credentials to the plugin's runtime environment.
     #[serde(default)]
     #[arg(long)]
+    #[schemars(description = "Sync stored credentials to the plugin's runtime environment.")]
+    #[arg(help = "Sync stored credentials to the plugin's runtime environment")]
     pub cred_sync: bool,
 
-    /// Set a plugin data entry. `data_key` + `data_value` (JSON, REST/MCP only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(skip)]
+    #[schemars(
+        description = "Set a plugin data entry. `data_key` + `data_value` (JSON, REST/MCP only)."
+    )]
     pub data_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(skip)]
@@ -244,10 +266,11 @@ pub struct PluginUpdateOutput {
     pub applied: Vec<String>,
 }
 
-/// [MUTATES STATE] Modify an existing plugin: toggle enabled, set/sync
-/// credentials, set data. Errors if `id` is not a registered plugin —
-/// use `plugin.data.create` to install.
-#[orca_tool(domain = "plugin.data", verb = "update")]
+#[orca_tool(
+    domain = "plugin.data",
+    verb = "update",
+    description = "[MUTATES STATE] Modify an existing plugin: toggle enabled, set/sync credentials, set data. Errors if `id` is not a registered plugin — use `plugin.data.create` to install."
+)]
 async fn plugin_update(
     args: PluginUpdateArgs,
     _ctx: &contract::ToolCtx,
@@ -316,13 +339,15 @@ async fn plugin_update(
 #[serde(rename_all = "camelCase")]
 pub struct PluginDeleteArgs {
     pub id: String,
-    /// Remove a stored credential by key (leaves the plugin in place).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(description = "Remove a stored credential by key (leaves the plugin in place).")]
+    #[arg(help = "Remove a stored credential by key (leaves the plugin in place)")]
     pub cred_key: Option<String>,
-    /// Remove a stored data entry by key (leaves the plugin in place).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
+    #[schemars(description = "Remove a stored data entry by key (leaves the plugin in place).")]
+    #[arg(help = "Remove a stored data entry by key (leaves the plugin in place)")]
     pub data_key: Option<String>,
 }
 
@@ -333,9 +358,11 @@ pub struct PluginDeleteOutput {
     pub applied: Vec<String>,
 }
 
-/// [MUTATES STATE] Delete the whole plugin, or just a single credential
-/// or data entry. Errors if `id` is not registered.
-#[orca_tool(domain = "plugin.data", verb = "delete")]
+#[orca_tool(
+    domain = "plugin.data",
+    verb = "delete",
+    description = "[MUTATES STATE] Delete the whole plugin, or just a single credential or data entry. Errors if `id` is not registered."
+)]
 async fn plugin_delete(
     args: PluginDeleteArgs,
     _ctx: &contract::ToolCtx,

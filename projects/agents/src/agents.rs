@@ -21,14 +21,16 @@ pub struct AgentEntry {
 
 // ── Args / Outputs ──────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ListAgentsArgs {
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -36,11 +38,11 @@ pub struct ListAgentsArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ListAgentsOutput {
     pub agents: Vec<AgentEntry>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -57,8 +59,11 @@ pub struct GetAgentOutput {
 
 // ── Native tool bodies ──────────────────────────────────────────────────────
 
-/// List all available orca agents with their names and descriptions.
-#[orca_tool(domain = "agent", verb = "list")]
+#[orca_tool(
+    domain = "agent",
+    verb = "list",
+    description = "List all available orca agents with their names and descriptions."
+)]
 async fn list_agents(
     args: ListAgentsArgs,
     _ctx: &contract::ToolCtx,
@@ -89,8 +94,11 @@ async fn list_agents(
     })
 }
 
-/// Return the full system prompt for a named orca agent.
-#[orca_tool(domain = "agent", verb = "detail")]
+#[orca_tool(
+    domain = "agent",
+    verb = "detail",
+    description = "Return the full system prompt for a named orca agent."
+)]
 async fn get_agent(args: GetAgentArgs, ctx: &contract::ToolCtx) -> anyhow::Result<GetAgentOutput> {
     // Prefer the composed roster (embedded + external repos + plugin-supplied),
     // matching `agent.list`. Fall back to the profile-aware on-disk search for

@@ -121,14 +121,17 @@ pub enum PowerState {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WakeTarget {
-    /// MACs of the member's interfaces armed for magic-packet wake.
+    #[schemars(description = "MACs of the member's interfaces armed for magic-packet wake.")]
     pub macs: Vec<String>,
-    /// Its LAN IPv4 addresses. The waking member also broadcasts on each of
-    /// its own networks that holds one of them.
+    #[schemars(
+        description = "Its LAN IPv4 addresses. The waking member also broadcasts on each of its own networks that holds one of them."
+    )]
     pub lan_v4: Vec<String>,
-    /// Work the member agreed to be woken for (its `wakeFor` policy).
+    #[schemars(description = "Work the member agreed to be woken for (its `wakeFor` policy).")]
     pub wake_for: Vec<String>,
-    /// Ports the member serves models on; absent leaves the recorded ones.
+    #[schemars(
+        description = "Ports the member serves models on; absent leaves the recorded ones."
+    )]
     pub model_ports: Option<Vec<u16>>,
 }
 

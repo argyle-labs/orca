@@ -37,7 +37,7 @@ pub struct MeshTopologyOutput {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 pub struct InventoryCluster {
-    /// `None` = ungrouped bucket (rendered last).
+    #[schemars(description = "`None` = ungrouped bucket (rendered last).")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<ClusterSummary>,
@@ -50,93 +50,102 @@ pub struct InventoryNode {
     pub children: Vec<InventoryNode>,
 }
 
-/// A node's identity. Either an orca **peer** (runs the daemon, has a full
-/// `system` snapshot) or a **claim** — a non-peer entity (guest VM/LXC,
-/// container, compose stack) that a host reports running but which does not
-/// itself run orca. Claim nodes are synthesized from `system.claims[]`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(tag = "nodeType", rename_all = "snake_case")]
+#[schemars(
+    description = "A node's identity. Either an orca **peer** (runs the daemon, has a full `system` snapshot) or a **claim** — a non-peer entity (guest VM/LXC, container, compose stack) that a host reports running but which does not itself run orca. Claim nodes are synthesized from `system.claims[]`."
+)]
 pub enum NodeSource {
     Peer(Box<MeshInstance>),
     Claim(Box<ClaimNode>),
 }
 
-/// A non-peer entity synthesized from a host's [`contract::TopologyClaim`].
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`]."
+)]
 pub struct ClaimNode {
-    /// Synthetic stable id: `claim:{provider}:{provider_instance}:{kind}:{native_id}`.
+    #[schemars(
+        description = "Synthetic stable id: `claim:{provider}:{provider_instance}:{kind}:{native_id}`."
+    )]
     pub id: String,
-    /// Display name — guest hostname, container name, or stack name.
+    #[schemars(description = "Display name — guest hostname, container name, or stack name.")]
     pub label: String,
-    /// `"vm"`, `"lxc"`, `"container"`, `"stack"`.
+    #[schemars(description = "`\"vm\"`, `\"lxc\"`, `\"container\"`, `\"stack\"`.")]
     pub kind: String,
     pub provider: String,
     pub provider_instance: String,
-    /// Provider-native id (proxmox vmid, docker short id, stack name).
+    #[schemars(description = "Provider-native id (proxmox vmid, docker short id, stack name).")]
     pub native_id: String,
-    /// Hostname of the node this entity runs on, when the provider reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Hostname of the node this entity runs on, when the provider reports it."
+    )]
     pub runs_on: Option<String>,
-    /// Endpoints (ports) this workload listens on. Passthrough from the claim.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Endpoints (ports) this workload listens on. Passthrough from the claim."
+    )]
     pub endpoints: Vec<contract::topology::ClaimEndpoint>,
-    /// Network addresses this entity is reachable at. Passthrough from the
-    /// claim; same channel vocabulary peers carry.
     #[serde(default, skip_serializing_if = "contract::topology::Routes::is_empty")]
+    #[schemars(
+        description = "Network addresses this entity is reachable at. Passthrough from the claim; same channel vocabulary peers carry."
+    )]
     pub routes: contract::topology::Routes,
-    /// Container image / template ref, when known. Passthrough from the claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Container image / template ref, when known. Passthrough from the claim."
+    )]
     pub image: Option<String>,
-    /// Provider labels/metadata. Passthrough from the claim.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(description = "Provider labels/metadata. Passthrough from the claim.")]
     pub labels: BTreeMap<String, String>,
-    /// Service role after correlation: a matched runtime registration wins over
-    /// the provider's claim hint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Service role after correlation: a matched runtime registration wins over the provider's claim hint."
+    )]
     pub service_role: Option<String>,
-    /// Host-scoped compose-stack correlation key (a DESCRIPTIVE attribute, not
-    /// an id). Passthrough from `TopologyClaim.service_identity`; the key used
-    /// to group this container under a synthesized `stack` node. `None` on a
-    /// stack node itself and on claims the provider can't attribute to a stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Host-scoped compose-stack correlation key (a DESCRIPTIVE attribute, not an id). Passthrough from `TopologyClaim.service_identity`; the key used to group this container under a synthesized `stack` node. `None` on a stack node itself and on claims the provider can't attribute to a stack."
+    )]
     pub service_identity: Option<String>,
-    /// The runtime service identity correlated to this node by `(host, port)`,
-    /// when a registration matches one of its endpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The runtime service identity correlated to this node by `(host, port)`, when a registration matches one of its endpoints."
+    )]
     pub service: Option<contract::service_identity::ServiceRegistration>,
-    /// Normalized runtime run-state (`"running"`/`"stopped"`/`"paused"`) when
-    /// the provider reports it. Passthrough from the claim; drives the
-    /// topology node's `status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Normalized runtime run-state (`\"running\"`/`\"stopped\"`/`\"paused\"`) when the provider reports it. Passthrough from the claim; drives the topology node's `status`."
+    )]
     pub state: Option<String>,
-    /// Every control pathway to this entity — the provider(s) that can observe
-    /// and act on it. A single-provider node carries one entry; when the same
-    /// logical container is reported by more than one provider on the same host
-    /// (docker's socket AND unraid's GraphQL; docker AND dockge) all pathways
-    /// are preserved so callers can tell whether it is controllable over
-    /// docker, dockge, both, or unraid. Never collapsed to one — mirrors
-    /// `unit::UnitSource`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Every control pathway to this entity — the provider(s) that can observe and act on it. A single-provider node carries one entry; when the same logical container is reported by more than one provider on the same host (docker's socket AND unraid's GraphQL; docker AND dockge) all pathways are preserved so callers can tell whether it is controllable over docker, dockge, both, or unraid. Never collapsed to one — mirrors `unit::UnitSource`."
+    )]
     pub controllers: Vec<Controller>,
-    /// Container claims nested under a synthesized `stack` node. Empty on leaf
-    /// (container/vm/lxc) nodes; populated only on `kind == "stack"` nodes,
-    /// which group the container claims that share a `service_identity`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Container claims nested under a synthesized `stack` node. Empty on leaf (container/vm/lxc) nodes; populated only on `kind == \"stack\"` nodes, which group the container claims that share a `service_identity`."
+    )]
     pub children: Vec<ClaimNode>,
 }
 
-/// A single control pathway to a synthesized entity: the provider (and which
-/// instance of it) through which the entity can be observed and acted on.
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A single control pathway to a synthesized entity: the provider (and which instance of it) through which the entity can be observed and acted on."
+)]
 pub struct Controller {
     pub provider: String,
     pub provider_instance: String,
-    /// Provider-native id under this pathway; may differ across providers for
-    /// the same logical entity.
+    #[schemars(
+        description = "Provider-native id under this pathway; may differ across providers for the same logical entity."
+    )]
     pub native_id: String,
 }
 
@@ -166,9 +175,10 @@ impl InventoryNode {
     }
 }
 
-/// Cluster header summary. Online/total counts derived from
-/// `contract::ClusterRoster::list_clusters()`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[schemars(
+    description = "Cluster header summary. Online/total counts derived from `contract::ClusterRoster::list_clusters()`."
+)]
 pub struct ClusterSummary {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -179,9 +189,9 @@ pub struct ClusterSummary {
 
 // ── Args ────────────────────────────────────────────────────────────────────
 
-/// `system.topology` takes no args — it aggregates the whole fleet.
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[orca(description = "`system.topology` takes no args — it aggregates the whole fleet.")]
 pub struct SystemTopologyArgs {}
 
 // ── Tool ────────────────────────────────────────────────────────────────────
@@ -211,20 +221,12 @@ async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutpu
     Ok(MeshTopologyOutput { clusters: bucketed })
 }
 
-/// READ-ONLY. The canonical fleet topology: the deduped cluster → systems →
-/// guests tree. Every system (orca peer) is a node; each
-/// non-peer entity it runs (VM/LXC/container/stack) is attributed ONCE to the
-/// system it runs on (`runs_on`), deduped across every system that reported it —
-/// so a Proxmox cluster's guests, which every cluster member reports, appear
-/// once under their owning node instead of duplicated under each reporter. This
-/// replaces the retired naive `mesh.topology`, which projected each reporter's
-/// claims verbatim (double-counting cluster guests). A system is reached locally
-/// or over its route; "where" is resolved internally, never selected by the
-/// caller. The tree includes every node's routes and endpoint host IPs;
-/// provider labels whose name or value looks secret are returned as
-/// `<redacted>`. Plugins may call it through `tool.call` on behalf of the
-/// invoking user.
-#[orca_tool(domain = "system", verb = "topology", tool_callable = true)]
+#[orca_tool(
+    domain = "system",
+    verb = "topology",
+    tool_callable = true,
+    description = "READ-ONLY. The canonical fleet topology: the deduped cluster → systems → guests tree. Every system (orca peer) is a node; each non-peer entity it runs (VM/LXC/container/stack) is attributed ONCE to the system it runs on (`runs_on`), deduped across every system that reported it — so a Proxmox cluster's guests, which every cluster member reports, appear once under their owning node instead of duplicated under each reporter. This replaces the retired naive `mesh.topology`, which projected each reporter's claims verbatim (double-counting cluster guests). A system is reached locally or over its route; \"where\" is resolved internally, never selected by the caller. The tree includes every node's routes and endpoint host IPs; provider labels whose name or value looks secret are returned as `<redacted>`. Plugins may call it through `tool.call` on behalf of the invoking user."
+)]
 async fn system_topology(
     _args: SystemTopologyArgs,
     ctx: &contract::ToolCtx,

@@ -24,8 +24,8 @@ use anyhow::Result;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// One environment variable a provider exposes to spawned subprocesses.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[schemars(description = "One environment variable a provider exposes to spawned subprocesses.")]
 pub struct EnvVar {
     pub key: String,
     pub value: String,

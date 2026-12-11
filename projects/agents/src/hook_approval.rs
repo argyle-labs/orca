@@ -102,7 +102,7 @@ pub struct HookEntry {
     pub approved: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(default)]
 pub struct ListHooksArgs {}
 
@@ -113,11 +113,13 @@ pub struct ListHooksOutput {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct ApproveHookArgs {
-    /// Registering plugin (the hook's `origin`).
     #[arg(long)]
+    #[schemars(description = "Registering plugin (the hook's `origin`).")]
+    #[arg(help = "Registering plugin (the hook's `origin`)")]
     pub origin: String,
-    /// Hook hash as shown by `agent_hook list`.
     #[arg(long)]
+    #[schemars(description = "Hook hash as shown by `agent_hook list`.")]
+    #[arg(help = "Hook hash as shown by `agent_hook list`")]
     pub hash: String,
 }
 
@@ -128,9 +130,11 @@ pub struct ApproveHookOutput {
     pub command: String,
 }
 
-/// List every plugin-contributed hook with its hash and approval state.
-/// Unapproved hooks are never materialized into Claude settings.
-#[orca_tool(domain = "agent_hook", verb = "list")]
+#[orca_tool(
+    domain = "agent_hook",
+    verb = "list",
+    description = "List every plugin-contributed hook with its hash and approval state. Unapproved hooks are never materialized into Claude settings."
+)]
 async fn list_hooks(
     _args: ListHooksArgs,
     _ctx: &contract::ToolCtx,
@@ -150,13 +154,12 @@ async fn list_hooks(
     Ok(ListHooksOutput { hooks })
 }
 
-/// [MUTATES STATE] Approve a plugin hook so it is materialized into Claude
-/// settings. Must name a currently registered `(origin, hash)` pair.
 #[orca_tool(
     domain = "agent_hook",
     verb = "approve",
     role = "admin",
-    execute_gated = true
+    execute_gated = true,
+    description = "[MUTATES STATE] Approve a plugin hook so it is materialized into Claude settings. Must name a currently registered `(origin, hash)` pair."
 )]
 async fn approve_hook(
     args: ApproveHookArgs,

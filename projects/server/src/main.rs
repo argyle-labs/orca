@@ -35,122 +35,130 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Interactive viewer for the daemon log (`~/.orca/logs/daemon.jsonl`).
-    ///
-    /// Toggle levels and targets live, search, and copy a line exactly.
+    #[command(
+        about = "Interactive viewer for the daemon log (`~/.orca/logs/daemon.jsonl`).",
+        long_about = "Interactive viewer for the daemon log (`~/.orca/logs/daemon.jsonl`).\n\nToggle levels and targets live, search, and copy a line exactly."
+    )]
     Logs {
-        /// Log file to open. Default: `$ORCA_HOME/logs/daemon.jsonl`.
         #[arg(long, value_name = "FILE")]
+        #[arg(help = "Log file to open. Default: `$ORCA_HOME/logs/daemon.jsonl`.")]
         path: Option<std::path::PathBuf>,
-        /// How much of the tail to load, in bytes. The file is unrotated and
-        /// can reach hundreds of MB, so the viewer reads a window, not all.
         #[arg(long = "tail-bytes", value_name = "N")]
+        #[arg(
+            help = "How much of the tail to load, in bytes. The file is unrotated and can reach hundreds of MB, so the viewer reads a window, not all."
+        )]
         tail_bytes: Option<u64>,
     },
 
-    /// Start the MCP stdio server exposing orca tools to MCP clients
+    #[command(about = "Start the MCP stdio server exposing orca tools to MCP clients")]
     McpServe,
 
-    /// Start the orca web server (docs + services UI)
+    #[command(about = "Start the orca web server (docs + services UI)")]
     Serve {
-        /// Dev mode: spawn Vite dev server for hot reload
         #[arg(long)]
+        #[arg(help = "Dev mode: spawn Vite dev server for hot reload")]
         dev: bool,
-        /// HTTP port to bind. Unset ⇒ resolved per-instance via
-        /// `db::ports::http_port()` (env `ORCA_HTTP_PORT` > persisted DB port >
-        /// const `APP_REST_HTTP_PORT`). An explicit `--port` overrides all.
         #[arg(short, long)]
+        #[arg(
+            help = "HTTP port to bind. Unset ⇒ resolved per-instance via `db::ports::http_port()` (env `ORCA_HTTP_PORT` > persisted DB port > const `APP_REST_HTTP_PORT`). An explicit `--port` overrides all."
+        )]
         port: Option<u16>,
     },
 
-    /// Run the orca daemon (REST, MCP and mesh) in the foreground.
-    ///
-    /// SIGUSR1 parks the port for a dev server; SIGUSR2 reclaims it. Manage the
-    /// installed service with `orca system daemon <status|stop|install|uninstall>`.
+    #[command(
+        about = "Run the orca daemon (REST, MCP and mesh) in the foreground.",
+        long_about = "Run the orca daemon (REST, MCP and mesh) in the foreground.\n\nSIGUSR1 parks the port for a dev server; SIGUSR2 reclaims it. Manage the installed service with `orca system daemon <status|stop|install|uninstall>`."
+    )]
     Daemon {
-        /// HTTP port to bind. Unset ⇒ resolved per-instance via
-        /// `db::ports::http_port()` (env > persisted DB port > const).
         #[arg(short, long)]
+        #[arg(
+            help = "HTTP port to bind. Unset ⇒ resolved per-instance via `db::ports::http_port()` (env > persisted DB port > const)."
+        )]
         port: Option<u16>,
     },
 
-    /// Dev mode. With no subcommand: start an in-process dev server that parks
-    /// the stable daemon on the port and reclaims on exit. Subcommands manage an
-    /// ISOLATED working-checkout overlay that runs alongside prod (own home +
-    /// port), leaving the prod daemon untouched.
+    #[command(
+        about = "Dev mode. With no subcommand: start an in-process dev server that parks the stable daemon on the port and reclaims on exit. Subcommands manage an ISOLATED working-checkout overlay that runs alongside prod (own home + port), leaving the prod daemon untouched."
+    )]
     Dev {
         #[command(subcommand)]
         action: Option<DevAction>,
-        /// HTTP port for the in-process parking dev server (no-subcommand form). Unset ⇒ resolved per-instance via
-        /// `db::ports::http_port()` (env > persisted DB port > const).
         #[arg(short, long)]
+        #[arg(
+            help = "HTTP port for the in-process parking dev server (no-subcommand form). Unset ⇒ resolved per-instance via `db::ports::http_port()` (env > persisted DB port > const)."
+        )]
         port: Option<u16>,
     },
 
-    /// Serve a locally built linux binary so fleet members can hot-reload it.
-    ///
-    /// Run this on the dev machine after `cargo build --release --target x86_64-unknown-linux-gnu`.
-    /// On each peer: `orca system update --dev-source http://<dev-ip>:12009`
-    /// The daemon auto-polls and restarts when a new build lands.
+    #[command(
+        about = "Serve a locally built linux binary so fleet members can hot-reload it.",
+        long_about = "Serve a locally built linux binary so fleet members can hot-reload it.\n\nRun this on the dev machine after `cargo build --release --target x86_64-unknown-linux-gnu`. On each peer: `orca system update --dev-source http://<dev-ip>:12009` The daemon auto-polls and restarts when a new build lands."
+    )]
     DevServe {
-        /// Path to the binary to serve (default: target/x86_64-unknown-linux-gnu/release/orca).
         #[arg(long, value_name = "PATH")]
+        #[arg(
+            help = "Path to the binary to serve (default: target/x86_64-unknown-linux-gnu/release/orca)"
+        )]
         binary: Option<std::path::PathBuf>,
-        /// Port to listen on (default: 12009).
         #[arg(long, default_value_t = 12009)]
+        #[arg(help = "Port to listen on (default: 12009)")]
         port: u16,
     },
 
-    /// Mesh networking — bootstrap, pairing, trust, peer management.
+    #[command(about = "Mesh networking — bootstrap, pairing, trust, peer management")]
     Mesh {
         #[command(subcommand)]
         action: MeshAction,
     },
 
-    /// Handlers invoked by Claude Code hooks (session-start, bash-guard, pii-scan, …)
+    #[command(
+        about = "Handlers invoked by Claude Code hooks (session-start, bash-guard, pii-scan, …)"
+    )]
     Hook {
         #[command(subcommand)]
         action: HookAction,
     },
 
-    /// Print orca's OpenAPI 3 spec to stdout as raw JSON, with no envelope.
+    #[command(about = "Print orca's OpenAPI 3 spec to stdout as raw JSON, with no envelope")]
     Openapi {
         #[command(subcommand)]
         action: OpenapiAction,
     },
 
-    /// Local-only administration: user recovery and the root-only privileged
-    /// appliers the daemon calls via `sudo -n`. Never exposed over REST/MCP.
+    #[command(
+        about = "Local-only administration: user recovery and the root-only privileged appliers the daemon calls via `sudo -n`. Never exposed over REST/MCP."
+    )]
     Admin {
         #[command(subcommand)]
         action: AdminAction,
     },
 
-    /// Any first argument that is not a command above and not a known domain.
     #[command(external_subcommand)]
+    #[command(about = "Any first argument that is not a command above and not a known domain")]
     Op(Vec<String>),
 }
 
 #[derive(Subcommand)]
 enum DevAction {
-    /// Bring up an isolated dev daemon built from your WORKING CHECKOUT
-    /// (uncommitted changes included) on its own port + home. Prod keeps
-    /// running untouched — no park, no shared state.
+    #[command(
+        about = "Bring up an isolated dev daemon built from your WORKING CHECKOUT (uncommitted changes included) on its own port + home. Prod keeps running untouched — no park, no shared state."
+    )]
     Enable {
-        /// Working-checkout repo root. Default: git toplevel of the cwd.
         #[arg(long, value_name = "DIR")]
+        #[arg(help = "Working-checkout repo root. Default: git toplevel of the cwd.")]
         path: Option<std::path::PathBuf>,
     },
-    /// Stop the isolated dev daemon. State is preserved unless `--purge`.
+    #[command(about = "Stop the isolated dev daemon. State is preserved unless `--purge`.")]
     Disable {
-        /// Also remove the isolated dev home (fresh state on next enable).
         #[arg(long)]
+        #[arg(help = "Also remove the isolated dev home (fresh state on next enable)")]
         purge: bool,
     },
-    /// Show the isolated dev instance: running, home, port, pid, git rev/dirty.
+    #[command(about = "Show the isolated dev instance: running, home, port, pid, git rev/dirty")]
     Status,
-    /// Run a command against the dev instance (`ORCA_HOME`/`ORCA_HTTP_PORT` set),
-    /// e.g. `orca dev exec -- orca system list`.
+    #[command(
+        about = "Run a command against the dev instance (`ORCA_HOME`/`ORCA_HTTP_PORT` set), e.g. `orca dev exec -- orca system list`."
+    )]
     Exec {
         #[arg(
             trailing_var_arg = true,
@@ -159,74 +167,80 @@ enum DevAction {
         )]
         cmd: Vec<String>,
     },
-    /// `git pull --ff-only` the cloned `$ORCA_HOME/dev/orca` repo.
+    #[command(about = "`git pull --ff-only` the cloned `$ORCA_HOME/dev/orca` repo")]
     Sync,
-    /// DEV-ONLY: live terminal client for `/api/subscribe/fleet-update`,
-    /// proving the wire format against a real WebSocket before any real
-    /// frontend touches it. Hidden — not a first-class CLI feature.
     #[command(hide = true)]
+    #[command(
+        about = "DEV-ONLY: live terminal client for `/api/subscribe/fleet-update`, proving the wire format against a real WebSocket before any real frontend touches it. Hidden — not a first-class CLI feature."
+    )]
     SubscribeTui {
-        /// WS endpoint. Default: `ws://127.0.0.1:<this host's REST port>/api/subscribe/fleet-update`.
         #[arg(long)]
+        #[arg(
+            help = "WS endpoint. Default: `ws://127.0.0.1:<this host's REST port>/api/subscribe/fleet-update`."
+        )]
         url: Option<String>,
-        /// Bearer token presented to `require_auth` (e.g. from `orca auth token create`).
         #[arg(long)]
+        #[arg(
+            help = "Bearer token presented to `require_auth` (e.g. from `orca auth token create`)."
+        )]
         token: String,
     },
 }
 
 #[derive(Subcommand)]
 enum MeshAction {
-    /// Founder bootstrap. Creates the mesh CA + this host's mesh cert. Idempotent.
+    #[command(
+        about = "Founder bootstrap. Creates the mesh CA + this host's mesh cert. Idempotent."
+    )]
     Init,
-    /// Show orcas seen on the network (mDNS-discovered).
+    #[command(about = "Show orcas seen on the network (mDNS-discovered)")]
     Discover,
-    /// Show pending mesh-membership offers awaiting `orca mesh accept`.
+    #[command(about = "Show pending mesh-membership offers awaiting `orca mesh accept`")]
     Pending,
-    /// Accept an inbound offer by pairing code (printed on the inviter's CLI).
+    #[command(about = "Accept an inbound offer by pairing code (printed on the inviter's CLI)")]
     Accept { code: String },
-    /// Manual fallback when mDNS doesn't see the inviter — point at a
-    /// specific addr `host[:port]`. Alias for `orca mesh join`.
+    #[command(
+        about = "Manual fallback when mDNS doesn't see the inviter — point at a specific addr `host[:port]`. Alias for `orca mesh join`."
+    )]
     Connect {
         addr: String,
-        /// Join token; `-` reads it from stdin. Falls back to `ORCA_JOIN_TOKEN`.
         #[arg(long)]
+        #[arg(help = "Join token; `-` reads it from stdin. Falls back to `ORCA_JOIN_TOKEN`.")]
         token: Option<String>,
     },
-    /// Joiner-initiated handshake. Dials the inviter over the bootstrap
-    /// channel (TOFU first contact, then signed-echo fp check) and lands a
-    /// pending inbound offer ready for `orca mesh accept`. Requires a join
-    /// token from `orca mesh token` on the inviter.
+    #[command(
+        about = "Joiner-initiated handshake. Dials the inviter over the bootstrap channel (TOFU first contact, then signed-echo fp check) and lands a pending inbound offer ready for `orca mesh accept`. Requires a join token from `orca mesh token` on the inviter."
+    )]
     Join {
         addr: String,
-        /// Join token; `-` reads it from stdin. Falls back to `ORCA_JOIN_TOKEN`.
         #[arg(long)]
+        #[arg(help = "Join token; `-` reads it from stdin. Falls back to `ORCA_JOIN_TOKEN`.")]
         token: Option<String>,
     },
-    /// Issue a single-use, short-lived join token for one joiner.
+    #[command(about = "Issue a single-use, short-lived join token for one joiner")]
     Token,
-    /// Manually push an offer to a known address (inviter side, when
-    /// mDNS doesn't see the joiner).
+    #[command(
+        about = "Manually push an offer to a known address (inviter side, when mDNS doesn't see the joiner)"
+    )]
     Offer { addr: String },
-    /// One-shot inviter flow: push an offer to `addr`, print the pairing code,
-    /// and block until the joiner accepts (or the offer expires). Wraps
-    /// `orca mesh offer` + the wait the operator would otherwise do manually.
+    #[command(
+        about = "One-shot inviter flow: push an offer to `addr`, print the pairing code, and block until the joiner accepts (or the offer expires). Wraps `orca mesh offer` + the wait the operator would otherwise do manually."
+    )]
     Pair { addr: String },
-    /// List known peers.
+    #[command(about = "List known peers")]
     List,
-    /// Show days-remaining + rotation status for every cert on this host.
+    #[command(about = "Show days-remaining + rotation status for every cert on this host")]
     CertStatus,
-    /// Rotate the mesh CA. Both old (`previous`) and new (`current`) CAs are
-    /// trusted during the overlap window; existing peer certs stay valid
-    /// until they auto-rotate or the overlap expires.
+    #[command(
+        about = "Rotate the mesh CA. Both old (`previous`) and new (`current`) CAs are trusted during the overlap window; existing peer certs stay valid until they auto-rotate or the overlap expires."
+    )]
     CaRotate {
         #[arg(long, default_value_t = 14)]
         overlap_days: i64,
     },
-    /// Leave the mesh. Notifies peers, wipes mesh PKI + mesh tables.
-    /// Use `--wipe-secrets` to also truncate the secrets table; `--wipe-all`
-    /// for a near-fresh-install state (also wipes plugin_data, oauth tokens,
-    /// profile credentials). Bootstrap identity (host pubkey) is preserved.
+    #[command(
+        about = "Leave the mesh. Notifies peers, wipes mesh PKI + mesh tables. Use `--wipe-secrets` to also truncate the secrets table; `--wipe-all` for a near-fresh-install state (also wipes plugin_data, oauth tokens, profile credentials). Bootstrap identity (host pubkey) is preserved."
+    )]
     Leave {
         #[arg(long)]
         wipe_secrets: bool,
@@ -237,104 +251,89 @@ enum MeshAction {
 
 #[derive(Subcommand)]
 enum OpenapiAction {
-    /// Print the live OpenAPI 3 JSON spec to stdout (no envelope, no server boot).
+    #[command(about = "Print the live OpenAPI 3 JSON spec to stdout (no envelope, no server boot)")]
     Emit,
 }
 
 #[derive(Subcommand)]
 enum AdminAction {
-    /// Reset a user's password. Reads the new password from stdin (no plaintext
-    /// on argv). Requires shell access to this host's `orca` user — there is
-    /// deliberately no REST/MCP/peer surface for this command.
+    #[command(
+        about = "Reset a user's password. Reads the new password from stdin (no plaintext on argv). Requires shell access to this host's `orca` user — there is deliberately no REST/MCP/peer surface for this command."
+    )]
     ResetPassword {
-        /// Username (case-insensitive). Must already exist in `users`.
+        #[arg(help = "Username (case-insensitive). Must already exist in `users`.")]
         username: String,
-        /// Revoke every active session for the user after the password change.
-        /// Default true.
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        #[arg(
+            help = "Revoke every active session for the user after the password change. Default true."
+        )]
         revoke_sessions: bool,
     },
-    /// Privileged autofs applier: reads a JSON `PrivilegedOp` from stdin and
-    /// executes it as root (write validated config files + restart autofs, or
-    /// force-unmount wedged mounts). Invoked by the daemon via `sudo -n` — the
-    /// one privileged surface for storage. Never exposed over REST/MCP/peer.
+    #[command(
+        about = "Privileged autofs applier: reads a JSON `PrivilegedOp` from stdin and executes it as root (write validated config files + restart autofs, or force-unmount wedged mounts). Invoked by the daemon via `sudo -n` — the one privileged surface for storage. Never exposed over REST/MCP/peer."
+    )]
     StorageApply,
-    /// Privileged in-container exec for Proxmox LXC: reads a JSON `LxcExecOp`
-    /// (`{vmid, argv}`) from stdin and runs `pct exec <vmid> -- <argv>` as root,
-    /// with `argv[0]` checked against a fixed allowlist. Invoked by the daemon
-    /// via `sudo -n` — the privileged surface for LXC deployment updates. Never
-    /// exposed over REST/MCP/peer.
+    #[command(
+        about = "Privileged in-container exec for Proxmox LXC: reads a JSON `LxcExecOp` (`{vmid, argv}`) from stdin and runs `pct exec <vmid> -- <argv>` as root, with `argv[0]` checked against a fixed allowlist. Invoked by the daemon via `sudo -n` — the privileged surface for LXC deployment updates. Never exposed over REST/MCP/peer."
+    )]
     LxcExec,
-    /// Privileged file push for Proxmox LXC: reads a JSON `LxcPushOp`
-    /// (`{vmid, path, contents, mode?, owner?}`) from stdin and runs
-    /// `pct push <vmid> <host-tmp> <path>` as root, staging the bytes in a
-    /// root-chosen O_EXCL temp file (never a caller-supplied host path).
-    /// Invoked by the daemon via `sudo -n` — the privileged surface for
-    /// `guest write_file`. Never exposed over REST/MCP/peer.
+    #[command(
+        about = "Privileged file push for Proxmox LXC: reads a JSON `LxcPushOp` (`{vmid, path, contents, mode?, owner?}`) from stdin and runs `pct push <vmid> <host-tmp> <path>` as root, staging the bytes in a root-chosen O_EXCL temp file (never a caller-supplied host path). Invoked by the daemon via `sudo -n` — the privileged surface for `guest write_file`. Never exposed over REST/MCP/peer."
+    )]
     LxcPush,
-    /// Privileged device passthrough for Proxmox LXC: reads a JSON
-    /// `LxcDevPassthroughOp` (`{vmid, dev_path}`) from stdin and runs
-    /// `pct set <vmid> -dev0 <dev_path>` as root, with `dev_path` checked
-    /// against a fixed allowlist. Invoked by the daemon via `sudo -n` — the
-    /// privileged surface for binding a host device into an LXC. Never exposed
-    /// over REST/MCP/peer.
+    #[command(
+        about = "Privileged device passthrough for Proxmox LXC: reads a JSON `LxcDevPassthroughOp` (`{vmid, dev_path}`) from stdin and runs `pct set <vmid> -dev0 <dev_path>` as root, with `dev_path` checked against a fixed allowlist. Invoked by the daemon via `sudo -n` — the privileged surface for binding a host device into an LXC. Never exposed over REST/MCP/peer."
+    )]
     LxcDevPassthrough,
-    /// Privileged crontab access: reads a JSON `CronOp` (`read`, or a
-    /// hash-checked `write` of one user's crontab) from stdin, capped in size,
-    /// and runs `crontab -u <user> -l` / `crontab -u <user> -` as root. Only
-    /// users listed in the root-owned `/etc/orca/cron-users` are served; uid 0
-    /// never is. Invoked by the daemon via `sudo -n` for `system.cron.*`.
-    /// Never exposed over REST/MCP/peer.
+    #[command(
+        about = "Privileged crontab access: reads a JSON `CronOp` (`read`, or a hash-checked `write` of one user's crontab) from stdin, capped in size, and runs `crontab -u <user> -l` / `crontab -u <user> -` as root. Only users listed in the root-owned `/etc/orca/cron-users` are served; uid 0 never is. Invoked by the daemon via `sudo -n` for `system.cron.*`. Never exposed over REST/MCP/peer."
+    )]
     CronApply,
-    /// Move orca's `orca.service` system unit onto
-    /// `orca-daemon.service` as root. Takes no input; invoked by the daemon via
-    /// `sudo -n` at startup. Never exposed over REST/MCP/peer.
+    #[command(
+        about = "Move orca's `orca.service` system unit onto `orca-daemon.service` as root. Takes no input; invoked by the daemon via `sudo -n` at startup. Never exposed over REST/MCP/peer."
+    )]
     UnitMigrate,
-    /// Generic privileged seam for plugins: reads `{plugin, op, payload}` JSON
-    /// from stdin, resolves `plugin` only in the installed-plugin dir, checks
-    /// its binary (owned by the invoking user) against the sha256 in the
-    /// root-owned trust store written by `admin plugin-trust`, and runs it as
-    /// root as `<plugin> --privileged-op` with `{op, payload}` on stdin, a clean
-    /// env, its own process group and a timeout. Relays the plugin's JSON reply
-    /// and exit status. Invoked via `sudo -n`; never exposed over REST/MCP/peer.
+    #[command(
+        about = "Generic privileged seam for plugins: reads `{plugin, op, payload}` JSON from stdin, resolves `plugin` only in the installed-plugin dir, checks its binary (owned by the invoking user) against the sha256 in the root-owned trust store written by `admin plugin-trust`, and runs it as root as `<plugin> --privileged-op` with `{op, payload}` on stdin, a clean env, its own process group and a timeout. Relays the plugin's JSON reply and exit status. Invoked via `sudo -n`; never exposed over REST/MCP/peer."
+    )]
     PluginApply,
-    /// Record the invoking user's installed `<name>` plugin binary as trusted
-    /// for `plugin-apply`, in the root-owned store under
-    /// `/etc/orca/plugin-trust`, once its `<name>.minisig` release signature
-    /// verifies against a trusted key and names this plugin and binary hash.
-    /// Must run as root. Re-run after every plugin update.
+    #[command(
+        about = "Record the invoking user's installed `<name>` plugin binary as trusted for `plugin-apply`, in the root-owned store under `/etc/orca/plugin-trust`, once its `<name>.minisig` release signature verifies against a trusted key and names this plugin and binary hash. Must run as root. Re-run after every plugin update."
+    )]
     PluginTrust {
-        /// Installed plugin name (the file under `~/.orca/plugins`).
+        #[arg(help = "Installed plugin name (the file under `~/.orca/plugins`)")]
         name: String,
-        /// Development only: record the binary without a signature check.
         #[arg(long)]
+        #[arg(help = "Development only: record the binary without a signature check")]
         unsigned: bool,
     },
-    /// `plugin-trust` with the signature required and the plugin name read
-    /// from stdin, so its sudoers grant names no argument wildcard. Invoked by
-    /// the daemon via `sudo -n` after a catalog install saves a signature.
+    #[command(
+        about = "`plugin-trust` with the signature required and the plugin name read from stdin, so its sudoers grant names no argument wildcard. Invoked by the daemon via `sudo -n` after a catalog install saves a signature."
+    )]
     PluginTrustSigned,
-    /// List all users (id, username, role, updated_at). Local-only; requires
-    /// shell + DB access. Used to diagnose replicated user-id divergence.
+    #[command(
+        about = "List all users (id, username, role, updated_at). Local-only; requires shell + DB access. Used to diagnose replicated user-id divergence."
+    )]
     ListUsers,
-    /// Delete a single user row by id. Local-only. Used to remove a divergent
-    /// duplicate user (same username, different id) that is blocking `users`
-    /// replication merge (UNIQUE(username_lower)).
+    #[command(
+        about = "Delete a single user row by id. Local-only. Used to remove a divergent duplicate user (same username, different id) that is blocking `users` replication merge (UNIQUE(username_lower))."
+    )]
     PruneUser {
-        /// The exact `users.id` to delete.
+        #[arg(help = "The exact `users.id` to delete")]
         id: String,
-        /// Delete even if it is the last admin on this host. Safe in a mesh:
-        /// a fleet-canonical admin backfills via replication once the
-        /// colliding row is gone.
         #[arg(long, default_value_t = false)]
+        #[arg(
+            help = "Delete even if it is the last admin on this host. Safe in a mesh: a fleet-canonical admin backfills via replication once the colliding row is gone."
+        )]
         force: bool,
     },
-    /// Set a user's role. Local-only. The only way to grant `super-admin` —
-    /// there is deliberately no REST/MCP path to self-promote.
+    #[command(
+        about = "Set a user's role. Local-only. The only way to grant `super-admin` — there is deliberately no REST/MCP path to self-promote."
+    )]
     SetRole {
-        /// The exact `users.id` to update (see `list-users`).
+        #[arg(help = "The exact `users.id` to update (see `list-users`)")]
         id: String,
-        /// One of `read-only`, `user`, `admin`, `super-admin`.
+        #[arg(help = "One of `read-only`, `user`, `admin`, `super-admin`")]
         role: String,
     },
 }

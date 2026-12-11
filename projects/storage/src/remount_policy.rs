@@ -17,41 +17,39 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// How aggressively a re-election is allowed to disrupt an *actively-held* mount
-/// when failing (back) to the elected source.
-///
-/// Remounting under live container I/O can interrupt Plex/Jellyfin mid-stream,
-/// so the aggressiveness is a policy, and the default is [`Safe`](Self::Safe).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "How aggressively a re-election is allowed to disrupt an *actively-held* mount when failing (back) to the elected source.\n\nRemounting under live container I/O can interrupt Plex/Jellyfin mid-stream, so the aggressiveness is a policy, and the default is [`Safe`](Self::Safe)."
+)]
 pub enum RemountAggression {
-    /// Never disturb a busy mount. If the elected source differs from the live
-    /// one and the mount is busy, re-render and log a *pending* failback; the
-    /// swap happens on the next idle re-trigger. A not-busy mount is remounted
-    /// immediately. This is the default.
     #[default]
+    #[schemars(
+        description = "Never disturb a busy mount. If the elected source differs from the live one and the mount is busy, re-render and log a *pending* failback; the swap happens on the next idle re-trigger. A not-busy mount is remounted immediately. This is the default."
+    )]
     Safe,
-    /// Prefer a clean remount, but if the mount is busy escalate to a lazy
-    /// force-unmount + retrigger (and, only as a clearly-logged last resort,
-    /// killing holders). Opt-in per mount — it can disrupt live I/O.
+    #[schemars(
+        description = "Prefer a clean remount, but if the mount is busy escalate to a lazy force-unmount + retrigger (and, only as a clearly-logged last resort, killing holders). Opt-in per mount — it can disrupt live I/O."
+    )]
     Force,
 }
 
-/// Which transport-liveness probe a source election runs against a candidate
-/// source. [`Auto`](Self::Auto) resolves to [`Nfs`](Self::Nfs) for NFS
-/// filesystem types (an RPC NULL that a *hung* nfsd will not answer even when
-/// TCP is up) and [`Tcp`](Self::Tcp) otherwise (a bare TCP connect).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Which transport-liveness probe a source election runs against a candidate source. [`Auto`](Self::Auto) resolves to [`Nfs`](Self::Nfs) for NFS filesystem types (an RPC NULL that a *hung* nfsd will not answer even when TCP is up) and [`Tcp`](Self::Tcp) otherwise (a bare TCP connect)."
+)]
 pub enum SourceProbe {
-    /// A bare TCP connect to the source's transport port.
+    #[schemars(description = "A bare TCP connect to the source's transport port.")]
     Tcp,
-    /// An RPC NULL to the NFS program — returns down when TCP is up but nfsd
-    /// does not answer, so election will not fail back onto a hung primary.
+    #[schemars(
+        description = "An RPC NULL to the NFS program — returns down when TCP is up but nfsd does not answer, so election will not fail back onto a hung primary."
+    )]
     Nfs,
-    /// Resolve per filesystem type: [`Nfs`](Self::Nfs) for `nfs*`, else
-    /// [`Tcp`](Self::Tcp).
     #[default]
+    #[schemars(
+        description = "Resolve per filesystem type: [`Nfs`](Self::Nfs) for `nfs*`, else [`Tcp`](Self::Tcp)."
+    )]
     Auto,
 }
 
@@ -82,28 +80,30 @@ fn default_confirm_ticks() -> u32 {
     2
 }
 
-/// Fail-over / fail-back policy between a mount's ordered sources.
 // Persisted snake_case in the mesh-replicated `mounts.remount_policy` column so
 // v0.2.1-rc.11 hosts decode it instead of defaulting and re-writing it (LWW).
 #[derive::camel_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(description = "Fail-over / fail-back policy between a mount's ordered sources.")]
 pub struct Failover {
-    /// Whether ordered-source fail-over is performed at all. When `false` the
-    /// mount stays pinned to its primary source and is never re-elected.
     #[serde(default = "default_true")]
+    #[schemars(
+        description = "Whether ordered-source fail-over is performed at all. When `false` the mount stays pinned to its primary source and is never re-elected."
+    )]
     pub enabled: bool,
-    /// Whether to fail *back* to a higher-priority source once it is live again
-    /// (index 0 = primary wins the next election). When `false`, a mount that
-    /// degraded to a secondary stays there until it too fails.
     #[serde(default = "default_true")]
+    #[schemars(
+        description = "Whether to fail *back* to a higher-priority source once it is live again (index 0 = primary wins the next election). When `false`, a mount that degraded to a secondary stays there until it too fails."
+    )]
     pub return_to_primary: bool,
-    /// Consecutive confirming ticks a transition must persist before it is acted
-    /// on — the blip filter that rides out a briefly-slow server.
     #[serde(default = "default_confirm_ticks")]
+    #[schemars(
+        description = "Consecutive confirming ticks a transition must persist before it is acted on — the blip filter that rides out a briefly-slow server."
+    )]
     pub confirm_ticks: u32,
-    /// Which transport-liveness probe the election uses.
     #[serde(default)]
+    #[schemars(description = "Which transport-liveness probe the election uses.")]
     pub probe: SourceProbe,
 }
 
@@ -118,14 +118,16 @@ impl Default for Failover {
     }
 }
 
-/// How a coordinated drain releases every client placement of a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(description = "How a coordinated drain releases every client placement of a source.")]
 pub enum DrainMode {
-    /// `umount -l` (lazy): detach the mount, letting in-flight I/O finish.
     #[default]
+    #[schemars(description = "`umount -l` (lazy): detach the mount, letting in-flight I/O finish.")]
     Lazy,
-    /// `umount -l -f` (lazy + force): detach even under a wedged/held handle.
+    #[schemars(
+        description = "`umount -l -f` (lazy + force): detach even under a wedged/held handle."
+    )]
     Force,
 }
 
@@ -133,22 +135,24 @@ fn default_settle_secs() -> u32 {
     15
 }
 
-/// Drain policy — how a source is released from every client before a
-/// coordinated operation (a source reboot) that will take it offline.
 // Persisted snake_case alongside [`Failover`]; see there.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Drain policy — how a source is released from every client before a coordinated operation (a source reboot) that will take it offline."
+)]
 pub struct Drain {
-    /// Whether a coordinated drain is performed at all.
     #[serde(default = "default_true")]
+    #[schemars(description = "Whether a coordinated drain is performed at all.")]
     pub enabled: bool,
-    /// Lazy vs lazy-force unmount.
     #[serde(default)]
+    #[schemars(description = "Lazy vs lazy-force unmount.")]
     pub mode: DrainMode,
-    /// Seconds to wait after the lazy unmount before the forced one, letting
-    /// in-flight I/O settle.
     #[serde(default = "default_settle_secs")]
+    #[schemars(
+        description = "Seconds to wait after the lazy unmount before the forced one, letting in-flight I/O settle."
+    )]
     pub settle_secs: u32,
 }
 
@@ -162,16 +166,17 @@ impl Default for Drain {
     }
 }
 
-/// The typed per-mount remount policy — the whole engine's behaviour axis in one
-/// serde object, replacing the opaque `remount_policy` string.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", default)]
+#[schemars(
+    description = "The typed per-mount remount policy — the whole engine's behaviour axis in one serde object, replacing the opaque `remount_policy` string."
+)]
 pub struct RemountPolicy {
-    /// How aggressively a re-election may disrupt a busy mount.
+    #[schemars(description = "How aggressively a re-election may disrupt a busy mount.")]
     pub aggression: RemountAggression,
-    /// Ordered-source fail-over / fail-back policy.
+    #[schemars(description = "Ordered-source fail-over / fail-back policy.")]
     pub failover: Failover,
-    /// Coordinated-drain policy.
+    #[schemars(description = "Coordinated-drain policy.")]
     pub drain: Drain,
 }
 

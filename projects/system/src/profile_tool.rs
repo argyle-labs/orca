@@ -17,38 +17,43 @@ use derive::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProfileArgs {
-    /// Plugin to profile (its `target_software`, e.g. `docker`).
     #[arg(value_name = "PLUGIN")]
+    #[orca(description = "Plugin to profile (its `target_software`, e.g. `docker`).")]
     pub plugin: String,
-    /// Turn profiling OFF for the plugin instead of on. The plugin runs stock
-    /// again after its next respawn.
     #[arg(long)]
+    #[orca(
+        description = "Turn profiling OFF for the plugin instead of on. The plugin runs stock again after its next respawn."
+    )]
     pub off: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileOutput {
-    /// The plugin the flag was set for.
+    #[schemars(description = "The plugin the flag was set for.")]
     pub plugin: String,
-    /// Whether instrumentation is now enabled for the plugin.
+    #[schemars(description = "Whether instrumentation is now enabled for the plugin.")]
     pub enabled: bool,
-    /// Directory heap-profile dumps land in once the plugin respawns with
-    /// profiling active. `None` if no state dir could be resolved.
+    #[schemars(
+        description = "Directory heap-profile dumps land in once the plugin respawns with profiling active. `None` if no state dir could be resolved."
+    )]
     pub prof_dir: Option<String>,
-    /// Whether this call respawned the plugin. Currently always `false` — the
-    /// operator restarts the plugin to activate (toggle+restart contract).
+    #[schemars(
+        description = "Whether this call respawned the plugin. Currently always `false` — the operator restarts the plugin to activate (toggle+restart contract)."
+    )]
     pub respawned: bool,
-    /// Human-readable next step + the `jeprof` collect/diff recipe.
+    #[schemars(description = "Human-readable next step + the `jeprof` collect/diff recipe.")]
     pub recipe: String,
 }
 
-/// [MUTATES STATE] Toggle heap profiling for a plugin. Takes effect on the
-/// plugin's next spawn.
-#[orca_tool(domain = "system", verb = "profile")]
+#[orca_tool(
+    domain = "system",
+    verb = "profile",
+    description = "[MUTATES STATE] Toggle heap profiling for a plugin. Takes effect on the plugin's next spawn."
+)]
 async fn system_profile(
     args: ProfileArgs,
     _ctx: &contract::ToolCtx,

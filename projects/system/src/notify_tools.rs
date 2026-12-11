@@ -63,7 +63,7 @@ pub struct NotificationView {
     pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_ref: Option<String>,
-    /// `info` | `warn` | `error` | `critical`.
+    #[schemars(description = "`info` | `warn` | `error` | `critical`.")]
     pub severity: String,
     pub actionable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,15 +71,15 @@ pub struct NotificationView {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    /// `user` | `system`.
+    #[schemars(description = "`user` | `system`.")]
     pub audience: String,
-    /// `active` | `dismissed` | `suppressed`.
+    #[schemars(description = "`active` | `dismissed` | `suppressed`.")]
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
-    /// Unix milliseconds.
+    #[schemars(description = "Unix milliseconds.")]
     pub created_at: i64,
-    /// Unix milliseconds.
+    #[schemars(description = "Unix milliseconds.")]
     pub updated_at: i64,
 }
 
@@ -105,34 +105,37 @@ impl From<store::Notification> for NotificationView {
 
 // ── raise ──────────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotifyRaiseArgs {
-    /// Stable dedup id, e.g. `unraid:<host>:<src_id>` or `diag:<provider>:<id>`.
-    /// Re-raising the same key upserts + reactivates; a suppressed key is a no-op.
     #[arg(long)]
+    #[orca(
+        description = "Stable dedup id, e.g. `unraid:<host>:<src_id>` or `diag:<provider>:<id>`. Re-raising the same key upserts + reactivates; a suppressed key is a no-op."
+    )]
     pub key: String,
-    /// Origin, e.g. `unraid@<host>` or `diagnostics:proxmox`.
     #[arg(long)]
+    #[orca(description = "Origin, e.g. `unraid@<host>` or `diagnostics:proxmox`.")]
     pub source: String,
-    /// The source's own id for this notification (enables dismiss-at-source).
     #[arg(long = "source-ref")]
+    #[orca(description = "The source's own id for this notification (enables dismiss-at-source).")]
     pub source_ref: Option<String>,
-    /// `info` | `warn` | `error` | `critical`. Defaults to `info`.
     #[arg(long)]
+    #[orca(description = "`info` | `warn` | `error` | `critical`. Defaults to `info`.")]
     pub severity: Option<String>,
-    /// Whether the user can act on this. Drives audience + surfaces the fix link.
     #[arg(long, default_value_t = false)]
+    #[orca(
+        description = "Whether the user can act on this. Drives audience + surfaces the fix link."
+    )]
     pub actionable: bool,
-    /// Optional remediation link (external URL and/or in-orca deep link).
     #[arg(skip)]
+    #[orca(description = "Optional remediation link (external URL and/or in-orca deep link).")]
     pub fix: Option<FixView>,
     #[arg(long)]
     pub title: String,
     #[arg(long)]
     pub body: Option<String>,
-    /// Optional user targeting.
     #[arg(long = "user-id")]
+    #[orca(description = "Optional user targeting.")]
     pub user_id: Option<String>,
 }
 
@@ -196,21 +199,24 @@ async fn fan_ephemeral(n: &store::Notification) {
 
 // ── list ─────────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotifyListArgs {
-    /// Filter by lifecycle state: `active` | `dismissed` | `suppressed`.
-    /// Omit for all states.
     #[arg(long)]
+    #[orca(
+        description = "Filter by lifecycle state: `active` | `dismissed` | `suppressed`. Omit for all states."
+    )]
     pub state: Option<String>,
-    /// Filter by audience: `user` | `system`. Omit for both.
     #[arg(long)]
+    #[orca(description = "Filter by audience: `user` | `system`. Omit for both.")]
     pub audience: Option<String>,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -218,16 +224,19 @@ pub struct NotifyListArgs {
 #[serde(rename_all = "camelCase")]
 pub struct NotifyListOutput {
     pub notifications: Vec<NotificationView>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total notifications across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total notifications across all pages.")]
     pub total: Option<u64>,
 }
 
-/// List dismissable notifications, newest first. Filters are ANDed.
-#[orca_tool(domain = "notify", verb = "list")]
+#[orca_tool(
+    domain = "notify",
+    verb = "list",
+    description = "List dismissable notifications, newest first. Filters are ANDed."
+)]
 async fn notify_list(
     args: NotifyListArgs,
     _ctx: &contract::ToolCtx,
@@ -252,37 +261,39 @@ async fn notify_list(
 
 // ── dismiss / suppress ─────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotifyKeyArgs {
-    /// Key of the notification to act on.
     #[arg(long)]
+    #[orca(description = "Key of the notification to act on.")]
     pub key: String,
 }
 
-/// Outcome of pushing a dismiss back to the originating external source.
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "Outcome of pushing a dismiss back to the originating external source.")]
 pub struct SourceDismissResult {
-    /// The source the dismiss was routed to.
+    #[schemars(description = "The source the dismiss was routed to.")]
     pub source: String,
-    /// Whether the source acknowledged the dismiss.
+    #[schemars(description = "Whether the source acknowledged the dismiss.")]
     pub ok: bool,
-    /// Failure detail when `ok == false`. The local dismiss still stands.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Failure detail when `ok == false`. The local dismiss still stands.")]
     pub error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifyMutateOutput {
-    /// The updated notification, or `null` if no notification had that key.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The updated notification, or `null` if no notification had that key."
+    )]
     pub notification: Option<NotificationView>,
-    /// Present when the dismissed notification was pushed back to its external
-    /// source (the source is registered, supports dismiss-at-source, and the
-    /// row carries a `source_ref`). Absent for local-only dismisses.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Present when the dismissed notification was pushed back to its external source (the source is registered, supports dismiss-at-source, and the row carries a `source_ref`). Absent for local-only dismisses."
+    )]
     pub source_dismiss: Option<SourceDismissResult>,
 }
 
@@ -337,79 +348,81 @@ async fn notify_suppress(args: NotifyKeyArgs) -> anyhow::Result<NotifyMutateOutp
 
 // ── create{action=raise|ingest|send} ─────────────────────────────────────────
 
-/// The `notify.create` action.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[orca(description = "The `notify.create` action.")]
 pub enum NotifyCreateAction {
-    /// Raise (create or reactivate) a stateful dismissable notification.
+    #[orca(description = "Raise (create or reactivate) a stateful dismissable notification.")]
     Raise,
-    /// Poll every registered external source and reconcile into the store.
+    #[orca(description = "Poll every registered external source and reconcile into the store.")]
     Ingest,
-    /// Fire an ephemeral event through the installed dispatcher (no state).
+    #[orca(description = "Fire an ephemeral event through the installed dispatcher (no state).")]
     Send,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotifyCreateArgs {
-    /// Which create action to run: `raise`, `ingest`, or `send`.
     #[arg(long, value_enum)]
+    #[orca(description = "Which create action to run: `raise`, `ingest`, or `send`.")]
     pub action: Option<NotifyCreateAction>,
-    /// `raise`: stable dedup id. `send`: ignored.
     #[arg(long)]
+    #[orca(description = "`raise`: stable dedup id. `send`: ignored.")]
     pub key: Option<String>,
-    /// `raise`/`send`: origin, e.g. `unraid@<host>` or `diagnostics:proxmox`.
     #[arg(long)]
+    #[orca(description = "`raise`/`send`: origin, e.g. `unraid@<host>` or `diagnostics:proxmox`.")]
     pub source: Option<String>,
-    /// `raise`: the source's own id for this notification.
     #[arg(long = "source-ref")]
+    #[orca(description = "`raise`: the source's own id for this notification.")]
     pub source_ref: Option<String>,
-    /// `raise`/`send`: severity `info`|`warn`|`error`|`critical`. Defaults to `info`.
     #[arg(long)]
+    #[orca(
+        description = "`raise`/`send`: severity `info`|`warn`|`error`|`critical`. Defaults to `info`."
+    )]
     pub severity: Option<String>,
-    /// `raise`: whether the user can act on this.
     #[arg(long, default_value_t = false)]
+    #[orca(description = "`raise`: whether the user can act on this.")]
     pub actionable: bool,
-    /// `raise`: optional remediation link.
     #[arg(skip)]
+    #[orca(description = "`raise`: optional remediation link.")]
     pub fix: Option<FixView>,
-    /// `raise`/`send`: notification title (required for both).
     #[arg(long)]
+    #[orca(description = "`raise`/`send`: notification title (required for both).")]
     pub title: Option<String>,
-    /// `raise`/`send`: optional body.
     #[arg(long)]
+    #[orca(description = "`raise`/`send`: optional body.")]
     pub body: Option<String>,
-    /// `raise`: optional user targeting.
     #[arg(long = "user-id")]
+    #[orca(description = "`raise`: optional user targeting.")]
     pub user_id: Option<utils::id::Id>,
-    /// `send`: event class — `heartbeat`|`drift`|`rotation`|`lifecycle`|`alert`|
-    /// `approval`. Defaults to `alert`.
     #[arg(long)]
+    #[orca(
+        description = "`send`: event class — `heartbeat`|`drift`|`rotation`|`lifecycle`|`alert`| `approval`. Defaults to `alert`."
+    )]
     pub class: Option<String>,
-    /// `send`: host this event is about (not necessarily this host).
     #[arg(long)]
+    #[orca(description = "`send`: host this event is about (not necessarily this host).")]
     pub host: Option<String>,
-    /// `send`: optional tap-through URL surfaced as the click target.
     #[arg(long)]
+    #[orca(description = "`send`: optional tap-through URL surfaced as the click target.")]
     pub click: Option<String>,
 }
 
-/// `notify.create` payload — one variant per `action`.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(description = "`notify.create` payload — one variant per `action`.")]
 pub enum NotifyCreateOutput {
     Raise(Box<NotificationView>),
     Ingest(crate::notify_ingest::IngestReport),
     Send(notifications::notify_send::NotifySendOutput),
 }
 
-/// [MUTATES STATE] Create a notification. `action=raise` upserts a stateful dismissable
-/// notification (idempotent on `key`); `action=ingest` polls every registered
-/// external source and reconciles into the store; `action=send` fires an
-/// ephemeral event through the installed dispatcher (no persistent state).
-#[orca_tool(domain = "notify", verb = "create")]
+#[orca_tool(
+    domain = "notify",
+    verb = "create",
+    description = "[MUTATES STATE] Create a notification. `action=raise` upserts a stateful dismissable notification (idempotent on `key`); `action=ingest` polls every registered external source and reconciles into the store; `action=send` fires an ephemeral event through the installed dispatcher (no persistent state)."
+)]
 async fn notify_create(
     args: NotifyCreateArgs,
     _ctx: &contract::ToolCtx,
@@ -464,44 +477,43 @@ async fn notify_create(
 
 // ── update{action=dismiss|suppress|sync_diagnostics} ─────────────────────────
 
-/// The `notify.update` action.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[orca(description = "The `notify.update` action.")]
 pub enum NotifyUpdateAction {
-    /// Dismiss a notification (user acknowledged it).
+    #[orca(description = "Dismiss a notification (user acknowledged it).")]
     Dismiss,
-    /// Suppress a notification permanently ("ignore permanently").
+    #[orca(description = "Suppress a notification permanently (\"ignore permanently\").")]
     Suppress,
-    /// Run the diagnostics→notification reconcile pass.
+    #[orca(description = "Run the diagnostics→notification reconcile pass.")]
     SyncDiagnostics,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotifyUpdateArgs {
-    /// Which update action to run.
     #[arg(long, value_enum)]
+    #[orca(description = "Which update action to run.")]
     pub action: Option<NotifyUpdateAction>,
-    /// `dismiss`/`suppress`: key of the notification to act on.
     #[arg(long)]
+    #[orca(description = "`dismiss`/`suppress`: key of the notification to act on.")]
     pub key: Option<String>,
 }
 
-/// `notify.update` payload — one variant per `action`.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(description = "`notify.update` payload — one variant per `action`.")]
 pub enum NotifyUpdateOutput {
     Mutate(Box<NotifyMutateOutput>),
     SyncDiagnostics(crate::notify_bridge::BridgeReport),
 }
 
-/// [MUTATES STATE] Update notification state. `action=dismiss` acknowledges a notification (a
-/// later re-raise reactivates it, and an external source that supports it is
-/// pushed the dismiss); `action=suppress` ignores it permanently; and
-/// `action=sync_diagnostics` runs the diagnostics→notification reconcile pass.
-#[orca_tool(domain = "notify", verb = "update")]
+#[orca_tool(
+    domain = "notify",
+    verb = "update",
+    description = "[MUTATES STATE] Update notification state. `action=dismiss` acknowledges a notification (a later re-raise reactivates it, and an external source that supports it is pushed the dismiss); `action=suppress` ignores it permanently; and `action=sync_diagnostics` runs the diagnostics→notification reconcile pass."
+)]
 async fn notify_update(
     args: NotifyUpdateArgs,
     _ctx: &contract::ToolCtx,

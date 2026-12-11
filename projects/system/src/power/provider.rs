@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 pub struct NicWol {
     pub iface: String,
     pub mac: String,
-    /// ethtool letters: `g` magic packet, `d` disabled.
+    #[schemars(description = "ethtool letters: `g` magic packet, `d` disabled.")]
     pub enabled: String,
     pub supported: String,
-    /// Only magic packets wake it; stray traffic cannot.
+    #[schemars(description = "Only magic packets wake it; stray traffic cannot.")]
     pub magic_only: bool,
 }
 
@@ -23,12 +23,12 @@ pub struct NicWol {
 pub struct ArmReport {
     pub iface: String,
     pub mac: String,
-    /// The mode now in effect, read back from the kernel.
+    #[schemars(description = "The mode now in effect, read back from the kernel.")]
     pub enabled: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_error: Option<String>,
-    /// `systemd-link` once the `.link` file names this NIC.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "`systemd-link` once the `.link` file names this NIC.")]
     pub persisted_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persist_error: Option<String>,

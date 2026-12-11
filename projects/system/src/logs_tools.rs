@@ -111,49 +111,56 @@ fn resolve_log_path() -> String {
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct LogLine {
-    /// Best-effort parsed severity (`error`|`warn`|`info`|`debug`|`trace`),
-    /// or `None` for lines with no recognizable level token.
+    #[schemars(
+        description = "Best-effort parsed severity (`error`|`warn`|`info`|`debug`|`trace`), or `None` for lines with no recognizable level token."
+    )]
     pub level: Option<String>,
-    /// The full raw line, trailing newline trimmed.
+    #[schemars(description = "The full raw line, trailing newline trimmed.")]
     pub message: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LogsArgs {
-    /// Number of most-recent lines to return. Default 200, clamped to
-    /// [1, 5000].
     #[arg(long)]
+    #[orca(
+        description = "Number of most-recent lines to return. Default 200, clamped to [1, 5000]."
+    )]
     pub tail: Option<usize>,
-    /// Case-insensitive substring filter applied to each line.
     #[arg(long)]
+    #[orca(description = "Case-insensitive substring filter applied to each line.")]
     pub grep: Option<String>,
-    /// Minimum level to keep: one of error|warn|info|debug|trace
-    /// (case-insensitive). Lines with no parseable level always pass.
     #[arg(long)]
+    #[orca(
+        description = "Minimum level to keep: one of error|warn|info|debug|trace (case-insensitive). Lines with no parseable level always pass."
+    )]
     pub level: Option<String>,
-    /// Scan cap in bytes, measured back from the tail. Default 4 MiB,
-    /// clamped to [64 KiB, 64 MiB].
     #[arg(long = "max-bytes")]
+    #[orca(
+        description = "Scan cap in bytes, measured back from the tail. Default 4 MiB, clamped to [64 KiB, 64 MiB]."
+    )]
     pub max_bytes: Option<u64>,
-    /// Opaque cursor: a byte offset (decimal) to read the window ENDING at
-    /// that offset, for paging further back in time. Omit to read from EOF.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor: a byte offset (decimal) to read the window ENDING at that offset, for paging further back in time. Omit to read from EOF."
+    )]
     pub cursor: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct LogsOutput {
-    /// The resolved log path that was read.
+    #[schemars(description = "The resolved log path that was read.")]
     pub path: String,
-    /// The returned window, oldest first.
+    #[schemars(description = "The returned window, oldest first.")]
     pub lines: Vec<LogLine>,
-    /// Byte offset to pass back as `cursor` for the next-older window.
-    /// `None` when the start of file was reached.
+    #[schemars(
+        description = "Byte offset to pass back as `cursor` for the next-older window. `None` when the start of file was reached."
+    )]
     pub next_cursor: Option<String>,
-    /// True if the `max_bytes` scan cap stopped the read before `tail` lines
-    /// were gathered.
+    #[schemars(
+        description = "True if the `max_bytes` scan cap stopped the read before `tail` lines were gathered."
+    )]
     pub truncated: bool,
 }
 
@@ -238,12 +245,12 @@ fn scan_backwards(
     })
 }
 
-/// Every provider this host has ever probed. `system.logs` reads the daemon
-/// log tail for this host (or a peer via `--peer`), filtered and paginated.
-///
-/// Missing log file → empty `lines` with the resolved path and
-/// `truncated=false` (a host may not have logged yet), never an error.
-#[orca_tool(domain = "system", verb = "logs", role = "admin")]
+#[orca_tool(
+    domain = "system",
+    verb = "logs",
+    role = "admin",
+    description = "Read the orca daemon log tail on this system, filtered by level and substring and paginated by cursor.\n\nMissing log file → empty `lines` with the resolved path and `truncated=false` (a host may not have logged yet), never an error."
+)]
 async fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
     let path = resolve_log_path();
     let show_audit = ctx.owner_cli() || ctx.caller().is_some_and(|c| c.satisfies("admin"));

@@ -11,7 +11,11 @@ use db::schema::types::{
 };
 use db::schema::view;
 
-#[orca_tool(domain = "schema", verb = "list")]
+#[orca_tool(
+    domain = "schema",
+    verb = "list",
+    description = "List the registered schema databases."
+)]
 async fn list_schemas(
     args: ListSchemasArgs,
     _ctx: &contract::ToolCtx,
@@ -44,8 +48,11 @@ async fn list_schemas(
     })
 }
 
-/// [MUTATES STATE] Add or update a schema database in orca.db. Use container OR host/port, not both.
-#[orca_tool(domain = "schema", verb = "create")]
+#[orca_tool(
+    domain = "schema",
+    verb = "create",
+    description = "[MUTATES STATE] Add or update a schema database in orca.db. Use container OR host/port, not both."
+)]
 async fn add_schema(
     args: AddSchemaArgs,
     _ctx: &contract::ToolCtx,
@@ -70,8 +77,11 @@ async fn add_schema(
     })
 }
 
-/// [MUTATES STATE] Remove a schema database from orca.db by name.
-#[orca_tool(domain = "schema", verb = "delete")]
+#[orca_tool(
+    domain = "schema",
+    verb = "delete",
+    description = "[MUTATES STATE] Remove a schema database from orca.db by name."
+)]
 async fn remove_schema(
     args: RemoveSchemaArgs,
     _ctx: &contract::ToolCtx,
@@ -84,10 +94,11 @@ async fn remove_schema(
     })
 }
 
-/// Multi-tab introspection across every configured database. Result is
-/// `{ tabs, showTabs, errors?, domains }` — full schema view including the
-/// flattened domain list that the old `schema.view.list` returned separately.
-#[orca_tool(domain = "schema", verb = "detail")]
+#[orca_tool(
+    domain = "schema",
+    verb = "detail",
+    description = "Multi-tab introspection across every configured database. Result is `{ tabs, showTabs, errors?, domains }` — full schema view including the flattened domain list that the old `schema.view.list` returned separately."
+)]
 async fn schema_detail(
     _args: GetSchemaArgs,
     _ctx: &contract::ToolCtx,

@@ -27,43 +27,43 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-/// Filter for a `list` fan-out. `None` = every tunnel.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(description = "Filter for a `list` fan-out. `None` = every tunnel.")]
 pub struct TunnelQuery {
-    /// Restrict to a single tunnel id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Restrict to a single tunnel id.")]
     pub id: Option<String>,
 }
 
-/// Live state of one peer on a tunnel.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Live state of one peer on a tunnel.")]
 pub struct PeerState {
     pub id: String,
     pub endpoint: String,
     pub pubkey: String,
-    /// Unix seconds of the last completed handshake; `None` = never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Unix seconds of the last completed handshake; `None` = never.")]
     pub latest_handshake: Option<u64>,
 }
 
-/// Live state of one tunnel, as read from a provider.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Live state of one tunnel, as read from a provider.")]
 pub struct TunnelState {
-    /// Provider that reported this tunnel (registry key).
+    #[schemars(description = "Provider that reported this tunnel (registry key).")]
     pub provider: String,
-    /// Stable id of the tunnel within its provider.
+    #[schemars(description = "Stable id of the tunnel within its provider.")]
     pub id: String,
-    /// Interface/device name (e.g. `wg0`).
+    #[schemars(description = "Interface/device name (e.g. `wg0`).")]
     pub device: String,
     pub enabled: bool,
-    /// Local tunnel address in CIDR form.
+    #[schemars(description = "Local tunnel address in CIDR form.")]
     pub local_address: String,
     #[serde(default)]
     pub peers: Vec<PeerState>,
 }
 
-/// The remote peer a tunnel is pointed at.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "The remote peer a tunnel is pointed at.")]
 pub struct PeerSpec {
     pub pubkey: String,
     pub endpoint_host: String,
@@ -74,60 +74,61 @@ pub struct PeerSpec {
     pub keepalive_secs: Option<u16>,
 }
 
-/// Settings to apply to one tunnel, routed to the named provider.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Settings to apply to one tunnel, routed to the named provider.")]
 pub struct TunnelApply {
-    /// Provider registry name that owns the tunnel.
+    #[schemars(description = "Provider registry name that owns the tunnel.")]
     pub provider: String,
     pub tunnel_id: String,
-    /// Local tunnel address in CIDR form.
+    #[schemars(description = "Local tunnel address in CIDR form.")]
     pub local_address: String,
     pub peer: PeerSpec,
     #[serde(default)]
     pub dns: Vec<String>,
 }
 
-/// Result of a [`TunnelProvider::apply`].
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(description = "Result of a [`TunnelProvider::apply`].")]
 pub struct TunnelApplyOutcome {
     pub changed: bool,
-    /// Human-readable list of the settings that were changed.
     #[serde(default)]
+    #[schemars(description = "Human-readable list of the settings that were changed.")]
     pub applied: Vec<String>,
 }
 
-/// Set a firewall port alias to exactly `ports`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Set a firewall port alias to exactly `ports`.")]
 pub struct PortAliasSet {
     pub alias: String,
     #[serde(default)]
     pub ports: Vec<u16>,
 }
 
-/// Result of a [`TunnelProvider::port_alias_set`].
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(description = "Result of a [`TunnelProvider::port_alias_set`].")]
 pub struct PortAliasOutcome {
     pub changed: bool,
 }
 
-/// Arguments to set a port alias, routed to the named provider.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Arguments to set a port alias, routed to the named provider.")]
 pub struct PortAliasSetArgs {
-    /// Provider registry name that owns the alias.
+    #[schemars(description = "Provider registry name that owns the alias.")]
     pub provider: String,
     pub set: PortAliasSet,
 }
 
-/// One provider whose `list` failed during a fan-out.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "One provider whose `list` failed during a fan-out.")]
 pub struct TunnelListError {
     pub provider: String,
     pub error: String,
 }
 
-/// Result of a `list` fan-out: every tunnel that was read, plus the providers
-/// that failed.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(
+    description = "Result of a `list` fan-out: every tunnel that was read, plus the providers that failed."
+)]
 pub struct TunnelList {
     pub tunnels: Vec<TunnelState>,
     #[serde(default)]

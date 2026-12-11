@@ -27,25 +27,26 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
-/// A subagent contributed by a provider. `body` is the full markdown file
-/// (YAML frontmatter + prompt), written verbatim to `~/.claude/agents/<name>.md`
-/// and parsed for the internal-chat roster.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A subagent contributed by a provider. `body` is the full markdown file (YAML frontmatter + prompt), written verbatim to `~/.claude/agents/<name>.md` and parsed for the internal-chat roster."
+)]
 pub struct AgentDef {
-    /// kebab-case agent name — the file stem and picker id.
+    #[schemars(description = "kebab-case agent name — the file stem and picker id.")]
     pub name: String,
-    /// Full markdown: frontmatter + prompt body, ready to write verbatim.
+    #[schemars(description = "Full markdown: frontmatter + prompt body, ready to write verbatim.")]
     pub body: String,
-    /// Contributing provider name — for precedence reporting.
+    #[schemars(description = "Contributing provider name — for precedence reporting.")]
     pub origin: String,
 }
 
-/// The Claude Code lifecycle events a hook can bind to. Typed — never a raw
-/// string — so composition can validate and group by event.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "PascalCase")]
+#[schemars(
+    description = "The Claude Code lifecycle events a hook can bind to. Typed — never a raw string — so composition can validate and group by event."
+)]
 pub enum HookEvent {
     PreToolUse,
     PostToolUse,
@@ -57,53 +58,57 @@ pub enum HookEvent {
     UserPromptSubmit,
 }
 
-/// A hook contributed by a provider, composed into `settings.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "A hook contributed by a provider, composed into `settings.json`.")]
 pub struct HookDef {
     pub event: HookEvent,
-    /// Tool matcher (e.g. `"Write|Edit"`); empty string means "all".
     #[serde(default)]
+    #[schemars(description = "Tool matcher (e.g. `\"Write|Edit\"`); empty string means \"all\".")]
     pub matcher: String,
-    /// Shell command to run.
+    #[schemars(description = "Shell command to run.")]
     pub command: String,
     pub origin: String,
 }
 
-/// A CLAUDE.md fragment contributed by a provider, composed under its own
-/// heading into the global directive file.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A CLAUDE.md fragment contributed by a provider, composed under its own heading into the global directive file."
+)]
 pub struct PromptFragment {
     pub heading: String,
     pub body: String,
     pub origin: String,
 }
 
-/// One file inside a skill bundle. `path` is relative to the skill's own
-/// directory (e.g. `SKILL.md`, `scripts/run.sh`, `reference/api.md`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "One file inside a skill bundle. `path` is relative to the skill's own directory (e.g. `SKILL.md`, `scripts/run.sh`, `reference/api.md`)."
+)]
 pub struct SkillFile {
     pub path: String,
     pub contents: String,
 }
 
-/// A Claude Code skill contributed by a provider, materialized to
-/// `~/.claude/skills/<name>/` (a directory with `SKILL.md` + supporting files).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A Claude Code skill contributed by a provider, materialized to `~/.claude/skills/<name>/` (a directory with `SKILL.md` + supporting files)."
+)]
 pub struct SkillDef {
-    /// kebab-case skill name — the directory name and invocation id.
+    #[schemars(description = "kebab-case skill name — the directory name and invocation id.")]
     pub name: String,
-    /// All files in the bundle; must include a `SKILL.md`.
+    #[schemars(description = "All files in the bundle; must include a `SKILL.md`.")]
     pub files: Vec<SkillFile>,
     pub origin: String,
 }
 
-/// A Claude Code slash command contributed by a provider, materialized to
-/// `~/.claude/commands/<name>.md`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A Claude Code slash command contributed by a provider, materialized to `~/.claude/commands/<name>.md`."
+)]
 pub struct CommandDef {
-    /// Command name (invoked as `/<name>`).
+    #[schemars(description = "Command name (invoked as `/<name>`).")]
     pub name: String,
-    /// Full markdown body (frontmatter + prompt), written verbatim.
+    #[schemars(description = "Full markdown body (frontmatter + prompt), written verbatim.")]
     pub body: String,
     pub origin: String,
 }

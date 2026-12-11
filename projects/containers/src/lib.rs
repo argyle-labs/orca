@@ -250,47 +250,44 @@ fn builtin_adapters_for(_detected: &[RuntimeKind]) -> Vec<Arc<dyn RuntimeAdapter
 
 // ── Tool: containers.list ──────────────────────────────────────────────────
 
-/// Arguments for `containers.list`.
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
+#[orca(description = "Arguments for `containers.list`.")]
 pub struct ContainersListArgs {
-    /// Restrict to one runtime. When unset, every detected runtime on this
-    /// host contributes rows.
     #[arg(long)]
+    #[orca(
+        description = "Restrict to one runtime. When unset, every detected runtime on this host contributes rows."
+    )]
     pub runtime: Option<String>,
-    /// Include stopped / exited / dead containers in addition to running.
-    /// Defaults to true — the reconciler's whole point is acting on
-    /// non-running rows.
     #[arg(long)]
+    #[orca(
+        description = "Include stopped / exited / dead containers in addition to running. Defaults to true — the reconciler's whole point is acting on non-running rows."
+    )]
     pub all: Option<bool>,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
-    /// Report the containers belonging to ONE system, by its id (the stable
-    /// machine id) or its display name. Omit for this system.
-    ///
-    /// The system is the RESOURCE this names — "baldur's containers" — never a
-    /// host selector. orca resolves the id to a route internally; the caller
-    /// never says where to run (#647).
     #[arg(long)]
+    #[orca(
+        description = "Report the containers belonging to ONE system, by its id (the stable machine id) or its display name. Omit for this system.\n\nThe system is the RESOURCE this names — \"baldur's containers\" — never a host selector. orca resolves the id to a route internally; the caller never says where to run (#647)."
+    )]
     pub system: Option<String>,
-    /// Report containers across EVERY system in the mesh. Each row already
-    /// carries the system it lives on.
-    ///
-    /// Opt-in, not the default: this fans out live to every system, which is
-    /// exactly what the hot read paths are barred from doing. A caller that
-    /// wants the fleet picture asks for it.
     #[arg(long)]
+    #[orca(
+        description = "Report containers across EVERY system in the mesh. Each row already carries the system it lives on.\n\nOpt-in, not the default: this fans out live to every system, which is exactly what the hot read paths are barred from doing. A caller that wants the fleet picture asks for it."
+    )]
     pub all_systems: Option<bool>,
-    /// Refused unless null. These args carry no `deny_unknown_fields`, so an
-    /// ignored `id`, `peerId`, `peer` or `systemId` would answer with THIS
-    /// system's containers when the caller meant another system's.
     #[serde(default, deserialize_with = "refuse_list_id", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
+    #[orca(
+        description = "Refused unless null. These args carry no `deny_unknown_fields`, so an ignored `id`, `peerId`, `peer` or `systemId` would answer with THIS system's containers when the caller meant another system's."
+    )]
     pub id: Option<()>,
     #[serde(
         default,
@@ -350,55 +347,50 @@ fn refuse_system_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>
 #[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainersListOutput {
-    /// Runtimes the local host successfully detected via the probe.
+    #[schemars(description = "Runtimes the local host successfully detected via the probe.")]
     pub runtimes: Vec<String>,
-    /// Container rows aggregated across every registered adapter on this
-    /// host, sorted by `(host, name)`.
+    #[schemars(
+        description = "Container rows aggregated across every registered adapter on this host, sorted by `(host, name)`."
+    )]
     pub containers: Vec<Container>,
-    /// Per-adapter failure rows. An adapter that errors during `list()` does
-    /// not fail the whole tool — its kind + error message land here so the
-    /// caller sees the partial picture explicitly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Per-adapter failure rows. An adapter that errors during `list()` does not fail the whole tool — its kind + error message land here so the caller sees the partial picture explicitly."
+    )]
     pub adapter_errors: Vec<AdapterListError>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total containers across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total containers across all pages.")]
     pub total: Option<u64>,
-    /// Systems that could not be asked during an `--all-systems` fan-out, one
-    /// entry each. Recorded, never fatal: a fleet view missing one host is
-    /// still worth having, but only if it says which host is missing. An empty
-    /// list on a fan-out means every system answered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Systems that could not be asked during an `--all-systems` fan-out, one entry each. Recorded, never fatal: a fleet view missing one host is still worth having, but only if it says which host is missing. An empty list on a fan-out means every system answered."
+    )]
     pub system_errors: Vec<String>,
-    /// True when some system's answer was capped, so the fleet view is
-    /// incomplete.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "True when some system's answer was capped, so the fleet view is incomplete."
+    )]
     pub truncated: bool,
 }
 
-/// One adapter's `list()` failure, recorded alongside the successful rows
-/// from the other adapters so callers can render "docker is down, lxc has
-/// 12 containers" without losing either side.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One adapter's `list()` failure, recorded alongside the successful rows from the other adapters so callers can render \"docker is down, lxc has 12 containers\" without losing either side."
+)]
 pub struct AdapterListError {
-    /// Runtime name (matches [`RuntimeKind::as_str`]).
+    #[schemars(description = "Runtime name (matches [`RuntimeKind::as_str`]).")]
     pub runtime: String,
-    /// Human-readable error message — the `Display` form of [`AdapterError`].
+    #[schemars(
+        description = "Human-readable error message — the `Display` form of [`AdapterError`]."
+    )]
     pub message: String,
 }
 
-/// List containers across every registered adapter on this host. When the
-/// adapter registry is empty (no host bootstrap ran, no adapters wired in
-/// tests), [`adapters::builtin_adapters`] is consulted as a fallback so the
-/// tool is useful straight out of the box.
-///
-/// Sorted by `(host, name)`. Per-adapter failures land in
-/// [`ContainersListOutput::adapter_errors`]; a single bad adapter never
-/// aborts the call.
-#[derive::orca_tool(domain = "container", verb = "list", crate = ::macro_runtime)]
+#[derive::orca_tool(domain = "container", verb = "list", crate = ::macro_runtime, description = "List containers across every registered adapter on this host. When the adapter registry is empty (no host bootstrap ran, no adapters wired in tests), [`adapters::builtin_adapters`] is consulted as a fallback so the tool is useful straight out of the box.\n\nSorted by `(host, name)`. Per-adapter failures land in [`ContainersListOutput::adapter_errors`]; a single bad adapter never aborts the call.")]
 async fn containers_list(
     args: ContainersListArgs,
     ctx: &contract::ToolCtx,
@@ -587,33 +579,40 @@ async fn gather_within(
 
 // ── Tool: container.publish.audit ──────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ContainerPublishAuditArgs {
-    /// Max findings to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max findings to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
-/// How a flagged port is exposed.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "How a flagged port is exposed.")]
 pub enum PublishExposure {
-    /// Bound to `0.0.0.0` or `::`: every host interface.
+    #[schemars(description = "Bound to `0.0.0.0` or `::`: every host interface.")]
     Wildcard,
-    /// The runtime reported no bind address, so the exposure is unconfirmed.
+    #[schemars(
+        description = "The runtime reported no bind address, so the exposure is unconfirmed."
+    )]
     BindUnknown,
-    /// Bound to an address outside the host's autodetected set: a removed
-    /// interface, or one autodetect skips (container bridge, overlay).
+    #[schemars(
+        description = "Bound to an address outside the host's autodetected set: a removed interface, or one autodetect skips (container bridge, overlay)."
+    )]
     AddressUnknown,
 }
 
-/// One container port that is, or may be, published on every host interface.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One container port that is, or may be, published on every host interface."
+)]
 pub struct PublishFinding {
     pub exposure: PublishExposure,
     pub host: String,
@@ -630,26 +629,30 @@ pub struct PublishFinding {
 #[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainerPublishAuditOutput {
-    /// One page of findings, wildcard and unknown binds together.
+    #[schemars(description = "One page of findings, wildcard and unknown binds together.")]
     pub findings: Vec<PublishFinding>,
-    /// Opaque cursor for the next page of findings, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Opaque cursor for the next page of findings, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    /// Ports confirmed bound to every interface.
+    #[schemars(description = "Ports confirmed bound to every interface.")]
     pub wildcard_count: usize,
-    /// Ports whose bind address the runtime did not report.
+    #[schemars(description = "Ports whose bind address the runtime did not report.")]
     pub bind_unknown_count: usize,
-    /// Ports bound to an address outside the host's autodetected set.
+    #[schemars(description = "Ports bound to an address outside the host's autodetected set.")]
     pub address_unknown_count: usize,
-    /// Containers inspected across every system that answered.
+    #[schemars(description = "Containers inspected across every system that answered.")]
     pub containers_checked: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapter_errors: Vec<AdapterListError>,
-    /// Systems that could not be asked; their ports are unaudited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "Systems that could not be asked; their ports are unaudited.")]
     pub system_errors: Vec<String>,
-    /// True when some system's answer was capped, so ports went unaudited.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "True when some system's answer was capped, so ports went unaudited."
+    )]
     pub truncated: bool,
 }
 
@@ -707,15 +710,12 @@ fn exposed_publishes(
         .collect()
 }
 
-/// Report every container port, on every system, published on all host
-/// interfaces (`0.0.0.0`, `::`), and separately every port whose bind address
-/// the runtime did not report. Read-only: it never
-/// rebinds anything.
 #[derive::orca_tool(
     domain = "container.publish",
     verb = "audit",
     role = "read",
-    crate = ::macro_runtime
+    crate = ::macro_runtime,
+    description = "Report every container port, on every system, published on all host interfaces (`0.0.0.0`, `::`), and separately every port whose bind address the runtime did not report. Read-only: it never rebinds anything.",
 )]
 async fn container_publish_audit(
     args: ContainerPublishAuditArgs,
@@ -844,44 +844,41 @@ fn adapter_for(runtime: Option<&str>) -> anyhow::Result<Arc<dyn RuntimeAdapter>>
     }
 }
 
-/// Which facet `container.detail` reports. `logs` (tail) is the first; more
-/// views fold in here as the enum grows.
-#[derive(
-    Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum,
-)]
+#[derive::orca_struct(args, crate = ::macro_runtime)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+#[orca(
+    description = "Which facet `container.detail` reports. `logs` (tail) is the first; more views fold in here as the enum grows."
+)]
 pub enum ContainerDetailView {
     #[default]
     Logs,
 }
 
-/// Arguments for `container.detail{view=logs}`.
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
+#[orca(description = "Arguments for `container.detail{view=logs}`.")]
 pub struct ContainerDetailArgs {
-    /// Which facet to report. Defaults to `logs`.
     #[arg(long, value_enum, default_value = "logs")]
     #[serde(default)]
+    #[orca(description = "Which facet to report. Defaults to `logs`.")]
     pub view: ContainerDetailView,
-    /// Container / CT id (docker id-or-name, lxc vmid).
     #[arg(long)]
+    #[orca(description = "Container / CT id (docker id-or-name, lxc vmid).")]
     pub id: String,
-    /// Which runtime owns the container. Optional when only one runtime is
-    /// present on the host.
     #[arg(long)]
+    #[orca(
+        description = "Which runtime owns the container. Optional when only one runtime is present on the host."
+    )]
     pub runtime: Option<String>,
-    /// Maximum number of recent log lines to return (default 200).
     #[arg(long)]
+    #[orca(description = "Maximum number of recent log lines to return (default 200).")]
     pub tail: Option<u32>,
-    /// The system this container lives on, by id or display name. Optional:
-    /// orca finds the owner itself when this is omitted. Pass it to skip the
-    /// search, or to disambiguate an id that exists on more than one system.
-    ///
-    /// Naming the system is addressing the container precisely, not choosing
-    /// where to run (#647).
     #[arg(long)]
+    #[orca(
+        description = "The system this container lives on, by id or display name. Optional: orca finds the owner itself when this is omitted. Pass it to skip the search, or to disambiguate an id that exists on more than one system.\n\nNaming the system is addressing the container precisely, not choosing where to run (#647)."
+    )]
     pub system: Option<String>,
-    /// Refused unless null, for the same reason as on `container.list`.
     #[serde(
         default,
         alias = "peer_id",
@@ -890,6 +887,7 @@ pub struct ContainerDetailArgs {
     )]
     #[schemars(skip)]
     #[arg(skip)]
+    #[orca(description = "Refused unless null, for the same reason as on `container.list`.")]
     pub peer_id: Option<()>,
     #[serde(default, deserialize_with = "refuse_peer", skip_serializing)]
     #[schemars(skip)]
@@ -911,15 +909,11 @@ pub struct ContainerDetailArgs {
 pub struct ContainersLogsOutput {
     pub id: String,
     pub runtime: String,
-    /// Combined stdout+stderr log body, newest-`tail` lines.
+    #[schemars(description = "Combined stdout+stderr log body, newest-`tail` lines.")]
     pub logs: String,
 }
 
-/// Detail for a container. `view=logs` tails the container's logs, routing to
-/// the owning runtime adapter (docker via the engine API, lxc via the CT's own
-/// journal over `pct exec`). `remote_ok` is the default, so this works across
-/// the mesh through `mesh/exec`.
-#[derive::orca_tool(domain = "container", verb = "detail", crate = ::macro_runtime)]
+#[derive::orca_tool(domain = "container", verb = "detail", crate = ::macro_runtime, description = "Detail for a container. `view=logs` tails the container's logs, routing to the owning runtime adapter (docker via the engine API, lxc via the CT's own journal over `pct exec`). `remote_ok` is the default, so this works across the mesh through `mesh/exec`.")]
 async fn container_detail(
     args: ContainerDetailArgs,
     ctx: &contract::ToolCtx,
@@ -1026,47 +1020,43 @@ async fn exec_detail_at(
     Ok(serde_json::from_value(value)?)
 }
 
-/// The `container.create` action. `exec` is the only one — it keeps the
-/// six-verb `create{action=…}` shape and the exec-specific deny-by-default
-/// gating unchanged (this tool is admin-gated and mesh-exec dispatchable exactly
-/// as `containers.exec` was; renaming the verb does not weaken either axis).
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args, crate = ::macro_runtime)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[orca(
+    description = "The `container.create` action. `exec` is the only one — it keeps the six-verb `create{action=…}` shape and the exec-specific deny-by-default gating unchanged (this tool is admin-gated and mesh-exec dispatchable exactly as `containers.exec` was; renaming the verb does not weaken either axis)."
+)]
 pub enum ContainerCreateAction {
-    /// Run a one-shot command inside a container/CT.
+    #[orca(description = "Run a one-shot command inside a container/CT.")]
     Exec,
 }
 
-/// Arguments for `container.create{action=exec}`.
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
+#[orca(description = "Arguments for `container.create{action=exec}`.")]
 pub struct ContainerCreateArgs {
-    /// Which create action to run. `exec` is currently the only one.
     #[arg(long, value_enum)]
+    #[orca(description = "Which create action to run. `exec` is currently the only one.")]
     pub action: Option<ContainerCreateAction>,
-    /// Container / CT id (docker id-or-name, lxc vmid).
     #[arg(long)]
+    #[orca(description = "Container / CT id (docker id-or-name, lxc vmid).")]
     pub id: String,
-    /// Command + args to run inside the container, e.g. `--cmd sh --cmd -c
-    /// --cmd "echo hi"`. The first element is the program.
     #[arg(long = "cmd")]
+    #[orca(
+        description = "Command + args to run inside the container, e.g. `--cmd sh --cmd -c --cmd \"echo hi\"`. The first element is the program."
+    )]
     pub cmd: Vec<String>,
-    /// Which runtime owns the container. Optional when only one runtime is
-    /// present on the host.
     #[arg(long)]
+    #[orca(
+        description = "Which runtime owns the container. Optional when only one runtime is present on the host."
+    )]
     pub runtime: Option<String>,
-    /// Optional data fed to the command's standard input.
     #[arg(long)]
+    #[orca(description = "Optional data fed to the command's standard input.")]
     pub stdin: Option<String>,
 }
 
-/// [MUTATES STATE] Run a one-shot command inside a container/CT and return its captured output
-/// (`action=exec`). Routes to the owning runtime adapter (`docker exec` /
-/// `pct exec`). The building block for operator shells and the migration
-/// engine's in-guest steps.
-#[derive::orca_tool(domain = "container", verb = "create", crate = ::macro_runtime)]
+#[derive::orca_tool(domain = "container", verb = "create", crate = ::macro_runtime, description = "[MUTATES STATE] Run a one-shot command inside a container/CT and return its captured output (`action=exec`). Routes to the owning runtime adapter (`docker exec` / `pct exec`). The building block for operator shells and the migration engine's in-guest steps.")]
 async fn container_create(
     args: ContainerCreateArgs,
     _ctx: &contract::ToolCtx,

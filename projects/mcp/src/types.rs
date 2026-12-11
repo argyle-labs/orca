@@ -113,8 +113,9 @@ pub struct SyncToolsOutput {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct ListToolMappingsArgs {
-    /// Filter by server name (omit for all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Filter by server name (omit for all).")]
+    #[arg(help = "Filter by server name (omit for all)")]
     pub name: Option<String>,
 }
 

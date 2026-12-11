@@ -33,14 +33,16 @@ use std::sync::Arc;
 
 // ── list ─────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServiceListArgs {
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -48,17 +50,19 @@ pub struct ServiceListArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ServiceListOutput {
     pub providers: Vec<ServiceProvider>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total providers across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total providers across all pages.")]
     pub total: Option<u64>,
 }
 
-/// Every service backend registered with this daemon, with the runtimes and
-/// lifecycle capabilities each advertises. Empty before any service plugin loads.
-#[orca_tool(domain = "service", verb = "list")]
+#[orca_tool(
+    domain = "service",
+    verb = "list",
+    description = "Every service backend registered with this daemon, with the runtimes and lifecycle capabilities each advertises. Empty before any service plugin loads."
+)]
 async fn service_list(
     args: ServiceListArgs,
     _ctx: &contract::ToolCtx,
@@ -83,36 +87,36 @@ async fn service_list(
 // repeated per call. Naming an unbuilt verb here as though it existed is how
 // `service.connect` ended up in shipped operator-facing error text (#615).
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default, Clone)]
+#[derive::orca_struct(args)]
+#[derive(Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EndpointArgs {
-    /// Service provider name, e.g. `audiobookshelf`.
     #[arg(long)]
+    #[orca(description = "Service provider name, e.g. `audiobookshelf`.")]
     pub service: String,
-    /// Instance name, unique within the provider.
     #[arg(long)]
+    #[orca(description = "Instance name, unique within the provider.")]
     pub instance: String,
-    /// Reachability routes, repeatable, each `kind:scheme://host[:port]` — e.g.
-    /// `lan_v4:http://10.0.0.5:8990`, `fqdn:https://sonarr.example.com`,
-    /// `tailscale_v4:http://100.64.0.5:8990`, `wireguard_v4:http://10.0.0.5:8990`.
-    /// `kind` is any label (nothing whitelists kinds); the `lan_v4` route's port
-    /// is the host bind for `workload_spec`, the rest are reach paths. Order is
-    /// priority (index 0 = primary).
     #[arg(long = "route")]
+    #[orca(
+        description = "Reachability routes, repeatable, each `kind:scheme://host[:port]` — e.g. `lan_v4:http://10.0.0.5:8990`, `fqdn:https://sonarr.example.com`, `tailscale_v4:http://100.64.0.5:8990`, `wireguard_v4:http://10.0.0.5:8990`. `kind` is any label (nothing whitelists kinds); the `lan_v4` route's port is the host bind for `workload_spec`, the rest are reach paths. Order is priority (index 0 = primary)."
+    )]
     pub routes: Vec<String>,
-    /// Deploy-target host the instance runs on.
     #[arg(long, default_value = "")]
+    #[orca(description = "Deploy-target host the instance runs on.")]
     pub host: String,
-    /// Runtime the instance runs as (`docker`/`podman`/`lxc`/`vm`). Drives the
-    /// backup path; absent = the backend's first declared runtime.
     #[arg(long)]
+    #[orca(
+        description = "Runtime the instance runs as (`docker`/`podman`/`lxc`/`vm`). Drives the backup path; absent = the backend's first declared runtime."
+    )]
     pub runtime: Option<String>,
-    /// Backup method override (`tar`/`pbs`/…). Absent = auto-select (a Proxmox
-    /// LXC/VM with PBS available routes to `pbs`, else `tar`).
     #[arg(long)]
+    #[orca(
+        description = "Backup method override (`tar`/`pbs`/…). Absent = auto-select (a Proxmox LXC/VM with PBS available routes to `pbs`, else `tar`)."
+    )]
     pub method: Option<String>,
-    /// API token / credential.
     #[arg(long, default_value = "")]
+    #[orca(description = "API token / credential.")]
     pub token: String,
 }
 
@@ -190,33 +194,34 @@ fn backend_for(name: &str) -> anyhow::Result<std::sync::Arc<dyn service::Service
 
 // ── create{action=deploy|backup} ─────────────────────────────────────
 
-/// The `service.create` action.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[orca(description = "The `service.create` action.")]
 pub enum ServiceCreateAction {
-    /// Build the backend's `WorkloadSpec` and place it on a deploy target.
+    #[orca(description = "Build the backend's `WorkloadSpec` and place it on a deploy target.")]
     Deploy,
-    /// Snapshot a service instance's config/data into a restorable artifact.
+    #[orca(description = "Snapshot a service instance's config/data into a restorable artifact.")]
     Backup,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServiceCreateArgs {
-    /// Which create action to run: `deploy` or `backup`.
     #[arg(long, value_enum)]
+    #[orca(description = "Which create action to run: `deploy` or `backup`.")]
     pub action: Option<ServiceCreateAction>,
     #[command(flatten)]
     pub endpoint: EndpointArgs,
-    /// `deploy`: UUID of the deploy target to launch on (see `deploy.list`).
-    /// Absent = the single target matching `--host` + `--runtime`.
     #[arg(long)]
+    #[orca(
+        description = "`deploy`: UUID of the deploy target to launch on (see `deploy.list`). Absent = the single target matching `--host` + `--runtime`."
+    )]
     pub target_id: Option<utils::id::Id>,
-    /// `deploy`: also publish every port on `127.0.0.1`, for same-host clients
-    /// such as a reverse proxy whose upstream is loopback.
     #[arg(long)]
+    #[orca(
+        description = "`deploy`: also publish every port on `127.0.0.1`, for same-host clients such as a reverse proxy whose upstream is loopback."
+    )]
     pub loopback_publish: bool,
 }
 
@@ -370,20 +375,20 @@ pub struct BackupOutput {
     pub artifact: BackupArtifact,
 }
 
-/// Untagged so each variant serializes as its bare payload.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(description = "Untagged so each variant serializes as its bare payload.")]
 pub enum ServiceCreateOutput {
     Deploy(DeployOutcome),
     Backup(BackupOutput),
 }
 
-/// [MUTATES STATE] Create a service artifact. `action=deploy` builds the backend's
-/// `WorkloadSpec` and places it on a matching deploy target — the service
-/// backend describes *what* to run; the deploy target runs it (composition, not
-/// duplication). `action=backup` snapshots a service instance's config/data,
-/// delegating to the backend's own backup engine (no duplicate logic here).
-#[orca_tool(domain = "service", verb = "create", tool_callable = true)]
+#[orca_tool(
+    domain = "service",
+    verb = "create",
+    tool_callable = true,
+    description = "[MUTATES STATE] Create a service artifact. `action=deploy` builds the backend's `WorkloadSpec` and places it on a matching deploy target — the service backend describes *what* to run; the deploy target runs it (composition, not duplication). `action=backup` snapshots a service instance's config/data, delegating to the backend's own backup engine (no duplicate logic here)."
+)]
 async fn service_create(
     args: ServiceCreateArgs,
     _ctx: &contract::ToolCtx,
@@ -462,7 +467,7 @@ async fn service_create(
 
 // ── deploy.list ──────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DeployListArgs {}
 
@@ -484,13 +489,13 @@ pub struct DeployListOutput {
     pub targets: Vec<DeployTargetRow>,
 }
 
-/// Every registered deploy target, addressed by its stable UUID.
 #[orca_tool(
     domain = "deploy",
     verb = "list",
     role = "read",
     tool_callable = true,
-    remote_admin = true
+    remote_admin = true,
+    description = "Every registered deploy target, addressed by its stable UUID."
 )]
 async fn deploy_list(
     _args: DeployListArgs,
@@ -514,33 +519,33 @@ async fn deploy_list(
 
 // ── update{action=configure|restore} ─────────────────────────────────
 
-/// The `service.update` action.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[orca(description = "The `service.update` action.")]
 pub enum ServiceUpdateAction {
-    /// Apply service-specific configuration to an instance idempotently.
+    #[orca(description = "Apply service-specific configuration to an instance idempotently.")]
     Configure,
-    /// Restore a service instance from a backup artifact path.
+    #[orca(description = "Restore a service instance from a backup artifact path.")]
     Restore,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServiceUpdateArgs {
-    /// Which update action to run: `configure` or `restore`.
     #[arg(long, value_enum)]
+    #[orca(description = "Which update action to run: `configure` or `restore`.")]
     pub action: Option<ServiceUpdateAction>,
     #[command(flatten)]
     pub endpoint: EndpointArgs,
-    /// `configure`: service-specific configuration payload (JSON the backend
-    /// interprets). Defaults to `{}`.
     #[arg(long, default_value = "{}")]
     #[serde(default)]
+    #[orca(
+        description = "`configure`: service-specific configuration payload (JSON the backend interprets). Defaults to `{}`."
+    )]
     pub config: String,
-    /// `restore`: path of the backup artifact to restore from.
     #[arg(long)]
+    #[orca(description = "`restore`: path of the backup artifact to restore from.")]
     pub from: Option<String>,
 }
 
@@ -550,10 +555,11 @@ pub struct OkOutput {
     pub ok: bool,
 }
 
-/// [MUTATES STATE] Update a running service instance. `action=configure` applies a
-/// service-specific config payload idempotently; `action=restore` restores the
-/// instance from a backup artifact path (`--from`).
-#[orca_tool(domain = "service", verb = "update")]
+#[orca_tool(
+    domain = "service",
+    verb = "update",
+    description = "[MUTATES STATE] Update a running service instance. `action=configure` applies a service-specific config payload idempotently; `action=restore` restores the instance from a backup artifact path (`--from`)."
+)]
 async fn service_update(
     args: ServiceUpdateArgs,
     _ctx: &contract::ToolCtx,
@@ -603,30 +609,34 @@ async fn service_update(
 
 // ── detail{view=status} ──────────────────────────────────────────────
 
-/// Which facet `service.detail` reports. `status` (health/diagnostics) is the
-/// first; more views fold in here as the enum grows.
-#[derive(
-    Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum,
-)]
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+#[orca(
+    description = "Which facet `service.detail` reports. `status` (health/diagnostics) is the first; more views fold in here as the enum grows."
+)]
 pub enum ServiceDetailView {
     #[default]
     Status,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServiceDetailArgs {
-    /// Which facet to report. Defaults to `status`.
     #[arg(long, value_enum, default_value = "status")]
     #[serde(default)]
+    #[orca(description = "Which facet to report. Defaults to `status`.")]
     pub view: ServiceDetailView,
     #[command(flatten)]
     pub endpoint: EndpointArgs,
 }
 
-/// Detail for a service instance. `view=status` returns health/diagnostics.
-#[orca_tool(domain = "service", verb = "detail", tool_callable = true)]
+#[orca_tool(
+    domain = "service",
+    verb = "detail",
+    tool_callable = true,
+    description = "Detail for a service instance. `view=status` returns health/diagnostics."
+)]
 async fn service_detail(
     args: ServiceDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -652,42 +662,44 @@ async fn service_detail(
 
 const HEALTH_PROBE_DEFAULT_MS: u64 = 1000;
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServiceHealthArgs {
-    /// Probe only this provider. Omit for the fleet-wide aggregate across every
-    /// registered backend.
     #[arg(long)]
+    #[orca(
+        description = "Probe only this provider. Omit for the fleet-wide aggregate across every registered backend."
+    )]
     pub service: Option<String>,
-    /// Instance name for a single-provider probe.
     #[arg(long, default_value = "")]
+    #[orca(description = "Instance name for a single-provider probe.")]
     pub instance: String,
-    /// Reachability routes for a single-provider probe, repeatable, each
-    /// `kind:scheme://host[:port]` (see `service.deploy --route`). Probed in
-    /// priority order until one answers.
     #[arg(long = "route")]
+    #[orca(
+        description = "Reachability routes for a single-provider probe, repeatable, each `kind:scheme://host[:port]` (see `service.deploy --route`). Probed in priority order until one answers."
+    )]
     pub routes: Vec<String>,
-    /// Deploy-target host the instance runs on, for a single-provider probe.
     #[arg(long, default_value = "")]
+    #[orca(description = "Deploy-target host the instance runs on, for a single-provider probe.")]
     pub host: String,
-    /// API token / credential for a single-provider probe.
     #[arg(long, default_value = "")]
+    #[orca(description = "API token / credential for a single-provider probe.")]
     pub token: String,
-    /// Per-backend probe timeout in milliseconds (clamped to [100, 5000];
-    /// default 1000). Bounds the aggregate so one slow backend can't stall it.
     #[arg(long)]
+    #[orca(
+        description = "Per-backend probe timeout in milliseconds (clamped to [100, 5000]; default 1000). Bounds the aggregate so one slow backend can't stall it."
+    )]
     pub timeout_ms: Option<u64>,
 }
 
-/// One backend's projected health in the fleet aggregate.
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "One backend's projected health in the fleet aggregate.")]
 pub struct ServiceHealthRow {
     pub provider: String,
-    /// Which registered instance this row reports on. `None` when the provider
-    /// has no registered instance — the row is then a statement about the
-    /// REGISTRY, not about the software's health (#615).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Which registered instance this row reports on. `None` when the provider has no registered instance — the row is then a statement about the REGISTRY, not about the software's health (#615)."
+    )]
     pub instance: Option<String>,
     pub health: contract::health::Health,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -697,12 +709,13 @@ pub struct ServiceHealthRow {
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceHealthOutput {
-    /// One row per probed backend, sorted by provider name.
     #[serde(default)]
+    #[schemars(description = "One row per probed backend, sorted by provider name.")]
     pub services: Vec<ServiceHealthRow>,
-    /// Per-backend probe failures (timeouts, transport errors). Recorded, not
-    /// fatal — a failing backend still appears in `services` as `unknown`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Per-backend probe failures (timeouts, transport errors). Recorded, not fatal — a failing backend still appears in `services` as `unknown`."
+    )]
     pub errors: Vec<String>,
 }
 
@@ -740,17 +753,12 @@ async fn probe(
     }
 }
 
-/// Fleet-wide service health. With no `--service`, probes every REGISTERED
-/// INSTANCE concurrently (each under a short timeout) and returns a typed row
-/// per instance, projected into the generic `contract::health::Health` enum. A
-/// provider with no registered instance reports `unknown` and says so — it is
-/// not probed, because there is no address to probe, and a provider nobody
-/// registered is not a provider that is down. Register one with
-/// `service.instance.create --route`. With `--service`, probes just that named
-/// provider using the endpoint given on the call. This is an explicit on-demand
-/// aggregate — not a cached poll, and never wired into
-/// `service.list`/`containers.list`/`system.list` hot reads.
-#[orca_tool(domain = "service", verb = "health", tool_callable = true)]
+#[orca_tool(
+    domain = "service",
+    verb = "health",
+    tool_callable = true,
+    description = "Fleet-wide service health. With no `--service`, probes every REGISTERED INSTANCE concurrently (each under a short timeout) and returns a typed row per instance, projected into the generic `contract::health::Health` enum. A provider with no registered instance reports `unknown` and says so — it is not probed, because there is no address to probe, and a provider nobody registered is not a provider that is down. Register one with `service.instance.create --route`. With `--service`, probes just that named provider using the endpoint given on the call. This is an explicit on-demand aggregate — not a cached poll, and never wired into `service.list`/`containers.list`/`system.list` hot reads."
+)]
 async fn service_health(
     args: ServiceHealthArgs,
     _ctx: &contract::ToolCtx,

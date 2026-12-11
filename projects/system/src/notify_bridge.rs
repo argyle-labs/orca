@@ -89,13 +89,13 @@ fn raise_input_for(f: &Finding) -> Option<RaiseInput> {
     })
 }
 
-/// Outcome of a bridge reconcile pass.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "Outcome of a bridge reconcile pass.")]
 pub struct BridgeReport {
-    /// Keys of notifications raised (created or reactivated) this pass.
+    #[schemars(description = "Keys of notifications raised (created or reactivated) this pass.")]
     pub raised: Vec<String>,
-    /// Keys auto-dismissed because their finding cleared.
+    #[schemars(description = "Keys auto-dismissed because their finding cleared.")]
     pub cleared: Vec<String>,
 }
 

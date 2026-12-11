@@ -22,57 +22,53 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// One reachable path to an addressable thing.
-///
-/// The URL is reconstructed at resolve time as `scheme://value[:port]` — the
-/// pieces are stored separately so there is no scalar URL to drift, and so a
-/// per-plugin scheme (a websocket `ws://`, a unix socket) is data, not
-/// hardcoded logic.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One reachable path to an addressable thing.\n\nThe URL is reconstructed at resolve time as `scheme://value[:port]` — the pieces are stored separately so there is no scalar URL to drift, and so a per-plugin scheme (a websocket `ws://`, a unix socket) is data, not hardcoded logic."
+)]
 pub struct Route {
-    /// Network-path label driving priority + operator intent:
-    /// `lan_v4` | `lan_v6` | `tailscale_v4` | `tailscale_v6` | `fqdn` | `unix`.
+    #[schemars(
+        description = "Network-path label driving priority + operator intent: `lan_v4` | `lan_v6` | `tailscale_v4` | `tailscale_v6` | `fqdn` | `unix`."
+    )]
     pub kind: String,
-    /// Transport scheme: `http` | `https` | `ws` | `wss` | `unix` | … .
-    /// `None` for mesh peers (dialed by `value:port`, no URL scheme).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Transport scheme: `http` | `https` | `ws` | `wss` | `unix` | … . `None` for mesh peers (dialed by `value:port`, no URL scheme)."
+    )]
     pub scheme: Option<String>,
-    /// The BARE host / IP (or filesystem path when `kind`/`scheme` = `unix`).
-    /// Never a full URL — no scheme, no port.
+    #[schemars(
+        description = "The BARE host / IP (or filesystem path when `kind`/`scheme` = `unix`). Never a full URL — no scheme, no port."
+    )]
     pub value: String,
-    /// Port, when applicable. `None` for schemeless mesh entries that carry the
-    /// port elsewhere, or for unix sockets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Port, when applicable. `None` for schemeless mesh entries that carry the port elsewhere, or for unix sockets."
+    )]
     pub port: Option<u16>,
-    /// Export / share path on the server, for a route that addresses a mount
-    /// source rather than an HTTP endpoint. An NFS `host:/export` source folds
-    /// to `value = host`, `path = "/export"`; an SMB `//server/share` to
-    /// `value = server`, `path = "/share"`. `None` for endpoint/mesh routes,
-    /// which have no export path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Export / share path on the server, for a route that addresses a mount source rather than an HTTP endpoint. An NFS `host:/export` source folds to `value = host`, `path = \"/export\"`; an SMB `//server/share` to `value = server`, `path = \"/share\"`. `None` for endpoint/mesh routes, which have no export path."
+    )]
     pub path: Option<String>,
-    /// When `false`, resolvers skip this entry without probing.
     #[serde(default = "default_true")]
+    #[schemars(description = "When `false`, resolvers skip this entry without probing.")]
     pub enabled: bool,
-    /// Desired-state intent: when `true`, orca should *realize* this route in the
-    /// world via the route-realization capability — fanning it out to every
-    /// registered realizer that handles its kind (an `fqdn` to Caddy + AdGuard +
-    /// Tailscale DNS; an ip/address to an OPNsense static route). A descriptive
-    /// route (a learned peer/topology address) leaves this `false` and is never
-    /// registered; only a route a consumer explicitly asks to register sets it.
     #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(
+        description = "Desired-state intent: when `true`, orca should *realize* this route in the world via the route-realization capability — fanning it out to every registered realizer that handles its kind (an `fqdn` to Caddy + AdGuard + Tailscale DNS; an ip/address to an OPNsense static route). A descriptive route (a learned peer/topology address) leaves this `false` and is never registered; only a route a consumer explicitly asks to register sets it."
+    )]
     pub register: bool,
 
     // ── mesh-only, defaulted so plugin endpoints ignore them ──────────────────
-    /// How this route was learned (`mdns`, `proxmox`, `autodetect`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "How this route was learned (`mdns`, `proxmox`, `autodetect`, …).")]
     pub source: Option<String>,
-    /// Human display label for the path, when the mesh has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Human display label for the path, when the mesh has one.")]
     pub kind_label: Option<String>,
-    /// Epoch-millis this route was last observed reachable, when tracked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Epoch-millis this route was last observed reachable, when tracked.")]
     pub last_seen_at: Option<i64>,
 }
 
@@ -161,23 +157,11 @@ impl Route {
     }
 }
 
-/// An ordered, priority-ranked set of reachability [`Route`]s for one
-/// addressable thing.
-///
-/// This is the first-class collection the "no scalar URL — one ordered
-/// `routes[]`" rule is built on: index 0 is the primary/base, the rest are
-/// alternates in descending priority, and a consumer walks them in order until
-/// one answers. The ordering-is-priority invariant, dedup, and the primary /
-/// enabled accessors live HERE (as methods) instead of being re-implemented at
-/// every call site over a bare `Vec<Route>`.
-///
-/// `#[serde(transparent)]` so it is wire- and column-identical to the
-/// `Vec<Route>` it replaces (a bare JSON array) — no migration of stored rows.
-/// Deref to `[Route]` gives every slice method (`iter`, `first`, `is_empty`,
-/// `len`, `contains`) for free, and deref coercion lets a `&Routes` pass
-/// wherever a `&[Route]` is expected (e.g. the plugin-toolkit resolver).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(transparent)]
+#[schemars(
+    description = "An ordered, priority-ranked set of reachability [`Route`]s for one addressable thing.\n\nThis is the first-class collection the \"no scalar URL — one ordered `routes[]`\" rule is built on: index 0 is the primary/base, the rest are alternates in descending priority, and a consumer walks them in order until one answers. The ordering-is-priority invariant, dedup, and the primary / enabled accessors live HERE (as methods) instead of being re-implemented at every call site over a bare `Vec<Route>`.\n\n`#[serde(transparent)]` so it is wire- and column-identical to the `Vec<Route>` it replaces (a bare JSON array) — no migration of stored rows. Deref to `[Route]` gives every slice method (`iter`, `first`, `is_empty`, `len`, `contains`) for free, and deref coercion lets a `&Routes` pass wherever a `&[Route]` is expected (e.g. the plugin-toolkit resolver)."
+)]
 pub struct Routes(Vec<Route>);
 
 impl Routes {

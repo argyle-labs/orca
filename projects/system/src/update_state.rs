@@ -34,11 +34,11 @@ pub fn clear_version_pin() -> Result<()> {
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
-    /// Released tags with no pre-release suffix (e.g. `v0.0.4`).
+    #[schemars(description = "Released tags with no pre-release suffix (e.g. `v0.0.4`).")]
     Stable,
-    /// Stable + prerelease tags. The prerelease tag scheme stays `-rc.N`
-    /// (cosmetic: the *channel* is named "beta", the *tags* are unchanged),
-    /// so this accepts both `-rc.` and `-beta.` suffixes.
+    #[schemars(
+        description = "Stable + prerelease tags. The prerelease tag scheme stays `-rc.N` (cosmetic: the *channel* is named \"beta\", the *tags* are unchanged), so this accepts both `-rc.` and `-beta.` suffixes."
+    )]
     Beta,
 }
 

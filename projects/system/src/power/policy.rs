@@ -12,29 +12,33 @@ use crate::policy_scope::{
 
 pub const CONFIG_NOUN: &str = "system.power";
 
-#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PowerConfig {
-    /// Suspend this system once its user and orca have both been idle this
-    /// long. Absent inherits the broader scope; 0 never sleeps. Default: never.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Suspend this system once its user and orca have both been idle this long. Absent inherits the broader scope; 0 never sleeps. Default: never."
+    )]
     pub sleep_after_idle_secs: Option<u64>,
-    /// Work another member may wake this system for while it sleeps, e.g.
-    /// `model`. Absent inherits the broader scope; empty wakes for nothing.
-    /// Default: nothing.
     #[arg(long, value_delimiter = ',')]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Work another member may wake this system for while it sleeps, e.g. `model`. Absent inherits the broader scope; empty wakes for nothing. Default: nothing."
+    )]
     pub wake_for: Option<Vec<String>>,
-    /// How long this member waits for a system it woke to say it is awake.
-    /// Default: 90.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "How long this member waits for a system it woke to say it is awake. Default: 90."
+    )]
     pub wake_wait_secs: Option<u64>,
-    /// Ports this system serves models on. Other members send model requests
-    /// only to these. Absent inherits the broader scope. Default: none.
     #[arg(long, value_delimiter = ',')]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Ports this system serves models on. Other members send model requests only to these. Absent inherits the broader scope. Default: none."
+    )]
     pub model_ports: Option<Vec<u16>>,
 }
 
@@ -118,7 +122,7 @@ fn merge_layers(layers: &[(String, PowerConfig)]) -> PowerConfig {
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedPolicy {
     pub config: PowerConfig,
-    /// Scopes that contributed, broadest first.
+    #[schemars(description = "Scopes that contributed, broadest first.")]
     pub layers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
@@ -142,13 +146,14 @@ pub fn resolve() -> Result<ResolvedPolicy> {
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PowerConfigUpsertArgs {
-    /// `fleet`, `class:<name>` or `member:<id>`; the most specific scope wins.
-    /// Defaults to this member.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "`fleet`, `class:<name>` or `member:<id>`; the most specific scope wins. Defaults to this member."
+    )]
     pub scope: Option<String>,
     #[command(flatten)]
     #[serde(flatten)]
@@ -164,16 +169,12 @@ pub struct PowerConfigUpsertOutput {
     pub warning: Option<String>,
 }
 
-/// [MUTATES STATE] Replace the power policy at one scope. Setting
-/// `sleepAfterIdleSecs` is the opt-in to automatic sleep: once the person at
-/// the machine and orca's own work have both been idle that long, the system
-/// tells the mesh it is going and suspends. `wakeFor` lets other members wake
-/// it for the named work and is announced with every sleep.
 #[orca_tool(
     domain = "system.power.config",
     verb = "upsert",
     role = "admin",
-    execute_gated = true
+    execute_gated = true,
+    description = "[MUTATES STATE] Replace the power policy at one scope. Setting `sleepAfterIdleSecs` is the opt-in to automatic sleep: once the person at the machine and orca's own work have both been idle that long, the system tells the mesh it is going and suspends. `wakeFor` lets other members wake it for the named work and is announced with every sleep."
 )]
 async fn system_power_config_upsert(
     args: PowerConfigUpsertArgs,

@@ -125,28 +125,28 @@ pub enum ConsumerProbe {
     Stale,
 }
 
-/// Structured outcome of a consumer sweep: consumers are categorized so the
-/// caller can log and continue. Carries serde + schema derives so a backend can
-/// either fold it into the wire `RecoverOutcome`'s `Vec<String>` fields (smb) or
-/// nest it directly in its own serialized result type (nfs's `RecoverResult`).
-/// (`#[orca_struct]` cannot be used here — it expands to self-referential
-/// `plugin_toolkit::` paths that don't resolve inside the toolkit crate — so the
-/// derives are spelled out as the sibling `storage` types do.)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Structured outcome of a consumer sweep: consumers are categorized so the caller can log and continue. Carries serde + schema derives so a backend can either fold it into the wire `RecoverOutcome`'s `Vec<String>` fields (smb) or nest it directly in its own serialized result type (nfs's `RecoverResult`). (`#[orca_struct]` cannot be used here — it expands to self-referential `plugin_toolkit::` paths that don't resolve inside the toolkit crate — so the derives are spelled out as the sibling `storage` types do.)"
+)]
 pub struct ConsumerRecoverResult {
-    /// Containers whose bind ROOT probed healthy — nothing to do.
+    #[schemars(description = "Containers whose bind ROOT probed healthy — nothing to do.")]
     pub healthy: Vec<String>,
-    /// Containers that were ESTALE and were restarted back to health, plus
-    /// `started:<name>` entries for stopped guests auto-started by the gate.
+    #[schemars(
+        description = "Containers that were ESTALE and were restarted back to health, plus `started:<name>` entries for stopped guests auto-started by the gate."
+    )]
     pub recovered: Vec<String>,
-    /// Containers ESTALE but NOT restarted because the covering host mount was
-    /// itself stale (host-wide outage guard) — a restart would storm, not help.
+    #[schemars(
+        description = "Containers ESTALE but NOT restarted because the covering host mount was itself stale (host-wide outage guard) — a restart would storm, not help."
+    )]
     pub skipped_host_stale: Vec<String>,
-    /// Containers restarted but still ESTALE afterwards, or whose restart failed.
+    #[schemars(
+        description = "Containers restarted but still ESTALE afterwards, or whose restart failed."
+    )]
     pub still_stale: Vec<String>,
-    /// Non-fatal per-consumer errors (enumerate/probe/restart failures).
+    #[schemars(description = "Non-fatal per-consumer errors (enumerate/probe/restart failures).")]
     pub errors: Vec<String>,
-    /// `true` when no watched bind was found at all (fast path / no-op).
+    #[schemars(description = "`true` when no watched bind was found at all (fast path / no-op).")]
     pub no_consumers_found: bool,
 }
 

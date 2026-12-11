@@ -181,11 +181,11 @@ pub fn install_sink() {
 
 // ── action.list ──────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ActionListArgs {
-    /// `pending` (default) | `running` | `completed` | `dismissed` | `all`.
     #[arg(long)]
+    #[orca(description = "`pending` (default) | `running` | `completed` | `dismissed` | `all`.")]
     pub state: Option<String>,
 }
 
@@ -195,9 +195,12 @@ pub struct ActionListOutput {
     pub items: Vec<ActionItem>,
 }
 
-/// List operator action items: steps orca needs a person to carry out before
-/// it retries a blocked call. Pending items by default, newest first.
-#[orca_tool(domain = "action", verb = "list", role = "admin")]
+#[orca_tool(
+    domain = "action",
+    verb = "list",
+    role = "admin",
+    description = "List operator action items: steps orca needs a person to carry out before it retries a blocked call. Pending items by default, newest first."
+)]
 async fn action_list(
     args: ActionListArgs,
     _ctx: &contract::ToolCtx,
@@ -222,16 +225,19 @@ async fn action_list(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionCompleteArgs {
-    /// Id of the pending action item.
     #[arg(long)]
+    #[schemars(description = "Id of the pending action item.")]
+    #[arg(help = "Id of the pending action item")]
     pub id: utils::id::Id,
-    /// Plain values the item asks for, as `name=value`; repeatable.
     #[arg(long = "value")]
     #[serde(default)]
+    #[schemars(description = "Plain values the item asks for, as `name=value`; repeatable.")]
+    #[arg(help = "Plain values the item asks for, as `name=value`; repeatable")]
     pub values: Vec<String>,
-    /// Secret values the item asks for, as `name=value`; repeatable.
     #[arg(long = "secret-value")]
     #[serde(default)]
+    #[schemars(description = "Secret values the item asks for, as `name=value`; repeatable.")]
+    #[arg(help = "Secret values the item asks for, as `name=value`; repeatable")]
     pub secret_values: Vec<String>,
 }
 
@@ -239,8 +245,8 @@ pub struct ActionCompleteArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ActionCompleteOutput {
     pub item: ActionItem,
-    /// Output of the retried call, when the item retries one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Output of the retried call, when the item retries one.")]
     pub retried: Option<contract::JsonAny>,
 }
 
@@ -493,10 +499,12 @@ async fn run_completion(
     }
 }
 
-/// [MUTATES STATE] Mark an action item done: claim it, save the values it asks
-/// for, run its check, then retry the blocked call. The item returns to
-/// pending, with the failure recorded, when the check or the retry fails.
-#[orca_tool(domain = "action", verb = "complete", role = "admin")]
+#[orca_tool(
+    domain = "action",
+    verb = "complete",
+    role = "admin",
+    description = "[MUTATES STATE] Mark an action item done: claim it, save the values it asks for, run its check, then retry the blocked call. The item returns to pending, with the failure recorded, when the check or the retry fails."
+)]
 async fn action_complete(
     args: ActionCompleteArgs,
     ctx: &contract::ToolCtx,
@@ -586,9 +594,12 @@ pub struct ActionDismissOutput {
     pub dismissed: bool,
 }
 
-/// [MUTATES STATE] Drop a pending action item, or one stuck in running,
-/// without retrying its call.
-#[orca_tool(domain = "action", verb = "dismiss", role = "admin")]
+#[orca_tool(
+    domain = "action",
+    verb = "dismiss",
+    role = "admin",
+    description = "[MUTATES STATE] Drop a pending action item, or one stuck in running, without retrying its call."
+)]
 async fn action_dismiss(
     args: ActionDismissArgs,
     _ctx: &contract::ToolCtx,

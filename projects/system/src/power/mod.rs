@@ -118,8 +118,9 @@ pub async fn go_to_sleep(provider: &dyn PowerProvider) -> Result<Vec<AnnounceRes
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerWakeArgs {
-    /// The system to wake.
     #[arg(long)]
+    #[schemars(description = "The system to wake.")]
+    #[arg(help = "The system to wake")]
     pub id: crate::system_id::SystemId,
 }
 
@@ -131,14 +132,12 @@ pub struct PowerWakeOutput {
     pub sent: magic_packet::WakeSent,
 }
 
-/// [MUTATES STATE] Wake a sleeping system with a magic packet broadcast on this
-/// member's LAN, to the MACs that system recorded as armed when it last went
-/// to sleep. Run it on a member on the same LAN; `--peer` picks one.
 #[orca_tool(
     domain = "system.power",
     verb = "wake",
     role = "admin",
-    execute_gated = true
+    execute_gated = true,
+    description = "[MUTATES STATE] Wake a sleeping system with a magic packet broadcast on this member's LAN, to the MACs that system recorded as armed when it last went to sleep. Run it on a member on the same LAN; `--peer` picks one."
 )]
 async fn system_power_wake(
     args: PowerWakeArgs,
@@ -172,8 +171,9 @@ async fn system_power_wake(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerForgetAsleepArgs {
-    /// The system to stop treating as asleep.
     #[arg(long)]
+    #[schemars(description = "The system to stop treating as asleep.")]
+    #[arg(help = "The system to stop treating as asleep")]
     pub id: crate::system_id::SystemId,
 }
 
@@ -184,13 +184,12 @@ pub struct PowerForgetAsleepOutput {
     pub was_asleep: bool,
 }
 
-/// [MUTATES STATE] Stop treating a system as asleep on this member, so it is
-/// contacted again. For a member that went away without announcing it woke.
 #[orca_tool(
     domain = "system.power",
     verb = "forget_asleep",
     role = "admin",
-    execute_gated = true
+    execute_gated = true,
+    description = "[MUTATES STATE] Stop treating a system as asleep on this member, so it is contacted again. For a member that went away without announcing it woke."
 )]
 async fn system_power_forget_asleep(
     args: PowerForgetAsleepArgs,
@@ -202,12 +201,12 @@ async fn system_power_forget_asleep(
     Ok(PowerForgetAsleepOutput { id, was_asleep })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PowerArmArgs {
-    /// Only this interface. Default: every wired interface.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(description = "Only this interface. Default: every wired interface.")]
     pub iface: Option<String>,
 }
 
@@ -217,15 +216,12 @@ pub struct PowerArmOutput {
     pub interfaces: Vec<ArmReport>,
 }
 
-/// [MUTATES STATE] Arm wake-on-LAN for magic packets only on this system's
-/// wired interfaces, so no other traffic can wake it, and persist the mode
-/// through NetworkManager when it manages the link or a systemd `.link` file
-/// when it does not.
 #[orca_tool(
     domain = "system.power",
     verb = "arm",
     role = "admin",
-    execute_gated = true
+    execute_gated = true,
+    description = "[MUTATES STATE] Arm wake-on-LAN for magic packets only on this system's wired interfaces, so no other traffic can wake it, and persist the mode through NetworkManager when it manages the link or a systemd `.link` file when it does not."
 )]
 async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Result<PowerArmOutput> {
     let interfaces = required_provider()?.arm_wol(args.iface.as_deref()).await?;
@@ -233,7 +229,7 @@ async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Resul
     Ok(PowerArmOutput { interfaces })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PowerSleepArgs {}
 
@@ -243,13 +239,12 @@ pub struct PowerSleepOutput {
     pub announced_to: Vec<AnnounceResult>,
 }
 
-/// [MUTATES STATE] Tell every member this system is going to sleep, then
-/// suspend it. Members send it nothing until it wakes.
 #[orca_tool(
     domain = "system.power",
     verb = "sleep",
     role = "admin",
-    execute_gated = true
+    execute_gated = true,
+    description = "[MUTATES STATE] Tell every member this system is going to sleep, then suspend it. Members send it nothing until it wakes."
 )]
 async fn system_power_sleep(
     _args: PowerSleepArgs,
@@ -260,7 +255,7 @@ async fn system_power_sleep(
     Ok(PowerSleepOutput { announced_to })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PowerStatusArgs {}
 
@@ -279,15 +274,19 @@ pub struct AsleepSystem {
 pub struct PowerStatusOutput {
     pub id: String,
     pub supported: bool,
-    /// Wake-on-LAN mode of each wired interface.
+    #[schemars(description = "Wake-on-LAN mode of each wired interface.")]
     pub wol: Vec<NicWol>,
-    /// Members this one knows are asleep and sends nothing to.
+    #[schemars(description = "Members this one knows are asleep and sends nothing to.")]
     pub asleep_systems: Vec<AsleepSystem>,
     pub policy: policy::ResolvedPolicy,
 }
 
-/// This system's wake-on-LAN modes and the members it sees asleep.
-#[orca_tool(domain = "system.power", verb = "status", role = "read")]
+#[orca_tool(
+    domain = "system.power",
+    verb = "status",
+    role = "read",
+    description = "This system's wake-on-LAN modes and the members it sees asleep."
+)]
 async fn system_power_status(
     _args: PowerStatusArgs,
     _ctx: &contract::ToolCtx,

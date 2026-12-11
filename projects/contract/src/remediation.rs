@@ -15,32 +15,32 @@ use serde::{Deserialize, Serialize};
 use crate::OrcaError;
 use crate::json_any::JsonAny;
 
-/// One operator action.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "One operator action.")]
 pub struct ManualStep {
     pub title: String,
     pub detail: String,
-    /// A command to run, verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "A command to run, verbatim.")]
     pub command: Option<String>,
-    /// The file the step edits or inspects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The file the step edits or inspects.")]
     pub file: Option<String>,
-    /// How to confirm the step took effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "How to confirm the step took effect.")]
     pub verify: Option<String>,
-    /// Where `command` runs (e.g. "any Proxmox cluster node").
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Where `command` runs (e.g. \"any Proxmox cluster node\").")]
     pub host: Option<String>,
-    /// The account `command` runs as (e.g. "root").
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The account `command` runs as (e.g. \"root\").")]
     pub run_as: Option<String>,
 }
 
-/// The access the blocked call lacked.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[schemars(description = "The access the blocked call lacked.")]
 pub enum MissingAccess {
     Permission {
         principal: String,
@@ -49,21 +49,21 @@ pub enum MissingAccess {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<String>,
     },
-    /// A setting only the superuser may apply, whatever the grants.
+    #[schemars(description = "A setting only the superuser may apply, whatever the grants.")]
     RootOnly { setting: String, superuser: String },
 }
 
-/// Where a value passed back on completion is kept.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[schemars(description = "Where a value passed back on completion is kept.")]
 pub enum SaveTarget {
     Secret { name: String },
     Setting { key: String },
 }
 
-/// A value the operator passes back when the steps are done.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "A value the operator passes back when the steps are done.")]
 pub struct CompletionInput {
     pub name: String,
     pub label: String,
@@ -71,8 +71,8 @@ pub struct CompletionInput {
     pub secret: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_to: Option<SaveTarget>,
-    /// The retry argument this value fills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The retry argument this value fills.")]
     pub arg: Option<String>,
 }
 
@@ -82,10 +82,11 @@ pub struct FollowUpCall {
     pub args: JsonAny,
 }
 
-/// What finishes the action: values to pass back, a read that proves the steps
-/// took effect, and the call orca retries once they have.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "What finishes the action: values to pass back, a read that proves the steps took effect, and the call orca retries once they have."
+)]
 pub struct Completion {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<CompletionInput>,
@@ -95,15 +96,19 @@ pub struct Completion {
     pub retry: Option<FollowUpCall>,
 }
 
-/// Ordered operator steps that unblock a capability orca cannot apply itself.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Ordered operator steps that unblock a capability orca cannot apply itself."
+)]
 pub struct ManualSteps {
-    /// Why this is manual (e.g. "Unraid exposes no API for this setting").
+    #[schemars(
+        description = "Why this is manual (e.g. \"Unraid exposes no API for this setting\")."
+    )]
     pub reason: String,
     pub steps: Vec<ManualStep>,
-    /// What becomes possible once the steps are done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "What becomes possible once the steps are done.")]
     pub unblocks: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
@@ -111,8 +116,8 @@ pub struct ManualSteps {
     pub missing_access: Option<Box<MissingAccess>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<Box<Completion>>,
-    /// The pending action item orca keeps for these steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The pending action item orca keeps for these steps.")]
     pub action_id: Option<String>,
 }
 
@@ -196,11 +201,11 @@ impl ManualSteps {
     }
 }
 
-/// The way out of a blocked state.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[schemars(description = "The way out of a blocked state.")]
 pub enum Remediation {
-    /// A granted or declared op orca can run: invoke `tool` with `args`.
+    #[schemars(description = "A granted or declared op orca can run: invoke `tool` with `args`.")]
     Automatic {
         tool: String,
         args: JsonAny,
@@ -292,7 +297,7 @@ pub const ACTION_REQUIRED_FIELD: &str = "actionRequired";
 #[serde(rename_all = "camelCase")]
 pub enum ActionState {
     Pending,
-    /// Claimed by one `action.complete` while its check and retry run.
+    #[schemars(description = "Claimed by one `action.complete` while its check and retry run.")]
     Running,
     Completed,
     Dismissed,
@@ -319,21 +324,21 @@ impl ActionState {
     }
 }
 
-/// A persisted [`ManualSteps`] the operator still has to carry out.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "A persisted [`ManualSteps`] the operator still has to carry out.")]
 pub struct ActionItem {
     pub id: String,
-    /// Same blocked call, same steps: the item is raised once.
+    #[schemars(description = "Same blocked call, same steps: the item is raised once.")]
     pub dedup_key: String,
-    /// The tool whose call was blocked.
+    #[schemars(description = "The tool whose call was blocked.")]
     pub tool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     pub detail: String,
     pub steps: ManualSteps,
-    /// Who made the blocked call; the retry runs only within their role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Who made the blocked call; the retry runs only within their role.")]
     pub principal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
@@ -344,14 +349,17 @@ pub struct ActionItem {
     pub updated_at: i64,
 }
 
-/// Success-path answer for a status/availability query whose capability is
-/// unavailable. A failing call uses [`OrcaError::blocked`] instead.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Success-path answer for a status/availability query whose capability is unavailable. A failing call uses [`OrcaError::blocked`] instead."
+)]
 pub struct Blocked {
-    /// Always `false`; a single field for callers to branch on.
+    #[schemars(description = "Always `false`; a single field for callers to branch on.")]
     pub available: bool,
-    /// Stable machine-readable reason (e.g. `"unraid.vm_service_disabled"`).
+    #[schemars(
+        description = "Stable machine-readable reason (e.g. `\"unraid.vm_service_disabled\"`)."
+    )]
     pub reason_code: String,
     pub detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

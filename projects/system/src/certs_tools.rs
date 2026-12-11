@@ -11,17 +11,16 @@
 //! cert status over the mesh (the handler runs on that host, reporting its own).
 
 use derive::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SystemCertsListArgs {}
 
-/// Mesh cert inventory + trust/secrets status for the host this runs on. Pure
-/// filesystem read of the PKI dir, plus the DB-backed `secure` flag layered
-/// on top.
-#[orca_tool(domain = "system.certs", verb = "list")]
+#[orca_tool(
+    domain = "system.certs",
+    verb = "list",
+    description = "Mesh cert inventory + trust/secrets status for the host this runs on. Pure filesystem read of the PKI dir, plus the DB-backed `secure` flag layered on top."
+)]
 async fn system_certs_list(
     _args: SystemCertsListArgs,
     ctx: &contract::ToolCtx,

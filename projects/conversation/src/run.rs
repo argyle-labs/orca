@@ -13,29 +13,32 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// The `agent.create` action. Only `run` today; the discriminant keeps the
-/// surface six-verb-uniform and leaves room for future create actions.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+#[orca(
+    description = "The `agent.create` action. Only `run` today; the discriminant keeps the surface six-verb-uniform and leaves room for future create actions."
+)]
 pub enum AgentCreateAction {
-    /// One-shot agent execution.
     #[default]
+    #[orca(description = "One-shot agent execution.")]
     Run,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct AgentRunArgs {
-    /// Which create action to run. Defaults to `run`.
     #[arg(long, value_enum, default_value = "run")]
     #[serde(default)]
+    #[schemars(description = "Which create action to run. Defaults to `run`.")]
+    #[arg(help = "Which create action to run. Defaults to `run`.")]
     pub action: AgentCreateAction,
-    /// Agent name (e.g. wolf, owl, fox, crow, raven, badger).
     #[arg(short, long, default_value = "wolf")]
     #[serde(default = "default_agent")]
+    #[schemars(description = "Agent name (e.g. wolf, owl, fox, crow, raven, badger).")]
+    #[arg(help = "Agent name (e.g. wolf, owl, fox, crow, raven, badger).")]
     pub agent: String,
-    /// Task or question to send to the agent.
+    #[schemars(description = "Task or question to send to the agent.")]
+    #[arg(help = "Task or question to send to the agent")]
     pub prompt: String,
 }
 
@@ -45,21 +48,21 @@ fn default_agent() -> String {
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AgentRunOutput {
-    /// Raw text returned by the local/server run, OR a JSON envelope
-    /// `{action:"delegate_to_claude_code", agent, agent_prompt, task}`
-    /// the caller must execute itself.
+    #[schemars(
+        description = "Raw text returned by the local/server run, OR a JSON envelope `{action:\"delegate_to_claude_code\", agent, agent_prompt, task}` the caller must execute itself."
+    )]
     pub output: String,
-    /// True when the output is a delegation envelope rather than completed text.
+    #[schemars(
+        description = "True when the output is a delegation envelope rather than completed text."
+    )]
     pub delegated: bool,
 }
 
-/// [MUTATES STATE] Delegate a task to an orca agent. The model used is resolved via the
-/// `model.*` registry — per-agent pin (`agent.<name>.model_id` setting)
-/// wins, otherwise the global `is_default` model row.
-/// Prefer deterministic tools (read_doc, search_docs, list_services, etc.)
-/// over this — only use when the task genuinely needs language model reasoning.
-/// `action=run` (the default and only action) executes the agent.
-#[orca_tool(domain = "agent", verb = "create")]
+#[orca_tool(
+    domain = "agent",
+    verb = "create",
+    description = "[MUTATES STATE] Delegate a task to an orca agent. The model used is resolved via the `model.*` registry — per-agent pin (`agent.<name>.model_id` setting) wins, otherwise the global `is_default` model row. Prefer deterministic tools (read_doc, search_docs, list_services, etc.) over this — only use when the task genuinely needs language model reasoning. `action=run` (the default and only action) executes the agent."
+)]
 async fn agent_run(args: AgentRunArgs, ctx: &ToolCtx) -> Result<AgentRunOutput> {
     let AgentCreateAction::Run = args.action;
     let config = &*ctx.config;

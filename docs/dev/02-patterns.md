@@ -53,7 +53,7 @@ Agent prompts use the same idea in [`projects/agents/src/embedded.rs`](../../pro
 
 **Where:** proc-macro crate [`projects/derive/`](../../projects/derive/), runtime crate [`projects/dispatch/`](../../projects/dispatch/)
 
-A tool is a single annotated function. You write `#[orca_tool(domain = "…", verb = "…")]` above an `async fn` that takes a typed args struct and a `&ToolCtx` and returns a typed `Result`. The macro (in [`projects/derive/src/lib.rs`](../../projects/derive/src/lib.rs)) emits an `inventory` entry at compile time; the runtime (in [`projects/dispatch/`](../../projects/dispatch/)) walks that inventory once at startup and projects **every** surface from it:
+A tool is a single annotated function. You write `#[orca_tool(domain = "…", verb = "…", description = "…")]` above an `async fn` that takes a typed args struct and a `&ToolCtx` and returns a typed `Result`. The macro (in [`projects/derive/src/lib.rs`](../../projects/derive/src/lib.rs)) emits an `inventory` entry at compile time; the runtime (in [`projects/dispatch/`](../../projects/dispatch/)) walks that inventory once at startup and projects **every** surface from it:
 
 - **MCP** — `mcp_definitions()` builds `tools/list`; `dispatch()` / `dispatch_text()` serve `tools/call`.
 - **HTTP** — `axum_router(ctx)` mounts one POST route per tool.

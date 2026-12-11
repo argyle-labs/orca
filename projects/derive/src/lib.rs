@@ -9,15 +9,8 @@
 //! Annotate an async function with the standard tool signature and the macro
 //! emits the four-surface scaffolding inline next to the body:
 //!
-//! ```text
-//! #[orca_tool(domain = "host", verb = "info")]
-//! /// Doc comment becomes OrcaToolDef::DESCRIPTION.
-//! async fn host_info(args: EmptyArgs, ctx: &ToolCtx) -> Result<HostInfoOutput> { /* … */ }
-//! ```
-//!
 //! Emits (in the same crate as the function):
 //!   - `pub struct HostInfo;` (ZST keyed off the camelcased fn name)
-//!   - `impl OrcaToolDef for HostInfo` — NAME = fn ident, DESCRIPTION = doc.
 //!   - `#[async_trait] impl OrcaTool for HostInfo` — thunk that calls the
 //!     annotated fn.
 //!   - `impl OrcaOp for HostInfo` (always — every annotated tool participates
@@ -43,14 +36,14 @@ use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 #[cfg(not(test))]
 use syn::parse_macro_input;
+#[cfg(not(test))]
+use syn::{Data, DeriveInput, Fields};
 use syn::{
-    Attribute, Expr, ExprLit, FnArg, Ident, ItemFn, Lit, LitStr, Meta, MetaNameValue, Pat, PatType,
-    ReturnType, Token, Type,
+    Expr, ExprLit, FnArg, Ident, ItemFn, Lit, LitStr, MetaNameValue, Pat, PatType, ReturnType,
+    Token, Type,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
 };
-#[cfg(not(test))]
-use syn::{Data, DeriveInput, Fields};
 
 #[cfg(not(test))]
 mod endpoint_resource;
@@ -286,11 +279,8 @@ struct ToolAttr {
     /// verb shape (read = low, else medium); `high` is only ever explicit.
     risk: Option<&'static str>,
     /// Short human-friendly title shown in the API reference left nav
-    /// (Scalar `summary` field). Doc comment is reserved for the full
-    /// markdown description body. Set via `#[orca_tool(..., title = "...")]`;
-    /// when absent, the canonical tool name (`<domain>.<verb>`) is used.
     title: Option<LitStr>,
-    description: Option<LitStr>,
+    description: LitStr,
     /// Crate path the macro emits against. Defaults to `::plugin_toolkit`
     /// (plugin-author surface). Domain crates that live underneath
     /// `plugin-toolkit` (and therefore can't depend on it without a Cargo
@@ -575,7 +565,17 @@ impl Parse for ToolAttr {
                     title = Some(lit_str(&nv.value)?);
                 }
                 "description" => {
-                    description = Some(lit_str(&nv.value)?);
+                    if description.is_some() {
+                        return Err(syn::Error::new_spanned(&nv.path, "duplicate `description`"));
+                    }
+                    let d = lit_str(&nv.value)?;
+                    if d.value().trim().is_empty() {
+                        return Err(syn::Error::new_spanned(
+                            &nv.value,
+                            "`description` must not be empty",
+                        ));
+                    }
+                    description = Some(d);
                 }
                 "crate" => {
                     crate_path = Some(parse_path(&nv.value)?);
@@ -629,7 +629,9 @@ impl Parse for ToolAttr {
             id,
             risk,
             title,
-            description,
+            description: description.ok_or_else(|| {
+                syn::Error::new(Span::call_site(), "missing `description = \"…\"`")
+            })?,
             crate_path: crate_path.unwrap_or_else(|| syn::parse_quote!(::plugin_toolkit)),
         })
     }
@@ -772,7 +774,7 @@ struct ReplicateAttr {
 }
 
 #[cfg(not(test))]
-fn parse_replicate_attr(attrs: &[Attribute]) -> syn::Result<ReplicateAttr> {
+fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> {
     let attr = attrs
         .iter()
         .find(|a| a.path().is_ident("replicate"))
@@ -1217,6 +1219,12 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
             "`#[orca_tool]` requires `async fn`",
         ));
     }
+    if let Some(doc) = item.attrs.iter().find(|a| is_doc_comment(a)) {
+        return Err(syn::Error::new_spanned(
+            doc,
+            "doc comments are not descriptions; use `#[orca_tool(..., description = \"...\")]`",
+        ));
+    }
     let fn_ident = item.sig.ident.clone();
     let fn_name_str = fn_ident.to_string();
     let zst_ident = Ident::new(&snake_to_pascal(&fn_name_str), fn_ident.span());
@@ -1248,12 +1256,7 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
         )
     })?;
 
-    let description = attr
-        .description
-        .as_ref()
-        .map(LitStr::value)
-        .or_else(|| collect_doc(&item.attrs))
-        .unwrap_or_else(|| fn_name_str.clone());
+    let description = &attr.description;
 
     // Explicit `title = "..."` from the macro attr. Emitted as
     // `Option<&'static str>` so the OpenAPI renderer can fall back to the
@@ -1476,8 +1479,6 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
         quote! {}
     };
 
-    // Doc string keeps the original — we just relocate the description into
-    // the const.
     let inner_fn = item;
 
     // CLI behaviour: default emits register_op! unconditionally; `manual`/
@@ -1614,26 +1615,8 @@ fn extract_ok_ty(ret: &ReturnType) -> Option<Type> {
     })
 }
 
-fn collect_doc(attrs: &[Attribute]) -> Option<String> {
-    let mut out = String::new();
-    for a in attrs {
-        if !a.path().is_ident("doc") {
-            continue;
-        }
-        if let Meta::NameValue(MetaNameValue {
-            value: Expr::Lit(ExprLit {
-                lit: Lit::Str(s), ..
-            }),
-            ..
-        }) = &a.meta
-        {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str(s.value().trim());
-        }
-    }
-    if out.is_empty() { None } else { Some(out) }
+pub(crate) fn is_doc_comment(attr: &syn::Attribute) -> bool {
+    attr.path().is_ident("doc") && matches!(attr.meta, syn::Meta::NameValue(_))
 }
 
 fn snake_to_pascal(s: &str) -> String {
@@ -1663,7 +1646,9 @@ mod tests {
     const GOOD_ID: &str = "019a5c1e-7b3a-7c4d-8e2f-0123456789ab";
 
     fn parse_id_attr(extra: &str) -> syn::Result<ToolAttr> {
-        syn::parse_str(&format!("domain = \"d\", verb = \"list\"{extra}"))
+        syn::parse_str(&format!(
+            "domain = \"d\", verb = \"list\", description = \"d\"{extra}"
+        ))
     }
 
     #[test]
@@ -1792,50 +1777,11 @@ mod tests {
         assert_eq!(snake_to_pascal("_foo_"), "Foo");
     }
 
-    // ── collect_doc ───────────────────────────────────────────────────────────
-
     #[test]
     fn tool_attr_description_is_a_string_literal() {
         let attr = parse_attr(quote!(domain = "x", verb = "y", description = "Does y.")).unwrap();
-        assert_eq!(
-            attr.description.map(|d| d.value()).as_deref(),
-            Some("Does y.")
-        );
+        assert_eq!(attr.description.value(), "Does y.");
         assert!(parse_attr(quote!(domain = "x", verb = "y", description = 3)).is_err());
-    }
-
-    #[test]
-    fn collect_doc_returns_none_for_no_doc_attrs() {
-        let attrs: Vec<Attribute> = vec![parse_quote!(#[derive(Debug)])];
-        assert!(collect_doc(&attrs).is_none());
-    }
-
-    #[test]
-    fn collect_doc_collects_single_doc_line() {
-        let attrs: Vec<Attribute> = vec![parse_quote!(#[doc = "hello"])];
-        assert_eq!(collect_doc(&attrs).as_deref(), Some("hello"));
-    }
-
-    #[test]
-    fn collect_doc_concatenates_multiple_lines_with_space() {
-        let attrs: Vec<Attribute> = vec![
-            parse_quote!(#[doc = "first line"]),
-            parse_quote!(#[doc = "second line"]),
-        ];
-        assert_eq!(
-            collect_doc(&attrs).as_deref(),
-            Some("first line second line")
-        );
-    }
-
-    #[test]
-    fn collect_doc_ignores_non_doc_attrs() {
-        let attrs: Vec<Attribute> = vec![
-            parse_quote!(#[derive(Debug)]),
-            parse_quote!(#[doc = "kept"]),
-            parse_quote!(#[allow(dead_code)]),
-        ];
-        assert_eq!(collect_doc(&attrs).as_deref(), Some("kept"));
     }
 
     // ── extract_ok_ty ─────────────────────────────────────────────────────────
@@ -1901,7 +1847,7 @@ mod tests {
 
     #[test]
     fn tool_attr_parses_minimum_required_fields() {
-        let attr = parse_attr(quote!(domain = "host", verb = "info")).unwrap();
+        let attr = parse_attr(quote!(description = "d", domain = "host", verb = "info")).unwrap();
         assert_eq!(attr.domain.value(), "host");
         assert_eq!(attr.verb.value(), "info");
         // remote_ok defaults to true (2026-05-28).
@@ -1912,19 +1858,32 @@ mod tests {
 
     #[test]
     fn tool_attr_local_only_flips_remote_ok_off() {
-        let attr = parse_attr(quote!(domain = "x", verb = "y", local_only = true)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "x",
+            verb = "y",
+            local_only = true
+        ))
+        .unwrap();
         assert!(!attr.remote_ok);
     }
 
     #[test]
     fn tool_attr_local_only_false_is_noop() {
-        let attr = parse_attr(quote!(domain = "x", verb = "y", local_only = false)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "x",
+            verb = "y",
+            local_only = false
+        ))
+        .unwrap();
         assert!(attr.remote_ok);
     }
 
     #[test]
     fn tool_attr_parses_all_optional_fields() {
         let attr = parse_attr(quote!(
+            description = "d",
             domain = "x",
             verb = "y",
             remote_ok = true,
@@ -1939,21 +1898,33 @@ mod tests {
 
     #[test]
     fn tool_attr_accepts_cli_as_string_literal() {
-        let attr = parse_attr(quote!(domain = "x", verb = "y", cli = "skip")).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "x",
+            verb = "y",
+            cli = "skip"
+        ))
+        .unwrap();
         assert_eq!(attr.cli_mode.unwrap().to_string(), "skip");
     }
 
     #[test]
     fn tool_attr_rejects_non_bool_remote_ok() {
-        let err = parse_attr(quote!(domain = "x", verb = "y", remote_ok = "true"))
-            .err()
-            .expect("expected parse error");
+        let err = parse_attr(quote!(
+            description = "d",
+            domain = "x",
+            verb = "y",
+            remote_ok = "true"
+        ))
+        .err()
+        .expect("expected parse error");
         assert!(err.to_string().contains("remote_ok"));
     }
 
     #[test]
     fn tool_attr_accepts_super_admin_role() {
         let attr = parse_attr(quote!(
+            description = "d",
             domain = "x",
             verb = "y",
             role = "super-admin",
@@ -1961,31 +1932,46 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(attr.role.unwrap().value(), "super-admin");
-        let err = parse_attr(quote!(domain = "x", verb = "y", role = "super-admin"))
-            .err()
-            .expect("remote super-admin");
+        let err = parse_attr(quote!(
+            description = "d",
+            domain = "x",
+            verb = "y",
+            role = "super-admin"
+        ))
+        .err()
+        .expect("remote super-admin");
         assert!(err.to_string().contains("local_only"), "{err}");
     }
 
     #[test]
     fn tool_attr_rejects_invalid_role_value() {
-        let err = parse_attr(quote!(domain = "x", verb = "y", role = "wizard"))
-            .err()
-            .expect("expected parse error");
+        let err = parse_attr(quote!(
+            description = "d",
+            domain = "x",
+            verb = "y",
+            role = "wizard"
+        ))
+        .err()
+        .expect("expected parse error");
         assert!(err.to_string().contains("role must be"));
     }
 
     #[test]
     fn tool_attr_rejects_unknown_key() {
-        let err = parse_attr(quote!(domain = "x", verb = "y", banana = "split"))
-            .err()
-            .expect("expected parse error");
+        let err = parse_attr(quote!(
+            description = "d",
+            domain = "x",
+            verb = "y",
+            banana = "split"
+        ))
+        .err()
+        .expect("expected parse error");
         assert!(err.to_string().contains("unknown key"));
     }
 
     #[test]
     fn tool_attr_rejects_missing_domain() {
-        let err = parse_attr(quote!(verb = "y"))
+        let err = parse_attr(quote!(description = "d", verb = "y"))
             .err()
             .expect("expected parse error");
         assert!(err.to_string().contains("missing `domain"));
@@ -1993,7 +1979,7 @@ mod tests {
 
     #[test]
     fn tool_attr_rejects_missing_verb() {
-        let err = parse_attr(quote!(domain = "x"))
+        let err = parse_attr(quote!(description = "d", domain = "x"))
             .err()
             .expect("expected parse error");
         assert!(err.to_string().contains("missing `verb"));
@@ -2004,7 +1990,7 @@ mod tests {
         // An empty domain used to compose a bare top-level tool name, minting a
         // phantom top-level endpoint and OpenAPI tag for one operation.
         for empty in ["", " ", "\t"] {
-            let err = parse_attr(quote!(domain = #empty, verb = "update"))
+            let err = parse_attr(quote!(description = "d", domain = #empty, verb = "update"))
                 .err()
                 .unwrap_or_else(|| panic!("expected empty domain {empty:?} to be rejected"));
             let msg = err.to_string();
@@ -2021,7 +2007,7 @@ mod tests {
 
     #[test]
     fn tool_attr_defaults_crate_path_to_plugin_toolkit() {
-        let attr = parse_attr(quote!(domain = "x", verb = "y")).unwrap();
+        let attr = parse_attr(quote!(description = "d", domain = "x", verb = "y")).unwrap();
         let crate_path = &attr.crate_path;
         let rendered = quote!(#crate_path).to_string();
         assert!(
@@ -2032,7 +2018,13 @@ mod tests {
 
     #[test]
     fn tool_attr_parses_crate_path_override() {
-        let attr = parse_attr(quote!(domain = "x", verb = "y", crate = ::macro_runtime)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "x",
+            verb = "y",
+            crate = ::macro_runtime
+        ))
+        .unwrap();
         let crate_path = &attr.crate_path;
         let rendered = quote!(#crate_path).to_string();
         assert!(
@@ -2044,9 +2036,14 @@ mod tests {
     #[test]
     fn tool_attr_rejects_non_ident_cli_mode_expr() {
         // `cli = 42` — not an ident, not a string.
-        let err = parse_attr(quote!(domain = "x", verb = "y", cli = 42))
-            .err()
-            .expect("expected parse error");
+        let err = parse_attr(quote!(
+            description = "d",
+            domain = "x",
+            verb = "y",
+            cli = 42
+        ))
+        .err()
+        .expect("expected parse error");
         assert!(err.to_string().contains("expected ident"));
     }
 
@@ -2054,8 +2051,6 @@ mod tests {
 
     fn ok_fn() -> ItemFn {
         parse_quote! {
-            /// Doc line one.
-            /// Doc line two.
             async fn host_info(args: HostInfoArgs, ctx: &ToolCtx) -> anyhow::Result<HostInfoOutput> {
                 let _ = args;
                 let _ = ctx;
@@ -2065,7 +2060,7 @@ mod tests {
     }
 
     fn attr_ok() -> ToolAttr {
-        parse_attr(quote!(domain = "host", verb = "info")).unwrap()
+        parse_attr(quote!(description = "d", domain = "host", verb = "info")).unwrap()
     }
 
     #[test]
@@ -2074,13 +2069,21 @@ mod tests {
         assert!(out.contains("pub struct HostInfo"), "got: {out}");
         assert!(out.contains("OrcaToolDef"), "got: {out}");
         assert!(out.contains("\"host.info\""), "got: {out}");
-        // Doc lines collapsed with space separator.
-        assert!(out.contains("Doc line one. Doc line two."), "got: {out}");
+        assert!(
+            out.contains("const DESCRIPTION : & 'static str = \"d\""),
+            "got: {out}"
+        );
     }
 
     #[test]
     fn expand_with_remote_ok_emits_const_remote_ok_true() {
-        let attr = parse_attr(quote!(domain = "h", verb = "v", remote_ok = true)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "h",
+            verb = "v",
+            remote_ok = true
+        ))
+        .unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(out.contains("REMOTE_OK : bool = true"), "got: {out}");
     }
@@ -2089,14 +2092,26 @@ mod tests {
     fn dry_run_aware_defaults_off_and_is_settable() {
         let out = expand(attr_ok(), ok_fn()).unwrap().to_string();
         assert!(out.contains("DRY_RUN_AWARE : bool = false"), "got: {out}");
-        let attr = parse_attr(quote!(domain = "h", verb = "v", dry_run_aware = true)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "h",
+            verb = "v",
+            dry_run_aware = true
+        ))
+        .unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(out.contains("DRY_RUN_AWARE : bool = true"), "got: {out}");
     }
 
     #[test]
     fn expand_with_role_emits_required_role_override() {
-        let attr = parse_attr(quote!(domain = "h", verb = "v", role = "admin")).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "h",
+            verb = "v",
+            role = "admin"
+        ))
+        .unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(
             out.contains("REQUIRED_ROLE : & 'static str = \"admin\""),
@@ -2109,7 +2124,7 @@ mod tests {
         // A write-shaped verb defaults to "admin". (`info` used to be the
         // example here and derived "admin" only because the read-shaped set was
         // `list|detail|search`; reading info changes nothing — #636.)
-        let attr = parse_attr(quote!(domain = "h", verb = "create")).unwrap();
+        let attr = parse_attr(quote!(description = "d", domain = "h", verb = "create")).unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(
             out.contains("REQUIRED_ROLE : & 'static str = \"admin\""),
@@ -2122,7 +2137,7 @@ mod tests {
     // `can_mutate` callers, so it is opt-in only.
     #[test]
     fn a_write_shaped_verb_is_gated_and_admin_but_not_a_data_mutation() {
-        let attr = parse_attr(quote!(domain = "h", verb = "delete")).unwrap();
+        let attr = parse_attr(quote!(description = "d", domain = "h", verb = "delete")).unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(out.contains("EXECUTE_GATED : bool = true"), "got: {out}");
         assert!(out.contains("DATA_MUTATION : bool = false"), "got: {out}");
@@ -2135,6 +2150,7 @@ mod tests {
     #[test]
     fn reaches_is_emitted_into_the_tool_def() {
         let attr = parse_attr(quote!(
+            description = "d",
             domain = "h",
             verb = "list",
             reaches = ["h.vm_list", "h.vm_get"]
@@ -2149,7 +2165,7 @@ mod tests {
 
     #[test]
     fn reaches_defaults_to_empty() {
-        let attr = parse_attr(quote!(domain = "h", verb = "list")).unwrap();
+        let attr = parse_attr(quote!(description = "d", domain = "h", verb = "list")).unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(
             out.contains("REACHES : & 'static [& 'static str] = & []"),
@@ -2172,6 +2188,7 @@ mod tests {
     #[test]
     fn tool_calls_is_emitted_into_the_tool_def() {
         let attr = parse_attr(quote!(
+            description = "d",
             domain = "h",
             verb = "list",
             tool_calls = ["service.create", "docker.*"]
@@ -2189,39 +2206,67 @@ mod tests {
     #[test]
     fn tool_callable_defaults_off_and_is_emitted_when_set() {
         let off = expand(
-            parse_attr(quote!(domain = "h", verb = "list")).unwrap(),
+            parse_attr(quote!(description = "d", domain = "h", verb = "list")).unwrap(),
             ok_fn(),
         )
         .unwrap()
         .to_string();
         assert!(off.contains("TOOL_CALLABLE : bool = false"), "got: {off}");
         let on = expand(
-            parse_attr(quote!(domain = "h", verb = "list", tool_callable = true)).unwrap(),
+            parse_attr(quote!(
+                description = "d",
+                domain = "h",
+                verb = "list",
+                tool_callable = true
+            ))
+            .unwrap(),
             ok_fn(),
         )
         .unwrap()
         .to_string();
         assert!(on.contains("TOOL_CALLABLE : bool = true"), "got: {on}");
-        assert!(parse_attr(quote!(domain = "h", verb = "list", tool_callable = "yes")).is_err());
+        assert!(
+            parse_attr(quote!(
+                description = "d",
+                domain = "h",
+                verb = "list",
+                tool_callable = "yes"
+            ))
+            .is_err()
+        );
     }
 
     #[test]
     fn remote_admin_defaults_off_and_is_emitted_when_set() {
         let off = expand(
-            parse_attr(quote!(domain = "h", verb = "list")).unwrap(),
+            parse_attr(quote!(description = "d", domain = "h", verb = "list")).unwrap(),
             ok_fn(),
         )
         .unwrap()
         .to_string();
         assert!(off.contains("REMOTE_ADMIN : bool = false"), "got: {off}");
         let on = expand(
-            parse_attr(quote!(domain = "h", verb = "list", remote_admin = true)).unwrap(),
+            parse_attr(quote!(
+                description = "d",
+                domain = "h",
+                verb = "list",
+                remote_admin = true
+            ))
+            .unwrap(),
             ok_fn(),
         )
         .unwrap()
         .to_string();
         assert!(on.contains("REMOTE_ADMIN : bool = true"), "got: {on}");
-        assert!(parse_attr(quote!(domain = "h", verb = "list", remote_admin = "yes")).is_err());
+        assert!(
+            parse_attr(quote!(
+                description = "d",
+                domain = "h",
+                verb = "list",
+                remote_admin = "yes"
+            ))
+            .is_err()
+        );
     }
 
     #[test]
@@ -2240,7 +2285,13 @@ mod tests {
 
     #[test]
     fn data_mutation_is_set_only_when_declared() {
-        let attr = parse_attr(quote!(domain = "h", verb = "create", data_mutation = true)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "h",
+            verb = "create",
+            data_mutation = true
+        ))
+        .unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(out.contains("DATA_MUTATION : bool = true"), "got: {out}");
     }
@@ -2260,7 +2311,7 @@ mod tests {
     #[test]
     fn a_read_shaped_verb_is_none_of_those() {
         for verb in ["health", "status", "logs", "history", "info", "exports"] {
-            let attr = parse_attr(quote!(domain = "h", verb = #verb)).unwrap();
+            let attr = parse_attr(quote!(description = "d", domain = "h", verb = #verb)).unwrap();
             let out = expand(attr, ok_fn()).unwrap().to_string();
             assert!(
                 out.contains("EXECUTE_GATED : bool = false"),
@@ -2283,7 +2334,12 @@ mod tests {
     #[test]
     fn a_noun_shaped_write_verb_is_not_read_shaped() {
         assert!(!verb_shape::is_read_shaped("profile"));
-        let attr = parse_attr(quote!(domain = "system", verb = "profile")).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "system",
+            verb = "profile"
+        ))
+        .unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(out.contains("DATA_MUTATION : bool = false"), "got: {out}");
         assert!(
@@ -2310,7 +2366,7 @@ mod tests {
             ("delete", "Medium"),
             ("create", "Medium"),
         ] {
-            let attr = parse_attr(quote!(domain = "h", verb = #verb)).unwrap();
+            let attr = parse_attr(quote!(description = "d", domain = "h", verb = #verb)).unwrap();
             let out = expand(attr, ok_fn()).unwrap().to_string();
             assert!(
                 out.contains(&format!("Risk :: {want} ;")),
@@ -2322,7 +2378,9 @@ mod tests {
     #[test]
     fn explicit_risk_wins_over_the_derivation() {
         for (lit, want) in [("low", "Low"), ("medium", "Medium"), ("high", "High")] {
-            let attr = parse_attr(quote!(domain = "h", verb = "delete", risk = #lit)).unwrap();
+            let attr =
+                parse_attr(quote!(description = "d", domain = "h", verb = "delete", risk = #lit))
+                    .unwrap();
             let out = expand(attr, ok_fn()).unwrap().to_string();
             assert!(
                 out.contains(&format!("Risk :: {want} ;")),
@@ -2333,24 +2391,40 @@ mod tests {
 
     #[test]
     fn an_unknown_risk_is_a_compile_error() {
-        let err = parse_attr(quote!(domain = "h", verb = "delete", risk = "critical"))
-            .err()
-            .expect("must reject");
+        let err = parse_attr(quote!(
+            description = "d",
+            domain = "h",
+            verb = "delete",
+            risk = "critical"
+        ))
+        .err()
+        .expect("must reject");
         assert!(err.to_string().contains("risk must be"), "got: {err}");
     }
 
     #[test]
     fn an_explicit_opt_out_still_wins_over_the_derivation() {
         // `auth.login` needs this: a login cannot be planned.
-        let attr = parse_attr(quote!(domain = "h", verb = "login", execute_gated = false)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "h",
+            verb = "login",
+            execute_gated = false
+        ))
+        .unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(out.contains("EXECUTE_GATED : bool = false"), "got: {out}");
     }
 
     #[test]
     fn an_explicit_data_mutation_opt_out_wins_over_the_derivation() {
-        let attr =
-            parse_attr(quote!(domain = "h", verb = "delete", data_mutation = false)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "h",
+            verb = "delete",
+            data_mutation = false
+        ))
+        .unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(out.contains("DATA_MUTATION : bool = false"), "got: {out}");
         assert!(out.contains("EXECUTE_GATED : bool = true"), "got: {out}");
@@ -2359,7 +2433,7 @@ mod tests {
     #[test]
     fn expand_without_role_derives_any_for_read_verbs() {
         for verb in ["list", "detail", "search"] {
-            let attr = parse_attr(quote!(domain = "h", verb = #verb)).unwrap();
+            let attr = parse_attr(quote!(description = "d", domain = "h", verb = #verb)).unwrap();
             let out = expand(attr, ok_fn()).unwrap().to_string();
             assert!(
                 out.contains("REQUIRED_ROLE : & 'static str = \"any\""),
@@ -2370,14 +2444,26 @@ mod tests {
 
     #[test]
     fn expand_cli_manual_skips_register_op_block() {
-        let attr = parse_attr(quote!(domain = "h", verb = "v", cli = manual)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "h",
+            verb = "v",
+            cli = manual
+        ))
+        .unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(!out.contains("register_op"), "got: {out}");
     }
 
     #[test]
     fn expand_cli_skip_also_skips_register_op_block() {
-        let attr = parse_attr(quote!(domain = "h", verb = "v", cli = skip)).unwrap();
+        let attr = parse_attr(quote!(
+            description = "d",
+            domain = "h",
+            verb = "v",
+            cli = skip
+        ))
+        .unwrap();
         let out = expand(attr, ok_fn()).unwrap().to_string();
         assert!(!out.contains("register_op"), "got: {out}");
     }
@@ -2485,24 +2571,85 @@ mod tests {
     }
 
     #[test]
-    fn collect_doc_ignores_non_namevalue_doc_attrs() {
-        // `#[doc(hidden)]` is Meta::List, not Meta::NameValue — the inner
-        // `if let` falls through without appending to `out`, so a sole
-        // doc(hidden) attr yields None (out is empty).
-        let attrs: Vec<Attribute> = vec![parse_quote!(#[doc(hidden)])];
-        assert!(collect_doc(&attrs).is_none());
+    fn tool_attr_requires_description() {
+        let err = parse_attr(quote!(domain = "x", verb = "y"))
+            .err()
+            .expect("missing description must be rejected");
+        assert!(err.to_string().contains("description"), "got: {err}");
     }
 
     #[test]
-    fn expand_no_doc_falls_back_to_fn_name_as_description() {
+    fn doc_comment_on_tool_fn_is_rejected() {
+        let item: ItemFn = parse_quote! {
+            #[doc = "x"]
+            async fn host_info(args: A, ctx: &ToolCtx) -> anyhow::Result<O> {
+                let _ = (args, ctx);
+                unimplemented!()
+            }
+        };
+        let Err(err) = expand(attr_ok(), item) else {
+            panic!("doc comment must be rejected");
+        };
+        assert!(
+            err.to_string()
+                .contains("doc comments are not descriptions"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn doc_comment_on_endpoint_tool_fn_is_rejected() {
+        let out = endpoint_tool::expand(
+            quote! { domain = "d", verb = "v", description = "d" },
+            quote! {
+                #[doc = "x"]
+                async fn t(client: Client) -> Result<()> { Ok(()) }
+            },
+        )
+        .to_string();
+        assert!(
+            out.contains("doc comments are not descriptions"),
+            "got: {out}"
+        );
+    }
+
+    #[test]
+    fn tool_attr_rejects_duplicate_description() {
+        let err = parse_attr(quote!(
+            domain = "x",
+            verb = "y",
+            description = "a",
+            description = "b"
+        ))
+        .err()
+        .expect("duplicate description must be rejected");
+        assert!(err.to_string().contains("duplicate"), "got: {err}");
+    }
+
+    #[test]
+    fn tool_attr_rejects_empty_description() {
+        let err = parse_attr(quote!(domain = "x", verb = "y", description = "  "))
+            .err()
+            .expect("empty description must be rejected");
+        assert!(err.to_string().contains("must not be empty"), "got: {err}");
+    }
+
+    #[test]
+    fn expand_emits_attribute_description() {
+        let attr = parse_attr(quote!(
+            domain = "host",
+            verb = "info",
+            description = "Host facts."
+        ))
+        .unwrap();
         let item: ItemFn = parse_quote! {
             async fn host_info(args: A, ctx: &ToolCtx) -> anyhow::Result<O> {
                 let _ = (args, ctx);
                 unimplemented!()
             }
         };
-        let out = expand(attr_ok(), item).unwrap().to_string();
-        assert!(out.contains("\"host_info\""), "got: {out}");
+        let out = expand(attr, item).unwrap().to_string();
+        assert!(out.contains("\"Host facts.\""), "got: {out}");
     }
 
     // ── endpoint_tool ───────────────────────────────────────────────────────────
@@ -2510,9 +2657,8 @@ mod tests {
     #[test]
     fn endpoint_tool_generates_args_struct_and_wrapper() {
         let out = endpoint_tool::expand(
-            quote! { domain = "home-assistant", verb = "entities" },
+            quote! { domain = "home-assistant", verb = "entities", description = "List entities." },
             quote! {
-                /// List entities.
                 async fn ha_entities(client: Client, #[arg(long)] domain: Option<String>) -> Result<JsonAny> {
                     Ok(client.entity_list(domain.as_deref()).await?.into())
                 }
@@ -2535,14 +2681,13 @@ mod tests {
         assert!(
             out.contains("let domain = args . domain") || out.contains("let domain = args.domain")
         );
-        // Doc comment is preserved on the tool fn.
         assert!(out.contains("List entities"));
     }
 
     #[test]
     fn endpoint_tool_honors_resolve_override() {
         let out = endpoint_tool::expand(
-            quote! { domain = "d", verb = "v", resolve = my_client },
+            quote! { domain = "d", verb = "v", description = "d", resolve = my_client },
             quote! {
                 async fn t(client: C) -> Result<()> { Ok(()) }
             },
@@ -2559,7 +2704,7 @@ mod tests {
     #[test]
     fn endpoint_tool_rejects_missing_client_param() {
         let out = endpoint_tool::expand(
-            quote! { domain = "d", verb = "v" },
+            quote! { domain = "d", verb = "v", description = "d" },
             quote! { async fn t() -> Result<()> { Ok(()) } },
         )
         .to_string();

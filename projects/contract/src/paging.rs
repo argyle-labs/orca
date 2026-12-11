@@ -22,19 +22,21 @@ pub const DEFAULT_LIMIT: u32 = 50;
 /// Hard upper bound on page size; larger `limit` values are clamped to this.
 pub const MAX_LIMIT: u32 = 200;
 
-/// Pagination request, embedded in any `*.list` args struct.
-///
-/// Both fields are optional: omit-all = first page at [`DEFAULT_LIMIT`].
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
+#[schemars(
+    description = "Pagination request, embedded in any `*.list` args struct.\n\nBoth fields are optional: omit-all = first page at [`DEFAULT_LIMIT`]."
+)]
 pub struct PageParams {
-    /// Max items to return this page. Clamped to `[1, MAX_LIMIT]`; defaults to
-    /// [`DEFAULT_LIMIT`] when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Max items to return this page. Clamped to `[1, MAX_LIMIT]`; defaults to [`DEFAULT_LIMIT`] when unset."
+    )]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `next_cursor`. Omit for the first
-    /// page. Treat as a blob — its contents are an implementation detail.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Opaque cursor from a previous page's `next_cursor`. Omit for the first page. Treat as a blob — its contents are an implementation detail."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -56,20 +58,23 @@ impl PageParams {
     }
 }
 
-/// One page of a `list` response. `items` holds the thin rows; `next_cursor` is
-/// `Some` when more rows remain (pass it back to fetch the next page) and `None`
-/// on the last page.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page."
+)]
 pub struct Page<T> {
-    /// Rows for this page (already limited to the effective page size).
+    #[schemars(description = "Rows for this page (already limited to the effective page size).")]
     pub items: Vec<T>,
-    /// Opaque cursor for the next page, or `None` if this is the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Opaque cursor for the next page, or `None` if this is the last page."
+    )]
     pub next_cursor: Option<String>,
-    /// Total number of rows across all pages, when cheap to compute (in-memory
-    /// lists). `None` when the source can't count without scanning.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning."
+    )]
     pub total: Option<u64>,
 }
 

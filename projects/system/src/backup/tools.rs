@@ -82,49 +82,41 @@ async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInfo {
-    /// The `--kind` selector (`host`, `service`, …).
+    #[schemars(description = "The `--kind` selector (`host`, `service`, …).")]
     pub kind: String,
     pub title: String,
     pub instances: Vec<String>,
-    /// Which system advertises this provider. Empty = this one.
-    ///
-    /// The surface is the FLEET's, not this host's: a provider is only
-    /// actionable if you know where it lives, and the operator must never
-    /// have to name a host to find out.
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(
+        description = "Which system advertises this provider. Empty = this one.\n\nThe surface is the FLEET's, not this host's: a provider is only actionable if you know where it lives, and the operator must never have to name a host to find out."
+    )]
     pub system: String,
 }
 
-/// Which facet `backup.detail` reports. `providers` = registered backup kinds +
-/// instances; `targets` = registered target kinds, placement fit, locations.
-#[derive(
-    Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum,
-)]
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+#[orca(
+    description = "Which facet `backup.detail` reports. `providers` = registered backup kinds + instances; `targets` = registered target kinds, placement fit, locations."
+)]
 pub enum BackupDetailView {
     #[default]
     Providers,
     Targets,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackupDetailArgs {
-    /// Which facet to report. Defaults to `providers`.
     #[arg(long, value_enum, default_value = "providers")]
     #[serde(default)]
+    #[orca(description = "Which facet to report. Defaults to `providers`.")]
     pub view: BackupDetailView,
-    /// INTERNAL. Answer for this system only, skipping the mesh fan-out.
-    ///
-    /// Not a CLI flag and not something an operator selects — `#[arg(skip)]`
-    /// keeps it off the surface entirely, which is the point: `peer` and
-    /// "which host" are transport concerns that must stay under the hood.
-    ///
-    /// It exists because the fan-out dispatches `backup.detail` to each
-    /// system, and without it every recipient would fan out in turn — an
-    /// exponential storm across the mesh instead of one round of calls.
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(
+        description = "INTERNAL. Answer for this system only, skipping the mesh fan-out.\n\nNot a CLI flag and not something an operator selects — `#[arg(skip)]` keeps it off the surface entirely, which is the point: `peer` and \"which host\" are transport concerns that must stay under the hood.\n\nIt exists because the fan-out dispatches `backup.detail` to each system, and without it every recipient would fan out in turn — an exponential storm across the mesh instead of one round of calls."
+    )]
     pub local_only: bool,
 }
 
@@ -132,26 +124,26 @@ pub struct BackupDetailArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersOutput {
     pub providers: Vec<ProviderInfo>,
-    /// Systems that could not be asked. Non-empty means this listing is
-    /// INCOMPLETE — "no such provider" means something different when part of
-    /// the fleet was never reached.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Systems that could not be asked. Non-empty means this listing is INCOMPLETE — \"no such provider\" means something different when part of the fleet was never reached."
+    )]
     pub system_errors: Vec<String>,
 }
 
-/// `backup.detail` payload — one variant per `view`.
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(untagged)]
+#[schemars(description = "`backup.detail` payload — one variant per `view`.")]
 pub enum BackupDetailOutput {
     Providers(ProvidersOutput),
     Targets(TargetsOutput),
 }
 
-/// Read-only backup detail. `view=providers` lists every backup kind registered
-/// with this daemon and the instances each advertises (empty before any provider
-/// registers); `view=targets` lists every registered target kind, which fit the
-/// current placement, and the targets backups currently fan out to.
-#[orca_tool(domain = "backup", verb = "detail")]
+#[orca_tool(
+    domain = "backup",
+    verb = "detail",
+    description = "Read-only backup detail. `view=providers` lists every backup kind registered with this daemon and the instances each advertises (empty before any provider registers); `view=targets` lists every registered target kind, which fit the current placement, and the targets backups currently fan out to."
+)]
 async fn backup_detail(
     args: BackupDetailArgs,
     ctx: &ToolCtx,
@@ -248,41 +240,45 @@ async fn exec_providers_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<Provider
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetInfo {
-    /// The target KIND (`local`, or a plugin's `nfs`/`s3`/…).
+    #[schemars(description = "The target KIND (`local`, or a plugin's `nfs`/`s3`/…).")]
     pub kind: String,
     pub title: String,
-    /// Whether this kind is eligible for the detected placement (Proxmox → PBS).
+    #[schemars(
+        description = "Whether this kind is eligible for the detected placement (Proxmox → PBS)."
+    )]
     pub fits_here: bool,
-    /// True for the core-owned built-in `local` target.
+    #[schemars(description = "True for the core-owned built-in `local` target.")]
     pub builtin: bool,
-    /// The concrete storage locations this kind exposes for selection (mounts,
-    /// buckets). Empty if the kind advertises none.
+    #[schemars(
+        description = "The concrete storage locations this kind exposes for selection (mounts, buckets). Empty if the kind advertises none."
+    )]
     pub locations: Vec<TargetLocation>,
-    /// The system this target is registered on. Empty = this one.
-    ///
-    /// `fits_here` is computed against THAT system's placement, so a row is
-    /// meaningless without knowing which host it describes — a PBS target
-    /// fits on a Proxmox node and not on a Mac.
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(
+        description = "The system this target is registered on. Empty = this one.\n\n`fits_here` is computed against THAT system's placement, so a row is meaningless without knowing which host it describes — a PBS target fits on a Proxmox node and not on a Mac."
+    )]
     pub system: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetsOutput {
-    /// Every registered target kind across the fleet, with placement
-    /// eligibility as computed on its own system.
+    #[schemars(
+        description = "Every registered target kind across the fleet, with placement eligibility as computed on its own system."
+    )]
     pub registered: Vec<TargetInfo>,
-    /// The targets `backup.run` currently fans out to (this host's own
-    /// `backup`/`targets` config, or the built-in `local` fallback).
+    #[schemars(
+        description = "The targets `backup.run` currently fans out to (this host's own `backup`/`targets` config, or the built-in `local` fallback)."
+    )]
     pub configured: Vec<BackupTargetRef>,
-    /// THIS system's detected placement. Remote rows carry their own
-    /// eligibility in `fits_here`; placement itself is per-host and is not
-    /// merged, because there is no such thing as the fleet's placement.
+    #[schemars(
+        description = "THIS system's detected placement. Remote rows carry their own eligibility in `fits_here`; placement itself is per-host and is not merged, because there is no such thing as the fleet's placement."
+    )]
     pub placement: Placement,
-    /// Systems that could not be asked — this listing is INCOMPLETE when
-    /// non-empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Systems that could not be asked — this listing is INCOMPLETE when non-empty."
+    )]
     pub system_errors: Vec<String>,
 }
 
@@ -361,50 +357,54 @@ async fn exec_targets_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<TargetsOut
 
 // ── list ──────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackupListArgs {
-    /// Restrict to one kind (e.g. `host`). Omit for every kind.
     #[arg(long)]
+    #[orca(description = "Restrict to one kind (e.g. `host`). Omit for every kind.")]
     pub kind: Option<String>,
-    /// Restrict to one instance within the kind. Omit for every instance.
     #[arg(long)]
+    #[orca(description = "Restrict to one instance within the kind. Omit for every instance.")]
     pub instance: Option<String>,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
-    /// INTERNAL. Answer for this system only. Not an operator-facing flag —
-    /// see `BackupDetailArgs::local_only`; it terminates the fan-out at one
-    /// hop so one `backup list` does not storm the mesh.
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(
+        description = "INTERNAL. Answer for this system only. Not an operator-facing flag — see `BackupDetailArgs::local_only`; it terminates the fan-out at one hop so one `backup list` does not storm the mesh."
+    )]
     pub local_only: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupListOutput {
-    /// Matching backups, newest first.
+    #[schemars(description = "Matching backups, newest first.")]
     pub backups: Vec<BackupRecord>,
-    /// Systems that could not be asked. Non-empty means a restore is choosing
-    /// from an INCOMPLETE set — the backup you want may exist on a host that
-    /// was never reached.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Systems that could not be asked. Non-empty means a restore is choosing from an INCOMPLETE set — the backup you want may exist on a host that was never reached."
+    )]
     pub system_errors: Vec<String>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total backups across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total backups across all pages.")]
     pub total: Option<u64>,
 }
 
-/// List available backups, newest first — the set a restore selects from.
-/// Aggregates across every configured target (refreshing each first).
-#[orca_tool(domain = "backup", verb = "list")]
+#[orca_tool(
+    domain = "backup",
+    verb = "list",
+    description = "List available backups, newest first — the set a restore selects from. Aggregates across every configured target (refreshing each first)."
+)]
 async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<BackupListOutput> {
     let local = list_locally(&args, ctx).await;
     if args.local_only {
@@ -484,83 +484,88 @@ fn finish_list(
 pub struct BackupError {
     pub kind: String,
     pub instance: String,
-    /// The system the failure happened on. Empty = this one. A fleet-wide run
-    /// that reported a failure without naming its host would be unactionable.
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(
+        description = "The system the failure happened on. Empty = this one. A fleet-wide run that reported a failure without naming its host would be unactionable."
+    )]
     pub system: String,
-    /// The target the failure occurred against (`<kind>/<name>`), if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The target the failure occurred against (`<kind>/<name>`), if known."
+    )]
     pub target: Option<String>,
     pub error: String,
 }
 
-/// A `(kind, instance)` whose backup reported nothing new, so no slot was
-/// committed.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A `(kind, instance)` whose backup reported nothing new, so no slot was committed."
+)]
 pub struct UnchangedBackup {
     pub kind: String,
     pub instance: String,
-    /// The system it ran on. Empty = this one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(description = "The system it ran on. Empty = this one.")]
     pub system: String,
-    /// The target it would have been written to (`<kind>/<name>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The target it would have been written to (`<kind>/<name>`).")]
     pub target: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupRunOutput {
-    /// Records produced this run (across every target fanned out to).
+    #[schemars(description = "Records produced this run (across every target fanned out to).")]
     pub produced: Vec<BackupRecord>,
-    /// Targets this run wrote to (`<kind>/<name>`).
+    #[schemars(description = "Targets this run wrote to (`<kind>/<name>`).")]
     pub targets: Vec<String>,
-    /// Per-(target,kind,instance) failures — the run does not abort on one.
+    #[schemars(
+        description = "Per-(target,kind,instance) failures — the run does not abort on one."
+    )]
     pub errors: Vec<BackupError>,
-    /// Backups the kind skipped because nothing changed since the latest one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Backups the kind skipped because nothing changed since the latest one."
+    )]
     pub unchanged: Vec<UnchangedBackup>,
-    /// Systems that could not be asked to run. Distinct from `errors`: those
-    /// are backups that were ATTEMPTED and failed, these were never started
-    /// at all, and an operator must be able to tell those apart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Systems that could not be asked to run. Distinct from `errors`: those are backups that were ATTEMPTED and failed, these were never started at all, and an operator must be able to tell those apart."
+    )]
     pub system_errors: Vec<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackupRunArgs {
-    /// Kind to back up (e.g. `host`).
     #[arg(long)]
+    #[orca(description = "Kind to back up (e.g. `host`).")]
     pub kind: Option<String>,
-    /// Instance to back up. Omit for every instance the kind advertises.
     #[arg(long)]
+    #[orca(description = "Instance to back up. Omit for every instance the kind advertises.")]
     pub instance: Option<String>,
-    /// Back up EVERY registered kind. Opt-in: with neither `--kind` nor `--all`,
-    /// the run refuses and lists the kinds so a caller chooses explicitly.
     #[arg(long)]
     #[serde(default)]
+    #[orca(
+        description = "Back up EVERY registered kind. Opt-in: with neither `--kind` nor `--all`, the run refuses and lists the kinds so a caller chooses explicitly."
+    )]
     pub all: bool,
-    /// INTERNAL. Run on this system only. Not an operator-facing flag — see
-    /// `BackupDetailArgs::local_only`. It terminates the fan-out at one hop.
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(
+        description = "INTERNAL. Run on this system only. Not an operator-facing flag — see `BackupDetailArgs::local_only`. It terminates the fan-out at one hop."
+    )]
     pub local_only: bool,
 }
 
-/// [MUTATES STATE] Run backups. `--kind` backs up that kind; `--all` fans out over every
-/// registered kind (log-and-skip on failure). All-kinds is opt-in: with neither,
-/// the run refuses and lists the kinds so the caller chooses explicitly. Each
-/// kind is written to every configured target that accepts it (this host's
-/// `backup`/`targets` config, or the built-in `local` fallback); old backups
-/// beyond the retention policy are pruned per instance, per target.
 #[orca_tool(
     domain = "backup",
     verb = "run",
     data_mutation = true,
     role = "admin",
-    execute_gated = true
+    execute_gated = true,
+    description = "[MUTATES STATE] Run backups. `--kind` backs up that kind; `--all` fans out over every registered kind (log-and-skip on failure). All-kinds is opt-in: with neither, the run refuses and lists the kinds so the caller chooses explicitly. Each kind is written to every configured target that accepts it (this host's `backup`/`targets` config, or the built-in `local` fallback); old backups beyond the retention policy are pruned per instance, per target."
 )]
 async fn backup_run(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRunOutput> {
     let mut args = args;
@@ -748,7 +753,7 @@ async fn run_here(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRu
 
 // ── check (fleet-wide collisions) ──────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackupCheckArgs {}
 
@@ -760,27 +765,25 @@ pub struct CollisionInfo {
     pub party_b: String,
     pub path_a: String,
     pub path_b: String,
-    /// True when one path nests under the other (vs an exact same-folder clash).
+    #[schemars(
+        description = "True when one path nests under the other (vs an exact same-folder clash)."
+    )]
     pub nested: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupCheckOutput {
-    /// Fleet-wide same-folder collisions detected (empty = all clear).
+    #[schemars(description = "Fleet-wide same-folder collisions detected (empty = all clear).")]
     pub collisions: Vec<CollisionInfo>,
 }
 
-/// [MUTATES STATE] Check the whole fleet for backup destinations that write the same folder on
-/// the same backing (which corrupts backups). Re-publishes this host's resolved
-/// destinations, unions every node's, and raises a dismissable notification per
-/// collision — non-blocking, "try to correct." Also clears notifications for
-/// collisions that no longer exist.
 #[orca_tool(
     domain = "backup",
     verb = "check",
     data_mutation = true,
-    role = "admin"
+    role = "admin",
+    description = "[MUTATES STATE] Check the whole fleet for backup destinations that write the same folder on the same backing (which corrupts backups). Re-publishes this host's resolved destinations, unions every node's, and raises a dismissable notification per collision — non-blocking, \"try to correct.\" Also clears notifications for collisions that no longer exist."
 )]
 async fn backup_check(_args: BackupCheckArgs, ctx: &ToolCtx) -> anyhow::Result<BackupCheckOutput> {
     let collisions = refresh_and_check_collisions(ctx).await?;
@@ -801,47 +804,50 @@ async fn backup_check(_args: BackupCheckArgs, ctx: &ToolCtx) -> anyhow::Result<B
 
 // ── restore ───────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackupRestoreArgs {
-    /// Kind to restore (e.g. `host`).
     #[arg(long)]
+    #[orca(description = "Kind to restore (e.g. `host`).")]
     pub kind: String,
-    /// Instance to restore. Defaults to `default`.
     #[arg(long)]
+    #[orca(description = "Instance to restore. Defaults to `default`.")]
     pub instance: Option<String>,
-    /// The backup id to restore (from `backup.list`), or `latest`. REQUIRED for
-    /// MCP/REST; on the CLI you may instead pass `--approve-all`.
     #[arg(long)]
+    #[orca(
+        description = "The backup id to restore (from `backup.list`), or `latest`. REQUIRED for MCP/REST; on the CLI you may instead pass `--approve-all`."
+    )]
     pub id: Option<String>,
-    /// Restore the latest backup without naming an id. The explicit
-    /// acknowledgement that makes a no-`--id` restore run.
     #[arg(long, default_value_t = false)]
+    #[orca(
+        description = "Restore the latest backup without naming an id. The explicit acknowledgement that makes a no-`--id` restore run."
+    )]
     pub approve_all: bool,
-    /// INTERNAL. Restore on this system only — set by the routing hop once the
-    /// holder has been resolved. Not an operator-facing flag: a restore is
-    /// addressed by BACKUP ID, and finding its host is orca's problem.
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(
+        description = "INTERNAL. Restore on this system only — set by the routing hop once the holder has been resolved. Not an operator-facing flag: a restore is addressed by BACKUP ID, and finding its host is orca's problem."
+    )]
     pub local_only: bool,
 }
 
-/// The outcome of a restore call: either it ran, or it refused pending a
-/// selection and returned the choices.
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(tag = "status", rename_all = "camelCase")]
+#[schemars(
+    description = "The outcome of a restore call: either it ran, or it refused pending a selection and returned the choices."
+)]
 pub enum BackupRestoreOutput {
-    /// No `id`/`approve_all` was given: nothing was restored; pick from `available`.
+    #[schemars(
+        description = "No `id`/`approve_all` was given: nothing was restored; pick from `available`."
+    )]
     AwaitingSelection {
         message: String,
         available: Vec<BackupRecord>,
     },
-    /// The restore ran from `record`.
+    #[schemars(description = "The restore ran from `record`.")]
     Restored { record: BackupRecord },
 }
 
-/// [MUTATES STATE] Restore a kind/instance from a dated backup. Destructive: without `--id` or
-/// `--approve-all` it lists the available backups and restores nothing.
 // Restore is the most destructive verb in the system: it overwrites live app
 // data in place. Gated so an operator sees the plan before anything is touched.
 #[orca_tool(
@@ -849,7 +855,8 @@ pub enum BackupRestoreOutput {
     verb = "restore",
     data_mutation = true,
     role = "admin",
-    execute_gated = true
+    execute_gated = true,
+    description = "[MUTATES STATE] Restore a kind/instance from a dated backup. Destructive: without `--id` or `--approve-all` it lists the available backups and restores nothing."
 )]
 async fn backup_restore(
     args: BackupRestoreArgs,
@@ -978,36 +985,40 @@ async fn resolve_backup_holder(
 
 // ── sync ──────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackupSyncArgs {
-    /// Kind to sync (e.g. `game-saves`). Only kinds that advertise `syncable`
-    /// are accepted; `host` never is.
     #[arg(long)]
+    #[orca(
+        description = "Kind to sync (e.g. `game-saves`). Only kinds that advertise `syncable` are accepted; `host` never is."
+    )]
     pub kind: String,
-    /// One instance to sync. Omit for every instance the kind advertises here
-    /// plus every instance already present in the kind's targets, so a host
-    /// pulls instances it has never backed up.
     #[arg(long)]
+    #[orca(
+        description = "One instance to sync. Omit for every instance the kind advertises here plus every instance already present in the kind's targets, so a host pulls instances it has never backed up."
+    )]
     pub instance: Option<String>,
 }
 
-/// What `backup.sync` did for one instance.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default)]
 #[serde(rename_all = "camelCase")]
+#[schemars(description = "What `backup.sync` did for one instance.")]
 pub struct SyncInstanceOutcome {
     pub instance: String,
-    /// The backup another host wrote that was restored here, if it was the
-    /// newest one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The backup another host wrote that was restored here, if it was the newest one."
+    )]
     pub restored: Option<BackupRecord>,
-    /// Backups committed after the restore (one per target that took one).
+    #[schemars(
+        description = "Backups committed after the restore (one per target that took one)."
+    )]
     pub produced: Vec<BackupRecord>,
-    /// Targets (`<kind>/<name>`) where the kind reported nothing changed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "Targets (`<kind>/<name>`) where the kind reported nothing changed.")]
     pub unchanged: Vec<String>,
-    /// Failures for this instance; the run continued past them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "Failures for this instance; the run continued past them.")]
     pub errors: Vec<String>,
 }
 
@@ -1015,27 +1026,24 @@ pub struct SyncInstanceOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct BackupSyncOutput {
     pub kind: String,
-    /// Targets bound to the kind that were synced (`<kind>/<name>`).
+    #[schemars(description = "Targets bound to the kind that were synced (`<kind>/<name>`).")]
     pub targets: Vec<String>,
     pub instances: Vec<SyncInstanceOutcome>,
-    /// Failures not tied to one instance: enumeration, target refresh/open/sync.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Failures not tied to one instance: enumeration, target refresh/open/sync."
+    )]
     pub errors: Vec<String>,
 }
 
-/// [MUTATES STATE] Sync one opted-in kind with the other hosts sharing its
-/// targets, on THIS host only. For each instance: pull the targets, restore the
-/// newest backup if another host wrote it, back up (a kind reporting nothing
-/// changed commits nothing), prune, then push the targets that changed.
-/// Restoring overwrites live state, so only kinds advertising `syncable` run,
-/// never `host`. A failing instance is reported and the rest still sync.
 #[orca_tool(
     domain = "backup",
     verb = "sync",
     data_mutation = true,
     role = "admin",
     execute_gated = true,
-    local_only = true
+    local_only = true,
+    description = "[MUTATES STATE] Sync one opted-in kind with the other hosts sharing its targets, on THIS host only. For each instance: pull the targets, restore the newest backup if another host wrote it, back up (a kind reporting nothing changed commits nothing), prune, then push the targets that changed. Restoring overwrites live state, so only kinds advertising `syncable` run, never `host`. A failing instance is reported and the rest still sync."
 )]
 async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<BackupSyncOutput> {
     let p = sync_provider(&args.kind)?;

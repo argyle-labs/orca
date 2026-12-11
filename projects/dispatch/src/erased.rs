@@ -704,10 +704,10 @@ mod tests {
         }
     }
 
-    /// Output whose serializer always errors — exercises the serialize-
-    /// failure branch in `run_json`. We hand-roll Serialize to fail and
-    /// derive everything else from a unit struct wrapper.
     #[derive(Deserialize, JsonSchema)]
+    #[schemars(
+        description = "Output whose serializer always errors — exercises the serialize- failure branch in `run_json`. We hand-roll Serialize to fail and derive everything else from a unit struct wrapper."
+    )]
     struct BrokenOut;
 
     impl Serialize for BrokenOut {

@@ -45,12 +45,10 @@ pub struct McpStatus {
     pub registered: bool,
 }
 
-/// Machine-readable install status — fully typed install state.
-///
-/// Reused directly by `system.detail` (consolidation pass dedups the
-/// parallel `PathInstalled`/`PathLinked`/... structs that previously
-/// lived in `system::system`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[schemars(
+    description = "Machine-readable install status — fully typed install state.\n\nReused directly by `system.detail` (consolidation pass dedups the parallel `PathInstalled`/`PathLinked`/... structs that previously lived in `system::system`)."
+)]
 pub struct InstallStatusReport {
     pub binary: BinaryStatus,
     pub claude_md: ClaudeMdStatus,

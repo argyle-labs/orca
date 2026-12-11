@@ -72,7 +72,7 @@ async fn ensure_provider_serves(provider: &str, kind: AccountKind) -> Result<()>
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AccountListArgs {
     #[arg(long)]

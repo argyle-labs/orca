@@ -3,8 +3,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Ordered `Low < Medium < High`. Only `High` is ever declared explicitly;
-/// derivation never produces it.
 #[derive(
     Clone,
     Copy,
@@ -20,6 +18,9 @@ use serde::{Deserialize, Serialize};
     JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Ordered `Low < Medium < High`. Only `High` is ever declared explicitly; derivation never produces it."
+)]
 pub enum Risk {
     Low,
     #[default]

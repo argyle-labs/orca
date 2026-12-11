@@ -60,6 +60,14 @@ pub fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
         tool_metas.push(m);
     }
 
+    if let Some(doc) = func.attrs.iter().find(|a| crate::is_doc_comment(a)) {
+        return syn::Error::new_spanned(
+            doc,
+            "doc comments are not descriptions; use `#[endpoint_tool(..., description = \"...\")]`",
+        )
+        .to_compile_error();
+    }
+
     // First param = the resolved client; the rest become args-struct fields.
     let mut inputs = func.sig.inputs.iter();
     let client_arg = match inputs.next() {
@@ -92,24 +100,16 @@ pub fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     let struct_name = format_ident!("{}Args", to_pascal(&fn_name.to_string()));
     let ret = &func.sig.output;
     let body = &func.block;
-    // Preserve doc comments (and any other outer attrs) on the tool fn.
-    let docs = func
-        .attrs
-        .iter()
-        .filter(|a| a.path().is_ident("doc"))
-        .collect::<Vec<_>>();
-
     quote! {
         #[orca_struct(args)]
         pub struct #struct_name {
-            /// Registered endpoint name.
             #[arg(long)]
+            #[orca(description = "Registered endpoint name.")]
             pub endpoint: String,
             #(#fields,)*
         }
 
         #[orca_tool(#(#tool_metas),*)]
-        #(#docs)*
         async fn #fn_name(args: #struct_name, _ctx: &ToolCtx) #ret {
             let #client_pat = #resolve(&args.endpoint)?;
             #(#binds)*

@@ -35,62 +35,69 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 // ── Shared request/response types (identical across every adapter) ────────────
 
-/// Quality / format policy for a request. Generic across media types: the
-/// tokens mean resolution for video (`2160p`), container/codec for audio
-/// (`m4b`, `flac`), or format for books/comics (`epub`, `cbz`). The adapter
-/// maps these onto its backend's native quality profile — orca never learns a
-/// backend's profile ids.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Quality / format policy for a request. Generic across media types: the tokens mean resolution for video (`2160p`), container/codec for audio (`m4b`, `flac`), or format for books/comics (`epub`, `cbz`). The adapter maps these onto its backend's native quality profile — orca never learns a backend's profile ids."
+)]
 pub struct QualityPolicy {
-    /// Preferred quality/format tokens, best first. Empty = backend default.
     #[serde(default)]
+    #[schemars(
+        description = "Preferred quality/format tokens, best first. Empty = backend default."
+    )]
     pub preferred: Vec<String>,
-    /// Hard rejects — a release matching any of these is never grabbed
-    /// (`["cam", "upscaled"]`). Encodes the "junk-edition rejection" of #499.
     #[serde(default)]
+    #[schemars(
+        description = "Hard rejects — a release matching any of these is never grabbed (`[\"cam\", \"upscaled\"]`). Encodes the \"junk-edition rejection\" of #499."
+    )]
     pub reject: Vec<String>,
-    /// Keep upgrading until the top preferred token is met, then stop.
     #[serde(default)]
+    #[schemars(description = "Keep upgrading until the top preferred token is met, then stop.")]
     pub upgrade_until_met: bool,
 }
 
-/// A specific release/candidate a requester found or acted on. The unit of
-/// blocklisting (#501) and the "what's acting" pointer inside a status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A specific release/candidate a requester found or acted on. The unit of blocklisting (#501) and the \"what's acting\" pointer inside a status."
+)]
 pub struct ReleaseRef {
-    /// Requester-local release id (nzb id, torrent guid, download id).
+    #[schemars(description = "Requester-local release id (nzb id, torrent guid, download id).")]
     pub id: String,
-    /// Human release title (`Book.Title.2020.RETAIL.EPUB-GRP`), when known.
     #[serde(default)]
+    #[schemars(
+        description = "Human release title (`Book.Title.2020.RETAIL.EPUB-GRP`), when known."
+    )]
     pub title: Option<String>,
-    /// Indexer/source the release came from (`nzbgeek`, `mam`), when known.
     #[serde(default)]
+    #[schemars(
+        description = "Indexer/source the release came from (`nzbgeek`, `mam`), when known."
+    )]
     pub source: Option<String>,
 }
 
-/// Edition/state-normalized request state. This enum is the seam's defense
-/// against LazyLibrarian's sibling-edition trap (#497): the adapter aggregates
-/// every edition/row it holds for one identity down to a SINGLE state here, so a
-/// caller never sees a false `Skipped` because status landed on a sibling row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Edition/state-normalized request state. This enum is the seam's defense against LazyLibrarian's sibling-edition trap (#497): the adapter aggregates every edition/row it holds for one identity down to a SINGLE state here, so a caller never sees a false `Skipped` because status landed on a sibling row."
+)]
 pub enum RequestState {
-    /// Monitored, not yet searched.
+    #[schemars(description = "Monitored, not yet searched.")]
     Wanted,
-    /// A search is in flight.
+    #[schemars(description = "A search is in flight.")]
     Searching,
-    /// A release was grabbed and handed to a download client.
+    #[schemars(description = "A release was grabbed and handed to a download client.")]
     Snatched,
-    /// Bytes are transferring.
+    #[schemars(description = "Bytes are transferring.")]
     Downloading,
-    /// Completed and imported into the library.
+    #[schemars(description = "Completed and imported into the library.")]
     Imported,
-    /// The acquisition failed (dead torrent, aborted usenet, wrong format).
+    #[schemars(
+        description = "The acquisition failed (dead torrent, aborted usenet, wrong format)."
+    )]
     Failed,
-    /// Deliberately not wanted / ignored by the backend.
+    #[schemars(description = "Deliberately not wanted / ignored by the backend.")]
     Skipped,
     Unmonitored,
-    /// State could not be determined.
+    #[schemars(description = "State could not be determined.")]
     Unknown,
 }
 
@@ -110,127 +117,144 @@ impl RequestState {
     }
 }
 
-/// Normalized status of one request, aggregated across ALL editions/rows the
-/// backend holds for the identity. This is the canonical read the generic
-/// completeness reconcile (#496) and verified-status read (#497) consume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Normalized status of one request, aggregated across ALL editions/rows the backend holds for the identity. This is the canonical read the generic completeness reconcile (#496) and verified-status read (#497) consume."
+)]
 pub struct RequestStatus {
     pub identity: MediaIdentity,
-    /// Edition-normalized state (aggregated across every edition/row).
+    #[schemars(description = "Edition-normalized state (aggregated across every edition/row).")]
     pub state: RequestState,
-    /// The release currently acting for this identity, if any.
     #[serde(default)]
+    #[schemars(description = "The release currently acting for this identity, if any.")]
     pub active_release: Option<ReleaseRef>,
-    /// Backend-native detail for display/debug (never parsed by the brain).
     #[serde(default)]
+    #[schemars(
+        description = "Backend-native detail for display/debug (never parsed by the brain)."
+    )]
     pub detail: Option<String>,
 }
 
-/// Args for [`Requester::add`] — add/monitor an item by identity under a policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Args for [`Requester::add`] — add/monitor an item by identity under a policy."
+)]
 pub struct AddRequest {
     pub identity: MediaIdentity,
     #[serde(default)]
     pub quality: QualityPolicy,
-    /// Kick a search immediately vs monitor-only.
     #[serde(default)]
+    #[schemars(description = "Kick a search immediately vs monitor-only.")]
     pub search_now: bool,
 }
 
-/// One search candidate. The rate-limit-aware search driver (#500) and strict
-/// matcher (#499) rank/filter over these before the brain decides to grab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "One search candidate. The rate-limit-aware search driver (#500) and strict matcher (#499) rank/filter over these before the brain decides to grab."
+)]
 pub struct SearchHit {
     pub release: ReleaseRef,
-    /// The identity the adapter believes this hit matches, when resolvable.
     #[serde(default)]
+    #[schemars(
+        description = "The identity the adapter believes this hit matches, when resolvable."
+    )]
     pub identity: Option<MediaIdentity>,
-    /// Quality/format token of the release (`1080p`, `epub`), when known.
     #[serde(default)]
+    #[schemars(description = "Quality/format token of the release (`1080p`, `epub`), when known.")]
     pub quality: Option<String>,
     #[serde(default)]
     pub size_bytes: Option<u64>,
-    /// Torrent seeders, when applicable.
     #[serde(default)]
+    #[schemars(description = "Torrent seeders, when applicable.")]
     pub seeders: Option<u32>,
-    /// Usenet age in seconds, when applicable.
     #[serde(default)]
+    #[schemars(description = "Usenet age in seconds, when applicable.")]
     pub age_secs: Option<u64>,
 }
 
 // ── LibraryServer shared types ────────────────────────────────────────────────
 
-/// The target of a scan/refresh or library-state read. Uniform across every
-/// library backend — the adapter maps it onto native section/path semantics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+#[schemars(
+    description = "The target of a scan/refresh or library-state read. Uniform across every library backend — the adapter maps it onto native section/path semantics."
+)]
 pub enum Scope {
-    /// The whole library for this media type on this backend.
+    #[schemars(description = "The whole library for this media type on this backend.")]
     All,
-    /// A specific backend library/section id (`plex` section, calibre virtual lib).
+    #[schemars(
+        description = "A specific backend library/section id (`plex` section, calibre virtual lib)."
+    )]
     Library(String),
-    /// A single item by identity.
+    #[schemars(description = "A single item by identity.")]
     Item(MediaIdentity),
-    /// A filesystem path — the targeted scan a post-import fulfillment fires (#502).
+    #[schemars(
+        description = "A filesystem path — the targeted scan a post-import fulfillment fires (#502)."
+    )]
     Path(String),
 }
 
-/// A grouping the server organizes: a collection, a series, or an ordered
-/// readlist. One uniform shape; `kind` distinguishes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "A grouping the server organizes: a collection, a series, or an ordered readlist. One uniform shape; `kind` distinguishes them."
+)]
 pub enum CollectionKind {
-    /// An arbitrary curated set (Plex collection, Komga collection).
+    #[schemars(description = "An arbitrary curated set (Plex collection, Komga collection).")]
     Collection,
-    /// A series/sequence (ordered by identity's `series.sequence`).
+    #[schemars(description = "A series/sequence (ordered by identity's `series.sequence`).")]
     Series,
-    /// An explicitly ordered reading order (Komga readlist, Calibre).
+    #[schemars(description = "An explicitly ordered reading order (Komga readlist, Calibre).")]
     Readlist,
 }
 
-/// A collection/series/readlist with its ordered members (member order is the
-/// vec order). The uniform object `collection_get`/`collection_set` speak.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A collection/series/readlist with its ordered members (member order is the vec order). The uniform object `collection_get`/`collection_set` speak."
+)]
 pub struct Collection {
-    /// Backend-local id. Empty on create; the backend assigns and echoes it.
     #[serde(default)]
+    #[schemars(
+        description = "Backend-local id. Empty on create; the backend assigns and echoes it."
+    )]
     pub id: String,
     pub name: String,
     pub kind: CollectionKind,
-    /// Ordered members, by identity (never by backend-local item id — order and
-    /// membership are identity-keyed so they survive a re-scan / re-match).
     #[serde(default)]
+    #[schemars(
+        description = "Ordered members, by identity (never by backend-local item id — order and membership are identity-keyed so they survive a re-scan / re-match)."
+    )]
     pub items: Vec<MediaIdentity>,
 }
 
-/// Generic item metadata as key/value. The adapter maps keys onto native fields
-/// (`title`, `sort_title`, `series`, `series_index`, `summary`, …); orca never
-/// learns a backend's metadata schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "Generic item metadata as key/value. The adapter maps keys onto native fields (`title`, `sort_title`, `series`, `series_index`, `summary`, …); orca never learns a backend's metadata schema."
+)]
 pub struct Metadata {
     pub identity: MediaIdentity,
     #[serde(default)]
     pub fields: BTreeMap<String, String>,
 }
 
-/// A lightweight library item — enough for completeness reconcile (#496) to
-/// compute owned-vs-wanted without pulling full [`crate::MediaUnit`]s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A lightweight library item — enough for completeness reconcile (#496) to compute owned-vs-wanted without pulling full [`crate::MediaUnit`]s."
+)]
 pub struct LibraryEntry {
     pub identity: MediaIdentity,
-    /// Backend-local item id, for targeted follow-up ops.
     #[serde(default)]
+    #[schemars(description = "Backend-local item id, for targeted follow-up ops.")]
     pub id: Option<String>,
-    /// Quality/format editions the server holds for this item (mirrors
-    /// [`crate::Variant::quality`]: `2160p`/`1080p`/`epub`/`m4b`/`cbz`). Enables
-    /// multi-edition completeness (#531): keeping BOTH 4K + 1080p side by side,
-    /// not just owned-or-not. Empty = the backend doesn't report editions.
     #[serde(default)]
+    #[schemars(
+        description = "Quality/format editions the server holds for this item (mirrors [`crate::Variant::quality`]: `2160p`/`1080p`/`epub`/`m4b`/`cbz`). Enables multi-edition completeness (#531): keeping BOTH 4K + 1080p side by side, not just owned-or-not. Empty = the backend doesn't report editions."
+    )]
     pub editions: Vec<String>,
 }
 
-/// The library-state read for a scope: what the server currently holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "The library-state read for a scope: what the server currently holds.")]
 pub struct LibraryState {
     pub item_count: u64,
     #[serde(default)]

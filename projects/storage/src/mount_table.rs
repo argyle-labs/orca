@@ -15,50 +15,49 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// One row of the kernel mount table, normalized across platforms.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "One row of the kernel mount table, normalized across platforms.")]
 pub struct MountEntry {
-    /// Mount source as the OS reports it: `host:/export` (NFS),
-    /// `//server/share` (SMB), a device node, etc.
+    #[schemars(
+        description = "Mount source as the OS reports it: `host:/export` (NFS), `//server/share` (SMB), a device node, etc."
+    )]
     pub source: String,
-    /// Absolute mountpoint path.
+    #[schemars(description = "Absolute mountpoint path.")]
     pub mountpoint: String,
-    /// Filesystem / transport type (`nfs4`, `cifs`, `smbfs`, `apfs`, …).
+    #[schemars(description = "Filesystem / transport type (`nfs4`, `cifs`, `smbfs`, `apfs`, …).")]
     pub fstype: String,
-    /// Mount options as individual tokens (`rw`, `vers=4.2`, `nosuid`, …).
     #[serde(default)]
+    #[schemars(
+        description = "Mount options as individual tokens (`rw`, `vers=4.2`, `nosuid`, …)."
+    )]
     pub options: Vec<String>,
 }
 
-/// Liveness classification for a mountpoint. Shared so the nfs/smb dashboards
-/// speak one language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Liveness classification for a mountpoint. Shared so the nfs/smb dashboards speak one language."
+)]
 pub enum MountHealth {
-    /// Path is a live mount and answers I/O within the budget.
+    #[schemars(description = "Path is a live mount and answers I/O within the budget.")]
     Ok,
-    /// Mount is present but I/O hung past the timeout (unreachable server).
+    #[schemars(
+        description = "Mount is present but I/O hung past the timeout (unreachable server)."
+    )]
     Stale,
-    /// Path does not exist / nothing mounted there.
+    #[schemars(description = "Path does not exist / nothing mounted there.")]
     Missing,
-    /// Probe exceeded its time budget without a definite stale/ok answer.
+    #[schemars(description = "Probe exceeded its time budget without a definite stale/ok answer.")]
     Timeout,
-    /// Probe failed for some other reason.
+    #[schemars(description = "Probe failed for some other reason.")]
     Error,
-    /// Mount is live and readable, but a write was denied (EACCES/EPERM/EROFS).
-    /// The share drifted to a mode/owner that leaves the mounting identity
-    /// without write access — reads succeed, so plain [`probe_health`] reports
-    /// `Ok`, yet consumers that write (uploads, renames, lock files) fail. Only
-    /// [`probe_writable`] surfaces this. A remount does NOT fix it (the drift is
-    /// server-side); the remediation is a server-side chmod/chown, so callers
-    /// must treat this as *present* — never as stale/missing that triggers a
-    /// remount or failover.
+    #[schemars(
+        description = "Mount is live and readable, but a write was denied (EACCES/EPERM/EROFS). The share drifted to a mode/owner that leaves the mounting identity without write access — reads succeed, so plain [`probe_health`] reports `Ok`, yet consumers that write (uploads, renames, lock files) fail. Only [`probe_writable`] surfaces this. A remount does NOT fix it (the drift is server-side); the remediation is a server-side chmod/chown, so callers must treat this as *present* — never as stale/missing that triggers a remount or failover."
+    )]
     WriteDenied,
-    /// State is not observed by the daemon answering the read: the placement
-    /// belongs to another host and that owner could not be reached to report its
-    /// own liveness. Distinct from `Missing` (a definite "nothing is mounted"),
-    /// which only the owning host can assert. A read never presents a peer's
-    /// host-local liveness column as truth — an unreached owner is `Unknown`.
+    #[schemars(
+        description = "State is not observed by the daemon answering the read: the placement belongs to another host and that owner could not be reached to report its own liveness. Distinct from `Missing` (a definite \"nothing is mounted\"), which only the owning host can assert. A read never presents a peer's host-local liveness column as truth — an unreached owner is `Unknown`."
+    )]
     Unknown,
 }
 

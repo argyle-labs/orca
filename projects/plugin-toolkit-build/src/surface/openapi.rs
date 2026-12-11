@@ -619,18 +619,16 @@ fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
     } else {
         ""
     };
+    let description = format!("Auto-generated from `{} {}`.", m.http, m.path);
     format!(
         "#[derive(Serialize, Deserialize, JsonSchema)]\n\
          #[allow(non_camel_case_types)]\n\
          pub struct {struct_ident} {{\n{fields}}}\n\n\
-         /// Auto-generated from `{http} {path}`.\n\
-         #[orca_tool(domain = \"{flavor}\", verb = \"{verb}\", cli = \"skip\"{role}{data_mutation})]\n\
+         #[orca_tool(domain = \"{flavor}\", verb = \"{verb}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{verb}(args: {struct_ident}, _ctx: &ToolCtx) -> anyhow::Result<{ret}> {{\n    \
          let client = crate::tools::make_client(&args.endpoint).await?;\n    \
          let out = client.{ident}({call_args}).await.map_err(|e| anyhow::anyhow!(\"{flavor}.{verb}: {{e}}\"))?.into_inner();\n    \
          Ok(out)\n}}\n",
-        http = m.http,
-        path = m.path,
         ident = m.ident,
     )
 }

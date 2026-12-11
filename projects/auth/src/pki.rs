@@ -13,9 +13,8 @@ fn pki_dir() -> PathBuf {
     contract::config::pki_dir().unwrap_or_default()
 }
 
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum PkiKind {
     #[default]
@@ -32,18 +31,20 @@ pub struct PkiCertEntry {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(default)]
 #[serde(rename_all = "camelCase")]
 pub struct PkiCreateArgs {
-    /// `ca` (default) initializes the orca CA + server cert; `cert` issues a plugin cert.
     #[arg(long, default_value = "ca")]
+    #[orca(
+        description = "`ca` (default) initializes the orca CA + server cert; `cert` issues a plugin cert."
+    )]
     pub kind: PkiKind,
-    /// (cert) Plugin id to issue for.
     #[arg(long)]
+    #[orca(description = "(cert) Plugin id to issue for.")]
     pub plugin_id: Option<String>,
-    /// (cert) `general` (default) or `sensitive`.
     #[arg(long, default_value = "general")]
+    #[orca(description = "(cert) `general` (default) or `sensitive`.")]
     pub capability: Option<String>,
 }
 
@@ -55,7 +56,9 @@ pub struct PkiCreateOutput {
     pub ca_path: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub server_cert_path: String,
-    /// Did this call create new material (false when the CA already existed).
+    #[schemars(
+        description = "Did this call create new material (false when the CA already existed)."
+    )]
     pub created: bool,
 
     // Cert fields
@@ -69,14 +72,16 @@ pub struct PkiCreateOutput {
     pub key_path: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PkiListArgs {
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -85,17 +90,20 @@ pub struct PkiListArgs {
 #[serde(rename_all = "camelCase")]
 pub struct PkiListOutput {
     pub certs: Vec<PkiCertEntry>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
-/// [MUTATES STATE] Initialize orca PKI (CA + server cert) or issue a plugin cert.
-/// `kind=ca` is safe to re-run; `kind=cert` requires `plugin_id`.
-#[orca_tool(domain = "pki", verb = "create", data_mutation = false)]
+#[orca_tool(
+    domain = "pki",
+    verb = "create",
+    data_mutation = false,
+    description = "[MUTATES STATE] Initialize orca PKI (CA + server cert) or issue a plugin cert. `kind=ca` is safe to re-run; `kind=cert` requires `plugin_id`."
+)]
 async fn pki_create(
     args: PkiCreateArgs,
     _ctx: &contract::ToolCtx,
@@ -134,8 +142,11 @@ async fn pki_create(
     Ok(out)
 }
 
-/// List all issued plugin certs.
-#[orca_tool(domain = "pki", verb = "list")]
+#[orca_tool(
+    domain = "pki",
+    verb = "list",
+    description = "List all issued plugin certs."
+)]
 async fn pki_list(args: PkiListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<PkiListOutput> {
     let dir = pki_dir();
     let mut ids = sdk_pki::list_plugins(&dir);

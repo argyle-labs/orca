@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::risk::Risk;
 
-/// Which factor satisfied a step-up; recorded on the decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
+#[schemars(description = "Which factor satisfied a step-up; recorded on the decision.")]
 pub enum Factor {
     None,
     Totp,
@@ -41,31 +41,32 @@ impl Factor {
     }
 }
 
-/// Org-wide policy, set by a super-admin.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(description = "Org-wide policy, set by a super-admin.")]
 pub enum RequireTwoFactor {
     #[default]
     Off,
-    /// Every user must enroll; does not by itself demand step-up.
+    #[schemars(description = "Every user must enroll; does not by itself demand step-up.")]
     Enroll,
-    /// Step-up for high-risk approvals.
+    #[schemars(description = "Step-up for high-risk approvals.")]
     StepUpHigh,
-    /// Step-up for every approval and every medium-or-higher verb.
+    #[schemars(description = "Step-up for every approval and every medium-or-higher verb.")]
     StepUpAll,
 }
 
-/// A user's own step-up preferences. Ignored until they have enrolled, and it
-/// can only add friction for that user.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A user's own step-up preferences. Ignored until they have enrolled, and it can only add friction for that user."
+)]
 pub struct UserTwoFactor {
     pub enrolled: bool,
-    /// Step-up for verbs at or above this risk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Step-up for verbs at or above this risk.")]
     pub step_up_from_risk: Option<Risk>,
-    /// Step-up for these tools regardless of risk.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[schemars(description = "Step-up for these tools regardless of risk.")]
     pub step_up_tools: BTreeSet<String>,
 }
 

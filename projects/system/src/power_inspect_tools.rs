@@ -27,7 +27,7 @@ const LOGIND_BUDGET: Duration = Duration::from_secs(3);
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MemSleep {
-    /// The bracketed mode `mem` suspends into, e.g. `s2idle` or `deep`.
+    #[schemars(description = "The bracketed mode `mem` suspends into, e.g. `s2idle` or `deep`.")]
     pub current: Option<String>,
     pub options: Vec<String>,
 }
@@ -54,10 +54,10 @@ pub struct DeviceWakeup {
 #[serde(rename_all = "camelCase")]
 pub struct NicWake {
     pub iface: String,
-    /// ethtool Wake-on letters in effect: `g` magic packet, `d` disabled.
+    #[schemars(description = "ethtool Wake-on letters in effect: `g` magic packet, `d` disabled.")]
     pub wake_on: Option<String>,
     pub supports_wake_on: Option<String>,
-    /// The NIC's own `power/wakeup` flag.
+    #[schemars(description = "The NIC's own `power/wakeup` flag.")]
     pub device_wakeup: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -69,7 +69,7 @@ pub struct LogindInhibitor {
     pub what: String,
     pub who: String,
     pub why: String,
-    /// `block` or `delay`.
+    #[schemars(description = "`block` or `delay`.")]
     pub mode: String,
     pub uid: u32,
 }
@@ -81,7 +81,7 @@ pub struct LogindState {
     pub block_inhibited: String,
     pub delay_inhibited: String,
     pub idle_hint: bool,
-    /// Microseconds since the Unix epoch; 0 when never idle.
+    #[schemars(description = "Microseconds since the Unix epoch; 0 when never idle.")]
     pub idle_since_hint_usec: u64,
     pub idle_action: String,
     pub idle_action_usec: u64,
@@ -91,18 +91,18 @@ pub struct LogindState {
 #[serde(rename_all = "camelCase")]
 pub struct PowerInspectOutput {
     pub mem_sleep: Option<MemSleep>,
-    /// `/sys/power/state`: the sleep states the kernel offers.
+    #[schemars(description = "`/sys/power/state`: the sleep states the kernel offers.")]
     pub sleep_states: Vec<String>,
     pub acpi_wakeup: Vec<AcpiWakeup>,
     pub device_wakeup: Vec<DeviceWakeup>,
     pub nics: Vec<NicWake>,
     pub logind: Option<LogindState>,
-    /// Newest last.
+    #[schemars(description = "Newest last.")]
     pub sleep_events: Vec<JournalEntry>,
     pub errors: Vec<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PowerInspectArgs {}
 
@@ -307,10 +307,12 @@ async fn inspect(root: &Path) -> PowerInspectOutput {
     out
 }
 
-/// Why this host (or a peer via `--peer`) will or will not sleep: kernel sleep
-/// modes, ACPI and per-device wake sources, wired NIC Wake-on, logind
-/// inhibitors and idle settings, and recent suspend/resume events.
-#[orca_tool(domain = "system.power", verb = "inspect", role = "read")]
+#[orca_tool(
+    domain = "system.power",
+    verb = "inspect",
+    role = "read",
+    description = "Why this host (or a peer via `--peer`) will or will not sleep: kernel sleep modes, ACPI and per-device wake sources, wired NIC Wake-on, logind inhibitors and idle settings, and recent suspend/resume events."
+)]
 async fn system_power_inspect(
     _args: PowerInspectArgs,
     _ctx: &contract::ToolCtx,

@@ -5,12 +5,13 @@ use derive::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RefusalDetailArgs {
-    /// Turn refusal detail on (`true`) or off (`false`). Omit to read the
-    /// current setting.
     #[arg(long)]
+    #[orca(
+        description = "Turn refusal detail on (`true`) or off (`false`). Omit to read the current setting."
+    )]
     pub enabled: Option<bool>,
 }
 
@@ -20,10 +21,12 @@ pub struct RefusalDetailOutput {
     pub enabled: bool,
 }
 
-/// Read or set whether refusals on this host include their reason. Off by
-/// default and only possible in a development build; the reason always goes
-/// to the audit log.
-#[orca_tool(domain = "system", verb = "refusal_detail", role = "admin")]
+#[orca_tool(
+    domain = "system",
+    verb = "refusal_detail",
+    role = "admin",
+    description = "Read or set whether refusals on this host include their reason. Off by default and only possible in a development build; the reason always goes to the audit log."
+)]
 async fn system_refusal_detail(
     args: RefusalDetailArgs,
     _ctx: &contract::ToolCtx,

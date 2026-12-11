@@ -22,23 +22,28 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Operational health of a thing (container, service, host, …). Populated per
-/// the layered precedence rule documented on this module.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Operational health of a thing (container, service, host, …). Populated per the layered precedence rule documented on this module."
+)]
 pub enum Health {
-    /// Working as intended — the native check or declared probe passes.
+    #[schemars(description = "Working as intended — the native check or declared probe passes.")]
     Healthy,
-    /// Coming up — inside its start-period / warm-up window, not yet Healthy.
+    #[schemars(
+        description = "Coming up — inside its start-period / warm-up window, not yet Healthy."
+    )]
     Starting,
-    /// Working but impaired — some checks fail while it still serves.
+    #[schemars(description = "Working but impaired — some checks fail while it still serves.")]
     Degraded,
-    /// Not working — the native check or declared probe fails.
+    #[schemars(description = "Not working — the native check or declared probe fails.")]
     Unhealthy,
-    /// The signal applies but has not yet been determined (no report yet).
     #[default]
+    #[schemars(description = "The signal applies but has not yet been determined (no report yet).")]
     Unknown,
-    /// No health signal applies — neither a native check nor a declared probe.
+    #[schemars(
+        description = "No health signal applies — neither a native check nor a declared probe."
+    )]
     NotApplicable,
 }
 

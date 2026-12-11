@@ -115,14 +115,16 @@ fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
     Ok(out)
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServiceInstanceListArgs {
-    /// Max instances to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max instances to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -136,8 +138,11 @@ pub struct ServiceInstanceListOutput {
     pub total: Option<u64>,
 }
 
-/// List registered service instances with their typed endpoints.
-#[orca_tool(domain = "service.instance", verb = "list")]
+#[orca_tool(
+    domain = "service.instance",
+    verb = "list",
+    description = "List registered service instances with their typed endpoints."
+)]
 async fn service_instance_list(
     args: ServiceInstanceListArgs,
     _ctx: &contract::ToolCtx,
@@ -158,8 +163,9 @@ async fn service_instance_list(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceDetailArgs {
-    /// Instance id or `<provider>/<instance>` name.
     #[arg(long)]
+    #[schemars(description = "Instance id or `<provider>/<instance>` name.")]
+    #[arg(help = "Instance id or `<provider>/<instance>` name")]
     pub name: String,
 }
 
@@ -169,8 +175,11 @@ pub struct ServiceInstanceDetailOutput {
     pub endpoint: ServiceInstanceView,
 }
 
-/// Show one service instance with its typed endpoints.
-#[orca_tool(domain = "service.instance", verb = "detail")]
+#[orca_tool(
+    domain = "service.instance",
+    verb = "detail",
+    description = "Show one service instance with its typed endpoints."
+)]
 async fn service_instance_detail(
     args: ServiceInstanceDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -201,8 +210,9 @@ pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceInstanceDeleteArgs {
-    /// Instance id or `<provider>/<instance>` name.
     #[arg(long)]
+    #[schemars(description = "Instance id or `<provider>/<instance>` name.")]
+    #[arg(help = "Instance id or `<provider>/<instance>` name")]
     pub name: String,
 }
 
@@ -213,8 +223,11 @@ pub struct ServiceInstanceDeleteOutput {
     pub changed: bool,
 }
 
-/// Remove a service instance and its typed endpoints.
-#[orca_tool(domain = "service.instance", verb = "delete")]
+#[orca_tool(
+    domain = "service.instance",
+    verb = "delete",
+    description = "Remove a service instance and its typed endpoints."
+)]
 async fn service_instance_delete(
     args: ServiceInstanceDeleteArgs,
     ctx: &contract::ToolCtx,
@@ -226,15 +239,15 @@ async fn service_instance_delete(
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServiceInstanceAuditArgs {}
 
-/// A route of an orca-deployed instance that reaches it over loopback. Core
-/// binds publishes to the LAN, so its workload must be redeployed with
-/// `fix`.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A route of an orca-deployed instance that reaches it over loopback. Core binds publishes to the LAN, so its workload must be redeployed with `fix`."
+)]
 pub struct LoopbackUpstream {
     pub instance: String,
     pub host: String,
@@ -294,9 +307,12 @@ fn loopback_upstreams(views: &[ServiceInstanceView]) -> Vec<LoopbackUpstream> {
         .collect()
 }
 
-/// Report the routes of orca-deployed service instances that point at
-/// loopback. Read-only: it changes no route and no workload.
-#[orca_tool(domain = "service.instance", verb = "audit", role = "any")]
+#[orca_tool(
+    domain = "service.instance",
+    verb = "audit",
+    role = "any",
+    description = "Report the routes of orca-deployed service instances that point at loopback. Read-only: it changes no route and no workload."
+)]
 async fn service_instance_audit(
     _args: ServiceInstanceAuditArgs,
     _ctx: &contract::ToolCtx,

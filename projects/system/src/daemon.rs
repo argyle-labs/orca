@@ -21,14 +21,11 @@ use serde::{Deserialize, Serialize};
 use std::process::Command;
 use utils::state::DaemonMode;
 
-/// Runtime snapshot of the orca daemon (pid/port/uptime + liveness).
-///
-/// Surfaced as `system.detail.daemon`. The `version`, `mode`, and binary
-/// path fields callers might expect already live on the parent
-/// `SystemStatusReport` (sourced from the daemon state file) — don't
-/// duplicate them here.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default)]
+#[schemars(
+    description = "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here."
+)]
 pub struct DaemonRuntimeStatus {
     pub running: bool,
     pub pid: Option<u32>,

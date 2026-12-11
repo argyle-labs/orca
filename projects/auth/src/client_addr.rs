@@ -224,14 +224,22 @@ pub struct TrustedProxiesDetailArgs {}
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustedProxiesUpdateArgs {
-    /// Comma-separated proxy addresses or CIDR ranges whose
-    /// `X-Forwarded-For` is believed. Empty trusts no proxy.
     #[arg(long)]
+    #[schemars(
+        description = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` is believed. Empty trusts no proxy."
+    )]
+    #[arg(
+        help = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` is believed. Empty trusts no proxy."
+    )]
     pub value: String,
-    /// Required when any entry lies outside private, loopback or link-local
-    /// space. Recorded in the audit log.
     #[arg(long)]
     #[serde(default)]
+    #[schemars(
+        description = "Required when any entry lies outside private, loopback or link-local space. Recorded in the audit log."
+    )]
+    #[arg(
+        help = "Required when any entry lies outside private, loopback or link-local space. Recorded in the audit log."
+    )]
     pub allow_public: bool,
 }
 
@@ -249,8 +257,12 @@ fn normalized(value: &str) -> String {
         .join(",")
 }
 
-/// Proxies whose `X-Forwarded-For` the web sign-in routes believe.
-#[orca_tool(domain = "auth.trusted_proxies", verb = "detail", role = "admin")]
+#[orca_tool(
+    domain = "auth.trusted_proxies",
+    verb = "detail",
+    role = "admin",
+    description = "Proxies whose `X-Forwarded-For` the web sign-in routes believe."
+)]
 async fn auth_trusted_proxies_detail(
     _args: TrustedProxiesDetailArgs,
     _ctx: &contract::ToolCtx,
@@ -261,17 +273,14 @@ async fn auth_trusted_proxies_detail(
     })
 }
 
-/// [MUTATES STATE] Replace the proxies whose `X-Forwarded-For` the web
-/// sign-in routes believe. Every entry must be an IP address or CIDR range
-/// no wider than /8 (IPv4) or /32 (IPv6), and public addresses need
-/// `allow_public`, or nothing is changed.
 #[orca_tool(
     domain = "auth.trusted_proxies",
     verb = "update",
     role = "admin",
     risk = "high",
     execute_gated = true,
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Replace the proxies whose `X-Forwarded-For` the web sign-in routes believe. Every entry must be an IP address or CIDR range no wider than /8 (IPv4) or /32 (IPv6), and public addresses need `allow_public`, or nothing is changed."
 )]
 async fn auth_trusted_proxies_update(
     args: TrustedProxiesUpdateArgs,

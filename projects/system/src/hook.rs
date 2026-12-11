@@ -8,21 +8,27 @@ use std::path::PathBuf;
 
 #[derive(Subcommand, Debug)]
 pub enum HookAction {
-    /// UserPromptSubmit: log user prompt to ~/.orca/logs/sessions/
+    #[command(about = "UserPromptSubmit: log user prompt to ~/.orca/logs/sessions/")]
     SessionStart,
-    /// Stop: log last assistant response to ~/.orca/logs/sessions/
+    #[command(about = "Stop: log last assistant response to ~/.orca/logs/sessions/")]
     SessionStop,
-    /// PreToolUse:Bash: block destructive shell commands against homelab infrastructure
+    #[command(
+        about = "PreToolUse:Bash: block destructive shell commands against homelab infrastructure"
+    )]
     BashGuard,
-    /// PreToolUse:Bash: block commands targeting the OPNsense network router
+    #[command(about = "PreToolUse:Bash: block commands targeting the OPNsense network router")]
     OpnsenseGuard,
-    /// PostToolUse:Write|Edit: scan written files for PII patterns
+    #[command(about = "PostToolUse:Write|Edit: scan written files for PII patterns")]
     PiiScan,
-    /// PreToolUse:Bash(git commit): scan staged changes for secrets
+    #[command(about = "PreToolUse:Bash(git commit): scan staged changes for secrets")]
     SecretsScan,
-    /// PreToolUse:Glob: serve result from bloodhound cache if available (no-op until cache ported)
+    #[command(
+        about = "PreToolUse:Glob: serve result from bloodhound cache if available (no-op until cache ported)"
+    )]
     GlobCacheRead,
-    /// PostToolUse:Glob: write glob results to bloodhound cache (no-op until cache ported)
+    #[command(
+        about = "PostToolUse:Glob: write glob results to bloodhound cache (no-op until cache ported)"
+    )]
     GlobCacheWrite,
 }
 

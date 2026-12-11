@@ -27,15 +27,18 @@ use crate::system_info_types::SystemInfoReport;
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetrySnapshotRow {
-    /// The id of the system that recorded this snapshot.
+    #[schemars(description = "The id of the system that recorded this snapshot.")]
     pub system_id: String,
     pub snapshot_at_unix: i64,
     pub received_at_unix: i64,
-    /// Always `"local"`: every row is read from the recording system's storage.
+    #[schemars(
+        description = "Always `\"local\"`: every row is read from the recording system's storage."
+    )]
     pub source: String,
-    /// Decoded snapshot. Absent if the stored payload couldn't be parsed
-    /// (typically: a schema mismatch after an upgrade).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Decoded snapshot. Absent if the stored payload couldn't be parsed (typically: a schema mismatch after an upgrade)."
+    )]
     pub system: Option<SystemInfoReport>,
 }
 
@@ -43,14 +46,9 @@ pub struct TelemetrySnapshotRow {
 #[serde(transparent)]
 pub struct TelemetrySnapshots(pub Vec<TelemetrySnapshotRow>);
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SystemTelemetryListArgs {
-    /// Refused with a 400 unless null. These args carry no
-    /// `deny_unknown_fields`, so an ignored `peerId` would answer with this
-    /// system's rows; another system's telemetry is read with `id`. Null is
-    /// accepted because clients that serialize an unset optional `peerId`
-    /// send it.
     #[serde(
         default,
         alias = "peer_id",
@@ -59,18 +57,24 @@ pub struct SystemTelemetryListArgs {
     )]
     #[schemars(skip)]
     #[arg(skip)]
+    #[orca(
+        description = "Refused with a 400 unless null. These args carry no `deny_unknown_fields`, so an ignored `peerId` would answer with this system's rows; another system's telemetry is read with `id`. Null is accepted because clients that serialize an unset optional `peerId` send it."
+    )]
     pub peer_id: Option<()>,
-    /// Read ONE system's telemetry, by its id (the stable `machineId` UUID).
-    /// Omit for this system.
     #[arg(long)]
+    #[orca(
+        description = "Read ONE system's telemetry, by its id (the stable `machineId` UUID). Omit for this system."
+    )]
     pub id: Option<SystemId>,
-    /// Return only rows with `snapshot_at_unix > since_unix`. Omit for the
-    /// full retained history (capped in storage).
     #[arg(long)]
+    #[orca(
+        description = "Return only rows with `snapshot_at_unix > since_unix`. Omit for the full retained history (capped in storage)."
+    )]
     pub since_unix: Option<i64>,
-    /// Maximum rows to return. Defaults to 256 — a day at 1/min with room to
-    /// spare; pass lower for sparkline-style queries.
     #[arg(long)]
+    #[orca(
+        description = "Maximum rows to return. Defaults to 256 — a day at 1/min with room to spare; pass lower for sparkline-style queries."
+    )]
     pub limit: Option<u32>,
 }
 
@@ -126,10 +130,11 @@ fn only_rows_of(id: &str, out: TelemetrySnapshots) -> anyhow::Result<TelemetrySn
     Ok(out)
 }
 
-/// Per-host snapshot timeseries, newest-first. Latest snapshot is already on
-/// `system.list` (each member row enriches its `system` field from the same
-/// `host_status` table), so this verb is the timeseries tail behind it.
-#[orca_tool(domain = "system.telemetry", verb = "list")]
+#[orca_tool(
+    domain = "system.telemetry",
+    verb = "list",
+    description = "Per-host snapshot timeseries, newest-first. Latest snapshot is already on `system.list` (each member row enriches its `system` field from the same `host_status` table), so this verb is the timeseries tail behind it."
+)]
 async fn system_telemetry_list(
     args: SystemTelemetryListArgs,
     ctx: &contract::ToolCtx,

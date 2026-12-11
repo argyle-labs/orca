@@ -8,11 +8,11 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Stable classification of a failure mode. Drives HTTP status / CLI exit
-/// code / MCP error envelope. ADD new variants here — do NOT introduce
-/// parallel taxonomies elsewhere.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Stable classification of a failure mode. Drives HTTP status / CLI exit code / MCP error envelope. ADD new variants here — do NOT introduce parallel taxonomies elsewhere."
+)]
 pub enum ErrorKind {
     NotFound,
     Invalid,

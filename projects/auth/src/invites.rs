@@ -64,11 +64,12 @@ impl SendTo {
     }
 }
 
-/// Device access the invitee is meant to get through the `network.access` seam.
-/// Stored only: nothing is provisioned until that seam exists.
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "Device access the invitee is meant to get through the `network.access` seam. Stored only: nothing is provisioned until that seam exists."
+)]
 pub struct DeviceAccess {
     pub provider: String,
     #[serde(default)]
@@ -82,9 +83,9 @@ fn valid_device_word(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_:.".contains(&b))
 }
 
-/// State of a seam this slice records but cannot act on yet.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[schemars(description = "State of a seam this slice records but cannot act on yet.")]
 pub enum SeamStatus {
     NotAvailable,
 }
@@ -527,35 +528,51 @@ pub fn redeem(
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteCreateArgs {
-    /// Grant catalog id to give the invitee, e.g. `role:user`. Repeatable;
-    /// exactly one role grant is required and nothing else is implied.
     #[arg(long = "grant", required = true, action = clap::ArgAction::Append)]
+    #[schemars(
+        description = "Grant catalog id to give the invitee, e.g. `role:user`. Repeatable; exactly one role grant is required and nothing else is implied."
+    )]
+    #[arg(
+        help = "Grant catalog id to give the invitee, e.g. `role:user`. Repeatable; exactly one role grant is required and nothing else is implied."
+    )]
     pub grants: Vec<String>,
-    /// Private note for admins, e.g. who the invite is for.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Private note for admins, e.g. who the invite is for.")]
+    #[arg(help = "Private note for admins, e.g. who the invite is for.")]
     pub note: Option<String>,
-    /// Lifetime as `<n>h` or `<n>d`, at most 30d. Default 7d.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Lifetime as `<n>h` or `<n>d`, at most 30d. Default 7d.")]
+    #[arg(help = "Lifetime as `<n>h` or `<n>d`, at most 30d. Default 7d.")]
     pub expires_in: Option<String>,
-    /// Accounts the link can create, 1 to 100. Default 1.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Accounts the link can create, 1 to 100. Default 1.")]
+    #[arg(help = "Accounts the link can create, 1 to 100. Default 1.")]
     pub max_uses: Option<u32>,
-    /// Email address or E.164 phone number to deliver the link to. Stored;
-    /// delivery is not available yet.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Email address or E.164 phone number to deliver the link to. Stored; delivery is not available yet."
+    )]
+    #[arg(
+        help = "Email address or E.164 phone number to deliver the link to. Stored; delivery is not available yet."
+    )]
     pub send_to: Option<String>,
-    /// Network-access provider for the invitee's devices, e.g. `tailscale`.
-    /// Stored; provisioning is not available yet.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Network-access provider for the invitee's devices, e.g. `tailscale`. Stored; provisioning is not available yet."
+    )]
+    #[arg(
+        help = "Network-access provider for the invitee's devices, e.g. `tailscale`. Stored; provisioning is not available yet."
+    )]
     pub device_provider: Option<String>,
-    /// Provider tag scoping that device access. Repeatable.
     #[arg(long = "device-tag", action = clap::ArgAction::Append)]
     #[serde(default)]
+    #[schemars(description = "Provider tag scoping that device access. Repeatable.")]
+    #[arg(help = "Provider tag scoping that device access. Repeatable.")]
     pub device_tags: Vec<String>,
 }
 
@@ -564,13 +581,13 @@ pub struct InviteCreateArgs {
 #[serde(rename_all = "camelCase")]
 pub struct InviteCreateOutput {
     pub id: String,
-    /// `<web.public_url>/signup#invite=<token>`, returned exactly once. The
-    /// token rides in the fragment so it never reaches a server log. A bare
-    /// path when `web.public_url` is unset.
+    #[schemars(
+        description = "`<web.public_url>/signup#invite=<token>`, returned exactly once. The token rides in the fragment so it never reaches a server log. A bare path when `web.public_url` is unset."
+    )]
     pub link: String,
     pub expires_at: String,
     pub max_uses: u32,
-    /// Exactly what the invitee will be able to do.
+    #[schemars(description = "Exactly what the invitee will be able to do.")]
     pub grants: Vec<GrantPreview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_access: Option<DeviceAccessPreview>,
@@ -578,14 +595,16 @@ pub struct InviteCreateOutput {
     pub delivery: Option<Delivery>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct InviteListArgs {
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -665,14 +684,12 @@ fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
     }))
 }
 
-/// [MUTATES STATE] Create an invite link that signs up one person (or up to
-/// `max_uses`) holding exactly the listed grants. The link is returned once;
-/// only its hash is stored.
 #[orca_tool(
     domain = "auth.invite",
     verb = "create",
     role = "admin",
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Create an invite link that signs up one person (or up to `max_uses`) holding exactly the listed grants. The link is returned once; only its hash is stored."
 )]
 async fn auth_invite_create(
     args: InviteCreateArgs,
@@ -736,9 +753,12 @@ async fn auth_invite_create(
     })
 }
 
-/// List invites with their status, grants, and who redeemed them. Never
-/// returns a token or its hash.
-#[orca_tool(domain = "auth.invite", verb = "list", role = "admin")]
+#[orca_tool(
+    domain = "auth.invite",
+    verb = "list",
+    role = "admin",
+    description = "List invites with their status, grants, and who redeemed them. Never returns a token or its hash."
+)]
 async fn auth_invite_list(
     args: InviteListArgs,
     ctx: &contract::ToolCtx,
@@ -779,14 +799,12 @@ async fn auth_invite_list(
     })
 }
 
-/// [MUTATES STATE] Revoke an invite so its link signs no one up. Accounts it
-/// already created are untouched. `revoked=false` if the id is unknown or
-/// already revoked.
 #[orca_tool(
     domain = "auth.invite",
     verb = "delete",
     role = "admin",
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Revoke an invite so its link signs no one up. Accounts it already created are untouched. `revoked=false` if the id is unknown or already revoked."
 )]
 async fn auth_invite_delete(
     args: InviteDeleteArgs,

@@ -32,99 +32,121 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-/// Live state of one UPS, as read from a provider.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Live state of one UPS, as read from a provider.")]
 pub struct UpsState {
-    /// Provider that reported this UPS (registry key, e.g. `"nut"` / `"unraid"`).
+    #[schemars(
+        description = "Provider that reported this UPS (registry key, e.g. `\"nut\"` / `\"unraid\"`)."
+    )]
     pub provider: String,
-    /// Stable id of the UPS within its provider (e.g. the NUT `ups` name or the
-    /// Unraid device id). A host with one UPS commonly uses `"default"`.
+    #[schemars(
+        description = "Stable id of the UPS within its provider (e.g. the NUT `ups` name or the Unraid device id). A host with one UPS commonly uses `\"default\"`."
+    )]
     pub id: String,
-    /// Model/description string when the provider reports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Model/description string when the provider reports one.")]
     pub model: Option<String>,
-    /// Battery charge percent (0–100) when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Battery charge percent (0–100) when reported.")]
     pub battery_charge: Option<f64>,
-    /// Estimated battery runtime remaining, in **milliseconds**, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Estimated battery runtime remaining, in **milliseconds**, when reported."
+    )]
     pub battery_runtime_ms: Option<i64>,
-    /// Input line voltage when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Input line voltage when reported.")]
     pub input_voltage: Option<f64>,
-    /// UPS load percent (0–100) when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "UPS load percent (0–100) when reported.")]
     pub load_percent: Option<f64>,
-    /// Raw status flags as the provider reports them (e.g. NUT `"OL"`, `"OB LB"`).
+    #[schemars(
+        description = "Raw status flags as the provider reports them (e.g. NUT `\"OL\"`, `\"OB LB\"`)."
+    )]
     pub status: String,
-    /// Running on battery (mains lost). Derived from `status` by the provider.
+    #[schemars(
+        description = "Running on battery (mains lost). Derived from `status` by the provider."
+    )]
     pub on_battery: bool,
-    /// Battery low — shutdown is imminent. Derived from `status` by the provider.
+    #[schemars(
+        description = "Battery low — shutdown is imminent. Derived from `status` by the provider."
+    )]
     pub low_battery: bool,
 }
 
-/// Power/shutdown configuration of one UPS. A superset covering both NUT
-/// (`upsmon`) and Unraid apcupsd (`configureUps`) knobs; a provider fills the
-/// fields it supports and ignores the rest.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(
+    description = "Power/shutdown configuration of one UPS. A superset covering both NUT (`upsmon`) and Unraid apcupsd (`configureUps`) knobs; a provider fills the fields it supports and ignores the rest."
+)]
 pub struct UpsConfig {
-    /// UPS id this config applies to (matches [`UpsState::id`]).
+    #[schemars(description = "UPS id this config applies to (matches [`UpsState::id`]).")]
     pub id: String,
-    /// Battery-charge percent threshold that triggers shutdown (apcupsd
-    /// `BATTERYLEVEL`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Battery-charge percent threshold that triggers shutdown (apcupsd `BATTERYLEVEL`)."
+    )]
     pub battery_level: Option<i64>,
-    /// Runtime-remaining threshold that triggers shutdown, in **milliseconds**
-    /// (apcupsd `MINUTES`, converted at the edge).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Runtime-remaining threshold that triggers shutdown, in **milliseconds** (apcupsd `MINUTES`, converted at the edge)."
+    )]
     pub low_runtime_ms: Option<i64>,
-    /// Time on battery before forcing shutdown regardless of charge, in
-    /// **milliseconds** (apcupsd `TIMEOUT`; `0` = disabled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Time on battery before forcing shutdown regardless of charge, in **milliseconds** (apcupsd `TIMEOUT`; `0` = disabled)."
+    )]
     pub on_battery_timeout_ms: Option<i64>,
-    /// Cut UPS power after the OS halts, so the UPS actually powers off and
-    /// re-powers when mains return (apcupsd `KILLPOWER` / NUT `killpower`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Cut UPS power after the OS halts, so the UPS actually powers off and re-powers when mains return (apcupsd `KILLPOWER` / NUT `killpower`)."
+    )]
     pub kill_power: Option<bool>,
-    /// The command run to shut this host down on a critical UPS event (NUT
-    /// `SHUTDOWNCMD`). Providers that manage this expose it; others leave `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The command run to shut this host down on a critical UPS event (NUT `SHUTDOWNCMD`). Providers that manage this expose it; others leave `None`."
+    )]
     pub shutdown_cmd: Option<String>,
 }
 
-/// Result of a [`UpsProvider::config_set`].
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Result of a [`UpsProvider::config_set`].")]
 pub struct UpsConfigOutcome {
-    /// UPS id the config was applied to.
+    #[schemars(description = "UPS id the config was applied to.")]
     pub id: String,
-    /// Provider that applied it.
+    #[schemars(description = "Provider that applied it.")]
     pub provider: String,
-    /// Whether the change applied successfully.
+    #[schemars(description = "Whether the change applied successfully.")]
     pub ok: bool,
-    /// Human-readable result (what changed, or why it couldn't be).
+    #[schemars(description = "Human-readable result (what changed, or why it couldn't be).")]
     pub message: String,
-    /// The change needs a service/host restart to take effect.
     #[serde(default)]
+    #[schemars(description = "The change needs a service/host restart to take effect.")]
     pub restart_required: bool,
 }
 
-/// Filter for a `state` / `config_get` fan-out. Empty = every provider + UPS.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(
+    description = "Filter for a `state` / `config_get` fan-out. Empty = every provider + UPS."
+)]
 pub struct UpsQueryArgs {
-    /// Restrict to a single provider by registry name. `None` = all providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Restrict to a single provider by registry name. `None` = all providers."
+    )]
     pub provider: Option<String>,
-    /// Restrict to a single UPS id within the provider(s). `None` = all UPSes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Restrict to a single UPS id within the provider(s). `None` = all UPSes."
+    )]
     pub id: Option<String>,
 }
 
-/// Arguments to apply a UPS config, routed to the named provider.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "Arguments to apply a UPS config, routed to the named provider.")]
 pub struct UpsConfigSetArgs {
-    /// Provider registry name that owns the UPS.
+    #[schemars(description = "Provider registry name that owns the UPS.")]
     pub provider: String,
-    /// The configuration to apply (only set fields are changed).
+    #[schemars(description = "The configuration to apply (only set fields are changed).")]
     pub config: UpsConfig,
 }
 

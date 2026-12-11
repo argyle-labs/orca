@@ -114,40 +114,39 @@ impl fmt::Display for WebRegistryError {
 
 impl std::error::Error for WebRegistryError {}
 
-/// An observable record that an exact path is contested by more than one
-/// provider. Surfaced (via [`conflicts`]) so the user can see e.g. "path `/` is
-/// contested by peacock and X" and pick the owner with [`set_owner`].
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[schemars(
+    description = "An observable record that an exact path is contested by more than one provider. Surfaced (via [`conflicts`]) so the user can see e.g. \"path `/` is contested by peacock and X\" and pick the owner with [`set_owner`]."
+)]
 pub struct WebConflict {
-    /// The contested exact path.
+    #[schemars(description = "The contested exact path.")]
     pub path: String,
-    /// The provider currently serving the path (the active owner).
+    #[schemars(description = "The provider currently serving the path (the active owner).")]
     pub active_owner: String,
-    /// The other providers that also claimed this exact path and are set aside
-    /// (non-fatally) until the user chooses.
+    #[schemars(
+        description = "The other providers that also claimed this exact path and are set aside (non-fatally) until the user chooses."
+    )]
     pub contenders: Vec<String>,
 }
 
-/// Where a [`WebProvider`] is mounted and how unmatched paths are handled.
-/// Constructed by the loader from the plugin's `BackendDef` (`endpoint` →
-/// `prefix`, `capabilities` contains `"spa_fallback"` → `spa_fallback`).
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[schemars(
+    description = "Where a [`WebProvider`] is mounted and how unmatched paths are handled. Constructed by the loader from the plugin's `BackendDef` (`endpoint` → `prefix`, `capabilities` contains `\"spa_fallback\"` → `spa_fallback`)."
+)]
 pub struct WebRoute {
-    /// The exact URL path this provider claims, leading slash included. `"/"` =
-    /// the root SPA / catch-all owner. This is a literal key — it is matched
-    /// exactly at dispatch, not as a prefix.
+    #[schemars(
+        description = "The exact URL path this provider claims, leading slash included. `\"/\"` = the root SPA / catch-all owner. This is a literal key — it is matched exactly at dispatch, not as a prefix."
+    )]
     pub prefix: String,
-    /// Only meaningful for the `"/"` owner. When `true`, a request path that
-    /// matches no registered exact path is dispatched to this provider so its
-    /// client-side (SPA) router can resolve it. Off for asset-only / non-root
-    /// providers.
     #[serde(default)]
+    #[schemars(
+        description = "Only meaningful for the `\"/\"` owner. When `true`, a request path that matches no registered exact path is dispatched to this provider so its client-side (SPA) router can resolve it. Off for asset-only / non-root providers."
+    )]
     pub spa_fallback: bool,
-    /// Dev-mode upstream origin (e.g. `"http://127.0.0.1:12004"`). When set and
-    /// the daemon is in dev mode, the server proxies this provider's path to the
-    /// upstream (the plugin's `npm run dev` Vite server) instead of calling
-    /// `render`. `None` in prod builds where the plugin serves rendered assets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Dev-mode upstream origin (e.g. `\"http://127.0.0.1:12004\"`). When set and the daemon is in dev mode, the server proxies this provider's path to the upstream (the plugin's `npm run dev` Vite server) instead of calling `render`. `None` in prod builds where the plugin serves rendered assets."
+    )]
     pub dev_upstream: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub csp_script_hashes: Vec<String>,
@@ -228,20 +227,23 @@ pub const CAP_CSP_STYLE_HASH: &str = "csp_style_hash=";
 
 pub const CAP_CSP_STYLE_ATTR_HASH: &str = "csp_style_attr_hash=";
 
-/// One request the server hands a [`WebProvider`]. Body is base64 so the typed
-/// contract carries arbitrary bytes without a `serde_json::Value` escape hatch.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(
+    description = "One request the server hands a [`WebProvider`]. Body is base64 so the typed contract carries arbitrary bytes without a `serde_json::Value` escape hatch."
+)]
 pub struct WebRequest {
-    /// Request path (already stripped of query string), leading slash included.
+    #[schemars(
+        description = "Request path (already stripped of query string), leading slash included."
+    )]
     pub path: String,
-    /// HTTP method, uppercased (`"GET"`, `"POST"`, …).
     #[serde(default = "default_method")]
+    #[schemars(description = "HTTP method, uppercased (`\"GET\"`, `\"POST\"`, …).")]
     pub method: String,
-    /// Request headers, lowercased names → values, in receive order.
     #[serde(default)]
+    #[schemars(description = "Request headers, lowercased names → values, in receive order.")]
     pub headers: Vec<(String, String)>,
-    /// Base64-encoded request body. Empty string = no body.
     #[serde(default)]
+    #[schemars(description = "Base64-encoded request body. Empty string = no body.")]
     pub body_b64: String,
 }
 
@@ -249,17 +251,18 @@ fn default_method() -> String {
     "GET".to_string()
 }
 
-/// One response a [`WebProvider`] returns for a [`WebRequest`]. Body is base64
-/// for the same reason as the request.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(
+    description = "One response a [`WebProvider`] returns for a [`WebRequest`]. Body is base64 for the same reason as the request."
+)]
 pub struct WebResponse {
-    /// HTTP status code.
+    #[schemars(description = "HTTP status code.")]
     pub status: u16,
-    /// Response headers, name → value, in emit order.
     #[serde(default)]
+    #[schemars(description = "Response headers, name → value, in emit order.")]
     pub headers: Vec<(String, String)>,
-    /// Base64-encoded response body. Empty string = empty body.
     #[serde(default)]
+    #[schemars(description = "Base64-encoded response body. Empty string = empty body.")]
     pub body_b64: String,
 }
 

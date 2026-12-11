@@ -25,14 +25,16 @@ pub struct SchemaDbEntry {
     pub enabled: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ListSchemasArgs {
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -41,11 +43,11 @@ pub struct ListSchemasArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ListSchemasOutput {
     pub schemas: Vec<SchemaDbEntry>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -82,19 +84,19 @@ pub struct RemoveSchemaArgs {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct GetSchemaArgs {}
 
-/// One row in `tabs[*].tables`.
 #[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "One row in `tabs[*].tables`.")]
 pub struct SchemaTableInfo {
     pub name: String,
     pub comment: String,
 }
 
-/// One column entry within `tabs[*].columns[tableName]`. Field names match
-/// the HTTP `/api/schema` payload, camelCase like the rest of the surface
-/// (`fkTarget`).
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "One column entry within `tabs[*].columns[tableName]`. Field names match the HTTP `/api/schema` payload, camelCase like the rest of the surface (`fkTarget`)."
+)]
 pub struct SchemaColumn {
     pub name: String,
     #[serde(rename = "type")]
@@ -114,8 +116,8 @@ pub struct SchemaForeignKey {
     pub ref_column: String,
 }
 
-/// Domain grouping (loaded from each schema DB's `domainsFile` JSON).
 #[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "Domain grouping (loaded from each schema DB's `domainsFile` JSON).")]
 pub struct SchemaDomain {
     pub key: String,
     pub label: String,

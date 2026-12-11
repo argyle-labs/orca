@@ -15,7 +15,12 @@ Put the tool with the domain it belongs to (e.g. a files tool goes in [`projects
 ```rust
 use derive::orca_tool;
 
-#[orca_tool(domain = "example", verb = "greet", role = "read")]
+#[orca_tool(
+    domain = "example",
+    verb = "greet",
+    role = "read",
+    description = "Greet a target by name."
+)]
 async fn example_greet(args: GreetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<GreetOutput> {
     // do the work; return the typed output
     Ok(GreetOutput { message: format!("hello, {}", args.target) })
@@ -72,7 +77,7 @@ Most CLI verbs come for free from `#[orca_tool]` — they surface as `orca <doma
 
 ### Step 1: Add a variant to `Command`
 
-In [`projects/server/src/main.rs`](../../projects/server/src/main.rs), add a variant to the `Command` enum (near the other subcommands). The `///` doc comment becomes the `--help` text; `#[arg(...)]` attributes control clap parsing.
+In [`projects/server/src/main.rs`](../../projects/server/src/main.rs), add a variant to the `Command` enum (near the other subcommands). Set its `--help` text with `#[command(about = "...")]`; `#[arg(...)]` attributes control clap parsing, and `#[arg(help = "...")]` sets each flag's help. Doc comments are not help text.
 
 ### Step 2: Dispatch it
 

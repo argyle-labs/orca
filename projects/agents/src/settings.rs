@@ -20,12 +20,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The subset of Claude Code `settings.json` orca models. Unmodeled keys are
-/// dropped on write — orca only rewrites this file when it has hooks to
-/// materialize, so a hand-edited settings file is left alone otherwise.
-/// Every field is `Option`/collection with `skip_serializing_if` so a round
-/// trip emits only what is actually set.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "The subset of Claude Code `settings.json` orca models. Unmodeled keys are dropped on write — orca only rewrites this file when it has hooks to materialize, so a hand-edited settings file is left alone otherwise. Every field is `Option`/collection with `skip_serializing_if` so a round trip emits only what is actually set."
+)]
 pub struct ClaudeSettings {
     #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
@@ -73,13 +71,15 @@ pub struct ClaudeSettings {
     pub disabled_mcpjson_servers: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attribution: Option<Attribution>,
-    /// Hook bindings keyed by lifecycle event. This is the subtree orca owns.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    #[schemars(
+        description = "Hook bindings keyed by lifecycle event. This is the subtree orca owns."
+    )]
     pub hooks: BTreeMap<HookEvent, Vec<HookMatcherGroup>>,
 }
 
-/// `permissions` block. Rules are plain strings (e.g. `"Bash(git *)"`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "`permissions` block. Rules are plain strings (e.g. `\"Bash(git *)\"`).")]
 pub struct Permissions {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub allow: Vec<String>,
@@ -97,8 +97,8 @@ pub struct Permissions {
     pub additional_directories: Vec<String>,
 }
 
-/// `attribution` block — controls commit/PR trailers.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "`attribution` block — controls commit/PR trailers.")]
 pub struct Attribution {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
@@ -106,18 +106,20 @@ pub struct Attribution {
     pub pr: Option<String>,
 }
 
-/// One matcher group under a hook event: a tool matcher plus the commands that
-/// run for it. An empty `matcher` means "all tools".
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "One matcher group under a hook event: a tool matcher plus the commands that run for it. An empty `matcher` means \"all tools\"."
+)]
 pub struct HookMatcherGroup {
     #[serde(skip_serializing_if = "String::is_empty", default)]
     pub matcher: String,
     pub hooks: Vec<HookCommand>,
 }
 
-/// A single command hook. Only the `command` type is emitted by composition —
-/// `prompt`/`agent` hook types are authored by the user, not orca.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    description = "A single command hook. Only the `command` type is emitted by composition — `prompt`/`agent` hook types are authored by the user, not orca."
+)]
 pub struct HookCommand {
     #[serde(rename = "type")]
     pub kind: HookCommandKind,
@@ -126,9 +128,9 @@ pub struct HookCommand {
     pub timeout: Option<u64>,
 }
 
-/// Hook execution type. Composition only emits `command`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
+#[schemars(description = "Hook execution type. Composition only emits `command`.")]
 pub enum HookCommandKind {
     Command,
 }

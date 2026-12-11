@@ -14,12 +14,14 @@ const ANTHROPIC_KEY: &str = "anthropic_api_key";
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 pub struct AuthProviderStatus {
-    /// "anthropic" | "github" | "atlassian"
+    #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
-    /// True iff a credential is currently stored for this provider.
+    #[schemars(description = "True iff a credential is currently stored for this provider.")]
     pub configured: bool,
-    /// Masked identifier (masked API key, account login, etc.) when configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Masked identifier (masked API key, account login, etc.) when configured."
+    )]
     pub identity: Option<String>,
 }
 
@@ -33,7 +35,8 @@ pub struct AuthStatusArgs {}
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct AuthLogoutArgs {
-    /// "anthropic" | "github" | "atlassian"
+    #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
+    #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
 }
 
@@ -45,10 +48,14 @@ pub struct AuthLogoutOutput {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct AuthLoginArgs {
-    /// "anthropic" | "github" | "atlassian"
+    #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
+    #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
-    /// Required for `provider="anthropic"`. Ignored for OAuth providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Required for `provider=\"anthropic\"`. Ignored for OAuth providers."
+    )]
+    #[arg(help = "Required for `provider=\"anthropic\"`. Ignored for OAuth providers.")]
     pub key: Option<String>,
 }
 
@@ -60,8 +67,11 @@ pub struct AuthLoginOutput {
     pub identity: Option<String>,
 }
 
-/// Snapshot every configured credential the host knows about (Anthropic key + OAuth tokens).
-#[orca_tool(domain = "auth.session", verb = "detail")]
+#[orca_tool(
+    domain = "auth.session",
+    verb = "detail",
+    description = "Snapshot every configured credential the host knows about (Anthropic key + OAuth tokens)."
+)]
 async fn auth_session_detail(
     _args: AuthStatusArgs,
     _ctx: &contract::ToolCtx,
@@ -91,8 +101,12 @@ async fn auth_session_detail(
     })
 }
 
-/// [MUTATES STATE] Remove a stored credential. `removed=false` if nothing was stored.
-#[orca_tool(domain = "auth.session", verb = "delete", data_mutation = false)]
+#[orca_tool(
+    domain = "auth.session",
+    verb = "delete",
+    data_mutation = false,
+    description = "[MUTATES STATE] Remove a stored credential. `removed=false` if nothing was stored."
+)]
 async fn auth_session_delete(
     args: AuthLogoutArgs,
     _ctx: &contract::ToolCtx,
@@ -112,8 +126,12 @@ async fn auth_session_delete(
     })
 }
 
-/// [MUTATES STATE] Authenticate with a provider. Anthropic: pass `key`. GitHub: device-flow. Atlassian: PKCE.
-#[orca_tool(domain = "auth.session", verb = "create", data_mutation = false)]
+#[orca_tool(
+    domain = "auth.session",
+    verb = "create",
+    data_mutation = false,
+    description = "[MUTATES STATE] Authenticate with a provider. Anthropic: pass `key`. GitHub: device-flow. Atlassian: PKCE."
+)]
 async fn auth_session_create(
     args: AuthLoginArgs,
     _ctx: &contract::ToolCtx,
@@ -167,15 +185,15 @@ async fn auth_session_create(
 pub struct ApiTokenSummary {
     pub id: String,
     pub name: String,
-    /// "admin" | "read"
+    #[schemars(description = "\"admin\" | \"read\"")]
     pub role: String,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
-    /// Data-mutation opt-in (see `TokenCreateArgs::can_mutate`).
     #[serde(default)]
+    #[schemars(description = "Data-mutation opt-in (see `TokenCreateArgs::can_mutate`).")]
     pub can_mutate: bool,
 }
 
@@ -183,18 +201,27 @@ pub struct ApiTokenSummary {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenCreateArgs {
-    /// Human-readable label (e.g. "ci-runner", "scott-laptop"). Must be unique on this host.
+    #[schemars(
+        description = "Human-readable label (e.g. \"ci-runner\", \"scott-laptop\"). Must be unique on this host."
+    )]
+    #[arg(
+        help = "Human-readable label (e.g. \"ci-runner\", \"scott-laptop\"). Must be unique on this host."
+    )]
     pub name: String,
-    /// "admin" | "read"
+    #[schemars(description = "\"admin\" | \"read\"")]
+    #[arg(help = "\"admin\" | \"read\"")]
     pub role: String,
-    /// Days until expiry. `None` = never expires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Days until expiry. `None` = never expires.")]
+    #[arg(help = "Days until expiry. `None` = never expires.")]
     pub expires_in_days: Option<u32>,
-    /// Data-mutation opt-in. Grants a non-admin (`read`) token the ability to
-    /// invoke `DATA_MUTATION` tools (writes against managed systems) that would
-    /// otherwise require admin — without unlocking control-plane admin tools.
-    /// Default false. Meaningless on an `admin` token (admin already passes).
     #[serde(default)]
+    #[schemars(
+        description = "Data-mutation opt-in. Grants a non-admin (`read`) token the ability to invoke `DATA_MUTATION` tools (writes against managed systems) that would otherwise require admin — without unlocking control-plane admin tools. Default false. Meaningless on an `admin` token (admin already passes)."
+    )]
+    #[arg(
+        help = "Data-mutation opt-in. Grants a non-admin (`read`) token the ability to invoke `DATA_MUTATION` tools (writes against managed systems) that would otherwise require admin — without unlocking control-plane admin tools. Default false. Meaningless on an `admin` token (admin already passes)."
+    )]
     pub can_mutate: bool,
 }
 
@@ -202,19 +229,22 @@ pub struct TokenCreateArgs {
 pub struct TokenCreateOutput {
     pub id: String,
     pub name: String,
-    /// Plaintext bearer token — returned exactly once. Store it now; it is
-    /// unrecoverable from the DB.
+    #[schemars(
+        description = "Plaintext bearer token — returned exactly once. Store it now; it is unrecoverable from the DB."
+    )]
     pub token: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TokenListArgs {
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -223,11 +253,11 @@ pub struct TokenListArgs {
 #[serde(rename_all = "camelCase")]
 pub struct TokenListOutput {
     pub tokens: Vec<ApiTokenSummary>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total rows across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -283,10 +313,12 @@ fn check_role_within_caller(requested: &str, caller_role: &str) -> anyhow::Resul
     Ok(())
 }
 
-/// [MUTATES STATE] Mint a new REST/MCP bearer token on THIS host. Plaintext is
-/// returned exactly once and cannot be recovered from the DB. Token only
-/// authenticates calls to this host's `:12000` — not to other peers.
-#[orca_tool(domain = "auth.token", verb = "create", data_mutation = false)]
+#[orca_tool(
+    domain = "auth.token",
+    verb = "create",
+    data_mutation = false,
+    description = "[MUTATES STATE] Mint a new REST/MCP bearer token on THIS host. Plaintext is returned exactly once and cannot be recovered from the DB. Token only authenticates calls to this host's `:12000` — not to other peers."
+)]
 async fn auth_token_create(
     args: TokenCreateArgs,
     ctx: &contract::ToolCtx,
@@ -327,8 +359,11 @@ async fn auth_token_create(
     })
 }
 
-/// List all REST/MCP bearer tokens registered on this host. Token hashes are not returned.
-#[orca_tool(domain = "auth.token", verb = "list")]
+#[orca_tool(
+    domain = "auth.token",
+    verb = "list",
+    description = "List all REST/MCP bearer tokens registered on this host. Token hashes are not returned."
+)]
 async fn auth_token_list(
     args: TokenListArgs,
     _ctx: &contract::ToolCtx,
@@ -360,8 +395,12 @@ async fn auth_token_list(
     })
 }
 
-/// [MUTATES STATE] Revoke a token by id. Returns `revoked=false` if the id wasn't found.
-#[orca_tool(domain = "auth.token", verb = "delete", data_mutation = false)]
+#[orca_tool(
+    domain = "auth.token",
+    verb = "delete",
+    data_mutation = false,
+    description = "[MUTATES STATE] Revoke a token by id. Returns `revoked=false` if the id wasn't found."
+)]
 async fn auth_token_delete(
     args: TokenRevokeArgs,
     _ctx: &contract::ToolCtx,
@@ -385,16 +424,21 @@ pub const CLI_SESSION_TTL_SECS: i64 = 24 * 60 * 60;
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct LoginArgs {
-    /// Operator username (matches the web `users` table). Omit both
-    /// `username` and `password` to launch the browser flow: the CLI opens
-    /// `/signin`, you sign in, and the resulting session is mirrored back
-    /// to `$ORCA_HOME/session` automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Operator username (matches the web `users` table). Omit both `username` and `password` to launch the browser flow: the CLI opens `/signin`, you sign in, and the resulting session is mirrored back to `$ORCA_HOME/session` automatically."
+    )]
+    #[arg(
+        help = "Operator username (matches the web `users` table). Omit both `username` and `password` to launch the browser flow: the CLI opens `/signin`, you sign in, and the resulting session is mirrored back to `$ORCA_HOME/session` automatically."
+    )]
     pub username: Option<String>,
-    /// Password. Omit alongside `username` for the browser flow. When
-    /// supplied directly, prefer stdin to keep credentials out of shell
-    /// history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Password. Omit alongside `username` for the browser flow. When supplied directly, prefer stdin to keep credentials out of shell history."
+    )]
+    #[arg(
+        help = "Password. Omit alongside `username` for the browser flow. When supplied directly, prefer stdin to keep credentials out of shell history."
+    )]
     pub password: Option<String>,
 }
 
@@ -404,18 +448,12 @@ pub struct LoginArgs {
 pub struct LoginOutput {
     pub user_id: String,
     pub username: String,
-    /// "admin" | "read" — whatever role the user holds in `users`.
+    #[schemars(description = "\"admin\" | \"read\" — whatever role the user holds in `users`.")]
     pub role: String,
-    /// RFC3339 expiry of the on-disk session.
+    #[schemars(description = "RFC3339 expiry of the on-disk session.")]
     pub expires_at: String,
 }
 
-/// [MUTATES STATE] Authenticate the operator on THIS host and persist a CLI
-/// session at `$ORCA_HOME/session` (mode 0600). Replaces the legacy
-/// `first_admin` ambient-identity fallback on CLI + MCP-stdio. Omitting
-/// `username`/`password` is reserved for the CLI's browser flow; the
-/// daemon body refuses missing creds so an unauth'd REST caller can't
-/// trip the side effect.
 // `role = "any"`: login is how an operator ACQUIRES a role, so it cannot itself
 // require one — the default-deny (`admin`) made `auth.login` unreachable on the
 // tool surface (CLI creds / MCP / REST), leaving the browser signin route as the
@@ -430,7 +468,8 @@ pub struct LoginOutput {
     verb = "login",
     role = "any",
     cli = manual,
-    execute_gated = false
+    execute_gated = false,
+    description = "[MUTATES STATE] Authenticate the operator on THIS host and persist a CLI session at `$ORCA_HOME/session` (mode 0600). Replaces the legacy `first_admin` ambient-identity fallback on CLI + MCP-stdio. Omitting `username`/`password` is reserved for the CLI's browser flow; the daemon body refuses missing creds so an unauth'd REST caller can't trip the side effect.",
 )]
 async fn auth_login(args: LoginArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LoginOutput> {
     let username = args.username.as_deref().ok_or_else(|| {
@@ -662,16 +701,14 @@ pub struct LogoutOutput {
     pub revoked: bool,
 }
 
-/// [MUTATES STATE] Revoke the on-disk CLI session and remove
-/// `$ORCA_HOME/session`. Idempotent — `revoked=false` means there was no
-/// active session to clear.
 // Not execute-gated, for the same reason as `login`, and because refusing to
 // revoke a session until a second opt-in arrives is a security footgun.
 #[orca_tool(
     domain = "auth",
     verb = "logout",
     execute_gated = false,
-    data_mutation = false
+    data_mutation = false,
+    description = "[MUTATES STATE] Revoke the on-disk CLI session and remove `$ORCA_HOME/session`. Idempotent — `revoked=false` means there was no active session to clear."
 )]
 async fn auth_logout(_args: LogoutArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<LogoutOutput> {
     let session_path = files::ops::orca_home().map(|d| d.join("session"));

@@ -305,13 +305,12 @@ pub async fn check_for_update(channel: &Channel, token: &str) -> Result<Option<U
     }))
 }
 
-/// Single entry in the version-picker list. Tag is the GitHub release tag
-/// (with or without `v` prefix as returned by GitHub). Callers compare `tag`
-/// against the response's `current_version` to mark the running build — the
-/// entry no longer carries a redundant `is_current` flag.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(default)]
+#[schemars(
+    description = "Single entry in the version-picker list. Tag is the GitHub release tag (with or without `v` prefix as returned by GitHub). Callers compare `tag` against the response's `current_version` to mark the running build — the entry no longer carries a redundant `is_current` flag."
+)]
 pub struct VersionEntry {
     pub tag: String,
     pub prerelease: bool,

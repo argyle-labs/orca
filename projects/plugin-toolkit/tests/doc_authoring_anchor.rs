@@ -30,7 +30,8 @@ pub struct ServerInfoOut {
 #[orca_tool(
     domain = "doc_anchor",
     verb = "server_info",
-    id = "019a5c1e-7b3a-7c4d-8e2f-000000000102"
+    id = "019a5c1e-7b3a-7c4d-8e2f-000000000102",
+    description = "Server info."
 )]
 pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Result<ServerInfoOut> {
     Ok(ServerInfoOut {
@@ -42,7 +43,8 @@ pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Resul
     domain = "doc_anchor",
     verb = "vm_list",
     reaches = ["doc_anchor.vms_get"],
-    id = "019a5c1e-7b3a-7c4d-8e2f-000000000103"
+    id = "019a5c1e-7b3a-7c4d-8e2f-000000000103",
+    description = "List VMs."
 )]
 pub async fn vm_list(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Result<ServerInfoOut> {
     Ok(ServerInfoOut {

@@ -20,30 +20,32 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleEntry {
-    /// Row name (the `name` column in config_rows).
+    #[schemars(description = "Row name (the `name` column in config_rows).")]
     pub name: String,
-    /// Canonical tool name to invoke (e.g. `host.backup.run`).
+    #[schemars(description = "Canonical tool name to invoke (e.g. `host.backup.run`).")]
     pub job: String,
-    /// Cron expression as stored.
+    #[schemars(description = "Cron expression as stored.")]
     pub cron: String,
-    /// Next firing time (RFC3339, UTC) if the cron parses, else null.
+    #[schemars(description = "Next firing time (RFC3339, UTC) if the cron parses, else null.")]
     pub next_run: Option<String>,
-    /// host_owner of the schedule row.
+    #[schemars(description = "host_owner of the schedule row.")]
     pub host_owner: String,
-    /// True if this is a replica from another owner.
+    #[schemars(description = "True if this is a replica from another owner.")]
     pub is_replica: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 pub struct ScheduleListArgs {
-    /// Filter by host_owner.
     #[arg(long)]
+    #[orca(description = "Filter by host_owner.")]
     pub host: Option<String>,
-    /// Max items to return this page (clamped to [1, 200]; default 50).
     #[arg(long)]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first page.
     #[arg(long)]
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     pub cursor: Option<String>,
 }
 
@@ -52,11 +54,11 @@ pub struct ScheduleListArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleListOutput {
     pub schedules: Vec<ScheduleEntry>,
-    /// Opaque cursor for the next page, or absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
     pub next_cursor: Option<String>,
-    /// Total schedules across all pages.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Total schedules across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -72,24 +74,24 @@ pub struct JobStatus {
     pub last_run_duration_ms: Option<i64>,
 }
 
-/// Which facet `schedule.detail` reports. `status` (per-job last-run history) is
-/// the only view today; more fold in here as the enum grows.
-#[derive(
-    Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum,
-)]
+#[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+#[orca(
+    description = "Which facet `schedule.detail` reports. `status` (per-job last-run history) is the only view today; more fold in here as the enum grows."
+)]
 pub enum ScheduleDetailView {
     #[default]
     Status,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 pub struct ScheduleStatusArgs {
-    /// Which facet to report. Defaults to `status`.
     #[arg(long, value_enum, default_value = "status")]
     #[serde(default)]
+    #[orca(description = "Which facet to report. Defaults to `status`.")]
     pub view: ScheduleDetailView,
-    /// If provided, return only this job's status.
+    #[orca(description = "If provided, return only this job's status.")]
     pub job: Option<String>,
 }
 
@@ -98,7 +100,7 @@ pub struct ScheduleStatusOutput {
     pub jobs: Vec<JobStatus>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+#[derive::orca_struct(args)]
 pub struct ScheduleOwnerListArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -114,26 +116,31 @@ pub struct ScheduleOwnerListOutput {
     pub ownerless: Vec<OwnerlessSchedule>,
 }
 
-/// The `schedule.create` action. Only `run` today; the discriminant keeps the
-/// surface six-verb-uniform.
-#[derive(
-    clap::ValueEnum, Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default,
-)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+#[orca(
+    description = "The `schedule.create` action. Only `run` today; the discriminant keeps the surface six-verb-uniform."
+)]
 pub enum ScheduleCreateAction {
-    /// Invoke the row's job immediately, out-of-band from the loop.
     #[default]
+    #[orca(description = "Invoke the row's job immediately, out-of-band from the loop.")]
     Run,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct ScheduleRunArgs {
-    /// Which create action to run. Defaults to `run`.
     #[arg(long, value_enum, default_value = "run")]
     #[serde(default)]
+    #[schemars(description = "Which create action to run. Defaults to `run`.")]
+    #[arg(help = "Which create action to run. Defaults to `run`.")]
     pub action: ScheduleCreateAction,
-    /// Schedule row name (the `name` in config_rows). Invokes the row's
-    /// `job` immediately, out-of-band from the scheduler loop.
+    #[schemars(
+        description = "Schedule row name (the `name` in config_rows). Invokes the row's `job` immediately, out-of-band from the scheduler loop."
+    )]
+    #[arg(
+        help = "Schedule row name (the `name` in config_rows). Invokes the row's `job` immediately, out-of-band from the scheduler loop."
+    )]
     pub name: String,
 }
 
@@ -182,8 +189,11 @@ mod native_support {
 
 // ── Tools ────────────────────────────────────────────────────────────────────
 
-/// List schedule rows with their next firing time.
-#[orca_tool(domain = "schedule", verb = "list")]
+#[orca_tool(
+    domain = "schedule",
+    verb = "list",
+    description = "List schedule rows with their next firing time."
+)]
 async fn schedule_list(
     args: ScheduleListArgs,
     _ctx: &contract::ToolCtx,
@@ -216,9 +226,11 @@ async fn schedule_list(
     })
 }
 
-/// Show per-job last-run status from the scheduler_runs history.
-/// `view=status` (the default and only view) reports the run history.
-#[orca_tool(domain = "schedule", verb = "detail")]
+#[orca_tool(
+    domain = "schedule",
+    verb = "detail",
+    description = "Show per-job last-run status from the scheduler_runs history. `view=status` (the default and only view) reports the run history."
+)]
 async fn schedule_status(
     args: ScheduleStatusArgs,
     _ctx: &contract::ToolCtx,
@@ -245,13 +257,12 @@ async fn schedule_status(
     Ok(ScheduleStatusOutput { jobs })
 }
 
-/// List this host's schedules that the scheduler refuses to run for want of a
-/// valid local owner. Re-save each one to take ownership; nothing is assigned.
 #[orca_tool(
     domain = "schedule.owner",
     verb = "list",
     role = "admin",
-    remote_admin = true
+    remote_admin = true,
+    description = "List this host's schedules that the scheduler refuses to run for want of a valid local owner. Re-save each one to take ownership; nothing is assigned."
 )]
 async fn schedule_owner_list(
     _args: ScheduleOwnerListArgs,
@@ -277,10 +288,11 @@ async fn schedule_owner_list(
     Ok(ScheduleOwnerListOutput { ownerless })
 }
 
-/// [MUTATES STATE] Invoke a scheduled job immediately, out-of-band from the loop.
-/// Useful for testing schedule wiring without waiting for the next firing.
-/// `action=run` (the default and only action) runs the row's job now.
-#[orca_tool(domain = "schedule", verb = "create")]
+#[orca_tool(
+    domain = "schedule",
+    verb = "create",
+    description = "[MUTATES STATE] Invoke a scheduled job immediately, out-of-band from the loop. Useful for testing schedule wiring without waiting for the next firing. `action=run` (the default and only action) runs the row's job now."
+)]
 async fn schedule_run(
     args: ScheduleRunArgs,
     ctx: &contract::ToolCtx,

@@ -18,7 +18,9 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct SweepOrganizationArgs {
-    /// Cargo workspace root. Defaults to `cargo locate-project --workspace`.
+    #[schemars(
+        description = "Cargo workspace root. Defaults to `cargo locate-project --workspace`."
+    )]
     pub workspace_root: Option<PathBuf>,
 }
 
@@ -36,11 +38,11 @@ pub struct SweepOrganizationOutput {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
-    /// Tool ran successfully.
+    #[schemars(description = "Tool ran successfully.")]
     Ok,
-    /// Tool binary not found on PATH; sweep was skipped for this tool.
+    #[schemars(description = "Tool binary not found on PATH; sweep was skipped for this tool.")]
     NotInstalled,
-    /// Tool ran but exited non-zero or output failed to parse.
+    #[schemars(description = "Tool ran but exited non-zero or output failed to parse.")]
     Errored,
 }
 
@@ -54,7 +56,7 @@ pub enum DependencyKind {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct UnusedDependency {
-    /// Workspace crate that declared the unused dep.
+    #[schemars(description = "Workspace crate that declared the unused dep.")]
     pub crate_name: String,
     pub dependency: String,
     pub kind: DependencyKind,

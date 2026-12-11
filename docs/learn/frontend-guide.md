@@ -29,7 +29,7 @@ tool and contributes its schema to the OpenAPI spec the client is generated
 from. To give peacock something new to call:
 
 1. **Add a tool in the owning domain crate** under `projects/`, annotating the
-   function with `#[orca_tool(domain = "...", verb = "...")]`. The macro derives
+   function with `#[orca_tool(domain = "...", verb = "...", description = "...")]`. The macro derives
    the typed args/output schema. See existing tools such as
    `projects/system/src/config_tools.rs` for the pattern.
 2. **Rebuild the orca binary** so the tool registers and appears in the OpenAPI

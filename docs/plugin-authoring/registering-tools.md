@@ -8,8 +8,11 @@ args struct, its **second** is `&ToolCtx`, and it returns **`anyhow::Result<T>`*
 ```rust
 use plugin_toolkit::prelude::*;
 
-#[orca_tool(domain = "jellyfin", verb = "server_info")]
-/// Return Jellyfin server identity + version.
+#[orca_tool(
+    domain = "jellyfin",
+    verb = "server_info",
+    description = "Return Jellyfin server identity + version."
+)]
 pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Result<ServerInfo> {
     // reach the network via the orca-owned HTTP client — never a linked reqwest
     let resp = plugin_toolkit::client::Client::new().get("https://jellyfin.local/System/Info")?;
@@ -17,6 +20,12 @@ pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Resul
     Ok(info)
 }
 ```
+
+`description` is required; a missing or empty value, or a `///` doc comment on
+the fn, is a compile error. Describe args and output fields the same way:
+`#[orca_struct]` types take `#[orca(description = "...")]`, which feeds both the
+JSON schema and the clap `--help`; a doc comment on an `#[orca_struct]` item is a
+compile error.
 
 The macro emits an `OrcaTool` impl and an `inventory::submit!` registration named
 `jellyfin.server_info`. That signature is compile-pinned by the
