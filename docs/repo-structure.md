@@ -165,7 +165,7 @@ Quality gates (also run by the git hooks installed via `make install`):
 
 ```sh
 make check      # cargo check --workspace (no link)
-make lint       # clippy -D warnings (Rust; the web UI lints in the peacock repo)
+make lint       # lint ratchet (Rust; the web UI lints in the peacock repo)
 make format     # rustfmt + taplo (TOML)
 make test       # cargo nextest + doctests
 make coverage   # llvm-cov, enforces the workspace floor (mirrors CI + pre-push)

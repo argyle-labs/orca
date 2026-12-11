@@ -11,7 +11,7 @@
   ".github/workflows/sccache-prewarm.yml": 3,
   "Cargo.toml": 130,
   "Makefile": 143,
-  "clippy.toml": 15,
+  "clippy.toml": 7,
   "hooks/bash-destructive-guard.sh": 3,
   "hooks/block-coauthor.sh": 30,
   "hooks/glob-cache-check.py": 7,

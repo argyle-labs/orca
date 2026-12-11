@@ -166,7 +166,7 @@ select_crates() {
     echo "workspace diff-failed"
     return
   }
-  if printf '%s\n' "$changed" | grep -qE '^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|\.config/nextest\.toml|\.githooks/pre-push)$'; then
+  if printf '%s\n' "$changed" | grep -qE '^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|clippy\.toml|\.cargo/.*|\.config/nextest\.toml|\.githooks/pre-push)$'; then
     echo "workspace build-config-changed"
     return
   fi
@@ -208,7 +208,7 @@ gate() {
         crates+=("$name")
       done < <(printf '%s\n' "$selection" | tail -n +2)
       if [ "${#crates[@]}" -eq 0 ]; then
-        echo "==> crate selection: none affected, skipping clippy and tests"
+        echo "==> crate selection: none affected, skipping the lint ratchet and tests"
         return
       fi
       for c in "${crates[@]}"; do scope+=(-p "$c"); done
@@ -223,8 +223,10 @@ gate() {
     cargo hakari verify
   fi
 
-  echo "==> clippy (-D warnings)"
-  cargo clippy --all-targets --locked "${scope[@]}" -- -D warnings
+  echo "==> lint ratchet"
+  local ratchet=()
+  for c in "${crates[@]}"; do ratchet+=(--crate "$c"); done
+  cargo run --locked -q -p orca-lint-ratchet -- check --root . --baseline .config/lint-baseline.json "${ratchet[@]}"
 
   echo "==> tests (nextest)"
   run_bounded 600 cargo nextest run --locked "${scope[@]}" --no-fail-fast

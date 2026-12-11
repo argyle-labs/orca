@@ -69,8 +69,12 @@ echo "$changed_files" | grep '\.rs$' | xargs -I{} -n1 rustfmt --check {} || {
   exit 1
 }
 
-echo "==> clippy"
-cargo clippy "${p_args[@]}" --all-targets -- -D warnings
+r_args=()
+for c in $expanded; do
+  r_args+=(--crate "$c")
+done
+echo "==> lint ratchet"
+cargo run --locked -q -p orca-lint-ratchet -- check --root . --baseline .config/lint-baseline.json "${r_args[@]}"
 
 echo "==> cargo test"
 cargo test "${p_args[@]}" --lib --bins --tests

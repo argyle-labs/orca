@@ -4356,6 +4356,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-lint-ratchet"
+version = "0.2.1-rc.21"
+dependencies = [
+ "orca-workspace-hack",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "orca-macro-runtime"
 version = "0.2.1-rc.21"
 dependencies = [

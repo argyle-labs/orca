@@ -172,7 +172,7 @@ overridable via a gitignored `.env.local`). Find your account UUID with
 **Before you open a PR**, run the same gates CI enforces:
 
 ```sh
-make lint        # rustfmt --check + clippy -D warnings
+make lint        # lint ratchet against .config/lint-baseline.json
 make test        # cargo nextest + doctests
 make coverage    # llvm-cov workspace floor (ratcheting to 100% — see below)
 ```
@@ -209,7 +209,7 @@ Contribution workflow, PR acceptance criteria, and the coverage policy:
 | `make test` | cargo nextest + doctests |
 | `make coverage` | llvm-cov workspace line-coverage gate (mirrors CI) |
 | `make coverage-touched` | line coverage for the `.rs` files this branch touched (the 100% rule) |
-| `make lint` | clippy (`-D warnings`) |
+| `make lint` | lint ratchet (clippy counts vs `.config/lint-baseline.json`) |
 | `make format` | rustfmt (+ taplo for TOML) |
 | `make check` | `cargo check --workspace` (no link) |
 | `make audit` | cargo deny |
