@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::Stdio;
@@ -130,6 +131,26 @@ pub(crate) fn count(
     let mut run = Run::default();
     for features in FEATURE_SETS {
         clippy(&target, features, &mut run)?;
+    }
+    if !run.errors.is_empty() {
+        return Err(RatchetError::Compile(run.errors.join("\n")));
+    }
+    Ok(Counts::from_sites(run.sites))
+}
+
+pub(crate) fn count_from_json(
+    path: &Path,
+    workspace: &Workspace,
+    selection: &CrateSelection,
+) -> Result<Counts, RatchetError> {
+    let read_error = |source| RatchetError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    let file = File::open(path).map_err(read_error)?;
+    let mut run = Run::default();
+    for line in BufReader::new(file).lines() {
+        collect(&line.map_err(read_error)?, workspace, selection, &mut run);
     }
     if !run.errors.is_empty() {
         return Err(RatchetError::Compile(run.errors.join("\n")));
@@ -315,6 +336,36 @@ mod tests {
             collect(line, &workspace(), &selection, &mut run);
         }
         run
+    }
+
+    #[test]
+    fn saved_json_counts_match_the_streamed_run() {
+        let lines = [
+            warning(3, "x.unwrap()"),
+            warning(3, "x.unwrap()"),
+            warning(9, "x.unwrap()"),
+            warning(4, "y.unwrap()"),
+        ];
+        let path = std::env::temp_dir().join(format!("lint-ratchet-{}.json", std::process::id()));
+        std::fs::write(&path, lines.join("\n")).expect("write fixture");
+        let selection = CrateSelection::Workspace("test".to_owned());
+        let saved = count_from_json(&path, &workspace(), &selection).expect("count saved json");
+        std::fs::remove_file(&path).expect("remove fixture");
+        let streamed = Counts::from_sites(collect_all(&lines).sites);
+        assert_eq!(saved.0, streamed.0);
+        assert_eq!(saved.total(), 3);
+    }
+
+    #[test]
+    fn saved_json_with_a_compile_error_fails() {
+        let path =
+            std::env::temp_dir().join(format!("lint-ratchet-err-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"reason":"build-finished","success":false}"#)
+            .expect("write fixture");
+        let selection = CrateSelection::Workspace("test".to_owned());
+        let result = count_from_json(&path, &workspace(), &selection);
+        std::fs::remove_file(&path).expect("remove fixture");
+        assert!(matches!(result, Err(RatchetError::Compile(_))));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RatchetError {
     #[error(
-        "usage: lint-ratchet <check|update> --root <dir> --baseline <file> [--since <git-ref> | --crate <name>...] [--allow-raise]: {0}"
+        "usage: lint-ratchet <check|update> --root <dir> --baseline <file> [--since <git-ref> | --crate <name>...] [--from-json <clippy.json>] [--allow-raise]: {0}"
     )]
     Usage(String),
     #[error("reading {path}: {source}")]
