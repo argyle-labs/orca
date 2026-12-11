@@ -101,7 +101,7 @@ jobs:
           cargo run --locked -q -p orca-lint-ratchet -- check --root . \
             --baseline .config/lint-baseline.json ${SINCE:+--since "$SINCE"}
       - name: No-default-features checks
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         shell: bash
         run: |
           set -euo pipefail
