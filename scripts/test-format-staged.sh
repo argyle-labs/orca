@@ -14,6 +14,7 @@ cp "$root/scripts/format-staged.sh" scripts/
 cp "$root/rustfmt.toml" .
 printf 'fn a() {}\n' >src/partial.rs
 printf 'fn same() {}\n' >src/same.rs
+ln -s same.rs src/typed.rs
 git add -A
 git commit -qm init
 
@@ -56,11 +57,23 @@ expect "literal path [a].rs formatted" "fn bracket() {}" "$(git show ':src/[a].r
 expect "symlink stays a symlink" 120000 "$(git ls-files -s src/link.rs | cut -d' ' -f1)"
 expect "unchanged file not rewritten" "" "$(find src/same.rs -newer src/reference)"
 
+rm src/typed.rs
+printf 'fn  typed( ) {}\n' >src/typed.rs
+git add src/typed.rs
+format
+expect "type change from symlink formatted" "fn typed() {}" "$(git show :src/typed.rs)"
+expect "type change keeps the regular file mode" 100644 "$(git ls-files -s src/typed.rs | cut -d' ' -f1)"
+
 git config core.autocrlf true
 printf 'fn  crlf( ) {}\r\n' >src/crlf.rs
 git add src/crlf.rs
+printf 'fn  p( ) {}\r\n' >src/crlf_partial.rs
+git add src/crlf_partial.rs
+printf 'fn  p( ) {}\r\nfn  more( ) {}\r\n' >src/crlf_partial.rs
 format
 expect "worktree keeps autocrlf line endings" "$(printf 'fn crlf() {}\r')" "$(cat src/crlf.rs)"
+expect "CRLF partial index formatted" "fn p() {}" "$(git show :src/crlf_partial.rs)"
+expect "CRLF partial worktree untouched" "$(printf 'fn  p( ) {}\r\nfn  more( ) {}\r')" "$(cat src/crlf_partial.rs)"
 git config core.autocrlf false
 
 printf 'fn  good( ) {}\n' >src/b.rs
