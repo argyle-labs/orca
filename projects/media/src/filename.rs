@@ -661,7 +661,7 @@ mod tests {
         let x = p("The Amazing Spider-Man (2022) Volume 06 Issue 008.cbr");
         assert_eq!((x.kind, x.number), (NumberKind::Issue, 8.0));
         assert!(x.prefix.ends_with("Volume 06"), "{}", x.prefix);
-        assert_eq!(p("Batman #12 (2016).cbz").number, 12.0);
+        assert!((p("Batman #12 (2016).cbz").number - 12.0).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn number_glued_to_another_number_is_not_the_issue() {
         let x = p("Amazing Spider-Man 1000-Queen in Black CGD 2026 001 (2026).cbz");
-        assert_eq!(x.number, 1.0);
+        assert!((x.number - 1.0).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -764,9 +764,9 @@ mod tests {
 
     #[test]
     fn similarity_matches_difflib() {
-        assert_eq!(similarity("abcd", "bcde"), 0.75);
-        assert_eq!(similarity("", ""), 1.0);
-        assert_eq!(similarity("abc", "xyz"), 0.0);
+        assert!((similarity("abcd", "bcde") - 0.75).abs() < f64::EPSILON);
+        assert!((similarity("", "") - 1.0).abs() < f64::EPSILON);
+        assert!(similarity("abc", "xyz").abs() < f64::EPSILON);
         assert!((similarity("amazing spider man", "the amazing spider man") - 0.9).abs() < 1e-9);
     }
 
@@ -797,7 +797,7 @@ mod tests {
         let x = p(
             "Marvel Super Heroes Secret Wars #10 Facsimile Edition 001 (1985) (c2c) (digital) (Marika-Empire).cbz",
         );
-        assert_eq!(x.number, 10.0);
+        assert!((x.number - 10.0).abs() < f64::EPSILON);
         assert_eq!(x.edge, Some(NumberEdge::Ambiguous));
         let x = p("Marvel Super Heroes Secret Wars #10 Facsimile Edition.cbz");
         assert_eq!(x.edge, Some(NumberEdge::Facsimile));
@@ -816,11 +816,11 @@ mod tests {
 
     #[test]
     fn of_n_takes_the_number_before_it() {
-        assert_eq!(
-            p("Deadpools Secret Secret Wars 03 (of 04) (2015).cbr").number,
-            3.0
+        assert!(
+            (p("Deadpools Secret Secret Wars 03 (of 04) (2015).cbr").number - 3.0).abs()
+                < f64::EPSILON
         );
-        assert_eq!(p("Master of Kung Fu 02 of 04 (2015).cbr").number, 2.0);
+        assert!((p("Master of Kung Fu 02 of 04 (2015).cbr").number - 2.0).abs() < f64::EPSILON);
         assert_eq!(
             p("Master of Kung Fu 02 of 04 (2015).cbr").prefix,
             "Master of Kung Fu"
@@ -861,7 +861,7 @@ mod tests {
     fn sole_number_is_flagged_for_series_name_checks() {
         assert!(p("Spider-Man 2099 (2014).cbz").sole_number);
         assert!(!p("Secret Wars 2099 001 (2015).cbz").sole_number);
-        assert_eq!(p("1602 - Witch Hunter Angela 004 (2015).cbr").number, 4.0);
+        assert!((p("1602 - Witch Hunter Angela 004 (2015).cbr").number - 4.0).abs() < f64::EPSILON);
         assert_eq!(name_numbers("Spider-Man 2099 (2014)"), vec![2099.0]);
         assert_eq!(
             name_numbers("1602 Witch Hunter Angela (2015)"),

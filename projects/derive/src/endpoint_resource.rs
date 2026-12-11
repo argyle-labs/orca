@@ -213,15 +213,13 @@ fn pascal(s: &str) -> String {
 }
 
 fn sql_type_for(ty: &Type) -> syn::Result<&'static str> {
-    let path = match ty {
-        Type::Path(tp) => &tp.path,
-        _ => {
-            return Err(syn::Error::new_spanned(
-                ty,
-                "endpoint_resource!: field type must be a path (e.g. `String`)",
-            ));
-        }
+    let Type::Path(tp) = ty else {
+        return Err(syn::Error::new_spanned(
+            ty,
+            "endpoint_resource!: field type must be a path (e.g. `String`)",
+        ));
     };
+    let path = &tp.path;
     let last = path
         .segments
         .last()

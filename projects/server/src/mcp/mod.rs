@@ -242,7 +242,9 @@ pub async fn serve(config: &Config) -> Result<()> {
         // `initialize` arms the catalog watcher; detect it before dispatch so
         // the stdio-only watcher stays wired without leaking that concern into
         // the shared (HTTP-reused) `handle_jsonrpc` seam.
-        if req["method"].as_str() == Some("initialize") && req.get("id").is_some() {
+        if req.get("method").and_then(Value::as_str) == Some("initialize")
+            && req.get("id").is_some()
+        {
             initialized.store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
@@ -361,7 +363,11 @@ pub async fn handle_jsonrpc(
 
             let mut all_tools = all_orca;
             for mut tool in external {
-                let name = tool["name"].as_str().unwrap_or("").to_string();
+                let name = tool
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 if tool_registry.contains_key(&name) {
                     if let Some(obj) = tool.as_object_mut() {
                         obj.remove("server");
@@ -384,7 +390,7 @@ pub async fn handle_jsonrpc(
             reply(id, json!({ "tools": all_tools }))
         }
         "tools/call" => {
-            let name = params["name"].as_str().unwrap_or("");
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = &params["arguments"];
 
             // SECURITY: the HTTP `/api/mcp` route hides the tool name from the
@@ -854,17 +860,16 @@ mod tests {
     #[test]
     fn classify_read_success_resets_streak() {
         let mut consecutive = 3;
-        match classify_read(err("boom"), &mut consecutive, 5) {
-            ReadStep::Retry(_) => {}
-            _ => panic!("expected Retry"),
-        }
+        let ReadStep::Retry(_) = classify_read(err("boom"), &mut consecutive, 5) else {
+            panic!("expected Retry");
+        };
         assert_eq!(consecutive, 4);
         // A successful read must clear the accumulated error streak.
         let ok: Result<Option<String>, std::io::Error> = Ok(Some("hi".into()));
-        match classify_read(ok, &mut consecutive, 5) {
-            ReadStep::Line(l) => assert_eq!(l, "hi"),
-            _ => panic!("expected Line"),
-        }
+        let ReadStep::Line(l) = classify_read(ok, &mut consecutive, 5) else {
+            panic!("expected Line");
+        };
+        assert_eq!(l, "hi");
         assert_eq!(consecutive, 0);
     }
 

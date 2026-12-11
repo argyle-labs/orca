@@ -145,9 +145,10 @@ async fn parse_claude_stream(
                 Err(_) => continue,
             };
 
-            match event["type"].as_str().unwrap_or("") {
+            match event.pointer("/type").and_then(Value::as_str).unwrap_or("") {
                 "message_start" => {
-                    if let Some(usage) = event["message"]["usage"].as_object() {
+                    if let Some(usage) = event.pointer("/message/usage").and_then(Value::as_object)
+                    {
                         result.input_tokens = usage
                             .get("input_tokens")
                             .and_then(|v| v.as_u64())
@@ -156,17 +157,22 @@ async fn parse_claude_stream(
                 }
 
                 "content_block_start" => {
-                    let idx = event["index"].as_u64().unwrap_or(0) as usize;
-                    let block_type = event["content_block"]["type"].as_str().unwrap_or("");
+                    let idx = event.pointer("/index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let block_type = event
+                        .pointer("/content_block/type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     match block_type {
                         "tool_use" => {
                             block_types.insert(idx, true);
-                            let id = event["content_block"]["id"]
-                                .as_str()
+                            let id = event
+                                .pointer("/content_block/id")
+                                .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
-                            let name = event["content_block"]["name"]
-                                .as_str()
+                            let name = event
+                                .pointer("/content_block/name")
+                                .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
                             sink_write(output, &format!("\n{}", format!("⚙ {name}").cyan()));
@@ -180,7 +186,7 @@ async fn parse_claude_stream(
                 }
 
                 "content_block_delta" => {
-                    let idx = event["index"].as_u64().unwrap_or(0) as usize;
+                    let idx = event.pointer("/index").and_then(Value::as_u64).unwrap_or(0) as usize;
                     let delta = &event["delta"];
 
                     match delta["type"].as_str().unwrap_or("") {
@@ -202,7 +208,7 @@ async fn parse_claude_stream(
                 }
 
                 "content_block_stop" => {
-                    let idx = event["index"].as_u64().unwrap_or(0) as usize;
+                    let idx = event.pointer("/index").and_then(Value::as_u64).unwrap_or(0) as usize;
                     if block_types.get(&idx) == Some(&true)
                         && let Some((id, name, json_str)) = tool_accum.remove(&idx)
                     {
@@ -212,17 +218,18 @@ async fn parse_claude_stream(
                 }
 
                 "message_delta" => {
-                    if let Some(usage) = event["usage"].as_object() {
+                    if let Some(usage) = event.pointer("/usage").and_then(Value::as_object) {
                         result.output_tokens = usage
                             .get("output_tokens")
                             .and_then(|v| v.as_u64())
                             .unwrap_or(0) as u32;
                     }
-                    result.stop_reason = match event["delta"]["stop_reason"].as_str() {
-                        Some("tool_use") => StopReason::ToolUse,
-                        Some("max_tokens") => StopReason::MaxTokens,
-                        _ => StopReason::EndTurn,
-                    };
+                    result.stop_reason =
+                        match event.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                            Some("tool_use") => StopReason::ToolUse,
+                            Some("max_tokens") => StopReason::MaxTokens,
+                            _ => StopReason::EndTurn,
+                        };
                 }
 
                 _ => {}

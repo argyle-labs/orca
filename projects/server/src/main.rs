@@ -1149,7 +1149,7 @@ async fn cmd_admin_cron_apply() -> Result<()> {
     let caller_uid = std::env::var("SUDO_UID").unwrap_or_else(|_| "direct".into());
     let mut buf = String::new();
     std::io::stdin()
-        .take(CRON_OP_MAX_BYTES as u64)
+        .take(u64::try_from(CRON_OP_MAX_BYTES)?)
         .read_to_string(&mut buf)
         .context("read CronOp from stdin")?;
     let (op_name, user, result) = if buf.len() >= CRON_OP_MAX_BYTES {
