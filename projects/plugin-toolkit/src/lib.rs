@@ -349,11 +349,11 @@ pub mod graphql {
                 Self::default()
             }
 
-            pub fn query(
+            pub async fn query(
                 &self,
                 req: QueryRequest<'_>,
-            ) -> impl Future<Output = Result<GraphQlResponse, GraphQlErrors>> {
-                ready(self.send(&req))
+            ) -> Result<GraphQlResponse, GraphQlErrors> {
+                self.send(&req)
             }
 
             pub fn query_typed<Q>(
@@ -386,7 +386,7 @@ pub mod graphql {
                 ready(self.send(&req))
             }
 
-            fn send(&self, req: &QueryRequest<'_>) -> Result<GraphQlResponse, GraphQlErrors> {
+            fn send(self, req: &QueryRequest<'_>) -> Result<GraphQlResponse, GraphQlErrors> {
                 let payload = req.payload();
                 ::graphql::check_envelope(self.post(
                     req.endpoint,
