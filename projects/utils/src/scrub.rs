@@ -170,10 +170,13 @@ pub fn redact_json_in_place(value: &mut serde_json::Value) {
     }
 }
 
-#[allow(clippy::disallowed_types)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "a string field may carry free-form JSON of any shape"
+)]
 fn redact_json_string(s: &mut String) {
     if is_secret_value(s) {
-        *s = REDACTED.to_string();
+        REDACTED.clone_into(s);
         return;
     }
     if let Ok(mut inner @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) =
