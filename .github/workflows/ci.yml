@@ -44,8 +44,6 @@ jobs:
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
-    env:
-      SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
     steps:
       - name: Lint with clippy-driver during the build
         shell: bash
@@ -54,7 +52,7 @@ jobs:
           driver=$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)
           echo "RUSTC_WORKSPACE_WRAPPER=$driver" >> "$GITHUB_ENV"
       - name: Build
-        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        uses: argyle-labs/.github/.github/actions/job-rust-build@ci/source-hash-paths
         with:
           extra-paths: |
             orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs
@@ -115,15 +113,9 @@ jobs:
           depth=()
           [ "$(git rev-parse --is-shallow-repository)" = true ] && depth=(--unshallow)
           git fetch -q "${depth[@]}" origin "+refs/heads/*:refs/remotes/origin/*"
-          scope=()
-          [ -z "$SINCE" ] || scope=(--since "$SINCE")
-          if [ -f clippy.json ]; then
-            mapfile -t scope < <(jq -r '.[] | "--crate", .' crate-selection.json)
-            scope+=(--from-json clippy.json)
-          elif [ -f crate-selection.json ]; then
-            exit 0
-          fi
-          cargo run --locked -q -p orca-lint-ratchet -- check --root . \
+          mapfile -t scope < <(jq -r '.[] | "--crate", .' crate-selection.json)
+          [ "${#scope[@]}" -gt 0 ] || { echo "no crates selected; nothing to ratchet"; exit 0; }
+          cargo run --locked -q -p orca-lint-ratchet -- check --root . --from-json clippy.json \
             --baseline .config/lint-baseline.json "${scope[@]}"
       - name: No-default-features checks
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
