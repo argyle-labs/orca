@@ -6,7 +6,6 @@
   ".github/actions/build-orca-target/action.yml": 15,
   ".github/actions/generate-changelog/action.yml": 1,
   ".github/actions/isolate-rust-home/action.yml": 4,
-  ".github/workflows/ci.yml": 3,
   ".github/workflows/release.yml": 2,
   ".github/workflows/sccache-prewarm.yml": 3,
   "Cargo.toml": 130,

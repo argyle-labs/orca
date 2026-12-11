@@ -31,7 +31,10 @@ fn run() -> Result<bool, RatchetError> {
     let workspace = scope::Workspace::load(&args.root)?;
     let selection = workspace.select(&args.scope, &args.baseline)?;
     eprintln!("lint-ratchet: {}", selection.describe());
-    let counts = clippy::count(&args.root, &workspace, &selection)?;
+    let counts = match &args.from_json {
+        Some(path) => clippy::count_from_json(path, &workspace, &selection)?,
+        None => clippy::count(&args.root, &workspace, &selection)?,
+    };
     let baseline = Baseline::read(&args.baseline, std::env::consts::OS)?;
     match args.action {
         Subcommand::Update => {

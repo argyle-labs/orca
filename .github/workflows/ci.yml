@@ -1,8 +1,6 @@
 ---
 name: CI
 
-# Each job is one shared job action from argyle-labs/.github; add no steps
-# here. CI runs on Gitea, on our self-hosted act_runner.
 on:
   pull_request:
   push:
@@ -17,8 +15,8 @@ on:
     - cron: "17 9 * * *"
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -26,24 +24,40 @@ permissions:
 env:
   RUST_BACKTRACE: 1
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # Cheap KDF for test builds only; release binaries ignore it.
   ORCA_TEST_FAST_KDF: "1"
   ORCA_PRIVILEGED_REFUSE: "1"
 
 jobs:
   build:
+    needs:
+      - lint-fmt
+      - lint-comments
+      - lint-architecture
+      - lint-duplication
+      - lint-no-compile
+      - lint-shell
+      - lint-yaml
+      - lint-deny
     runs-on: ci-large
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    env:
+      SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
     steps:
+      - name: Lint with clippy-driver during the build
+        shell: bash
+        run: |
+          set -euo pipefail
+          driver=$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)
+          echo "RUSTC_WORKSPACE_WRAPPER=$driver" >> "$GITHUB_ENV"
       - name: Build
         uses: argyle-labs/.github/.github/actions/job-rust-build@main
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
-          features: ""
+          features: "--all-features"
           force: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
           drop-cargo-config: 'false'
           version-env: ORCA_RELEASE_VERSION
@@ -54,6 +68,58 @@ jobs:
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+
+      - name: actionlint
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/actionlint@main
+      - name: Plugin deps policy
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/plugin-deps-policy@main
+      - name: Set up Rust (toolchain, sccache)
+        if: ${{ hashFiles('nextest-archive.tar.zst') == '' }}
+        uses: argyle-labs/.github/.github/actions/rust-setup@main
+        with:
+          drop-cargo-config: 'false'
+          fast-linker: 'true'
+          wrap-cc: 'true'
+          sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+          env: |
+            CARGO_TERM_COLOR=always
+            CARGO_NET_GIT_FETCH_WITH_CLI=true
+            OPENSSL_NO_VENDOR=1
+      - name: Ratchet
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          depth=()
+          [ "$(git rev-parse --is-shallow-repository)" = true ] && depth=(--unshallow)
+          git fetch -q "${depth[@]}" origin "+refs/heads/*:refs/remotes/origin/*"
+          cargo run --locked -q -p orca-lint-ratchet -- check --root . \
+            --baseline .config/lint-baseline.json ${SINCE:+--since "$SINCE"}
+      - name: No-default-features checks
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo check --locked -p orca-notifications --no-default-features
+          cargo check --locked -p orca-plugin-toolkit --no-default-features --features tools,notify
+          cargo test --locked -p orca-plugin-toolkit --no-default-features --features tools,db,containers \
+            --test thin_plugin_features
+          cargo check --locked -p orca-utils --no-default-features --all-targets
+          cargo check --locked -p orca-utils --no-default-features --features reactor --all-targets
+      - name: Package publishable crates
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t pkgs < <(cargo metadata --format-version 1 --no-deps --locked \
+            | jq -r '.packages[] | select(.publish | index("gitea")) | "-p", .name')
+          [ "${#pkgs[@]}" -gt 0 ] || { echo "no publishable crates found" >&2; exit 1; }
+          cargo package --no-verify --locked --registry gitea "${pkgs[@]}"
 
   test:
     needs: build
@@ -103,43 +169,6 @@ jobs:
         run: node --experimental-strip-types --no-warnings lint/comments.ts check --base "$COMMENT_BASE"
       - name: Added comments
         run: node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$COMMENT_BASE" --head HEAD
-
-  lint:
-    runs-on: ci-large
-    container:
-      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
-      credentials:
-        username: ${{ secrets.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_REGISTRY_TOKEN }}
-    env:
-      ORCA_FORBIDDEN_IP_PATTERNS: ${{ secrets.FORBIDDEN_IP_PATTERNS }}
-    steps:
-      - name: Lint
-        uses: argyle-labs/.github/.github/actions/job-rust-lint@main
-        with:
-          clippy: 'false'
-          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
-          features: ""
-          force: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
-          drop-cargo-config: 'false'
-          scripts: |
-            ./scripts/check-no-real-ips.sh
-            ./scripts/check-no-test-scope.sh
-            ./scripts/test-codesign-orca.sh
-            ./scripts/test-format-staged.sh
-            ./scripts/test-orca-lint-lib.sh
-          cargo-checks: |
-            check -p orca-notifications --no-default-features
-            check -p orca-plugin-toolkit --no-default-features --features tools,notify
-            test -p orca-plugin-toolkit --no-default-features --features tools,db,containers --test thin_plugin_features
-            test -p orca-plugin-toolkit --features full --test doc_authoring_anchor
-            clippy -p orca-utils --no-default-features --all-targets
-            clippy -p orca-utils --no-default-features --features reactor --all-targets
-            clippy -p orca-utils --all-features --all-targets
-          package-publishable: 'true'
-          sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
-          sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
-          sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   lint-architecture:
     name: lint (architecture)
@@ -212,33 +241,37 @@ jobs:
       - name: cargo-deny
         uses: argyle-labs/.github/.github/actions/job-lint-deny@main
 
-  lint-ratchet:
-    name: lint (ratchet)
-    runs-on: ci-large
+  lint-fmt:
+    name: lint (fmt)
+    runs-on: ubuntu-latest
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     env:
-      OPENSSL_NO_VENDOR: "1"
-      SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+      ORCA_FORBIDDEN_IP_PATTERNS: ${{ secrets.FORBIDDEN_IP_PATTERNS }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Set up Rust (toolchain, sccache)
-        uses: argyle-labs/.github/.github/actions/rust-setup@main
-        with:
-          drop-cargo-config: 'false'
-          sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
-          sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
-          sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-      - name: Ratchet
+      - uses: actions/checkout@v4
+      - name: Repo scripts
         shell: bash
         run: |
           set -euo pipefail
-          git config --global --add safe.directory "$PWD"
-          cargo run --locked -q -p orca-lint-ratchet -- check --root . \
-            --baseline .config/lint-baseline.json ${SINCE:+--since "$SINCE"}
+          ./scripts/check-no-real-ips.sh
+          ./scripts/check-no-test-scope.sh
+          ./scripts/test-codesign-orca.sh
+          ./scripts/test-format-staged.sh
+          ./scripts/test-orca-lint-lib.sh
+      - name: Format (cargo fmt)
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/cargo-fmt@main
+      - name: Workspace-hack (cargo hakari)
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/cargo-hakari-check@main
+      - name: Restore committed Cargo files
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: git ls-files -z -- Cargo.lock '*Cargo.lock' '*Cargo.toml' | xargs -0 git checkout --
+      - name: Lock file check
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/cargo-lock-check@main

@@ -23,6 +23,7 @@ pub(crate) struct Args {
     pub(crate) baseline: PathBuf,
     pub(crate) scope: ScopeRequest,
     pub(crate) allow_raise: bool,
+    pub(crate) from_json: Option<PathBuf>,
 }
 
 impl Args {
@@ -37,6 +38,7 @@ impl Args {
         let mut since = None;
         let mut crates = BTreeSet::new();
         let mut allow_raise = false;
+        let mut from_json = None;
         while let Some(flag) = raw.next() {
             if flag == "--allow-raise" {
                 allow_raise = true;
@@ -49,6 +51,7 @@ impl Args {
                 "--root" => root = Some(PathBuf::from(value)),
                 "--baseline" => baseline = Some(PathBuf::from(value)),
                 "--since" => since = Some(value),
+                "--from-json" => from_json = Some(PathBuf::from(value)),
                 "--crate" => {
                     crates.insert(value);
                 }
@@ -67,6 +70,7 @@ impl Args {
             baseline: baseline.ok_or_else(|| usage("--baseline is required"))?,
             scope,
             allow_raise,
+            from_json,
         })
     }
 }
