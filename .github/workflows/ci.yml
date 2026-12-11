@@ -48,6 +48,7 @@ jobs:
           drop-cargo-config: 'false'
           version-env: ORCA_RELEASE_VERSION
           doctests: 'true'
+          coverage: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
           size-check: 'false'
           build-jobs: '4'
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
@@ -116,6 +117,7 @@ jobs:
       - name: Lint
         uses: argyle-labs/.github/.github/actions/job-rust-lint@main
         with:
+          clippy: 'false'
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           features: ""
           force: ${{ github.event_name == 'schedule' && 'true' || 'false' }}

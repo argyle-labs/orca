@@ -2,7 +2,7 @@
 
 Load the `FRONTEND` config doc for frontend conventions via the `config_detail` tool over the `orca` MCP (use `config_list` to find it).
 
-Working directory: `~/code/argyle-labs/orca` — work here directly, one stream at a time. Do not create git worktrees.
+Working directory: `~/code/argyle-labs/orca`. Parallel work uses in-repo worktrees at `.worktrees/<branch>` (git-ignored) with `git config --worktree core.hooksPath $PWD/.githooks`; remove the worktree and delete its branch when done.
 
 MCP server: `orca` (HTTP, served by the daemon at `/api/mcp`; port in `~/.orca/http.port`).
 
