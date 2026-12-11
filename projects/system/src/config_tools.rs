@@ -132,12 +132,19 @@ mod native_support {
                 host_owner: r.host_owner,
                 noun: r.noun,
                 name: r.name,
-                json: r.json,
+                json: redacted_json(&r.json),
                 is_replica: r.is_replica,
                 updated_at: r.updated_at,
                 updated_by: r.updated_by,
             }
         }
+    }
+
+    fn redacted_json(json: &str) -> String {
+        serde_json::from_str(json).map_or_else(
+            |_| utils::scrub::REDACTED.to_owned(),
+            |value| utils::scrub::redact_json(value).to_string(),
+        )
     }
 
     /// This host's system id, which is what owns a config row.
@@ -155,6 +162,7 @@ fn is_csp_row(noun: &str, name: &str) -> bool {
 #[orca_tool(
     domain = "config",
     verb = "list",
+    role = "admin",
     description = "List config rows. Optionally filter by noun and/or host_owner."
 )]
 async fn config_list(
@@ -182,6 +190,7 @@ async fn config_list(
 #[orca_tool(
     domain = "config",
     verb = "detail",
+    role = "admin",
     description = "Fetch a single config row by noun+name."
 )]
 async fn config_get(
@@ -540,6 +549,46 @@ mod tests {
                     .unwrap_or_default()
                     .contains("CA proof")
             );
+        });
+    }
+
+    #[test]
+    fn config_reads_require_admin() {
+        assert_eq!(dispatch::required_role("config.list"), Some("admin"));
+        assert_eq!(dispatch::required_role("config.detail"), Some("admin"));
+    }
+
+    #[test]
+    fn config_reads_redact_credential_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("cfg.db"), || {
+            let ctx = test_ctx(dir.path());
+            let conn = db::open_default().unwrap();
+            db::config_store::set(
+                &conn,
+                "h",
+                "h",
+                "service",
+                "plex",
+                r#"{"url":"http://plex","apiKey":"hunter2","auth":{"password":"pw"}}"#,
+                "test",
+            )
+            .unwrap();
+            drop(conn);
+            let row = detail("service", "plex", &ctx).row.unwrap();
+            assert!(!row.json.contains("hunter2") && !row.json.contains("\"pw\""));
+            assert!(row.json.contains("http://plex"));
+            let listed = run(config_list(
+                ConfigListArgs {
+                    noun: Some("service".into()),
+                    host: None,
+                    limit: None,
+                    cursor: None,
+                },
+                &ctx,
+            ))
+            .unwrap();
+            assert!(!listed.rows[0].json.contains("hunter2"));
         });
     }
 
