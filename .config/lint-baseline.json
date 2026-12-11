@@ -8049,8 +8049,7 @@
         "projects/plugin-toolkit/src/ui.rs#d97334f47da27804": 5
       },
       "clippy::manual_let_else": {
-        "projects/plugin-toolkit/src/mount_recover.rs#e555e6aca619e5c0": 1,
-        "projects/plugin-toolkit/src/route.rs#8155a9be85894f9f": 1
+        "projects/plugin-toolkit/src/mount_recover.rs#e555e6aca619e5c0": 1
       },
       "clippy::many_single_char_names": {
         "projects/plugin-toolkit/src/lifecycle.rs#af63e54c8601fbd7": 1
@@ -8150,7 +8149,6 @@
         "projects/plugin-toolkit/src/descriptor.rs#8548ab9fc977f8bc": 1,
         "projects/plugin-toolkit/src/host_paths.rs#64e1ead179bc5ba7": 1,
         "projects/plugin-toolkit/src/io.rs#0d5aeaa1ddf27ee7": 1,
-        "projects/plugin-toolkit/src/lib.rs#31a19c401997a8ac": 1,
         "projects/plugin-toolkit/src/lifecycle.rs#cc8b225fb664f788": 1,
         "projects/plugin-toolkit/src/logging.rs#c8ef9dd72e574cb6": 1,
         "projects/plugin-toolkit/src/logging.rs#f2dcad571df22be2": 1,
@@ -8282,7 +8280,6 @@
         "projects/plugin-toolkit/src/instrument.rs#df347fe6186652c7": 1,
         "projects/plugin-toolkit/src/instrument.rs#ed707f1e59d88d8a": 1,
         "projects/plugin-toolkit/src/instrument.rs#ee639cad45b1994c": 1,
-        "projects/plugin-toolkit/src/lib.rs#2138d5192571b731": 1,
         "projects/plugin-toolkit/src/lifecycle.rs#5ddc92338ef53403": 1,
         "projects/plugin-toolkit/src/lifecycle.rs#bac6fb9fcab0807e": 1,
         "projects/plugin-toolkit/src/logging.rs#6e0150b435067b01": 1,
@@ -8497,9 +8494,6 @@
       "clippy::too_many_lines": {
         "projects/plugin-toolkit/src/serve.rs#2ee3aa2a1e0eadd4": 1
       },
-      "clippy::trivially_copy_pass_by_ref": {
-        "projects/plugin-toolkit/src/lib.rs#fad363d9911ff7a3": 1
-      },
       "clippy::undocumented_unsafe_blocks": {
         "projects/plugin-toolkit/src/backend_def.rs#fb8122060f427f47": 1,
         "projects/plugin-toolkit/src/logging.rs#bce1ffe55156bb2f": 1,
@@ -8524,7 +8518,6 @@
         "projects/plugin-toolkit/src/backend_def.rs#a28dd1b3829c625f": 1
       },
       "clippy::unused_async": {
-        "projects/plugin-toolkit/src/lib.rs#8b6935e365091f79": 1,
         "projects/plugin-toolkit/tests/default_tool_prefix.rs#cf6555a4f21735b3": 1,
         "projects/plugin-toolkit/tests/doc_authoring_anchor.rs#0b0f19175eba39e5": 1,
         "projects/plugin-toolkit/tests/doc_authoring_anchor.rs#f760173e70d922ab": 1
@@ -8703,7 +8696,6 @@
         "projects/plugin-toolkit/src/remediation.rs#47f92f9ba938d375": 1,
         "projects/plugin-toolkit/src/route.rs#28c63ce04159f345": 1,
         "projects/plugin-toolkit/src/route.rs#3dbd42b744fe1636": 1,
-        "projects/plugin-toolkit/src/route.rs#44d42c3291725114": 2,
         "projects/plugin-toolkit/src/route.rs#6f144acc94b3b1e6": 1,
         "projects/plugin-toolkit/src/route.rs#7048d0f2ce6c991c": 1,
         "projects/plugin-toolkit/src/route.rs#75437d4b49e7f0eb": 1,
@@ -8713,7 +8705,6 @@
         "projects/plugin-toolkit/src/route.rs#ac20e5a3dd775bf5": 1,
         "projects/plugin-toolkit/src/route.rs#caeef1db01147d41": 1,
         "projects/plugin-toolkit/src/route.rs#d1a18c2a6a154611": 1,
-        "projects/plugin-toolkit/src/route.rs#fbf444c6a69c3969": 2,
         "projects/plugin-toolkit/src/secrets.rs#178cd8c57da75c44": 1,
         "projects/plugin-toolkit/src/secrets.rs#af63b01b023cb494": 1,
         "projects/plugin-toolkit/src/serde_ext.rs#509a4f2bcba76323": 1,
@@ -23771,8 +23762,7 @@
         "projects/plugin-toolkit/src/ui.rs#d97334f47da27804": 5
       },
       "clippy::manual_let_else": {
-        "projects/plugin-toolkit/src/mount_recover.rs#e555e6aca619e5c0": 1,
-        "projects/plugin-toolkit/src/route.rs#8155a9be85894f9f": 1
+        "projects/plugin-toolkit/src/mount_recover.rs#e555e6aca619e5c0": 1
       },
       "clippy::many_single_char_names": {
         "projects/plugin-toolkit/src/lifecycle.rs#af63e54c8601fbd7": 1
@@ -23874,7 +23864,6 @@
         "projects/plugin-toolkit/src/descriptor.rs#8548ab9fc977f8bc": 1,
         "projects/plugin-toolkit/src/host_paths.rs#64e1ead179bc5ba7": 1,
         "projects/plugin-toolkit/src/io.rs#0d5aeaa1ddf27ee7": 1,
-        "projects/plugin-toolkit/src/lib.rs#31a19c401997a8ac": 1,
         "projects/plugin-toolkit/src/lifecycle.rs#cc8b225fb664f788": 1,
         "projects/plugin-toolkit/src/logging.rs#c8ef9dd72e574cb6": 1,
         "projects/plugin-toolkit/src/logging.rs#f2dcad571df22be2": 1,
@@ -24006,7 +23995,6 @@
         "projects/plugin-toolkit/src/instrument.rs#df347fe6186652c7": 1,
         "projects/plugin-toolkit/src/instrument.rs#ed707f1e59d88d8a": 1,
         "projects/plugin-toolkit/src/instrument.rs#ee639cad45b1994c": 1,
-        "projects/plugin-toolkit/src/lib.rs#2138d5192571b731": 1,
         "projects/plugin-toolkit/src/lifecycle.rs#5ddc92338ef53403": 1,
         "projects/plugin-toolkit/src/lifecycle.rs#bac6fb9fcab0807e": 1,
         "projects/plugin-toolkit/src/logging.rs#6e0150b435067b01": 1,
@@ -24221,9 +24209,6 @@
       "clippy::too_many_lines": {
         "projects/plugin-toolkit/src/serve.rs#2ee3aa2a1e0eadd4": 1
       },
-      "clippy::trivially_copy_pass_by_ref": {
-        "projects/plugin-toolkit/src/lib.rs#fad363d9911ff7a3": 1
-      },
       "clippy::undocumented_unsafe_blocks": {
         "projects/plugin-toolkit/src/backend_def.rs#fb8122060f427f47": 1,
         "projects/plugin-toolkit/src/logging.rs#bce1ffe55156bb2f": 1,
@@ -24248,7 +24233,6 @@
         "projects/plugin-toolkit/src/backend_def.rs#a28dd1b3829c625f": 1
       },
       "clippy::unused_async": {
-        "projects/plugin-toolkit/src/lib.rs#8b6935e365091f79": 1,
         "projects/plugin-toolkit/tests/default_tool_prefix.rs#cf6555a4f21735b3": 1,
         "projects/plugin-toolkit/tests/doc_authoring_anchor.rs#0b0f19175eba39e5": 1,
         "projects/plugin-toolkit/tests/doc_authoring_anchor.rs#f760173e70d922ab": 1
@@ -24427,7 +24411,6 @@
         "projects/plugin-toolkit/src/remediation.rs#47f92f9ba938d375": 1,
         "projects/plugin-toolkit/src/route.rs#28c63ce04159f345": 1,
         "projects/plugin-toolkit/src/route.rs#3dbd42b744fe1636": 1,
-        "projects/plugin-toolkit/src/route.rs#44d42c3291725114": 2,
         "projects/plugin-toolkit/src/route.rs#6f144acc94b3b1e6": 1,
         "projects/plugin-toolkit/src/route.rs#7048d0f2ce6c991c": 1,
         "projects/plugin-toolkit/src/route.rs#75437d4b49e7f0eb": 1,
@@ -24437,7 +24420,6 @@
         "projects/plugin-toolkit/src/route.rs#ac20e5a3dd775bf5": 1,
         "projects/plugin-toolkit/src/route.rs#caeef1db01147d41": 1,
         "projects/plugin-toolkit/src/route.rs#d1a18c2a6a154611": 1,
-        "projects/plugin-toolkit/src/route.rs#fbf444c6a69c3969": 2,
         "projects/plugin-toolkit/src/secrets.rs#178cd8c57da75c44": 1,
         "projects/plugin-toolkit/src/secrets.rs#af63b01b023cb494": 1,
         "projects/plugin-toolkit/src/serde_ext.rs#509a4f2bcba76323": 1,
