@@ -10701,7 +10701,6 @@
         "projects/system/src/storage_quota.rs#67525a1da74100a0": 1,
         "projects/system/src/storage_quota.rs#7e38afdd0393004d": 1,
         "projects/system/src/storage_quota.rs#a84006e55638bc74": 1,
-        "projects/system/src/storage_quota.rs#a9058a847cb369ff": 1,
         "projects/system/src/storage_quota.rs#bb7b5674d8d70007": 1,
         "projects/system/src/storage_quota.rs#e1bdac05260083a9": 1,
         "projects/system/src/storage_tools.rs#835791adff902e72": 1,
@@ -10762,7 +10761,6 @@
       },
       "clippy::cast_lossless": {
         "projects/system/src/retention_tools.rs#02d4eeaa2eb6677b": 1,
-        "projects/system/src/storage_quota.rs#a9058a847cb369ff": 1,
         "projects/system/src/storage_tools.rs#835791adff902e72": 1
       },
       "clippy::cast_possible_truncation": {
@@ -26429,7 +26427,6 @@
         "projects/system/src/storage_quota.rs#67525a1da74100a0": 1,
         "projects/system/src/storage_quota.rs#7e38afdd0393004d": 1,
         "projects/system/src/storage_quota.rs#a84006e55638bc74": 1,
-        "projects/system/src/storage_quota.rs#a9058a847cb369ff": 1,
         "projects/system/src/storage_quota.rs#bb7b5674d8d70007": 1,
         "projects/system/src/storage_quota.rs#e1bdac05260083a9": 1,
         "projects/system/src/storage_quota.rs#ec51796a686e30fb": 1,
@@ -26487,7 +26484,6 @@
       "clippy::cast_lossless": {
         "projects/system/src/retention_tools.rs#02d4eeaa2eb6677b": 1,
         "projects/system/src/storage_quota.rs#7e38afdd0393004d": 1,
-        "projects/system/src/storage_quota.rs#a9058a847cb369ff": 1,
         "projects/system/src/storage_quota.rs#bb7b5674d8d70007": 1,
         "projects/system/src/storage_tools.rs#835791adff902e72": 1
       },
