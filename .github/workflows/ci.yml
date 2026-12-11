@@ -52,7 +52,7 @@ jobs:
           driver=$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)
           echo "RUSTC_WORKSPACE_WRAPPER=$driver" >> "$GITHUB_ENV"
       - name: Build
-        uses: argyle-labs/.github/.github/actions/job-rust-build@ci/source-hash-paths
+        uses: argyle-labs/.github/.github/actions/job-rust-build@main
         with:
           extra-paths: |
             orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs
@@ -182,7 +182,7 @@ jobs:
           echo "sha=$(git rev-parse "$base")" >> "$GITHUB_OUTPUT"
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@ci/source-hash-paths
+        uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: "ci-rust:1.95.0 base=${{ steps.base.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
@@ -233,7 +233,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@ci/source-hash-paths
+        uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -276,7 +276,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@ci/source-hash-paths
+        uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -322,7 +322,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@ci/source-hash-paths
+        uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -360,7 +360,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@ci/source-hash-paths
+        uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -403,7 +403,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@ci/source-hash-paths
+        uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -446,7 +446,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@ci/source-hash-paths
+        uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -497,7 +497,7 @@ jobs:
         run: echo "sha=$(printf '%s' "$ORCA_FORBIDDEN_IP_PATTERNS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@ci/source-hash-paths
+        uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: "ci-rust:1.95.0 ip=${{ steps.ip.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
