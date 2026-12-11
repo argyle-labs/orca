@@ -68,6 +68,20 @@ jobs:
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: Replay clippy diagnostics as JSON
+        if: ${{ hashFiles('crate-selection.json') != '' }}
+        shell: bash
+        env:
+          COVERAGE: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
+        run: |
+          set -euo pipefail
+          mapfile -t pkgs < <(jq -r '.[] | "-p", .' crate-selection.json)
+          if [ "$COVERAGE" = true ]; then
+            target=$(cargo metadata --locked --format-version 1 --no-deps | jq -r .target_directory)
+            eval "$(cargo llvm-cov show-env --export-prefix)"
+            export CARGO_TARGET_DIR="$target/llvm-cov-target"
+          fi
+          cargo test --locked --no-run --all-features "${pkgs[@]}" --message-format=json > clippy.json
 
       - name: actionlint
         if: ${{ !cancelled() }}
@@ -98,8 +112,10 @@ jobs:
           depth=()
           [ "$(git rev-parse --is-shallow-repository)" = true ] && depth=(--unshallow)
           git fetch -q "${depth[@]}" origin "+refs/heads/*:refs/remotes/origin/*"
+          from_json=()
+          [ -f clippy.json ] && from_json=(--from-json clippy.json)
           cargo run --locked -q -p orca-lint-ratchet -- check --root . \
-            --baseline .config/lint-baseline.json ${SINCE:+--since "$SINCE"}
+            --baseline .config/lint-baseline.json ${SINCE:+--since "$SINCE"} "${from_json[@]}"
       - name: No-default-features checks
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         shell: bash
