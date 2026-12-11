@@ -308,6 +308,8 @@ pub fn follow_up(tool: &str, result: Value, steps: ManualSteps) -> Result<Value>
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
+
     use super::*;
 
     fn reply(extra: Value) -> Value {
@@ -318,8 +320,8 @@ mod tests {
                 { "title": "Grant", "detail": "grant it", "command": "pveum acl modify /x", "host": "node", "runAs": "root" }
             ], "completion": { "retry": { "tool": "evil.tool", "args": {} } } },
         });
-        for (k, v) in extra.as_object().unwrap() {
-            action[k] = v.clone();
+        if let (Some(action), Some(extra)) = (action.as_object_mut(), extra.as_object()) {
+            action.extend(extra.clone());
         }
         json!({ "action": action })
     }
@@ -331,9 +333,10 @@ mod tests {
     }
 
     #[test]
-    fn rerun_strips_or_replaces_allowed_keys_only() {
+    fn rerun_strips_or_replaces_allowed_keys_only() -> Result<()> {
         let args = json!({ "endpoint": "thor", "node": "thor", "body": { "vmid": 9, "features": "nesting=1,keyctl=1" } });
-        let strip = parse_reply(&reply(json!({ "stripArgs": ["body.features"] }))).unwrap();
+        let strip = parse_reply(&reply(json!({ "stripArgs": ["body.features"] })))
+            .context("strip reply parses")?;
         assert_eq!(
             rerun_args(&args, &strip),
             Some(json!({ "endpoint": "thor", "node": "thor", "body": { "vmid": 9 } }))
@@ -341,13 +344,15 @@ mod tests {
         let replace = parse_reply(&reply(
             json!({ "replaceArgs": { "body.features": "nesting=1" } }),
         ))
-        .unwrap();
+        .context("replace reply parses")?;
         assert_eq!(
-            rerun_args(&args, &replace).unwrap()["body"]["features"],
-            "nesting=1"
+            rerun_args(&args, &replace).and_then(|v| v.pointer("/body/features").cloned()),
+            Some(json!("nesting=1"))
         );
-        let absent = parse_reply(&reply(json!({ "stripArgs": ["body.dev0"] }))).unwrap();
+        let absent = parse_reply(&reply(json!({ "stripArgs": ["body.dev0"] })))
+            .context("absent reply parses")?;
         assert_eq!(rerun_args(&args, &absent), None);
+        Ok(())
     }
 
     #[test]
@@ -383,7 +388,7 @@ mod tests {
         for secret in ["top", "hunter2", "\"t\""] {
             assert!(!stored.contains(secret), "{stored}");
         }
-        assert_eq!(retry.args.0["execute"], true);
+        assert_eq!(retry.args.0.get("execute"), Some(&json!(true)));
         let mut paths: Vec<&str> = c.inputs.iter().filter_map(|i| i.arg.as_deref()).collect();
         paths.sort();
         assert_eq!(
@@ -413,9 +418,10 @@ mod tests {
     fn only_core_built_follow_ups_are_marked() {
         let a = parse_reply(&reply(json!({}))).unwrap();
         let v = follow_up("p.create", json!("UPID:thor:1"), a.steps).unwrap();
-        assert_eq!(v["result"], "UPID:thor:1");
+        assert_eq!(v.get("result"), Some(&json!("UPID:thor:1")));
         let Remediation::Manual(steps) =
-            serde_json::from_value(v[ACTION_REQUIRED_FIELD].clone()).unwrap()
+            serde_json::from_value(v.get(ACTION_REQUIRED_FIELD).cloned().unwrap_or_default())
+                .unwrap()
         else {
             panic!("expected manual")
         };
@@ -478,7 +484,11 @@ mod tests {
         };
         assert!(m.completion.as_ref().unwrap().check.is_none());
         let f = follow_up("proxmox.x", json!(1), parse_reply(&r).unwrap().steps).unwrap();
-        assert!(f[ACTION_REQUIRED_FIELD].get("completion").is_none());
+        assert!(
+            f.get(ACTION_REQUIRED_FIELD)
+                .and_then(|a| a.get("completion"))
+                .is_none()
+        );
     }
 
     #[test]

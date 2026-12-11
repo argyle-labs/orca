@@ -22,24 +22,21 @@ fn fixture_path() -> PathBuf {
     ))
 }
 
-fn load_fixture() -> String {
+fn load_fixture() -> anyhow::Result<String> {
     let path = fixture_path();
     if let Ok(raw) = std::fs::read_to_string(&path) {
-        return raw;
+        return Ok(raw);
     }
-    let raw = reqwest::blocking::get(PLEX_SPEC_URL)
-        .expect("GET plex spec")
-        .error_for_status()
-        .expect("plex spec status")
-        .text()
-        .expect("plex spec body");
-    std::fs::write(&path, &raw).expect("cache plex spec");
-    raw
+    let raw = reqwest::blocking::get(PLEX_SPEC_URL)?
+        .error_for_status()?
+        .text()?;
+    std::fs::write(&path, &raw)?;
+    Ok(raw)
 }
 
 #[test]
-fn plex_31_spec_lowers_and_deserializes_into_openapiv3() {
-    let raw = load_fixture();
+fn plex_31_spec_lowers_and_deserializes_into_openapiv3() -> anyhow::Result<()> {
+    let raw = load_fixture()?;
 
     // The spec is YAML; lowering operates on the parsed value regardless of
     // the source format.
@@ -71,4 +68,5 @@ fn plex_31_spec_lowers_and_deserializes_into_openapiv3() {
         + report.dropped_schema_keyword.len()
         + report.dropped_content_keywords.len();
     assert!(total > 0, "expected at least one lowering on the Plex spec");
+    Ok(())
 }

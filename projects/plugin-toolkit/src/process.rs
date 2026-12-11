@@ -243,7 +243,7 @@ impl Command {
     /// clock; completing `cancel` is handled exactly like reaching the deadline.
     pub async fn status_or(
         mut self,
-        cancel: impl std::future::Future<Output = ()>,
+        cancel: impl Future<Output = ()>,
     ) -> std::io::Result<Option<ExitStatus>> {
         self.pipe_stdin();
         let mut child = spawn(&mut self.inner)?;
@@ -293,7 +293,7 @@ impl Command {
 
     pub async fn output_or(
         mut self,
-        cancel: impl std::future::Future<Output = ()>,
+        cancel: impl Future<Output = ()>,
     ) -> std::io::Result<Option<Output>> {
         self.pipe_stdin();
         self.inner
@@ -464,14 +464,9 @@ impl std::fmt::Display for PipeHeldOpen {
 impl std::error::Error for PipeHeldOpen {}
 
 // `Ok(true)` once both pipes hit EOF, `Ok(false)` if `cancel` came first.
-async fn drain_pipes<F>(
-    reader: &mut F,
-    cancel: impl std::future::Future<Output = ()>,
-) -> std::io::Result<bool>
+async fn drain_pipes<F>(reader: &mut F, cancel: impl Future<Output = ()>) -> std::io::Result<bool>
 where
-    F: std::future::Future<
-            Output = std::result::Result<std::io::Result<()>, tokio::task::JoinError>,
-        > + Unpin,
+    F: Future<Output = std::result::Result<std::io::Result<()>, tokio::task::JoinError>> + Unpin,
 {
     tokio::select! {
         biased;
@@ -491,7 +486,7 @@ fn checked(
             return Err(ToolError {
                 tool: program,
                 code: None,
-                stderr: "timed out".to_string(),
+                stderr: "timed out".to_owned(),
             });
         }
         Err(e) => {
@@ -508,7 +503,7 @@ fn checked(
         Err(ToolError {
             tool: program,
             code: out.status.code,
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         })
     }
 }
@@ -519,7 +514,7 @@ type StdinWriter = AbortOnDrop<std::io::Result<()>>;
 
 async fn writer_result(
     writer: Option<StdinWriter>,
-    cancel: impl std::future::Future<Output = ()>,
+    cancel: impl Future<Output = ()>,
 ) -> std::io::Result<()> {
     let Some(writer) = writer else {
         return Ok(());
@@ -540,7 +535,7 @@ impl<T> AbortOnDrop<T> {
     }
 }
 
-impl<T> std::future::Future for AbortOnDrop<T> {
+impl<T> Future for AbortOnDrop<T> {
     type Output = std::result::Result<T, tokio::task::JoinError>;
 
     fn poll(
@@ -568,12 +563,16 @@ fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::C
 type SharedBuf = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
 
 fn take_buf(buf: &SharedBuf) -> Vec<u8> {
-    std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()))
+    std::mem::take(
+        &mut *buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
 }
 
 // Reads into shared buffers so output survives the reader being aborted.
 async fn read_pipes(
-    stdout: tokio::process::ChildStdout,
+    stdout: ChildStdout,
     stderr: tokio::process::ChildStderr,
     out: SharedBuf,
     err: SharedBuf,
@@ -594,7 +593,7 @@ async fn read_pipe(
             return Ok(());
         }
         buf.lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend_from_slice(&chunk[..n]);
     }
 }
@@ -727,7 +726,7 @@ impl Child {
         let obj = msg
             .as_object_mut()
             .ok_or_else(|| anyhow!("request line is not a JSON object"))?;
-        obj.insert("id".to_string(), serde_json::Value::from(id));
+        obj.insert("id".to_owned(), serde_json::Value::from(id));
         let payload = serde_json::to_string(&msg)?;
 
         let fut = async {
@@ -747,7 +746,7 @@ impl Child {
                     Err(_) => continue,
                 };
                 if resp.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
-                    return Ok(buf.trim_end().to_string());
+                    return Ok(buf.trim_end().to_owned());
                 }
                 // Not ours — a notification or an unrelated line; keep reading.
             }
@@ -960,7 +959,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn status_within_leaves_backgrounded_grandchild_alive() {
+    async fn status_within_leaves_backgrounded_grandchild_alive() -> Result<()> {
         for opt_in in [false, true] {
             backgrounded_grandchild_survives(opt_in, async |cmd| {
                 cmd.status_within(Duration::from_secs(10))
@@ -970,11 +969,12 @@ mod tests {
             })
             .await;
         }
+        Ok(())
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn output_within_leaves_backgrounded_grandchild_alive() {
+    async fn output_within_leaves_backgrounded_grandchild_alive() -> Result<()> {
         for opt_in in [false, true] {
             backgrounded_grandchild_survives(opt_in, async |cmd| {
                 cmd.output_within(Duration::from_secs(10))
@@ -984,6 +984,7 @@ mod tests {
             })
             .await;
         }
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -1120,7 +1121,7 @@ mod tests {
                 mark,
                 writers: std::sync::Mutex::new(vec![(pid_w, 4), (mark_w, 5)]),
                 path,
-                seen: Default::default(),
+                seen: std::sync::Mutex::default(),
             }
         }
 
@@ -1215,14 +1216,15 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn output_within_waits_for_holder_outside_group_to_close_pipe() {
+    async fn output_within_waits_for_holder_outside_group_to_close_pipe() -> Result<()> {
         let dir = HolderDir::new("pghold");
         let (out, ()) = tokio::join!(
             detached_holder(&dir, false).output_within(Duration::from_secs(600)),
             kill_holder_once_ready(&dir),
         );
-        let out = out.unwrap().expect("leader exited in time");
+        let out = out?.expect("leader exited in time");
         assert!(out.status.success);
+        Ok(())
     }
 
     /// The holder sends its pid before the leader exits, so the test kills it
@@ -1257,14 +1259,14 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn kill_on_exit_kills_the_group_after_a_clean_exit() {
+    async fn kill_on_exit_kills_the_group_after_a_clean_exit() -> Result<()> {
         let dir = HolderDir::new("pgexit");
         let dead = dir.death_watch();
         let cmd = dir
             .command("echo hi; sleep 3600 4>&- & echo $! >&4")
             .kill_process_group_on_exit();
         let (out, _) = tokio::join!(cmd.output_within(Duration::from_secs(600)), dir.pid());
-        let out = out.unwrap().expect("leader exited in time");
+        let out = out?.expect("leader exited in time");
         assert!(out.status.success);
         assert_eq!(out.stdout, b"hi\n");
         assert_eq!(
@@ -1272,23 +1274,25 @@ mod tests {
             "",
             "group member outlived the leader"
         );
+        Ok(())
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn kill_on_exit_kills_the_group_for_status_runs() {
+    async fn kill_on_exit_kills_the_group_for_status_runs() -> Result<()> {
         let dir = HolderDir::new("pgexitst");
         let dead = dir.death_watch();
         let cmd = dir
             .command("sleep 3600 4>&- & echo $! >&4")
             .kill_process_group_on_exit();
         let (st, _) = tokio::join!(cmd.status_within(Duration::from_secs(600)), dir.pid());
-        assert!(st.unwrap().expect("leader exited in time").success);
+        assert!(st?.expect("leader exited in time").success);
         assert_eq!(
             read_to_eof(dead).await,
             "",
             "group member outlived the leader"
         );
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -1357,7 +1361,7 @@ mod tests {
             drop(tokio::task::spawn_blocking(move || {
                 clock_held.recv_timeout(Duration::from_secs(30))
             }));
-            std::future::pending::<()>().await
+            std::future::pending::<()>().await;
         };
         let out = tokio::select! {
             biased;
@@ -1384,83 +1388,80 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn env_clear_passes_only_the_given_environment() {
+    async fn env_clear_passes_only_the_given_environment() -> Result<()> {
         let out = Command::new("/usr/bin/env")
             .env_clear()
             .envs([("ORCA_A", "1"), ("ORCA_B", "two")])
             .output_within(Duration::from_secs(10))
-            .await
-            .unwrap()
+            .await?
             .expect("env exited in time");
         assert_eq!(out.stdout, b"ORCA_A=1\nORCA_B=two\n");
+        Ok(())
     }
 
     #[tokio::test]
-    async fn bounded_runs_get_null_stdin() {
+    async fn bounded_runs_get_null_stdin() -> Result<()> {
         let out = Command::new("cat")
             .run_checked_within(Duration::from_secs(10))
-            .await
-            .unwrap();
+            .await?;
         assert!(out.is_empty());
+        Ok(())
     }
 
     #[tokio::test]
-    async fn unbounded_output_feeds_stdin_bytes() {
-        let out = Command::new("cat")
-            .stdin_bytes("in")
-            .output()
-            .await
-            .unwrap();
+    async fn unbounded_output_feeds_stdin_bytes() -> Result<()> {
+        let out = Command::new("cat").stdin_bytes("in").output().await?;
         assert_eq!(out.stdout, b"in");
+        Ok(())
     }
 
     #[tokio::test]
-    async fn status_runs_feed_stdin_bytes() {
+    async fn status_runs_feed_stdin_bytes() -> Result<()> {
         let st = Command::new("sh")
             .arg("-c")
             .arg(r#"read x; test "$x" = ok"#)
             .stdin_bytes("ok\n")
             .status_within(Duration::from_secs(10))
-            .await
-            .unwrap()
+            .await?
             .expect("exited in time");
         assert!(st.success);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn status_runs_get_null_stdin() {
+    async fn status_runs_get_null_stdin() -> Result<()> {
         let st = Command::new("sh")
             .arg("-c")
             .arg(r#"test -z "$(cat)""#)
             .status_within(Duration::from_secs(10))
-            .await
-            .unwrap()
+            .await?
             .expect("exited in time");
         assert!(st.success);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn stdin_bytes_reach_the_child() {
+    async fn stdin_bytes_reach_the_child() -> Result<()> {
         let out = Command::new("cat")
             .stdin_bytes(r#"{"k":"v"}"#)
             .run_checked_within(Duration::from_secs(10))
-            .await
-            .unwrap();
+            .await?;
         assert_eq!(out, br#"{"k":"v"}"#);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn large_stdin_and_output_on_both_pipes_does_not_deadlock() {
+    async fn large_stdin_and_output_on_both_pipes_does_not_deadlock() -> Result<()> {
         let out = Command::new("sh")
             .arg("-c")
             .arg("tee /dev/stderr")
             .stdin_bytes(vec![b'a'; 200_000])
             .output_within(Duration::from_secs(20))
-            .await
-            .unwrap()
+            .await?
             .expect("exited in time");
         assert_eq!(out.stdout.len(), 200_000);
         assert_eq!(out.stderr.len(), 200_000);
+        Ok(())
     }
 
     #[tokio::test]
@@ -1479,20 +1480,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn status_run_with_unread_stdin_follows_the_exit_status() {
+    async fn status_run_with_unread_stdin_follows_the_exit_status() -> Result<()> {
         for (program, success) in [("true", true), ("false", false)] {
             let st = Command::new(program)
                 .stdin_bytes(vec![b'a'; 1 << 20])
                 .status_within(Duration::from_secs(10))
-                .await
-                .unwrap()
+                .await?
                 .expect("exited in time");
             assert_eq!(st.success, success, "{program}");
         }
+        Ok(())
     }
 
     #[tokio::test]
-    async fn small_unread_stdin_gives_the_same_result_either_way_the_race_goes() {
+    async fn small_unread_stdin_gives_the_same_result_either_way_the_race_goes() -> Result<()> {
         for code in [0, 4] {
             for script in [
                 format!("exec 0<&-; exit {code}"),
@@ -1503,12 +1504,12 @@ mod tests {
                     .arg(&script)
                     .stdin_bytes("small")
                     .output_within(Duration::from_secs(10))
-                    .await
-                    .unwrap()
+                    .await?
                     .expect("exited in time");
                 assert_eq!(out.status.code, Some(code), "{script}");
             }
         }
+        Ok(())
     }
 
     #[tokio::test]
@@ -1537,30 +1538,26 @@ mod tests {
     /// A deadline already in the past makes the timeout fire on its first poll,
     /// so the held-pipe path is reached without waiting on any clock.
     #[tokio::test]
-    async fn drain_pipes_reports_held_pipe_at_deadline() {
+    async fn drain_pipes_reports_held_pipe_at_deadline() -> Result<()> {
         let (writer, mut reader, _buf) = pipe_reader();
         let deadline = tokio::time::Instant::now();
         assert!(
-            !drain_pipes(&mut reader, tokio::time::sleep_until(deadline))
-                .await
-                .unwrap(),
+            !drain_pipes(&mut reader, tokio::time::sleep_until(deadline)).await?,
             "held pipe reported as EOF"
         );
         drop(writer);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn drain_pipes_reports_eof_before_deadline() {
+    async fn drain_pipes_reports_eof_before_deadline() -> Result<()> {
         let (mut writer, mut reader, buf) = pipe_reader();
-        writer.write_all(b"all").await.unwrap();
+        writer.write_all(b"all").await?;
         drop(writer);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
-        assert!(
-            drain_pipes(&mut reader, tokio::time::sleep_until(deadline))
-                .await
-                .unwrap()
-        );
+        assert!(drain_pipes(&mut reader, tokio::time::sleep_until(deadline)).await?);
         assert_eq!(take_buf(&buf), b"all");
+        Ok(())
     }
 
     #[test]
@@ -1605,14 +1602,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drain_pipes_stops_on_cancel() {
+    async fn drain_pipes_stops_on_cancel() -> Result<()> {
         let (writer, mut reader, _buf) = pipe_reader();
-        assert!(
-            !drain_pipes(&mut reader, std::future::ready(()))
-                .await
-                .unwrap()
-        );
+        assert!(!drain_pipes(&mut reader, std::future::ready(())).await?);
         drop(writer);
+        Ok(())
     }
 
     /// The child reports its pid on fd 4 once running; that report is the cancel.
@@ -1633,7 +1627,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn status_or_kills_process_group_on_cancel() {
+    async fn status_or_kills_process_group_on_cancel() -> Result<()> {
         group_dies_on_cancel(async |cmd, dir| {
             cmd.status_or(async {
                 dir.pid().await;
@@ -1643,11 +1637,12 @@ mod tests {
             .is_none()
         })
         .await;
+        Ok(())
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn output_or_kills_process_group_on_cancel() {
+    async fn output_or_kills_process_group_on_cancel() -> Result<()> {
         group_dies_on_cancel(async |cmd, dir| {
             cmd.output_or(async {
                 dir.pid().await;
@@ -1657,27 +1652,28 @@ mod tests {
             .is_none()
         })
         .await;
+        Ok(())
     }
 
     #[tokio::test]
-    async fn output_or_returns_output_when_cancel_never_fires() {
+    async fn output_or_returns_output_when_cancel_never_fires() -> Result<()> {
         let out = Command::new("printf")
             .arg("hi")
             .output_or(std::future::pending())
-            .await
-            .unwrap()
+            .await?
             .expect("not cancelled");
         assert_eq!(out.stdout, b"hi");
+        Ok(())
     }
 
     #[tokio::test]
-    async fn status_until_past_deadline_times_out() {
+    async fn status_until_past_deadline_times_out() -> Result<()> {
         let st = Command::new("sleep")
             .arg("30")
             .status_until(tokio::time::Instant::now())
-            .await
-            .unwrap();
+            .await?;
         assert!(st.is_none());
+        Ok(())
     }
 
     #[tokio::test]
@@ -1715,14 +1711,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn output_within_captures_fast_command() {
+    async fn output_within_captures_fast_command() -> Result<()> {
         let out = Command::new("printf")
             .arg("hi")
             .output_within(Duration::from_secs(5))
-            .await
-            .unwrap()
+            .await?
             .expect("in time");
         assert_eq!(out.stdout, b"hi");
+        Ok(())
     }
 
     #[tokio::test]
@@ -1757,8 +1753,14 @@ mod tests {
             .await
             .expect("request round-trip");
         let v: serde_json::Value = serde_json::from_str(&resp).expect("parse response");
-        assert_eq!(v["id"], serde_json::json!(1));
-        assert_eq!(v["method"], serde_json::json!("ping"));
+        assert_eq!(
+            v.pointer("/id"),
+            Some(&serde_json::json!(serde_json::json!(1)))
+        );
+        assert_eq!(
+            v.pointer("/method"),
+            Some(&serde_json::json!(serde_json::json!("ping")))
+        );
     }
 
     #[tokio::test]
@@ -1780,7 +1782,7 @@ mod tests {
     // stdio lock or id correlation were wrong, responses would be swapped and
     // the per-task id assertion would fail.
     #[tokio::test]
-    async fn concurrent_requests_never_cross_talk() {
+    async fn concurrent_requests_never_cross_talk() -> Result<()> {
         use std::sync::Arc;
 
         let child = Arc::new(Command::new("cat").spawn().expect("spawn cat"));
@@ -1796,7 +1798,10 @@ mod tests {
                 let v: serde_json::Value = serde_json::from_str(&resp).expect("parse");
                 // The response must carry the marker we sent AND an id — and the
                 // id the peer echoed must equal the id injected for that marker.
-                (v["marker"].as_u64().unwrap(), v["id"].as_u64().unwrap())
+                (
+                    v.get("marker").and_then(serde_json::Value::as_u64).unwrap(),
+                    v.get("id").and_then(serde_json::Value::as_u64).unwrap(),
+                )
             }));
         }
 
@@ -1812,5 +1817,6 @@ mod tests {
         }
         assert_eq!(markers.len(), 50);
         assert_eq!(ids.len(), 50);
+        Ok(())
     }
 }

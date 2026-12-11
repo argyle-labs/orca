@@ -255,7 +255,7 @@ fn translate_attrs(attrs: &mut Vec<Attribute>, clap_help: ClapHelp) -> syn::Resu
         let summary = syn::LitStr::new(text.split("\n\n").next().unwrap_or(&text), d.span());
         match clap_help {
             ClapHelp::Arg if !is_clap_group(attrs) => {
-                attrs.push(parse_quote! { #[arg(help = #summary, long_help = #d)] })
+                attrs.push(parse_quote! { #[arg(help = #summary, long_help = #d)] });
             }
             ClapHelp::Value => attrs.push(parse_quote! { #[value(help = #summary)] }),
             _ => {}
@@ -301,7 +301,7 @@ fn translate_item(item: &mut DeriveInput, args: bool) -> syn::Result<()> {
     match &mut item.data {
         Data::Struct(s) => {
             let help = if args { ClapHelp::Arg } else { ClapHelp::None };
-            translate_fields(&mut s.fields, help)?
+            translate_fields(&mut s.fields, help)?;
         }
         Data::Enum(e) => {
             let help = if args {

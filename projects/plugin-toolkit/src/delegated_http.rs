@@ -34,7 +34,7 @@ pub mod reqwest {
     }
     impl Error {
         pub fn new(message: impl Into<String>) -> Self {
-            Error(message.into(), None)
+            Self(message.into(), None)
         }
         pub fn is_timeout(&self) -> bool {
             self.1 == Some(TransportKind::Timeout)
@@ -56,7 +56,7 @@ pub mod reqwest {
                         None
                     }
                 });
-            Error(e.to_string(), kind)
+            Self(e.to_string(), kind)
         }
     }
     impl std::fmt::Display for Error {
@@ -73,7 +73,7 @@ pub mod reqwest {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct StatusCode(pub u16);
     impl StatusCode {
-        pub const SWITCHING_PROTOCOLS: StatusCode = StatusCode(101);
+        pub const SWITCHING_PROTOCOLS: Self = Self(101);
         pub fn as_u16(&self) -> u16 {
             self.0
         }
@@ -112,11 +112,11 @@ pub mod reqwest {
         pub fn headers(&self) -> &HeaderMap {
             &self.headers
         }
-        pub async fn bytes(self) -> Result<Vec<u8>> {
-            Ok(self.body)
+        pub fn bytes(self) -> impl ::std::future::Future<Output = Result<Vec<u8>>> {
+            ::std::future::ready(Ok(self.body))
         }
-        pub async fn text(self) -> Result<String> {
-            Ok(String::from_utf8_lossy(&self.body).into_owned())
+        pub fn text(self) -> impl ::std::future::Future<Output = Result<String>> {
+            ::std::future::ready(Ok(String::from_utf8_lossy(&self.body).into_owned()))
         }
         /// Consume the whole body without erroring (used by the progenitor shim
         /// to buffer before deserialize).
@@ -129,7 +129,7 @@ pub mod reqwest {
         }
         /// Rebuild a response from parts (envelope rewrite in `api_client`).
         pub fn from_parts(status: StatusCode, headers: HeaderMap, body: Vec<u8>) -> Self {
-            Response {
+            Self {
                 status,
                 headers,
                 body,
@@ -149,7 +149,7 @@ pub mod reqwest {
     }
     impl Client {
         pub fn new() -> Self {
-            Client::default()
+            Self::default()
         }
         pub fn get(&self, url: impl Into<String>) -> RequestBuilder {
             self.request("GET", url)
@@ -172,7 +172,7 @@ pub mod reqwest {
                 .is_some_and(|o| self.base_origin.get_or_init(|| o.clone()) == &o);
             RequestBuilder {
                 insecure: self.insecure,
-                method: method.to_string(),
+                method: method.to_owned(),
                 url,
                 headers: if same_origin {
                     self.default_headers.clone()
@@ -190,7 +190,14 @@ pub mod reqwest {
         /// Execute a built request over the `http.request` capability. This is
         /// the single point where a delegated plugin performs I/O — through
         /// orca, never a local socket.
-        pub async fn execute(&self, request: Request) -> Result<Response> {
+        pub fn execute(
+            &self,
+            request: Request,
+        ) -> impl ::std::future::Future<Output = Result<Response>> {
+            ::std::future::ready(self.perform(request))
+        }
+
+        pub(crate) fn perform(&self, request: Request) -> Result<Response> {
             let req = crate::abi::HttpRequest {
                 method: request.method,
                 url: request.url,
@@ -203,11 +210,13 @@ pub mod reqwest {
                 timeout_ms: request
                     .timeout
                     .or(self.timeout)
-                    .map(|d| d.as_millis() as u64),
+                    .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
                 insecure: self.insecure,
                 max_body_bytes: request.max_body_bytes,
                 follow_redirects: request.follow_redirects,
-                connect_timeout_ms: self.connect_timeout.map(|d| d.as_millis() as u64),
+                connect_timeout_ms: self
+                    .connect_timeout
+                    .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
                 retry: None,
                 pin_sha256: None,
             };
@@ -234,7 +243,7 @@ pub mod reqwest {
     }
     impl ClientBuilder {
         pub fn new() -> Self {
-            ClientBuilder::default()
+            Self::default()
         }
         pub fn danger_accept_invalid_certs(mut self, on: bool) -> Self {
             self.insecure = on;
@@ -257,7 +266,7 @@ pub mod reqwest {
             Ok(Client {
                 insecure: self.insecure,
                 default_headers: self.default_headers,
-                base_origin: Default::default(),
+                base_origin: std::sync::Arc::default(),
                 timeout: self.timeout,
                 connect_timeout: self.connect_timeout,
             })
@@ -267,6 +276,7 @@ pub mod reqwest {
     /// Fluent request builder — the subset progenitor emits (`header`,
     /// `headers`, `query`, `json`, `body`, `build`). Errors are deferred to
     /// `build()` (matching reqwest's fallible-builder ergonomics).
+    #[derive(Debug)]
     pub struct RequestBuilder {
         insecure: bool,
         method: String,
@@ -362,7 +372,11 @@ pub mod reqwest {
         /// service-liveness probes) that calls `client.get(url).send()` compiles
         /// and routes through orca unchanged. Reuses [`Client::execute`], carrying
         /// this builder's `insecure` flag.
-        pub async fn send(self) -> Result<Response> {
+        pub fn send(self) -> impl ::std::future::Future<Output = Result<Response>> {
+            ::std::future::ready(self.perform())
+        }
+
+        fn perform(self) -> Result<Response> {
             let insecure = self.insecure;
             let connect_timeout = self.connect_timeout;
             let request = self.build()?;
@@ -371,8 +385,7 @@ pub mod reqwest {
                 connect_timeout,
                 ..Client::default()
             }
-            .execute(request)
-            .await
+            .perform(request)
         }
     }
 
@@ -381,7 +394,7 @@ pub mod reqwest {
     pub trait AsHeaderName {
         fn as_header_name(&self) -> &str;
     }
-    impl AsHeaderName for super::header::HeaderName {
+    impl AsHeaderName for header::HeaderName {
         fn as_header_name(&self) -> &str {
             &self.0
         }
@@ -406,10 +419,10 @@ pub mod header {
     pub struct HeaderMap(Vec<(String, HeaderValue)>);
     impl HeaderMap {
         pub fn new() -> Self {
-            HeaderMap(Vec::new())
+            Self(Vec::new())
         }
         pub fn with_capacity(n: usize) -> Self {
-            HeaderMap(Vec::with_capacity(n))
+            Self(Vec::with_capacity(n))
         }
         pub fn append(&mut self, name: HeaderName, value: HeaderValue) {
             self.append_value(&name.0, value);
@@ -419,7 +432,7 @@ pub mod header {
             self.append_value(&name.0, value);
         }
         pub(crate) fn append_str(&mut self, name: &str, value: &str) {
-            self.append_value(name, HeaderValue(value.to_string(), false));
+            self.append_value(name, HeaderValue(value.to_owned(), false));
         }
         pub(crate) fn append_value(&mut self, name: &str, mut value: HeaderValue) {
             let name = name.to_ascii_lowercase();
@@ -446,13 +459,13 @@ pub mod header {
     pub struct HeaderName(pub(crate) String);
     impl HeaderName {
         pub fn from_static(s: &'static str) -> Self {
-            HeaderName(s.to_ascii_lowercase())
+            Self(s.to_ascii_lowercase())
         }
         /// Construct from runtime bytes (used by `ApiClientBuilder::header`).
         /// Rejects non-UTF-8; header-name grammar is enforced upstream.
         pub fn from_bytes(b: &[u8]) -> Result<Self, InvalidHeaderValue> {
             let s = std::str::from_utf8(b).map_err(|_| InvalidHeaderValue)?;
-            Ok(HeaderName(s.to_ascii_lowercase()))
+            Ok(Self(s.to_ascii_lowercase()))
         }
         pub fn as_str(&self) -> &str {
             &self.0
@@ -465,11 +478,11 @@ pub mod header {
     pub struct HeaderValue(pub(crate) String, pub(crate) bool);
     impl HeaderValue {
         pub fn from_static(s: &'static str) -> Self {
-            HeaderValue(s.to_string(), false)
+            Self(s.to_owned(), false)
         }
         #[allow(clippy::should_implement_trait)] // mirrors reqwest's inherent `from_str`
         pub fn from_str(s: &str) -> Result<Self, InvalidHeaderValue> {
-            Ok(HeaderValue(s.to_string(), false))
+            Ok(Self(s.to_owned(), false))
         }
         pub fn to_str(&self) -> Result<&str, InvalidHeaderValue> {
             Ok(&self.0)
@@ -504,7 +517,7 @@ pub mod header {
     }
 
     /// Placeholder error type for the fallible header constructors.
-    #[derive(Debug)]
+    #[derive(Debug, Clone, Copy)]
     pub struct InvalidHeaderValue;
     impl std::fmt::Display for InvalidHeaderValue {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -536,6 +549,7 @@ pub mod progenitor_client {
 
     /// Buffered body stream stand-in (generated byte endpoints). Holds the whole
     /// body — the capability already buffered it.
+    #[derive(Debug)]
     pub struct ByteStream(pub Vec<u8>);
     impl ByteStream {
         pub fn into_inner(self) -> Vec<u8> {
@@ -544,12 +558,14 @@ pub mod progenitor_client {
     }
 
     /// Operation metadata passed to the hooks (id only — we don't use it).
+    #[derive(Debug, Clone, Copy)]
     pub struct OperationInfo {
         pub operation_id: &'static str,
     }
 
     /// A `k=v` query parameter as progenitor emits it: `QueryParam::new(name,
     /// &value)`. Rendered by [`super::serialize::ToQuery`] on the slice.
+    #[derive(Debug)]
     pub struct QueryParam<'a> {
         name: &'a str,
         pairs: Result<Vec<(String, String)>, String>,
@@ -573,14 +589,14 @@ pub mod progenitor_client {
             Value::Array(items) => items
                 .into_iter()
                 .filter(|i| !i.is_null())
-                .map(|i| scalar(name, i).map(|s| (name.to_string(), s)))
+                .map(|i| scalar(name, i).map(|s| (name.to_owned(), s)))
                 .collect(),
             Value::Object(fields) => fields
                 .into_iter()
                 .filter(|(_, f)| !f.is_null())
                 .map(|(k, f)| scalar(&k, f).map(|s| (k, s)))
                 .collect(),
-            v => scalar(name, v).map(|s| vec![(name.to_string(), s)]),
+            v => scalar(name, v).map(|s| vec![(name.to_owned(), s)]),
         }
     }
 
@@ -611,7 +627,7 @@ pub mod progenitor_client {
         fn to_query_string(&self) -> Result<String, String> {
             let parts = self
                 .iter()
-                .map(|p| p.to_query_string())
+                .map(super::serialize::ToQuery::to_query_string)
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(parts
                 .into_iter()
@@ -663,40 +679,50 @@ pub mod progenitor_client {
     /// Execution hooks. The generated `exec` override calls
     /// `api_client::exec_with_unwrapper`; the default here just executes over the
     /// capability. `pre`/`post` default to no-ops.
-    #[allow(async_fn_in_trait)]
     pub trait ClientHooks<Inner = ()>: ClientInfo<Inner> {
-        async fn pre<E>(&self, _req: &mut Request, _info: &OperationInfo) -> Result<(), Error<E>> {
-            Ok(())
+        fn pre<E>(
+            &self,
+            _req: &mut Request,
+            _info: &OperationInfo,
+        ) -> impl ::std::future::Future<Output = Result<(), Error<E>>> {
+            ::std::future::ready(Ok(()))
         }
-        async fn post<E>(
+        fn post<E>(
             &self,
             _result: &super::reqwest::Result<Response>,
             _info: &OperationInfo,
-        ) -> Result<(), Error<E>> {
-            Ok(())
+        ) -> impl ::std::future::Future<Output = Result<(), Error<E>>> {
+            ::std::future::ready(Ok(()))
         }
-        async fn exec(
+        fn exec(
             &self,
             request: Request,
             _info: &OperationInfo,
-        ) -> super::reqwest::Result<Response> {
-            self.client().execute(request).await
+        ) -> impl ::std::future::Future<Output = super::reqwest::Result<Response>> {
+            self.client().execute(request)
         }
     }
 
     /// A typed, status-and-header-bearing response wrapper — progenitor's
     /// `ResponseValue<T>`. `from_response` buffers + deserializes.
+    #[derive(Debug)]
     pub struct ResponseValue<T> {
         inner: T,
         status: StatusCode,
         headers: HeaderMap,
     }
     impl<T: ::serde::de::DeserializeOwned> ResponseValue<T> {
-        pub async fn from_response<E>(response: Response) -> Result<Self, Error<E>> {
+        pub fn from_response<E>(
+            response: Response,
+        ) -> impl ::std::future::Future<Output = Result<Self, Error<E>>> {
+            ::std::future::ready(Self::decode(response))
+        }
+
+        fn decode<E>(response: Response) -> Result<Self, Error<E>> {
             let (status, headers, body) = response.into_parts();
             let inner = ::serde_json::from_slice(&body)
                 .map_err(|e| Error::InvalidResponsePayload(body, e.to_string()))?;
-            Ok(ResponseValue {
+            Ok(Self {
                 inner,
                 status,
                 headers,
@@ -706,7 +732,7 @@ pub mod progenitor_client {
     impl ResponseValue<()> {
         pub fn empty(response: Response) -> Self {
             let (status, headers, _) = response.into_parts();
-            ResponseValue {
+            Self {
                 inner: (),
                 status,
                 headers,
@@ -716,7 +742,7 @@ pub mod progenitor_client {
     impl ResponseValue<ByteStream> {
         pub fn stream(response: Response) -> Self {
             let (status, headers, body) = response.into_parts();
-            ResponseValue {
+            Self {
                 inner: ByteStream(body),
                 status,
                 headers,
@@ -725,7 +751,7 @@ pub mod progenitor_client {
     }
     impl<T> ResponseValue<T> {
         pub fn new(inner: T, status: StatusCode, headers: HeaderMap) -> Self {
-            ResponseValue {
+            Self {
                 inner,
                 status,
                 headers,
@@ -759,24 +785,24 @@ pub mod progenitor_client {
     impl<E> Error<E> {
         pub fn status(&self) -> Option<StatusCode> {
             match self {
-                Error::UnexpectedResponse(r) => Some(r.status()),
-                Error::ErrorResponse(rv) => Some(rv.status()),
+                Self::UnexpectedResponse(r) => Some(r.status()),
+                Self::ErrorResponse(rv) => Some(rv.status()),
                 _ => None,
             }
         }
     }
     impl<E> From<ReqError> for Error<E> {
         fn from(e: ReqError) -> Self {
-            Error::CommunicationError(e)
+            Self::CommunicationError(e)
         }
     }
     impl<E> std::fmt::Display for Error<E> {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             match self {
-                Error::CommunicationError(e) => write!(f, "communication error: {e}"),
-                Error::InvalidResponsePayload(_, e) => write!(f, "invalid response payload: {e}"),
-                Error::UnexpectedResponse(r) => write!(f, "unexpected response: {}", r.status().0),
-                Error::ErrorResponse(rv) => write!(f, "error response: {}", rv.status().0),
+                Self::CommunicationError(e) => write!(f, "communication error: {e}"),
+                Self::InvalidResponsePayload(_, e) => write!(f, "invalid response payload: {e}"),
+                Self::UnexpectedResponse(r) => write!(f, "unexpected response: {}", r.status().0),
+                Self::ErrorResponse(rv) => write!(f, "error response: {}", rv.status().0),
             }
         }
     }
@@ -896,15 +922,22 @@ pub mod api_client {
     /// Execute a request, optionally peeling a JSON envelope (`{"data": …}`),
     /// over the capability. The delegated counterpart of the real
     /// `exec_with_unwrapper`: same signature, but the transport is orca's.
-    pub async fn exec_with_unwrapper<F>(
+    pub fn exec_with_unwrapper<F>(
         client: &Client,
         request: Request,
         unwrap: F,
-    ) -> Result<Response>
+    ) -> impl ::std::future::Future<Output = Result<Response>>
     where
         F: FnOnce(::serde_json::Value) -> Option<::serde_json::Value>,
     {
-        let resp = client.execute(request).await?;
+        ::std::future::ready(exec_unwrapped(client, request, unwrap))
+    }
+
+    fn exec_unwrapped<F>(client: &Client, request: Request, unwrap: F) -> Result<Response>
+    where
+        F: FnOnce(::serde_json::Value) -> Option<::serde_json::Value>,
+    {
+        let resp = client.perform(request)?;
         let (status, mut headers, body) = resp.into_parts_pub();
         let is_json = headers
             .get(super::header::CONTENT_TYPE)
@@ -944,7 +977,7 @@ fn origin(url: &str) -> Option<String> {
     let host_port = if !default_port.is_empty() && !host_port.ends_with(']') {
         host_port
             .strip_suffix(default_port)
-            .map(str::to_string)
+            .map(str::to_owned)
             .unwrap_or(host_port)
     } else {
         host_port
@@ -962,36 +995,32 @@ mod tests {
     }
 
     #[test]
-    fn max_body_carried_to_request() {
+    fn max_body_carried_to_request() -> anyhow::Result<()> {
         let client = super::reqwest::Client::new();
-        let req = client.get("http://x/").max_body(1 << 26).build().unwrap();
+        let req = client.get("http://x/").max_body(1 << 26).build()?;
         assert_eq!(req.max_body_bytes, Some(1 << 26));
-        let req = client.get("http://x/").build().unwrap();
+        let req = client.get("http://x/").build()?;
         assert_eq!(req.max_body_bytes, None);
-        let req = client
-            .get("http://x/")
-            .follow_redirects(false)
-            .build()
-            .unwrap();
+        let req = client.get("http://x/").follow_redirects(false).build()?;
         assert!(!req.follow_redirects);
-        assert!(client.get("http://x/").build().unwrap().follow_redirects);
+        assert!(client.get("http://x/").build()?.follow_redirects);
+        Ok(())
     }
 
     #[test]
-    fn client_builder_carries_timeouts() {
+    fn client_builder_carries_timeouts() -> anyhow::Result<()> {
         let t = ::std::time::Duration::from_secs(7);
         let c = super::reqwest::ClientBuilder::new()
             .connect_timeout(t / 7)
             .timeout(t)
-            .build()
-            .unwrap();
+            .build()?;
         assert_eq!(c.timeout, Some(t));
         assert_eq!(c.connect_timeout, Some(t / 7));
         let c = super::api_client::ApiClientBuilder::new()
             .timeout(t)
-            .build()
-            .unwrap();
+            .build()?;
         assert_eq!(c.timeout, Some(t));
+        Ok(())
     }
 
     fn authed_client() -> super::reqwest::Client {
@@ -1009,7 +1038,7 @@ mod tests {
             .unwrap()
             .headers
             .get("authorization")
-            .map(|v| v.to_str().unwrap().to_string())
+            .map(|v| v.to_str().unwrap().to_owned())
     }
 
     #[test]
@@ -1133,7 +1162,7 @@ mod tests {
         assert!(rb.build().is_err());
     }
 
-    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    fn block_on<F: Future>(fut: F) -> F::Output {
         let mut fut = std::pin::pin!(fut);
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         match fut.as_mut().poll(&mut cx) {
@@ -1144,11 +1173,11 @@ mod tests {
 
     fn captured_wire(send: impl FnOnce()) -> String {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-        let sink_seen = seen.clone();
+        let sink_seen = std::sync::Arc::clone(&seen);
         crate::capsink::with_cap_sink(
             Box::new(move |_: &str, json: &str| {
-                *sink_seen.lock().unwrap() = json.to_string();
-                Ok(r#"{"status":200,"headers":[],"body":""}"#.to_string())
+                *sink_seen.lock().unwrap() = json.to_owned();
+                Ok(r#"{"status":200,"headers":[],"body":""}"#.to_owned())
             }),
             send,
         );
@@ -1156,7 +1185,7 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_header_values_never_debug_print() {
+    fn sensitive_header_values_never_debug_print() -> anyhow::Result<()> {
         let mut map = super::header::HeaderMap::new();
         for name in [
             "authorization",
@@ -1166,11 +1195,11 @@ mod tests {
             "X-Api-Key",
         ] {
             map.append(
-                super::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                super::header::HeaderValue::from_str("hunter2").unwrap(),
+                super::header::HeaderName::from_bytes(name.as_bytes())?,
+                super::header::HeaderValue::from_str("hunter2")?,
             );
         }
-        let mut custom = super::header::HeaderValue::from_str("hunter2").unwrap();
+        let mut custom = super::header::HeaderValue::from_str("hunter2")?;
         custom.set_sensitive(true);
         map.append(super::header::HeaderName::from_static("x-custom"), custom);
         map.append(
@@ -1183,31 +1212,30 @@ mod tests {
         let req = super::reqwest::Client::new()
             .get("http://x/")
             .headers(map)
-            .build()
-            .unwrap();
+            .build()?;
         assert!(!format!("{req:?}").contains("hunter2"));
+        Ok(())
     }
 
     #[test]
-    fn client_timeout_reaches_the_wire() {
+    fn client_timeout_reaches_the_wire() -> anyhow::Result<()> {
         let client = super::reqwest::ClientBuilder::new()
             .timeout(::std::time::Duration::from_secs(7))
             .connect_timeout(::std::time::Duration::from_secs(3))
-            .build()
-            .unwrap();
+            .build()?;
         let wire = captured_wire(|| {
             block_on(client.get("http://x/").send()).unwrap();
         });
         assert!(wire.contains("\"timeout_ms\":7000"), "{wire}");
         assert!(wire.contains("\"connect_timeout_ms\":3000"), "{wire}");
+        Ok(())
     }
 
     #[test]
-    fn request_timeout_overrides_client_default() {
+    fn request_timeout_overrides_client_default() -> anyhow::Result<()> {
         let client = super::reqwest::ClientBuilder::new()
             .timeout(::std::time::Duration::from_secs(7))
-            .build()
-            .unwrap();
+            .build()?;
         let wire = captured_wire(|| {
             let req = client
                 .get("http://x/")
@@ -1217,65 +1245,64 @@ mod tests {
             block_on(client.execute(req)).unwrap();
         });
         assert!(wire.contains("\"timeout_ms\":2000"), "{wire}");
+        Ok(())
     }
 
     #[test]
-    fn basic_auth_sets_header_and_redacts() {
+    fn basic_auth_sets_header_and_redacts() -> anyhow::Result<()> {
         let client = super::api_client::ApiClientBuilder::new()
-            .basic("alice", ::utils::secret::Secret::new("s3cret".to_string()))
-            .unwrap()
-            .build()
-            .unwrap();
+            .basic("alice", ::utils::secret::Secret::new("s3cret".to_owned()))?
+            .build()?;
         assert!(!format!("{client:?}").contains("s3cret"));
         assert!(!format!("{client:?}").contains("YWxpY2U6czNjcmV0"));
         let wire = captured_wire(|| {
             block_on(client.get("http://x/").send()).unwrap();
         });
         assert!(wire.contains("Basic YWxpY2U6czNjcmV0"), "{wire}");
+        Ok(())
     }
 
     #[test]
     fn basic_rejects_colon_in_user() {
         assert!(
             super::api_client::ApiClientBuilder::new()
-                .basic("al:ice", ::utils::secret::Secret::new("p".to_string()))
+                .basic("al:ice", ::utils::secret::Secret::new("p".to_owned()))
                 .is_err()
         );
     }
 
     #[test]
-    fn repeated_authorization_yields_one_header() {
+    fn repeated_authorization_yields_one_header() -> anyhow::Result<()> {
         let client = super::api_client::ApiClientBuilder::new()
-            .bearer("tok-xyz")
-            .unwrap()
-            .basic("alice", ::utils::secret::Secret::new("s3cret".to_string()))
-            .unwrap()
-            .build()
-            .unwrap();
+            .bearer("tok-xyz")?
+            .basic("alice", ::utils::secret::Secret::new("s3cret".to_owned()))?
+            .build()?;
         let wire = captured_wire(|| {
             block_on(client.get("http://x/").send()).unwrap();
         });
         assert!(!wire.contains("tok-xyz"), "{wire}");
         assert_eq!(wire.matches("Basic YWxpY2U6czNjcmV0").count(), 1, "{wire}");
+        Ok(())
     }
 
     #[test]
-    fn header_map_insert_replaces_case_insensitively() {
+    fn header_map_insert_replaces_case_insensitively() -> anyhow::Result<()> {
         let mut map = super::header::HeaderMap::new();
         map.append(
             super::header::HeaderName::from_static("x-a"),
             super::header::HeaderValue::from_static("1"),
         );
         map.insert(
-            super::header::HeaderName::from_bytes(b"X-A").unwrap(),
+            super::header::HeaderName::from_bytes(b"X-A")?,
             super::header::HeaderValue::from_static("2"),
         );
         assert_eq!(map.iter().count(), 1);
-        assert_eq!(map.get("x-a").unwrap().to_str().unwrap(), "2");
+        assert_eq!(map.get("x-a").unwrap().to_str()?, "2");
+        Ok(())
     }
 
     #[test]
-    fn scrub_keyword_headers_are_sensitive() {
+    fn scrub_keyword_headers_are_sensitive() -> anyhow::Result<()> {
         let mut map = super::header::HeaderMap::new();
         for name in [
             "x-auth-token",
@@ -1284,12 +1311,13 @@ mod tests {
             "x-client-secret",
         ] {
             map.append(
-                super::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                super::header::HeaderValue::from_str("hunter2").unwrap(),
+                super::header::HeaderName::from_bytes(name.as_bytes())?,
+                super::header::HeaderValue::from_str("hunter2")?,
             );
         }
         assert!(map.iter().all(|(_, v)| v.is_sensitive()));
         assert!(!format!("{map:?}").contains("hunter2"));
+        Ok(())
     }
 
     fn failed_send(reply: String) -> super::reqwest::Error {

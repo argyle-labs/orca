@@ -47,7 +47,7 @@ where
 {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name("orca-blocking".to_string())
+        .name("orca-blocking".to_owned())
         .spawn(move || {
             drop(tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))));
         })?;
@@ -56,7 +56,7 @@ where
         Ok(Err(panic)) => {
             let msg = panic
                 .downcast_ref::<&str>()
-                .map(|s| (*s).to_string())
+                .map(|s| (*s).to_owned())
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_default();
             Err(std::io::Error::other(format!(
@@ -122,7 +122,7 @@ mod tests {
         let live = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
         let out = fan_out(0..items, n(limit), |i| {
-            let (live, peak) = (live.clone(), peak.clone());
+            let (live, peak) = (Arc::clone(&live), Arc::clone(&peak));
             async move {
                 let now = live.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(now, Ordering::SeqCst);
@@ -153,7 +153,7 @@ mod tests {
         fan_out(0..20u64, n(3), |i| {
             let now = live.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now, Ordering::SeqCst);
-            let live = live.clone();
+            let live = Arc::clone(&live);
             async move {
                 tokio::time::sleep(Duration::from_millis(5 + i % 4)).await;
                 live.fetch_sub(1, Ordering::SeqCst);
@@ -189,7 +189,7 @@ mod tests {
         assert_eq!(out.ok, vec![("a", 1), ("c", 1)]);
         assert_eq!(
             out.errors,
-            vec![("b", "b failed".to_string()), ("d", "d failed".to_string())]
+            vec![("b", "b failed".to_owned()), ("d", "d failed".to_owned())]
         );
     }
 
@@ -252,7 +252,7 @@ mod tests {
     }
 
     fn futures_executor_free_block_on<F: Future>(fut: F) -> F::Output {
-        let waker = std::sync::Arc::new(ThreadWaker(std::thread::current())).into();
+        let waker = Arc::new(ThreadWaker(std::thread::current())).into();
         let mut cx = std::task::Context::from_waker(&waker);
         let mut fut = std::pin::pin!(fut);
         loop {
@@ -266,7 +266,7 @@ mod tests {
     struct ThreadWaker(std::thread::Thread);
 
     impl std::task::Wake for ThreadWaker {
-        fn wake(self: std::sync::Arc<Self>) {
+        fn wake(self: Arc<Self>) {
             self.0.unpark();
         }
     }

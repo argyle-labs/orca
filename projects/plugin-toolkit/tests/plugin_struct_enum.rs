@@ -55,8 +55,8 @@ fn args_enum_is_clap_value_enum() {
 fn args_enum_serde_round_trips_through_the_toolkit_serde() {
     // The macro injects serde/schemars but imposes no `rename_all` — the author
     // owns casing — so this round-trips on whatever the derive emits.
-    let j = plugin_toolkit::serde_json::to_string(&Flavor::Engine).unwrap();
-    let back: Flavor = plugin_toolkit::serde_json::from_str(&j).unwrap();
+    let j = serde_json::to_string(&Flavor::Engine).unwrap();
+    let back: Flavor = serde_json::from_str(&j).unwrap();
     assert_eq!(back, Flavor::Engine);
 }
 
@@ -76,6 +76,6 @@ fn deprecated_plugin_alias_still_serializes_via_plugin_field_attr() {
     let v = LegacyAliasArgs {
         some_field: "x".into(),
     };
-    let j = plugin_toolkit::serde_json::to_string(&v).unwrap();
+    let j = serde_json::to_string(&v).unwrap();
     assert!(j.contains("renamedField"), "got {j}");
 }

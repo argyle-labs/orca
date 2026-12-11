@@ -77,7 +77,7 @@ impl World for MemWorld {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-/// Render a slice of (title, markdown_content) pairs into a single PDF.
+#[doc = "Render a slice of `(title, markdown)` pairs into a single PDF.\n\n# Errors\n\nReturns the joined typst compile or PDF export diagnostics."]
 pub fn render_pdf(pages: &[(String, String)]) -> Result<Vec<u8>, String> {
     let source = pages_to_typst(pages);
     let world = MemWorld::new(source);
@@ -119,10 +119,7 @@ fn pages_to_typst(pages: &[(String, String)]) -> String {
 // ── Markdown → Typst converter ────────────────────────────────────────────────
 
 fn markdown_to_typst(md: &str) -> String {
-    let mut opts = Options::empty();
-    opts.insert(Options::ENABLE_TABLES);
-    opts.insert(Options::ENABLE_STRIKETHROUGH);
-    opts.insert(Options::ENABLE_FOOTNOTES);
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
 
     let parser = Parser::new_ext(md, opts);
     let mut out = String::new();
@@ -134,34 +131,28 @@ fn markdown_to_typst(md: &str) -> String {
             // Headings
             Event::Start(Tag::Heading { level, .. }) => {
                 out.push('\n');
-                for _ in 0..(level as usize) {
-                    out.push('=');
-                }
+                out.push_str(&"=".repeat(level as usize));
                 out.push(' ');
             }
             Event::End(TagEnd::Heading(_)) => out.push('\n'),
 
             // Paragraphs
-            Event::Start(Tag::Paragraph) => {}
             Event::End(TagEnd::Paragraph) => out.push_str("\n\n"),
 
             // Inline formatting
-            Event::Start(Tag::Strong) => out.push('*'),
-            Event::End(TagEnd::Strong) => out.push('*'),
-            Event::Start(Tag::Emphasis) => out.push('_'),
-            Event::End(TagEnd::Emphasis) => out.push('_'),
+            Event::Start(Tag::Strong) | Event::End(TagEnd::Strong) => out.push('*'),
+            Event::Start(Tag::Emphasis) | Event::End(TagEnd::Emphasis) => out.push('_'),
             Event::Start(Tag::Strikethrough) => out.push_str("#strike["),
-            Event::End(TagEnd::Strikethrough) => out.push(']'),
+            Event::End(TagEnd::Strikethrough | TagEnd::Link) => out.push(']'),
 
             // Code blocks
             Event::Start(Tag::CodeBlock(kind)) => {
                 in_code = true;
-                match kind {
-                    CodeBlockKind::Fenced(lang) if !lang.is_empty() => {
-                        out.push_str(&format!("```{lang}\n"));
-                    }
-                    _ => out.push_str("```\n"),
+                out.push_str("```");
+                if let CodeBlockKind::Fenced(lang) = kind {
+                    out.push_str(&lang);
                 }
+                out.push('\n');
             }
             Event::End(TagEnd::CodeBlock) => {
                 out.push_str("```\n\n");
@@ -175,11 +166,9 @@ fn markdown_to_typst(md: &str) -> String {
                 out.push('\n');
             }
             Event::Start(Tag::Item) => {
-                let indent = "  ".repeat(list_stack.len().saturating_sub(1));
-                match list_stack.last() {
-                    Some(Some(_)) => out.push_str(&format!("{indent}+ ")),
-                    _ => out.push_str(&format!("{indent}- ")),
-                }
+                out.push_str(&"  ".repeat(list_stack.len().saturating_sub(1)));
+                let ordered = matches!(list_stack.last(), Some(Some(_)));
+                out.push_str(if ordered { "+ " } else { "- " });
             }
             Event::End(TagEnd::Item) if !out.ends_with('\n') => {
                 out.push('\n');
@@ -195,28 +184,20 @@ fn markdown_to_typst(md: &str) -> String {
 
             // Links
             Event::Start(Tag::Link { dest_url, .. }) => {
-                out.push_str(&format!("#link(\"{dest_url}\")["));
+                out.extend(["#link(\"", &*dest_url, "\")["]);
             }
-            Event::End(TagEnd::Link) => out.push(']'),
-
-            // Images — omit gracefully
-            Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => {}
 
             // Tables
             Event::Start(Tag::Table(alignments)) => {
-                out.push_str(&format!("#table(\n  columns: {},\n", alignments.len()));
+                out.extend(["#table(\n  columns: ", &alignments.len().to_string(), ",\n"]);
             }
             Event::End(TagEnd::Table) => out.push_str(")\n\n"),
-            Event::Start(Tag::TableHead | Tag::TableRow)
-            | Event::End(TagEnd::TableHead | TagEnd::TableRow) => {}
             Event::Start(Tag::TableCell) => out.push_str("  ["),
             Event::End(TagEnd::TableCell) => out.push_str("],\n"),
 
             // Inline code
             Event::Code(text) => {
-                out.push('`');
-                out.push_str(&text);
-                out.push('`');
+                out.extend(["`", &*text, "`"]);
             }
 
             // Text

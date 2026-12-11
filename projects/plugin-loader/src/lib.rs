@@ -2094,7 +2094,10 @@ mod surface_tests {
         assert!(tool("floorp.make").policy.data_mutation);
         assert!(tool("floorp.make").policy.local_only);
         let schema = &tool("floorp.get").input_schema;
-        assert_eq!(schema["properties"]["endpoint"]["type"], "string");
+        assert_eq!(
+            schema.pointer("/properties/endpoint/type"),
+            Some(&sj::json!("string"))
+        );
         assert!(
             schema["required"]
                 .as_array()

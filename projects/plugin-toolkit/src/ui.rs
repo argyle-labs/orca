@@ -34,23 +34,25 @@ impl<E: RustEmbed> EmbeddedSite<E> {
     /// A site mounted at `prefix` (e.g. `"/"` or `"/plugins/x/ui"`), with the
     /// default immutable-asset predicate and [`DEFAULT_CSP`].
     pub fn new(prefix: impl Into<String>) -> Self {
-        let prefix = prefix.into().trim_end_matches('/').to_string();
-        EmbeddedSite {
+        let prefix = prefix.into().trim_end_matches('/').to_owned();
+        Self {
             prefix,
             immutable: is_hashed_asset,
-            csp: Some(DEFAULT_CSP.to_string()),
+            csp: Some(DEFAULT_CSP.to_owned()),
             _assets: PhantomData,
         }
     }
 
     /// Replace the predicate (over the asset's dist-relative path) that marks
     /// a file as content-hashed and therefore cacheable forever.
+    #[must_use]
     pub fn immutable_when(mut self, predicate: fn(&str) -> bool) -> Self {
         self.immutable = predicate;
         self
     }
 
     /// Replace the html CSP; `None` sends no CSP header.
+    #[must_use]
     pub fn csp(mut self, csp: Option<impl Into<String>>) -> Self {
         self.csp = csp.map(Into::into);
         self
@@ -81,8 +83,8 @@ impl<E: RustEmbed> EmbeddedSite<E> {
         };
 
         let mut headers = vec![
-            ("etag".to_string(), etag.clone()),
-            ("cache-control".to_string(), cache.to_string()),
+            ("etag".to_owned(), etag.clone()),
+            ("cache-control".to_owned(), cache.to_owned()),
         ];
         if if_none_match(req, &etag) {
             return WebResponse {
@@ -91,10 +93,10 @@ impl<E: RustEmbed> EmbeddedSite<E> {
                 body_b64: String::new(),
             };
         }
-        headers.push(("content-type".to_string(), mime.as_ref().to_string()));
-        headers.push(("x-content-type-options".to_string(), "nosniff".to_string()));
+        headers.push(("content-type".to_owned(), mime.as_ref().to_owned()));
+        headers.push(("x-content-type-options".to_owned(), "nosniff".to_owned()));
         if html && let Some(csp) = &self.csp {
-            headers.push(("content-security-policy".to_string(), csp.clone()));
+            headers.push(("content-security-policy".to_owned(), csp.clone()));
         }
         WebResponse {
             status: 200,
@@ -132,7 +134,7 @@ impl<E: RustEmbed> EmbeddedSite<E> {
 
 fn join(dir: &str, file: &str) -> String {
     if dir.is_empty() {
-        file.to_string()
+        file.to_owned()
     } else {
         format!("{dir}/{file}")
     }
@@ -231,33 +233,39 @@ pub struct WebBackend {
 
 impl WebBackend {
     /// Route unmatched paths to this provider (only meaningful on `"/"`).
+    #[must_use]
     pub fn spa_fallback(mut self) -> Self {
         self.spa_fallback = true;
         self
     }
 
     /// Dev-mode upstream origin orca proxies to instead of calling `render`.
+    #[must_use]
     pub fn dev_upstream(mut self, url: impl Into<String>) -> Self {
         self.dev_upstream = Some(url.into());
         self
     }
 
+    #[must_use]
     pub fn csp_script_hash(mut self, hash: impl Into<String>) -> Self {
         self.csp_script_hashes.push(hash.into());
         self
     }
 
+    #[must_use]
     pub fn csp_style_hash(mut self, hash: impl Into<String>) -> Self {
         self.csp_style_hashes.push(hash.into());
         self
     }
 
+    #[must_use]
     pub fn csp_style_attr_hash(mut self, hash: impl Into<String>) -> Self {
         self.csp_style_attr_hashes.push(hash.into());
         self
     }
 
     /// Tool prefix the loader invokes `"{prefix}.render"` on; defaults to `name`.
+    #[must_use]
     pub fn invoke_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.invoke_prefix = prefix.into();
         self
@@ -266,7 +274,7 @@ impl WebBackend {
     pub fn build(self) -> crate::abi::BackendDef {
         let mut capabilities = Vec::new();
         if self.spa_fallback {
-            capabilities.push(CAP_SPA_FALLBACK.to_string());
+            capabilities.push(CAP_SPA_FALLBACK.to_owned());
         }
         if let Some(url) = self.dev_upstream {
             capabilities.push(format!("{CAP_DEV_UPSTREAM}{url}"));
@@ -281,7 +289,7 @@ impl WebBackend {
             capabilities.push(format!("{CAP_CSP_STYLE_ATTR_HASH}{h}"));
         }
         crate::abi::BackendDef {
-            domain: "web".to_string(),
+            domain: "web".to_owned(),
             name: self.name,
             endpoint: self.prefix,
             capabilities,
@@ -302,7 +310,7 @@ mod tests {
 
     fn get(path: &str) -> WebRequest {
         WebRequest {
-            path: path.to_string(),
+            path: path.to_owned(),
             ..Default::default()
         }
     }
@@ -418,7 +426,7 @@ mod tests {
     fn etag_and_304() {
         let s = site();
         let first = s.serve(&get("/assets/plain.css"));
-        let etag = header(&first, "etag").unwrap().to_string();
+        let etag = header(&first, "etag").unwrap().to_owned();
         let expected = crate::hash::sha256_hex(b"body{}\n");
         assert_eq!(etag, format!("\"{expected}\""));
 
@@ -426,10 +434,10 @@ mod tests {
             etag.clone(),
             format!("W/{etag}"),
             format!("\"x\", {etag}"),
-            "*".to_string(),
+            "*".to_owned(),
         ] {
             let mut req = get("/assets/plain.css");
-            req.headers.push(("if-none-match".to_string(), inm.clone()));
+            req.headers.push(("if-none-match".to_owned(), inm.clone()));
             let r = s.serve(&req);
             assert_eq!(r.status, 304, "{inm}");
             assert!(r.body_b64.is_empty());
@@ -438,7 +446,7 @@ mod tests {
         let mut stale = get("/assets/plain.css");
         stale
             .headers
-            .push(("if-none-match".to_string(), "\"other\"".to_string()));
+            .push(("if-none-match".to_owned(), "\"other\"".to_owned()));
         assert_eq!(s.serve(&stale).status, 200);
     }
 
@@ -477,12 +485,12 @@ mod tests {
         assert_eq!(s.serve(&get("/assets/plain.css")).status, 404);
 
         let mut head = get("/");
-        head.method = "HEAD".to_string();
+        head.method = "HEAD".to_owned();
         let r = site().serve(&head);
         assert_eq!(r.status, 200);
         assert!(r.body_b64.is_empty());
         let mut post = get("/");
-        post.method = "POST".to_string();
+        post.method = "POST".to_owned();
         assert_eq!(site().serve(&post).status, 404);
     }
 
@@ -508,18 +516,18 @@ mod tests {
         assert_eq!(
             WebRoute::from_def_axes(&back[0].endpoint, &back[0].capabilities),
             WebRoute {
-                prefix: "/".to_string(),
+                prefix: "/".to_owned(),
                 spa_fallback: true,
-                dev_upstream: Some("http://127.0.0.1:12004".to_string()),
+                dev_upstream: Some("http://127.0.0.1:12004".to_owned()),
                 csp_script_hashes: vec![
-                    "'sha256-bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI='".to_string()
+                    "'sha256-bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI='".to_owned()
                 ],
                 csp_style_hashes: vec![
                     "'sha384-xgelKlDcc+BYp0O+ZYzFesLnWCgGpEbXVVZWNQT6WyZYygN01tbEMygnjPXb5OPI'"
-                        .to_string()
+                        .to_owned()
                 ],
                 csp_style_attr_hashes: vec![
-                    "'sha256-tcbDxjMo+xKqM21aCGYbs/QAJqB7yUXC06oPWDapBgc='".to_string()
+                    "'sha256-tcbDxjMo+xKqM21aCGYbs/QAJqB7yUXC06oPWDapBgc='".to_owned()
                 ],
             }
         );
@@ -529,7 +537,7 @@ mod tests {
         assert_eq!(
             WebRoute::from_def_axes(&plain.endpoint, &plain.capabilities),
             WebRoute {
-                prefix: "/docs".to_string(),
+                prefix: "/docs".to_owned(),
                 spa_fallback: false,
                 dev_upstream: None,
                 csp_script_hashes: Vec::new(),

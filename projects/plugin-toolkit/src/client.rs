@@ -53,12 +53,14 @@ impl Request {
     }
 
     /// Add one header (repeats preserved, in insertion order).
+    #[must_use]
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
     /// Set the raw request body. The caller's own `Content-Type` header applies.
+    #[must_use]
     pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
         self.body = body.into();
         self
@@ -73,23 +75,27 @@ impl Request {
     }
 
     /// Per-request timeout in milliseconds. `None` (the default) uses core's.
-    pub fn timeout_ms(mut self, ms: u64) -> Self {
+    #[must_use]
+    pub const fn timeout_ms(mut self, ms: u64) -> Self {
         self.timeout_ms = Some(ms);
         self
     }
 
-    pub fn max_body(mut self, bytes: u64) -> Self {
+    #[must_use]
+    pub const fn max_body(mut self, bytes: u64) -> Self {
         self.max_body_bytes = Some(bytes);
         self
     }
 
-    pub fn follow_redirects(mut self, on: bool) -> Self {
+    #[must_use]
+    pub const fn follow_redirects(mut self, on: bool) -> Self {
         self.follow_redirects = on;
         self
     }
 
     /// Skip TLS verification (self-signed upstreams).
-    pub fn insecure(mut self, on: bool) -> Self {
+    #[must_use]
+    pub const fn insecure(mut self, on: bool) -> Self {
         self.insecure = on;
         self
     }
@@ -167,6 +173,7 @@ impl Response {
 /// The stream is drained synchronously host-side and buffered here in arrival
 /// order, so `next()` is a synchronous pop — a subprocess plugin has no reactor
 /// of its own, matching the serial capability contract.
+#[derive(Debug)]
 pub struct ByteStream {
     status: u16,
     headers: Vec<(String, String)>,
@@ -213,6 +220,7 @@ pub struct Event {
 /// the byte body into discrete [`Event`]s (splitting on the SSE blank-line record
 /// separator), so a plugin consumes an SSE upstream (model token streams, live
 /// log feeds) without an SSE crate. Owns its own [`next`](EventStream::next).
+#[derive(Debug)]
 pub struct EventStream {
     inner: ByteStream,
     buf: String,
@@ -272,7 +280,7 @@ fn parse_record(record: &str) -> Option<Event> {
             None => (line, ""),
         };
         match field {
-            "event" => event = value.to_string(),
+            "event" => value.clone_into(&mut event),
             "data" => data_lines.push(value),
             _ => {}
         }
@@ -379,7 +387,7 @@ mod tests {
 
     #[test]
     fn parse_sse_records() {
-        let mut buf = "event: token\ndata: hello\n\ndata: world\n\n".to_string();
+        let mut buf = "event: token\ndata: hello\n\ndata: world\n\n".to_owned();
         let a = parse_one_event(&mut buf).unwrap();
         assert_eq!(
             a,
@@ -447,8 +455,8 @@ mod tests {
         assert_eq!(
             w.headers,
             vec![
-                ("x-a".to_string(), "1".to_string()),
-                ("x-a".to_string(), "2".to_string()),
+                ("x-a".to_owned(), "1".to_owned()),
+                ("x-a".to_owned(), "2".to_owned()),
             ]
         );
         assert_eq!(w.body, b"raw".to_vec());
@@ -493,7 +501,7 @@ mod tests {
         let w = req.to_stream_wire();
         assert_eq!(w.method, "GET");
         assert_eq!(w.url, "http://h/s");
-        assert_eq!(w.headers, vec![("a".to_string(), "b".to_string())]);
+        assert_eq!(w.headers, vec![("a".to_owned(), "b".to_owned())]);
         assert_eq!(w.timeout_ms, Some(7));
         assert!(w.insecure);
     }
@@ -518,15 +526,15 @@ mod tests {
 
     #[test]
     fn response_json_deserializes() {
+        #[derive(serde::Deserialize)]
+        struct Payload {
+            n: i32,
+        }
         let r = Response {
             status: 200,
             headers: vec![],
             body: br#"{"n":42}"#.to_vec(),
         };
-        #[derive(serde::Deserialize)]
-        struct Payload {
-            n: i32,
-        }
         let p: Payload = r.json().unwrap();
         assert_eq!(p.n, 42);
     }
@@ -564,7 +572,7 @@ mod tests {
         };
         let r = Response::from_wire(w);
         assert_eq!(r.status, 201);
-        assert_eq!(r.headers, vec![("h".to_string(), "v".to_string())]);
+        assert_eq!(r.headers, vec![("h".to_owned(), "v".to_owned())]);
         assert_eq!(r.body, b"body".to_vec());
     }
 
@@ -578,7 +586,7 @@ mod tests {
         assert_eq!(s.status(), 302);
         assert_eq!(
             s.headers(),
-            &[("location".to_string(), "http://x/".to_string())]
+            &[("location".to_owned(), "http://x/".to_owned())]
         );
         assert!(!s.is_success());
     }
@@ -704,25 +712,15 @@ mod tests {
         })
         .unwrap();
         assert_eq!(bs.status(), 200);
-        assert_eq!(
-            bs.headers(),
-            &[("ct".to_string(), "text/plain".to_string())]
-        );
+        assert_eq!(bs.headers(), &[("ct".to_owned(), "text/plain".to_owned())]);
         assert_eq!(bs.next(), Some(b"chunk".to_vec()));
         assert_eq!(bs.next(), None);
     }
 
     #[test]
     fn stream_without_sink_errors() {
-        let err = Client::new()
-            .stream(Request::new("GET", "http://h/"))
-            .err()
-            .expect("expected error")
-            .to_string();
-        assert!(
-            err.contains("not running as an orca subprocess"),
-            "got: {err}"
-        );
+        let result = Client::new().stream(Request::new("GET", "http://h/"));
+        assert!(result.is_err_and(|e| e.to_string().contains("not running as an orca subprocess")));
     }
 
     #[test]
@@ -734,13 +732,10 @@ mod tests {
                 Ok::<(), String>(())
             },
         );
-        let err = capsink::with_cap_stream_sink(sink, || {
+        let result = capsink::with_cap_stream_sink(sink, || {
             Client::new().stream(Request::new("GET", "http://h/"))
-        })
-        .err()
-        .expect("expected error")
-        .to_string();
-        assert!(err.contains("ended before a head chunk"), "got: {err}");
+        });
+        assert!(result.is_err_and(|e| e.to_string().contains("ended before a head chunk")));
     }
 
     #[test]
@@ -749,16 +744,13 @@ mod tests {
             |_cap: &str,
              _op: &str,
              on: &mut dyn FnMut(u64, String) -> std::result::Result<(), String>| {
-                on(0, "not json".to_string())
+                on(0, "not json".to_owned())
             },
         );
-        let err = capsink::with_cap_stream_sink(sink, || {
+        let result = capsink::with_cap_stream_sink(sink, || {
             Client::new().stream(Request::new("GET", "http://h/"))
-        })
-        .err()
-        .expect("expected error")
-        .to_string();
-        assert!(err.contains("bad chunk"), "got: {err}");
+        });
+        assert!(result.is_err_and(|e| e.to_string().contains("bad chunk")));
     }
 
     #[test]

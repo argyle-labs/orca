@@ -180,7 +180,7 @@ impl SocketSession {
 
         self.client
             .emit_with_ack(
-                event.to_string(),
+                event.to_owned(),
                 Payload::Text(args),
                 timeout,
                 move |payload: Payload, _client: Client| {
@@ -216,7 +216,7 @@ impl SocketSession {
     /// Fire an event with **multiple positional arguments**, without an ack.
     pub async fn emit_args(&self, event: &str, args: Vec<Value>) -> Result<()> {
         self.client
-            .emit(event.to_string(), Payload::Text(args))
+            .emit(event.to_owned(), Payload::Text(args))
             .await
             .map_err(|e| anyhow!("emit '{event}': {e}"))
     }

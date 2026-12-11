@@ -45,7 +45,7 @@ fn lexically_clean(path: &Path, raw: &str) -> bool {
 /// `allowed` (each canonicalized; missing ones are skipped) and reached
 /// through no symlink. `kind` names the setting in errors.
 pub fn validate_root(kind: &str, root: &str, allowed: &[&Path]) -> Result<PathBuf, RootError> {
-    let e = || (kind.to_string(), root.to_string());
+    let e = || (kind.to_owned(), root.to_owned());
     let path = Path::new(root);
     if !path.is_absolute() {
         let (kind, root) = e();
@@ -220,7 +220,7 @@ mod tests {
         let (_t, base) = tmp();
         let good = base.join("g");
         std::fs::create_dir(&good).unwrap();
-        let roots = vec![good.to_string_lossy().into_owned(), "/var".to_string()];
+        let roots = vec![good.to_string_lossy().into_owned(), "/var".to_owned()];
         let (ok, bad) = valid_roots("discovery_root", &roots, &[&base]);
         assert_eq!(ok, [good.to_string_lossy().into_owned()]);
         assert_eq!(bad.len(), 1);

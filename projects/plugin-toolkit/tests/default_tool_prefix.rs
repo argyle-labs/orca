@@ -22,7 +22,7 @@ pub struct PingOut {
     id = "019a5c1e-7b3a-7c4d-8e2f-000000000101",
     description = "Ping."
 )]
-pub async fn ping(_args: PingArgs, _ctx: &ToolCtx) -> anyhow::Result<PingOut> {
+async fn ping(_args: PingArgs, _ctx: &ToolCtx) -> Result<PingOut> {
     Ok(PingOut { ok: true })
 }
 
@@ -36,7 +36,7 @@ fn hello_from(plugin: fn() -> Plugin) -> Frame {
             protocol: PROTOCOL_VERSION.into(),
             capabilities: plugin_toolkit::abi::REQUIRED_CAPABILITIES
                 .iter()
-                .map(|c| c.to_string())
+                .map(std::string::ToString::to_string)
                 .collect(),
         },
     )

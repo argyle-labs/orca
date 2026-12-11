@@ -107,7 +107,7 @@ fn helper_result(
             stderr.trim()
         );
     }
-    crate::serde_json::from_slice::<LxcExecResult>(stdout).map_err(|e| {
+    serde_json::from_slice::<LxcExecResult>(stdout).map_err(|e| {
         anyhow::anyhow!(
             "parse lxc-exec result: {e}: {}",
             String::from_utf8_lossy(stdout).trim()
@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn exact_bytes_come_from_b64() {
-        let r: LxcExecResult = crate::serde_json::from_str(
+        let r: LxcExecResult = serde_json::from_str(
             r#"{"success":true,"exit_code":0,"stdout":"a\ufffd","stderr":"","error":"","stdout_b64":"Yf8K","stderr_b64":"","stdout_len":3,"stderr_len":0,"stdout_truncated":false,"stderr_truncated":false}"#,
         )
         .unwrap();
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn a_result_without_b64_fields_is_refused() {
-        let err = crate::serde_json::from_str::<LxcExecResult>(
+        let err = serde_json::from_str::<LxcExecResult>(
             r#"{"success":true,"exit_code":0,"stdout":"hi","stderr":"","error":""}"#,
         )
         .unwrap_err();
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn lxc_exec_runs_over_the_cap() {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
-        let seen = sent.clone();
+        let seen = std::rc::Rc::clone(&sent);
         let out = crate::capsink::with_cap_sink(
             Box::new(move |cap: &str, json: &str| {
                 *seen.borrow_mut() = format!("{cap} {json}");
@@ -182,8 +182,8 @@ mod tests {
         let sent = sent.borrow();
         let (cap, json) = sent.split_once(' ').unwrap();
         assert_eq!(cap, crate::abi::LXC_EXEC);
-        let op: LxcOp = crate::serde_json::from_str(json).unwrap();
-        assert_eq!((op.vmid, op.argv), (7, vec!["true".to_string()]));
+        let op: LxcOp = serde_json::from_str(json).unwrap();
+        assert_eq!((op.vmid, op.argv), (7, vec!["true".to_owned()]));
     }
 
     #[derive(crate::serde::Deserialize)]

@@ -45,7 +45,7 @@ pub trait BackupKindPlugin: Send + Sync {
 
     /// Human-facing title for listings. Defaults to the kind.
     fn title(&self) -> String {
-        self.kind().to_string()
+        self.kind().to_owned()
     }
 
     /// Instances this kind can back up. Single-instance kinds keep the default
@@ -53,13 +53,13 @@ pub trait BackupKindPlugin: Send + Sync {
     /// Returning `Err` propagates a failed enumeration rather than masquerading
     /// as one bogus instance.
     fn instances(&self) -> Result<Vec<String>, String> {
-        Ok(vec!["default".to_string()])
+        Ok(vec!["default".to_owned()])
     }
 
     /// The `<category>/<class>/<name>` layout segments this instance is filed
     /// under. Defaults to the flat `[kind, instance]`.
     fn layout(&self, instance: &str) -> Vec<String> {
-        vec![self.kind().to_string(), instance.to_string()]
+        vec![self.kind().to_owned(), instance.to_owned()]
     }
 
     /// Capture `instance`'s state into `payload_dir` (host-provided, empty).
@@ -81,7 +81,7 @@ pub trait BackupTargetPlugin: Send + Sync {
 
     /// Human-facing title for listings. Defaults to the kind.
     fn title(&self) -> String {
-        self.kind().to_string()
+        self.kind().to_owned()
     }
 
     /// Resolve the named target instance to a host-local root path, provisioning
@@ -246,10 +246,10 @@ mod tests {
             "vm"
         }
         fn title(&self) -> String {
-            "Virtual Machines".to_string()
+            "Virtual Machines".to_owned()
         }
         fn instances(&self) -> Result<Vec<String>, String> {
-            Ok(vec!["100".to_string(), "101".to_string()])
+            Ok(vec!["100".to_owned(), "101".to_owned()])
         }
         fn backup(&self, _dir: &Path, instance: &str) -> Result<BackupOutcome, String> {
             Ok(BackupOutcome {
@@ -284,7 +284,7 @@ mod tests {
             serde_json::json!({"payload_dir":"/t","instance":"elden"}),
         )
         .unwrap();
-        assert_eq!(out["unchanged"], serde_json::json!(true));
+        assert_eq!(out.pointer("/unchanged"), Some(&serde_json::json!(true)));
         let back: BackupOutcome = serde_json::from_value(out).unwrap();
         assert!(back.unchanged);
     }

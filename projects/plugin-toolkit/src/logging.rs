@@ -112,13 +112,13 @@ pub fn scrub(line: &str) -> Cow<'_, str> {
 /// `std::io::Write` wrapper that scrubs each full line before forwarding
 /// it to `inner`. Buffers partial lines so a `tracing-subscriber` event
 /// split across multiple `write` calls still gets scrubbed atomically.
-pub struct ScrubWriter<W: Write> {
+pub(crate) struct ScrubWriter<W: Write> {
     inner: W,
     buf: Vec<u8>,
 }
 
 impl<W: Write> ScrubWriter<W> {
-    pub fn new(inner: W) -> Self {
+    pub(crate) fn new(inner: W) -> Self {
         Self {
             inner,
             buf: Vec::with_capacity(1024),
@@ -192,13 +192,15 @@ static ONCE_STATE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::ne
 /// interval window regardless of key cardinality, so no call site can leak it.
 pub fn should_warn_throttled(key: &str, interval: Duration) -> bool {
     let now = Instant::now();
-    let mut map = THROTTLE_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = THROTTLE_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     map.retain(|_, e| now.duration_since(e.last) < e.interval);
     match map.get(key) {
         Some(e) if now.duration_since(e.last) < interval => false,
         _ => {
             map.insert(
-                key.to_string(),
+                key.to_owned(),
                 ThrottleEntry {
                     last: now,
                     interval,
@@ -216,7 +218,7 @@ pub fn should_warn_throttled(key: &str, interval: Duration) -> bool {
 pub fn throttle_key_count() -> usize {
     THROTTLE_STATE
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .len()
 }
 
@@ -224,8 +226,10 @@ pub fn throttle_key_count() -> usize {
 /// process, `false` on every later call. Intended to surface a distinct event
 /// exactly once: `if should_warn_once(key) { warn!(...) }`.
 pub fn should_warn_once(key: &str) -> bool {
-    let mut set = ONCE_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    set.insert(key.to_string())
+    let mut set = ONCE_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set.insert(key.to_owned())
 }
 
 // ── Unified init ───────────────────────────────────────────────────────────
@@ -405,7 +409,7 @@ impl RotatingFile {
         // Seed from the existing length: a daemon restarting onto an already
         // oversized file must rotate on its first write, not append forever.
         let written = file.metadata().map(|m| m.len()).unwrap_or(0);
-        Ok(RotatingFile {
+        Ok(Self {
             path,
             file,
             written,
@@ -447,11 +451,17 @@ impl Write for SharedFile {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         // A poisoned lock still holds a valid file; recover the guard so a
         // panicking logger elsewhere doesn't silence the tee.
-        let mut f = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         f.write(b)
     }
     fn flush(&mut self) -> io::Result<()> {
-        let mut f = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         f.flush()
     }
 }
@@ -492,26 +502,26 @@ mod tests {
     fn a_supervised_daemon_does_not_also_write_to_stderr() {
         // The duplication itself: supervisor captures stderr to a file AND
         // the tee writes the same JSON. 123 MB + 36 MB of identical content.
-        assert!(!super::stderr_wanted(true, false));
+        assert!(!stderr_wanted(true, false));
     }
 
     #[test]
     fn someone_watching_in_a_terminal_still_sees_the_log() {
         // Silencing an operator running `orca daemon` in a shell would be a
         // worse bug than the duplication this fixes.
-        assert!(super::stderr_wanted(true, true));
+        assert!(stderr_wanted(true, true));
     }
 
     #[test]
     fn with_no_tee_stderr_is_the_only_sink_so_it_always_gets_the_stream() {
-        assert!(super::stderr_wanted(false, false));
-        assert!(super::stderr_wanted(false, true));
+        assert!(stderr_wanted(false, false));
+        assert!(stderr_wanted(false, true));
     }
 
     #[test]
     fn the_plan_shuffles_oldest_first_so_nothing_is_clobbered() {
         let p = std::path::Path::new("/l/daemon.jsonl");
-        let plan = super::rotation_plan(p, 3);
+        let plan = rotation_plan(p, 3);
         let as_str: Vec<(String, String)> = plan
             .iter()
             .map(|(a, b)| (a.display().to_string(), b.display().to_string()))
@@ -531,36 +541,33 @@ mod tests {
     #[test]
     fn keep_zero_rotates_nothing() {
         let p = std::path::Path::new("/l/d.jsonl");
-        assert!(super::rotation_plan(p, 0).is_empty());
-        assert_eq!(super::oldest_generation(p, 0), None);
+        assert!(rotation_plan(p, 0).is_empty());
+        assert_eq!(oldest_generation(p, 0), None);
     }
 
     #[test]
     fn the_oldest_generation_is_the_one_dropped() {
         let p = std::path::Path::new("/l/d.jsonl");
         assert_eq!(
-            super::oldest_generation(p, 5)
-                .unwrap()
-                .display()
-                .to_string(),
+            oldest_generation(p, 5).unwrap().display().to_string(),
             "/l/d.jsonl.5"
         );
     }
 
     #[test]
-    fn nothing_is_lost_across_a_rotation_boundary() {
+    fn nothing_is_lost_across_a_rotation_boundary() -> Result<()> {
         // The contract is NOT "no line is ever lost" — `keep` exists precisely
         // to discard old data (see the next test). What must hold is that a
         // rotation itself loses nothing: everything written stays readable
         // across the boundary while it is still within the retained window.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir()?;
         let path = dir.path().join("daemon.jsonl");
         // Cap sized so 20 lines span ~2 rotations, well inside keep=5.
-        let mut f = super::RotatingFile::open(path.clone(), 400, 5).unwrap();
+        let mut f = RotatingFile::open(path.clone(), 400, 5)?;
         for i in 0..20 {
-            writeln!(f, "line {i:03} padded out to make this line long enough").unwrap();
+            writeln!(f, "line {i:03} padded out to make this line long enough")?;
         }
-        f.flush().unwrap();
+        f.flush()?;
         assert!(
             path.exists(),
             "a live file must always exist after rotation"
@@ -571,88 +578,91 @@ mod tests {
             .collect();
         assert!(!rotated.is_empty(), "nothing rotated; the cap did not fire");
 
-        let mut all = std::fs::read_to_string(&path).unwrap();
+        let mut all = std::fs::read_to_string(&path)?;
         for r in &rotated {
-            all.push_str(&std::fs::read_to_string(r).unwrap());
+            all.push_str(&std::fs::read_to_string(r)?);
         }
         for i in 0..20 {
             assert!(all.contains(&format!("line {i:03}")), "lost line {i}");
         }
+        Ok(())
     }
 
     #[test]
-    fn keep_discards_the_oldest_data_on_purpose() {
+    fn keep_discards_the_oldest_data_on_purpose() -> Result<()> {
         // The complement of the test above, and the reason the cap works at
         // all: once `keep` generations are full, the oldest lines GO. A
         // rotation scheme that kept everything would not bound anything.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir()?;
         let path = dir.path().join("d.jsonl");
-        let mut f = super::RotatingFile::open(path.clone(), 50, 2).unwrap();
-        writeln!(f, "FIRST-LINE-MARKER padded out so it fills a generation").unwrap();
+        let mut f = RotatingFile::open(path.clone(), 50, 2)?;
+        writeln!(f, "FIRST-LINE-MARKER padded out so it fills a generation")?;
         for i in 0..40 {
-            writeln!(f, "subsequent line {i} also padded out to force rotation").unwrap();
+            writeln!(f, "subsequent line {i} also padded out to force rotation")?;
         }
-        f.flush().unwrap();
-        let mut all = std::fs::read_to_string(&path).unwrap();
+        f.flush()?;
+        let mut all = std::fs::read_to_string(&path)?;
         for n in 1..=2 {
             let g = dir.path().join(format!("d.jsonl.{n}"));
             if g.exists() {
-                all.push_str(&std::fs::read_to_string(g).unwrap());
+                all.push_str(&std::fs::read_to_string(g)?);
             }
         }
         assert!(
             !all.contains("FIRST-LINE-MARKER"),
             "the oldest line must age out, or the cap bounds nothing"
         );
+        Ok(())
     }
 
     #[test]
-    fn generations_are_capped_at_keep() {
-        let dir = tempfile::tempdir().unwrap();
+    fn generations_are_capped_at_keep() -> Result<()> {
+        let dir = tempfile::tempdir()?;
         let path = dir.path().join("d.jsonl");
-        let mut f = super::RotatingFile::open(path.clone(), 32, 2).unwrap();
+        let mut f = RotatingFile::open(path.clone(), 32, 2)?;
         for i in 0..60 {
-            writeln!(f, "a fairly long line number {i} to force many rotations").unwrap();
+            writeln!(f, "a fairly long line number {i} to force many rotations")?;
         }
-        f.flush().unwrap();
+        f.flush()?;
         // .3 must never exist with keep=2 — otherwise "keep" is advisory and
         // the disk still fills, just more slowly.
         assert!(!dir.path().join("d.jsonl.3").exists());
         assert!(!dir.path().join("d.jsonl.4").exists());
+        Ok(())
     }
 
     #[test]
-    fn an_already_oversized_file_rotates_on_the_first_write() {
+    fn an_already_oversized_file_rotates_on_the_first_write() -> Result<()> {
         // A daemon restarting onto the 36 MB file we actually have must not
         // append to it forever; size is seeded from the file at open.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir()?;
         let path = dir.path().join("d.jsonl");
-        std::fs::write(&path, "x".repeat(5000)).unwrap();
-        let mut f = super::RotatingFile::open(path.clone(), 1000, 2).unwrap();
+        std::fs::write(&path, "x".repeat(5000))?;
+        let mut f = RotatingFile::open(path.clone(), 1000, 2)?;
         assert!(f.should_rotate(), "seeded size must trip the cap");
-        writeln!(f, "fresh").unwrap();
-        f.flush().unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "fresh");
+        writeln!(f, "fresh")?;
+        f.flush()?;
+        assert_eq!(std::fs::read_to_string(&path)?.trim(), "fresh");
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("d.jsonl.1"))
-                .unwrap()
-                .len(),
+            std::fs::read_to_string(dir.path().join("d.jsonl.1"))?.len(),
             5000,
             "the old content must survive as generation 1"
         );
+        Ok(())
     }
 
     #[test]
-    fn a_zero_cap_disables_rotation() {
+    fn a_zero_cap_disables_rotation() -> Result<()> {
         // Escape hatch for a caller managing the file itself (logrotate, etc).
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir()?;
         let path = dir.path().join("d.jsonl");
-        let mut f = super::RotatingFile::open(path.clone(), 0, 3).unwrap();
+        let mut f = RotatingFile::open(path.clone(), 0, 3)?;
         for _ in 0..200 {
-            writeln!(f, "never rotated").unwrap();
+            writeln!(f, "never rotated")?;
         }
-        f.flush().unwrap();
+        f.flush()?;
         assert!(!dir.path().join("d.jsonl.1").exists());
+        Ok(())
     }
 
     use super::*;
@@ -732,28 +742,30 @@ mod tests {
     }
 
     #[test]
-    fn scrub_writer_passes_through_clean_lines() {
+    fn scrub_writer_passes_through_clean_lines() -> Result<()> {
         let mut sink = Vec::new();
         {
             let mut w = ScrubWriter::new(&mut sink);
-            writeln!(w, r#"{{"event":"ok","count":1}}"#).unwrap();
-            w.flush().unwrap();
+            writeln!(w, r#"{{"event":"ok","count":1}}"#)?;
+            w.flush()?;
         }
-        let out = String::from_utf8(sink).unwrap();
+        let out = String::from_utf8(sink)?;
         assert!(out.contains(r#""count":1"#));
+        Ok(())
     }
 
     #[test]
-    fn scrub_writer_redacts_secret_in_full_line() {
+    fn scrub_writer_redacts_secret_in_full_line() -> Result<()> {
         let mut sink = Vec::new();
         {
             let mut w = ScrubWriter::new(&mut sink);
-            writeln!(w, r#"{{"event":"login","password":"hunter2","ok":true}}"#).unwrap();
-            w.flush().unwrap();
+            writeln!(w, r#"{{"event":"login","password":"hunter2","ok":true}}"#)?;
+            w.flush()?;
         }
-        let out = String::from_utf8(sink).unwrap();
+        let out = String::from_utf8(sink)?;
         assert!(!out.contains("hunter2"));
         assert!(out.contains(r#""password":"***""#));
+        Ok(())
     }
 
     #[test]
@@ -798,18 +810,19 @@ mod tests {
     }
 
     #[test]
-    fn scrub_writer_buffers_partial_line_until_newline() {
+    fn scrub_writer_buffers_partial_line_until_newline() -> Result<()> {
         let mut sink = Vec::new();
         {
             let mut w = ScrubWriter::new(&mut sink);
-            w.write_all(br#"{"event":"x","token":"abc"#).unwrap();
+            w.write_all(br#"{"event":"x","token":"abc"#)?;
             // No newline yet — buffer holds the partial line; nothing
             // hits the inner writer until we close the line. Drop+inspect
             // happens after the block to satisfy the borrow checker.
-            w.write_all(b"\"}\n").unwrap();
+            w.write_all(b"\"}\n")?;
         }
-        let out = String::from_utf8(sink).unwrap();
+        let out = String::from_utf8(sink)?;
         assert!(out.contains(r#""token":"***""#));
         assert!(!out.contains(r#""token":"abc""#));
+        Ok(())
     }
 }

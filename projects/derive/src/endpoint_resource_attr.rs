@@ -57,28 +57,25 @@ impl Parse for EndpointResourceAttr {
                 .map(|i| i.to_string())
                 .unwrap_or_default();
             if key == "crate" {
-                match &nv.value {
-                    Expr::Path(p) => crate_path = Some(p.path.clone()),
-                    _ => {
-                        return Err(syn::Error::new_spanned(
-                            &nv.value,
-                            "expected a path (e.g. `::plugin_toolkit` or `::macro_runtime`)",
-                        ));
-                    }
-                }
-                continue;
-            }
-            let val = match &nv.value {
-                Expr::Lit(ExprLit {
-                    lit: Lit::Str(s), ..
-                }) => s.clone(),
-                _ => {
+                let Expr::Path(p) = &nv.value else {
                     return Err(syn::Error::new_spanned(
                         &nv.value,
-                        "expected string literal",
+                        "expected a path (e.g. `::plugin_toolkit` or `::macro_runtime`)",
                     ));
-                }
+                };
+                crate_path = Some(p.path.clone());
+                continue;
+            }
+            let Expr::Lit(ExprLit {
+                lit: Lit::Str(val), ..
+            }) = &nv.value
+            else {
+                return Err(syn::Error::new_spanned(
+                    &nv.value,
+                    "expected string literal",
+                ));
             };
+            let val = val.clone();
             match key.as_str() {
                 "plugin" => plugin = Some(val),
                 "table" => table = Some(val.value()),

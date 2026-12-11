@@ -128,18 +128,12 @@ mod tests {
     #[test]
     fn accepts_number_and_numeric_string() {
         // The Proxmox PSI case: documented number, wire sends "0.00".
-        assert_eq!(
-            serde_json::from_str::<HasNum>(r#"{"n":"0.00"}"#).unwrap().n,
-            0.0
-        );
-        assert_eq!(
-            serde_json::from_str::<HasNum>(r#"{"n":3.5}"#).unwrap().n,
-            3.5
-        );
-        assert_eq!(
-            serde_json::from_str::<HasNum>(r#"{"n":"42"}"#).unwrap().n,
-            42.0
-        );
+        let parses_to = |json: &str, want: f64| {
+            (serde_json::from_str::<HasNum>(json).unwrap().n - want).abs() < f64::EPSILON
+        };
+        assert!(parses_to(r#"{"n":"0.00"}"#, 0.0));
+        assert!(parses_to(r#"{"n":3.5}"#, 3.5));
+        assert!(parses_to(r#"{"n":"42"}"#, 42.0));
     }
 
     #[test]

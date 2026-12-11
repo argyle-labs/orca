@@ -834,7 +834,7 @@ fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> 
                     .split(',')
                     .map(|f| f.trim().to_string())
                     .filter(|f| !f.is_empty())
-                    .collect()
+                    .collect();
             }
             other => {
                 return Err(syn::Error::new_spanned(

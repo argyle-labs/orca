@@ -26,10 +26,10 @@ pub const EMPTY_SCHEMAS: &str = "null";
 /// serialization somehow fails, so a plugin never ships an unparsable decl.
 pub fn schemas_json(namespace: &str, tables: Vec<crate::abi::TableDef>) -> String {
     let decl = crate::abi::SchemaDecl {
-        namespace: namespace.to_string(),
+        namespace: namespace.to_owned(),
         tables,
     };
-    sj::to_string(&decl).unwrap_or_else(|_| EMPTY_SCHEMAS.to_string())
+    sj::to_string(&decl).unwrap_or_else(|_| EMPTY_SCHEMAS.to_owned())
 }
 
 /// Serialize a plugin's `backends()` payload from an already-built set of
@@ -41,7 +41,7 @@ pub fn schemas_json(namespace: &str, tables: Vec<crate::abi::TableDef>) -> Strin
 /// `*_backends_json` one-off wrappers. Falls back to `[]` if serialization fails
 /// so a plugin never ships an unparsable manifest.
 pub fn backends_json(defs: Vec<crate::abi::BackendDef>) -> String {
-    sj::to_string(&defs).unwrap_or_else(|_| "[]".to_string())
+    sj::to_string(&defs).unwrap_or_else(|_| "[]".to_owned())
 }
 
 /// Derive a [`BackendDef`](crate::abi::BackendDef) from a live media backend.
@@ -58,16 +58,16 @@ pub fn media_backend_def(
     let capabilities = backend
         .capabilities()
         .iter()
-        .map(|c| c.as_str().to_string())
+        .map(|c| c.as_str().to_owned())
         .collect();
 
     crate::abi::BackendDef {
-        domain: "media".to_string(),
-        name: backend.name().to_string(),
-        kind: backend.media_type().as_str().to_string(),
+        domain: "media".to_owned(),
+        name: backend.name().to_owned(),
+        kind: backend.media_type().as_str().to_owned(),
         endpoint: backend.endpoint(),
         capabilities,
-        invoke_prefix: invoke_prefix.to_string(),
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
@@ -110,18 +110,18 @@ pub fn storage_backend_def(
                 StorageCapability::Remove => "remove",
                 StorageCapability::RecoverStale => "recover_stale",
             }
-            .to_string()
+            .to_owned()
         })
         .collect();
 
     crate::abi::BackendDef {
-        domain: "storage".to_string(),
-        name: backend.name().to_string(),
-        kind: kind.to_string(),
+        domain: "storage".to_owned(),
+        name: backend.name().to_owned(),
+        kind: kind.to_owned(),
         endpoint: backend.endpoint(),
         capabilities,
-        invoke_prefix: invoke_prefix.to_string(),
-        mount_style: mount_style.to_string(),
+        invoke_prefix: invoke_prefix.to_owned(),
+        mount_style: mount_style.to_owned(),
         net_fstypes: backend.net_fstypes(),
         default_source_port: backend.default_source_port(),
         ..Default::default()
@@ -148,19 +148,19 @@ pub fn service_backend_def(
     let capabilities = backend
         .capabilities()
         .iter()
-        .map(|c| c.as_str().to_string())
+        .map(|c| c.as_str().to_owned())
         .collect();
     // Via backup_spec, not data_paths directly — exclude lives only on the spec.
     let backup_spec = backend.backup_spec();
 
     crate::abi::BackendDef {
-        domain: "service".to_string(),
-        name: backend.provider().to_string(),
+        domain: "service".to_owned(),
+        name: backend.provider().to_owned(),
         kind: backend.default_port().to_string(),
         runtime: runtimes,
         endpoint: backend.endpoint(),
         capabilities,
-        invoke_prefix: invoke_prefix.to_string(),
+        invoke_prefix: invoke_prefix.to_owned(),
         backup_include: backup_spec.include,
         backup_exclude: backup_spec.exclude,
         ..Default::default()
@@ -177,11 +177,12 @@ pub fn service_backend_def(
 /// and (2) advertising this def. `name` is the provider name a relationship's
 /// `provider` field carries (`syncthing`); the provider has no discrete
 /// capability/kind axes, so only `name`/`invoke_prefix` are set.
+#[must_use]
 pub fn replication_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
-        domain: "replication".to_string(),
-        name: name.to_string(),
-        invoke_prefix: invoke_prefix.to_string(),
+        domain: "replication".to_owned(),
+        name: name.to_owned(),
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
@@ -190,7 +191,7 @@ pub fn replication_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::B
 /// a `unit`-domain capability. Kept here (not on `Verb`) so the wire-facing
 /// capability CSV lives at the export seam, next to the other `*_backend_def`
 /// helpers, rather than leaking a display concern into the contract enum.
-fn verb_capability(verb: crate::contract::unit::Verb) -> &'static str {
+fn verb_capability(verb: contract::unit::Verb) -> &'static str {
     use crate::contract::unit::Verb;
     match verb {
         Verb::List => "list",
@@ -212,7 +213,7 @@ fn verb_capability(verb: crate::contract::unit::Verb) -> &'static str {
 /// plugin's `registration.rs` — add a kind or a verb to the provider and the
 /// registered backend follows automatically.
 pub fn unit_backend_def(
-    provider: &dyn crate::contract::unit::UnitProvider,
+    provider: &dyn contract::unit::UnitProvider,
     invoke_prefix: &str,
 ) -> crate::abi::BackendDef {
     let decls = provider.declarations();
@@ -223,19 +224,19 @@ pub fn unit_backend_def(
         .join(",");
     let mut capabilities = decls
         .iter()
-        .flat_map(|d| d.verbs.iter().map(|v| verb_capability(v.verb).to_string()))
+        .flat_map(|d| d.verbs.iter().map(|v| verb_capability(v.verb).to_owned()))
         .collect::<Vec<_>>();
     capabilities.sort();
     capabilities.dedup();
 
     crate::abi::BackendDef {
-        domain: "unit".to_string(),
-        name: provider.name().to_string(),
+        domain: "unit".to_owned(),
+        name: provider.name().to_owned(),
         kind: String::new(),
         runtime,
         endpoint: String::new(),
         capabilities,
-        invoke_prefix: invoke_prefix.to_string(),
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
@@ -249,25 +250,27 @@ pub fn unit_backend_def(
 /// returns `Vec<TopologyClaim>` JSON and (2) advertising this def. Standardized
 /// here so dockge / unraid stop hand-writing the literal (and stop forgetting
 /// to register it at all).
+#[must_use]
 pub fn topology_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
-        domain: "topology".to_string(),
-        name: name.to_string(),
+        domain: "topology".to_owned(),
+        name: name.to_owned(),
         kind: String::new(),
         runtime: String::new(),
         endpoint: String::new(),
-        capabilities: vec![crate::contract::topology::COLLECT_OP.to_string()],
-        invoke_prefix: invoke_prefix.to_string(),
+        capabilities: vec![contract::topology::COLLECT_OP.to_owned()],
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
 
 /// Build the `tunnel`-domain [`BackendDef`](crate::abi::BackendDef) for a
 /// firewall-side provider; ops route as `tunnel.__backend.{name}.{op}`.
+#[must_use]
 pub fn tunnel_backend_def(name: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
-        domain: "tunnel".to_string(),
-        name: name.to_string(),
+        domain: "tunnel".to_owned(),
+        name: name.to_owned(),
         invoke_prefix: format!("tunnel.__backend.{name}"),
         ..Default::default()
     }
@@ -275,10 +278,11 @@ pub fn tunnel_backend_def(name: &str) -> crate::abi::BackendDef {
 
 /// Build the `vpn`-domain [`BackendDef`](crate::abi::BackendDef) for
 /// a VPN-side provider; ops route as `vpn.__backend.{name}.{op}`.
+#[must_use]
 pub fn vpn_backend_def(name: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
-        domain: "vpn".to_string(),
-        name: name.to_string(),
+        domain: "vpn".to_owned(),
+        name: name.to_owned(),
         invoke_prefix: format!("vpn.__backend.{name}"),
         ..Default::default()
     }
@@ -292,15 +296,16 @@ pub fn vpn_backend_def(name: &str) -> crate::abi::BackendDef {
 /// ([`FACTS_OP`](crate::contract::host_facts::FACTS_OP)) back to the plugin, so
 /// a plugin lights it up by (1) exposing a `get_facts` op returning a
 /// `HostFacts` JSON and (2) advertising this def.
+#[must_use]
 pub fn host_facts_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
-        domain: "host_facts".to_string(),
-        name: name.to_string(),
+        domain: "host_facts".to_owned(),
+        name: name.to_owned(),
         kind: String::new(),
         runtime: String::new(),
         endpoint: String::new(),
-        capabilities: vec![crate::contract::host_facts::FACTS_OP.to_string()],
-        invoke_prefix: invoke_prefix.to_string(),
+        capabilities: vec![contract::host_facts::FACTS_OP.to_owned()],
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
@@ -309,7 +314,7 @@ fn secrets_backend_ops() -> Vec<String> {
     use crate::contract::secrets_backend::{CAPABILITIES_OP, PUT_OP, RESOLVE_OP, RESTORE_OP};
     [RESOLVE_OP, CAPABILITIES_OP, PUT_OP, RESTORE_OP]
         .into_iter()
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -322,15 +327,16 @@ fn secrets_backend_ops() -> Vec<String> {
 /// plugin, so a plugin lights secrets resolution up by (1) exposing a `resolve`
 /// op that takes `{"ref_path": <string>}` and returns the raw secret value as a
 /// JSON string and (2) advertising this def.
+#[must_use]
 pub fn secrets_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
-        domain: "secrets_backend".to_string(),
-        name: kind.to_string(),
+        domain: "secrets_backend".to_owned(),
+        name: kind.to_owned(),
         kind: String::new(),
         runtime: String::new(),
         endpoint: String::new(),
         capabilities: secrets_backend_ops(),
-        invoke_prefix: invoke_prefix.to_string(),
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
@@ -345,13 +351,13 @@ pub fn secrets_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::Backe
 /// op that returns `Vec<ServiceRegistration>` JSON and (2) advertising this def.
 pub fn service_identity_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
-        domain: "service_identity".to_string(),
-        name: name.to_string(),
+        domain: "service_identity".to_owned(),
+        name: name.to_owned(),
         kind: String::new(),
         runtime: String::new(),
         endpoint: String::new(),
-        capabilities: vec![crate::contract::service_identity::LIST_OP.to_string()],
-        invoke_prefix: invoke_prefix.to_string(),
+        capabilities: vec![contract::service_identity::LIST_OP.to_owned()],
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
@@ -375,18 +381,18 @@ pub fn service_identity_backend_def(name: &str, invoke_prefix: &str) -> crate::a
 /// rejected at registration.
 pub fn backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
-        domain: "backup_kind".to_string(),
-        name: kind.to_string(),
-        kind: kind.to_string(),
+        domain: "backup_kind".to_owned(),
+        name: kind.to_owned(),
+        kind: kind.to_owned(),
         runtime: String::new(),
         endpoint: String::new(),
         capabilities: vec![
-            "instances".to_string(),
-            "layout".to_string(),
-            "backup".to_string(),
-            "restore".to_string(),
+            "instances".to_owned(),
+            "layout".to_owned(),
+            "backup".to_owned(),
+            "restore".to_owned(),
         ],
-        invoke_prefix: invoke_prefix.to_string(),
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
@@ -399,7 +405,7 @@ pub fn backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::B
 pub fn syncable_backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     let mut def = backup_kind_backend_def(kind, invoke_prefix);
     def.capabilities
-        .push(crate::contract::backup::wire::CAP_SYNCABLE.to_string());
+        .push(contract::backup::wire::CAP_SYNCABLE.to_owned());
     def
 }
 
@@ -420,22 +426,22 @@ pub fn syncable_backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crat
 ///   collision detection
 pub fn backup_target_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
-        domain: "backup_target".to_string(),
-        name: kind.to_string(),
-        kind: kind.to_string(),
+        domain: "backup_target".to_owned(),
+        name: kind.to_owned(),
+        kind: kind.to_owned(),
         runtime: String::new(),
         endpoint: String::new(),
         capabilities: vec![
-            "open".to_string(),
-            "sync".to_string(),
-            "refresh".to_string(),
-            "fits".to_string(),
-            "default_retention".to_string(),
-            "default_schedule".to_string(),
-            "available".to_string(),
-            "backing_key".to_string(),
+            "open".to_owned(),
+            "sync".to_owned(),
+            "refresh".to_owned(),
+            "fits".to_owned(),
+            "default_retention".to_owned(),
+            "default_schedule".to_owned(),
+            "available".to_owned(),
+            "backing_key".to_owned(),
         ],
-        invoke_prefix: invoke_prefix.to_string(),
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
@@ -464,19 +470,19 @@ pub fn deploy_backend_def(
     let capabilities = target
         .capabilities()
         .iter()
-        .map(|c| c.as_str().to_string())
+        .map(|c| c.as_str().to_owned())
         .collect();
 
     crate::abi::BackendDef {
-        domain: "deploy_target".to_string(),
-        name: target.host().to_string(),
-        kind: target.kind().as_str().to_string(),
-        runtime: target.runtime().as_str().to_string(),
+        domain: "deploy_target".to_owned(),
+        name: target.host().to_owned(),
+        kind: target.kind().as_str().to_owned(),
+        runtime: target.runtime().as_str().to_owned(),
         endpoint: target.endpoint(),
         capabilities,
         provisioning: target.provisioning(),
         data_roots: target.data_roots(),
-        invoke_prefix: invoke_prefix.to_string(),
+        invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
@@ -499,22 +505,22 @@ mod tests {
     fn schemas_json_serializes_a_declaration_the_daemon_parses() {
         use crate::abi::{ColumnDef, TableDef};
         let table = TableDef {
-            table: "deploy_target".to_string(),
+            table: "deploy_target".to_owned(),
             columns: vec![
                 ColumnDef {
-                    name: "id".to_string(),
-                    sql_type: "TEXT".to_string(),
+                    name: "id".to_owned(),
+                    sql_type: "TEXT".to_owned(),
                     not_null: true,
                     primary_key: true,
                     default: None,
                     secret: false,
                 },
                 ColumnDef {
-                    name: "cores".to_string(),
-                    sql_type: "INTEGER".to_string(),
+                    name: "cores".to_owned(),
+                    sql_type: "INTEGER".to_owned(),
                     not_null: true,
                     primary_key: false,
-                    default: Some("1".to_string()),
+                    default: Some("1".to_owned()),
                     secret: false,
                 },
             ],
@@ -568,10 +574,10 @@ mod tests {
                 },
             ]
         }
-        fn units(&self) -> BoxFuture<'_, crate::anyhow::Result<Vec<UnitDescriptor>>> {
+        fn units(&self) -> BoxFuture<'_, anyhow::Result<Vec<UnitDescriptor>>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, crate::anyhow::Result<VerbOutcome>> {
+        fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, anyhow::Result<VerbOutcome>> {
             Box::pin(async { unreachable!("not exercised by this test") })
         }
     }
@@ -604,7 +610,7 @@ mod tests {
         assert_eq!(def.invoke_prefix, "demo");
         assert_eq!(
             def.capabilities,
-            vec![crate::contract::topology::COLLECT_OP.to_string()]
+            vec![contract::topology::COLLECT_OP.to_owned()]
         );
     }
 
@@ -625,7 +631,7 @@ mod tests {
         let json = backends_json(vec![topology_backend_def("demo", "demo")]);
         assert!(json.starts_with('['));
         assert!(json.contains("\"domain\":\"topology\""));
-        assert!(json.contains(&format!("\"{}\"", crate::contract::topology::COLLECT_OP)));
+        assert!(json.contains(&format!("\"{}\"", contract::topology::COLLECT_OP)));
     }
 
     #[test]
@@ -639,7 +645,7 @@ mod tests {
         assert!(def.endpoint.is_empty());
         assert_eq!(
             def.capabilities,
-            vec![crate::contract::host_facts::FACTS_OP.to_string()]
+            vec![contract::host_facts::FACTS_OP.to_owned()]
         );
     }
 
@@ -659,7 +665,7 @@ mod tests {
         assert_eq!(def.invoke_prefix, "demo.__si");
         assert_eq!(
             def.capabilities,
-            vec![crate::contract::service_identity::LIST_OP.to_string()]
+            vec![contract::service_identity::LIST_OP.to_owned()]
         );
         let json = backends_json(vec![service_identity_backend_def("demo", "demo.__si")]);
         assert!(json.contains("\"domain\":\"service_identity\""));
@@ -767,7 +773,7 @@ mod tests {
         assert_eq!(def.endpoint, "nfs://willow");
         assert_eq!(def.mount_style, "kernel_mount");
         assert_eq!(def.capabilities, vec!["list", "mount", "unmount"]);
-        assert_eq!(def.net_fstypes, vec!["nfs4".to_string(), "nfs".to_string()]);
+        assert_eq!(def.net_fstypes, vec!["nfs4".to_owned(), "nfs".to_owned()]);
         assert_eq!(def.default_source_port, Some(2049));
         assert_eq!(def.invoke_prefix, "nfs.__storage");
 
@@ -833,14 +839,14 @@ mod tests {
             2283
         }
         fn data_paths(&self) -> Vec<String> {
-            vec!["/config".to_string()]
+            vec!["/config".to_owned()]
         }
     }
 
     #[test]
     fn service_backend_def_carries_backup_spec_from_data_paths() {
         let def = service_backend_def(&MockServiceWithDataPaths, "immich.__service");
-        assert_eq!(def.backup_include, vec!["/config".to_string()]);
+        assert_eq!(def.backup_include, vec!["/config".to_owned()]);
         assert!(def.backup_exclude.is_empty());
     }
 
@@ -900,7 +906,7 @@ mod tests {
         }
         async fn stop(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
             Ok(DeployOutcome {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
                 id: None,
                 state: Some("stopped".into()),
                 detail: None,
@@ -908,7 +914,7 @@ mod tests {
         }
         async fn restart(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
             Ok(DeployOutcome {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
                 id: None,
                 state: Some("running".into()),
                 detail: None,
@@ -1151,7 +1157,7 @@ mod tests {
     // first poll, so a trivial poll loop drives them without nesting a tokio
     // runtime inside the proxy's `spawn_blocking` thread.
     #[cfg(feature = "in-process")]
-    fn futures_block<F: std::future::Future>(fut: F) -> F::Output {
+    fn futures_block<F: Future>(fut: F) -> F::Output {
         use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
         fn noop(_: *const ()) {}
         fn clone(_: *const ()) -> RawWaker {

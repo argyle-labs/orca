@@ -335,10 +335,11 @@ pub mod graphql {
     #[cfg(not(feature = "http"))]
     mod delegated {
         use std::collections::HashMap;
+        use std::future::{Future, ready};
 
         use ::graphql::{GraphQlErrors, GraphQlResponse, INTROSPECTION_QUERY, QueryRequest};
 
-        #[derive(Clone, Copy, Default)]
+        #[derive(Debug, Clone, Copy, Default)]
         pub struct Client {
             http: crate::client::Client,
         }
@@ -352,6 +353,40 @@ pub mod graphql {
                 &self,
                 req: QueryRequest<'_>,
             ) -> Result<GraphQlResponse, GraphQlErrors> {
+                self.send(&req)
+            }
+
+            pub fn query_typed<Q>(
+                &self,
+                endpoint: &str,
+                variables: Q::Variables,
+                headers: Option<&HashMap<String, String>>,
+                insecure: bool,
+            ) -> impl Future<Output = Result<Q::ResponseData, GraphQlErrors>>
+            where
+                Q: ::graphql_client::GraphQLQuery,
+            {
+                let body = Q::build_query(variables);
+                ready(
+                    self.post(endpoint, &body, headers, insecure)
+                        .and_then(::graphql::check_typed),
+                )
+            }
+
+            pub fn introspect(
+                &self,
+                endpoint: &str,
+                headers: Option<&HashMap<String, String>>,
+                insecure: bool,
+            ) -> impl Future<Output = Result<GraphQlResponse, GraphQlErrors>> {
+                let mut req = QueryRequest::new(endpoint, INTROSPECTION_QUERY);
+                req.operation_name = Some("IntrospectionQuery");
+                req.headers = headers;
+                req.insecure = insecure;
+                ready(self.send(&req))
+            }
+
+            fn send(self, req: &QueryRequest<'_>) -> Result<GraphQlResponse, GraphQlErrors> {
                 let payload = req.payload();
                 ::graphql::check_envelope(self.post(
                     req.endpoint,
@@ -359,33 +394,6 @@ pub mod graphql {
                     req.headers,
                     req.insecure,
                 )?)
-            }
-
-            pub async fn query_typed<Q>(
-                &self,
-                endpoint: &str,
-                variables: Q::Variables,
-                headers: Option<&HashMap<String, String>>,
-                insecure: bool,
-            ) -> Result<Q::ResponseData, GraphQlErrors>
-            where
-                Q: ::graphql_client::GraphQLQuery,
-            {
-                let body = Q::build_query(variables);
-                ::graphql::check_typed(self.post(endpoint, &body, headers, insecure)?)
-            }
-
-            pub async fn introspect(
-                &self,
-                endpoint: &str,
-                headers: Option<&HashMap<String, String>>,
-                insecure: bool,
-            ) -> Result<GraphQlResponse, GraphQlErrors> {
-                let mut req = QueryRequest::new(endpoint, INTROSPECTION_QUERY);
-                req.operation_name = Some("IntrospectionQuery");
-                req.headers = headers;
-                req.insecure = insecure;
-                self.query(req).await
             }
 
             fn post<B: serde::Serialize, T: serde::de::DeserializeOwned>(

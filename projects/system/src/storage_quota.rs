@@ -1104,11 +1104,7 @@ mod fd_remove {
 
     #[allow(clippy::unnecessary_cast)]
     fn bytes_freed_by_unlink(st: &Stat) -> u64 {
-        if st.st_nlink as u64 > 1 {
-            0
-        } else {
-            disk_bytes(st)
-        }
+        if st.st_nlink > 1 { 0 } else { disk_bytes(st) }
     }
 
     fn is_dir(st: &Stat) -> bool {

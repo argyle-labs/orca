@@ -9,7 +9,7 @@ pub use ::utils::time::{Timestamp, now};
 
 /// Suspend the current task for `dur` without blocking a thread.
 pub async fn sleep(dur: Duration) {
-    tokio::time::sleep(dur).await
+    tokio::time::sleep(dur).await;
 }
 
 /// Await `fut` with a deadline. `Some(output)` if it finished within `dur`,

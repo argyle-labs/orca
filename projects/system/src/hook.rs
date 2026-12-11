@@ -54,8 +54,9 @@ fn read_stdin() -> Value {
 }
 
 fn get_command(input: &Value) -> String {
-    input["tool_input"]["command"]
-        .as_str()
+    input
+        .pointer("/tool_input/command")
+        .and_then(Value::as_str)
         .unwrap_or("")
         .to_string()
 }
@@ -181,9 +182,12 @@ fn opnsense_guard() -> Result<()> {
 
 fn session_start() -> Result<()> {
     let input = read_stdin();
-    let session_id = input["session_id"].as_str().unwrap_or("");
-    let cwd = input["cwd"].as_str().unwrap_or("");
-    let prompt = input["prompt"].as_str().unwrap_or("");
+    let session_id = input
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let cwd = input.get("cwd").and_then(Value::as_str).unwrap_or("");
+    let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
 
     if session_id.is_empty() {
         return Ok(());
@@ -215,9 +219,15 @@ fn session_start() -> Result<()> {
 
 fn session_stop() -> Result<()> {
     let input = read_stdin();
-    let session_id = input["session_id"].as_str().unwrap_or("");
-    let transcript_path = input["transcript_path"].as_str().unwrap_or("");
-    let cwd = input["cwd"].as_str().unwrap_or("");
+    let session_id = input
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let transcript_path = input
+        .get("transcript_path")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let cwd = input.get("cwd").and_then(Value::as_str).unwrap_or("");
 
     if session_id.is_empty() || transcript_path.is_empty() {
         return Ok(());
@@ -260,14 +270,15 @@ fn extract_last_assistant_text(transcript_path: &str) -> String {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if entry["type"].as_str() != Some("assistant") {
+        if entry.get("type").and_then(Value::as_str) != Some("assistant") {
             continue;
         }
-        if entry["message"]["role"].as_str() != Some("assistant") {
+        if entry.pointer("/message/role").and_then(Value::as_str) != Some("assistant") {
             continue;
         }
-        let texts: Vec<String> = entry["message"]["content"]
-            .as_array()
+        let texts: Vec<String> = entry
+            .pointer("/message/content")
+            .and_then(Value::as_array)
             .unwrap_or(&vec![])
             .iter()
             .filter(|b| b["type"].as_str() == Some("text"))
@@ -300,7 +311,10 @@ const PII_SCAN_EXCLUDES: &[&str] = &[];
 
 fn pii_scan() -> Result<()> {
     let input = read_stdin();
-    let file_path = input["tool_input"]["file_path"].as_str().unwrap_or("");
+    let file_path = input
+        .pointer("/tool_input/file_path")
+        .and_then(Value::as_str)
+        .unwrap_or("");
 
     if file_path.is_empty() || !std::path::Path::new(file_path).exists() {
         return Ok(());

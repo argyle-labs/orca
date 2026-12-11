@@ -147,13 +147,13 @@ impl Scrub {
     }
 }
 
-struct Target {
+struct RotationTarget {
     provider: Arc<dyn AccountProvider>,
     holding: Option<ConsumerDecl>,
     unit_id: Id,
 }
 
-impl Target {
+impl RotationTarget {
     fn role(&self) -> HolderRole {
         match self.holding {
             Some(_) => HolderRole::Consumer,
@@ -229,8 +229,8 @@ impl Target {
     }
 }
 
-async fn targets_of(account: &Account, owner: &AccountRef) -> Result<Vec<Target>> {
-    let mut targets = vec![Target {
+async fn targets_of(account: &Account, owner: &AccountRef) -> Result<Vec<RotationTarget>> {
+    let mut targets = vec![RotationTarget {
         provider: provider_named(&account.provider)?,
         holding: None,
         unit_id: account.unit_id.clone(),
@@ -264,7 +264,7 @@ async fn targets_of(account: &Account, owner: &AccountRef) -> Result<Vec<Target>
                 holding.consumer_unit_id
             );
         }
-        targets.push(Target {
+        targets.push(RotationTarget {
             provider: provider_named(&name)?,
             unit_id: holding.consumer_unit_id.clone(),
             holding: Some(holding),
@@ -287,7 +287,7 @@ async fn targets_of(account: &Account, owner: &AccountRef) -> Result<Vec<Target>
     Ok(targets)
 }
 
-async fn ensure_rotatable(account: &Account, targets: &[Target]) -> Result<SecretPolicy> {
+async fn ensure_rotatable(account: &Account, targets: &[RotationTarget]) -> Result<SecretPolicy> {
     if !account.managed {
         bail!(
             "account {} is not managed by orca; it cannot be rotated",
@@ -357,7 +357,7 @@ fn journal(rotation: &Id, step: JournalStep, status: JournalStatus, error: Optio
     }
 }
 
-fn plan(account: &Account, targets: &[Target]) -> AccountRotateReport {
+fn plan(account: &Account, targets: &[RotationTarget]) -> AccountRotateReport {
     AccountRotateReport {
         account_id: account.id.clone(),
         rotation_id: None,
@@ -522,7 +522,7 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
 async fn roll_back(
     report: &mut AccountRotateReport,
     rotation: &Id,
-    touched: &[Target],
+    touched: &[RotationTarget],
     account: &Account,
     owner: &AccountRef,
     previous: &Secret<String>,

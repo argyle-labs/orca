@@ -49,7 +49,6 @@ pub struct PluginSpec {
     /// Tool namespaces this plugin owns, each trailing-dot included
     /// (e.g. `["proxmox."]`, or `["sonarr.", "radarr."]` for a multi-app plugin).
     pub prefixes: Vec<String>,
-    /// The plugin's `backends()` JSON (topology/unit/host_facts/… backends).
     pub backends_json: String,
     /// The plugin's `schemas()` JSON (declared SQL). Empty-decl is fine.
     pub schema_json: String,
@@ -71,7 +70,8 @@ pub struct PluginSpec {
 /// several domains' dispatchers — each capturing its own backend instance — into
 /// one. A capture-free `fn` still coerces via `Box::new`, so the single-facet
 /// `serve_*_plugin!` macros pass their nested `fn __dispatch` unchanged.
-pub type BackendDispatch = Box<dyn Fn(&str, Value) -> Option<std::result::Result<Value, Value>>>;
+pub(crate) type BackendDispatch =
+    Box<dyn Fn(&str, Value) -> Option<std::result::Result<Value, Value>>>;
 
 /// Environment variable orca's supervisor sets to the per-plugin socket path.
 pub const SOCKET_ENV: &str = "ORCA_PLUGIN_SOCKET";
@@ -83,7 +83,7 @@ pub const SOCKET_ENV: &str = "ORCA_PLUGIN_SOCKET";
 /// silently drops a plugin's `#[orca_tool]` inventory when its `[[bin]]` never
 /// references its `[lib]` (which is why a tool plugin's `main` force-links its
 /// lib via `use <crate> as _;`).
-pub const DUMP_MANIFEST_ENV: &str = "ORCA_PLUGIN_DUMP_MANIFEST";
+pub(crate) const DUMP_MANIFEST_ENV: &str = "ORCA_PLUGIN_DUMP_MANIFEST";
 
 /// When set, [`serve`] prints the plugin's FULL declared surface as JSON and
 /// exits 0 — name, version, tools, and the `backends` array carrying each
@@ -130,7 +130,7 @@ fn check_capabilities(offered: &[String]) -> std::result::Result<(), MissingCapa
     let missing: Vec<String> = crate::abi::REQUIRED_CAPABILITIES
         .iter()
         .filter(|cap| !offered.iter().any(|o| o == *cap))
-        .map(|cap| cap.to_string())
+        .map(ToString::to_string)
         .collect();
     if missing.is_empty() {
         return Ok(());
@@ -143,7 +143,7 @@ fn linked_tool_names() -> Result<Vec<String>> {
     struct Linked {
         name: String,
     }
-    let all: Vec<Linked> = serde_json::from_str(&crate::dispatch::tool_manifest_json())
+    let all: Vec<Linked> = serde_json::from_str(&dispatch::tool_manifest_json())
         .context("parse linked tool manifest")?;
     Ok(all.into_iter().map(|d| d.name).collect())
 }
@@ -162,7 +162,7 @@ fn check_tool_coverage(
         return Ok(());
     }
     Err(UncoveredTools {
-        plugin: plugin.to_string(),
+        plugin: plugin.to_owned(),
         prefixes: prefixes.to_vec(),
         tools,
     })
@@ -206,7 +206,7 @@ fn surface_refs(surfaces: &[(String, &'static [u8])]) -> Result<Vec<ApiSurfaceRe
         refs.push(ApiSurfaceRef {
             name: name.clone(),
             sha256: crate::hash::sha256_hex(body),
-            format: API_SURFACE_FORMAT.to_string(),
+            format: API_SURFACE_FORMAT.to_owned(),
         });
     }
     Ok(refs)
@@ -236,7 +236,7 @@ pub fn serve(spec: PluginSpec) -> Result<()> {
     check_shared_endpoint_providers(&spec.name)?;
     check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names()?)?;
     #[cfg(feature = "in-process")]
-    crate::dispatch::init()?;
+    dispatch::init()?;
     // Off-orca introspection: dump the manifest and exit before touching a
     // socket. The CI gate (and local validation) drives this path.
     if std::env::var_os(DUMP_MANIFEST_ENV).is_some() {
@@ -265,14 +265,14 @@ pub fn serve_on<S: Read + Write + 'static>(stream: S, spec: PluginSpec) -> Resul
     check_shared_endpoint_providers(&spec.name)?;
     check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names()?)?;
     #[cfg(feature = "in-process")]
-    crate::dispatch::init()?;
+    dispatch::init()?;
     serve_session(stream, spec, None)
 }
 
 fn check_shared_endpoint_providers(name: &str) -> Result<()> {
     shared_provider_mismatches(
         name,
-        crate::inventory::iter::<crate::SharedEndpointProvider>
+        inventory::iter::<crate::SharedEndpointProvider>
             .into_iter()
             .map(|p| p.plugin),
     )
@@ -323,7 +323,7 @@ fn serve_session<S: Read + Write + 'static>(
     }
     let schema: Value = serde_json::from_str(&spec.schema_json).context("parse schema json")?;
     let hello = Frame::Hello {
-        protocol: PROTOCOL_VERSION.to_string(),
+        protocol: PROTOCOL_VERSION.to_owned(),
         plugin: spec.name.clone(),
         version: spec.version.clone(),
         manifest,
@@ -402,9 +402,9 @@ fn serve_session<S: Read + Write + 'static>(
                         if let Some(bd) = &spec.backend_dispatch
                             && let Some(res) = bd(&tool, args.clone())
                         {
-                            return res.map_err(|e| backend_error(&tool, e));
+                            return res.map_err(|e| backend_error(&tool, &e));
                         }
-                        crate::reactor::block_on(crate::dispatch::dispatch(&tool, args, &ctx))
+                        crate::reactor::block_on(dispatch::dispatch(&tool, args, &ctx))
                     })
                 });
                 drop(beating);
@@ -445,11 +445,11 @@ fn serve_session<S: Read + Write + 'static>(
 
 /// A failed backend op as the error the reply frame carries: a classified
 /// [`contract::OrcaError`] keeps its kind, anything else becomes text.
-fn backend_error(tool: &str, e: Value) -> anyhow::Error {
-    if let Some(oe) = contract::invoke_error_kind(&e) {
+fn backend_error(tool: &str, e: &Value) -> anyhow::Error {
+    if let Some(oe) = contract::invoke_error_kind(e) {
         return oe.into();
     }
-    let msg = match &e {
+    let msg = match e {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     };
@@ -459,8 +459,8 @@ fn backend_error(tool: &str, e: Value) -> anyhow::Error {
 /// The wire `error_kind` of a failed invoke: the [`contract::OrcaError`] kind,
 /// when the tool raised one.
 fn error_kind(e: &anyhow::Error) -> Option<String> {
-    e.downcast_ref::<crate::contract::OrcaError>()
-        .map(|oe| oe.kind.as_str().to_string())
+    e.downcast_ref::<contract::OrcaError>()
+        .map(|oe| oe.kind.as_str().to_owned())
 }
 
 /// The `OrcaError` behind `e`, serialized so the host can rebuild it with its
@@ -494,7 +494,10 @@ impl<S: Write> Write for FrameWriter<S> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let pending = std::mem::take(&mut self.pending);
         self.inner.write_all(&pending)?;
         self.inner.flush()
@@ -531,7 +534,9 @@ impl Heartbeat {
                         return;
                     }
                     if b.load(Ordering::SeqCst) {
-                        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                        let _guard = lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if write_frame(&mut writer, &Frame::heartbeat()).is_err() {
                             return;
                         }
@@ -625,7 +630,7 @@ fn cap_sink<S: Read + Write + 'static>(
             &mut *s,
             &Frame::Cap {
                 id,
-                cap: cap.to_string(),
+                cap: cap.to_owned(),
                 args,
                 invoke: Some(scope.invoke),
             },
@@ -699,7 +704,7 @@ fn cap_stream_sink<S: Read + Write + 'static>(
                 &mut *s,
                 &Frame::Cap {
                     id,
-                    cap: cap.to_string(),
+                    cap: cap.to_owned(),
                     args,
                     invoke: Some(scope.invoke),
                 },
@@ -748,38 +753,38 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_beats_only_while_a_tool_runs() {
-        let (ours, mut theirs) = UnixStream::pair().unwrap();
+    fn heartbeat_beats_only_while_a_tool_runs() -> Result<()> {
+        let (ours, mut theirs) = UnixStream::pair()?;
         let hb = Heartbeat::start(
             Box::new(ours),
             Arc::new(Mutex::new(())),
             Duration::from_millis(20),
         );
-        theirs
-            .set_read_timeout(Some(Duration::from_millis(200)))
-            .unwrap();
+        theirs.set_read_timeout(Some(Duration::from_millis(200)))?;
         thread::sleep(Duration::from_millis(80));
         assert!(read_frame(&mut theirs).is_err(), "idle: no heartbeat");
 
         let busy = hb.busy();
-        let frame = read_frame(&mut theirs).unwrap().unwrap();
+        let frame = read_frame(&mut theirs)?.context("peer closed")?;
         assert_eq!(frame, Frame::heartbeat());
         drop(busy);
         drop(hb);
+        Ok(())
     }
 
     #[test]
-    fn uncovered_linked_tools_are_refused() {
-        let linked = ["navi.ping".to_string(), "navi.scan".to_string()];
+    fn uncovered_linked_tools_are_refused() -> Result<()> {
+        let linked = ["navi.ping".to_owned(), "navi.scan".to_owned()];
         let err = check_tool_coverage("navidrome", &["navidrome.".into()], &linked).unwrap_err();
         assert_eq!(err.tools, linked);
-        check_tool_coverage("navidrome", &["navi.".into()], &linked).unwrap();
+        check_tool_coverage("navidrome", &["navi.".into()], &linked)?;
+        Ok(())
     }
 
     fn required_caps() -> Vec<String> {
         crate::abi::REQUIRED_CAPABILITIES
             .iter()
-            .map(|c| c.to_string())
+            .map(ToString::to_string)
             .collect()
     }
 
@@ -803,8 +808,8 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_backend_dispatch_handles_backend_ops() {
-        let (plugin_end, orca_end) = UnixStream::pair().unwrap();
+    fn hybrid_backend_dispatch_handles_backend_ops() -> Result<()> {
+        let (plugin_end, orca_end) = UnixStream::pair()?;
         let plugin = thread::spawn(move || {
             let mut s = spec();
             s.backend_dispatch = Some(Box::new(be_dispatch));
@@ -819,8 +824,7 @@ mod tests {
                 protocol: PROTOCOL_VERSION.into(),
                 capabilities: required_caps(),
             },
-        )
-        .unwrap();
+        )?;
         // A backend op → handled by backend_dispatch, not tool dispatch.
         write_frame(
             &mut orca,
@@ -831,36 +835,41 @@ mod tests {
                 caller: None,
                 call_chain: Vec::new(),
             },
-        )
-        .unwrap();
-        match read_frame(&mut orca).unwrap().unwrap() {
+        )?;
+        match read_frame(&mut orca)?.context("peer closed")? {
             Frame::Result { id, ok, value, .. } => {
                 assert_eq!(id, 1);
                 assert!(ok, "backend op should succeed");
-                assert_eq!(value["op"], "start");
-                assert_eq!(value["echo"]["unit"], "vm/100");
+                assert_eq!(value.pointer("/op"), Some(&serde_json::json!("start")));
+                assert_eq!(
+                    value.pointer("/echo/unit"),
+                    Some(&serde_json::json!("vm/100"))
+                );
             }
             f => panic!("expected Result, got {f:?}"),
         }
-        write_frame(&mut orca, &Frame::Shutdown).unwrap();
-        plugin.join().unwrap().unwrap();
+        write_frame(&mut orca, &Frame::Shutdown)?;
+        plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
+        Ok(())
     }
 
     #[test]
     fn error_kind_carries_an_orca_error_kind_only() {
-        let invalid: anyhow::Error = crate::contract::OrcaError::invalid("bad").into();
+        let invalid: anyhow::Error = contract::OrcaError::invalid("bad").into();
         assert_eq!(error_kind(&invalid).as_deref(), Some("invalid"));
         assert_eq!(error_kind(&anyhow::anyhow!("boom")), None);
     }
 
     #[test]
-    fn handshake_then_unknown_tool_errors_then_shutdown() {
-        let (plugin_end, orca_end) = UnixStream::pair().unwrap();
+    fn handshake_then_unknown_tool_errors_then_shutdown() -> Result<()> {
+        let (plugin_end, orca_end) = UnixStream::pair()?;
         let plugin = thread::spawn(move || serve_on(plugin_end, spec()));
 
         let mut orca = orca_end;
         // 1. Hello arrives with our declared identity.
-        match read_frame(&mut orca).unwrap().unwrap() {
+        match read_frame(&mut orca)?.context("peer closed")? {
             Frame::Hello {
                 plugin, protocol, ..
             } => {
@@ -876,8 +885,7 @@ mod tests {
                 protocol: PROTOCOL_VERSION.into(),
                 capabilities: required_caps(),
             },
-        )
-        .unwrap();
+        )?;
         // 3. Invoke an unregistered tool → dispatch errors → Result{ok:false}.
         write_frame(
             &mut orca,
@@ -888,9 +896,8 @@ mod tests {
                 caller: None,
                 call_chain: Vec::new(),
             },
-        )
-        .unwrap();
-        match read_frame(&mut orca).unwrap().unwrap() {
+        )?;
+        match read_frame(&mut orca)?.context("peer closed")? {
             Frame::Result { id, ok, error, .. } => {
                 assert_eq!(id, 7);
                 assert!(!ok);
@@ -899,8 +906,11 @@ mod tests {
             f => panic!("expected Result, got {f:?}"),
         }
         // 4. Shutdown ends the loop cleanly.
-        write_frame(&mut orca, &Frame::Shutdown).unwrap();
-        plugin.join().unwrap().unwrap();
+        write_frame(&mut orca, &Frame::Shutdown)?;
+        plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
+        Ok(())
     }
 
     /// A backend dispatch that always fails, to exercise the error-mapping arm
@@ -911,8 +921,8 @@ mod tests {
     }
 
     #[test]
-    fn backend_dispatch_error_becomes_failed_result() {
-        let (plugin_end, orca_end) = UnixStream::pair().unwrap();
+    fn backend_dispatch_error_becomes_failed_result() -> Result<()> {
+        let (plugin_end, orca_end) = UnixStream::pair()?;
         let plugin = thread::spawn(move || {
             let mut s = spec();
             s.backend_dispatch = Some(Box::new(be_dispatch_fails));
@@ -926,8 +936,7 @@ mod tests {
                 protocol: PROTOCOL_VERSION.into(),
                 capabilities: required_caps(),
             },
-        )
-        .unwrap();
+        )?;
         write_frame(
             &mut orca,
             &Frame::Invoke {
@@ -937,20 +946,22 @@ mod tests {
                 caller: None,
                 call_chain: Vec::new(),
             },
-        )
-        .unwrap();
-        match read_frame(&mut orca).unwrap().unwrap() {
+        )?;
+        match read_frame(&mut orca)?.context("peer closed")? {
             Frame::Result { id, ok, error, .. } => {
                 assert_eq!(id, 3);
                 assert!(!ok);
-                let msg = error.unwrap();
+                let msg = error.context("failed result carries an error")?;
                 assert!(msg.contains("backend 'test.__be.stop' failed"), "{msg}");
                 assert!(msg.contains("boom"), "{msg}");
             }
             f => panic!("expected Result, got {f:?}"),
         }
-        write_frame(&mut orca, &Frame::Shutdown).unwrap();
-        plugin.join().unwrap().unwrap();
+        write_frame(&mut orca, &Frame::Shutdown)?;
+        plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
+        Ok(())
     }
 
     // (plus: stray_frame_before_shutdown_is_ignored, clean_eof_ends_loop_ok,
@@ -972,7 +983,7 @@ mod tests {
             }),
             vec!["security".into()],
         );
-        assert_eq!(ctx.call_chain(), ["security".to_string()]);
+        assert_eq!(ctx.call_chain(), ["security".to_owned()]);
         assert!(base.call_chain().is_empty());
         let c = ctx.caller().expect("caller set from the frame");
         assert_eq!((c.username.as_str(), c.role.as_str()), ("alice", "admin"));
@@ -981,8 +992,8 @@ mod tests {
     }
 
     #[test]
-    fn incompatible_welcome_is_rejected() {
-        let (plugin_end, orca_end) = UnixStream::pair().unwrap();
+    fn incompatible_welcome_is_rejected() -> Result<()> {
+        let (plugin_end, orca_end) = UnixStream::pair()?;
         let plugin = thread::spawn(move || serve_on(plugin_end, spec()));
         let mut orca = orca_end;
         let _ = read_frame(&mut orca).unwrap().unwrap(); // Hello
@@ -992,22 +1003,25 @@ mod tests {
                 protocol: "1.0".into(),
                 capabilities: required_caps(),
             },
-        )
-        .unwrap();
-        let err = plugin.join().unwrap().unwrap_err();
+        )?;
+        let err = plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))?
+            .unwrap_err();
         let incompatible = err
             .downcast_ref::<plugin_proto::IncompatibleProtocol>()
             .expect("typed refusal");
         assert_eq!(incompatible.peer, "1.0");
         assert_eq!(incompatible.ours, PROTOCOL_VERSION);
+        Ok(())
     }
 
     #[test]
-    fn a_welcome_missing_a_required_capability_is_refused() {
-        let (plugin_end, orca_end) = UnixStream::pair().unwrap();
+    fn a_welcome_missing_a_required_capability_is_refused() -> Result<()> {
+        let (plugin_end, orca_end) = UnixStream::pair()?;
         let plugin = thread::spawn(move || serve_on(plugin_end, spec()));
         let mut orca = orca_end;
-        let _ = read_frame(&mut orca).unwrap().unwrap();
+        drop(read_frame(&mut orca)?.context("peer closed")?);
         let offered: Vec<String> = required_caps()
             .into_iter()
             .filter(|c| c != crate::abi::TOOL_CALL)
@@ -1018,13 +1032,16 @@ mod tests {
                 protocol: PROTOCOL_VERSION.into(),
                 capabilities: offered,
             },
-        )
-        .unwrap();
-        let err = plugin.join().unwrap().unwrap_err();
+        )?;
+        let err = plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))?
+            .unwrap_err();
         let missing = err
             .downcast_ref::<MissingCapabilities>()
             .expect("typed refusal");
         assert_eq!(missing.missing, [crate::abi::TOOL_CALL]);
+        Ok(())
     }
 
     // #605: a plugin release could declare a capability no released daemon
@@ -1045,13 +1062,17 @@ mod tests {
         };
 
         let surface = declared_surface(&spec).expect("surface builds");
-        assert_eq!(surface["name"], "unraid");
-        assert_eq!(surface["version"], "0.1.1-rc.9");
+        assert_eq!(surface.pointer("/name"), Some(&serde_json::json!("unraid")));
+        assert_eq!(
+            surface.pointer("/version"),
+            Some(&serde_json::json!("0.1.1-rc.9"))
+        );
 
         // The capabilities are the whole point: a gate must be able to read
         // them without running a daemon.
-        let caps = surface["backends"][0]["capabilities"]
-            .as_array()
+        let caps = surface
+            .pointer("/backends/0/capabilities")
+            .and_then(Value::as_array)
             .expect("capabilities are readable")
             .iter()
             .filter_map(|c| c.as_str())
@@ -1098,7 +1119,7 @@ mod tests {
     }
 
     #[test]
-    fn hello_advertises_embedded_surfaces_with_their_sha256() {
+    fn hello_advertises_embedded_surfaces_with_their_sha256() -> Result<()> {
         let (plugin, mut orca, refs) = welcomed(vec![("main".into(), SURFACE)]);
         assert_eq!(
             refs,
@@ -1108,12 +1129,15 @@ mod tests {
                 format: API_SURFACE_FORMAT.into(),
             }]
         );
-        write_frame(&mut orca, &Frame::Shutdown).unwrap();
-        plugin.join().unwrap().unwrap();
+        write_frame(&mut orca, &Frame::Shutdown)?;
+        plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
+        Ok(())
     }
 
     #[test]
-    fn surface_get_returns_the_embedded_body() {
+    fn surface_get_returns_the_embedded_body() -> Result<()> {
         let (plugin, mut orca, _) = welcomed(vec![("main".into(), SURFACE)]);
         write_frame(
             &mut orca,
@@ -1121,14 +1145,13 @@ mod tests {
                 id: 3,
                 name: "main".into(),
             },
-        )
-        .unwrap();
+        )?;
         let Frame::Surface {
             id,
             ok,
             body,
             error,
-        } = read_frame(&mut orca).unwrap().unwrap()
+        } = read_frame(&mut orca)?.context("peer closed")?
         else {
             panic!("expected Surface")
         };
@@ -1138,12 +1161,15 @@ mod tests {
             crate::hash::sha256_hex(body.as_bytes()),
             crate::hash::sha256_hex(SURFACE)
         );
-        write_frame(&mut orca, &Frame::Shutdown).unwrap();
-        plugin.join().unwrap().unwrap();
+        write_frame(&mut orca, &Frame::Shutdown)?;
+        plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
+        Ok(())
     }
 
     #[test]
-    fn surface_get_for_an_unknown_name_errors() {
+    fn surface_get_for_an_unknown_name_errors() -> Result<()> {
         let (plugin, mut orca, _) = welcomed(vec![("main".into(), SURFACE)]);
         write_frame(
             &mut orca,
@@ -1151,23 +1177,25 @@ mod tests {
                 id: 4,
                 name: "other".into(),
             },
-        )
-        .unwrap();
+        )?;
         let Frame::Surface {
             id,
             ok,
             body,
             error,
-        } = read_frame(&mut orca).unwrap().unwrap()
+        } = read_frame(&mut orca)?.context("peer closed")?
         else {
             panic!("expected Surface")
         };
         assert_eq!(id, 4);
         assert!(!ok);
         assert!(body.is_empty());
-        assert!(error.unwrap().contains("other"));
-        write_frame(&mut orca, &Frame::Shutdown).unwrap();
-        plugin.join().unwrap().unwrap();
+        assert!(error.context("result carries an error")?.contains("other"));
+        write_frame(&mut orca, &Frame::Shutdown)?;
+        plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
+        Ok(())
     }
 
     #[test]
@@ -1205,7 +1233,7 @@ mod tests {
             s.backend_dispatch = Some(Box::new(cap_calling));
             serve_session(plugin_end, s, None)
         });
-        let _ = read_frame(&mut orca).unwrap().unwrap();
+        drop(read_frame(&mut orca).unwrap().unwrap());
         write_frame(
             &mut orca,
             &Frame::Welcome {
@@ -1229,9 +1257,9 @@ mod tests {
     }
 
     #[test]
-    fn cap_frames_carry_the_invoke_id() {
+    fn cap_frames_carry_the_invoke_id() -> Result<()> {
         let (plugin, mut orca) = cap_plugin();
-        let Frame::Cap { id, invoke, .. } = read_frame(&mut orca).unwrap().unwrap() else {
+        let Frame::Cap { id, invoke, .. } = read_frame(&mut orca)?.context("peer closed")? else {
             panic!("expected Cap")
         };
         assert_eq!(invoke, Some(7));
@@ -1244,31 +1272,37 @@ mod tests {
                 error: None,
                 error_kind: None,
             },
-        )
-        .unwrap();
-        match read_frame(&mut orca).unwrap().unwrap() {
+        )?;
+        match read_frame(&mut orca)?.context("peer closed")? {
             Frame::Result { id, ok, .. } => assert!(id == 7 && ok),
             f => panic!("expected Result, got {f:?}"),
         }
-        write_frame(&mut orca, &Frame::Shutdown).unwrap();
-        plugin.join().unwrap().unwrap();
+        write_frame(&mut orca, &Frame::Shutdown)?;
+        plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
+        Ok(())
     }
 
     #[test]
-    fn a_non_capability_frame_mid_capability_ends_the_session() {
+    fn a_non_capability_frame_mid_capability_ends_the_session() -> Result<()> {
         let (plugin, mut orca) = cap_plugin();
-        let Frame::Cap { .. } = read_frame(&mut orca).unwrap().unwrap() else {
+        let Frame::Cap { .. } = read_frame(&mut orca)?.context("peer closed")? else {
             panic!("expected Cap")
         };
-        write_frame(&mut orca, &Frame::Shutdown).unwrap();
-        let err = plugin.join().unwrap().unwrap_err();
+        write_frame(&mut orca, &Frame::Shutdown)?;
+        let err = plugin
+            .join()
+            .map_err(|_| anyhow::anyhow!("thread panicked"))?
+            .unwrap_err();
         assert!(format!("{err:#}").contains("protocol desync"), "{err:#}");
-        assert_eq!(read_frame(&mut orca).unwrap(), None, "no Result written");
+        assert_eq!(read_frame(&mut orca)?, None, "no Result written");
+        Ok(())
     }
 
     #[test]
-    fn sink_refuses_after_its_invoke_ended() {
-        let (plugin_end, mut orca) = UnixStream::pair().unwrap();
+    fn sink_refuses_after_its_invoke_ended() -> Result<()> {
+        let (plugin_end, mut orca) = UnixStream::pair()?;
         let stream = Rc::new(std::cell::RefCell::new(plugin_end));
         let scope = CapScope {
             invoke: 3,
@@ -1283,26 +1317,32 @@ mod tests {
         let err = stream_sink("http.stream", "{}", &mut |_, _| Ok(())).unwrap_err();
         assert!(err.contains("called after its invoke 3 ended"), "{err}");
         drop((sink, stream_sink, stream));
-        assert_eq!(read_frame(&mut orca).unwrap(), None, "no Cap written");
+        assert_eq!(read_frame(&mut orca)?, None, "no Cap written");
+        Ok(())
     }
 
     #[test]
-    fn a_classified_backend_error_keeps_its_kind() {
+    fn a_classified_backend_error_keeps_its_kind() -> Result<()> {
         let wire = contract::invoke_error_value(&anyhow::Error::from(
             contract::OrcaError::forbidden("exec refused"),
         ));
-        let e = backend_error("unit.__backend.docker.invoke", wire);
+        let e = backend_error("unit.__backend.docker.invoke", &wire);
         assert_eq!(error_kind(&e).as_deref(), Some("forbidden"));
-        let message = structured_error(&e)["message"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let message = structured_error(&e)
+            .get("message")
+            .and_then(Value::as_str)
+            .context("structured error has a message")?
+            .to_owned();
         assert!(message.starts_with("permission denied"), "{message}");
+        Ok(())
     }
 
     #[test]
     fn an_untyped_backend_error_names_the_backend() {
-        let e = backend_error("unit.__backend.docker.invoke", Value::String("boom".into()));
+        let e = backend_error(
+            "unit.__backend.docker.invoke",
+            &Value::String("boom".into()),
+        );
         assert_eq!(error_kind(&e), None);
         assert_eq!(
             e.to_string(),

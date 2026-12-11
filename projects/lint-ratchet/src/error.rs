@@ -3,7 +3,7 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RatchetError {
     #[error(
-        "usage: lint-ratchet <check|update> --root <dir> --baseline <file> [--since <git-ref> | --crate <name>...]: {0}"
+        "usage: lint-ratchet <check|update> --root <dir> --baseline <file> [--since <git-ref> | --crate <name>...] [--allow-raise]: {0}"
     )]
     Usage(String),
     #[error("reading {path}: {source}")]
@@ -30,6 +30,12 @@ pub(crate) enum RatchetError {
     Command { command: String, stderr: String },
     #[error("compile errors, the lint counts are incomplete:\n{0}")]
     Compile(String),
+    #[error("{0} exited non-zero without reporting an error")]
+    Clippy(String),
+    #[error("workspace members without `[lints] workspace = true`: {0}")]
+    LintsNotInherited(String),
+    #[error("rustflags allow lints ({0}); the counts would be incomplete")]
+    RustflagsAllow(String),
     #[error("unknown crate `{0}`")]
     UnknownCrate(String),
 }

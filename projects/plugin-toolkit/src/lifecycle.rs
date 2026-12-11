@@ -27,7 +27,7 @@ pub async fn run(cmd: &mut Command) -> Result<Output> {
     let output = cmd
         .output()
         .await
-        .with_context(|| "failed to spawn command".to_string())?;
+        .with_context(|| "failed to spawn command".to_owned())?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("command failed ({}): {}", output.status, stderr.trim());

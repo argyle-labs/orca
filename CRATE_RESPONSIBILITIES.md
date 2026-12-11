@@ -257,11 +257,24 @@ container (preferred)**. Drives `deployments` (container), `server` (dev proxy),
 `systems` (daemon lifecycle), `plugins` (dev-build preference).
 
 ### `lint-ratchet`  *(tooling)*
-Runs clippy over any cargo workspace and compares per-crate, per-lint warning
-counts with a committed baseline (`.config/lint-baseline.json` here). Fails when
-a count rises or a new crate/lint appears, and when a count falls until the
-baseline is lowered. Takes the workspace root and baseline path as arguments so
-plugin repos run the same checker. Depends only on serde/thiserror.
+Runs clippy over any cargo workspace, with default features and with
+`--all-features`, and compares the warnings with a committed baseline
+(`.config/lint-baseline.json` here). The baseline records, per crate and lint,
+each violation's fingerprint (file plus a hash of the normalized span text) and
+how often it occurs. `check` fails when a count rises, when a fingerprint is new
+even though the count is unchanged, and when a count falls until the baseline is
+lowered. With `--since <ref>` it selects the crates changed since `<ref>` plus
+their dependents, selects the whole workspace when a workspace-wide file changes
+(root manifests, `.cargo/`, `.config/`, the baseline, migrations, or a file a
+crate includes from outside its directory), and fails if the baseline allows
+more than it did at `<ref>`. `update` rewrites the baseline but refuses to raise
+any count unless given `--allow-raise`, and prints every rise either way.
+Workspace-level lints that name a package count against that package, so counts
+do not depend on which crates are selected. The run fails closed: a non-zero
+clippy exit, a failed build script, any `error*` diagnostic (including an ICE),
+a member without `[lints] workspace = true`, or rustflags that allow lints.
+Takes the workspace root and baseline path as arguments so plugin repos run the
+same checker. Depends only on serde/serde_json/thiserror.
 
 ### Messaging / broker — decision: no broker domain
 Reconcile stays the **level-triggered source of truth** (self-healing; converges

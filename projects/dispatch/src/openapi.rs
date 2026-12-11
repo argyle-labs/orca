@@ -149,8 +149,10 @@ pub fn inject_tool_paths(spec: &mut Value) {
             }
         });
 
-        if !parameters.is_empty() {
-            path_item["post"]["parameters"] = Value::Array(parameters);
+        if !parameters.is_empty()
+            && let Some(post) = path_item.get_mut("post").and_then(Value::as_object_mut)
+        {
+            post.insert("parameters".to_owned(), Value::Array(parameters));
         }
         new_paths.insert(path, path_item);
     }

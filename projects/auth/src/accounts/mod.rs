@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 pub use rotate::{AccountRotateReport, AccountVerifyReport, Scrub};
-pub use store::{Account, AccountState, Holder, Rotation};
+pub use store::{Account, AccountHolder, AccountState, Rotation};
 
 fn parse_kind(s: &str) -> Result<AccountKind, String> {
     match serde_json::from_value(serde_json::Value::String(s.to_string())) {
@@ -189,7 +189,7 @@ pub struct AccountHolderListArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct AccountHolderListOutput {
-    pub holders: Vec<Holder>,
+    pub holders: Vec<AccountHolder>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -215,7 +215,7 @@ async fn account_list(
     let accounts = db::pool::Db::process().read(|c| {
         store::list(
             c,
-            &store::Filter {
+            &store::AccountFilter {
                 unit_id: args.unit_id.as_ref(),
                 kind: args.kind,
                 tag: args.tag.as_deref(),
@@ -585,12 +585,15 @@ async fn account_holder_list(
     data_mutation = false,
     description = "[MUTATES STATE] Record that a unit holds an account's credential in a provider setting. Rotation pushes new values only to recorded holders and refuses when a provider declares an unrecorded one."
 )]
-async fn account_holder_create(args: AccountHolderArgs, ctx: &contract::ToolCtx) -> Result<Holder> {
+async fn account_holder_create(
+    args: AccountHolderArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<AccountHolder> {
     let label = args.account_id.to_string();
     let created = async {
         let setting: NonEmpty = args.setting.parse().map_err(anyhow::Error::msg)?;
         rotate::provider_named(&args.provider)?;
-        let holder = Holder {
+        let holder = AccountHolder {
             account_id: args.account_id,
             consumer_unit_id: args.consumer_unit_id,
             provider: args.provider,

@@ -20,7 +20,7 @@ use anyhow::Result;
 /// clap `value_parser` for the repeatable `--route` flag. Accepts either a full
 /// JSON object (`{"kind":"lan_v4","scheme":"http","value":"10.0.0.5","port":8989}`)
 /// or the shorthand `kind=scheme://value[:port]` (enabled defaults to true).
-pub fn parse_route(s: &str) -> std::result::Result<Route, String> {
+pub fn parse_route(s: &str) -> Result<Route, String> {
     let s = s.trim();
     if s.starts_with('{') {
         return serde_json::from_str::<Route>(s).map_err(|e| format!("invalid route JSON: {e}"));
@@ -61,24 +61,24 @@ fn split_url(url: &str) -> Option<(String, String, Option<u16>, Option<String>)>
     // authority (no `/…`) has no path.
     let path = tail.strip_prefix('/').map(|_| {
         let p = tail.split(['?', '#']).next().unwrap_or(tail);
-        p.to_string()
+        p.to_owned()
     });
     let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
         // Bracketed IPv6: `[fd00::1]` or `[fd00::1]:80`.
         let (h, tail) = stripped.split_once(']')?;
         let port = tail.strip_prefix(':').and_then(|p| p.parse().ok());
-        (h.to_string(), port)
+        (h.to_owned(), port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
         // Only treat trailing `:NNNN` as a port when it parses; otherwise the
         // colon belongs to a bare (unbracketed) IPv6 literal.
         match p.parse::<u16>() {
-            Ok(port) => (h.to_string(), Some(port)),
-            Err(_) => (authority.to_string(), None),
+            Ok(port) => (h.to_owned(), Some(port)),
+            Err(_) => (authority.to_owned(), None),
         }
     } else {
-        (authority.to_string(), None)
+        (authority.to_owned(), None)
     };
-    Some((scheme.to_string(), host, port, path))
+    Some((scheme.to_owned(), host, port, path))
 }
 
 #[cfg(feature = "http")]

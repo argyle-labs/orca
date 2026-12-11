@@ -11,8 +11,8 @@ mod scope;
 
 use std::process::ExitCode;
 
-use args::{Action, Args};
-use baseline::{Baseline, Verdict};
+use args::{Args, ScopeRequest, Subcommand};
+use baseline::{Baseline, Change, Comparison};
 use error::RatchetError;
 
 fn main() -> ExitCode {
@@ -29,15 +29,19 @@ fn main() -> ExitCode {
 fn run() -> Result<bool, RatchetError> {
     let args = Args::parse(std::env::args().skip(1))?;
     let workspace = scope::Workspace::load(&args.root)?;
-    let selection = workspace.select(&args.scope)?;
+    let selection = workspace.select(&args.scope, &args.baseline)?;
     eprintln!("lint-ratchet: {}", selection.describe());
     let counts = clippy::count(&args.root, &workspace, &selection)?;
-    let baseline = Baseline::read(&args.baseline)?;
+    let baseline = Baseline::read(&args.baseline, std::env::consts::OS)?;
     match args.action {
-        Action::Update => {
-            baseline
-                .updated(&counts, &selection)
-                .write(&args.baseline)?;
+        Subcommand::Update => {
+            let (updated, rises) = baseline.updated(&counts, &selection, args.allow_raise);
+            report_rises(&rises);
+            let Some(updated) = updated else {
+                eprintln!("lint-ratchet: refusing to raise the baseline without --allow-raise");
+                return Ok(false);
+            };
+            updated.write(&args.baseline)?;
             eprintln!(
                 "lint-ratchet: wrote {} ({} violations)",
                 args.baseline.display(),
@@ -45,15 +49,49 @@ fn run() -> Result<bool, RatchetError> {
             );
             Ok(true)
         }
-        Action::Check => Ok(report(&baseline.compare(&counts, &selection))),
+        Subcommand::Check => {
+            let raised = match &args.scope {
+                ScopeRequest::Since(reference) => {
+                    let earlier = scope::baseline_at(&args.root, reference, &args.baseline)?;
+                    earlier.map_or_else(
+                        || {
+                            eprintln!(
+                                "lint-ratchet: {reference} has no {} baseline to compare against",
+                                std::env::consts::OS
+                            );
+                            Vec::new()
+                        },
+                        |earlier| baseline::rises(&earlier, &baseline.lint_counts()),
+                    )
+                }
+                ScopeRequest::Workspace | ScopeRequest::Crates(_) => Vec::new(),
+            };
+            for rise in &raised {
+                eprintln!(
+                    "error: {} {}: baseline raised to {} from {} since the reference",
+                    rise.krate, rise.lint, rise.now, rise.allowed
+                );
+            }
+            Ok(report(&baseline.compare(&counts, &selection)) && raised.is_empty())
+        }
     }
 }
 
-fn report(verdict: &Verdict) -> bool {
-    for rise in &verdict.rises {
+fn report_rises(rises: &[Change]) {
+    for rise in rises {
         eprintln!(
             "error: {} {}: {} violations, baseline allows {}",
             rise.krate, rise.lint, rise.now, rise.allowed
+        );
+    }
+}
+
+fn report(verdict: &Comparison) -> bool {
+    report_rises(&verdict.rises);
+    for site in &verdict.new_sites {
+        eprintln!(
+            "error: {} {}: new violation at {}",
+            site.krate, site.lint, site.fingerprint
         );
     }
     for drop in &verdict.drops {
