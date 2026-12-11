@@ -165,7 +165,7 @@ async fn system_build(args: PackageBuildArgs, _ctx: &ToolCtx) -> Result<PackageB
             &args.out_dir,
         )?,
         PackageFormat::Homebrew => {
-            build_homebrew(&binary, utils::build_info::version(), &args.out_dir)?
+            build_homebrew(&binary, utils::build_info::version(), &args.out_dir)?;
         }
         PackageFormat::Plg => build_plg(
             &binary,
@@ -393,35 +393,7 @@ fn build_rpm(
     std::fs::copy(binary, &src)?;
     set_mode_755(&src)?;
 
-    std::fs::write(
-        staging.join("SPECS/orca.spec"),
-        format!(
-            "Name:        orca\n\
-             Version:     {rpm_ver}\n\
-             Release:     {rpm_rel}%{{?dist}}\n\
-             Summary:     Orca AI daemon\n\
-             License:     Proprietary\n\
-             %global debug_package %{{nil}}\n\
-             %global __os_install_post %{{nil}}\n\
-             Packager:    {maintainer}\n\
-             Source0:     orca\n\n\
-             %description\n\
-             Mesh-network AI orchestration daemon.\n\n\
-             %prep\n\
-             cp %{{SOURCE0}} orca\n\n\
-             %install\n\
-             mkdir -p %{{buildroot}}/usr/local/bin\n\
-             install -m 755 orca %{{buildroot}}/usr/local/bin/orca\n\n\
-             %post\n\
-             /usr/local/bin/orca system install --execute --service-user orca 2>/dev/null || true\n\n\
-             %preun\n\
-             if [ \"$1\" -eq 0 ]; then\n\
-             /usr/local/bin/orca system uninstall --execute 2>/dev/null || true\n\
-             fi\n\n\
-             %files\n\
-             /usr/local/bin/orca\n"
-        ),
-    )?;
+    write_rpm_spec(&staging, rpm_ver, rpm_rel, maintainer)?;
 
     if utils::path::which("rpmbuild").is_some() {
         let topdir = staging.display().to_string();
@@ -465,6 +437,39 @@ fn build_rpm(
         keep.display(),
         keep.display()
     );
+    Ok(())
+}
+
+fn write_rpm_spec(staging: &Path, rpm_ver: &str, rpm_rel: &str, maintainer: &str) -> Result<()> {
+    std::fs::write(
+        staging.join("SPECS/orca.spec"),
+        format!(
+            "Name:        orca\n\
+             Version:     {rpm_ver}\n\
+             Release:     {rpm_rel}%{{?dist}}\n\
+             Summary:     Orca AI daemon\n\
+             License:     Proprietary\n\
+             %global debug_package %{{nil}}\n\
+             %global __os_install_post %{{nil}}\n\
+             Packager:    {maintainer}\n\
+             Source0:     orca\n\n\
+             %description\n\
+             Mesh-network AI orchestration daemon.\n\n\
+             %prep\n\
+             cp %{{SOURCE0}} orca\n\n\
+             %install\n\
+             mkdir -p %{{buildroot}}/usr/local/bin\n\
+             install -m 755 orca %{{buildroot}}/usr/local/bin/orca\n\n\
+             %post\n\
+             /usr/local/bin/orca system install --execute --service-user orca 2>/dev/null || true\n\n\
+             %preun\n\
+             if [ \"$1\" -eq 0 ]; then\n\
+             /usr/local/bin/orca system uninstall --execute 2>/dev/null || true\n\
+             fi\n\n\
+             %files\n\
+             /usr/local/bin/orca\n"
+        ),
+    )?;
     Ok(())
 }
 
@@ -727,7 +732,7 @@ fn build_pkg(
 // ── Homebrew formula ──────────────────────────────────────────────────────────
 
 fn build_homebrew(binary: &Path, version: &str, out_dir: &Path) -> Result<()> {
-    let sha256 = sha256_hex(binary)?;
+    let sha256 = utils::hash::sha256_file(binary)?;
     // Homebrew formula: uses the `service` block for launchd instead of
     // `orca system install`, which keeps Homebrew as the service manager.
     let formula = format!(
@@ -1210,12 +1215,6 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
 }
 
-fn sha256_hex(path: &Path) -> Result<String> {
-    let buf = std::fs::read(path)?;
-    let hash = sha2::Sha256::digest(&buf);
-    Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
-}
-
 fn sha512_hex(path: &Path) -> Result<String> {
     let mut f = std::fs::File::open(path)?;
     let mut buf = Vec::new();
@@ -1650,7 +1649,7 @@ mod tests {
         let f = dir.path().join("data");
         std::fs::write(&f, b"abc").unwrap();
         assert_eq!(
-            sha256_hex(&f).unwrap(),
+            utils::hash::sha256_file(&f).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
@@ -1711,7 +1710,10 @@ mod tests {
         assert!(!s.contains("orca-x86_64-apple-darwin"));
         assert!(s.contains("orca-aarch64-apple-darwin"));
         assert!(!s.contains("FILL_IN"));
-        assert!(s.contains(&format!("sha256 \"{}\"", sha256_hex(&bin).unwrap())));
+        assert!(s.contains(&format!(
+            "sha256 \"{}\"",
+            utils::hash::sha256_file(&bin).unwrap()
+        )));
         assert!(!s.contains("orca-2.0.0-x86_64-apple-darwin"));
         assert!(s.contains("version \"2.0.0\""));
     }
