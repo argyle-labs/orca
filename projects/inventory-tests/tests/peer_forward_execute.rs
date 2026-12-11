@@ -120,11 +120,46 @@ async fn an_unauthorized_call_is_refused_locally_and_never_forwards() {
 }
 
 #[tokio::test]
+async fn config_reads_refuse_a_member_without_naming_a_role() {
+    let member = CallerIdentity {
+        user_id: "u_member".into(),
+        username: "member".into(),
+        role: "member".into(),
+        can_mutate: false,
+    };
+    let (mut peered, spy) = peered_ctx(serde_json::json!({ "rows": [] }));
+    peered.set_caller(Some(member.clone()));
+    let mut local =
+        contract::ToolCtx::new(Arc::new(contract::config::Config::load().expect("config")));
+    local.set_caller(Some(member));
+
+    for ctx in [&peered, &local] {
+        for (tool, args) in [
+            ("config.list", serde_json::json!({})),
+            (
+                "config.detail",
+                serde_json::json!({ "noun": "orca-gate-probe", "name": "no-such-row" }),
+            ),
+        ] {
+            let err = dispatch::dispatch(tool, args, ctx)
+                .await
+                .expect_err("a member may not read config");
+            let text = err.to_string();
+            assert!(text.contains("permission denied (ref "), "{text}");
+            assert!(!text.contains("admin"), "{text}");
+            assert!(!text.contains("role"), "{text}");
+        }
+    }
+
+    assert!(spy.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn an_ungated_verb_forwards_without_execute() {
     let (ctx, spy) = peered_ctx(serde_json::json!({ "rows": [] }));
 
     // Only the forwarded args matter; the canned reply need not decode.
-    drop(dispatch::dispatch("config.list", serde_json::json!({}), &ctx).await);
+    drop(dispatch::dispatch("service.instance.list", serde_json::json!({}), &ctx).await);
 
     let calls = spy.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
