@@ -11,6 +11,9 @@ use crate::scope::{self, Selection, Workspace};
 
 const FEATURE_SETS: &[&[&str]] = &[&[], &["--all-features"]];
 
+const HAKARI_PACKAGE: &str = "orca-workspace-hack";
+const HAKARI_UNIFIED_LINT: &str = "clippy::multiple_crate_versions";
+
 #[derive(Debug, Deserialize)]
 struct CargoMessage {
     reason: String,
@@ -215,6 +218,9 @@ fn collect(line: &str, workspace: &Workspace, selection: &Selection, run: &mut R
     let Some(code) = &diagnostic.code else {
         return;
     };
+    if krate == HAKARI_PACKAGE && code.code == HAKARI_UNIFIED_LINT {
+        return;
+    }
     let primary = primary.map(|span| local_span(span, workspace));
     let file = primary
         .map(|s| workspace.relative(&s.file_name))
@@ -414,6 +420,26 @@ mod tests {
             .next()
             .map(|s| s.fingerprint);
         assert_eq!(site, Some(fingerprint("app/src/lib.rs", "assert!(ok)")));
+    }
+
+    #[test]
+    fn workspace_hack_is_exempt_only_from_multiple_crate_versions() {
+        let ws = Workspace::fixture(&[("hack-id", HAKARI_PACKAGE, "/ws/hack", &[])]);
+        let about = |lint: &str| {
+            serde_json::json!({
+                "reason": "compiler-message",
+                "package_id": "hack-id",
+                "message": {"level": "warning", "message": "multiple versions for dependency `x`", "code": {"code": lint}, "spans": [], "rendered": null}
+            })
+            .to_string()
+        };
+        let mut run = Run::default();
+        let selection = Selection::Workspace("test".to_owned());
+        for lint in [HAKARI_UNIFIED_LINT, "clippy::cargo_common_metadata"] {
+            collect(&about(lint), &ws, &selection, &mut run);
+        }
+        let lints: Vec<_> = run.sites.into_iter().map(|s| s.lint).collect();
+        assert_eq!(lints, ["clippy::cargo_common_metadata"]);
     }
 
     #[test]
