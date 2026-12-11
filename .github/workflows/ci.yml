@@ -131,9 +131,9 @@ jobs:
             check -p orca-plugin-toolkit --no-default-features --features tools,notify
             test -p orca-plugin-toolkit --no-default-features --features tools,db,containers --test thin_plugin_features
             test -p orca-plugin-toolkit --features full --test doc_authoring_anchor
-            clippy -p orca-utils --no-default-features --all-targets -- -D warnings
-            clippy -p orca-utils --no-default-features --features reactor --all-targets -- -D warnings
-            clippy -p orca-utils --all-features --all-targets -- -D warnings
+            clippy -p orca-utils --no-default-features --all-targets
+            clippy -p orca-utils --no-default-features --features reactor --all-targets
+            clippy -p orca-utils --all-features --all-targets
           package-publishable: 'true'
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
@@ -209,3 +209,26 @@ jobs:
     steps:
       - name: cargo-deny
         uses: argyle-labs/.github/.github/actions/job-lint-deny@main
+
+  lint-ratchet:
+    name: lint (ratchet)
+    runs-on: ci-large
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    env:
+      OPENSSL_NO_VENDOR: "1"
+      SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Ratchet
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          cargo run --locked -q -p orca-lint-ratchet -- check --root . --baseline .config/lint-baseline.json ${SINCE:+--since "$SINCE"}

@@ -256,6 +256,13 @@ exits, so the host is never left bare. Covers the core daemon **and** any plugin
 container (preferred)**. Drives `deployments` (container), `server` (dev proxy),
 `systems` (daemon lifecycle), `plugins` (dev-build preference).
 
+### `lint-ratchet`  *(tooling)*
+Runs clippy over any cargo workspace and compares per-crate, per-lint warning
+counts with a committed baseline (`.config/lint-baseline.json` here). Fails when
+a count rises or a new crate/lint appears, and when a count falls until the
+baseline is lowered. Takes the workspace root and baseline path as arguments so
+plugin repos run the same checker. Depends only on serde/thiserror.
+
 ### Messaging / broker — decision: no broker domain
 Reconcile stays the **level-triggered source of truth** (self-healing; converges
 after missed events/partitions). A broker is edge-triggered and does not replace
