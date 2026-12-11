@@ -30,8 +30,8 @@ impl std::error::Error for Planned {}
 pub fn call<T: DeserializeOwned>(op: &str, endpoint: &str, args: Value) -> Result<T> {
     let req = ApiCall {
         surface: None,
-        op: op.to_string(),
-        endpoint: endpoint.to_string(),
+        op: op.to_owned(),
+        endpoint: endpoint.to_owned(),
         args,
     };
     let reply = cap_route("api.call", &serde_json::to_string(&req)?).ok_or_else(|| {
@@ -41,7 +41,7 @@ pub fn call<T: DeserializeOwned>(op: &str, endpoint: &str, args: Value) -> Resul
         Ok(body) => Ok(serde_json::from_str(&body)?),
         Err(e) => match planned(&e.to_string()) {
             Some(plan) => Err(Planned {
-                op: op.to_string(),
+                op: op.to_owned(),
                 plan,
             }
             .into()),
@@ -104,9 +104,8 @@ mod tests {
             || call::<Value>("p.make", "main", json!({})),
         )
         .unwrap_err();
-        let planned = err.downcast_ref::<Planned>().expect("typed Planned error");
-        assert_eq!(planned.plan.method, "POST");
-        assert_eq!(planned.op, "p.make");
+        let planned = err.downcast_ref::<Planned>();
+        assert!(planned.is_some_and(|p| p.plan.method == "POST" && p.op == "p.make"));
     }
 
     #[test]
@@ -115,7 +114,7 @@ mod tests {
             format!("{PLANNED_MARKER}{{\"method\":\"POST\"}}"),
             format!("upstream said {PLANNED_MARKER}{}", plan_json()),
             format!("{PLANNED_MARKER}{}", json!({"extra": 1, "method": "GET"})),
-            "forbidden".to_string(),
+            "forbidden".to_owned(),
         ] {
             let err = with_cap_sink(Box::new(move |_, _| Err(msg.clone())), || {
                 call::<Value>("p.make", "main", json!({}))

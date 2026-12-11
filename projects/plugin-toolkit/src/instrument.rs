@@ -386,7 +386,7 @@ impl PollDriver {
         K: Eq + Hash + Clone + Send + 'static,
         V: Send + 'static,
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = I>,
+        Fut: Future<Output = I>,
         I: IntoIterator<Item = (K, V)>,
     {
         let Some(_guard) = self.flight.try_enter() else {
@@ -405,7 +405,7 @@ impl PollDriver {
         K: Eq + Hash + Clone + Send + 'static,
         V: Send + 'static,
         F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = I>,
+        Fut: Future<Output = I>,
         I: IntoIterator<Item = (K, V)>,
     {
         loop {
@@ -437,6 +437,7 @@ pub trait StatsSource {
 /// Live jemalloc stats via `tikv-jemalloc-ctl` (`jemalloc-stats` feature). Off
 /// the feature, [`read`](StatsSource::read) returns `None` and the provider
 /// degrades gracefully.
+#[derive(Debug, Clone, Copy)]
 pub struct JemallocSource;
 
 impl StatsSource for JemallocSource {
@@ -735,7 +736,7 @@ mod tests {
     fn enabled_reads_the_marker() {
         // Off by default in the test process (marker unset or not "1").
         // Guard against a parallel test setting it: only assert the exact-match rule.
-        assert!(!super::enabled() || std::env::var(INSTRUMENT_ENV).as_deref() == Ok("1"));
+        assert!(!enabled() || std::env::var(INSTRUMENT_ENV).as_deref() == Ok("1"));
     }
 }
 

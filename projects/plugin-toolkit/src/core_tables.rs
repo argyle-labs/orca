@@ -78,7 +78,7 @@ fn json_col<T: serde::de::DeserializeOwned + Default>(row: &DbRow, col: &str) ->
 fn list_op(table: &str) -> DbOp {
     DbOp::List {
         namespace: String::new(),
-        table: table.to_string(),
+        table: table.to_owned(),
     }
 }
 
@@ -86,9 +86,9 @@ fn list_op(table: &str) -> DbOp {
 fn get_op(table: &str, key_col: &str, key: &str) -> DbOp {
     DbOp::Get {
         namespace: String::new(),
-        table: table.to_string(),
-        key_col: key_col.to_string(),
-        key: key.to_string(),
+        table: table.to_owned(),
+        key_col: key_col.to_owned(),
+        key: key.to_owned(),
     }
 }
 
@@ -96,7 +96,7 @@ fn get_op(table: &str, key_col: &str, key: &str) -> DbOp {
 fn upsert_op(table: &str, row: DbRow) -> DbOp {
     DbOp::Upsert {
         namespace: String::new(),
-        table: table.to_string(),
+        table: table.to_owned(),
         row,
     }
 }
@@ -105,9 +105,9 @@ fn upsert_op(table: &str, row: DbRow) -> DbOp {
 fn delete_op(table: &str, key_col: &str, key: &str) -> DbOp {
     DbOp::Delete {
         namespace: String::new(),
-        table: table.to_string(),
-        key_col: key_col.to_string(),
-        key: key.to_string(),
+        table: table.to_owned(),
+        key_col: key_col.to_owned(),
+        key: key.to_owned(),
     }
 }
 
@@ -430,7 +430,7 @@ mod tests {
 
     /// Build a `DbRow` from `(col, value)` pairs.
     fn row(pairs: Vec<(&str, DbValue)>) -> DbRow {
-        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+        pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
     }
 
     /// Serialize a `DbReply` carrying `rows` (used as the sink's canned reply).
@@ -456,10 +456,10 @@ mod tests {
     /// `reply_json`; returns `(result, captured_op_json)`.
     fn capture<R>(reply_json: String, body: impl FnOnce() -> R) -> (R, String) {
         let seen = Rc::new(RefCell::new(String::new()));
-        let sink_seen = seen.clone();
+        let sink_seen = Rc::clone(&seen);
         let out = with_cap_sink(
             Box::new(move |_cap, op| {
-                *sink_seen.borrow_mut() = op.to_string();
+                *sink_seen.borrow_mut() = op.to_owned();
                 Ok(reply_json.clone())
             }),
             body,
@@ -471,16 +471,17 @@ mod tests {
     // ── column accessors ─────────────────────────────────────────────────────
 
     #[test]
-    fn text_reads_text_and_errors_otherwise() {
+    fn text_reads_text_and_errors_otherwise() -> Result<()> {
         let r = row(vec![
             ("s", DbValue::Text("hi".into())),
             ("n", DbValue::Int(3)),
         ]);
-        assert_eq!(text(&r, "s").unwrap(), "hi");
+        assert_eq!(text(&r, "s")?, "hi");
         let err = text(&r, "n").unwrap_err().to_string();
         assert!(err.contains("expected text for column 'n'"), "got: {err}");
         let missing = text(&r, "absent").unwrap_err().to_string();
         assert!(missing.contains("'absent'"), "got: {missing}");
+        Ok(())
     }
 
     #[test]
@@ -490,7 +491,7 @@ mod tests {
             ("z", DbValue::Null),
             ("n", DbValue::Int(1)),
         ]);
-        assert_eq!(opt_text(&r, "s"), Some("v".to_string()));
+        assert_eq!(opt_text(&r, "s"), Some("v".to_owned()));
         assert_eq!(opt_text(&r, "z"), None);
         assert_eq!(opt_text(&r, "n"), None);
         assert_eq!(opt_text(&r, "absent"), None);
@@ -532,7 +533,7 @@ mod tests {
             ("z", DbValue::Null),
         ]);
         let good: Vec<String> = json_col(&r, "good");
-        assert_eq!(good, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(good, vec!["a".to_owned(), "b".to_owned()]);
         let bad: Vec<String> = json_col(&r, "bad");
         assert!(bad.is_empty());
         let absent: Vec<String> = json_col(&r, "absent");
@@ -607,17 +608,18 @@ mod tests {
     }
 
     #[test]
-    fn mcp_servers_list_filters_disabled_and_sorts() {
+    fn mcp_servers_list_filters_disabled_and_sorts() -> Result<()> {
         let reply = rows_reply(vec![
             server_row("zeta", true),
             server_row("off", false),
             server_row("alpha", true),
         ]);
-        let out = with_reply(reply, mcp_servers::list).unwrap();
+        let out = with_reply(reply, mcp_servers::list)?;
         let names: Vec<_> = out.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "zeta"]);
-        assert_eq!(out[0].args, vec!["--x".to_string()]);
-        assert_eq!(out[0].env.get("K"), Some(&"V".to_string()));
+        assert_eq!(out[0].args, vec!["--x".to_owned()]);
+        assert_eq!(out[0].env.get("K"), Some(&"V".to_owned()));
+        Ok(())
     }
 
     #[test]
@@ -650,11 +652,12 @@ mod tests {
     }
 
     #[test]
-    fn mcp_servers_remove_reports_affected() {
-        let hit = with_reply(affected_reply(1), || mcp_servers::remove("srv")).unwrap();
+    fn mcp_servers_remove_reports_affected() -> Result<()> {
+        let hit = with_reply(affected_reply(1), || mcp_servers::remove("srv"))?;
         assert!(hit);
-        let miss = with_reply(affected_reply(0), || mcp_servers::remove("srv")).unwrap();
+        let miss = with_reply(affected_reply(0), || mcp_servers::remove("srv"))?;
         assert!(!miss);
+        Ok(())
     }
 
     // ── tool_mappings ────────────────────────────────────────────────────────
@@ -677,45 +680,46 @@ mod tests {
     }
 
     #[test]
-    fn tool_mappings_list_filters_by_mcp_name_and_sorts() {
+    fn tool_mappings_list_filters_by_mcp_name_and_sorts() -> Result<()> {
         let reply = rows_reply(vec![
             mapping_row("z", "srvA", true, Some(0.9)),
             mapping_row("a", "srvA", false, None),
             mapping_row("b", "srvB", true, None),
         ]);
-        let out = with_reply(reply, || tool_mappings::list("srvA")).unwrap();
+        let out = with_reply(reply, || tool_mappings::list("srvA"))?;
         let tools: Vec<_> = out.iter().map(|m| m.orca_tool.as_str()).collect();
         assert_eq!(tools, vec!["a", "z"]); // both srvA, sorted, no enabled filter
         assert_eq!(out[1].confidence, Some(0.9));
+        Ok(())
     }
 
     #[test]
-    fn tool_mappings_all_filters_enabled_and_sorts() {
+    fn tool_mappings_all_filters_enabled_and_sorts() -> Result<()> {
         let reply = rows_reply(vec![
             mapping_row("z", "srvA", true, None),
             mapping_row("a", "srvA", false, None),
         ]);
-        let out = with_reply(reply, tool_mappings::all).unwrap();
+        let out = with_reply(reply, tool_mappings::all)?;
         let tools: Vec<_> = out.iter().map(|m| m.orca_tool.as_str()).collect();
         assert_eq!(tools, vec!["z"]);
+        Ok(())
     }
 
     #[test]
-    fn tool_mappings_lookup_respects_enabled_and_empty() {
+    fn tool_mappings_lookup_respects_enabled_and_empty() -> Result<()> {
         let found = with_reply(rows_reply(vec![mapping_row("t", "s", true, None)]), || {
             tool_mappings::lookup("t")
-        })
-        .unwrap();
+        })?;
         assert!(found.is_some());
 
         let disabled = with_reply(rows_reply(vec![mapping_row("t", "s", false, None)]), || {
             tool_mappings::lookup("t")
-        })
-        .unwrap();
+        })?;
         assert!(disabled.is_none());
 
-        let empty = with_reply(rows_reply(vec![]), || tool_mappings::lookup("t")).unwrap();
+        let empty = with_reply(rows_reply(vec![]), || tool_mappings::lookup("t"))?;
         assert!(empty.is_none());
+        Ok(())
     }
 
     #[test]
@@ -729,7 +733,7 @@ mod tests {
             enabled: true,
         };
         let ((), op) = capture(affected_reply(1), || {
-            tool_mappings::upsert(&with_conf).unwrap()
+            tool_mappings::upsert(&with_conf).unwrap();
         });
         assert!(op.contains(r#""t":"real""#), "got: {op}");
 
@@ -738,18 +742,19 @@ mod tests {
             ..with_conf
         };
         let ((), op2) = capture(affected_reply(1), || {
-            tool_mappings::upsert(&no_conf).unwrap()
+            tool_mappings::upsert(&no_conf).unwrap();
         });
         assert!(op2.contains(r#""confidence""#), "got: {op2}");
         assert!(op2.contains(r#""t":"null""#), "got: {op2}");
     }
 
     #[test]
-    fn tool_mappings_remove_reports_affected() {
-        let hit = with_reply(affected_reply(1), || tool_mappings::remove("t")).unwrap();
+    fn tool_mappings_remove_reports_affected() -> Result<()> {
+        let hit = with_reply(affected_reply(1), || tool_mappings::remove("t"))?;
         assert!(hit);
-        let miss = with_reply(affected_reply(0), || tool_mappings::remove("t")).unwrap();
+        let miss = with_reply(affected_reply(0), || tool_mappings::remove("t"))?;
         assert!(!miss);
+        Ok(())
     }
 
     // ── openapi_specs ────────────────────────────────────────────────────────
@@ -772,26 +777,27 @@ mod tests {
     }
 
     #[test]
-    fn openapi_specs_get_some_and_none() {
+    fn openapi_specs_get_some_and_none() -> Result<()> {
         let some = with_reply(rows_reply(vec![spec_row("s", Some("http://x"))]), || {
             openapi_specs::get("s")
-        })
-        .unwrap();
+        })?;
         let got = some.unwrap();
         assert_eq!(got.name, "s");
-        assert_eq!(got.url, Some("http://x".to_string()));
+        assert_eq!(got.url, Some("http://x".to_owned()));
         assert_eq!(got.source_mcp, None);
 
-        let none = with_reply(rows_reply(vec![]), || openapi_specs::get("s")).unwrap();
+        let none = with_reply(rows_reply(vec![]), || openapi_specs::get("s"))?;
         assert!(none.is_none());
+        Ok(())
     }
 
     #[test]
-    fn openapi_specs_list_sorts_by_name() {
+    fn openapi_specs_list_sorts_by_name() -> Result<()> {
         let reply = rows_reply(vec![spec_row("z", None), spec_row("a", None)]);
-        let out = with_reply(reply, openapi_specs::list).unwrap();
+        let out = with_reply(reply, openapi_specs::list)?;
         let names: Vec<_> = out.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["a", "z"]);
+        Ok(())
     }
 
     #[test]
@@ -814,7 +820,7 @@ mod tests {
     // ── plugins ──────────────────────────────────────────────────────────────
 
     #[test]
-    fn plugins_list_decodes_defaults_and_sorts() {
+    fn plugins_list_decodes_defaults_and_sorts() -> Result<()> {
         let full = row(vec![
             ("id", DbValue::Text("zeta".into())),
             ("manifest_path", DbValue::Text("/z".into())),
@@ -832,7 +838,7 @@ mod tests {
             ("enabled", DbValue::Bool(false)),
             ("specs_dir", DbValue::Null),
         ]);
-        let out = with_reply(rows_reply(vec![full, sparse]), plugins::list).unwrap();
+        let out = with_reply(rows_reply(vec![full, sparse]), plugins::list)?;
         assert_eq!(out[0].id, "alpha");
         assert_eq!(out[0].tier, "");
         assert_eq!(out[0].context_injection, "");
@@ -840,8 +846,9 @@ mod tests {
         assert_eq!(out[0].specs_dir, None);
         assert_eq!(out[1].id, "zeta");
         assert_eq!(out[1].tier, "official");
-        assert_eq!(out[1].command_map.get("a"), Some(&"b".to_string()));
-        assert_eq!(out[1].specs_dir, Some("/specs".to_string()));
+        assert_eq!(out[1].command_map.get("a"), Some(&"b".to_owned()));
+        assert_eq!(out[1].specs_dir, Some("/specs".to_owned()));
+        Ok(())
     }
 
     // ── plugin_creds ─────────────────────────────────────────────────────────
@@ -863,18 +870,19 @@ mod tests {
     }
 
     #[test]
-    fn plugin_creds_list_filters_and_sorts() {
+    fn plugin_creds_list_filters_and_sorts() -> Result<()> {
         let reply = rows_reply(vec![
             cred_row("p1", "zkey", Some("t")),
             cred_row("p1", "akey", None),
             cred_row("p2", "other", None),
         ]);
-        let out = with_reply(reply, || plugin_creds::list("p1")).unwrap();
+        let out = with_reply(reply, || plugin_creds::list("p1"))?;
         let keys: Vec<_> = out.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(keys, vec!["akey", "zkey"]);
         assert_eq!(out[0].synced_at, None);
-        assert_eq!(out[1].synced_at, Some("t".to_string()));
+        assert_eq!(out[1].synced_at, Some("t".to_owned()));
         assert_eq!(out[0].value, "secret");
         assert_eq!(out[0].updated_at, "now");
+        Ok(())
     }
 }

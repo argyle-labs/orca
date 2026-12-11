@@ -7,6 +7,8 @@
 //! plugin never closes are dropped by the daemon when the plugin exits; a
 //! dropped [`WsClient`] closes its session best-effort.
 
+use std::future::{Future, ready};
+use std::mem::ManuallyDrop;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -34,8 +36,12 @@ pub struct WsClient {
 impl WsClient {
     /// Open `req.url` (`ws://` / `wss://`) through the daemon. Set
     /// `req.max_message_bytes` for peers that send messages over 1 MiB.
-    pub async fn connect(req: WsOpen) -> Result<Self> {
-        match call("ws.open", &req)? {
+    pub fn connect(req: WsOpen) -> impl Future<Output = Result<Self>> {
+        ready(Self::open(&req))
+    }
+
+    fn open(req: &WsOpen) -> Result<Self> {
+        match call("ws.open", req)? {
             WsChunk::Open { session } => Ok(Self { session }),
             other => bail!("ws.open: unexpected reply {other:?}"),
         }
@@ -45,12 +51,12 @@ impl WsClient {
         self.session
     }
 
-    pub async fn send(&self, text: String) -> Result<()> {
-        self.send_payload(WsPayload::Text(text))
+    pub fn send(&self, text: String) -> impl Future<Output = Result<()>> {
+        ready(self.send_payload(WsPayload::Text(text)))
     }
 
-    pub async fn send_binary(&self, bytes: Vec<u8>) -> Result<()> {
-        self.send_payload(WsPayload::Binary(bytes))
+    pub fn send_binary(&self, bytes: Vec<u8>) -> impl Future<Output = Result<()>> {
+        ready(self.send_payload(WsPayload::Binary(bytes)))
     }
 
     fn send_payload(&self, payload: WsPayload) -> Result<()> {
@@ -66,8 +72,12 @@ impl WsClient {
 
     /// Next text message; `None` once the peer closed. A binary message is an
     /// error here — use [`recv_chunk`](Self::recv_chunk) on mixed streams.
-    pub async fn recv(&self) -> Result<Option<String>> {
-        match self.recv_chunk().await? {
+    pub fn recv(&self) -> impl Future<Output = Result<Option<String>>> {
+        ready(self.recv_text())
+    }
+
+    fn recv_text(&self) -> Result<Option<String>> {
+        match self.recv_with(None)? {
             None => Ok(None),
             Some(WsChunk::Text { text }) => Ok(Some(text)),
             Some(other) => bail!("ws.recv: expected a text message, got {other:?}"),
@@ -76,14 +86,14 @@ impl WsClient {
 
     /// Next message of any kind; `None` once the peer closed. Errors on a
     /// dropped connection or when nothing arrives within the daemon's timeout.
-    pub async fn recv_chunk(&self) -> Result<Option<WsChunk>> {
-        self.recv_with(None)
+    pub fn recv_chunk(&self) -> impl Future<Output = Result<Option<WsChunk>>> {
+        ready(self.recv_with(None))
     }
 
     /// [`recv_chunk`](Self::recv_chunk) waiting at most `timeout`. The daemon
     /// clamps it to its own maximum; timing out keeps the session open.
-    pub async fn recv_timeout(&self, timeout: Duration) -> Result<Option<WsChunk>> {
-        self.recv_with(Some(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)))
+    pub fn recv_timeout(&self, timeout: Duration) -> impl Future<Output = Result<Option<WsChunk>>> {
+        ready(self.recv_with(Some(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX))))
     }
 
     fn recv_with(&self, timeout_ms: Option<u64>) -> Result<Option<WsChunk>> {
@@ -97,10 +107,9 @@ impl WsClient {
     }
 
     /// Close with code 1000.
-    pub async fn close(self) -> Result<()> {
-        let session = self.session;
-        std::mem::forget(self);
-        close_session(session)
+    pub fn close(self) -> impl Future<Output = Result<()>> {
+        let unclosed = ManuallyDrop::new(self);
+        ready(close_session(unclosed.session))
     }
 }
 
@@ -144,16 +153,16 @@ mod tests {
         let mut replies: VecDeque<_> = replies.into();
         let sink = Box::new(move |cap: &str, op: &str| {
             seen.borrow_mut()
-                .push((cap.to_string(), serde_json::from_str(op).unwrap()));
+                .push((cap.to_owned(), serde_json::from_str(op).unwrap()));
             match replies.pop_front().expect("unexpected cap call") {
                 Ok(v) => Ok(v.to_string()),
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(e.to_owned()),
             }
         });
         (sink, calls)
     }
 
-    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    fn block_on<F: Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
@@ -185,7 +194,7 @@ mod tests {
                 assert_eq!(ws.recv().await.unwrap().as_deref(), Some("pong"));
                 assert_eq!(ws.recv().await.unwrap(), None);
                 ws.close().await.unwrap();
-            })
+            });
         });
         let calls = calls.borrow();
         let caps: Vec<&str> = calls.iter().map(|(c, _)| c.as_str()).collect();
@@ -193,10 +202,17 @@ mod tests {
             caps,
             ["ws.open", "ws.send", "ws.recv", "ws.recv", "ws.close"]
         );
-        assert_eq!(calls[0].1["url"], "wss://example.test/ws");
-        assert_eq!(calls[0].1["max_message_bytes"], 4 << 20);
-        assert_eq!(calls[1].1, json!({"session": 9, "text": "ping"}));
-        assert_eq!(calls[4].1, json!({"session": 9, "code": null}));
+        let op = |i: usize| calls.get(i).map(|(_, op)| op);
+        assert_eq!(
+            op(0).and_then(|o| o.get("url")),
+            Some(&json!("wss://example.test/ws"))
+        );
+        assert_eq!(
+            op(0).and_then(|o| o.get("max_message_bytes")),
+            Some(&json!(4 << 20))
+        );
+        assert_eq!(op(1), Some(&json!({"session": 9, "text": "ping"})));
+        assert_eq!(op(4), Some(&json!({"session": 9, "code": null})));
     }
 
     #[test]
@@ -258,8 +274,8 @@ mod tests {
         assert_eq!(
             *calls,
             [
-                ("ws.close".to_string(), json!({"session": 4, "code": null})),
-                ("ws.close".to_string(), json!({"session": 5, "code": null})),
+                ("ws.close".to_owned(), json!({"session": 4, "code": null})),
+                ("ws.close".to_owned(), json!({"session": 5, "code": null})),
             ]
         );
     }
@@ -273,8 +289,8 @@ mod tests {
         .unwrap();
         assert_eq!(got, Some(WsChunk::Text { text: "x".into() }));
         assert_eq!(
-            calls.borrow()[0].1,
-            json!({"session": 2, "timeout_ms": 1500})
+            calls.borrow().first().map(|(_, op)| op.clone()),
+            Some(json!({"session": 2, "timeout_ms": 1500}))
         );
     }
 }

@@ -70,7 +70,7 @@ pub enum RecoverError {
 /// healthy — so a broad match here cannot storm on a host-wide outage. A plain
 /// `ENOENT` / `EACCES` is NOT a session flap and stays a plain `error:`. Pure +
 /// case-insensitive so it is unit-testable without spawning `stat`.
-pub fn classify_stat_failure(stderr: &str) -> String {
+pub(crate) fn classify_stat_failure(stderr: &str) -> String {
     // Stderr fragments (case-insensitive) that mean the bind's session/handle is
     // dead across NFS and CIFS. `"transport endpoint is not connected"` is
     // covered by the shorter `"not connected"` fragment.
@@ -85,7 +85,7 @@ pub fn classify_stat_failure(stderr: &str) -> String {
     let trimmed = stderr.trim();
     let lower = trimmed.to_ascii_lowercase();
     if STALE_SIGNATURES.iter().any(|sig| lower.contains(sig)) {
-        "stale".to_string()
+        "stale".to_owned()
     } else {
         format!("error: {trimmed}")
     }
@@ -303,7 +303,7 @@ where
                     runtime.state(&bind.container_id).await
                 {
                     stopped.push(StoppedConsumer {
-                        runtime: runtime.name().to_string(),
+                        runtime: runtime.name().to_owned(),
                         container_id: bind.container_id.clone(),
                         container_name: bind.container_name.clone(),
                         host_source: bind.host_source.clone(),
@@ -319,7 +319,7 @@ where
                     {
                         Ok(ConsumerProbe::Ok) => result.recovered.push(bind.container_name.clone()),
                         Ok(ConsumerProbe::Stale) => {
-                            result.still_stale.push(bind.container_name.clone())
+                            result.still_stale.push(bind.container_name.clone());
                         }
                         Err(e) => {
                             result.still_stale.push(bind.container_name.clone());
@@ -379,25 +379,6 @@ where
     )
     .await
 }
-
-/// Single-ledger form of [`recover_consumers_for_owner`] under owner `"legacy"`.
-#[deprecated(note = "use recover_consumers_for_owner")]
-pub async fn recover_consumers_multi<F>(
-    runtimes: &[Box<dyn ContainerRuntime>],
-    watch: &[String],
-    health_timeout: Duration,
-    host_healthy: F,
-) -> ConsumerRecoverResult
-where
-    F: Fn(&str) -> bool + Sync,
-{
-    recover_consumers_for_owner(LEGACY_OWNER, runtimes, watch, health_timeout, |s| {
-        Some(host_healthy(s))
-    })
-    .await
-}
-
-const LEGACY_OWNER: &str = "legacy";
 
 fn valid_owner(owner: &str) -> bool {
     (1..=32).contains(&owner.len())
@@ -579,7 +560,9 @@ fn ledger_lock_handle(path: &Path) -> std::io::Result<&'static LedgerLock> {
     static HANDLES: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<PathBuf, &'static LedgerLock>>,
     > = std::sync::LazyLock::new(Default::default);
-    let mut handles = HANDLES.lock().unwrap_or_else(|p| p.into_inner());
+    let mut handles = HANDLES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(h) = handles.get(path) {
         return Ok(h);
     }
@@ -601,8 +584,8 @@ fn ledger_lock_handle(path: &Path) -> std::io::Result<&'static LedgerLock> {
 
 /// `Ok(None)` when another sweep holds the lock; never blocks the caller's thread.
 fn lock_ledger(path: &Path) -> std::io::Result<Option<LedgerGuard>> {
-    let h = ledger_lock_handle(path)?;
     use std::sync::atomic::Ordering;
+    let h = ledger_lock_handle(path)?;
     if h.held
         .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
@@ -756,6 +739,7 @@ async fn restore_stopped(
 
 /// Production [`ContainerRuntime`] that shells `docker`. All docker shell-outs
 /// are confined here so the sweep logic stays runtime-agnostic and mockable.
+#[derive(Debug, Clone, Copy)]
 pub struct DockerCli;
 
 /// Tab-separated one-line-per-bind format emitted by `docker inspect`:
@@ -780,7 +764,7 @@ impl ContainerRuntime for DockerCli {
             })?;
         let ids: Vec<String> = String::from_utf8_lossy(&stdout)
             .lines()
-            .map(|l| l.trim().to_string())
+            .map(|l| l.trim().to_owned())
             .filter(|l| !l.is_empty())
             .collect();
         if ids.is_empty() {
@@ -829,7 +813,7 @@ impl ContainerRuntime for DockerCli {
                     Ok(ConsumerProbe::Stale)
                 } else {
                     Err(RecoverError::Io(std::io::Error::other(
-                        String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                        String::from_utf8_lossy(&out.stderr).trim().to_owned(),
                     )))
                 }
             }
@@ -903,12 +887,12 @@ fn parse_docker_state(raw: &str) -> Option<ConsumerState> {
     let no_restore = f.next().is_some_and(|l| l.trim() == "true");
     Some(match status {
         "exited" => ConsumerState::Stopped {
-            finished_at: finished_at.to_string(),
+            finished_at: finished_at.to_owned(),
             no_restore,
         },
         "running" | "paused" | "restarting" | "removing" => ConsumerState::Running,
         other => ConsumerState::Unrestorable {
-            status: other.to_string(),
+            status: other.to_owned(),
         },
     })
 }
@@ -933,11 +917,11 @@ fn parse_docker_binds(raw: &str, watch: &[String]) -> Vec<ConsumerBind> {
             continue;
         }
         out.push(ConsumerBind {
-            container_id: id.to_string(),
+            container_id: id.to_owned(),
             // docker prefixes names with '/'; strip it for reporting.
-            container_name: name.trim_start_matches('/').to_string(),
-            host_source: source.to_string(),
-            container_target: dest.to_string(),
+            container_name: name.trim_start_matches('/').to_owned(),
+            host_source: source.to_owned(),
+            container_target: dest.to_owned(),
         });
     }
     out
@@ -956,6 +940,7 @@ pub struct PctGuest {
 /// Mirrors [`DockerCli`]: every `pct` shell-out is confined here. Unlike Docker,
 /// a Proxmox guest can be STOPPED yet still declare a managed bind in its config,
 /// so this runtime also implements [`ContainerRuntime::start_gated`].
+#[derive(Debug, Clone, Copy)]
 pub struct PctCli;
 
 /// `pct list` → typed guest rows. A `pct` failure is a hard `Err` (the caller
@@ -1041,7 +1026,7 @@ impl ContainerRuntime for PctCli {
                     Ok(ConsumerProbe::Stale)
                 } else {
                     Err(RecoverError::Io(std::io::Error::other(
-                        String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                        String::from_utf8_lossy(&out.stderr).trim().to_owned(),
                     )))
                 }
             }
@@ -1160,10 +1145,10 @@ fn parse_pct_config_binds(
             continue;
         }
         out.push(ConsumerBind {
-            container_id: vmid.to_string(),
-            container_name: name.to_string(),
-            host_source: source.to_string(),
-            container_target: target.to_string(),
+            container_id: vmid.to_owned(),
+            container_name: name.to_owned(),
+            host_source: source.to_owned(),
+            container_target: target.to_owned(),
         });
     }
     out
@@ -1175,7 +1160,7 @@ mod tests {
 
     #[test]
     fn path_under_watch_prefix_boundary() {
-        let watch = vec!["/mnt/data".to_string()];
+        let watch = vec!["/mnt/data".to_owned()];
         assert!(path_under_watch("/mnt/data", &watch));
         assert!(path_under_watch("/mnt/data/media", &watch));
         assert!(!path_under_watch("/mnt/database", &watch));
@@ -1221,7 +1206,7 @@ mod tests {
         let raw = "abc\t/media-server\t/mnt/data/media\t/data\n\
                    def\t/other\t/opt/appdata\t/config\n\
                    ghi\t/backups-job\t/mnt/backups/x\t/b\n";
-        let watch = vec!["/mnt/data".to_string(), "/mnt/backups".to_string()];
+        let watch = vec!["/mnt/data".to_owned(), "/mnt/backups".to_owned()];
         let binds = parse_docker_binds(raw, &watch);
         assert_eq!(binds.len(), 2);
         assert_eq!(binds[0].container_name, "media-server");
@@ -1254,7 +1239,7 @@ mod tests {
                    mp1: local-lvm:vm-113-disk-1,mp=/scratch\n\
                    mp2: /mnt/backups/jellyfin,mp=/mnt/backups\n\
                    rootfs: local-lvm:vm-113-disk-0,size=8G\n";
-        let watch = vec!["/mnt/data".to_string(), "/mnt/backups".to_string()];
+        let watch = vec!["/mnt/data".to_owned(), "/mnt/backups".to_owned()];
         let binds = parse_pct_config_binds("113", "jellyfin", cfg, &watch);
         assert_eq!(binds.len(), 2);
         assert_eq!(binds[0].host_source, "/mnt/data");
@@ -1268,8 +1253,8 @@ mod tests {
     struct FakeRuntime {
         binds: Vec<ConsumerBind>,
         // container_target -> probe results, popped front-to-back per call.
-        probes: std::sync::Mutex<std::collections::HashMap<String, Vec<ConsumerProbe>>>,
-        restarted: std::sync::Mutex<Vec<String>>,
+        probes: Mutex<HashMap<String, Vec<ConsumerProbe>>>,
+        restarted: Mutex<Vec<String>>,
     }
 
     #[orca_async]
@@ -1288,36 +1273,36 @@ mod tests {
             Ok(seq.remove(0))
         }
         async fn restart(&self, id: &str) -> Result<(), RecoverError> {
-            self.restarted.lock().unwrap().push(id.to_string());
+            self.restarted.lock().unwrap().push(id.to_owned());
             Ok(())
         }
     }
 
     fn bind(id: &str, target: &str) -> ConsumerBind {
         ConsumerBind {
-            container_id: id.to_string(),
-            container_name: id.to_string(),
-            host_source: "/mnt/data".to_string(),
-            container_target: target.to_string(),
+            container_id: id.to_owned(),
+            container_name: id.to_owned(),
+            host_source: "/mnt/data".to_owned(),
+            container_target: target.to_owned(),
         }
     }
 
     #[tokio::test]
-    async fn stale_consumer_restarted_when_host_healthy() {
-        let mut probes = std::collections::HashMap::new();
+    async fn stale_consumer_restarted_when_host_healthy() -> anyhow::Result<()> {
+        let mut probes = HashMap::new();
         // First probe stale, post-restart probe ok.
         probes.insert(
-            "/data".to_string(),
+            "/data".to_owned(),
             vec![ConsumerProbe::Stale, ConsumerProbe::Ok],
         );
         let rt = FakeRuntime {
             binds: vec![bind("c1", "/data")],
-            probes: std::sync::Mutex::new(probes),
-            restarted: std::sync::Mutex::new(Vec::new()),
+            probes: Mutex::new(probes),
+            restarted: Mutex::new(Vec::new()),
         };
         let res = recover_stale_consumers(
             &rt,
-            &["/mnt/data".to_string()],
+            &["/mnt/data".to_owned()],
             Duration::from_secs(1),
             |_| true,
         )
@@ -1325,59 +1310,62 @@ mod tests {
         assert_eq!(res.recovered, vec!["c1"]);
         assert!(res.still_stale.is_empty());
         assert_eq!(rt.restarted.lock().unwrap().as_slice(), ["c1"]);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn stale_consumer_skipped_when_host_stale() {
-        let mut probes = std::collections::HashMap::new();
-        probes.insert("/data".to_string(), vec![ConsumerProbe::Stale]);
+    async fn stale_consumer_skipped_when_host_stale() -> anyhow::Result<()> {
+        let mut probes = HashMap::new();
+        probes.insert("/data".to_owned(), vec![ConsumerProbe::Stale]);
         let rt = FakeRuntime {
             binds: vec![bind("c1", "/data")],
-            probes: std::sync::Mutex::new(probes),
-            restarted: std::sync::Mutex::new(Vec::new()),
+            probes: Mutex::new(probes),
+            restarted: Mutex::new(Vec::new()),
         };
         // host_healthy = false → must NOT restart (outage guard).
         let res = recover_stale_consumers(
             &rt,
-            &["/mnt/data".to_string()],
+            &["/mnt/data".to_owned()],
             Duration::from_secs(1),
             |_| false,
         )
         .await;
         assert_eq!(res.skipped_host_stale, vec!["c1"]);
         assert!(rt.restarted.lock().unwrap().is_empty());
+        Ok(())
     }
 
     #[tokio::test]
-    async fn healthy_consumer_not_restarted() {
-        let mut probes = std::collections::HashMap::new();
-        probes.insert("/data".to_string(), vec![ConsumerProbe::Ok]);
+    async fn healthy_consumer_not_restarted() -> anyhow::Result<()> {
+        let mut probes = HashMap::new();
+        probes.insert("/data".to_owned(), vec![ConsumerProbe::Ok]);
         let rt = FakeRuntime {
             binds: vec![bind("c1", "/data")],
-            probes: std::sync::Mutex::new(probes),
-            restarted: std::sync::Mutex::new(Vec::new()),
+            probes: Mutex::new(probes),
+            restarted: Mutex::new(Vec::new()),
         };
         let res = recover_stale_consumers(
             &rt,
-            &["/mnt/data".to_string()],
+            &["/mnt/data".to_owned()],
             Duration::from_secs(1),
             |_| true,
         )
         .await;
         assert_eq!(res.healthy, vec!["c1"]);
         assert!(rt.restarted.lock().unwrap().is_empty());
+        Ok(())
     }
 
     #[tokio::test]
     async fn no_binds_reports_no_consumers() {
         let rt = FakeRuntime {
             binds: vec![],
-            probes: std::sync::Mutex::new(std::collections::HashMap::new()),
-            restarted: std::sync::Mutex::new(Vec::new()),
+            probes: Mutex::new(HashMap::new()),
+            restarted: Mutex::new(Vec::new()),
         };
         let res = recover_stale_consumers(
             &rt,
-            &["/mnt/data".to_string()],
+            &["/mnt/data".to_owned()],
             Duration::from_secs(1),
             |_| true,
         )
@@ -1451,7 +1439,7 @@ mod tests {
             ))
         }
         async fn start(&self, id: &str) -> Result<(), RecoverError> {
-            self.started.lock().unwrap().push(id.to_string());
+            self.started.lock().unwrap().push(id.to_owned());
             if self.start_errors {
                 return Err(RecoverError::Io(std::io::Error::other("no such source")));
             }
@@ -1462,13 +1450,13 @@ mod tests {
 
     impl StatefulRuntime {
         fn set(&self, id: &str, st: ConsumerState) {
-            self.states.lock().unwrap().insert(id.to_string(), st);
+            self.states.lock().unwrap().insert(id.to_owned(), st);
         }
     }
 
     fn stopped(at: &str) -> ConsumerState {
         ConsumerState::Stopped {
-            finished_at: at.to_string(),
+            finished_at: at.to_owned(),
             no_restore: false,
         }
     }
@@ -1483,7 +1471,7 @@ mod tests {
     fn two_consumers_one_breaks() -> (Vec<Box<dyn ContainerRuntime>>, Started) {
         let rt = StatefulRuntime {
             binds: vec![bind("c1", "/data"), bind("c2", "/data")],
-            fail_start: Mutex::new(vec!["c1".to_string()]),
+            fail_start: Mutex::new(vec!["c1".to_owned()]),
             ..Default::default()
         };
         rt.set("c1", ConsumerState::Running);
@@ -1510,7 +1498,7 @@ mod tests {
         recover_consumers_for_owner_at(
             owner,
             rts,
-            &["/mnt/data".to_string()],
+            &["/mnt/data".to_owned()],
             Duration::from_secs(1),
             |_| healthy,
             Some(home),
@@ -1526,8 +1514,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restart_that_leaves_consumer_stopped_is_recorded() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn restart_that_leaves_consumer_stopped_is_recorded() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let path = dir.path();
         let (rts, _) = two_consumers_one_breaks();
         sweep(&rts, true, path).await;
@@ -1535,11 +1523,12 @@ mod tests {
         assert_eq!(ledger.len(), 1);
         assert_eq!(ledger[0].container_id, "c1");
         assert_eq!(ledger[0].finished_at, "t1");
+        Ok(())
     }
 
     #[tokio::test]
-    async fn recovery_restarts_exactly_recorded_after_confirmed_health() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn recovery_restarts_exactly_recorded_after_confirmed_health() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let path = dir.path();
         let (rts, started) = two_consumers_one_breaks();
         sweep(&rts, true, path).await;
@@ -1552,13 +1541,14 @@ mod tests {
         }
         let res = sweep(&rts, true, path).await;
         assert_eq!(started.lock().unwrap().as_slice(), ["c1"]);
-        assert!(res.recovered.contains(&"restored:c1".to_string()));
+        assert!(res.recovered.contains(&"restored:c1".to_owned()));
         assert!(load(path, OWNER).is_empty());
+        Ok(())
     }
 
     #[tokio::test]
-    async fn flapping_mount_never_restarts() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn flapping_mount_never_restarts() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let path = dir.path();
         let (rts, started) = two_consumers_one_breaks();
         sweep(&rts, true, path).await;
@@ -1567,11 +1557,12 @@ mod tests {
         }
         assert!(started.lock().unwrap().is_empty());
         assert_eq!(load(path, OWNER).len(), 1);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn operator_started_restopped_or_removed_consumers_are_dropped() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn operator_started_restopped_or_removed_consumers_are_dropped() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let path = dir.path();
         let rt = StatefulRuntime::default();
         let mk = |id: &str| StoppedConsumer {
@@ -1588,17 +1579,17 @@ mod tests {
         save_stopped_at(
             &stopped_ledger_file(path, OWNER),
             &[mk("running"), mk("restopped"), mk("removed")],
-        )
-        .unwrap();
+        )?;
         let (rts, started) = boxed(rt);
         sweep(&rts, true, path).await;
         assert!(started.lock().unwrap().is_empty());
         assert!(load(path, OWNER).is_empty());
+        Ok(())
     }
 
     #[tokio::test]
-    async fn record_survives_restart_via_disk() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn record_survives_restart_via_disk() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let path = dir.path();
         let (first, _) = two_consumers_one_breaks();
         sweep(&first, true, path).await;
@@ -1614,6 +1605,7 @@ mod tests {
             sweep(&rts, true, path).await;
         }
         assert_eq!(started.lock().unwrap().as_slice(), ["c1"]);
+        Ok(())
     }
 
     fn recorded(id: &str) -> StoppedConsumer {
@@ -1633,8 +1625,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_owners_sharing_a_home_do_not_interfere() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn two_owners_sharing_a_home_do_not_interfere() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let home = dir.path();
         seed(home, "nfs", &[recorded("c1")]);
         seed(home, "smb", &[recorded("c2")]);
@@ -1649,11 +1641,12 @@ mod tests {
         assert_eq!(started.lock().unwrap().as_slice(), ["c1"]);
         assert!(load(home, "nfs").is_empty());
         assert_eq!(load(home, "smb"), vec![recorded("c2")]);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn not_mine_keeps_healthy_streak() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn not_mine_keeps_healthy_streak() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let mut e = recorded("c1");
         e.healthy_sweeps = 1;
         seed(dir.path(), OWNER, &[e.clone()]);
@@ -1663,12 +1656,13 @@ mod tests {
         sweep_as(OWNER, &rts, None, dir.path()).await;
         assert!(started.lock().unwrap().is_empty());
         assert_eq!(load(dir.path(), OWNER), vec![e]);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn state_unknown_or_error_keeps_record() {
+    async fn state_unknown_or_error_keeps_record() -> anyhow::Result<()> {
         for answer in [Ok(None), Err(())] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir()?;
             seed(dir.path(), OWNER, &[recorded("c1")]);
             let is_err = answer.is_err();
             let rt = StatefulRuntime {
@@ -1681,11 +1675,12 @@ mod tests {
             assert_eq!(load(dir.path(), OWNER), vec![recorded("c1")]);
             assert_eq!(res.errors.iter().any(|e| e.starts_with("state c1")), is_err);
         }
+        Ok(())
     }
 
     #[tokio::test]
-    async fn failing_start_is_retried_then_given_up() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn failing_start_is_retried_then_given_up() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         seed(dir.path(), OWNER, &[recorded("c1")]);
         let rt = StatefulRuntime {
             start_errors: true,
@@ -1709,11 +1704,12 @@ mod tests {
         let res = sweep(&rts, true, dir.path()).await;
         assert!(res.errors.is_empty());
         assert_eq!(started.lock().unwrap().len() as u32, MAX_START_FAILURES);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn opt_out_label_and_unrestorable_are_dropped_unstarted() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn opt_out_label_and_unrestorable_are_dropped_unstarted() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         seed(dir.path(), OWNER, &[recorded("optout"), recorded("dead")]);
         let rt = StatefulRuntime::default();
         rt.set(
@@ -1734,23 +1730,24 @@ mod tests {
         assert!(started.lock().unwrap().is_empty());
         assert!(load(dir.path(), OWNER).is_empty());
         assert_eq!(res.errors.len(), 2, "{:?}", res.errors);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn corrupt_ledger_is_reported_and_moved_aside() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn corrupt_ledger_is_reported_and_moved_aside() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let path = stopped_ledger_file(dir.path(), OWNER);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, b"{not json").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(&path, b"{not json")?;
         let (rts, _) = boxed(StatefulRuntime::default());
         let res = sweep(&rts, true, dir.path()).await;
         assert!(res.errors.iter().any(|e| e.starts_with("corrupt")));
         assert!(!path.exists());
-        let aside = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .filter_map(|e| e.ok())
+        let aside = std::fs::read_dir(path.parent().unwrap())?
+            .filter_map(Result::ok)
             .any(|e| e.file_name().to_string_lossy().contains(".corrupt."));
         assert!(aside);
+        Ok(())
     }
 
     #[tokio::test]
@@ -1759,7 +1756,7 @@ mod tests {
         let res = recover_consumers_for_owner_at(
             OWNER,
             &rts,
-            &["/mnt/data".to_string()],
+            &["/mnt/data".to_owned()],
             Duration::from_secs(1),
             |_| Some(true),
             None,
@@ -1769,22 +1766,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(deprecated)]
-    async fn deprecated_multi_wrapper_still_runs() {
-        let (rts, _) = boxed(StatefulRuntime::default());
-        let res = recover_consumers_multi(
-            &rts,
-            &["/mnt/data".to_string()],
-            Duration::from_secs(1),
-            |_| true,
-        )
-        .await;
-        assert!(!res.errors.iter().any(|e| e.contains("invalid owner")));
-    }
-
-    #[tokio::test]
-    async fn invalid_owner_is_rejected() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn invalid_owner_is_rejected() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let (rts, _) = boxed(StatefulRuntime::default());
         for bad in ["", "NFS", "a/b", &"x".repeat(33)] {
             let res = sweep_as(bad, &rts, Some(true), dir.path()).await;
@@ -1793,25 +1776,25 @@ mod tests {
                 "{bad}"
             );
         }
+        Ok(())
     }
 
     #[tokio::test]
-    async fn held_lock_skips_sweep() {
-        let dir = tempfile::tempdir().unwrap();
-        let held = lock_ledger(&stopped_ledger_file(dir.path(), OWNER))
-            .unwrap()
-            .unwrap();
+    async fn held_lock_skips_sweep() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let held = lock_ledger(&stopped_ledger_file(dir.path(), OWNER))?.unwrap();
         let (rts, _) = boxed(StatefulRuntime::default());
         let res = sweep(&rts, true, dir.path()).await;
         assert!(res.errors.iter().any(|e| e.contains(&format!(
             "mount recovery sweep already in progress for {OWNER}"
         ))));
         drop(held);
+        Ok(())
     }
 
     #[test]
-    fn ledger_lock_excludes_concurrent_holders_in_process() {
-        let dir = tempfile::tempdir().unwrap();
+    fn ledger_lock_excludes_concurrent_holders_in_process() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let path = stopped_ledger_file(dir.path(), OWNER);
         let barrier = std::sync::Barrier::new(8);
         let acquired = std::sync::atomic::AtomicUsize::new(0);
@@ -1830,27 +1813,29 @@ mod tests {
             }
         });
         assert_eq!(acquired.into_inner(), 1);
-        assert!(lock_ledger(&path).unwrap().is_some());
+        assert!(lock_ledger(&path)?.is_some());
+        Ok(())
     }
 
     #[test]
-    fn ledger_lock_releases_despite_an_inherited_fd() {
-        let dir = tempfile::tempdir().unwrap();
+    fn ledger_lock_releases_despite_an_inherited_fd() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
         let path = stopped_ledger_file(dir.path(), OWNER);
-        let held = lock_ledger(&path).unwrap().unwrap();
-        let inherited = held.file().try_clone().unwrap();
+        let held = lock_ledger(&path)?.unwrap();
+        let inherited = held.file().try_clone()?;
         drop(held);
-        let other = std::fs::File::open(path.with_extension("json.lock")).unwrap();
-        other.try_lock().unwrap();
+        let other = std::fs::File::open(path.with_extension("json.lock"))?;
+        other.try_lock()?;
         drop(inherited);
+        Ok(())
     }
 
     #[tokio::test]
     async fn default_start_is_unsupported() {
         let rt = FakeRuntime {
             binds: vec![],
-            probes: std::sync::Mutex::new(HashMap::new()),
-            restarted: std::sync::Mutex::new(Vec::new()),
+            probes: Mutex::new(HashMap::new()),
+            restarted: Mutex::new(Vec::new()),
         };
         assert!(matches!(
             rt.start("x").await,

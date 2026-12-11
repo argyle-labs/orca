@@ -46,8 +46,8 @@ pub fn manifest_for(prefix: &str) -> Result<String> {
 }
 
 pub fn manifest_for_prefixes(prefixes: &[&str]) -> Result<String> {
-    let all: Vec<sj::Value> = sj::from_str(&crate::dispatch::tool_manifest_json())
-        .context("parse linked tool manifest")?;
+    let all: Vec<sj::Value> =
+        sj::from_str(&dispatch::tool_manifest_json()).context("parse linked tool manifest")?;
     let mine: Vec<ToolDef> = all
         .into_iter()
         .filter(|d| {
@@ -55,7 +55,7 @@ pub fn manifest_for_prefixes(prefixes: &[&str]) -> Result<String> {
             prefixes.iter().any(|p| name.starts_with(p))
         })
         .map(|d| {
-            let name = d["name"].as_str().unwrap_or_default().to_string();
+            let name = d["name"].as_str().unwrap_or_default().to_owned();
             sj::from_value(d).with_context(|| format!("linked tool '{name}'"))
         })
         .collect::<Result<_>>()?;

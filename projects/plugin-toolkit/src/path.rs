@@ -8,7 +8,7 @@ pub fn expand_tilde(path: &str) -> String {
         let home = std::env::var("HOME").unwrap_or_default();
         format!("{home}/{rest}")
     } else {
-        path.to_string()
+        path.to_owned()
     }
 }
 

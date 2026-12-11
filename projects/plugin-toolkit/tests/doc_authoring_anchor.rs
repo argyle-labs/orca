@@ -33,7 +33,7 @@ pub struct ServerInfoOut {
     id = "019a5c1e-7b3a-7c4d-8e2f-000000000102",
     description = "Server info."
 )]
-pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Result<ServerInfoOut> {
+async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> Result<ServerInfoOut> {
     Ok(ServerInfoOut {
         version: "0".into(),
     })
@@ -46,7 +46,7 @@ pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Resul
     id = "019a5c1e-7b3a-7c4d-8e2f-000000000103",
     description = "List VMs."
 )]
-pub async fn vm_list(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Result<ServerInfoOut> {
+async fn vm_list(_args: ServerInfoArgs, _ctx: &ToolCtx) -> Result<ServerInfoOut> {
     Ok(ServerInfoOut {
         version: "0".into(),
     })
@@ -81,16 +81,11 @@ fn documented_symbols_exist() {
     // `*_backends_json` wrappers.
     let _: fn(Vec<plugin_toolkit::abi::BackendDef>) -> String =
         plugin_toolkit::backend_def::backends_json;
-    let _: fn(
-        &dyn plugin_toolkit::contract::unit::UnitProvider,
-        &str,
-    ) -> plugin_toolkit::abi::BackendDef = plugin_toolkit::backend_def::unit_backend_def;
+    let _: fn(&dyn contract::unit::UnitProvider, &str) -> plugin_toolkit::abi::BackendDef =
+        plugin_toolkit::backend_def::unit_backend_def;
 
     // secrets-backend resolve op the onepassword example matches on.
-    assert_eq!(
-        plugin_toolkit::contract::secrets_backend::RESOLVE_OP,
-        "resolve"
-    );
+    assert_eq!(contract::secrets_backend::RESOLVE_OP, "resolve");
 
     // HTTP client seam used in the tool + capabilities pages.
     let _client = plugin_toolkit::client::Client::new();

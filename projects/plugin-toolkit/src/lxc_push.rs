@@ -67,7 +67,7 @@ fn helper_result(
             stderr.trim()
         );
     }
-    crate::serde_json::from_slice::<LxcPushResult>(stdout).map_err(|e| {
+    serde_json::from_slice::<LxcPushResult>(stdout).map_err(|e| {
         anyhow::anyhow!(
             "parse lxc-push result: {e}: {}",
             String::from_utf8_lossy(stdout).trim()
@@ -92,7 +92,7 @@ mod tests {
     #[test]
     fn lxc_push_runs_over_the_cap() {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
-        let seen = sent.clone();
+        let seen = std::rc::Rc::clone(&sent);
         let out = crate::capsink::with_cap_sink(
             Box::new(move |cap: &str, json: &str| {
                 *seen.borrow_mut() = format!("{cap} {json}");
@@ -112,7 +112,7 @@ mod tests {
         let sent = sent.borrow();
         let (cap, json) = sent.split_once(' ').unwrap();
         assert_eq!(cap, crate::abi::LXC_PUSH);
-        let op: PushOp = crate::serde_json::from_str(json).unwrap();
+        let op: PushOp = serde_json::from_str(json).unwrap();
         assert_eq!(op.vmid, 7);
         assert_eq!(op.path, "/etc/x");
         assert_eq!(op.contents, b"hi");

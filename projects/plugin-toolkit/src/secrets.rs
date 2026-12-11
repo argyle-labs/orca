@@ -56,9 +56,9 @@ pub fn scoped_name(provider: &str, instance: &str, field: &str) -> Result<Secret
 pub fn set(name: &str, value: &str, description: Option<&str>) -> Result<SecretRef> {
     let secret_ref = SecretRef::parse(name).map_err(|e| anyhow!(e))?;
     secret_op(&SecretOp::Set {
-        name: name.to_string(),
-        value: value.to_string(),
-        description: description.map(str::to_string),
+        name: name.to_owned(),
+        value: value.to_owned(),
+        description: description.map(str::to_owned),
     })?;
     Ok(secret_ref)
 }
@@ -71,7 +71,7 @@ pub fn get(name: &str) -> Result<Option<Secret<String>>> {
     // Core performs the backend resolution (inline decrypt; external backends
     // error) on its pooled connection and returns the resolved value.
     Ok(secret_op(&SecretOp::Get {
-        name: name.to_string(),
+        name: name.to_owned(),
     })?
     .value
     .map(Secret::new))
@@ -86,7 +86,7 @@ pub fn resolve_scoped(provider: &str, instance: &str, field: &str) -> Result<Sec
     let name = scoped_name(provider, instance, field)?;
     get(name.as_str())?.ok_or_else(|| {
         MissingSecret {
-            name: name.as_str().to_string(),
+            name: name.as_str().to_owned(),
         }
         .into()
     })
@@ -108,7 +108,7 @@ impl std::error::Error for MissingSecret {}
 /// True if a secret with this name is registered.
 pub fn exists(name: &str) -> Result<bool> {
     Ok(secret_op(&SecretOp::Exists {
-        name: name.to_string(),
+        name: name.to_owned(),
     })?
     .found)
 }
@@ -118,7 +118,7 @@ pub fn exists(name: &str) -> Result<bool> {
 /// whether anything was removed.
 pub fn delete(name: &str) -> Result<bool> {
     Ok(secret_op(&SecretOp::Delete {
-        name: name.to_string(),
+        name: name.to_owned(),
     })?
     .found)
 }
@@ -145,7 +145,7 @@ mod tests {
             name: scoped_name("gitea", "main", "token")
                 .unwrap()
                 .as_str()
-                .to_string(),
+                .to_owned(),
         }
         .into();
         assert_eq!(

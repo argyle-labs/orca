@@ -11,14 +11,6 @@ use anyhow::{Result, anyhow, bail};
 use crate::abi::{DbOp, DbReply, DbValue, SecretOp, SecretReply};
 use crate::capsink::cap_route;
 
-/// Open the default orca SQLite db. In-core only — a plugin NEVER opens its own
-/// connection (a second connection to the encrypted db races the daemon's on the
-/// WAL/shm index); it routes through the capability channel instead.
-#[cfg(feature = "db-incore")]
-pub fn open_db() -> Result<rusqlite::Connection> {
-    db::open_default()
-}
-
 // The out-of-process capability sink lives in [`crate::capsink`] (dependency-
 // light, no rusqlite) so the delegated-HTTP shim can reach it without the `db`
 // feature. `db_op`/`secret_op` below route through `cap_route` when a sink is
@@ -62,7 +54,7 @@ pub fn db_op(op: &DbOp) -> Result<DbReply> {
 /// Run a secrets op through core's connection — the only secrets path plugin
 /// code uses. A subprocess plugin sends it over the `secret.op` capability sink;
 /// the in-core daemon uses the pooled executor directly.
-pub fn secret_op(op: &SecretOp) -> Result<SecretReply> {
+pub(crate) fn secret_op(op: &SecretOp) -> Result<SecretReply> {
     // Subprocess mode: route through the capability sink if one is installed.
     if let Some(reply_json) = cap_route("secret.op", &serde_json::to_string(op)?) {
         return Ok(serde_json::from_str(&reply_json?)?);
@@ -98,20 +90,41 @@ pub trait FromDbValue: Sized {
 macro_rules! int_dbvalue {
     ($($t:ty),*) => { $(
         impl ToDbValue for $t {
-            fn to_dbvalue(&self) -> DbValue { DbValue::Int(*self as i64) }
+            fn to_dbvalue(&self) -> DbValue { DbValue::Int(i64::from(*self)) }
         }
         impl FromDbValue for $t {
             fn from_dbvalue(v: &DbValue) -> Result<Self> {
                 match v {
-                    DbValue::Int(n) => Ok(*n as $t),
-                    DbValue::Bool(b) => Ok(*b as i64 as $t),
-                    other => bail!(concat!("expected integer for ", stringify!($t), ", got {:?}"), other),
+                    DbValue::Int(n) => <$t>::try_from(*n).map_err(|_| {
+                        anyhow!(concat!("integer out of range for ", stringify!($t), ": {}"), n)
+                    }),
+                    DbValue::Bool(b) => Ok(<$t>::from(*b)),
+                    other @ (DbValue::Null | DbValue::Real(_) | DbValue::Text(_) | DbValue::Blob(_)) => {
+                        bail!(concat!("expected integer for ", stringify!($t), ", got {:?}"), other)
+                    }
                 }
             }
         }
     )* };
 }
-int_dbvalue!(i64, i32, i16, i8, u64, u32, u16, u8);
+int_dbvalue!(i64, i32, i16, i8, u32, u16, u8);
+
+impl ToDbValue for u64 {
+    fn to_dbvalue(&self) -> DbValue {
+        DbValue::Int(i64::from_ne_bytes(self.to_ne_bytes()))
+    }
+}
+impl FromDbValue for u64 {
+    fn from_dbvalue(v: &DbValue) -> Result<Self> {
+        match v {
+            DbValue::Int(n) => Ok(Self::from_ne_bytes(n.to_ne_bytes())),
+            DbValue::Bool(b) => Ok(Self::from(*b)),
+            other @ (DbValue::Null | DbValue::Real(_) | DbValue::Text(_) | DbValue::Blob(_)) => {
+                bail!("expected integer for u64, got {other:?}")
+            }
+        }
+    }
+}
 
 impl ToDbValue for String {
     fn to_dbvalue(&self) -> DbValue {
@@ -122,7 +135,11 @@ impl FromDbValue for String {
     fn from_dbvalue(v: &DbValue) -> Result<Self> {
         match v {
             DbValue::Text(s) => Ok(s.clone()),
-            other => bail!("expected text, got {other:?}"),
+            other @ (DbValue::Null
+            | DbValue::Int(_)
+            | DbValue::Real(_)
+            | DbValue::Bool(_)
+            | DbValue::Blob(_)) => bail!("expected text, got {other:?}"),
         }
     }
 }
@@ -137,7 +154,9 @@ impl FromDbValue for bool {
         match v {
             DbValue::Bool(b) => Ok(*b),
             DbValue::Int(n) => Ok(*n != 0),
-            other => bail!("expected bool, got {other:?}"),
+            other @ (DbValue::Null | DbValue::Real(_) | DbValue::Text(_) | DbValue::Blob(_)) => {
+                bail!("expected bool, got {other:?}")
+            }
         }
     }
 }
@@ -151,8 +170,10 @@ impl FromDbValue for f64 {
     fn from_dbvalue(v: &DbValue) -> Result<Self> {
         match v {
             DbValue::Real(f) => Ok(*f),
-            DbValue::Int(n) => Ok(*n as f64),
-            other => bail!("expected real, got {other:?}"),
+            DbValue::Int(n) => Ok(*n as Self),
+            other @ (DbValue::Null | DbValue::Text(_) | DbValue::Bool(_) | DbValue::Blob(_)) => {
+                bail!("expected real, got {other:?}")
+            }
         }
     }
 }

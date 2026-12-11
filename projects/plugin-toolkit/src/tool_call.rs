@@ -13,7 +13,7 @@ pub fn call<T: DeserializeOwned>(tool: &str, args: Value) -> Result<T> {
 
 pub fn call_json(tool: &str, args: Value) -> Result<Value> {
     let req = ToolCall {
-        tool: tool.to_string(),
+        tool: tool.to_owned(),
         args,
     };
     let reply =

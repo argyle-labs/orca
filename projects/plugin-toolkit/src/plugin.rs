@@ -86,11 +86,11 @@ impl Plugin {
     pub fn named(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            version: "0".to_string(),
+            version: "0".to_owned(),
             prefixes: Vec::new(),
             defs: Vec::new(),
             dispatchers: Vec::new(),
-            schema_json: crate::backend_def::EMPTY_SCHEMAS.to_string(),
+            schema_json: crate::backend_def::EMPTY_SCHEMAS.to_owned(),
             api_surfaces: Vec::new(),
             tool_calls: Vec::new(),
         }
@@ -217,7 +217,7 @@ impl Plugin {
     /// [`UnitProvider`](crate::contract::unit::UnitProvider); the builder emits the
     /// prefix router + `dispatch_op` glue — no hand-written op strings.
     #[must_use]
-    pub fn unit<P: crate::contract::unit::UnitProvider + 'static>(mut self, provider: P) -> Self {
+    pub fn unit<P: contract::unit::UnitProvider + 'static>(mut self, provider: P) -> Self {
         let prefix = format!("unit.__backend.{}", provider.name());
         self.defs
             .push(crate::backend_def::unit_backend_def(&provider, &prefix));
@@ -226,9 +226,9 @@ impl Plugin {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
-                Some(crate::reactor::block_on(
-                    crate::contract::unit::dispatch_op(&provider, op, args),
-                ))
+                Some(crate::reactor::block_on(contract::unit::dispatch_op(
+                    &provider, op, args,
+                )))
             }));
         self
     }
@@ -268,7 +268,7 @@ impl Plugin {
     #[must_use]
     pub fn topology<C>(mut self, collector: C) -> Self
     where
-        C: crate::contract::topology::TopologyCollector + 'static,
+        C: contract::topology::TopologyCollector + 'static,
     {
         let prefix = format!("topology.__backend.{}", collector.name());
         self.defs.push(crate::backend_def::topology_backend_def(
@@ -280,9 +280,9 @@ impl Plugin {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
-                Some(crate::reactor::block_on(
-                    crate::contract::topology::dispatch_op(&collector, op, args),
-                ))
+                Some(crate::reactor::block_on(contract::topology::dispatch_op(
+                    &collector, op, args,
+                )))
             }));
         self
     }
@@ -315,12 +315,12 @@ impl Plugin {
         ]
         .into_iter()
         .filter(|(supported, _)| *supported)
-        .map(|(_, cap)| cap.to_string())
+        .map(|(_, cap)| cap.to_owned())
         .collect();
         self.defs.push(BackendDef {
-            domain: "container_runtime".to_string(),
-            name: kind.to_string(),
-            kind: kind.to_string(),
+            domain: "container_runtime".to_owned(),
+            name: kind.to_owned(),
+            kind: kind.to_owned(),
             invoke_prefix: prefix.clone(),
             capabilities,
             ..Default::default()
@@ -364,14 +364,14 @@ impl Plugin {
     /// subprocesses orca spawns (e.g. `DOCKER_HOST`). Implements the typed
     /// [`EnvProvider`](crate::contract::subprocess_env::EnvProvider).
     #[must_use]
-    pub fn subprocess_env<P: crate::contract::subprocess_env::EnvProvider + 'static>(
+    pub fn subprocess_env<P: contract::subprocess_env::EnvProvider + 'static>(
         mut self,
         provider: P,
     ) -> Self {
         let prefix = format!("subprocess_env.__backend.{}", provider.name());
         self.defs.push(BackendDef {
-            domain: "subprocess_env".to_string(),
-            name: provider.name().to_string(),
+            domain: "subprocess_env".to_owned(),
+            name: provider.name().to_owned(),
             invoke_prefix: prefix.clone(),
             ..Default::default()
         });
@@ -381,7 +381,7 @@ impl Plugin {
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
                 Some(crate::reactor::block_on(
-                    crate::contract::subprocess_env::dispatch_op(&provider, op, args),
+                    contract::subprocess_env::dispatch_op(&provider, op, args),
                 ))
             }));
         self
@@ -391,7 +391,7 @@ impl Plugin {
     /// (1Password, Vaultwarden, …). Implements the typed
     /// [`SecretsBackend`](crate::contract::secrets_backend::SecretsBackend).
     #[must_use]
-    pub fn secrets<P: crate::contract::secrets_backend::SecretsBackend + 'static>(
+    pub fn secrets<P: contract::secrets_backend::SecretsBackend + 'static>(
         mut self,
         provider: P,
     ) -> Self {
@@ -406,7 +406,7 @@ impl Plugin {
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
                 Some(crate::reactor::block_on(
-                    crate::contract::secrets_backend::dispatch_op(&provider, op, args),
+                    contract::secrets_backend::dispatch_op(&provider, op, args),
                 ))
             }));
         self
@@ -415,11 +415,11 @@ impl Plugin {
     /// Register a **ups** facet: this plugin reports/manages UPS power state.
     /// Implements the typed [`UpsProvider`](crate::contract::ups::UpsProvider).
     #[must_use]
-    pub fn ups<P: crate::contract::ups::UpsProvider + 'static>(mut self, provider: P) -> Self {
+    pub fn ups<P: contract::ups::UpsProvider + 'static>(mut self, provider: P) -> Self {
         let prefix = format!("ups.__backend.{}", provider.name());
         self.defs.push(BackendDef {
-            domain: "ups".to_string(),
-            name: provider.name().to_string(),
+            domain: "ups".to_owned(),
+            name: provider.name().to_owned(),
             invoke_prefix: prefix.clone(),
             ..Default::default()
         });
@@ -428,7 +428,7 @@ impl Plugin {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
-                Some(crate::reactor::block_on(crate::contract::ups::dispatch_op(
+                Some(crate::reactor::block_on(contract::ups::dispatch_op(
                     &provider, op, args,
                 )))
             }));
@@ -439,14 +439,14 @@ impl Plugin {
     /// template kind. Implements the typed
     /// [`TemplateKindProvider`](crate::contract::template_kind::TemplateKindProvider).
     #[must_use]
-    pub fn template_kind<P: crate::contract::template_kind::TemplateKindProvider + 'static>(
+    pub fn template_kind<P: contract::template_kind::TemplateKindProvider + 'static>(
         mut self,
         provider: P,
     ) -> Self {
         let prefix = format!("template_kind.__backend.{}", provider.name());
         self.defs.push(BackendDef {
-            domain: "template_kind".to_string(),
-            name: provider.name().to_string(),
+            domain: "template_kind".to_owned(),
+            name: provider.name().to_owned(),
             invoke_prefix: prefix.clone(),
             ..Default::default()
         });
@@ -456,21 +456,18 @@ impl Plugin {
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
                 Some(crate::reactor::block_on(
-                    crate::contract::template_kind::dispatch_op(&provider, op, args),
+                    contract::template_kind::dispatch_op(&provider, op, args),
                 ))
             }));
         self
     }
 
     #[must_use]
-    pub fn account<P: crate::contract::account::AccountProvider + 'static>(
-        mut self,
-        provider: P,
-    ) -> Self {
+    pub fn account<P: contract::account::AccountProvider + 'static>(mut self, provider: P) -> Self {
         let prefix = format!("account.__backend.{}", provider.name());
         self.defs.push(BackendDef {
-            domain: "account".to_string(),
-            name: provider.name().to_string(),
+            domain: "account".to_owned(),
+            name: provider.name().to_owned(),
             invoke_prefix: prefix.clone(),
             ..Default::default()
         });
@@ -479,9 +476,9 @@ impl Plugin {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
-                Some(crate::reactor::block_on(
-                    crate::contract::account::dispatch_op(&provider, op, args),
-                ))
+                Some(crate::reactor::block_on(contract::account::dispatch_op(
+                    &provider, op, args,
+                )))
             }));
         self
     }
@@ -489,10 +486,7 @@ impl Plugin {
     /// Register a **tunnel** facet: this plugin applies tunnel settings on the
     /// firewall side. Implements [`TunnelProvider`](crate::contract::tunnel::TunnelProvider).
     #[must_use]
-    pub fn tunnel<P: crate::contract::tunnel::TunnelProvider + 'static>(
-        mut self,
-        provider: P,
-    ) -> Self {
+    pub fn tunnel<P: contract::tunnel::TunnelProvider + 'static>(mut self, provider: P) -> Self {
         let def = crate::backend_def::tunnel_backend_def(provider.name());
         let prefix = def.invoke_prefix.clone();
         self.defs.push(def);
@@ -501,9 +495,9 @@ impl Plugin {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
-                Some(crate::reactor::block_on(
-                    crate::contract::tunnel::dispatch_op(&provider, op, args),
-                ))
+                Some(crate::reactor::block_on(contract::tunnel::dispatch_op(
+                    &provider, op, args,
+                )))
             }));
         self
     }
@@ -512,7 +506,7 @@ impl Plugin {
     /// settings. Implements
     /// [`VpnProvider`](crate::contract::vpn::VpnProvider).
     #[must_use]
-    pub fn vpn<P: crate::contract::vpn::VpnProvider + 'static>(mut self, provider: P) -> Self {
+    pub fn vpn<P: contract::vpn::VpnProvider + 'static>(mut self, provider: P) -> Self {
         let def = crate::backend_def::vpn_backend_def(provider.name());
         let prefix = def.invoke_prefix.clone();
         self.defs.push(def);
@@ -521,7 +515,7 @@ impl Plugin {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
-                Some(crate::reactor::block_on(crate::contract::vpn::dispatch_op(
+                Some(crate::reactor::block_on(contract::vpn::dispatch_op(
                     &provider, op, args,
                 )))
             }));
@@ -531,7 +525,7 @@ impl Plugin {
     /// Register a **security** scanner as `<plugin>/<scanner>`. Scanner names
     /// must be unique within the plugin; a duplicate panics at startup.
     #[must_use]
-    pub fn security<S: crate::contract::security::SecurityScanner + 'static>(
+    pub fn security<S: contract::security::SecurityScanner + 'static>(
         mut self,
         scanner: S,
     ) -> Self {
@@ -545,7 +539,7 @@ impl Plugin {
         );
         let prefix = format!("security.__backend.{name}");
         self.defs.push(BackendDef {
-            domain: "security".to_string(),
+            domain: "security".to_owned(),
             name,
             invoke_prefix: prefix.clone(),
             ..Default::default()
@@ -556,9 +550,9 @@ impl Plugin {
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))
                     .filter(|op| !op.contains('.'))?;
-                Some(crate::reactor::block_on(
-                    crate::contract::security::dispatch_op(&scanner, op, args),
-                ))
+                Some(crate::reactor::block_on(contract::security::dispatch_op(
+                    &scanner, op, args,
+                )))
             }));
         self
     }
@@ -567,14 +561,14 @@ impl Plugin {
     /// external subsystem. Implements the typed
     /// [`DiagnosticsProvider`](crate::contract::diagnostics::DiagnosticsProvider).
     #[must_use]
-    pub fn diagnostics<P: crate::contract::diagnostics::DiagnosticsProvider + 'static>(
+    pub fn diagnostics<P: contract::diagnostics::DiagnosticsProvider + 'static>(
         mut self,
         provider: P,
     ) -> Self {
         let prefix = format!("diagnostics.__backend.{}", provider.name());
         self.defs.push(BackendDef {
-            domain: "diagnostics".to_string(),
-            name: provider.name().to_string(),
+            domain: "diagnostics".to_owned(),
+            name: provider.name().to_owned(),
             invoke_prefix: prefix.clone(),
             ..Default::default()
         });
@@ -584,7 +578,7 @@ impl Plugin {
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
                 Some(crate::reactor::block_on(
-                    crate::contract::diagnostics::dispatch_op(&provider, op, args),
+                    contract::diagnostics::dispatch_op(&provider, op, args),
                 ))
             }));
         self
@@ -595,14 +589,11 @@ impl Plugin {
     /// exec/ssh). Implements the typed
     /// [`GuestExec`](crate::contract::guest_exec::GuestExec).
     #[must_use]
-    pub fn guest_exec<P: crate::contract::guest_exec::GuestExec + 'static>(
-        mut self,
-        provider: P,
-    ) -> Self {
+    pub fn guest_exec<P: contract::guest_exec::GuestExec + 'static>(mut self, provider: P) -> Self {
         let prefix = format!("guest_exec.__backend.{}", provider.name());
         self.defs.push(BackendDef {
-            domain: "guest_exec".to_string(),
-            name: provider.name().to_string(),
+            domain: "guest_exec".to_owned(),
+            name: provider.name().to_owned(),
             invoke_prefix: prefix.clone(),
             ..Default::default()
         });
@@ -611,9 +602,9 @@ impl Plugin {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
-                Some(crate::reactor::block_on(
-                    crate::contract::guest_exec::dispatch_op(&provider, op, args),
-                ))
+                Some(crate::reactor::block_on(contract::guest_exec::dispatch_op(
+                    &provider, op, args,
+                )))
             }));
         self
     }
@@ -623,14 +614,14 @@ impl Plugin {
     /// host serving a share owns permission introspection for it. Implements the
     /// typed [`PermissionsProvider`](crate::contract::permissions::PermissionsProvider).
     #[must_use]
-    pub fn permissions<P: crate::contract::permissions::PermissionsProvider + 'static>(
+    pub fn permissions<P: contract::permissions::PermissionsProvider + 'static>(
         mut self,
         provider: P,
     ) -> Self {
         let prefix = format!("permissions.__backend.{}", provider.name());
         self.defs.push(BackendDef {
-            domain: "permissions".to_string(),
-            name: provider.name().to_string(),
+            domain: "permissions".to_owned(),
+            name: provider.name().to_owned(),
             invoke_prefix: prefix.clone(),
             ..Default::default()
         });
@@ -640,7 +631,7 @@ impl Plugin {
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
                 Some(crate::reactor::block_on(
-                    crate::contract::permissions::dispatch_op(&provider, op, args),
+                    contract::permissions::dispatch_op(&provider, op, args),
                 ))
             }));
         self
@@ -650,7 +641,7 @@ impl Plugin {
     /// facts. Implements the typed
     /// [`HostFactsProvider`](crate::contract::host_facts::HostFactsProvider).
     #[must_use]
-    pub fn host_facts<P: crate::contract::host_facts::HostFactsProvider + 'static>(
+    pub fn host_facts<P: contract::host_facts::HostFactsProvider + 'static>(
         mut self,
         provider: P,
     ) -> Self {
@@ -664,9 +655,9 @@ impl Plugin {
                 let op = tool
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
-                Some(crate::reactor::block_on(
-                    crate::contract::host_facts::dispatch_op(&provider, op, args),
-                ))
+                Some(crate::reactor::block_on(contract::host_facts::dispatch_op(
+                    &provider, op, args,
+                )))
             }));
         self
     }
@@ -681,10 +672,10 @@ impl Plugin {
     pub fn notify<P: crate::notify::NotifyProvider + 'static>(mut self, provider: P) -> Self {
         for ep in provider.endpoints() {
             self.defs.push(BackendDef {
-                domain: "notifications".to_string(),
+                domain: "notifications".to_owned(),
                 name: ep.name.clone(),
                 endpoint: ep.base_url.clone(),
-                capabilities: vec!["emit".to_string()],
+                capabilities: vec!["emit".to_owned()],
                 invoke_prefix: format!("notify.__backend.{}", ep.name),
                 ..Default::default()
             });
@@ -713,7 +704,7 @@ impl Plugin {
     pub fn agents(mut self, registration: crate::abi::AgentRegistration) -> Self {
         let prefix = format!("agents.__backend.{}", registration.name);
         self.defs.push(BackendDef {
-            domain: "agents".to_string(),
+            domain: "agents".to_owned(),
             name: registration.name.clone(),
             invoke_prefix: prefix.clone(),
             ..Default::default()
@@ -760,7 +751,7 @@ impl Plugin {
 
     #[must_use]
     pub fn tool_calls(mut self, entries: &[&str]) -> Self {
-        self.tool_calls = entries.iter().map(|e| e.to_string()).collect();
+        self.tool_calls = entries.iter().map(ToString::to_string).collect();
         self
     }
 
@@ -768,7 +759,7 @@ impl Plugin {
     /// into the single [`PluginSpec::backend_dispatch`] (first match wins; a miss
     /// falls through to `#[orca_tool]` dispatch) and serializes all facet defs
     /// into one `backends_json`.
-    pub fn serve(self) -> crate::anyhow::Result<()> {
+    pub fn serve(self) -> anyhow::Result<()> {
         serve(self.into_spec())
     }
 
@@ -833,7 +824,7 @@ mod tests {
         fn endpoint(&self) -> String {
             "http://abs:13378".into()
         }
-        async fn url(&self) -> std::result::Result<MediaUrl, MediaError> {
+        async fn url(&self) -> Result<MediaUrl, MediaError> {
             Ok(MediaUrl {
                 primary: "http://abs:13378".into(),
                 alternates: vec![],
@@ -887,7 +878,7 @@ mod tests {
         async fn attempt_unwedge(
             &self,
             _container: &crate::containers::Container,
-        ) -> std::result::Result<(), crate::containers::AdapterError> {
+        ) -> Result<(), crate::containers::AdapterError> {
             Ok(())
         }
     }
@@ -901,40 +892,29 @@ mod tests {
         async fn list(
             &self,
             _f: &crate::containers::ListFilter,
-        ) -> std::result::Result<Vec<crate::containers::Container>, crate::containers::AdapterError>
-        {
+        ) -> Result<Vec<crate::containers::Container>, crate::containers::AdapterError> {
             Ok(Vec::new())
         }
         async fn inspect(
             &self,
             id: &str,
-        ) -> std::result::Result<crate::containers::Container, crate::containers::AdapterError>
-        {
+        ) -> Result<crate::containers::Container, crate::containers::AdapterError> {
             Err(crate::containers::AdapterError::NotFound(id.into()))
         }
-        async fn start(
-            &self,
-            _id: &str,
-        ) -> std::result::Result<(), crate::containers::AdapterError> {
+        async fn start(&self, _id: &str) -> Result<(), crate::containers::AdapterError> {
             Ok(())
         }
-        async fn stop(
-            &self,
-            _id: &str,
-        ) -> std::result::Result<(), crate::containers::AdapterError> {
+        async fn stop(&self, _id: &str) -> Result<(), crate::containers::AdapterError> {
             Ok(())
         }
-        async fn restart(
-            &self,
-            _id: &str,
-        ) -> std::result::Result<(), crate::containers::AdapterError> {
+        async fn restart(&self, _id: &str) -> Result<(), crate::containers::AdapterError> {
             Ok(())
         }
         async fn logs(
             &self,
             _id: &str,
             _t: crate::containers::LogTail,
-        ) -> std::result::Result<String, crate::containers::AdapterError> {
+        ) -> Result<String, crate::containers::AdapterError> {
             Ok(String::new())
         }
         fn supports_build_cache_prune(&self) -> bool {
@@ -1068,25 +1048,25 @@ mod tests {
             serde_json::json!(null),
         );
         let out = got.expect("facet matched").expect("op ok");
-        assert_eq!(out["primary"], "http://abs:13378");
+        assert_eq!(
+            out.pointer("/primary"),
+            Some(&serde_json::json!("http://abs:13378"))
+        );
         // An unrelated tool falls through (None → #[orca_tool] dispatch).
         assert!(dispatch("audiobookshelf.some_tool", serde_json::json!({})).is_none());
     }
 
     struct DemoScanner(&'static str);
-    impl crate::contract::security::SecurityScanner for DemoScanner {
+    impl contract::security::SecurityScanner for DemoScanner {
         fn name(&self) -> &str {
             self.0
         }
         fn scan(
             &self,
-            _request: crate::contract::security::ScanRequest,
-        ) -> crate::contract::BoxFuture<
-            '_,
-            crate::anyhow::Result<crate::contract::security::ScanReport>,
-        > {
+            _request: contract::security::ScanRequest,
+        ) -> contract::BoxFuture<'_, anyhow::Result<contract::security::ScanReport>> {
             Box::pin(async move {
-                Ok(crate::contract::security::ScanReport {
+                Ok(contract::security::ScanReport {
                     complete: true,
                     ..Default::default()
                 })
@@ -1112,14 +1092,14 @@ mod tests {
         )
         .expect("the img.x facet matched, not img")
         .expect("op ok");
-        assert_eq!(out["complete"], true);
+        assert_eq!(out.pointer("/complete"), Some(&serde_json::json!(true)));
         let out = dispatch(
             "security.__backend.sec/img.scan",
             serde_json::json!({ "unitId": crate::id::new() }),
         )
         .expect("facet matched")
         .expect("op ok");
-        assert_eq!(out["complete"], true);
+        assert_eq!(out.pointer("/complete"), Some(&serde_json::json!(true)));
         assert!(dispatch("security.__backend.other/img.scan", serde_json::json!({})).is_none());
         assert!(dispatch("security.__backend.sec/imgx.scan", serde_json::json!({})).is_none());
     }
@@ -1160,37 +1140,29 @@ mod tests {
     }
 
     struct DemoAccount;
-    impl crate::contract::account::AccountProvider for DemoAccount {
+    impl contract::account::AccountProvider for DemoAccount {
         fn name(&self) -> &str {
             "prowlarr"
         }
-        fn decl(
-            &self,
-        ) -> crate::contract::BoxFuture<
-            '_,
-            crate::anyhow::Result<crate::contract::account::AccountDecl>,
-        > {
+        fn decl(&self) -> contract::BoxFuture<'_, anyhow::Result<contract::account::AccountDecl>> {
             Box::pin(async {
-                Ok(crate::contract::account::AccountDecl {
+                Ok(contract::account::AccountDecl {
                     unit_kinds: vec!["prowlarr".into()],
-                    account_kinds: vec![crate::contract::account::AccountKind::ApiKey],
+                    account_kinds: vec![contract::account::AccountKind::ApiKey],
                     capabilities: vec![],
                 })
             })
         }
         fn set_secret(
             &self,
-            req: crate::contract::account::SetSecretRequest,
-        ) -> crate::contract::BoxFuture<
-            '_,
-            crate::anyhow::Result<crate::contract::account::AccountOutcome>,
-        > {
+            req: contract::account::SetSecretRequest,
+        ) -> contract::BoxFuture<'_, anyhow::Result<contract::account::AccountOutcome>> {
             Box::pin(async move {
                 let v = req.secret.as_ref().unwrap().expose_secret().clone();
                 if req.account.account == "boom" {
                     crate::anyhow::bail!("rejected {v}");
                 }
-                Ok(crate::contract::account::AccountOutcome {
+                Ok(contract::account::AccountOutcome {
                     executed: true,
                     detail: serde_json::json!({"msg": format!("set to {v}")}),
                     ..Default::default()
@@ -1211,7 +1183,7 @@ mod tests {
         )
         .expect("facet matched")
         .expect("op ok");
-        assert_eq!(out["executed"], true);
+        assert_eq!(out.pointer("/executed"), Some(&serde_json::json!(true)));
         assert!(!out.to_string().contains(VALUE), "{out}");
         let err = dispatch(
             "account.__backend.prowlarr.set_secret",
@@ -1233,23 +1205,24 @@ mod tests {
         let out = dispatch("account.__backend.prowlarr.decl", serde_json::json!({}))
             .expect("facet matched")
             .expect("op ok");
-        assert_eq!(out["account_kinds"][0], "api_key");
+        assert_eq!(
+            out.pointer("/account_kinds/0"),
+            Some(&serde_json::json!("api_key"))
+        );
         assert!(dispatch("account.__backend.prowlarrx.decl", serde_json::json!({})).is_none());
     }
 
     struct DemoTemplateKind;
-    impl crate::contract::template_kind::TemplateKindProvider for DemoTemplateKind {
+    impl contract::template_kind::TemplateKindProvider for DemoTemplateKind {
         fn name(&self) -> &str {
             "compose"
         }
         fn decl(
             &self,
-        ) -> crate::contract::BoxFuture<
-            '_,
-            crate::anyhow::Result<crate::contract::template_kind::TemplateKindDecl>,
-        > {
+        ) -> contract::BoxFuture<'_, anyhow::Result<contract::template_kind::TemplateKindDecl>>
+        {
             Box::pin(async {
-                Ok(crate::contract::template_kind::TemplateKindDecl {
+                Ok(contract::template_kind::TemplateKindDecl {
                     kind: "compose".into(),
                     layers: vec![],
                     params_schema: None,
@@ -1260,38 +1233,30 @@ mod tests {
         }
         fn render(
             &self,
-            _req: crate::contract::template_kind::RenderRequest,
-        ) -> crate::contract::BoxFuture<
-            '_,
-            crate::anyhow::Result<crate::contract::template_kind::RenderedPayload>,
-        > {
+            _req: contract::template_kind::RenderRequest,
+        ) -> contract::BoxFuture<'_, anyhow::Result<contract::template_kind::RenderedPayload>>
+        {
             Box::pin(async { crate::anyhow::bail!("unused") })
         }
         fn apply(
             &self,
-            _req: crate::contract::template_kind::ApplyRequest,
-        ) -> crate::contract::BoxFuture<
-            '_,
-            crate::anyhow::Result<crate::contract::template_kind::ApplyOutcome>,
-        > {
+            _req: contract::template_kind::ApplyRequest,
+        ) -> contract::BoxFuture<'_, anyhow::Result<contract::template_kind::ApplyOutcome>>
+        {
             Box::pin(async { crate::anyhow::bail!("unused") })
         }
         fn status(
             &self,
-            _req: crate::contract::template_kind::StatusRequest,
-        ) -> crate::contract::BoxFuture<
-            '_,
-            crate::anyhow::Result<crate::contract::template_kind::StatusOutcome>,
-        > {
+            _req: contract::template_kind::StatusRequest,
+        ) -> contract::BoxFuture<'_, anyhow::Result<contract::template_kind::StatusOutcome>>
+        {
             Box::pin(async { crate::anyhow::bail!("unused") })
         }
         fn destroy(
             &self,
-            _req: crate::contract::template_kind::DestroyRequest,
-        ) -> crate::contract::BoxFuture<
-            '_,
-            crate::anyhow::Result<crate::contract::template_kind::ApplyOutcome>,
-        > {
+            _req: contract::template_kind::DestroyRequest,
+        ) -> contract::BoxFuture<'_, anyhow::Result<contract::template_kind::ApplyOutcome>>
+        {
             Box::pin(async { crate::anyhow::bail!("unused") })
         }
     }
@@ -1312,7 +1277,7 @@ mod tests {
         )
         .expect("facet matched")
         .expect("op ok");
-        assert_eq!(out["kind"], "compose");
+        assert_eq!(out.pointer("/kind"), Some(&serde_json::json!("compose")));
         assert!(
             dispatch(
                 "template_kind.__backend.composex.decl",

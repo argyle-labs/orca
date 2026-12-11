@@ -46,10 +46,17 @@ mod tests {
         );
         let oe = e.downcast_ref::<contract::OrcaError>().unwrap();
         assert_eq!(oe.code.as_deref(), Some("x.off"));
-        let Some(Remediation::Manual(m)) = oe.remediation.as_deref() else {
-            panic!("expected manual steps")
-        };
-        assert_eq!(m.steps[0].command.as_deref(), Some("x enable"));
-        assert_eq!(m.steps[0].verify.as_deref(), Some("x status"));
+        let first_step = oe.remediation.as_deref().and_then(|r| match r {
+            Remediation::Manual(m) => m.steps.first(),
+            Remediation::Automatic { .. } => None,
+        });
+        assert_eq!(
+            first_step.and_then(|s| s.command.as_deref()),
+            Some("x enable")
+        );
+        assert_eq!(
+            first_step.and_then(|s| s.verify.as_deref()),
+            Some("x status")
+        );
     }
 }

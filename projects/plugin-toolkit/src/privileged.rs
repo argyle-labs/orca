@@ -188,10 +188,10 @@ impl PrivilegedOps {
         F: Fn(T) -> Fut + 'static,
         Fut: Future<Output = Result<String>> + 'static,
     {
-        let name_owned = name.to_string();
+        let name_owned = name.to_owned();
         let handler = std::rc::Rc::new(handler);
         self.ops.insert(
-            name.to_string(),
+            name.to_owned(),
             Box::new(move |payload: Value| {
                 let handler = std::rc::Rc::clone(&handler);
                 let name = name_owned.clone();
@@ -242,7 +242,7 @@ impl PrivilegedOps {
             },
         };
         let line = serde_json::to_string(&reply)
-            .unwrap_or_else(|_| r#"{"ok":false,"error":"could not encode the reply"}"#.to_string());
+            .unwrap_or_else(|_| r#"{"ok":false,"error":"could not encode the reply"}"#.to_owned());
         println!("{line}");
         std::process::exit(if reply.ok { 0 } else { 1 });
     }
@@ -260,7 +260,7 @@ mod tests {
 
     fn ops() -> PrivilegedOps {
         PrivilegedOps::new()
-            .op("ping", |(): ()| async { Ok("pong".to_string()) })
+            .op("ping", |(): ()| async { Ok("pong".to_owned()) })
             .op("set_autostart", |p: Autostart| async move {
                 anyhow::ensure!(!p.name.contains('/'), "bad name");
                 Ok(format!("{}={}", p.name, p.on))

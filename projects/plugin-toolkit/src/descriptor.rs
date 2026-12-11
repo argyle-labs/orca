@@ -110,10 +110,10 @@ impl DescriptorTable {
     pub fn defs_value(&self) -> &Value {
         self.defs_cache.get_or_init(|| {
             if self.defs.trim().is_empty() {
-                Value::Object(Default::default())
+                Value::Object(serde_json::Map::new())
             } else {
                 serde_json::from_str(self.defs)
-                    .unwrap_or_else(|_| Value::Object(Default::default()))
+                    .unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
             }
         })
     }
@@ -143,7 +143,7 @@ impl DescriptorTable {
                 })
             })
             .collect();
-        serde_json::to_string(&tools).unwrap_or_else(|_| "[]".to_string())
+        serde_json::to_string(&tools).unwrap_or_else(|_| "[]".to_owned())
     }
 
     /// Inline `#/$defs` so MCP clients that don't resolve external `$ref` still
@@ -230,7 +230,7 @@ pub fn execute(
     let target = resolver.resolve(endpoint)?;
 
     // 3. Path template substitution + query + body assembly.
-    let mut path = desc.path_template.to_string();
+    let mut path = desc.path_template.to_owned();
     let mut query: Vec<(String, String)> = Vec::new();
     let mut body = serde_json::Map::new();
     for p in desc.params {
@@ -246,7 +246,7 @@ pub fn execute(
             }
             ParamLoc::Query => ::utils::json_wire::push_query(&mut query, p.name, v),
             ParamLoc::Body => {
-                body.insert(p.name.to_string(), v.clone());
+                body.insert(p.name.to_owned(), v.clone());
             }
             ParamLoc::Header => {}
         }
@@ -264,7 +264,7 @@ pub fn execute(
         if p.loc == ParamLoc::Header
             && let Some(v) = obj.get(p.name).filter(|v| !v.is_null())
         {
-            headers.push((p.name.to_string(), ::utils::json_wire::wire_string(v)));
+            headers.push((p.name.to_owned(), ::utils::json_wire::wire_string(v)));
         }
     }
     let body_bytes = if body.is_empty() {
@@ -357,12 +357,24 @@ mod tests {
         ];
         let table = DescriptorTable::new(&DESCRIPTORS, "");
         let tools: Value = serde_json::from_str(&table.manifest_json()).unwrap();
-        assert_eq!(tools[0]["role"], "admin");
-        assert_eq!(tools[0]["data_mutation"], true);
-        assert_eq!(tools[0]["local_only"], true);
-        assert_eq!(tools[1]["role"], "read");
-        assert_eq!(tools[1]["data_mutation"], false);
-        assert_eq!(tools[1]["local_only"], false);
+        assert_eq!(tools.pointer("/0/role"), Some(&serde_json::json!("admin")));
+        assert_eq!(
+            tools.pointer("/0/data_mutation"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            tools.pointer("/0/local_only"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(tools.pointer("/1/role"), Some(&serde_json::json!("read")));
+        assert_eq!(
+            tools.pointer("/1/data_mutation"),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(
+            tools.pointer("/1/local_only"),
+            Some(&serde_json::json!(false))
+        );
     }
 
     #[test]
@@ -386,10 +398,15 @@ mod tests {
         static TABLE: DescriptorTable = DescriptorTable::new(DS, "{}");
         let manifest: Vec<Value> = serde_json::from_str(&TABLE.manifest_json()).unwrap();
         assert_eq!(manifest.len(), 1);
-        assert_eq!(manifest[0]["name"], "demo.get_thing");
         assert_eq!(
-            manifest[0]["input_schema"]["properties"]["id"]["type"],
-            "string"
+            manifest.first().and_then(|v| v.pointer("/name")),
+            Some(&serde_json::json!("demo.get_thing"))
+        );
+        assert_eq!(
+            manifest
+                .first()
+                .and_then(|v| v.pointer("/input_schema/properties/id/type")),
+            Some(&serde_json::json!("string"))
         );
     }
 
@@ -416,10 +433,10 @@ mod tests {
     #[test]
     fn defs_value_blank_and_malformed_yield_empty_object() {
         static BLANK: DescriptorTable = DescriptorTable::new(DS_FIND, "   ");
-        assert_eq!(BLANK.defs_value(), &json!({}));
         static BAD: DescriptorTable = DescriptorTable::new(DS_FIND, "{not json");
-        assert_eq!(BAD.defs_value(), &json!({}));
         static GOOD: DescriptorTable = DescriptorTable::new(DS_FIND, r#"{"A":{"type":"string"}}"#);
+        assert_eq!(BLANK.defs_value(), &json!({}));
+        assert_eq!(BAD.defs_value(), &json!({}));
         assert_eq!(GOOD.defs_value(), &json!({ "A": { "type": "string" } }));
     }
 
@@ -427,14 +444,20 @@ mod tests {
     fn parse_schema_or_open_embeds_defs_on_ref() {
         let defs = json!({ "Node": { "type": "object" } });
         let with_ref = parse_schema_or_open(r##"{"$ref":"#/components/schemas/Node"}"##, &defs);
-        assert_eq!(with_ref["$defs"]["Node"]["type"], "object");
+        assert_eq!(
+            with_ref.pointer("/$defs/Node/type"),
+            Some(&serde_json::json!("object"))
+        );
         // No $ref ⇒ no $defs injected.
         let no_ref = parse_schema_or_open(r#"{"type":"string"}"#, &defs);
         assert!(no_ref.get("$defs").is_none());
         // Malformed ⇒ open object fallback.
         let bad = parse_schema_or_open("{oops", &defs);
-        assert_eq!(bad["type"], "object");
-        assert_eq!(bad["additionalProperties"], true);
+        assert_eq!(bad.pointer("/type"), Some(&serde_json::json!("object")));
+        assert_eq!(
+            bad.pointer("/additionalProperties"),
+            Some(&serde_json::json!(true))
+        );
     }
 
     #[test]
@@ -456,7 +479,11 @@ mod tests {
             r#"{"Node":{"type":"object","properties":{"id":{"type":"string"}}}}"#,
         );
         let m: Vec<Value> = serde_json::from_str(&T.manifest_json()).unwrap();
-        assert_eq!(m[0]["input_schema"]["$defs"]["Node"]["type"], "object");
+        assert_eq!(
+            m.first()
+                .and_then(|v| v.pointer("/input_schema/$defs/Node/type")),
+            Some(&serde_json::json!("object"))
+        );
     }
 
     // ── execute() error-path coverage ────────────────────────────────────────
@@ -465,7 +492,7 @@ mod tests {
     impl EndpointResolver for OkResolver {
         fn resolve(&self, _endpoint: &str) -> Result<ResolvedEndpoint> {
             Ok(ResolvedEndpoint {
-                base_url: "https://host/api".to_string(),
+                base_url: "https://host/api".to_owned(),
                 headers: vec![],
                 insecure: false,
             })

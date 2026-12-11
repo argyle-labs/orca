@@ -33,14 +33,17 @@ pub struct HttpTransportError {
 }
 
 impl HttpTransportError {
+    #[must_use]
     pub fn is_timeout(&self) -> bool {
         self.kind == plugin_proto::HTTP_TIMEOUT
     }
 
+    #[must_use]
     pub fn is_connect(&self) -> bool {
         self.kind == plugin_proto::HTTP_CONNECT
     }
 
+    #[must_use]
     pub fn is_pin_mismatch(&self) -> bool {
         self.kind == plugin_proto::HTTP_PIN_MISMATCH
     }
@@ -154,7 +157,7 @@ pub fn http_request(req: &HttpRequest) -> Result<HttpResponse> {
     let route = CAP_SINK.with(|c| {
         c.borrow_mut()
             .as_mut()
-            .map(|sink| sink("http.request", &wire).map_err(http_error))
+            .map(|sink| sink("http.request", &wire).map_err(|e| http_error(&e)))
     });
     match route {
         Some(reply_json) => Ok(serde_json::from_str(&reply_json?)?),
@@ -164,13 +167,13 @@ pub fn http_request(req: &HttpRequest) -> Result<HttpResponse> {
     }
 }
 
-fn http_error(e: String) -> anyhow::Error {
+fn http_error(e: &str) -> anyhow::Error {
     let kinded = e
         .strip_prefix(ERROR_KIND_MARKER)
         .and_then(|rest| rest.split_once(ERROR_KIND_MARKER));
     match kinded {
         Some((kind, message)) => HttpTransportError {
-            kind: kind.to_string(),
+            kind: kind.to_owned(),
             message: format!("capability http.request: {message}"),
         }
         .into(),
@@ -199,7 +202,7 @@ mod tests {
 
     #[test]
     fn sink_error_maps_to_anyhow() {
-        let r = with_cap_sink(Box::new(|_: &str, _: &str| Err("boom".to_string())), || {
+        let r = with_cap_sink(Box::new(|_: &str, _: &str| Err("boom".to_owned())), || {
             cap_route("db.op", "{}")
         });
         let err = r.unwrap().unwrap_err().to_string();
@@ -228,7 +231,7 @@ mod tests {
             Box::new(|cap: &str, json: &str| {
                 assert_eq!(cap, "http.request");
                 assert!(json.contains(r#""body":"aGk=""#), "{json}");
-                Ok(r#"{"status":200,"headers":[],"body":"aGk="}"#.to_string())
+                Ok(r#"{"status":200,"headers":[],"body":"aGk="}"#.to_owned())
             }),
             || http_request(&post(b"hi")),
         );
@@ -300,7 +303,7 @@ mod tests {
     #[test]
     fn unkinded_http_failure_stays_untyped() {
         let req = post(b"");
-        let err = with_cap_sink(Box::new(|_: &str, _: &str| Err("boom".to_string())), || {
+        let err = with_cap_sink(Box::new(|_: &str, _: &str| Err("boom".to_owned())), || {
             http_request(&req)
         })
         .unwrap_err();
