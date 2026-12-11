@@ -82,14 +82,14 @@ prepush_freshness_guard() {
     if [ "$rref" = "refs/heads/$base" ]; then continue; fi
     if git merge-base --is-ancestor "$base_sha" "$sha"; then continue; fi
     behind="$(git rev-list --count "$sha..$base_sha" 2>/dev/null || echo '?')"
-    echo "pre-push BLOCKED: branch '${rref#refs/heads/}' ($(git rev-parse --short "$sha")) is $behind commit(s) behind $remote/$base." >&2
+    echo "pre-push BLOCKED: branch '${rref#refs/heads/}' ($(git rev-parse --short "$sha")) is $behind commit(s) behind the remote's $base." >&2
     stale=1
   done <<PUSHED
 $pushed
 PUSHED
   if [ "$stale" = 1 ]; then
     echo "  A PR from a stale branch is out-of-date-with-base. Rebase before pushing:" >&2
-    echo "     git fetch $remote $base && git rebase FETCH_HEAD" >&2
+    echo "     git fetch <remote> $base && git rebase FETCH_HEAD" >&2
     echo "  (override once with: ORCA_PREPUSH_SKIP_FRESH=1 git push …)" >&2
     exit 1
   fi
