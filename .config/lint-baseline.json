@@ -915,7 +915,7 @@
       "projects/containers/src/lib.rs#be6bd0890f51b230": 1
     },
     "clippy::float_cmp": {
-      "/Users/scottkey/.rustup/toolchains/1.95.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/macros/mod.rs#ec3f6663aeab6d47": 1
+      "projects/containers/src/wedge.rs#b80609fb9f8fe205": 1
     },
     "clippy::format_push_string": {
       "projects/containers/src/reconciler.rs#1da84d85e3a411f7": 1
@@ -5703,7 +5703,15 @@
       "projects/media/src/seam.rs#cc84a2c4355e1255": 2
     },
     "clippy::float_cmp": {
-      "/Users/scottkey/.rustup/toolchains/1.95.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/macros/mod.rs#ec3f6663aeab6d47": 1
+      "projects/media/src/filename.rs#034b20d4c4256107": 1,
+      "projects/media/src/filename.rs#0c6119fa3e99a3c5": 1,
+      "projects/media/src/filename.rs#638a590ed462c0f2": 1,
+      "projects/media/src/filename.rs#9aaea0e47a3523b8": 1,
+      "projects/media/src/filename.rs#a587ff02a1cc5f24": 1,
+      "projects/media/src/filename.rs#b03cb7c63eb31ae4": 1,
+      "projects/media/src/filename.rs#e6e95eb208e6a4c5": 1,
+      "projects/media/src/filename.rs#f9552acc7ccda103": 1,
+      "projects/media/src/filename.rs#fe5b23daec0773d4": 1
     },
     "clippy::fn_params_excessive_bools": {
       "projects/media/src/series_add.rs#40adfc1d6b7e13ed": 1
@@ -8085,7 +8093,9 @@
       "projects/plugin-toolkit/tests/default_tool_prefix.rs#c03f8dff718313c4": 1
     },
     "clippy::float_cmp": {
-      "/Users/scottkey/.rustup/toolchains/1.95.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/macros/mod.rs#ec3f6663aeab6d47": 1
+      "projects/plugin-toolkit/src/serde_ext.rs#11a9e63d11419b17": 1,
+      "projects/plugin-toolkit/src/serde_ext.rs#673a2b42efb68615": 1,
+      "projects/plugin-toolkit/src/serde_ext.rs#aa024b4cc1eeff05": 1
     },
     "clippy::future_not_send": {
       "projects/plugin-toolkit/src/privileged.rs#47589d49251875dd": 1,
@@ -11868,7 +11878,7 @@
       "projects/system/src/system_info.rs#349b353bda8d7174": 1
     },
     "clippy::float_cmp": {
-      "/Users/scottkey/.rustup/toolchains/1.95.0-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/macros/mod.rs#ec3f6663aeab6d47": 1
+      "projects/system/src/retention_tools.rs#c7021da2a88e5732": 1
     },
     "clippy::fn_params_excessive_bools": {
       "projects/system/src/mesh/cert_rotation.rs#ecec75c1372a1062": 1,

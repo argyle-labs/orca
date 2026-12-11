@@ -154,6 +154,11 @@ impl Workspace {
         self.dirs.get_key_value(name).map(|(k, _)| k.as_str())
     }
 
+    pub(crate) fn contains(&self, file: &str) -> bool {
+        let path = Path::new(file);
+        path.is_relative() || path.starts_with(&self.root)
+    }
+
     pub(crate) fn relative(&self, file: &str) -> String {
         Path::new(file)
             .strip_prefix(&self.root)

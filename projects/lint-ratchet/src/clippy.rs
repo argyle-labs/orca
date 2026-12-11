@@ -41,6 +41,12 @@ struct Span {
     is_primary: bool,
     #[serde(default)]
     text: Vec<SpanLine>,
+    expansion: Option<Box<Expansion>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Expansion {
+    span: Span,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,6 +215,7 @@ fn collect(line: &str, workspace: &Workspace, selection: &Selection, run: &mut R
     let Some(code) = &diagnostic.code else {
         return;
     };
+    let primary = primary.map(|span| local_span(span, workspace));
     let file = primary
         .map(|s| workspace.relative(&s.file_name))
         .unwrap_or_default();
@@ -225,6 +232,15 @@ fn collect(line: &str, workspace: &Workspace, selection: &Selection, run: &mut R
         column: primary.map_or(0, |s| s.column_start),
         message: diagnostic.message.clone(),
     });
+}
+
+fn local_span<'a>(mut span: &'a Span, workspace: &Workspace) -> &'a Span {
+    while !workspace.contains(&span.file_name)
+        && let Some(expansion) = &span.expansion
+    {
+        span = &expansion.span;
+    }
+    span
 }
 
 fn named_package<'a>(message: &str, workspace: &'a Workspace) -> Option<&'a str> {
@@ -379,6 +395,25 @@ mod tests {
                 "multiple versions for dependency `x`"
             ))
         );
+    }
+
+    #[test]
+    fn spans_inside_toolchain_macros_resolve_to_the_workspace_call_site() {
+        let line = serde_json::json!({
+            "reason": "compiler-message",
+            "package_id": "app 0.1.0 (path+file:///ws/app)",
+            "message": {"level": "warning", "message": "panic", "code": {"code": "clippy::panic"}, "rendered": null,
+                "spans": [{"file_name": "/toolchain/core/src/macros/mod.rs", "line_start": 9, "column_start": 1, "is_primary": true, "text": [],
+                    "expansion": {"span": {"file_name": "app/src/lib.rs", "line_start": 4, "column_start": 5, "is_primary": false,
+                        "text": [{"text": "    assert!(ok);", "highlight_start": 5, "highlight_end": 16}]}}}]}
+        })
+        .to_string();
+        let site = collect_all(&[line])
+            .sites
+            .into_iter()
+            .next()
+            .map(|s| s.fingerprint);
+        assert_eq!(site, Some(fingerprint("app/src/lib.rs", "assert!(ok)")));
     }
 
     #[test]
