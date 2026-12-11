@@ -19,7 +19,7 @@ const WORKSPACE_WIDE_FILES: &[&str] = &[
 
 const WORKSPACE_WIDE_DIRS: &[&str] = &[".cargo/", ".config/"];
 
-const INCLUDE_MACROS: &[&str] = &["include_str!(", "include_bytes!(", "include!("];
+const INCLUDE_MACROS: &[&str] = &["include_str", "include_bytes", "include"];
 
 #[derive(Debug, Deserialize)]
 struct CargoMetadata {
@@ -358,7 +358,13 @@ fn includes_outside(dir: &Path) -> Result<BTreeSet<PathBuf>, RatchetError> {
 fn included_paths(source: &str) -> Vec<String> {
     INCLUDE_MACROS
         .iter()
-        .flat_map(|mac| source.split(mac).skip(1))
+        .flat_map(|mac| {
+            source
+                .split(&format!("{mac}!("))
+                .skip(1)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
         .filter_map(|after| {
             let literal = after.trim_start().strip_prefix('"')?;
             literal.split_once('"').map(|(path, _)| path.to_owned())
