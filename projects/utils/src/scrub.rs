@@ -60,6 +60,12 @@ const SENSITIVE: &[(&str, Scope)] = &[
     ("pin", Scope::Whole),
     ("otp", Scope::Whole),
     ("cookie", Scope::Whole),
+    ("cookies", Scope::Whole),
+    ("dsn", Scope::Word),
+    ("connstr", Scope::Word),
+    ("connectionstring", Scope::Fragment),
+    ("databaseurl", Scope::Fragment),
+    ("privkey", Scope::Fragment),
     ("signature", Scope::Whole),
     ("salt", Scope::Whole),
     ("seed", Scope::Whole),
@@ -159,9 +165,40 @@ pub fn redact_json_in_place(value: &mut serde_json::Value) {
                 redact_json_in_place(v);
             }
         }
+        serde_json::Value::String(s) => redact_json_string(s),
         _ => {}
     }
 }
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "a string field may carry free-form JSON of any shape"
+)]
+fn redact_json_string(s: &mut String) {
+    if is_secret_value(s) {
+        REDACTED.clone_into(s);
+        return;
+    }
+    if let Ok(mut inner @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) =
+        serde_json::from_str::<serde_json::Value>(s)
+    {
+        redact_json_in_place(&mut inner);
+        *s = inner.to_string();
+    } else {
+        redact_free_text(s);
+    }
+}
+
+#[cfg(feature = "scrub_text")]
+fn redact_free_text(s: &mut String) {
+    let redacted = redact_text(s);
+    if redacted != *s {
+        *s = redacted;
+    }
+}
+
+#[cfg(not(feature = "scrub_text"))]
+const fn redact_free_text(_s: &mut String) {}
 
 /// Owned form of [`redact_json_in_place`].
 #[allow(clippy::disallowed_types)]
@@ -673,6 +710,40 @@ pub use text::{redact_text, scrub_line};
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn redact_json_redacts_credential_urls() {
+        assert_eq!(
+            redact_json(json!({"url": "postgres://app:hunter2@db/app"})),
+            json!({"url": REDACTED})
+        );
+        assert_eq!(
+            redact_json(json!({"webhook": "https://hooks.slack.com/services/T/B/X"})),
+            json!({"webhook": REDACTED})
+        );
+    }
+
+    #[test]
+    fn redact_json_inspects_embedded_json() {
+        let out = redact_json(json!({"env": "{\"API_TOKEN\":\"x\"}"}));
+        assert_eq!(out["env"], json!({"API_TOKEN": REDACTED}).to_string());
+    }
+
+    #[test]
+    fn connection_and_key_names_are_sensitive() {
+        for k in [
+            "dsn",
+            "connection_string",
+            "connstr",
+            "database_url",
+            "DATABASE_URL",
+            "privkey",
+            "priv_key",
+            "cookies",
+        ] {
+            assert!(is_sensitive_key(k), "{k}");
+        }
+    }
 
     #[test]
     fn redact_values_contained_secret_leaves_no_suffix() {
