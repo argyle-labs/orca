@@ -408,7 +408,7 @@ pub(crate) fn baseline_at(
         return Ok(LintCounts::new());
     }
     let text = run(command("git").args(["show", &object]).current_dir(&top))?;
-    lint_counts_of_json(&text, &object)
+    lint_counts_of_json(&text, &object, std::env::consts::OS)
 }
 
 fn read(path: &Path) -> Result<String, RatchetError> {

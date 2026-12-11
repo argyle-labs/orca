@@ -9,9 +9,20 @@ use crate::scope::Selection;
 
 pub(crate) type Tally = BTreeMap<String, BTreeMap<String, BTreeMap<String, u64>>>;
 pub(crate) type LintCounts = BTreeMap<String, BTreeMap<String, u64>>;
+type Platforms = BTreeMap<String, Tally>;
 
 #[derive(Debug, Default)]
-pub(crate) struct Baseline(Tally);
+pub(crate) struct Baseline {
+    os: String,
+    platforms: Platforms,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Layout<T> {
+    Flat(T),
+    PerOs(BTreeMap<String, T>),
+}
 
 #[derive(Debug)]
 pub(crate) struct Change {
@@ -49,32 +60,46 @@ impl Verdict {
 }
 
 impl Baseline {
-    pub(crate) fn read(path: &Path) -> Result<Self, RatchetError> {
+    pub(crate) fn read(path: &Path, os: &str) -> Result<Self, RatchetError> {
         if !path.exists() {
-            return Ok(Self::default());
+            return Ok(Self {
+                os: os.to_owned(),
+                platforms: Platforms::new(),
+            });
         }
         let text = std::fs::read_to_string(path).map_err(|source| RatchetError::Read {
             path: path.to_path_buf(),
             source,
         })?;
-        Self::parse(&text, &path.display().to_string())
+        Self::parse(&text, &path.display().to_string(), os)
     }
 
-    fn parse(text: &str, what: &str) -> Result<Self, RatchetError> {
-        serde_json::from_str(text)
-            .map(Self)
-            .map_err(|source| RatchetError::Parse {
-                what: what.to_owned(),
-                source,
-            })
+    fn parse(text: &str, what: &str, os: &str) -> Result<Self, RatchetError> {
+        let layout = serde_json::from_str(text).map_err(|source| RatchetError::Parse {
+            what: what.to_owned(),
+            source,
+        })?;
+        let platforms = match layout {
+            Layout::Flat(tally) => Platforms::from([(os.to_owned(), tally)]),
+            Layout::PerOs(platforms) => platforms,
+        };
+        Ok(Self {
+            os: os.to_owned(),
+            platforms,
+        })
+    }
+
+    fn current(&self) -> Option<&Tally> {
+        self.platforms.get(&self.os)
     }
 
     pub(crate) fn write(&self, path: &Path) -> Result<(), RatchetError> {
-        let mut text =
-            serde_json::to_string_pretty(&self.0).map_err(|source| RatchetError::Parse {
+        let mut text = serde_json::to_string_pretty(&self.platforms).map_err(|source| {
+            RatchetError::Parse {
                 what: path.display().to_string(),
                 source,
-            })?;
+            }
+        })?;
         text.push('\n');
         std::fs::write(path, text).map_err(|source| RatchetError::Write {
             path: path.to_path_buf(),
@@ -83,7 +108,7 @@ impl Baseline {
     }
 
     pub(crate) fn lint_counts(&self) -> LintCounts {
-        lint_counts(&self.0)
+        self.current().map(lint_counts).unwrap_or_default()
     }
 
     pub(crate) fn updated(
@@ -96,8 +121,9 @@ impl Baseline {
         if !rises.is_empty() && !allow_raise {
             return (None, rises);
         }
-        self.0.retain(|krate, _| !selection.includes(krate));
-        self.0.extend(counts.0.clone());
+        let tally = self.platforms.entry(self.os.clone()).or_default();
+        tally.retain(|krate, _| !selection.includes(krate));
+        tally.extend(counts.0.clone());
         (Some(self), rises)
     }
 
@@ -130,8 +156,8 @@ impl Baseline {
             .flat_map(|(krate, lints)| lints.iter().map(move |(lint, sites)| (krate, lint, sites)))
             .flat_map(|(krate, lint, sites)| {
                 let known = self
-                    .0
-                    .get(krate)
+                    .current()
+                    .and_then(|t| t.get(krate))
                     .and_then(|l| l.get(lint))
                     .unwrap_or(&empty);
                 sites
@@ -162,13 +188,19 @@ pub(crate) fn rises(before: &LintCounts, after: &LintCounts) -> Vec<Change> {
     rises
 }
 
-pub(crate) fn lint_counts_of_json(text: &str, what: &str) -> Result<LintCounts, RatchetError> {
+pub(crate) fn lint_counts_of_json(
+    text: &str,
+    what: &str,
+    os: &str,
+) -> Result<LintCounts, RatchetError> {
     let parse = |source| RatchetError::Parse {
         what: what.to_owned(),
         source,
     };
-    let raw: BTreeMap<String, BTreeMap<String, Recorded>> =
-        serde_json::from_str(text).map_err(parse)?;
+    let raw = match serde_json::from_str(text).map_err(parse)? {
+        Layout::<BTreeMap<String, BTreeMap<String, Recorded>>>::Flat(raw) => raw,
+        Layout::PerOs(mut platforms) => platforms.remove(os).unwrap_or_default(),
+    };
     Ok(raw
         .into_iter()
         .map(|(krate, lints)| {
@@ -218,13 +250,20 @@ mod tests {
         )])
     }
 
+    fn baseline(sites: &[(&str, u64)]) -> Baseline {
+        Baseline {
+            os: "linux".to_owned(),
+            platforms: Platforms::from([("linux".to_owned(), tally(sites))]),
+        }
+    }
+
     fn all() -> Selection {
         Selection::Workspace("test".to_owned())
     }
 
     #[test]
     fn new_fingerprint_fails_even_when_the_count_is_unchanged() {
-        let baseline = Baseline(tally(&[("a.rs#1", 1)]));
+        let baseline = baseline(&[("a.rs#1", 1)]);
         let verdict = baseline.compare(&Counts(tally(&[("a.rs#2", 1)])), &all());
         assert!(verdict.rises.is_empty());
         assert_eq!(verdict.new_sites.len(), 1);
@@ -233,7 +272,7 @@ mod tests {
 
     #[test]
     fn same_fingerprints_pass() {
-        let baseline = Baseline(tally(&[("a.rs#1", 2)]));
+        let baseline = baseline(&[("a.rs#1", 2)]);
         assert!(
             baseline
                 .compare(&Counts(tally(&[("a.rs#1", 2)])), &all())
@@ -243,7 +282,7 @@ mod tests {
 
     #[test]
     fn update_refuses_a_rise_without_allow_raise() {
-        let baseline = Baseline(tally(&[("a.rs#1", 1)]));
+        let baseline = baseline(&[("a.rs#1", 1)]);
         let counts = Counts(tally(&[("a.rs#1", 1), ("a.rs#2", 1)]));
         let (written, rises) = baseline.updated(&counts, &all(), false);
         assert!(written.is_none());
@@ -252,7 +291,7 @@ mod tests {
 
     #[test]
     fn update_raises_with_allow_raise_and_reports_it() {
-        let baseline = Baseline(tally(&[("a.rs#1", 1)]));
+        let baseline = baseline(&[("a.rs#1", 1)]);
         let counts = Counts(tally(&[("a.rs#1", 2)]));
         let (written, rises) = baseline.updated(&counts, &all(), true);
         assert_eq!(rises.len(), 1);
@@ -264,7 +303,7 @@ mod tests {
 
     #[test]
     fn update_lowers_without_allow_raise() {
-        let baseline = Baseline(tally(&[("a.rs#1", 2)]));
+        let baseline = baseline(&[("a.rs#1", 2)]);
         let (written, rises) = baseline.updated(&Counts(tally(&[("a.rs#1", 1)])), &all(), false);
         assert!(rises.is_empty());
         assert!(written.is_some());
@@ -272,14 +311,75 @@ mod tests {
 
     #[test]
     fn baseline_raised_since_reference_is_detected() {
-        let before = lint_counts_of_json(r#"{"app":{"clippy::unwrap_used":1}}"#, "ref").ok();
-        let after = Baseline::parse(r#"{"app":{"clippy::unwrap_used":{"a.rs#1":2}}}"#, "now")
-            .map(|b| b.lint_counts())
-            .ok();
+        let before =
+            lint_counts_of_json(r#"{"app":{"clippy::unwrap_used":1}}"#, "ref", "linux").ok();
+        let after = Baseline::parse(
+            r#"{"linux":{"app":{"clippy::unwrap_used":{"a.rs#1":2}}}}"#,
+            "now",
+            "linux",
+        )
+        .map(|b| b.lint_counts())
+        .ok();
         let (Some(before), Some(after)) = (before, after) else {
             panic!("fixtures parse");
         };
         assert_eq!(rises(&before, &after).len(), 1);
         assert!(rises(&after, &before).is_empty());
+    }
+
+    #[test]
+    fn flat_baseline_is_read_as_the_current_os() {
+        let parsed = Baseline::parse(
+            r#"{"app":{"clippy::unwrap_used":{"a.rs#1":2}}}"#,
+            "old",
+            "macos",
+        )
+        .ok()
+        .map(|b| b.lint_counts()["app"]["clippy::unwrap_used"]);
+        assert_eq!(parsed, Some(2));
+    }
+
+    #[test]
+    fn check_reads_only_the_current_os() {
+        let text = r#"{"linux":{"app":{"clippy::unwrap_used":{"a.rs#1":3}}},"macos":{"app":{"clippy::unwrap_used":{"a.rs#1":1}}}}"#;
+        let Ok(mac) = Baseline::parse(text, "now", "macos") else {
+            panic!("fixture parses");
+        };
+        assert!(
+            mac.compare(&Counts(tally(&[("a.rs#1", 1)])), &all())
+                .passes()
+        );
+        let Ok(linux) = lint_counts_of_json(text, "ref", "linux") else {
+            panic!("fixture parses");
+        };
+        assert_eq!(linux["app"]["clippy::unwrap_used"], 3);
+    }
+
+    #[test]
+    fn update_rewrites_only_the_current_os() {
+        let mut other = baseline(&[("a.rs#1", 5)]);
+        other.os = "macos".to_owned();
+        other
+            .platforms
+            .insert("macos".to_owned(), tally(&[("a.rs#1", 1)]));
+        let (written, _) = other.updated(&Counts(Tally::new()), &all(), false);
+        let Some(written) = written else {
+            panic!("a drop is written");
+        };
+        assert_eq!(
+            written.platforms["linux"]["app"]["clippy::unwrap_used"]["a.rs#1"],
+            5
+        );
+        assert!(!written.platforms["macos"].contains_key("app"));
+    }
+
+    #[test]
+    fn reference_without_the_current_os_has_no_counts() {
+        let counts = lint_counts_of_json(
+            r#"{"linux":{"app":{"clippy::unwrap_used":{"a.rs#1":1}}}}"#,
+            "ref",
+            "macos",
+        );
+        assert!(counts.is_ok_and(|c| c.is_empty()));
     }
 }

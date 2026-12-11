@@ -32,7 +32,7 @@ fn run() -> Result<bool, RatchetError> {
     let selection = workspace.select(&args.scope, &args.baseline)?;
     eprintln!("lint-ratchet: {}", selection.describe());
     let counts = clippy::count(&args.root, &workspace, &selection)?;
-    let baseline = Baseline::read(&args.baseline)?;
+    let baseline = Baseline::read(&args.baseline, std::env::consts::OS)?;
     match args.action {
         Action::Update => {
             let (updated, rises) = baseline.updated(&counts, &selection, args.allow_raise);
