@@ -26,7 +26,7 @@ while IFS= read -r -d '' entry; do
   meta=${entry%%$'\t'*}
   path=${entry#*$'\t'}
   read -r mode blob stage <<<"$meta"
-  [ "$mode" != 120000 ] && [ "$stage" = 0 ] || continue
+  if [ "$mode" = 120000 ] || [ "$stage" != 0 ]; then continue; fi
   echo "==> format $path"
   formatted="$(git cat-file blob "$blob" | format_blob "$path" | git hash-object -w --no-filters --stdin)"
   [ "$formatted" != "$blob" ] || continue
