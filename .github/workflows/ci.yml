@@ -56,7 +56,9 @@ jobs:
       - name: Build
         uses: argyle-labs/.github/.github/actions/job-rust-build@main
         with:
-          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
+          extra-paths: |
+            orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs
+            *: .config/lint-baseline.json
           features: "--all-features"
           force: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
           drop-cargo-config: 'false'
@@ -76,12 +78,13 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t pkgs < <(jq -r '.[] | "-p", .' crate-selection.json)
+          [ "${#pkgs[@]}" -gt 0 ] || exit 0
           if [ "$COVERAGE" = true ]; then
             target=$(cargo metadata --locked --format-version 1 --no-deps | jq -r .target_directory)
             eval "$(cargo llvm-cov show-env --export-prefix)"
             export CARGO_TARGET_DIR="$target/llvm-cov-target"
           fi
-          cargo test --locked --no-run --all-features "${pkgs[@]}" --message-format=json > clippy.json
+          cargo test --locked --no-run --all-features --all-targets "${pkgs[@]}" --message-format=json > clippy.json
 
       - name: actionlint
         if: ${{ !cancelled() }}
@@ -112,10 +115,16 @@ jobs:
           depth=()
           [ "$(git rev-parse --is-shallow-repository)" = true ] && depth=(--unshallow)
           git fetch -q "${depth[@]}" origin "+refs/heads/*:refs/remotes/origin/*"
-          from_json=()
-          [ -f clippy.json ] && from_json=(--from-json clippy.json)
+          scope=()
+          [ -z "$SINCE" ] || scope=(--since "$SINCE")
+          if [ -f clippy.json ]; then
+            mapfile -t scope < <(jq -r '.[] | "--crate", .' crate-selection.json)
+            scope+=(--from-json clippy.json)
+          elif [ -f crate-selection.json ]; then
+            exit 0
+          fi
           cargo run --locked -q -p orca-lint-ratchet -- check --root . \
-            --baseline .config/lint-baseline.json ${SINCE:+--since "$SINCE"} "${from_json[@]}"
+            --baseline .config/lint-baseline.json "${scope[@]}"
       - name: No-default-features checks
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         shell: bash
