@@ -1922,6 +1922,15 @@ mod tests {
     }
 
     #[test]
+    fn pre_push_gate_never_prints_the_remote() {
+        let leaks: Vec<&str> = PRE_PUSH_GATE
+            .lines()
+            .filter(|l| l.contains("echo") && l.contains("$remote"))
+            .collect();
+        assert!(leaks.is_empty(), "remote may carry a token: {leaks:?}");
+    }
+
+    #[test]
     fn pre_push_gate_leaves_foreign_hook_untouched() {
         let tmp = tempfile::tempdir().unwrap();
         let hook = tmp.path().join("pre-push");

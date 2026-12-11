@@ -164,7 +164,9 @@ async fn system_build(args: PackageBuildArgs, _ctx: &ToolCtx) -> Result<PackageB
             args.pkg_sign_identity.as_deref(),
             &args.out_dir,
         )?,
-        PackageFormat::Homebrew => build_homebrew(utils::build_info::version(), &args.out_dir)?,
+        PackageFormat::Homebrew => {
+            build_homebrew(&binary, utils::build_info::version(), &args.out_dir)?
+        }
         PackageFormat::Plg => build_plg(
             &binary,
             utils::build_info::version(),
@@ -308,7 +310,9 @@ fn build_deb(
     write_script(
         &debian.join("prerm"),
         "#!/bin/sh\nset -e\n\
-         /usr/local/bin/orca system uninstall --execute 2>/dev/null || true\n",
+         case \"$1\" in\n\
+         remove|purge) /usr/local/bin/orca system uninstall --execute 2>/dev/null || true ;;\n\
+         esac\n",
     )?;
 
     let bin_dir = staging.join("usr/local/bin");
@@ -401,7 +405,9 @@ fn build_rpm(
              %post\n\
              /usr/local/bin/orca system install --execute --service-user orca 2>/dev/null || true\n\n\
              %preun\n\
-             /usr/local/bin/orca system uninstall --execute 2>/dev/null || true\n\n\
+             if [ \"$1\" -eq 0 ]; then\n\
+             /usr/local/bin/orca system uninstall --execute 2>/dev/null || true\n\
+             fi\n\n\
              %files\n\
              /usr/local/bin/orca\n"
         ),
@@ -710,7 +716,8 @@ fn build_pkg(
 
 // ── Homebrew formula ──────────────────────────────────────────────────────────
 
-fn build_homebrew(version: &str, out_dir: &Path) -> Result<()> {
+fn build_homebrew(binary: &Path, version: &str, out_dir: &Path) -> Result<()> {
+    let sha256 = sha256_hex(binary)?;
     // Homebrew formula: uses the `service` block for launchd instead of
     // `orca system install`, which keeps Homebrew as the service manager.
     let formula = format!(
@@ -720,20 +727,14 @@ fn build_homebrew(version: &str, out_dir: &Path) -> Result<()> {
   version \"{version}\"
   license \"Proprietary\"
 
-  on_macos do
-    on_intel do
-      url \"https://github.com/argyle-labs/orca/releases/download/v{version}/orca-x86_64-apple-darwin\"
-      sha256 \"FILL_IN_x86_64_sha256\"
-    end
-    on_arm do
-      url \"https://github.com/argyle-labs/orca/releases/download/v{version}/orca-aarch64-apple-darwin\"
-      sha256 \"FILL_IN_aarch64_sha256\"
-    end
-  end
+  depends_on arch: :arm64
+  depends_on :macos
+
+  url \"https://github.com/argyle-labs/orca/releases/download/v{version}/orca-aarch64-apple-darwin\"
+  sha256 \"{sha256}\"
 
   def install
-    cpu = Hardware::CPU.intel? ? \"x86_64\" : \"aarch64\"
-    bin.install \"orca-#{{cpu}}-apple-darwin\" => \"orca\"
+    bin.install \"orca-aarch64-apple-darwin\" => \"orca\"
   end
 
   # Homebrew manages the launchd plist via brew services.
@@ -756,7 +757,6 @@ end
     let path = out_dir.join("orca.rb");
     std::fs::write(&path, &formula)?;
     println!("{} {}", "✓".green(), path.display());
-    println!("  note: update sha256 checksums before distributing");
     println!("  tap:   brew tap argyle-labs/orca <path-or-url>");
     println!("  install: brew install argyle-labs/orca/orca");
     Ok(())
@@ -1200,6 +1200,12 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
 }
 
+fn sha256_hex(path: &Path) -> Result<String> {
+    let buf = std::fs::read(path)?;
+    let hash = sha2::Sha256::digest(&buf);
+    Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 fn sha512_hex(path: &Path) -> Result<String> {
     let mut f = std::fs::File::open(path)?;
     let mut buf = Vec::new();
@@ -1310,7 +1316,7 @@ mod tests {
     #[test]
     fn homebrew_formula_contains_service_block() {
         let dir = tempfile::tempdir().unwrap();
-        build_homebrew("0.0.4-rc.7", dir.path()).unwrap();
+        build_homebrew(&fake_binary(dir.path()), "0.0.4-rc.7", dir.path()).unwrap();
         let s = std::fs::read_to_string(dir.path().join("orca.rb")).unwrap();
         assert!(s.contains("class Orca < Formula"));
         assert!(s.contains("service do"));
@@ -1492,7 +1498,10 @@ mod tests {
         let postinst = std::fs::read_to_string(staged.join("DEBIAN/postinst")).unwrap();
         assert!(postinst.contains("system install --execute --service-user orca"));
         let prerm = std::fs::read_to_string(staged.join("DEBIAN/prerm")).unwrap();
-        assert!(prerm.contains("system uninstall --execute"));
+        assert!(prerm.contains(
+            "remove|purge) /usr/local/bin/orca system uninstall --execute 2>/dev/null || true ;;"
+        ));
+        assert!(!prerm.contains("\n/usr/local/bin/orca system uninstall"));
 
         assert!(staged.join("usr/local/bin/orca").exists());
     }
@@ -1619,6 +1628,24 @@ mod tests {
     }
 
     #[test]
+    fn homebrew_build_fails_without_the_asset_to_checksum() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(build_homebrew(&dir.path().join("absent"), "1.0.0", dir.path()).is_err());
+        assert!(!dir.path().join("orca.rb").exists());
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_vector() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("data");
+        std::fs::write(&f, b"abc").unwrap();
+        assert_eq!(
+            sha256_hex(&f).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
     fn sha512_hex_matches_known_vector() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("data");
@@ -1666,13 +1693,15 @@ mod tests {
     // ── homebrew arch branches ────────────────────────────────────────
 
     #[test]
-    fn homebrew_formula_has_both_arch_urls() {
+    fn homebrew_formula_ships_only_published_targets_with_real_checksums() {
         let dir = tempfile::tempdir().unwrap();
-        build_homebrew("2.0.0", dir.path()).unwrap();
+        let bin = fake_binary(dir.path());
+        build_homebrew(&bin, "2.0.0", dir.path()).unwrap();
         let s = std::fs::read_to_string(dir.path().join("orca.rb")).unwrap();
-        // Legacy unversioned asset names (the ones release-lib.sh publishes).
-        assert!(s.contains("orca-x86_64-apple-darwin"));
+        assert!(!s.contains("orca-x86_64-apple-darwin"));
         assert!(s.contains("orca-aarch64-apple-darwin"));
+        assert!(!s.contains("FILL_IN"));
+        assert!(s.contains(&format!("sha256 \"{}\"", sha256_hex(&bin).unwrap())));
         assert!(!s.contains("orca-2.0.0-x86_64-apple-darwin"));
         assert!(s.contains("version \"2.0.0\""));
     }
@@ -2087,7 +2116,9 @@ mod tests {
         assert!(spec.contains("install -m 755 orca %{buildroot}/usr/local/bin/orca"));
         assert!(spec.contains("%post"));
         assert!(spec.contains("%preun"));
-        assert!(spec.contains("/usr/local/bin/orca system uninstall --execute"));
+        assert!(spec.contains(
+            "%preun\nif [ \"$1\" -eq 0 ]; then\n/usr/local/bin/orca system uninstall --execute 2>/dev/null || true\nfi\n"
+        ));
         assert!(spec.contains("%files"));
         // `system bootstrap` was folded into `system install`.
         assert!(!spec.contains("system bootstrap"));
@@ -2154,23 +2185,16 @@ mod tests {
         assert!(s.contains("orca system uninstall --execute"));
     }
 
-    // ── homebrew: url/sha placeholders, install + post_install ─────────
-
     #[test]
     fn homebrew_formula_has_metadata_install_and_post_install() {
         let dir = tempfile::tempdir().unwrap();
-        build_homebrew("4.2.0", dir.path()).unwrap();
+        build_homebrew(&fake_binary(dir.path()), "4.2.0", dir.path()).unwrap();
         let s = std::fs::read_to_string(dir.path().join("orca.rb")).unwrap();
         assert!(s.contains("desc \"Orca AI daemon\""));
         assert!(s.contains("homepage \"https://github.com/argyle-labs/orca\""));
         assert!(s.contains("license \"Proprietary\""));
-        assert!(s.contains("on_macos do"));
-        assert!(s.contains("on_intel do"));
-        assert!(s.contains("on_arm do"));
-        assert!(s.contains("sha256 \"FILL_IN_x86_64_sha256\""));
-        assert!(s.contains("sha256 \"FILL_IN_aarch64_sha256\""));
+        assert!(s.contains("depends_on arch: :arm64"));
         assert!(s.contains("def install"));
-        assert!(s.contains("Hardware::CPU.intel?"));
         assert!(s.contains("keep_alive true"));
         assert!(s.contains("log_path"));
         assert!(s.contains("def post_install"));
@@ -2208,7 +2232,7 @@ mod tests {
             &std::fs::read_to_string(dir.path().join("PKGBUILD")).unwrap(),
         );
 
-        build_homebrew("1.0.0", dir.path()).unwrap();
+        build_homebrew(&bin, "1.0.0", dir.path()).unwrap();
         let rb = std::fs::read_to_string(dir.path().join("orca.rb")).unwrap();
         assert!(rb.contains("\"orca\", \"system\", \"install\", \"--execute\"\n"));
 

@@ -485,7 +485,7 @@
   "projects/system/src/notify_ingest.rs": 36,
   "projects/system/src/notify_tools.rs": 74,
   "projects/system/src/owner.rs": 64,
-  "projects/system/src/package.rs": 276,
+  "projects/system/src/package.rs": 274,
   "projects/system/src/periodic.rs": 33,
   "projects/system/src/plugin_apply.rs": 126,
   "projects/system/src/plugin_fetch.rs": 234,
