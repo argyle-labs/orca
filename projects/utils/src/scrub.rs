@@ -184,16 +184,21 @@ fn redact_json_string(s: &mut String) {
     {
         redact_json_in_place(&mut inner);
         *s = inner.to_string();
-        return;
-    }
-    #[cfg(feature = "scrub_text")]
-    {
-        let redacted = redact_text(s);
-        if redacted != *s {
-            *s = redacted;
-        }
+    } else {
+        redact_free_text(s);
     }
 }
+
+#[cfg(feature = "scrub_text")]
+fn redact_free_text(s: &mut String) {
+    let redacted = redact_text(s);
+    if redacted != *s {
+        *s = redacted;
+    }
+}
+
+#[cfg(not(feature = "scrub_text"))]
+const fn redact_free_text(_s: &mut String) {}
 
 /// Owned form of [`redact_json_in_place`].
 #[allow(clippy::disallowed_types)]
