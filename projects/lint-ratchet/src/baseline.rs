@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::clippy::Counts;
 use crate::error::RatchetError;
-use crate::scope::Selection;
+use crate::scope::CrateSelection;
 
 pub(crate) type Tally = BTreeMap<String, BTreeMap<String, BTreeMap<String, u64>>>;
 pub(crate) type LintCounts = BTreeMap<String, BTreeMap<String, u64>>;
@@ -47,13 +47,13 @@ pub(crate) struct NewSite {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Verdict {
+pub(crate) struct Comparison {
     pub(crate) rises: Vec<Change>,
     pub(crate) drops: Vec<Change>,
     pub(crate) new_sites: Vec<NewSite>,
 }
 
-impl Verdict {
+impl Comparison {
     pub(crate) const fn passes(&self) -> bool {
         self.rises.is_empty() && self.drops.is_empty() && self.new_sites.is_empty()
     }
@@ -114,7 +114,7 @@ impl Baseline {
     pub(crate) fn updated(
         mut self,
         counts: &Counts,
-        selection: &Selection,
+        selection: &CrateSelection,
         allow_raise: bool,
     ) -> (Option<Self>, Vec<Change>) {
         let rises = rises(&self.lint_counts(), &lint_counts(&counts.0));
@@ -127,7 +127,7 @@ impl Baseline {
         (Some(self), rises)
     }
 
-    pub(crate) fn compare(&self, counts: &Counts, selection: &Selection) -> Verdict {
+    pub(crate) fn compare(&self, counts: &Counts, selection: &CrateSelection) -> Comparison {
         let allowed = self.lint_counts();
         let now = lint_counts(&counts.0);
         let empty = BTreeMap::new();
@@ -141,7 +141,7 @@ impl Baseline {
                 }
             }
         }
-        Verdict {
+        Comparison {
             rises: rises(&allowed, &now),
             drops,
             new_sites: self.new_sites(counts),
@@ -257,8 +257,8 @@ mod tests {
         }
     }
 
-    fn all() -> Selection {
-        Selection::Workspace("test".to_owned())
+    fn all() -> CrateSelection {
+        CrateSelection::Workspace("test".to_owned())
     }
 
     #[test]

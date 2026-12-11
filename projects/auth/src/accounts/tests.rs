@@ -11,7 +11,7 @@ use contract::account::{
 use utils::id::Id;
 
 use super::rotate::{self, HolderRole, RotateStatus, RotateStep};
-use super::store::{self, Account, AccountState, Holder, JournalStatus};
+use super::store::{self, Account, AccountHolder, AccountState, JournalStatus};
 
 const ORIGINAL: &str = "original-credential-value";
 const SETTING: &str = "indexer_key";
@@ -289,7 +289,7 @@ fn fixture(tag: &str) -> Fixture {
     store::insert(&conn, &main).unwrap();
     store::insert_holder(
         &conn,
-        &Holder {
+        &AccountHolder {
             account_id: main.id.clone(),
             consumer_unit_id: consumer_unit,
             provider: consumer.name().to_string(),

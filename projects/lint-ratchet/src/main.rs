@@ -11,8 +11,8 @@ mod scope;
 
 use std::process::ExitCode;
 
-use args::{Action, Args, ScopeRequest};
-use baseline::{Baseline, Change, Verdict};
+use args::{Args, ScopeRequest, Subcommand};
+use baseline::{Baseline, Change, Comparison};
 use error::RatchetError;
 
 fn main() -> ExitCode {
@@ -34,7 +34,7 @@ fn run() -> Result<bool, RatchetError> {
     let counts = clippy::count(&args.root, &workspace, &selection)?;
     let baseline = Baseline::read(&args.baseline, std::env::consts::OS)?;
     match args.action {
-        Action::Update => {
+        Subcommand::Update => {
             let (updated, rises) = baseline.updated(&counts, &selection, args.allow_raise);
             report_rises(&rises);
             let Some(updated) = updated else {
@@ -49,7 +49,7 @@ fn run() -> Result<bool, RatchetError> {
             );
             Ok(true)
         }
-        Action::Check => {
+        Subcommand::Check => {
             let raised = match &args.scope {
                 ScopeRequest::Since(reference) => {
                     let earlier = scope::baseline_at(&args.root, reference, &args.baseline)?;
@@ -77,7 +77,7 @@ fn report_rises(rises: &[Change]) {
     }
 }
 
-fn report(verdict: &Verdict) -> bool {
+fn report(verdict: &Comparison) -> bool {
     report_rises(&verdict.rises);
     for site in &verdict.new_sites {
         eprintln!(

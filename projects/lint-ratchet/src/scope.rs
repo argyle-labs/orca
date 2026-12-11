@@ -22,7 +22,7 @@ const WORKSPACE_WIDE_DIRS: &[&str] = &[".cargo/", ".config/"];
 const INCLUDE_MACROS: &[&str] = &["include_str!(", "include_bytes!(", "include!("];
 
 #[derive(Debug, Deserialize)]
-struct Metadata {
+struct CargoMetadata {
     packages: Vec<Package>,
     workspace_root: PathBuf,
 }
@@ -32,11 +32,11 @@ struct Package {
     id: String,
     name: String,
     manifest_path: PathBuf,
-    dependencies: Vec<Dependency>,
+    dependencies: Vec<PackageDependency>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Dependency {
+struct PackageDependency {
     name: String,
     path: Option<PathBuf>,
 }
@@ -51,12 +51,12 @@ pub(crate) struct Workspace {
 }
 
 #[derive(Debug)]
-pub(crate) enum Selection {
+pub(crate) enum CrateSelection {
     Workspace(String),
     Crates(BTreeSet<String>),
 }
 
-impl Selection {
+impl CrateSelection {
     pub(crate) fn includes(&self, krate: &str) -> bool {
         match self {
             Self::Workspace(_) => true,
@@ -81,7 +81,7 @@ impl Workspace {
         let stdout = run(command("cargo")
             .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
             .current_dir(root))?;
-        let metadata: Metadata =
+        let metadata: CargoMetadata =
             serde_json::from_str(&stdout).map_err(|source| RatchetError::Parse {
                 what: "cargo metadata".to_owned(),
                 source,
@@ -176,14 +176,14 @@ impl Workspace {
         &self,
         request: &ScopeRequest,
         baseline: &Path,
-    ) -> Result<Selection, RatchetError> {
+    ) -> Result<CrateSelection, RatchetError> {
         match request {
-            ScopeRequest::Workspace => Ok(Selection::Workspace("requested".to_owned())),
+            ScopeRequest::Workspace => Ok(CrateSelection::Workspace("requested".to_owned())),
             ScopeRequest::Crates(crates) => {
                 if let Some(unknown) = crates.iter().find(|c| !self.dirs.contains_key(*c)) {
                     return Err(RatchetError::UnknownCrate(unknown.clone()));
                 }
-                Ok(Selection::Crates(self.with_dependents(crates.clone())))
+                Ok(CrateSelection::Crates(self.with_dependents(crates.clone())))
             }
             ScopeRequest::Since(reference) => {
                 let stdout = run(command("git")
@@ -198,19 +198,19 @@ impl Workspace {
         &self,
         files: impl Iterator<Item = &'a str>,
         baseline: &Path,
-    ) -> Selection {
+    ) -> CrateSelection {
         let baseline = normalize(&self.root.join(baseline));
         let mut changed = BTreeSet::new();
         for file in files.filter(|l| !l.is_empty()) {
             let path = normalize(&self.root.join(file));
             if is_workspace_wide(file) || path == baseline || self.shared_files.contains(&path) {
-                return Selection::Workspace(format!("{file} changed"));
+                return CrateSelection::Workspace(format!("{file} changed"));
             }
             if let Some(owner) = self.owner_of(&path) {
                 changed.insert(owner.to_owned());
             }
         }
-        Selection::Crates(self.with_dependents(changed))
+        CrateSelection::Crates(self.with_dependents(changed))
     }
 
     fn owner_of(&self, file: &Path) -> Option<&str> {
@@ -453,7 +453,7 @@ mod tests {
         ws
     }
 
-    fn select(files: &[&str]) -> Selection {
+    fn select(files: &[&str]) -> CrateSelection {
         workspace().select_changed(
             files.iter().copied(),
             Path::new(".config/lint-baseline.json"),
@@ -464,7 +464,7 @@ mod tests {
     fn baseline_change_selects_the_workspace() {
         assert!(matches!(
             select(&[".config/lint-baseline.json"]),
-            Selection::Workspace(_)
+            CrateSelection::Workspace(_)
         ));
     }
 
@@ -475,7 +475,7 @@ mod tests {
             std::iter::once("lint/baseline.json"),
             Path::new("lint/baseline.json"),
         );
-        assert!(matches!(selection, Selection::Workspace(_)));
+        assert!(matches!(selection, CrateSelection::Workspace(_)));
     }
 
     #[test]
@@ -485,13 +485,16 @@ mod tests {
             "fixtures/shared.json",
             "a/migrations/001.up.sql",
         ] {
-            assert!(matches!(select(&[file]), Selection::Workspace(_)), "{file}");
+            assert!(
+                matches!(select(&[file]), CrateSelection::Workspace(_)),
+                "{file}"
+            );
         }
     }
 
     #[test]
     fn crate_file_selects_only_its_crate() {
-        assert!(matches!(select(&["a/src/lib.rs"]), Selection::Crates(c) if c.len() == 1));
+        assert!(matches!(select(&["a/src/lib.rs"]), CrateSelection::Crates(c) if c.len() == 1));
     }
 
     #[test]

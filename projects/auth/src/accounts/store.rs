@@ -52,7 +52,7 @@ impl Account {
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct Holder {
+pub struct AccountHolder {
     pub account_id: Id,
     pub consumer_unit_id: Id,
     pub provider: String,
@@ -61,7 +61,7 @@ pub struct Holder {
 }
 
 #[derive(Default)]
-pub struct Filter<'a> {
+pub struct AccountFilter<'a> {
     pub unit_id: Option<&'a Id>,
     pub kind: Option<AccountKind>,
     pub tag: Option<&'a str>,
@@ -175,7 +175,7 @@ pub fn conflict(
     }))
 }
 
-pub fn list(conn: &Connection, filter: &Filter<'_>) -> Result<Vec<Account>> {
+pub fn list(conn: &Connection, filter: &AccountFilter<'_>) -> Result<Vec<Account>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM accounts ORDER BY unit_id, name"
     ))?;
@@ -209,10 +209,10 @@ pub fn delete(conn: &Connection, id: &Id) -> Result<bool> {
     Ok(conn.execute("DELETE FROM accounts WHERE id = ?1", params![id.as_str()])? > 0)
 }
 
-fn row_to_holder(r: &rusqlite::Row<'_>) -> rusqlite::Result<Holder> {
+fn row_to_holder(r: &rusqlite::Row<'_>) -> rusqlite::Result<AccountHolder> {
     let account: String = r.get(0)?;
     let unit: String = r.get(1)?;
-    Ok(Holder {
+    Ok(AccountHolder {
         account_id: id_col(0, &account)?,
         consumer_unit_id: id_col(1, &unit)?,
         provider: r.get(2)?,
@@ -221,7 +221,7 @@ fn row_to_holder(r: &rusqlite::Row<'_>) -> rusqlite::Result<Holder> {
     })
 }
 
-pub fn holders_of(conn: &Connection, account_id: &Id) -> Result<Vec<Holder>> {
+pub fn holders_of(conn: &Connection, account_id: &Id) -> Result<Vec<AccountHolder>> {
     let mut stmt = conn.prepare(
         "SELECT account_id, consumer_unit_id, provider, setting, created_at FROM account_holders
          WHERE account_id = ?1 ORDER BY consumer_unit_id, setting",
@@ -231,7 +231,7 @@ pub fn holders_of(conn: &Connection, account_id: &Id) -> Result<Vec<Holder>> {
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-pub fn insert_holder(conn: &Connection, h: &Holder) -> Result<()> {
+pub fn insert_holder(conn: &Connection, h: &AccountHolder) -> Result<()> {
     conn.execute(
         "INSERT INTO account_holders (account_id, consumer_unit_id, provider, setting, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",

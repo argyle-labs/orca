@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use crate::error::RatchetError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Action {
+pub(crate) enum Subcommand {
     Check,
     Update,
 }
@@ -18,7 +18,7 @@ pub(crate) enum ScopeRequest {
 
 #[derive(Debug)]
 pub(crate) struct Args {
-    pub(crate) action: Action,
+    pub(crate) action: Subcommand,
     pub(crate) root: PathBuf,
     pub(crate) baseline: PathBuf,
     pub(crate) scope: ScopeRequest,
@@ -28,8 +28,8 @@ pub(crate) struct Args {
 impl Args {
     pub(crate) fn parse(mut raw: impl Iterator<Item = String>) -> Result<Self, RatchetError> {
         let action = match raw.next().as_deref() {
-            Some("check") => Action::Check,
-            Some("update") => Action::Update,
+            Some("check") => Subcommand::Check,
+            Some("update") => Subcommand::Update,
             other => return Err(usage(&format!("unknown action {other:?}"))),
         };
         let mut root = None;

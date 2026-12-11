@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::baseline::Tally;
 use crate::error::RatchetError;
-use crate::scope::{self, Selection, Workspace};
+use crate::scope::{self, CrateSelection, Workspace};
 
 const FEATURE_SETS: &[&[&str]] = &[&[], &["--all-features"]];
 
@@ -70,11 +70,11 @@ struct Site {
     fingerprint: String,
 }
 
-struct Target<'a> {
+struct ClippyTarget<'a> {
     root: &'a Path,
     packages: Vec<&'a str>,
     workspace: &'a Workspace,
-    selection: &'a Selection,
+    selection: &'a CrateSelection,
 }
 
 #[derive(Debug, Default)]
@@ -114,14 +114,14 @@ impl Counts {
 pub(crate) fn count(
     root: &Path,
     workspace: &Workspace,
-    selection: &Selection,
+    selection: &CrateSelection,
 ) -> Result<Counts, RatchetError> {
     let packages = match selection {
-        Selection::Crates(crates) if crates.is_empty() => return Ok(Counts::default()),
-        Selection::Crates(crates) => crates.iter().flat_map(|c| ["-p", c.as_str()]).collect(),
-        Selection::Workspace(_) => vec!["--workspace"],
+        CrateSelection::Crates(crates) if crates.is_empty() => return Ok(Counts::default()),
+        CrateSelection::Crates(crates) => crates.iter().flat_map(|c| ["-p", c.as_str()]).collect(),
+        CrateSelection::Workspace(_) => vec!["--workspace"],
     };
-    let target = Target {
+    let target = ClippyTarget {
         root,
         packages,
         workspace,
@@ -137,7 +137,7 @@ pub(crate) fn count(
     Ok(Counts::from_sites(run.sites))
 }
 
-fn clippy(target: &Target<'_>, features: &[&str], run: &mut Run) -> Result<(), RatchetError> {
+fn clippy(target: &ClippyTarget<'_>, features: &[&str], run: &mut Run) -> Result<(), RatchetError> {
     let shown = format!("cargo clippy {}", features.join(" "));
     let mut child = scope::command("cargo")
         .args([
@@ -174,7 +174,7 @@ fn finish(shown: &str, success: bool, run: &Run) -> Result<(), RatchetError> {
     Err(RatchetError::Clippy(shown.to_owned()))
 }
 
-fn collect(line: &str, workspace: &Workspace, selection: &Selection, run: &mut Run) {
+fn collect(line: &str, workspace: &Workspace, selection: &CrateSelection, run: &mut Run) {
     let Ok(message) = serde_json::from_str::<CargoMessage>(line) else {
         return;
     };
@@ -310,7 +310,7 @@ mod tests {
 
     fn collect_all(lines: &[String]) -> Run {
         let mut run = Run::default();
-        let selection = Selection::Workspace("test".to_owned());
+        let selection = CrateSelection::Workspace("test".to_owned());
         for line in lines {
             collect(line, &workspace(), &selection, &mut run);
         }
@@ -340,7 +340,7 @@ mod tests {
         })
         .to_string();
         let mut run = Run::default();
-        let selection = Selection::Crates(BTreeSet::from(["app".to_owned()]));
+        let selection = CrateSelection::Crates(BTreeSet::from(["app".to_owned()]));
         collect(&line, &workspace(), &selection, &mut run);
         assert_eq!(run.errors, ["error: build"]);
     }
@@ -367,15 +367,15 @@ mod tests {
             })
             .to_string()
         };
-        let tally = |selection: Selection| {
+        let tally = |selection: CrateSelection| {
             let mut run = Run::default();
             for emitter in ["a-id", "b-id"] {
                 collect(&about_b(emitter), &ws, &selection, &mut run);
             }
             Counts::from_sites(run.sites).0
         };
-        let whole = tally(Selection::Workspace("test".to_owned()));
-        let subset = tally(Selection::Crates(BTreeSet::from(["b".to_owned()])));
+        let whole = tally(CrateSelection::Workspace("test".to_owned()));
+        let subset = tally(CrateSelection::Crates(BTreeSet::from(["b".to_owned()])));
         assert_eq!(whole, subset);
         assert_eq!(Counts(whole).total(), 1);
     }
@@ -434,7 +434,7 @@ mod tests {
             .to_string()
         };
         let mut run = Run::default();
-        let selection = Selection::Workspace("test".to_owned());
+        let selection = CrateSelection::Workspace("test".to_owned());
         for lint in [HAKARI_UNIFIED_LINT, "clippy::cargo_common_metadata"] {
             collect(&about(lint), &ws, &selection, &mut run);
         }
