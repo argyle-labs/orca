@@ -718,8 +718,7 @@ mod tests {
     #[test]
     fn redact_json_inspects_embedded_json() {
         let out = redact_json(json!({"env": "{\"API_TOKEN\":\"x\"}"}));
-        let inner: serde_json::Value = serde_json::from_str(out["env"].as_str().unwrap()).unwrap();
-        assert_eq!(inner, json!({"API_TOKEN": REDACTED}));
+        assert_eq!(out["env"], json!({"API_TOKEN": REDACTED}).to_string());
     }
 
     #[test]
