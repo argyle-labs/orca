@@ -22,6 +22,7 @@ pub(crate) struct Args {
     pub(crate) root: PathBuf,
     pub(crate) baseline: PathBuf,
     pub(crate) scope: ScopeRequest,
+    pub(crate) allow_raise: bool,
 }
 
 impl Args {
@@ -35,7 +36,12 @@ impl Args {
         let mut baseline = None;
         let mut since = None;
         let mut crates = BTreeSet::new();
+        let mut allow_raise = false;
         while let Some(flag) = raw.next() {
+            if flag == "--allow-raise" {
+                allow_raise = true;
+                continue;
+            }
             let value = raw
                 .next()
                 .ok_or_else(|| usage(&format!("{flag} needs a value")))?;
@@ -60,6 +66,7 @@ impl Args {
             root: root.ok_or_else(|| usage("--root is required"))?,
             baseline: baseline.ok_or_else(|| usage("--baseline is required"))?,
             scope,
+            allow_raise,
         })
     }
 }
