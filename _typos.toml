@@ -20,6 +20,7 @@ extend-ignore-re = [
     "plug__fo__servers",
     "\"alph\"",
     "\"[0-9a-f]{16}\"",
+    "#[0-9a-f]{16}\"",
 ]
 
 [default.extend-words]

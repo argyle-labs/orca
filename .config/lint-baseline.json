@@ -50,11 +50,11 @@
       "projects/agents/src/embedded.rs#c79a993d318a0b68": 1
     },
     "clippy::missing_const_for_fn": {
-      "projects/agents/src/registry.rs#9962ba87e9db1270": 1,
-      "target/debug/build/orca-agents-6e0ac10d0f061684/out/embedded_agents.rs#5d15a56f3bd6165e": 1,
-      "target/debug/build/orca-agents-6e0ac10d0f061684/out/embedded_agents.rs#84272bf9415c9bb6": 1,
-      "target/debug/build/orca-agents-6e0ac10d0f061684/out/embedded_commands.rs#0c414b74811a84ee": 1,
-      "target/debug/build/orca-agents-6e0ac10d0f061684/out/embedded_commands.rs#4b43f1676d5735f6": 1
+      "OUT_DIR/orca-agents/embedded_agents.rs#5d15a56f3bd6165e": 1,
+      "OUT_DIR/orca-agents/embedded_agents.rs#84272bf9415c9bb6": 1,
+      "OUT_DIR/orca-agents/embedded_commands.rs#0c414b74811a84ee": 1,
+      "OUT_DIR/orca-agents/embedded_commands.rs#4b43f1676d5735f6": 1,
+      "projects/agents/src/registry.rs#9962ba87e9db1270": 1
     },
     "clippy::missing_errors_doc": {
       "projects/agents/src/hook_approval.rs#a3f6bd008838becf": 1
@@ -65,6 +65,10 @@
       "projects/agents/src/registry.rs#a5eabab2d867bbcc": 1
     },
     "clippy::must_use_candidate": {
+      "OUT_DIR/orca-agents/embedded_agents.rs#87c3b17e70d4cae1": 1,
+      "OUT_DIR/orca-agents/embedded_agents.rs#e6ab5c3c18ce5856": 1,
+      "OUT_DIR/orca-agents/embedded_commands.rs#6de335510499fbae": 1,
+      "OUT_DIR/orca-agents/embedded_commands.rs#6f57201e1e9de149": 1,
       "projects/agents/src/commands.rs#5a26674307c9968b": 1,
       "projects/agents/src/embedded.rs#53c7d9f0e326ddf0": 1,
       "projects/agents/src/embedded.rs#5e35e670038f692b": 1,
@@ -83,11 +87,7 @@
       "projects/agents/src/resolve.rs#02eacbfde3578588": 1,
       "projects/agents/src/resolve.rs#8fd261e03ead2914": 1,
       "projects/agents/src/resolve.rs#d44f0606e9d661ee": 1,
-      "projects/agents/src/settings.rs#772395997947b4bc": 1,
-      "target/debug/build/orca-agents-6e0ac10d0f061684/out/embedded_agents.rs#87c3b17e70d4cae1": 1,
-      "target/debug/build/orca-agents-6e0ac10d0f061684/out/embedded_agents.rs#e6ab5c3c18ce5856": 1,
-      "target/debug/build/orca-agents-6e0ac10d0f061684/out/embedded_commands.rs#6de335510499fbae": 1,
-      "target/debug/build/orca-agents-6e0ac10d0f061684/out/embedded_commands.rs#6f57201e1e9de149": 1
+      "projects/agents/src/settings.rs#772395997947b4bc": 1
     },
     "clippy::needless_pass_by_value": {
       "projects/agents/build.rs#44f88facf0e6a0af": 1

@@ -156,10 +156,13 @@ impl Workspace {
 
     pub(crate) fn contains(&self, file: &str) -> bool {
         let path = Path::new(file);
-        path.is_relative() || path.starts_with(&self.root)
+        path.is_relative() || path.starts_with(&self.root) || generated_source(file).is_some()
     }
 
     pub(crate) fn relative(&self, file: &str) -> String {
+        if let Some(generated) = generated_source(file) {
+            return generated;
+        }
         Path::new(file)
             .strip_prefix(&self.root)
             .map_or_else(|_| file.to_owned(), |p| p.display().to_string())
@@ -242,6 +245,16 @@ fn is_workspace_wide(file: &str) -> bool {
         || Path::new(file)
             .components()
             .any(|c| c.as_os_str() == "migrations")
+}
+
+fn generated_source(file: &str) -> Option<String> {
+    let (before, inside) = file.rsplit_once("/out/")?;
+    let (build, unit) = before.rsplit_once('/')?;
+    if !build.ends_with("/build") {
+        return None;
+    }
+    let (package, _) = unit.rsplit_once('-')?;
+    Some(format!("OUT_DIR/{package}/{inside}"))
 }
 
 fn inherits_workspace_lints(manifest: &str) -> bool {
@@ -490,6 +503,18 @@ mod tests {
             normalize(&Path::new("/ws/a/src").join("../../fixtures/x.json")),
             PathBuf::from("/ws/fixtures/x.json")
         );
+    }
+
+    #[test]
+    fn generated_sources_drop_the_target_dir_and_build_hash() {
+        let ws = workspace();
+        assert_eq!(
+            ws.relative(
+                "/any/target/prepush/target/debug/build/orca-agents-6e0ac10d/out/embedded.rs"
+            ),
+            "OUT_DIR/orca-agents/embedded.rs"
+        );
+        assert_eq!(ws.relative("/ws/a/src/lib.rs"), "a/src/lib.rs");
     }
 
     #[test]
