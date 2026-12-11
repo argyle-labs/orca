@@ -53,7 +53,16 @@ fn run() -> Result<bool, RatchetError> {
             let raised = match &args.scope {
                 ScopeRequest::Since(reference) => {
                     let earlier = scope::baseline_at(&args.root, reference, &args.baseline)?;
-                    baseline::rises(&earlier, &baseline.lint_counts())
+                    earlier.map_or_else(
+                        || {
+                            eprintln!(
+                                "lint-ratchet: {reference} has no {} baseline to compare against",
+                                std::env::consts::OS
+                            );
+                            Vec::new()
+                        },
+                        |earlier| baseline::rises(&earlier, &baseline.lint_counts()),
+                    )
                 }
                 ScopeRequest::Workspace | ScopeRequest::Crates(_) => Vec::new(),
             };

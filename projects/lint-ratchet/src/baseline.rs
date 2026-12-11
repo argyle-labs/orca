@@ -192,28 +192,32 @@ pub(crate) fn lint_counts_of_json(
     text: &str,
     what: &str,
     os: &str,
-) -> Result<LintCounts, RatchetError> {
+) -> Result<Option<LintCounts>, RatchetError> {
     let parse = |source| RatchetError::Parse {
         what: what.to_owned(),
         source,
     };
     let raw = match serde_json::from_str(text).map_err(parse)? {
-        Layout::<BTreeMap<String, BTreeMap<String, Recorded>>>::Flat(raw) => raw,
-        Layout::PerOs(mut platforms) => platforms.remove(os).unwrap_or_default(),
+        Layout::<BTreeMap<String, BTreeMap<String, Recorded>>>::Flat(_) => return Ok(None),
+        Layout::PerOs(mut platforms) => match platforms.remove(os) {
+            Some(raw) => raw,
+            None => return Ok(None),
+        },
     };
-    Ok(raw
-        .into_iter()
-        .map(|(krate, lints)| {
-            let lints = lints
-                .into_iter()
-                .map(|(lint, recorded)| match recorded {
-                    Recorded::Count(n) => (lint, n),
-                    Recorded::Sites(sites) => (lint, sites.values().sum()),
-                })
-                .collect();
-            (krate, lints)
-        })
-        .collect())
+    Ok(Some(
+        raw.into_iter()
+            .map(|(krate, lints)| {
+                let lints = lints
+                    .into_iter()
+                    .map(|(lint, recorded)| match recorded {
+                        Recorded::Count(n) => (lint, n),
+                        Recorded::Sites(sites) => (lint, sites.values().sum()),
+                    })
+                    .collect();
+                (krate, lints)
+            })
+            .collect(),
+    ))
 }
 
 fn lint_counts(tally: &Tally) -> LintCounts {
@@ -311,8 +315,13 @@ mod tests {
 
     #[test]
     fn baseline_raised_since_reference_is_detected() {
-        let before =
-            lint_counts_of_json(r#"{"app":{"clippy::unwrap_used":1}}"#, "ref", "linux").ok();
+        let before = lint_counts_of_json(
+            r#"{"linux":{"app":{"clippy::unwrap_used":{"a.rs#1":1}}}}"#,
+            "ref",
+            "linux",
+        )
+        .ok()
+        .flatten();
         let after = Baseline::parse(
             r#"{"linux":{"app":{"clippy::unwrap_used":{"a.rs#1":2}}}}"#,
             "now",
@@ -349,7 +358,7 @@ mod tests {
             mac.compare(&Counts(tally(&[("a.rs#1", 1)])), &all())
                 .passes()
         );
-        let Ok(linux) = lint_counts_of_json(text, "ref", "linux") else {
+        let Ok(Some(linux)) = lint_counts_of_json(text, "ref", "linux") else {
             panic!("fixture parses");
         };
         assert_eq!(linux["app"]["clippy::unwrap_used"], 3);
@@ -374,12 +383,18 @@ mod tests {
     }
 
     #[test]
-    fn reference_without_the_current_os_has_no_counts() {
+    fn reference_without_the_current_os_is_not_comparable() {
         let counts = lint_counts_of_json(
             r#"{"linux":{"app":{"clippy::unwrap_used":{"a.rs#1":1}}}}"#,
             "ref",
             "macos",
         );
-        assert!(counts.is_ok_and(|c| c.is_empty()));
+        assert!(counts.is_ok_and(|c| c.is_none()));
+    }
+
+    #[test]
+    fn flat_reference_is_not_comparable() {
+        let counts = lint_counts_of_json(r#"{"app":{"clippy::unwrap_used":1}}"#, "ref", "linux");
+        assert!(counts.is_ok_and(|c| c.is_none()));
     }
 }

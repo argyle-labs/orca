@@ -386,7 +386,7 @@ pub(crate) fn baseline_at(
     root: &Path,
     reference: &str,
     baseline: &Path,
-) -> Result<LintCounts, RatchetError> {
+) -> Result<Option<LintCounts>, RatchetError> {
     let top = run(command("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(root))?;
@@ -405,7 +405,7 @@ pub(crate) fn baseline_at(
         .status()
         .is_ok_and(|s| s.success());
     if !exists {
-        return Ok(LintCounts::new());
+        return Ok(Some(LintCounts::new()));
     }
     let text = run(command("git").args(["show", &object]).current_dir(&top))?;
     lint_counts_of_json(&text, &object, std::env::consts::OS)
