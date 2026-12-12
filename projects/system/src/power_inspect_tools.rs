@@ -20,6 +20,7 @@ const SLEEP_EVENT_PATTERN: &str = "PM: suspend (entry|exit)";
 const WAKEUP_BUSES: [&str; 2] = ["usb", "pci"];
 const ARPHRD_ETHER: &str = "1";
 const LOGIND_BUDGET: Duration = Duration::from_secs(3);
+const WOL_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -210,11 +211,15 @@ pub fn read_sysfs(root: &Path, out: &mut PowerInspectOutput) {
     out.device_wakeup = device_wakeups(root);
 }
 
-fn nic_wake(iface: String, device_wakeup: Option<bool>, wol: &[NicWol]) -> NicWake {
+fn nic_wake(iface: String, device_wakeup: Option<bool>, wol: Option<&[NicWol]>) -> NicWake {
     let mut nic = NicWake {
         iface,
         device_wakeup,
         ..Default::default()
+    };
+    let Some(wol) = wol else {
+        nic.error = Some("wake-on modes are read only on Linux".to_owned());
+        return nic;
     };
     match wol.iter().find(|w| w.iface == nic.iface) {
         Some(w) => {
@@ -222,7 +227,10 @@ fn nic_wake(iface: String, device_wakeup: Option<bool>, wol: &[NicWol]) -> NicWa
             nic.supports_wake_on = w.supported.clone();
             nic.error = w.error.clone();
         }
-        None => nic.error = Some("wake-on modes are read only on Linux".to_owned()),
+        None => {
+            nic.error =
+                Some("no usable MAC address, so its wake-on modes were not read".to_owned());
+        }
     }
     nic
 }
@@ -253,20 +261,34 @@ async fn read_logind(power: Option<&dyn PowerProvider>, out: &mut PowerInspectOu
     }
 }
 
-async fn inspect(root: &Path) -> PowerInspectOutput {
+async fn read_wol(
+    power: Option<&dyn PowerProvider>,
+    out: &mut PowerInspectOutput,
+) -> Option<Vec<NicWol>> {
+    let power = power?;
+    match tokio::time::timeout(WOL_BUDGET, power.wol()).await {
+        Ok(Ok(wol)) => Some(wol),
+        Ok(Err(e)) => {
+            out.errors.push(format!("wake-on-lan: {e:#}"));
+            Some(Vec::new())
+        }
+        Err(_) => {
+            out.errors
+                .push(format!("wake-on-lan: no answer within {WOL_BUDGET:?}"));
+            Some(Vec::new())
+        }
+    }
+}
+
+async fn inspect() -> PowerInspectOutput {
+    let root = Path::new("/");
     let mut out = PowerInspectOutput::default();
     read_sysfs(root, &mut out);
     let power = crate::power::provider::provider();
-    let wol = match &power {
-        Some(p) => p.wol().await.unwrap_or_else(|e| {
-            out.errors.push(format!("wake-on-lan: {e:#}"));
-            Vec::new()
-        }),
-        None => Vec::new(),
-    };
+    let wol = read_wol(power.as_deref(), &mut out).await;
     out.nics = wired_interfaces(root)
         .into_iter()
-        .map(|(iface, device_wakeup)| nic_wake(iface, device_wakeup, &wol))
+        .map(|(iface, device_wakeup)| nic_wake(iface, device_wakeup, wol.as_deref()))
         .collect();
     read_logind(power.as_deref(), &mut out).await;
     let events = JournalReadArgs {
@@ -292,7 +314,7 @@ async fn system_power_inspect(
     _args: PowerInspectArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<PowerInspectOutput> {
-    Ok(inspect(Path::new("/")).await)
+    Ok(inspect().await)
 }
 
 #[cfg(test)]
@@ -391,17 +413,20 @@ mod tests {
                 ..NicWol::default()
             },
         ];
-        let ok = nic_wake("enp5s0".into(), Some(true), &wol);
+        let ok = nic_wake("enp5s0".into(), Some(true), Some(&wol));
         assert_eq!(ok.wake_on.as_deref(), Some("g"));
         assert_eq!(ok.supports_wake_on.as_deref(), Some("pumbg"));
         assert!(ok.error.is_none());
 
-        let denied = nic_wake("enp13s0".into(), Some(true), &wol);
+        let denied = nic_wake("enp13s0".into(), Some(true), Some(&wol));
         assert!(denied.wake_on.is_none());
         assert_eq!(denied.error.as_deref(), Some("Operation not permitted"));
 
-        let unseen = nic_wake("eth9".into(), None, &wol);
-        assert!(unseen.error.is_some());
+        let unseen = nic_wake("eth9".into(), None, Some(&wol));
+        assert!(unseen.error.unwrap().contains("no usable MAC"));
+
+        let elsewhere = nic_wake("enp5s0".into(), None, None);
+        assert!(elsewhere.error.unwrap().contains("only on Linux"));
     }
 
     #[tokio::test]

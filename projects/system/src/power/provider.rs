@@ -28,8 +28,13 @@ pub struct NicWol {
 pub struct ArmReport {
     pub iface: String,
     pub mac: String,
-    #[schemars(description = "The mode now in effect, read back from the kernel.")]
-    pub enabled: String,
+    #[schemars(
+        description = "The mode now in effect, read back from the kernel; null when unreadable."
+    )]
+    pub enabled: Option<String>,
+    #[schemars(description = "Why the mode could not be read back.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

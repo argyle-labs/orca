@@ -30,13 +30,19 @@ fn required_provider() -> Result<Arc<dyn PowerProvider>> {
 pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget> {
     let macs = match armed_macs()? {
         Some(macs) if !macs.is_empty() => macs,
-        _ => provider
-            .wol()
-            .await?
-            .into_iter()
-            .filter(|n| n.enabled.as_deref().is_some_and(|e| e.contains('g')))
-            .map(|n| n.mac)
-            .collect(),
+        _ => {
+            let nics = provider.wol().await?;
+            if !nics.is_empty() && nics.iter().all(|n| n.error.is_some()) {
+                anyhow::bail!(
+                    "no wired interface's wake-on-lan mode is readable: {}",
+                    unreadable_reason(&nics).unwrap_or_default()
+                );
+            }
+            nics.into_iter()
+                .filter(|n| n.enabled.as_deref().is_some_and(|e| e.contains('g')))
+                .map(|n| n.mac)
+                .collect()
+        }
     };
     let lan_v4 = db::pool::with_pooled_or_open(|conn| {
         Ok(db::host_addressing::list_host_addressing(conn)?
@@ -52,6 +58,14 @@ pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget>
     })
 }
 
+fn unreadable_reason(nics: &[NicWol]) -> Option<String> {
+    let reasons: Vec<String> = nics
+        .iter()
+        .filter_map(|n| n.error.as_ref().map(|e| format!("{}: {e}", n.iface)))
+        .collect();
+    (!reasons.is_empty()).then(|| reasons.join("; "))
+}
+
 const ARMED_MACS_KEY: &str = "power.wol.armed_macs";
 
 /// MACs this member armed with `system.power.arm`. They are what it announces,
@@ -65,19 +79,25 @@ fn armed_macs() -> Result<Option<Vec<String>>> {
 fn record_armed_macs(reports: &[ArmReport]) -> Result<()> {
     let macs: Vec<&str> = reports
         .iter()
-        .filter(|r| r.enabled.contains('g'))
+        .filter(|r| r.live_error.is_none())
         .map(|r| r.mac.as_str())
         .collect();
     let json = serde_json::to_string(&macs)?;
     db::pool::with_pooled_or_open(|conn| db::settings::set(conn, ARMED_MACS_KEY, &json))
 }
 
-pub async fn announce_asleep(provider: &dyn PowerProvider) -> Vec<AnnounceResult> {
-    let wake = own_wake_target(provider).await.unwrap_or_else(|e| {
-        tracing::warn!("[power] no wake target to announce: {e:#}");
-        WakeTarget::default()
-    });
-    announce(PowerState::Asleep, wake).await
+pub async fn announce_asleep(provider: &dyn PowerProvider) -> PowerSleepOutput {
+    let (wake, wake_target_error) = match own_wake_target(provider).await {
+        Ok(wake) => (wake, None),
+        Err(e) => {
+            tracing::warn!("[power] announcing asleep with no wake target: {e:#}");
+            (WakeTarget::default(), Some(format!("{e:#}")))
+        }
+    };
+    PowerSleepOutput {
+        announced_to: announce(PowerState::Asleep, wake).await,
+        wake_target_error,
+    }
 }
 
 /// Every announcement carries this member's `wakeFor` and model ports, so
@@ -106,7 +126,7 @@ pub async fn announce(state: PowerState, mut wake: WakeTarget) -> Vec<AnnounceRe
 
 /// Tell the mesh this member is going, then suspend. A refused suspend takes
 /// the announcement back.
-pub async fn go_to_sleep(provider: &dyn PowerProvider) -> Result<Vec<AnnounceResult>> {
+pub(crate) async fn go_to_sleep(provider: &dyn PowerProvider) -> Result<PowerSleepOutput> {
     let announced = announce_asleep(provider).await;
     if let Err(e) = provider.suspend().await {
         announce(PowerState::Awake, WakeTarget::default()).await;
@@ -237,6 +257,9 @@ pub struct PowerSleepArgs {}
 #[serde(rename_all = "camelCase")]
 pub struct PowerSleepOutput {
     pub announced_to: Vec<AnnounceResult>,
+    #[schemars(description = "Why no member was told how to wake this one.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_target_error: Option<String>,
 }
 
 #[orca_tool(
@@ -251,8 +274,7 @@ async fn system_power_sleep(
     _ctx: &contract::ToolCtx,
 ) -> Result<PowerSleepOutput> {
     let provider = required_provider()?;
-    let announced_to = go_to_sleep(provider.as_ref()).await?;
-    Ok(PowerSleepOutput { announced_to })
+    go_to_sleep(provider.as_ref()).await
 }
 
 #[derive::orca_struct(args)]
@@ -276,6 +298,12 @@ pub struct PowerStatusOutput {
     pub supported: bool,
     #[schemars(description = "Wake-on-LAN mode of each wired interface.")]
     pub wol: Vec<NicWol>,
+    #[schemars(
+        description = "False when some interface's mode is unknown, which is not the same as unarmed."
+    )]
+    pub wol_readable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wol_unreadable_reason: Option<String>,
     #[schemars(description = "Members this one knows are asleep and sends nothing to.")]
     pub asleep_systems: Vec<AsleepSystem>,
     pub policy: policy::ResolvedPolicy,
@@ -311,9 +339,12 @@ async fn system_power_status(
             hostname: p.peer_hostname,
         });
     }
+    let wol_unreadable_reason = unreadable_reason(&wol);
     Ok(PowerStatusOutput {
         id: crate::host_identity::machine_id().to_string(),
         supported: provider.is_some(),
+        wol_readable: wol_unreadable_reason.is_none(),
+        wol_unreadable_reason,
         wol,
         asleep_systems,
         policy: policy::resolve()?,
@@ -436,21 +467,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_nic_whose_modes_are_unreadable_is_not_a_wake_target() {
+    async fn every_nic_unreadable_is_an_error_not_an_empty_target() {
+        let unreadable = |iface: &str, mac: &str| NicWol {
+            iface: iface.into(),
+            mac: mac.into(),
+            error: Some("Operation not permitted".into()),
+            ..NicWol::default()
+        };
         let power = FakePower {
-            nics: vec![NicWol {
-                mac: "aa:bb:cc:dd:ee:03".into(),
-                error: Some("Operation not permitted".into()),
-                ..NicWol::default()
-            }],
+            nics: vec![unreadable("enp13s0", "aa:bb:cc:dd:ee:03")],
             ..FakePower::default()
         };
         let dir = tempfile::tempdir().unwrap();
-        let target = db::with_thread_db_path(&dir.path().join("power.db"), || {
+        let err = db::with_thread_db_path(&dir.path().join("power.db"), || {
             futures::executor::block_on(own_wake_target(&power))
         })
+        .unwrap_err();
+        assert!(err.to_string().contains("enp13s0: Operation not permitted"));
+
+        let mixed = FakePower {
+            nics: vec![
+                unreadable("enp13s0", "aa:bb:cc:dd:ee:03"),
+                nic("aa:bb:cc:dd:ee:04", "g"),
+            ],
+            ..FakePower::default()
+        };
+        let target = db::with_thread_db_path(&dir.path().join("power2.db"), || {
+            futures::executor::block_on(own_wake_target(&mixed))
+        })
         .unwrap();
-        assert!(target.macs.is_empty());
+        assert_eq!(target.macs, ["aa:bb:cc:dd:ee:04"]);
+    }
+
+    #[test]
+    fn unreadable_nics_are_named_in_the_reason() {
+        let nics = [
+            nic("aa:bb:cc:dd:ee:01", "g"),
+            NicWol {
+                iface: "enp13s0".into(),
+                error: Some("denied".into()),
+                ..NicWol::default()
+            },
+        ];
+        assert_eq!(unreadable_reason(&nics).as_deref(), Some("enp13s0: denied"));
+        assert!(unreadable_reason(&nics[..1]).is_none());
     }
 
     #[test]
@@ -458,12 +518,13 @@ mod tests {
         with_db(|| {
             let armed = ArmReport {
                 mac: "aa:bb:cc:dd:ee:09".into(),
-                enabled: "g".into(),
+                read_error: Some("Operation not permitted".into()),
                 ..ArmReport::default()
             };
             let unarmed = ArmReport {
                 mac: "aa:bb:cc:dd:ee:0a".into(),
-                enabled: "d".into(),
+                enabled: Some("d".into()),
+                live_error: Some("orca-wol is not installed".into()),
                 ..ArmReport::default()
             };
             record_armed_macs(&[armed, unarmed]).unwrap();

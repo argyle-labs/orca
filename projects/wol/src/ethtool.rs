@@ -212,6 +212,15 @@ pub fn wol_modes(payload: &[u8]) -> Result<WolModes> {
     })
 }
 
+#[must_use]
+pub fn is_eperm(e: &anyhow::Error) -> bool {
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<std::io::Error>())
+        .any(|io| io.raw_os_error() == Some(EPERM))
+}
+
+const EPERM: i32 = 1;
+
 #[cfg(target_os = "linux")]
 pub use linux::{read_wol, set_magic_only};
 
@@ -298,12 +307,20 @@ mod linux {
     }
 
     pub fn read_wol(iface: &str) -> Result<WolModes> {
+        read(iface).with_context(|| format!("read wake-on-lan on {iface}"))
+    }
+
+    fn read(iface: &str) -> Result<WolModes> {
         let mut socket = Socket::open()?;
         let family = socket.ethtool_family()?;
         let replies = socket
             .transact(|seq| wol_get_request(family, iface, seq))
-            .with_context(|| {
-                format!("read wake-on-lan on {iface} (the kernel may require CAP_NET_ADMIN)")
+            .map_err(|e| {
+                if is_eperm(&e) {
+                    e.context("the kernel requires CAP_NET_ADMIN")
+                } else {
+                    e
+                }
             })?;
         wol_modes(replies.first().context("no wake-on-lan reply")?)
     }
@@ -413,6 +430,14 @@ mod tests {
         let err = split_reply(&ack(-1)).unwrap_err();
         let io = err.downcast_ref::<std::io::Error>().unwrap();
         assert_eq!(io.raw_os_error(), Some(1));
+    }
+
+    #[test]
+    fn eperm_is_found_under_context() {
+        let refused = split_reply(&ack(-1)).unwrap_err().context("read");
+        assert!(is_eperm(&refused));
+        let other = split_reply(&ack(-19)).unwrap_err().context("read");
+        assert!(!is_eperm(&other));
     }
 
     #[test]

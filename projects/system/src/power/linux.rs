@@ -55,21 +55,43 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tokio::task::spawn_blocking(f).await?
 }
 
-fn nic_wol(e: &Ethernet, modes: Result<ethtool::WolModes>) -> NicWol {
+fn nic_wol(e: &Ethernet, modes: Result<(String, String)>) -> NicWol {
     let mut nic = NicWol {
         iface: e.iface.clone(),
         mac: e.mac.clone(),
         ..NicWol::default()
     };
     match modes {
-        Ok(modes) => {
-            nic.enabled = Some(ethtool::letters(modes.enabled));
-            nic.supported = Some(ethtool::letters(modes.supported));
-            nic.magic_only = modes.enabled == ethtool::WAKE_MAGIC;
+        Ok((enabled, supported)) => {
+            nic.magic_only = enabled == "g";
+            nic.enabled = Some(enabled);
+            nic.supported = Some(supported);
         }
         Err(err) => nic.error = Some(format!("{err:#}")),
     }
     nic
+}
+
+async fn read_modes(iface: &str) -> Result<(String, String)> {
+    let name = iface.to_owned();
+    let direct = blocking(move || ethtool::read_wol(&name))
+        .await
+        .map(|m| (ethtool::letters(m.enabled), ethtool::letters(m.supported)));
+    match direct {
+        Err(e) if ethtool::is_eperm(&e) => read_through_helper(iface)
+            .await
+            .map_err(|helper| anyhow::anyhow!("{e:#}; through orca-wol: {helper:#}")),
+        other => other,
+    }
+}
+
+async fn read_through_helper(iface: &str) -> Result<(String, String)> {
+    super::grants::wol_helper_ready(Path::new(super::grants::WOL_HELPER_PATH))?;
+    let stdout = plugin_toolkit::process::Command::host(super::grants::WOL_HELPER_PATH)?
+        .args(["read", iface])
+        .run_checked_within(HELPER_TIMEOUT)
+        .await?;
+    parse_helper_read(&String::from_utf8_lossy(&stdout))
 }
 
 /// The daemon holds no capability; `orca-wol` holds CAP_NET_ADMIN as a file
@@ -106,16 +128,23 @@ async fn persist_with_systemd_link(nics: &[Ethernet]) -> Result<()> {
     Ok(())
 }
 
+fn parse_helper_read(stdout: &str) -> Result<(String, String)> {
+    let mut words = stdout.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some(enabled), Some(supported), None) => Ok((enabled.to_owned(), supported.to_owned())),
+        _ => anyhow::bail!("orca-wol read printed `{}`", stdout.trim()),
+    }
+}
+
 #[async_trait::async_trait]
 impl PowerProvider for LinuxPower {
     async fn wol(&self) -> Result<Vec<NicWol>> {
-        blocking(|| {
-            Ok(wol::wired_interfaces(Path::new(wol::SYS_CLASS_NET))
-                .iter()
-                .map(|e| nic_wol(e, ethtool::read_wol(&e.iface)))
-                .collect())
-        })
-        .await
+        let wired = blocking(|| Ok(wol::wired_interfaces(Path::new(wol::SYS_CLASS_NET)))).await?;
+        let mut out = Vec::with_capacity(wired.len());
+        for e in &wired {
+            out.push(nic_wol(e, read_modes(&e.iface).await));
+        }
+        Ok(out)
     }
 
     async fn arm_wol(&self, iface: Option<&str>) -> Result<Vec<ArmReport>> {
@@ -146,11 +175,10 @@ impl PowerProvider for LinuxPower {
                 Ok(()) => report.persisted_by = Some("systemd-link".to_string()),
                 Err(err) => report.persist_error = Some(format!("{err:#}")),
             }
-            let name = e.iface.clone();
-            report.enabled = blocking(move || ethtool::read_wol(&name))
-                .await
-                .map(|m| ethtool::letters(m.enabled))
-                .unwrap_or_else(|err| format!("unknown ({err:#})"));
+            match read_modes(&e.iface).await {
+                Ok((enabled, _)) => report.enabled = Some(enabled),
+                Err(err) => report.read_error = Some(format!("{err:#}")),
+            }
             out.push(report);
         }
         Ok(out)
@@ -237,16 +265,21 @@ mod tests {
 
     #[test]
     fn a_read_reports_the_modes() {
-        let nic = nic_wol(
-            &enp13s0(),
-            Ok(ethtool::WolModes {
-                enabled: ethtool::WAKE_MAGIC,
-                supported: ethtool::WAKE_MAGIC | 1,
-            }),
-        );
+        let nic = nic_wol(&enp13s0(), Ok(("g".to_owned(), "pg".to_owned())));
         assert_eq!(nic.enabled.as_deref(), Some("g"));
         assert_eq!(nic.supported.as_deref(), Some("pg"));
         assert!(nic.magic_only);
         assert!(nic.error.is_none());
+    }
+
+    #[test]
+    fn read_output_round_trips() {
+        assert_eq!(
+            parse_helper_read("g pumbg\n").unwrap(),
+            ("g".to_owned(), "pumbg".to_owned())
+        );
+        for bad in ["", "g", "g pumbg extra"] {
+            assert!(parse_helper_read(bad).is_err(), "{bad:?}");
+        }
     }
 }
