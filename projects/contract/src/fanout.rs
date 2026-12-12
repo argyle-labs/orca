@@ -60,6 +60,9 @@ where
     D::Args: serde::Serialize,
     D::Output: serde::de::DeserializeOwned,
 {
+    if ctx.relay_stops_here() {
+        return Err(crate::mesh_relay::RelayedFanOut.into());
+    }
     let svc = ctx.service::<Arc<dyn crate::RemoteExec>>()?;
     #[allow(clippy::disallowed_types)]
     let payload = serde_json::to_value(args)?;

@@ -516,7 +516,7 @@ async fn action_complete(
     let secret = parse_values(&args.secret_values)?;
     let values = collect_values(&item.steps, &plain, &secret)?;
     retry_args(&item.steps, &values)?;
-    let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
+    let caller = ctx.relay_caller();
     authorize_completer(&item, caller.as_ref())?;
     authorize_retry(&item, caller.as_ref())?;
     if !db::action_items::transition(

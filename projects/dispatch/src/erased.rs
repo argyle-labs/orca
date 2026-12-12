@@ -306,7 +306,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
             // encoded path, a missed re-check) still cannot reach the body.
             // A token with no resolvable user has no role, so it reaches only
             // `any` tools; otherwise no caller is an in-process owner path.
-            if ctx.unbound() && T::REQUIRED_ROLE != "any" {
+            if ctx.has_no_role() && T::REQUIRED_ROLE != "any" {
                 return Err(contract::OrcaError::forbidden(utils::refusal::deny(
                     T::NAME,
                     &format!(
@@ -316,7 +316,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
                 ))
                 .into());
             }
-            if let Some(caller) = ctx.caller()
+            if let Some(caller) = ctx.relay_caller()
                 && !crate::tool_roles::authorize(
                     &caller.role,
                     caller.can_mutate,

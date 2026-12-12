@@ -1454,15 +1454,12 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
                 let __args_value = #crate_path::serde_json::to_value(&__fwd_args)
                     .map_err(|e| #crate_path::anyhow::anyhow!("peer_dispatch: serialize args: {e}"))?;
                 #forward_flag_stanza
-                // Forward the ctx's ambient operator identity; the transport
-                // mints a signed caller token from it (project-remote-exec-full-fix
-                // S1–S4). `None` on unauthenticated paths.
                 let __out_value = __svc
                     .exec(
                         &__peer_id,
                         #tool_name,
                         __args_value,
-                        #ctx_param_name.caller(),
+                        #ctx_param_name.relay_caller(),
                         #ctx_param_name.correlation_id().map(::std::string::ToString::to_string),
                     )
                     .await?;

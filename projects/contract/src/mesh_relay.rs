@@ -45,6 +45,17 @@ impl RelayState {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RelayedFanOut;
+
+impl std::fmt::Display for RelayedFanOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a relayed call cannot fan out further; run it on the originating host")
+    }
+}
+
+impl std::error::Error for RelayedFanOut {}
+
 pub fn custody_cleared(ctx: &ToolCtx) -> bool {
     ctx.service::<RelayingPeer>().is_err() || ctx.service::<CaProven>().is_ok()
 }

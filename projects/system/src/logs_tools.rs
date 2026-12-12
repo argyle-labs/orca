@@ -253,7 +253,7 @@ fn scan_backwards(
 )]
 async fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
     let path = resolve_log_path();
-    let show_audit = ctx.owner_cli() || ctx.caller().is_some_and(|c| c.satisfies("admin"));
+    let show_audit = ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
 
     let tail = args.tail.unwrap_or(DEFAULT_TAIL).clamp(MIN_TAIL, MAX_TAIL);
     let max_bytes = args

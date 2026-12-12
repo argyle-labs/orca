@@ -2310,10 +2310,10 @@ mod tests {
             crate::mesh::dispatcher::reset_for_tests();
             let mut host = (*crate::mesh::dispatcher::tests::make_ctx()).clone();
             host.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(std::sync::Arc::new(
-                crate::mesh::MeshRemoteExec,
+                crate::mesh::MeshRemoteExec::new(),
             ));
             assert!(contract::RemoteExec::attaches_ca_proof(
-                &crate::mesh::MeshRemoteExec
+                &crate::mesh::MeshRemoteExec::new()
             ));
             assert!(crate::mesh::exec::outbound_ca_proof(&pki_dir(), "n").is_some());
             crate::mesh::dispatcher::install(std::sync::Arc::new(host));

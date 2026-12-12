@@ -756,9 +756,7 @@ async fn secret_delete(
 }
 
 fn caller_name(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
-    ctx.verified_caller()
-        .cloned()
-        .or_else(|| ctx.caller())
+    ctx.relay_caller()
         .map(|c| c.username)
         .filter(|u| !u.is_empty())
         .ok_or_else(|| anyhow!("no caller identity"))

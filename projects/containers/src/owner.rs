@@ -131,6 +131,9 @@ async fn page_on(
     cursor: Option<String>,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<crate::ContainersListOutput> {
+    if ctx.relay_stops_here() {
+        return Err(contract::mesh_relay::RelayedFanOut.into());
+    }
     let svc = ctx.service::<Arc<dyn contract::RemoteExec>>()?;
     // Ask for every container, not just running ones: a stopped container is
     // still owned by its host, and `container.detail --view logs` on a stopped
@@ -181,6 +184,9 @@ fn refusal_message(e: &anyhow::Error) -> Option<&str> {
 /// local context chain.
 pub fn system_error(name: &str, e: &anyhow::Error) -> String {
     let detail = format!("{e:#}");
+    if let Some(fan_out) = e.downcast_ref::<contract::mesh_relay::RelayedFanOut>() {
+        return format!("{name}: {fan_out}");
+    }
     if let Some(message) = refusal_message(e) {
         return utils::refusal::deny(name, message);
     }
@@ -385,6 +391,15 @@ mod tests {
             "did not answer within 5s",
         ));
         assert_eq!(system_error("alpha", &timeout), "alpha: timeout");
+    }
+
+    #[test]
+    fn a_relayed_fan_out_names_why_it_stopped() {
+        let stopped = anyhow::Error::new(contract::mesh_relay::RelayedFanOut);
+        assert_eq!(
+            system_error("alpha", &stopped),
+            "alpha: a relayed call cannot fan out further; run it on the originating host"
+        );
     }
 
     fn row(id: &str, name: &str) -> crate::Container {

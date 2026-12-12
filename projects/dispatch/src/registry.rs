@@ -569,7 +569,7 @@ pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
     match crate::action_sink::sink() {
         Some(sink) => {
             let result = dispatch_inner(name, args, ctx).await;
-            let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
+            let caller = ctx.relay_caller();
             crate::action_sink::record(sink, name, caller.as_ref(), result)
         }
         None => dispatch_inner(name, args, ctx).await,
@@ -774,7 +774,7 @@ fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
 }
 
 fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
-    if ctx.unbound()
+    if ctx.has_no_role()
         && let Some(required) = crate::tool_roles::known_role(name)
         && required != "any"
     {
@@ -784,8 +784,8 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
         ))
         .into());
     }
-    let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
-    let (Some(caller), Some(required)) = (caller, crate::tool_roles::known_role(name)) else {
+    let (Some(caller), Some(required)) = (ctx.relay_caller(), crate::tool_roles::known_role(name))
+    else {
         return Ok(());
     };
     if crate::tool_roles::authorize(

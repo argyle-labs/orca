@@ -920,7 +920,8 @@ async fn container_detail(
 ) -> anyhow::Result<ContainersLogsOutput> {
     let mut out = tail_container_logs(args, ctx).await?;
     // An orca daemon in a container writes its audit records to stdout.
-    let may_read_audit = ctx.owner_cli() || ctx.caller().is_some_and(|c| c.satisfies("admin"));
+    let may_read_audit =
+        ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
     if !may_read_audit {
         out.logs = utils::refusal::without_audit_records(&out.logs);
     }

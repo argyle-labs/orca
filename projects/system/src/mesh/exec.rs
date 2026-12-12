@@ -498,10 +498,10 @@ pub async fn exec(
     peer: &str,
     tool: &str,
     args: serde_json::Value,
-    caller: Option<contract::CallerIdentity>,
+    origin: crate::mesh::CallOrigin,
     correlation_id: Option<String>,
 ) -> Result<MeshExecDispatch> {
-    exec_with(peer, tool, args, caller, correlation_id, true).await
+    exec_with(peer, tool, args, origin, correlation_id, true).await
 }
 
 #[allow(clippy::disallowed_types)]
@@ -509,10 +509,11 @@ pub async fn exec_with(
     peer: &str,
     tool: &str,
     args: serde_json::Value,
-    caller: Option<contract::CallerIdentity>,
+    origin: crate::mesh::CallOrigin,
     correlation_id: Option<String>,
     attach_ca_proof: bool,
 ) -> Result<MeshExecDispatch> {
+    origin.signed_caller(tool)?;
     // "local" / "localhost" → loopback round-trip via the same /api/v1
     // path peers use. Lets the same code path validate the allowlist
     // without leaving the host.
@@ -544,10 +545,10 @@ pub async fn exec_with(
     let r = crate::mesh::dialer::try_targets_tracked(peer_id.as_deref(), &targets, |addr| {
         let tool = tool.to_string();
         let args = args.clone();
-        let caller = caller.clone();
+        let origin = origin.clone();
         let correlation_id = correlation_id.clone();
         async move {
-            crate::mesh::exec_as_with(&addr, &tool, args, caller, correlation_id, attach_ca_proof)
+            crate::mesh::exec_as_with(&addr, &tool, args, origin, correlation_id, attach_ca_proof)
                 .await
         }
     })
@@ -927,7 +928,7 @@ fn promotion_message(target: &str, g: &crate::mesh::PromotionGrant) -> Vec<u8> {
     .into_bytes()
 }
 
-pub async fn promote(target: &str, caller: Option<contract::CallerIdentity>) -> Result<bool> {
+pub async fn promote(target: &str, origin: crate::mesh::CallOrigin) -> Result<bool> {
     let now = utils::time::now().unix_seconds();
     let secure = get_secure()?;
     db::pool::with_pooled_or_open(|conn| {
@@ -951,7 +952,7 @@ pub async fn promote(target: &str, caller: Option<contract::CallerIdentity>) -> 
         target,
         "system.mesh.update",
         serde_json::json!({ "action": "settings", "secure": true, "grant": grant }),
-        caller,
+        origin,
         None,
     )
     .await?;
@@ -2395,7 +2396,15 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             // Empty peer table → resolve_peer_row bails before any network dial.
-            let err = match exec("nope", "system.list", serde_json::json!({}), None, None).await {
+            let err = match exec(
+                "nope",
+                "system.list",
+                serde_json::json!({}),
+                crate::mesh::CallOrigin::default(),
+                None,
+            )
+            .await
+            {
                 Ok(_) => panic!("expected exec to fail for unknown peer"),
                 Err(e) => e,
             };

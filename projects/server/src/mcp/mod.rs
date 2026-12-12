@@ -31,8 +31,7 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     ctx.register_service(fleet_update);
     // Peer transport for `cli::exec_remote` (orca-dispatch dispatches
     // remote_ok tools through whatever RemoteExec the host registers).
-    let remote: Arc<dyn contract::RemoteExec> = Arc::new(system::mesh::MeshRemoteExec);
-    ctx.register_service(remote);
+    system::mesh::register_host_transport(&mut ctx);
     // Mesh cluster roster — plugin-agnostic discovery used by
     // `system.list --snapshot` so the systems UI can group peers by cluster without
     // depending on a specific virtualization plugin. The installed service is

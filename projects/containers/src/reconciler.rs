@@ -1594,6 +1594,9 @@ pub(crate) async fn tell_owner_update(
         .map_err(|e| {
             anyhow::anyhow!("cannot reach system `{peer}`: no mesh transport on this call: {e}")
         })?;
+    if ctx.relay_stops_here() {
+        return Err(contract::mesh_relay::RelayedFanOut.into());
+    }
     #[allow(clippy::disallowed_types)]
     let payload = serde_json::to_value(args)?;
     let value = svc
