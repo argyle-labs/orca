@@ -53,6 +53,21 @@ fn foreign_endpoint(instance_id: &str, origin: &str) -> anyhow::Result<String> {
     Ok(id)
 }
 
+fn instance_on_this_system(conn: &db::Conn) -> anyhow::Result<String> {
+    db::settings::set(conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE)?;
+    endpoint_db::insert(&EndpointRow {
+        name: "ollama/main".into(),
+        host: String::new(),
+        runtime: String::new(),
+        method: String::new(),
+        routes: plugin_toolkit::route::Routes::default(),
+        enabled: true,
+    })?;
+    let (instance_id, _) = endpoint_db::find_key("ollama/main")?
+        .ok_or_else(|| anyhow::anyhow!("the instance was not stored"))?;
+    Ok(instance_id)
+}
+
 #[tokio::test]
 async fn an_origin_that_refuses_the_delete_stops_it_before_anything_is_deleted() {
     let dir = tempfile::tempdir().unwrap();
@@ -68,17 +83,7 @@ async fn an_origin_that_refuses_the_delete_stops_it_before_anything_is_deleted()
 
     db::with_db_path(path, async {
         let conn = db::open_default().unwrap();
-        db::settings::set(&conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE).unwrap();
-        endpoint_db::insert(&EndpointRow {
-            name: "ollama/main".into(),
-            host: String::new(),
-            runtime: String::new(),
-            method: String::new(),
-            routes: plugin_toolkit::route::Routes::default(),
-            enabled: true,
-        })
-        .unwrap();
-        let (instance_id, _) = endpoint_db::find_key("ollama/main").unwrap().unwrap();
+        let instance_id = instance_on_this_system(&conn).unwrap();
         let endpoints = [
             foreign_endpoint(&instance_id, ALLOWS).unwrap(),
             foreign_endpoint(&instance_id, REFUSES).unwrap(),
@@ -122,17 +127,7 @@ async fn a_wire_preview_flag_is_rejected_rather_than_turning_the_delete_into_a_n
 
     db::with_db_path(path, async {
         let conn = db::open_default().unwrap();
-        db::settings::set(&conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE).unwrap();
-        endpoint_db::insert(&EndpointRow {
-            name: "ollama/main".into(),
-            host: String::new(),
-            runtime: String::new(),
-            method: String::new(),
-            routes: plugin_toolkit::route::Routes::default(),
-            enabled: true,
-        })
-        .unwrap();
-        let (instance_id, _) = endpoint_db::find_key("ollama/main").unwrap().unwrap();
+        let instance_id = instance_on_this_system(&conn).unwrap();
         let id = foreign_endpoint(&instance_id, HERE).unwrap();
 
         let err = dispatch::dispatch(
