@@ -14,7 +14,7 @@ pub fn verified_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<
 }
 
 pub fn require_admin(subject: &str, ctx: &ToolCtx) -> Result<Admin> {
-    verified_admin(subject, ctx.caller().as_ref())
+    verified_admin(subject, ctx.relay_caller().as_ref())
 }
 
 pub fn require_caller_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {

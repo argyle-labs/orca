@@ -242,7 +242,7 @@ async fn config_set(
 ) -> anyhow::Result<ConfigSetOutput> {
     ensure_generic_writable(&args.noun)?;
     if is_csp_row(&args.noun, &args.name) {
-        let caller = ctx.verified_caller().cloned().or_else(|| ctx.caller());
+        let caller = ctx.relay_caller();
         let admin = caller.is_some_and(|c| dispatch::tool_roles::satisfies(&c.role, "admin"));
         anyhow::ensure!(
             admin,

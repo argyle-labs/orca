@@ -1488,7 +1488,22 @@ pub struct MeshExecDispatch {
 /// through `exec::exec`. Registered in the daemon's `build_tool_ctx` so
 /// `cli::exec_remote::<T>(...)` (in orca-dispatch, which knows nothing about
 /// mesh) finds a peer transport. Unit struct — no service indirection.
-pub struct MeshRemoteExec;
+pub struct MeshRemoteExec(());
+
+impl MeshRemoteExec {
+    pub(crate) const fn new() -> Self {
+        Self(())
+    }
+}
+
+pub fn register_host_transport(ctx: &mut contract::ToolCtx) {
+    if ctx.relayed() {
+        return;
+    }
+    ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(std::sync::Arc::new(
+        MeshRemoteExec::new(),
+    ));
+}
 
 #[async_trait::async_trait]
 impl contract::RemoteExec for MeshRemoteExec {
@@ -1618,15 +1633,15 @@ impl contract::RemoteExec for RelayedMeshRemoteExec {
     }
 
     async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
-        contract::RemoteExec::peers(&MeshRemoteExec).await
+        contract::RemoteExec::peers(&MeshRemoteExec::new()).await
     }
 
     async fn refresh_peer_runtime(&self, peer: &str) -> anyhow::Result<()> {
-        contract::RemoteExec::refresh_peer_runtime(&MeshRemoteExec, peer).await
+        contract::RemoteExec::refresh_peer_runtime(&MeshRemoteExec::new(), peer).await
     }
 
     async fn host_addresses(&self, peer: Option<&str>) -> anyhow::Result<Vec<std::net::IpAddr>> {
-        contract::RemoteExec::host_addresses(&MeshRemoteExec, peer).await
+        contract::RemoteExec::host_addresses(&MeshRemoteExec::new(), peer).await
     }
 }
 
@@ -2068,6 +2083,26 @@ async fn mesh_delete(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_relayed_ctx_never_gets_the_host_transport() {
+        let mut relayed = (*crate::mesh::dispatcher::tests::make_ctx()).clone();
+        relayed.register_service(super::RelayingPeer("peer".into()));
+        super::register_host_transport(&mut relayed);
+        assert!(
+            relayed
+                .service::<std::sync::Arc<dyn contract::RemoteExec>>()
+                .is_err()
+        );
+
+        let mut local = (*crate::mesh::dispatcher::tests::make_ctx()).clone();
+        super::register_host_transport(&mut local);
+        assert!(
+            local
+                .service::<std::sync::Arc<dyn contract::RemoteExec>>()
+                .is_ok()
+        );
+    }
+
     #[tokio::test]
     async fn system_join_refuses_a_non_admin_caller() {
         use contract::OrcaToolDef;
