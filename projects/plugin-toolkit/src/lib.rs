@@ -345,15 +345,17 @@ pub mod graphql {
         }
 
         impl Client {
+            #[must_use]
             pub fn new() -> Self {
                 Self::default()
             }
 
-            pub async fn query(
+            pub fn query(
                 &self,
                 req: QueryRequest<'_>,
-            ) -> Result<GraphQlResponse, GraphQlErrors> {
-                self.send(&req)
+            ) -> impl Future<Output = Result<GraphQlResponse, GraphQlErrors>> {
+                let client = *self;
+                ::futures_util::FutureExt::map(ready(req), move |req| client.send(&req))
             }
 
             pub fn query_typed<Q>(
@@ -397,7 +399,7 @@ pub mod graphql {
             }
 
             fn post<B: serde::Serialize, T: serde::de::DeserializeOwned>(
-                &self,
+                self,
                 endpoint: &str,
                 body: &B,
                 headers: Option<&HashMap<String, String>>,

@@ -6,6 +6,7 @@
 /// mutates unaudited, so anything unlisted gates. A dotted verb is classified by
 /// its last segment. `profile` is excluded because `system.profile` sets a
 /// plugin's heap-instrumentation flag, which is a write.
+#[must_use]
 pub fn is_read_shaped(verb: &str) -> bool {
     let verb = verb.rsplit('.').next().unwrap_or(verb);
     matches!(

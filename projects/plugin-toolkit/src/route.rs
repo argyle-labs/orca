@@ -106,9 +106,8 @@ async fn probe(url: &str, insecure: bool) -> bool {
     let Some(client) = probe_client(insecure) else {
         return false;
     };
-    let request = match client.get(url).build() {
-        Ok(r) => r,
-        Err(_) => return false,
+    let Ok(request) = client.get(url).build() else {
+        return false;
     };
     client.execute(request).await.is_ok()
 }
@@ -130,12 +129,23 @@ mod tests {
     #[cfg(all(feature = "delegated-http", not(feature = "http")))]
     #[test]
     fn probe_client_is_cached_per_insecure_flag() {
-        let a = probe_client(false).unwrap();
-        let b = probe_client(false).unwrap();
-        let c = probe_client(true).unwrap();
-        assert!(std::ptr::eq(a, b));
-        assert!(!std::ptr::eq(a, c));
-        assert!(std::ptr::eq(c, probe_client(true).unwrap()));
+        let (secure, insecure) = (probe_client(false), probe_client(true));
+        assert!(secure.is_some() && insecure.is_some());
+        assert!(
+            secure
+                .zip(probe_client(false))
+                .is_some_and(|(a, b)| std::ptr::eq(a, b))
+        );
+        assert!(
+            insecure
+                .zip(probe_client(true))
+                .is_some_and(|(a, b)| std::ptr::eq(a, b))
+        );
+        assert!(
+            secure
+                .zip(insecure)
+                .is_some_and(|(a, b)| !std::ptr::eq(a, b))
+        );
     }
 
     #[test]
