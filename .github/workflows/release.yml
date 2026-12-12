@@ -53,6 +53,8 @@ jobs:
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    outputs:
+      orca-sha256: ${{ steps.sha.outputs.sha256 }}
     defaults:
       run:
         shell: bash
@@ -68,6 +70,11 @@ jobs:
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: orca sha256
+        id: sha
+        run: |
+          set -euo pipefail
+          echo "sha256=$(sha256sum dist-release/orca-x86_64-unknown-linux-musl | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   build-aarch64-apple-darwin:
     runs-on: macos
@@ -171,7 +178,7 @@ jobs:
           github-token: ${{ secrets.GH_RELEASE_TOKEN }}
 
   stable-draft:
-    needs: publish
+    needs: [publish, plugin-compat]
     runs-on: ubuntu-latest
     concurrency:
       group: ${{ github.repository }}-stable
@@ -200,6 +207,21 @@ jobs:
         with:
           tag: ${{ env.TAG }}
           registry-token: ${{ secrets.CI_REGISTRY_TOKEN }}
+
+  plugin-compat:
+    needs: [crates, build-x86_64-linux-musl]
+    uses: argyle-labs/.github/.github/workflows/plugin-compat.yml@main
+    with:
+      orca-version: ${{ github.event.release.tag_name || inputs.version }}
+      orca-sha256: ${{ needs.build-x86_64-linux-musl.outputs.orca-sha256 }}
+    secrets:
+      ORCA_FETCH_TOKEN: ${{ secrets.ORCA_FETCH_TOKEN }}
+      CI_REGISTRY_USER: ${{ secrets.CI_REGISTRY_USER }}
+      CI_REGISTRY_TOKEN: ${{ secrets.CI_REGISTRY_TOKEN }}
+      CI_PASS_RO_S3_ACCESS_KEY: ${{ secrets.CI_PASS_RO_S3_ACCESS_KEY }}
+      CI_PASS_RO_S3_SECRET_KEY: ${{ secrets.CI_PASS_RO_S3_SECRET_KEY }}
+      CI_PASS_S3_ACCESS_KEY: ${{ secrets.CI_PASS_S3_ACCESS_KEY }}
+      CI_PASS_S3_SECRET_KEY: ${{ secrets.CI_PASS_S3_SECRET_KEY }}
 
   eslint-config:
     needs: publish
