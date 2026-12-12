@@ -310,6 +310,10 @@ fn update_here(
 }
 
 pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
+    delete_unless_dry_run(ctx, id, ctx.dry_run()).await
+}
+
+async fn delete_unless_dry_run(ctx: &contract::ToolCtx, id: &str, dry_run: bool) -> Result<bool> {
     let owner = {
         let conn = db::open_default()?;
         match store::get(&conn, id)? {
@@ -318,14 +322,14 @@ pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
         }
     };
     match owner {
-        Owner::Here if ctx.dry_run() => Ok(true),
+        Owner::Here if dry_run => Ok(true),
         Owner::Here => store::delete(&db::open_default()?, id),
         Owner::Origin(origin) => {
             let out: EndpointDeleteOutput = on_origin(
                 ctx,
                 &origin,
                 "service.instance.endpoint.delete",
-                &serde_json::json!({ "id": id, "dryRun": ctx.dry_run() }),
+                &serde_json::json!({ "id": id, "dryRun": dry_run }),
             )
             .await?;
             Ok(out.changed)
@@ -569,11 +573,18 @@ async fn service_instance_endpoint_update(
     Ok(EndpointUpdateOutput { endpoint, applied })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointDeleteArgs {
     #[arg(long)]
     pub id: Id,
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
+}
+
+const fn neutralize_delete(args: &mut EndpointDeleteArgs) {
+    args.preview = true;
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -587,13 +598,14 @@ pub struct EndpointDeleteOutput {
     domain = "service.instance.endpoint",
     verb = "delete",
     dry_run_aware = true,
+    dry_run_neutralize = neutralize_delete,
     description = "Remove a typed endpoint from a service instance."
 )]
 async fn service_instance_endpoint_delete(
     args: EndpointDeleteArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<EndpointDeleteOutput> {
-    let changed = delete(ctx, &args.id).await?;
+    let changed = delete_unless_dry_run(ctx, &args.id, ctx.dry_run() || args.preview).await?;
     Ok(EndpointDeleteOutput {
         id: args.id.into_string(),
         changed,
