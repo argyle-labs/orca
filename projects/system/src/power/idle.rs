@@ -19,6 +19,7 @@ use crate::periodic::{self, PeriodicSpec};
 const TICK_INTERVAL: Duration = Duration::from_secs(60);
 const ANNOUNCER_RESTART: Duration = Duration::from_secs(5);
 const DELAY_REASON: &str = "orca: tell the mesh";
+const WAKE_PATH_RECHECK: Duration = Duration::from_mins(5);
 
 /// Automatic sleep waits on this: without the announcer nothing tells the mesh
 /// on resume, and the member would stay fenced off.
@@ -113,15 +114,52 @@ fn orca_activity() -> OrcaActivity {
     }
 }
 
-async fn tick(provider: Arc<dyn PowerProvider>) -> Result<()> {
+#[derive(Default)]
+struct WakePathGate {
+    refusal: Option<String>,
+    armed: Option<Vec<String>>,
+    recheck_at: Option<std::time::Instant>,
+}
+
+impl WakePathGate {
+    fn holds(&self, armed: Option<&[String]>, now: std::time::Instant) -> bool {
+        self.refusal.is_some()
+            && self.armed.as_deref() == armed
+            && self.recheck_at.is_some_and(|at| now < at)
+    }
+
+    fn refuse(&mut self, reason: String, armed: Option<Vec<String>>, now: std::time::Instant) {
+        if self.refusal.as_ref() == Some(&reason) {
+            tracing::debug!("[power] still not sleeping: no member could wake this one: {reason}");
+        } else {
+            tracing::warn!("[power] not sleeping: no member could wake this one: {reason}");
+        }
+        self.refusal = Some(reason);
+        self.armed = armed;
+        self.recheck_at = Some(now + WAKE_PATH_RECHECK);
+    }
+}
+
+async fn tick(
+    provider: Arc<dyn PowerProvider>,
+    gate: Arc<tokio::sync::Mutex<WakePathGate>>,
+) -> Result<()> {
     let sleep_after_idle = super::policy::resolve()?.config.sleep_after_idle();
-    sleep_if_idle(provider.as_ref(), sleep_after_idle, orca_activity()).await
+    let mut gate = gate.lock().await;
+    sleep_if_idle(
+        provider.as_ref(),
+        sleep_after_idle,
+        orca_activity(),
+        &mut gate,
+    )
+    .await
 }
 
 async fn sleep_if_idle(
     provider: &dyn PowerProvider,
     sleep_after_idle: Option<Duration>,
     orca: OrcaActivity,
+    gate: &mut WakePathGate,
 ) -> Result<()> {
     if sleep_after_idle.is_none() {
         return Ok(());
@@ -139,8 +177,19 @@ async fn sleep_if_idle(
         now: SystemTime::now(),
     });
     if decision == Decision::Sleep {
+        let armed = super::armed_macs()?;
+        let now = std::time::Instant::now();
+        if gate.holds(armed.as_deref(), now) {
+            return Ok(());
+        }
+        let wake = super::own_wake_target(provider).await?;
+        if let Some(reason) = wake.no_wake_path {
+            gate.refuse(reason, armed, now);
+            return Ok(());
+        }
+        *gate = WakePathGate::default();
         tracing::info!("[power] idle past sleepAfterIdleSecs; going to sleep");
-        super::go_to_sleep(provider, false).await?;
+        super::sleep_with_wake_target(provider, wake, false).await?;
     }
     Ok(())
 }
@@ -219,7 +268,10 @@ pub fn spawn() {
             initial_delay: TICK_INTERVAL,
             interval: TICK_INTERVAL,
         },
-        periodic::boxed(move || tick(provider.clone())),
+        {
+            let gate = Arc::new(tokio::sync::Mutex::new(WakePathGate::default()));
+            periodic::boxed(move || tick(provider.clone(), Arc::clone(&gate)))
+        },
     ));
 }
 
@@ -329,11 +381,21 @@ mod tests {
                 awake_since_unix: 0,
             };
             let after = Some(Duration::from_secs(60));
-            rt.block_on(sleep_if_idle(&power, after, quiet(false)))
-                .unwrap();
+            rt.block_on(sleep_if_idle(
+                &power,
+                after,
+                quiet(false),
+                &mut WakePathGate::default(),
+            ))
+            .unwrap();
             assert_eq!(*power.suspended.lock().unwrap(), 0);
-            rt.block_on(sleep_if_idle(&power, after, quiet(true)))
-                .unwrap();
+            rt.block_on(sleep_if_idle(
+                &power,
+                after,
+                quiet(true),
+                &mut WakePathGate::default(),
+            ))
+            .unwrap();
             assert_eq!(*power.suspended.lock().unwrap(), 1);
         });
     }
@@ -363,20 +425,56 @@ mod tests {
                     nics,
                     ..idle_for_an_hour()
                 };
-                let orca = OrcaActivity {
-                    announcer_alive: true,
-                    work: Vec::new(),
-                    active_unix: 0,
-                    awake_since_unix: 0,
-                };
-                let err = rt
-                    .block_on(sleep_if_idle(&power, Some(Duration::from_mins(1)), orca))
-                    .unwrap_err();
-                assert!(format!("{err:#}").contains("no member could wake this one"));
+                let mut gate = WakePathGate::default();
+                rt.block_on(sleep_if_idle(&power, AFTER, busy_free(), &mut gate))
+                    .unwrap();
+                assert!(gate.refusal.is_some());
                 assert_eq!(*power.suspended.lock().unwrap(), 0);
                 assert!(!crate::mesh::power_state::self_fenced());
             });
         }
+    }
+
+    const AFTER: Option<Duration> = Some(Duration::from_mins(1));
+
+    fn busy_free() -> OrcaActivity {
+        OrcaActivity {
+            announcer_alive: true,
+            work: Vec::new(),
+            active_unix: 0,
+            awake_since_unix: 0,
+        }
+    }
+
+    #[test]
+    fn a_standing_refusal_skips_the_nic_read_until_the_recheck() {
+        with_db(|rt| {
+            let power = FakePower {
+                nics: vec![unreadable_nic()],
+                ..idle_for_an_hour()
+            };
+            let mut gate = WakePathGate::default();
+            for _ in 0..3 {
+                rt.block_on(sleep_if_idle(&power, AFTER, busy_free(), &mut gate))
+                    .unwrap();
+            }
+            assert_eq!(*power.wol_calls.lock().unwrap(), 1);
+            gate.recheck_at = Some(std::time::Instant::now());
+            rt.block_on(sleep_if_idle(&power, AFTER, busy_free(), &mut gate))
+                .unwrap();
+            assert_eq!(*power.wol_calls.lock().unwrap(), 2);
+            assert_eq!(*power.suspended.lock().unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn a_new_arm_state_rechecks_at_once() {
+        let now = std::time::Instant::now();
+        let mut gate = WakePathGate::default();
+        gate.refuse("no wired interface".into(), None, now);
+        assert!(gate.holds(None, now));
+        assert!(!gate.holds(Some(&["aa:bb:cc:dd:ee:01".to_owned()]), now));
+        assert!(!gate.holds(None, now + WAKE_PATH_RECHECK));
     }
 
     #[test]

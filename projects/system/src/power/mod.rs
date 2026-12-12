@@ -89,7 +89,7 @@ const ARMED_MACS_KEY: &str = "power.wol.armed_macs";
 
 /// MACs this member armed with `system.power.arm`. They are what it announces,
 /// so a renamed or hot-plugged NIC cannot change the wake target unnoticed.
-fn armed_macs() -> Result<Option<Vec<String>>> {
+pub(crate) fn armed_macs() -> Result<Option<Vec<String>>> {
     let raw = db::pool::with_pooled_or_open(|conn| db::settings::get(conn, ARMED_MACS_KEY))?;
     raw.map(|s| serde_json::from_str(&s).map_err(Into::into))
         .transpose()
@@ -156,6 +156,14 @@ pub(crate) async fn go_to_sleep(
     force: bool,
 ) -> Result<PowerSleepOutput> {
     let wake = own_wake_target(provider).await?;
+    sleep_with_wake_target(provider, wake, force).await
+}
+
+pub(crate) async fn sleep_with_wake_target(
+    provider: &dyn PowerProvider,
+    wake: OwnWakeTarget,
+    force: bool,
+) -> Result<PowerSleepOutput> {
     warn_unreadable(wake.unreadable_nics.as_deref());
     if let Some(reason) = &wake.no_wake_path {
         anyhow::ensure!(
@@ -418,6 +426,7 @@ pub(crate) mod fake {
         pub refuse_inhibit: bool,
         pub sleep_events: Vec<bool>,
         pub sleep_event_calls: Mutex<u32>,
+        pub wol_calls: Mutex<u32>,
     }
 
     struct Release(String, std::sync::Arc<Mutex<Vec<String>>>);
@@ -431,6 +440,7 @@ pub(crate) mod fake {
     #[async_trait::async_trait]
     impl PowerProvider for FakePower {
         async fn wol(&self) -> anyhow::Result<Vec<NicWol>> {
+            *self.wol_calls.lock().unwrap() += 1;
             Ok(self.nics.clone())
         }
         async fn arm_wol(&self, _iface: Option<&str>) -> anyhow::Result<Vec<ArmReport>> {
