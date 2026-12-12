@@ -34,7 +34,7 @@ pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget>
             .wol()
             .await?
             .into_iter()
-            .filter(|n| n.enabled.contains('g'))
+            .filter(|n| n.enabled.as_deref().is_some_and(|e| e.contains('g')))
             .map(|n| n.mac)
             .collect(),
     };
@@ -411,7 +411,7 @@ mod tests {
         NicWol {
             iface: "enp5s0".into(),
             mac: mac.into(),
-            enabled: enabled.into(),
+            enabled: Some(enabled.into()),
             ..NicWol::default()
         }
     }
@@ -433,6 +433,24 @@ mod tests {
         })
         .unwrap();
         assert_eq!(target.macs, ["aa:bb:cc:dd:ee:01"]);
+    }
+
+    #[tokio::test]
+    async fn a_nic_whose_modes_are_unreadable_is_not_a_wake_target() {
+        let power = FakePower {
+            nics: vec![NicWol {
+                mac: "aa:bb:cc:dd:ee:03".into(),
+                error: Some("Operation not permitted".into()),
+                ..NicWol::default()
+            }],
+            ..FakePower::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let target = db::with_thread_db_path(&dir.path().join("power.db"), || {
+            futures::executor::block_on(own_wake_target(&power))
+        })
+        .unwrap();
+        assert!(target.macs.is_empty());
     }
 
     #[test]

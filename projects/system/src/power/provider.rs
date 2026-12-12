@@ -11,11 +11,16 @@ use serde::{Deserialize, Serialize};
 pub struct NicWol {
     pub iface: String,
     pub mac: String,
-    #[schemars(description = "ethtool letters: `g` magic packet, `d` disabled.")]
-    pub enabled: String,
-    pub supported: String,
+    #[schemars(
+        description = "ethtool letters: `g` magic packet, `d` disabled; null when unreadable."
+    )]
+    pub enabled: Option<String>,
+    pub supported: Option<String>,
     #[schemars(description = "Only magic packets wake it; stray traffic cannot.")]
     pub magic_only: bool,
+    #[schemars(description = "Why the modes could not be read.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

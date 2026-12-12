@@ -55,14 +55,21 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tokio::task::spawn_blocking(f).await?
 }
 
-fn nic_wol(e: &Ethernet, modes: ethtool::WolModes) -> NicWol {
-    NicWol {
+fn nic_wol(e: &Ethernet, modes: Result<ethtool::WolModes>) -> NicWol {
+    let mut nic = NicWol {
         iface: e.iface.clone(),
         mac: e.mac.clone(),
-        enabled: ethtool::letters(modes.enabled),
-        supported: ethtool::letters(modes.supported),
-        magic_only: modes.enabled == ethtool::WAKE_MAGIC,
+        ..NicWol::default()
+    };
+    match modes {
+        Ok(modes) => {
+            nic.enabled = Some(ethtool::letters(modes.enabled));
+            nic.supported = Some(ethtool::letters(modes.supported));
+            nic.magic_only = modes.enabled == ethtool::WAKE_MAGIC;
+        }
+        Err(err) => nic.error = Some(format!("{err:#}")),
     }
+    nic
 }
 
 /// The daemon holds no capability; `orca-wol` holds CAP_NET_ADMIN as a file
@@ -103,10 +110,10 @@ async fn persist_with_systemd_link(nics: &[Ethernet]) -> Result<()> {
 impl PowerProvider for LinuxPower {
     async fn wol(&self) -> Result<Vec<NicWol>> {
         blocking(|| {
-            wol::wired_interfaces(Path::new(wol::SYS_CLASS_NET))
+            Ok(wol::wired_interfaces(Path::new(wol::SYS_CLASS_NET))
                 .iter()
-                .map(|e| Ok(nic_wol(e, ethtool::read_wol(&e.iface)?)))
-                .collect()
+                .map(|e| nic_wol(e, ethtool::read_wol(&e.iface)))
+                .collect())
         })
         .await
     }
@@ -202,5 +209,44 @@ impl PowerProvider for LinuxPower {
             idle_action: manager.idle_action().await?,
             idle_action_usec: manager.idle_action_usec().await?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enp13s0() -> Ethernet {
+        Ethernet {
+            iface: "enp13s0".into(),
+            mac: "aa:bb:cc:dd:ee:01".into(),
+        }
+    }
+
+    #[test]
+    fn a_refused_read_reports_the_reason_and_null_modes() {
+        let nic = nic_wol(
+            &enp13s0(),
+            Err(std::io::Error::from_raw_os_error(libc::EPERM).into()),
+        );
+        assert!(nic.enabled.is_none());
+        assert!(nic.supported.is_none());
+        assert!(!nic.magic_only);
+        assert!(nic.error.unwrap().contains("not permitted"));
+    }
+
+    #[test]
+    fn a_read_reports_the_modes() {
+        let nic = nic_wol(
+            &enp13s0(),
+            Ok(ethtool::WolModes {
+                enabled: ethtool::WAKE_MAGIC,
+                supported: ethtool::WAKE_MAGIC | 1,
+            }),
+        );
+        assert_eq!(nic.enabled.as_deref(), Some("g"));
+        assert_eq!(nic.supported.as_deref(), Some("pg"));
+        assert!(nic.magic_only);
+        assert!(nic.error.is_none());
     }
 }

@@ -300,7 +300,11 @@ mod linux {
     pub fn read_wol(iface: &str) -> Result<WolModes> {
         let mut socket = Socket::open()?;
         let family = socket.ethtool_family()?;
-        let replies = socket.transact(|seq| wol_get_request(family, iface, seq))?;
+        let replies = socket
+            .transact(|seq| wol_get_request(family, iface, seq))
+            .with_context(|| {
+                format!("read wake-on-lan on {iface} (the kernel may require CAP_NET_ADMIN)")
+            })?;
         wol_modes(replies.first().context("no wake-on-lan reply")?)
     }
 
