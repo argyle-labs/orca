@@ -332,6 +332,48 @@ mod tests {
         });
     }
 
+    fn unreadable_nic() -> super::super::provider::NicWol {
+        super::super::provider::NicWol {
+            iface: "enp13s0".into(),
+            read_error: Some("Operation not permitted".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn idle_sleep_is_refused_without_a_wake_path() {
+        with_db(|rt| {
+            let power = FakePower {
+                nics: vec![unreadable_nic()],
+                ..idle_for_an_hour()
+            };
+            let orca = OrcaActivity {
+                announcer_alive: true,
+                work: Vec::new(),
+                active_unix: 0,
+                awake_since_unix: 0,
+            };
+            let err = rt
+                .block_on(sleep_if_idle(&power, Some(Duration::from_mins(1)), orca))
+                .unwrap_err();
+            assert!(format!("{err:#}").contains("no member could wake this one"));
+            assert_eq!(*power.suspended.lock().unwrap(), 0);
+            assert!(!crate::mesh::power_state::self_fenced());
+        });
+    }
+
+    #[test]
+    fn a_kernel_sleep_is_announced_even_without_a_wake_path() {
+        with_db(|rt| {
+            let power = FakePower {
+                nics: vec![unreadable_nic()],
+                ..FakePower::default()
+            };
+            rt.block_on(super::super::announce_asleep(&power));
+            assert!(crate::mesh::power_state::self_fenced());
+        });
+    }
+
     #[test]
     fn an_ended_event_stream_lowers_the_fence_and_restarts_the_announcer() {
         with_db(|rt| {

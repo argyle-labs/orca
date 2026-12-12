@@ -212,17 +212,8 @@ pub fn wol_modes(payload: &[u8]) -> Result<WolModes> {
     })
 }
 
-#[must_use]
-pub fn is_eperm(e: &anyhow::Error) -> bool {
-    e.chain()
-        .filter_map(|c| c.downcast_ref::<std::io::Error>())
-        .any(|io| io.raw_os_error() == Some(EPERM))
-}
-
-const EPERM: i32 = 1;
-
 #[cfg(target_os = "linux")]
-pub use linux::{read_wol, set_magic_only};
+pub use linux::{is_eperm, read_wol, set_magic_only};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -304,6 +295,13 @@ mod linux {
             let replies = self.transact(family_request)?;
             family_id(replies.first().context("no family reply")?)
         }
+    }
+
+    #[must_use]
+    pub fn is_eperm(e: &anyhow::Error) -> bool {
+        e.chain()
+            .filter_map(|c| c.downcast_ref::<std::io::Error>())
+            .any(|io| io.raw_os_error() == Some(libc::EPERM))
     }
 
     pub fn read_wol(iface: &str) -> Result<WolModes> {
@@ -432,6 +430,7 @@ mod tests {
         assert_eq!(io.raw_os_error(), Some(1));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn eperm_is_found_under_context() {
         let refused = split_reply(&ack(-1)).unwrap_err().context("read");

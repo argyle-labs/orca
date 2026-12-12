@@ -10,6 +10,7 @@ use crate::power_inspect_tools::LogindState;
 use wol::ethtool;
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
+const NIC_READ_BUDGET: Duration = Duration::from_secs(12);
 
 #[zbus::proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -67,7 +68,7 @@ fn nic_wol(e: &Ethernet, modes: Result<(String, String)>) -> NicWol {
             nic.enabled = Some(enabled);
             nic.supported = Some(supported);
         }
-        Err(err) => nic.error = Some(format!("{err:#}")),
+        Err(err) => nic.read_error = Some(format!("{err:#}")),
     }
     nic
 }
@@ -140,11 +141,13 @@ fn parse_helper_read(stdout: &str) -> Result<(String, String)> {
 impl PowerProvider for LinuxPower {
     async fn wol(&self) -> Result<Vec<NicWol>> {
         let wired = blocking(|| Ok(wol::wired_interfaces(Path::new(wol::SYS_CLASS_NET)))).await?;
-        let mut out = Vec::with_capacity(wired.len());
-        for e in &wired {
-            out.push(nic_wol(e, read_modes(&e.iface).await));
-        }
-        Ok(out)
+        Ok(futures::future::join_all(wired.iter().map(|e| async move {
+            let modes = tokio::time::timeout(NIC_READ_BUDGET, read_modes(&e.iface))
+                .await
+                .unwrap_or_else(|_| anyhow::bail!("no answer within {NIC_READ_BUDGET:?}"));
+            nic_wol(e, modes)
+        }))
+        .await)
     }
 
     async fn arm_wol(&self, iface: Option<&str>) -> Result<Vec<ArmReport>> {
@@ -260,7 +263,7 @@ mod tests {
         assert!(nic.enabled.is_none());
         assert!(nic.supported.is_none());
         assert!(!nic.magic_only);
-        assert!(nic.error.unwrap().contains("not permitted"));
+        assert!(nic.read_error.unwrap().contains("not permitted"));
     }
 
     #[test]
@@ -269,7 +272,7 @@ mod tests {
         assert_eq!(nic.enabled.as_deref(), Some("g"));
         assert_eq!(nic.supported.as_deref(), Some("pg"));
         assert!(nic.magic_only);
-        assert!(nic.error.is_none());
+        assert!(nic.read_error.is_none());
     }
 
     #[test]

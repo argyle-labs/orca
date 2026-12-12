@@ -20,7 +20,7 @@ pub struct NicWol {
     pub magic_only: bool,
     #[schemars(description = "Why the modes could not be read.")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub read_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

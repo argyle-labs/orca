@@ -13,7 +13,7 @@ pub mod wake_on_demand;
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use derive::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,15 +27,17 @@ fn required_provider() -> Result<Arc<dyn PowerProvider>> {
 
 /// What another member needs to wake this one: the MACs armed for magic packet
 /// and this member's LAN addresses.
-pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget> {
+pub(crate) async fn own_wake_target(provider: &dyn PowerProvider) -> Result<OwnWakeTarget> {
+    let mut unreadable_nics = None;
     let macs = match armed_macs()? {
         Some(macs) if !macs.is_empty() => macs,
         _ => {
             let nics = provider.wol().await?;
-            if !nics.is_empty() && nics.iter().all(|n| n.error.is_some()) {
+            unreadable_nics = unreadable_reason(&nics);
+            if !nics.is_empty() && nics.iter().all(|n| n.read_error.is_some()) {
                 anyhow::bail!(
                     "no wired interface's wake-on-lan mode is readable: {}",
-                    unreadable_reason(&nics).unwrap_or_default()
+                    unreadable_nics.unwrap_or_default()
                 );
             }
             nics.into_iter()
@@ -51,17 +53,26 @@ pub async fn own_wake_target(provider: &dyn PowerProvider) -> Result<WakeTarget>
             .map(|r| r.value)
             .collect())
     })?;
-    Ok(WakeTarget {
-        macs,
-        lan_v4,
-        ..WakeTarget::default()
+    Ok(OwnWakeTarget {
+        target: WakeTarget {
+            macs,
+            lan_v4,
+            ..WakeTarget::default()
+        },
+        unreadable_nics,
     })
+}
+
+#[derive(Debug)]
+pub(crate) struct OwnWakeTarget {
+    pub target: WakeTarget,
+    pub unreadable_nics: Option<String>,
 }
 
 fn unreadable_reason(nics: &[NicWol]) -> Option<String> {
     let reasons: Vec<String> = nics
         .iter()
-        .filter_map(|n| n.error.as_ref().map(|e| format!("{}: {e}", n.iface)))
+        .filter_map(|n| n.read_error.as_ref().map(|e| format!("{}: {e}", n.iface)))
         .collect();
     (!reasons.is_empty()).then(|| reasons.join("; "))
 }
@@ -86,17 +97,23 @@ fn record_armed_macs(reports: &[ArmReport]) -> Result<()> {
     db::pool::with_pooled_or_open(|conn| db::settings::set(conn, ARMED_MACS_KEY, &json))
 }
 
-pub async fn announce_asleep(provider: &dyn PowerProvider) -> PowerSleepOutput {
-    let (wake, wake_target_error) = match own_wake_target(provider).await {
-        Ok(wake) => (wake, None),
+pub async fn announce_asleep(provider: &dyn PowerProvider) -> Vec<AnnounceResult> {
+    let wake = match own_wake_target(provider).await {
+        Ok(wake) => {
+            warn_unreadable(wake.unreadable_nics.as_deref());
+            wake.target
+        }
         Err(e) => {
             tracing::warn!("[power] announcing asleep with no wake target: {e:#}");
-            (WakeTarget::default(), Some(format!("{e:#}")))
+            WakeTarget::default()
         }
     };
-    PowerSleepOutput {
-        announced_to: announce(PowerState::Asleep, wake).await,
-        wake_target_error,
+    announce(PowerState::Asleep, wake).await
+}
+
+fn warn_unreadable(unreadable_nics: Option<&str>) {
+    if let Some(nics) = unreadable_nics {
+        tracing::warn!("[power] wake target leaves out unreadable NICs: {nics}");
     }
 }
 
@@ -127,12 +144,19 @@ pub async fn announce(state: PowerState, mut wake: WakeTarget) -> Vec<AnnounceRe
 /// Tell the mesh this member is going, then suspend. A refused suspend takes
 /// the announcement back.
 pub(crate) async fn go_to_sleep(provider: &dyn PowerProvider) -> Result<PowerSleepOutput> {
-    let announced = announce_asleep(provider).await;
+    let wake = own_wake_target(provider)
+        .await
+        .context("not sleeping: no member could wake this one")?;
+    warn_unreadable(wake.unreadable_nics.as_deref());
+    let announced_to = announce(PowerState::Asleep, wake.target).await;
     if let Err(e) = provider.suspend().await {
         announce(PowerState::Awake, WakeTarget::default()).await;
         return Err(e);
     }
-    Ok(announced)
+    Ok(PowerSleepOutput {
+        announced_to,
+        unreadable_nics: wake.unreadable_nics,
+    })
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -257,9 +281,9 @@ pub struct PowerSleepArgs {}
 #[serde(rename_all = "camelCase")]
 pub struct PowerSleepOutput {
     pub announced_to: Vec<AnnounceResult>,
-    #[schemars(description = "Why no member was told how to wake this one.")]
+    #[schemars(description = "NICs left out of the wake target because their mode is unreadable.")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub wake_target_error: Option<String>,
+    pub unreadable_nics: Option<String>,
 }
 
 #[orca_tool(
@@ -299,10 +323,8 @@ pub struct PowerStatusOutput {
     #[schemars(description = "Wake-on-LAN mode of each wired interface.")]
     pub wol: Vec<NicWol>,
     #[schemars(
-        description = "False when some interface's mode is unknown, which is not the same as unarmed."
+        description = "Interfaces whose mode is unknown, which is not the same as unarmed; null when every mode was read."
     )]
-    pub wol_readable: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub wol_unreadable_reason: Option<String>,
     #[schemars(description = "Members this one knows are asleep and sends nothing to.")]
     pub asleep_systems: Vec<AsleepSystem>,
@@ -343,7 +365,6 @@ async fn system_power_status(
     Ok(PowerStatusOutput {
         id: crate::host_identity::machine_id().to_string(),
         supported: provider.is_some(),
-        wol_readable: wol_unreadable_reason.is_none(),
         wol_unreadable_reason,
         wol,
         asleep_systems,
@@ -463,7 +484,7 @@ mod tests {
             futures::executor::block_on(own_wake_target(&power))
         })
         .unwrap();
-        assert_eq!(target.macs, ["aa:bb:cc:dd:ee:01"]);
+        assert_eq!(target.target.macs, ["aa:bb:cc:dd:ee:01"]);
     }
 
     #[tokio::test]
@@ -471,7 +492,7 @@ mod tests {
         let unreadable = |iface: &str, mac: &str| NicWol {
             iface: iface.into(),
             mac: mac.into(),
-            error: Some("Operation not permitted".into()),
+            read_error: Some("Operation not permitted".into()),
             ..NicWol::default()
         };
         let power = FakePower {
@@ -492,11 +513,15 @@ mod tests {
             ],
             ..FakePower::default()
         };
-        let target = db::with_thread_db_path(&dir.path().join("power2.db"), || {
+        let wake = db::with_thread_db_path(&dir.path().join("power2.db"), || {
             futures::executor::block_on(own_wake_target(&mixed))
         })
         .unwrap();
-        assert_eq!(target.macs, ["aa:bb:cc:dd:ee:04"]);
+        assert_eq!(wake.target.macs, ["aa:bb:cc:dd:ee:04"]);
+        assert_eq!(
+            wake.unreadable_nics.as_deref(),
+            Some("enp13s0: Operation not permitted")
+        );
     }
 
     #[test]
@@ -505,7 +530,7 @@ mod tests {
             nic("aa:bb:cc:dd:ee:01", "g"),
             NicWol {
                 iface: "enp13s0".into(),
-                error: Some("denied".into()),
+                read_error: Some("denied".into()),
                 ..NicWol::default()
             },
         ];
@@ -533,7 +558,8 @@ mod tests {
                 ..FakePower::default()
             };
             let target = futures::executor::block_on(own_wake_target(&power)).unwrap();
-            assert_eq!(target.macs, ["aa:bb:cc:dd:ee:09"]);
+            assert_eq!(target.target.macs, ["aa:bb:cc:dd:ee:09"]);
+            assert!(target.unreadable_nics.is_none());
         });
     }
 
@@ -551,6 +577,28 @@ mod tests {
             let err = rt.block_on(go_to_sleep(&power)).unwrap_err();
             assert!(err.to_string().contains("refused"));
             assert_eq!(*power.suspended.lock().unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn sleep_is_refused_when_no_member_could_wake_it() {
+        with_db(|| {
+            let power = FakePower {
+                nics: vec![NicWol {
+                    iface: "enp13s0".into(),
+                    read_error: Some("Operation not permitted".into()),
+                    ..NicWol::default()
+                }],
+                ..FakePower::default()
+            };
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let err = rt.block_on(go_to_sleep(&power)).unwrap_err();
+            assert!(format!("{err:#}").contains("enp13s0: Operation not permitted"));
+            assert_eq!(*power.suspended.lock().unwrap(), 0);
+            assert!(!power_state::self_fenced());
         });
     }
 

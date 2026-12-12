@@ -225,7 +225,7 @@ fn nic_wake(iface: String, device_wakeup: Option<bool>, wol: Option<&[NicWol]>) 
         Some(w) => {
             nic.wake_on = w.enabled.clone();
             nic.supports_wake_on = w.supported.clone();
-            nic.error = w.error.clone();
+            nic.error = w.read_error.clone();
         }
         None => {
             nic.error =
@@ -409,7 +409,7 @@ mod tests {
             },
             NicWol {
                 iface: "enp13s0".into(),
-                error: Some("Operation not permitted".into()),
+                read_error: Some("Operation not permitted".into()),
                 ..NicWol::default()
             },
         ];
