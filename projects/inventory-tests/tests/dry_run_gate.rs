@@ -396,6 +396,7 @@ fn the_plugin_manifest_carries_each_tools_policy() {
 /// act on, so they need no `dry_run_neutralize` hook. Adding a name here is a
 /// claim that a peer ignoring `dryRun` still changes nothing.
 const AWARE_WITHOUT_NEUTRALIZE: &[&str] = &[
+    "service.instance.endpoint.delete",
     "storage.export.delete",
     "storage.export.update",
     "storage.quota.enforce",

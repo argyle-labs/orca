@@ -8,21 +8,31 @@ type DependencyKind = "normal" | "dev" | "build";
 interface CargoDependency {
   name: string;
   kind: DependencyKind | null;
+  rename?: string | null;
+  features?: string[];
 }
 
-interface CargoPackage {
+export interface CargoPackage {
   name: string;
   dependencies: CargoDependency[];
+  features?: Record<string, string[]>;
 }
 
 interface CargoMetadata {
   packages: CargoPackage[];
 }
 
+export interface RestrictedFeature {
+  crate: string;
+  feature: string;
+  allowed: string[];
+}
+
 interface ArchitectureRules {
   plugins: string[];
   seams: string[];
   layers: string[][];
+  restrictedFeatures: RestrictedFeature[];
 }
 
 interface Edge {
@@ -149,6 +159,27 @@ function cycleViolations(edges: Edge[], workspace: Set<string>): string[] {
     .map((component) => `cycle ${component.sort().join(" ")}`);
 }
 
+function enablesFeature(pkg: CargoPackage, restricted: RestrictedFeature): boolean {
+  return pkg.dependencies
+    .filter((dep) => dep.name === restricted.crate)
+    .some((dep) => {
+      const local = dep.rename ?? dep.name;
+      const named = [`${local}/${restricted.feature}`, `${local}?/${restricted.feature}`];
+      return (
+        (dep.features ?? []).includes(restricted.feature) ||
+        Object.values(pkg.features ?? {}).some((enables) => enables.some((entry) => named.includes(entry)))
+      );
+    });
+}
+
+export function restrictedFeatureViolations(packages: CargoPackage[], restricted: RestrictedFeature[]): string[] {
+  return restricted.flatMap((rule) =>
+    packages
+      .filter((pkg) => !rule.allowed.includes(pkg.name) && enablesFeature(pkg, rule))
+      .map((pkg) => `feature ${pkg.name} -> ${rule.crate}/${rule.feature}`),
+  );
+}
+
 function readBaseline(path: string): Set<string> {
   if (!existsSync(path)) return new Set();
   return new Set(readFileSync(path, "utf8").split("\n").filter((line) => line.length > 0));
@@ -169,6 +200,7 @@ function main(): number {
     ...layerViolations(edges, layers, workspace),
     ...seamViolations(edges, layers, seams, workspace),
     ...cycleViolations(edges, workspace),
+    ...restrictedFeatureViolations(metadata.packages, rules.restrictedFeatures),
   ];
   const current = [...new Set(findings)].sort();
 
@@ -189,4 +221,6 @@ function main(): number {
   return 0;
 }
 
-process.exitCode = main();
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main();
+}
