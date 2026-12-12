@@ -270,7 +270,7 @@ pub struct WorkloadSpec {
     pub loopback_publish: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "GPUs to pass through. Absent means none; placement requires a host reporting a GPU of the requested vendor."
+        description = "GPUs to pass through to the workload. Absent means none."
     )]
     pub gpu: Option<GpuRequest>,
 }
