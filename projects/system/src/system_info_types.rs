@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Cross-platform OS / hardware / process / network snapshot. Every field is optional so the same shape works on macOS, Linux, and (eventually) Windows — a collector failure leaves the field `None` rather than breaking the whole report."
@@ -223,7 +223,7 @@ pub struct SystemInfoReport {
     pub claims: Vec<contract::TopologyClaim>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct NetIfaceDto {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,7 +238,7 @@ pub struct NetIfaceDto {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "One process in the host's top-N-by-CPU snapshot. Names are basenames (e.g. `plex-media-server`), not full argv. Memory is RSS in MiB."
@@ -257,7 +257,7 @@ pub struct TopProcess {
 // Persisted snake_case in the local metrics db so a v0.2.1-rc.11 daemon can
 // still read the history after a downgrade.
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
     description = "One sample in the per-host rolling history ring. Written every refresh tick by the daemon, read back as `SystemInfoReport.history`."
@@ -296,7 +296,7 @@ pub struct SystemHistoryPoint {
 
 // Persisted inside [`SystemHistoryPoint`]; snake_case for the same reason.
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
     description = "One GPU's reading inside a `SystemHistoryPoint`. Matched to a live `GpuInfo` by `name` (driver-stable across ticks)."
@@ -314,7 +314,7 @@ pub struct GpuPoint {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "One GPU detected on the host.")]
 pub struct GpuInfo {

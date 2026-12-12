@@ -434,7 +434,7 @@ fn amd_gpu_device_gids() -> Vec<u32> {
             p.file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with("renderD"))
         });
-    let mut gids: Vec<u32> = std::iter::once(std::path::PathBuf::from("/dev/kfd"))
+    let mut gids: Vec<u32> = std::iter::once(PathBuf::from("/dev/kfd"))
         .chain(render_nodes)
         .filter_map(|p| std::fs::metadata(p).ok())
         .map(|m| m.gid())
