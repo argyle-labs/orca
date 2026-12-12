@@ -130,9 +130,9 @@ impl WakePathGate {
 
     fn refuse(&mut self, reason: String, armed: Option<Vec<String>>, now: std::time::Instant) {
         if self.refusal.as_ref() == Some(&reason) {
-            tracing::debug!("[power] still not sleeping: {reason}");
+            tracing::debug!("[power] idle sleep still skipped: {reason}");
         } else {
-            tracing::warn!("[power] not sleeping: {reason}");
+            tracing::warn!("[power] idle sleep skipped: {reason}");
         }
         self.refusal = Some(reason);
         self.armed = armed;

@@ -642,6 +642,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_read_caller_cannot_force_sleep() {
+        let power = Arc::new(FakePower::default());
+        let _fake = provider::TestProvider::install(Arc::clone(&power));
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::test_caller::ctx_as(dir.path(), "read");
         let err = dispatch::dispatch(
@@ -653,6 +655,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("permission denied"), "{err}");
+        assert_eq!(*power.suspended.lock().unwrap(), 0);
     }
 
     fn sleeper(nics: Vec<NicWol>, refuse_suspend: bool) -> FakePower {

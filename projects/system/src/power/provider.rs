@@ -77,7 +77,35 @@ pub trait PowerProvider: Send + Sync {
     async fn logind_state(&self) -> Result<crate::power_inspect_tools::LogindState>;
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PROVIDER: std::cell::RefCell<Option<Arc<dyn PowerProvider>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestProvider;
+
+#[cfg(test)]
+impl TestProvider {
+    pub(crate) fn install(provider: Arc<impl PowerProvider + 'static>) -> Self {
+        TEST_PROVIDER.set(Some(provider));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestProvider {
+    fn drop(&mut self) {
+        TEST_PROVIDER.set(None);
+    }
+}
+
 pub fn provider() -> Option<Arc<dyn PowerProvider>> {
+    #[cfg(test)]
+    if let Some(fake) = TEST_PROVIDER.with_borrow(Clone::clone) {
+        return Some(fake);
+    }
     #[cfg(target_os = "linux")]
     {
         Some(Arc::new(super::linux::LinuxPower))
