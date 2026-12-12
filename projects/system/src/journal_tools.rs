@@ -342,25 +342,7 @@ mod tests {
     #[tokio::test]
     async fn a_read_caller_is_refused_without_naming_the_role() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: contract::config::Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: dir.path().to_path_buf(),
-            memory_root: dir.path().to_path_buf(),
-            db_path: dir.path().join("ctx.db"),
-            ports: Default::default(),
-        }))
-        .with_auth(contract::CallerIdentity {
-            user_id: "u".into(),
-            username: "u".into(),
-            role: "read".into(),
-            can_mutate: false,
-        });
+        let ctx = crate::test_caller::ctx_as(dir.path(), "read");
         let err = dispatch::dispatch("system.journal.read", serde_json::json!({}), &ctx)
             .await
             .unwrap_err()
