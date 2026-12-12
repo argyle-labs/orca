@@ -57,6 +57,11 @@ fn host_ctx(relayed: bool) -> anyhow::Result<contract::ToolCtx> {
     Ok(ctx)
 }
 
+#[derive(serde::Deserialize)]
+struct Logs {
+    logs: String,
+}
+
 async fn owner_logs(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
     let out = dispatch::dispatch(
         "container.detail",
@@ -64,7 +69,7 @@ async fn owner_logs(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
         ctx,
     )
     .await?;
-    Ok(out["logs"].as_str().unwrap_or_default().to_string())
+    Ok(serde_json::from_value::<Logs>(out)?.logs)
 }
 
 static RECORDED: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
@@ -78,10 +83,9 @@ impl dispatch::action_sink::ActionSink for Recorder {
         caller: Option<&CallerIdentity>,
         _err: &mut contract::OrcaError,
     ) {
-        RECORDED
-            .lock()
-            .unwrap()
-            .push(caller.map(|c| c.username.clone()));
+        if let Ok(mut recorded) = RECORDED.lock() {
+            recorded.push(caller.map(|c| c.username.clone()));
+        }
     }
 
     #[expect(
@@ -94,10 +98,9 @@ impl dispatch::action_sink::ActionSink for Recorder {
         caller: Option<&CallerIdentity>,
         _out: &mut serde_json::Value,
     ) {
-        RECORDED
-            .lock()
-            .unwrap()
-            .push(caller.map(|c| c.username.clone()));
+        if let Ok(mut recorded) = RECORDED.lock() {
+            recorded.push(caller.map(|c| c.username.clone()));
+        }
     }
 }
 
@@ -105,7 +108,7 @@ impl dispatch::action_sink::ActionSink for Recorder {
 async fn a_relayed_caller_less_call_is_not_recorded_as_the_host_operator() -> anyhow::Result<()> {
     dispatch::action_sink::set_action_sink(Box::new(Recorder));
     drop(owner_logs(&host_ctx(true)?).await);
-    let recorded = RECORDED.lock().unwrap().clone();
+    let recorded = RECORDED.lock().map_err(|e| anyhow::anyhow!("{e}"))?.clone();
     assert!(!recorded.is_empty());
     assert!(
         recorded.iter().all(|c| c.as_deref() != Some("host_admin")),

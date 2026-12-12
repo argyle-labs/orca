@@ -1488,6 +1488,7 @@ pub struct MeshExecDispatch {
 /// through `exec::exec`. Registered in the daemon's `build_tool_ctx` so
 /// `cli::exec_remote::<T>(...)` (in orca-dispatch, which knows nothing about
 /// mesh) finds a peer transport. Unit struct — no service indirection.
+#[derive(Debug, Clone, Copy)]
 pub struct MeshRemoteExec(());
 
 impl MeshRemoteExec {
@@ -1500,9 +1501,7 @@ pub fn register_host_transport(ctx: &mut contract::ToolCtx) {
     if ctx.relayed() {
         return;
     }
-    ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(std::sync::Arc::new(
-        MeshRemoteExec::new(),
-    ));
+    ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(MeshRemoteExec::new()));
 }
 
 #[async_trait::async_trait]
@@ -2085,22 +2084,17 @@ async fn mesh_delete(
 mod tests {
     #[test]
     fn a_relayed_ctx_never_gets_the_host_transport() {
-        let mut relayed = (*crate::mesh::dispatcher::tests::make_ctx()).clone();
-        relayed.register_service(super::RelayingPeer("peer".into()));
-        super::register_host_transport(&mut relayed);
-        assert!(
-            relayed
-                .service::<std::sync::Arc<dyn contract::RemoteExec>>()
-                .is_err()
-        );
+        use super::{RelayingPeer, dispatcher::tests::make_ctx, register_host_transport};
+        use std::sync::Arc;
 
-        let mut local = (*crate::mesh::dispatcher::tests::make_ctx()).clone();
-        super::register_host_transport(&mut local);
-        assert!(
-            local
-                .service::<std::sync::Arc<dyn contract::RemoteExec>>()
-                .is_ok()
-        );
+        let mut relayed = (*make_ctx()).clone();
+        relayed.register_service(RelayingPeer("peer".into()));
+        register_host_transport(&mut relayed);
+        assert!(relayed.service::<Arc<dyn contract::RemoteExec>>().is_err());
+
+        let mut local = (*make_ctx()).clone();
+        register_host_transport(&mut local);
+        assert!(local.service::<Arc<dyn contract::RemoteExec>>().is_ok());
     }
 
     #[tokio::test]

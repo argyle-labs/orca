@@ -57,6 +57,11 @@ fn host_ctx(relayed: bool) -> anyhow::Result<contract::ToolCtx> {
     Ok(ctx)
 }
 
+#[derive(serde::Deserialize)]
+struct Logs {
+    logs: String,
+}
+
 async fn owner_logs(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
     let out = dispatch::dispatch(
         "container.detail",
@@ -64,7 +69,7 @@ async fn owner_logs(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
         ctx,
     )
     .await?;
-    Ok(out["logs"].as_str().unwrap_or_default().to_string())
+    Ok(serde_json::from_value::<Logs>(out)?.logs)
 }
 
 #[tokio::test]
