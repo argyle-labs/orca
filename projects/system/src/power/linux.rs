@@ -78,8 +78,18 @@ async fn read_modes(iface: &str) -> Result<(String, String)> {
     let direct = blocking(move || ethtool::read_wol(&name))
         .await
         .map(|m| (ethtool::letters(m.enabled), ethtool::letters(m.supported)));
+    fall_back_on_eperm(direct, || read_through_helper(iface)).await
+}
+
+async fn fall_back_on_eperm<F>(
+    direct: Result<(String, String)>,
+    helper: impl FnOnce() -> F,
+) -> Result<(String, String)>
+where
+    F: std::future::Future<Output = Result<(String, String)>>,
+{
     match direct {
-        Err(e) if ethtool::is_eperm(&e) => read_through_helper(iface)
+        Err(e) if ethtool::is_eperm(&e) => helper()
             .await
             .map_err(|helper| anyhow::anyhow!("{e:#}; through orca-wol: {helper:#}")),
         other => other,
@@ -264,6 +274,43 @@ mod tests {
         assert!(nic.supported.is_none());
         assert!(!nic.magic_only);
         assert!(nic.read_error.unwrap().contains("not permitted"));
+    }
+
+    fn eperm() -> anyhow::Error {
+        anyhow::Error::from(std::io::Error::from_raw_os_error(libc::EPERM)).context("read")
+    }
+
+    fn modes(enabled: &str) -> Result<(String, String)> {
+        Ok((enabled.to_owned(), "pumbg".to_owned()))
+    }
+
+    #[tokio::test]
+    async fn a_refused_direct_read_falls_back_to_the_helper() {
+        let read = fall_back_on_eperm(Err(eperm()), || async { modes("g") }).await;
+        assert_eq!(read.unwrap().0, "g");
+    }
+
+    #[tokio::test]
+    async fn only_a_refusal_reaches_the_helper() {
+        let direct = fall_back_on_eperm(modes("d"), || async { panic!("helper ran") }).await;
+        assert_eq!(direct.unwrap().0, "d");
+        let other = Err(anyhow::Error::from(std::io::Error::from_raw_os_error(
+            libc::ENODEV,
+        )));
+        let failed = fall_back_on_eperm(other, || async { panic!("helper ran") }).await;
+        assert!(failed.is_err());
+    }
+
+    #[tokio::test]
+    async fn both_reasons_are_kept_when_the_helper_fails_too() {
+        let err = fall_back_on_eperm(Err(eperm()), || async {
+            Err(anyhow::anyhow!("orca-wol is not installed"))
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("not permitted"), "{err}");
+        assert!(err.contains("orca-wol is not installed"), "{err}");
     }
 
     #[test]

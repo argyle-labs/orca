@@ -98,7 +98,7 @@ pub(crate) fn armed_macs() -> Result<Option<Vec<String>>> {
 fn record_armed_macs(reports: &[ArmReport]) -> Result<()> {
     let macs: Vec<&str> = reports
         .iter()
-        .filter(|r| r.live_error.is_none())
+        .filter(|r| r.live_error.is_none() && r.enabled.as_deref().is_none_or(|e| e.contains('g')))
         .map(|r| r.mac.as_str())
         .collect();
     let json = serde_json::to_string(&macs)?;
@@ -594,7 +594,12 @@ mod tests {
                 live_error: Some("orca-wol is not installed".into()),
                 ..ArmReport::default()
             };
-            record_armed_macs(&[armed, unarmed]).unwrap();
+            let reads_back_disabled = ArmReport {
+                mac: "aa:bb:cc:dd:ee:0b".into(),
+                enabled: Some("d".into()),
+                ..ArmReport::default()
+            };
+            record_armed_macs(&[armed, unarmed, reads_back_disabled]).unwrap();
             let power = FakePower {
                 nics: vec![nic("aa:bb:cc:dd:ee:01", "g")],
                 ..FakePower::default()
@@ -603,6 +608,69 @@ mod tests {
             assert_eq!(target.target.macs, ["aa:bb:cc:dd:ee:09"]);
             assert!(target.unreadable_nics.is_none());
         });
+    }
+
+    #[test]
+    fn a_nic_that_armed_but_reads_back_disabled_is_not_recorded() {
+        with_db(|| {
+            let report = ArmReport {
+                mac: "aa:bb:cc:dd:ee:0c".into(),
+                enabled: Some("d".into()),
+                ..ArmReport::default()
+            };
+            record_armed_macs(&[report]).unwrap();
+            assert_eq!(armed_macs().unwrap(), Some(Vec::new()));
+        });
+    }
+
+    #[test]
+    fn force_sleeps_with_no_armed_macs_recorded() {
+        with_db(|| {
+            record_armed_macs(&[]).unwrap();
+            let power = sleeper(vec![nic("aa:bb:cc:dd:ee:01", "d")], false);
+            let out = sleep(&power, true).unwrap();
+            assert_eq!(*power.suspended.lock().unwrap(), 1);
+            assert!(out.no_wake_path.unwrap().contains("armed for magic packet"));
+        });
+    }
+
+    #[test]
+    fn sleep_is_an_execute_gated_admin_verb() {
+        assert_eq!(dispatch::required_role("system.power.sleep"), Some("admin"));
+        assert!(dispatch::execute_gated_names().contains(&"system.power.sleep"));
+    }
+
+    #[tokio::test]
+    async fn a_read_caller_cannot_force_sleep() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config {
+            anthropic_api_key: None,
+            lmstudio_url: String::new(),
+            ollama_url: String::new(),
+            default_model: contract::config::Model::LMStudio {
+                id: String::new(),
+                url: String::new(),
+            },
+            app_dir: dir.path().to_path_buf(),
+            memory_root: dir.path().to_path_buf(),
+            db_path: dir.path().join("ctx.db"),
+            ports: contract::config::Ports::default(),
+        }))
+        .with_auth(contract::CallerIdentity {
+            user_id: "u".into(),
+            username: "u".into(),
+            role: "read".into(),
+            can_mutate: false,
+        });
+        let err = dispatch::dispatch(
+            "system.power.sleep",
+            serde_json::json!({ "force": true }),
+            &ctx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("permission denied"), "{err}");
     }
 
     fn sleeper(nics: Vec<NicWol>, refuse_suspend: bool) -> FakePower {

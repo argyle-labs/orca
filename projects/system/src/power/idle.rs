@@ -130,9 +130,9 @@ impl WakePathGate {
 
     fn refuse(&mut self, reason: String, armed: Option<Vec<String>>, now: std::time::Instant) {
         if self.refusal.as_ref() == Some(&reason) {
-            tracing::debug!("[power] still not sleeping: no member could wake this one: {reason}");
+            tracing::debug!("[power] still not sleeping: {reason}");
         } else {
-            tracing::warn!("[power] not sleeping: no member could wake this one: {reason}");
+            tracing::warn!("[power] not sleeping: {reason}");
         }
         self.refusal = Some(reason);
         self.armed = armed;
@@ -177,19 +177,35 @@ async fn sleep_if_idle(
         now: SystemTime::now(),
     });
     if decision == Decision::Sleep {
-        let armed = super::armed_macs()?;
         let now = std::time::Instant::now();
+        let armed = match super::armed_macs() {
+            Ok(armed) => armed,
+            Err(e) => {
+                gate.refuse(format!("cannot read the armed MACs: {e:#}"), None, now);
+                return Ok(());
+            }
+        };
         if gate.holds(armed.as_deref(), now) {
             return Ok(());
         }
-        let wake = super::own_wake_target(provider).await?;
+        let wake = match super::own_wake_target(provider).await {
+            Ok(wake) => wake,
+            Err(e) => {
+                gate.refuse(format!("cannot work out the wake path: {e:#}"), armed, now);
+                return Ok(());
+            }
+        };
         if let Some(reason) = wake.no_wake_path {
-            gate.refuse(reason, armed, now);
+            gate.refuse(
+                format!("no member could wake this one: {reason}"),
+                armed,
+                now,
+            );
             return Ok(());
         }
-        *gate = WakePathGate::default();
         tracing::info!("[power] idle past sleepAfterIdleSecs; going to sleep");
         super::sleep_with_wake_target(provider, wake, false).await?;
+        *gate = WakePathGate::default();
     }
     Ok(())
 }
@@ -464,6 +480,30 @@ mod tests {
                 .unwrap();
             assert_eq!(*power.wol_calls.lock().unwrap(), 2);
             assert_eq!(*power.suspended.lock().unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn arming_after_a_refusal_lets_the_next_tick_sleep() {
+        with_db(|rt| {
+            let power = FakePower {
+                nics: vec![unreadable_nic()],
+                ..idle_for_an_hour()
+            };
+            let mut gate = WakePathGate::default();
+            rt.block_on(sleep_if_idle(&power, AFTER, busy_free(), &mut gate))
+                .unwrap();
+            assert!(gate.refusal.is_some());
+            assert_eq!(*power.suspended.lock().unwrap(), 0);
+            super::super::record_armed_macs(&[super::super::provider::ArmReport {
+                mac: "aa:bb:cc:dd:ee:05".into(),
+                ..Default::default()
+            }])
+            .unwrap();
+            rt.block_on(sleep_if_idle(&power, AFTER, busy_free(), &mut gate))
+                .unwrap();
+            assert_eq!(*power.suspended.lock().unwrap(), 1);
+            assert!(gate.refusal.is_none());
         });
     }
 
