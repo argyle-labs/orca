@@ -822,7 +822,7 @@ async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Resu
 ///
 /// A call that arrived relayed from a peer is never forwarded again, so two
 /// systems that each think the other owns something cannot bounce it forever.
-#[cfg(feature = "in-process")]
+#[cfg(feature = "core")]
 pub async fn run_on_system(
     system_id: &str,
     verb: &str,
@@ -2833,6 +2833,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "core")]
     #[tokio::test]
     async fn a_relayed_call_is_not_relayed_again() {
         let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));

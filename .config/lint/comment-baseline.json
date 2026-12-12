@@ -511,7 +511,7 @@
   "projects/system/src/retention_tools.rs": 45,
   "projects/system/src/schedule_tools.rs": 27,
   "projects/system/src/scheduler.rs": 68,
-  "projects/system/src/service_endpoint.rs": 21,
+  "projects/system/src/service_endpoint.rs": 17,
   "projects/system/src/service_instance.rs": 47,
   "projects/system/src/service_tools.rs": 115,
   "projects/system/src/share_permissions.rs": 23,

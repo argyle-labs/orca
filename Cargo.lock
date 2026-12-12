@@ -4216,6 +4216,7 @@ dependencies = [
  "futures",
  "inventory",
  "orca-contract",
+ "orca-dispatch",
  "orca-plugin-abi",
  "orca-utils",
  "schemars 1.2.3",

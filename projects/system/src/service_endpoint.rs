@@ -220,6 +220,22 @@ fn owner_of(conn: &Connection, origin_system_id: &str) -> Owner {
     }
 }
 
+fn reference(ctx: &contract::ToolCtx) -> String {
+    ctx.correlation_id()
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned)
+}
+
+fn audit_origin_failure(reference: &str, verb: &str, origin: &str, err: &anyhow::Error) {
+    tracing::warn!(
+        target: "audit",
+        correlation_id = %reference,
+        verb,
+        origin = %utils::scrub::redact_text(origin),
+        detail = %utils::scrub::redact_text(&format!("{err:#}")),
+        "origin system did not apply the change"
+    );
+}
+
 /// Applies `verb` on the endpoint's origin system, which alone may change it.
 async fn on_origin<T: serde::de::DeserializeOwned>(
     ctx: &contract::ToolCtx,
@@ -230,7 +246,9 @@ async fn on_origin<T: serde::de::DeserializeOwned>(
     let out = dispatch::run_on_system(origin, verb, serde_json::to_value(args)?, ctx)
         .await
         .map_err(|e| {
-            anyhow!("could not apply {verb} on the endpoint's origin system {origin}; nothing was changed here: {e:#}")
+            let reference = reference(ctx);
+            audit_origin_failure(&reference, verb, origin, &e);
+            anyhow!("the change was refused; nothing was changed (ref {reference})")
         })?;
     Ok(serde_json::from_value(out)?)
 }
@@ -318,13 +336,14 @@ pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
         }
     };
     match owner {
+        Owner::Here if ctx.dry_run() => Ok(true),
         Owner::Here => store::delete(&db::open_default()?, id),
         Owner::Origin(origin) => {
             let out: EndpointDeleteOutput = on_origin(
                 ctx,
                 &origin,
                 "service.instance.endpoint.delete",
-                &serde_json::json!({ "id": id }),
+                &serde_json::json!({ "id": id, "dryRun": ctx.dry_run() }),
             )
             .await?;
             Ok(out.changed)
@@ -332,49 +351,87 @@ pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
     }
 }
 
-/// Deletes every endpoint of `instance_id`, each on its origin system. Every
-/// foreign origin is reached first; if any is unreachable nothing is deleted
-/// and the error names it. An origin lost between that check and its delete
-/// can still leave the deletes before it applied.
-pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> Result<usize> {
-    let (here, elsewhere): (Vec<_>, Vec<_>) = {
-        let conn = db::open_default()?;
-        store::list(&conn, Some(instance_id))?
-            .into_iter()
-            .map(|row| (owner_of(&conn, &row.origin_system_id), row.id))
-            .partition(|(owner, _)| matches!(owner, Owner::Here))
-    };
-    let origins: BTreeSet<&str> = elsewhere
-        .iter()
-        .filter_map(|(owner, _)| match owner {
-            Owner::Origin(origin) => Some(origin.as_str()),
-            Owner::Here => None,
-        })
-        .collect();
-    for origin in origins {
-        let _: serde::de::IgnoredAny = on_origin(
-            ctx,
-            origin,
-            "service.instance.endpoint.list",
-            &serde_json::json!({ "instance": instance_id }),
+#[derive(Debug)]
+pub struct PartialInstanceDelete {
+    pub deleted: Vec<String>,
+    pub remaining: Vec<String>,
+    pub reference: String,
+}
+
+impl std::fmt::Display for PartialInstanceDelete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the delete stopped partway (ref {}); deleted endpoints: [{}]; endpoints still present: [{}]; run the delete again to finish it",
+            self.reference,
+            self.deleted.join(", "),
+            self.remaining.join(", "),
         )
-        .await?;
     }
+}
+
+impl std::error::Error for PartialInstanceDelete {}
+
+const ENDPOINT_DELETE: &str = "service.instance.endpoint.delete";
+
+async fn delete_on_origin(
+    ctx: &contract::ToolCtx,
+    origin: &str,
+    id: &str,
+    dry_run: bool,
+) -> Result<EndpointDeleteOutput> {
+    let args = serde_json::json!({ "id": id, "dryRun": dry_run });
+    Ok(serde_json::from_value(
+        dispatch::run_on_system(origin, ENDPOINT_DELETE, args, ctx).await?,
+    )?)
+}
+
+pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> Result<usize> {
+    let mut by_origin = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut here = Vec::new();
+    {
+        let conn = db::open_default()?;
+        for row in store::list(&conn, Some(instance_id))? {
+            match owner_of(&conn, &row.origin_system_id) {
+                Owner::Here => here.push(row.id),
+                Owner::Origin(origin) => by_origin.entry(origin).or_default().push(row.id),
+            }
+        }
+    }
+    for (origin, ids) in &by_origin {
+        let Some(probe) = ids.first() else { continue };
+        if let Err(e) = delete_on_origin(ctx, origin, probe, true).await {
+            let reference = reference(ctx);
+            audit_origin_failure(&reference, ENDPOINT_DELETE, origin, &e);
+            bail!("the delete was refused; nothing was deleted (ref {reference})");
+        }
+    }
+    let foreign: Vec<(&str, &str)> = by_origin
+        .iter()
+        .flat_map(|(origin, ids)| ids.iter().map(|id| (origin.as_str(), id.as_str())))
+        .collect();
     let mut deleted = 0;
-    for (owner, id) in &elsewhere {
-        if let Owner::Origin(origin) = owner {
-            let out: EndpointDeleteOutput = on_origin(
-                ctx,
-                origin,
-                "service.instance.endpoint.delete",
-                &serde_json::json!({ "id": id }),
-            )
-            .await?;
-            deleted += usize::from(out.changed);
+    for (done, (origin, id)) in foreign.iter().enumerate() {
+        match delete_on_origin(ctx, origin, id, false).await {
+            Ok(out) => deleted += usize::from(out.changed),
+            Err(e) => {
+                let reference = reference(ctx);
+                audit_origin_failure(&reference, ENDPOINT_DELETE, origin, &e);
+                let (deleted, remaining) = foreign.split_at(done);
+                let ids = |part: &[(&str, &str)]| -> Vec<String> {
+                    part.iter().map(|(_, id)| (*id).to_owned()).collect()
+                };
+                return Err(PartialInstanceDelete {
+                    deleted: ids(deleted),
+                    remaining: ids(remaining).into_iter().chain(here).collect(),
+                    reference,
+                }
+                .into());
+            }
         }
     }
     let conn = db::open_default()?;
-    for (_, id) in here {
+    for id in here {
         deleted += usize::from(store::delete(&conn, &id)?);
     }
     Ok(deleted)
@@ -574,7 +631,7 @@ async fn service_instance_endpoint_update(
     Ok(EndpointUpdateOutput { endpoint, applied })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointDeleteArgs {
     #[arg(long)]
@@ -591,6 +648,7 @@ pub struct EndpointDeleteOutput {
 #[orca_tool(
     domain = "service.instance.endpoint",
     verb = "delete",
+    dry_run_aware = true,
     description = "Remove a typed endpoint from a service instance."
 )]
 async fn service_instance_endpoint_delete(
@@ -659,6 +717,8 @@ mod tests {
     struct FakeOrigin {
         unreachable: bool,
         down: Option<&'static str>,
+        fails_real_delete: std::sync::Mutex<Option<&'static str>>,
+        gone: std::sync::Mutex<HashSet<String>>,
         calls: std::sync::Mutex<Vec<(String, String, serde_json::Value)>>,
     }
 
@@ -682,7 +742,15 @@ mod tests {
                 .push((peer.into(), tool.into(), args.clone()));
             Ok(match tool {
                 "service.instance.endpoint.delete" => {
-                    serde_json::json!({ "id": args["id"], "changed": true })
+                    let id = args["id"].as_str().unwrap().to_owned();
+                    let changed = if args["dryRun"] == true {
+                        !self.gone.lock().unwrap().contains(&id)
+                    } else if *self.fails_real_delete.lock().unwrap() == Some(peer) {
+                        bail!("{peer} lost its database");
+                    } else {
+                        self.gone.lock().unwrap().insert(id)
+                    };
+                    serde_json::json!({ "id": args["id"], "changed": changed })
                 }
                 _ => serde_json::json!({
                     "endpoint": {
@@ -850,7 +918,7 @@ mod tests {
                 (calls[1].1.as_str(), &calls[1].2),
                 (
                     "service.instance.endpoint.delete",
-                    &serde_json::json!({ "id": ep.id })
+                    &serde_json::json!({ "id": ep.id, "dryRun": false })
                 )
             );
             assert_eq!(list(conn, None).unwrap(), vec![ep]);
@@ -871,8 +939,12 @@ mod tests {
                 url: Some("https://moved.example"),
                 ..Default::default()
             };
-            let err = run(update(&ctx, &ep.id, url)).unwrap_err().to_string();
-            assert!(err.contains("nothing was changed"), "{err}");
+            let err = format!("{:#}", run(update(&ctx, &ep.id, url)).unwrap_err());
+            assert!(
+                err.contains("the change was refused; nothing was changed (ref "),
+                "{err}"
+            );
+            assert!(!err.contains(PEER) && !err.contains(&ep.id), "{err}");
             assert!(run(delete(&ctx, &ep.id)).is_err());
             assert!(run(crate::service_instance::remove(&ctx, "ollama/main")).is_err());
             assert_eq!(list(conn, None).unwrap(), vec![ep.clone()]);
@@ -904,12 +976,15 @@ mod tests {
                 .unwrap()
             );
             let calls = origin.calls.lock().unwrap().clone();
-            let tools: Vec<&str> = calls.iter().map(|(_, tool, _)| tool.as_str()).collect();
+            let sent: Vec<(&str, bool)> = calls
+                .iter()
+                .map(|(_, tool, args)| (tool.as_str(), args["dryRun"] == true))
+                .collect();
             assert_eq!(
-                tools,
+                sent,
                 [
-                    "service.instance.endpoint.list",
-                    "service.instance.endpoint.delete"
+                    ("service.instance.endpoint.delete", true),
+                    ("service.instance.endpoint.delete", false)
                 ]
             );
             assert_eq!(calls[1].2["id"], theirs.id.as_str());
@@ -941,18 +1016,66 @@ mod tests {
                 "ollama/main",
             ))
             .unwrap_err();
-            assert!(format!("{err:#}").contains(DOWN), "{err:#}");
+            let text = format!("{err:#}");
+            assert!(
+                text.contains("the delete was refused; nothing was deleted (ref "),
+                "{text}"
+            );
+            for leak in [DOWN, PEER, &mine.instance_id, "no route"] {
+                assert!(!text.contains(leak), "{leak} leaked: {text}");
+            }
             let calls = origin.calls.lock().unwrap().clone();
             assert!(
-                calls
-                    .iter()
-                    .all(|(_, tool, _)| tool != "service.instance.endpoint.delete"),
+                calls.iter().all(|(_, _, args)| args["dryRun"] == true),
                 "{calls:?}"
             );
             for ep in [&mine, &reachable, &stranded] {
                 assert!(store::get(conn, &ep.id).unwrap().is_some());
             }
             assert!(resolve_instance("ollama/main").is_ok());
+        });
+    }
+
+    #[test]
+    fn a_real_delete_failing_on_one_origin_names_what_was_deleted_and_a_rerun_finishes() {
+        const FLAKY: &str = "sys-quirky";
+        with_db(|conn| {
+            endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
+            let mine = create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            let first = foreign_endpoint(conn, "ollama/main");
+            let second = foreign_endpoint(conn, "ollama/main");
+            let flaky = Endpoint {
+                id: utils::id::new(),
+                origin_system_id: FLAKY.into(),
+                ..first.clone()
+            };
+            store::upsert(conn, &(&flaky).into()).unwrap();
+            let origin = std::sync::Arc::new(FakeOrigin::default());
+            *origin.fails_real_delete.lock().unwrap() = Some(FLAKY);
+            let ctx = ctx_reaching(std::sync::Arc::clone(&origin));
+
+            let err = run(crate::service_instance::remove(&ctx, "ollama/main")).unwrap_err();
+            let partial = err
+                .downcast_ref::<PartialInstanceDelete>()
+                .expect("{err:#}");
+            assert_eq!(partial.deleted, [first.id, second.id]);
+            assert_eq!(partial.remaining, [flaky.id.clone(), mine.id.clone()]);
+            let dry_runs: Vec<String> = origin
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, _, args)| args["dryRun"] == true)
+                .map(|(peer, _, _)| peer.clone())
+                .collect();
+            assert_eq!(dry_runs, [PEER, FLAKY]);
+            assert!(resolve_instance("ollama/main").is_ok());
+
+            *origin.fails_real_delete.lock().unwrap() = None;
+            assert!(run(crate::service_instance::remove(&ctx, "ollama/main")).unwrap());
+            assert!(resolve_instance("ollama/main").is_err());
+            assert!(origin.gone.lock().unwrap().contains(&flaky.id));
+            assert!(store::get(conn, &mine.id).unwrap().is_none());
         });
     }
 

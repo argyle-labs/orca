@@ -1,5 +1,6 @@
 {
   "plugins": ["orca-thin-plugin-fixture"],
+  "restrictedFeatures": [{ "crate": "orca-dispatch", "feature": "core", "allowed": ["orca-system", "orca-dispatch"] }],
   "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
   "layers": [
     ["orca-workspace-hack"],

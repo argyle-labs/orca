@@ -63,7 +63,9 @@ pub use action_sink::{ActionSink, set_action_sink};
 pub use erased::{ErasedTool, ToolWrapper, dry_run_marked, require_dry_run_marked, value_to_text};
 pub use inventory_slice::ToolRegistration;
 #[cfg(feature = "in-process")]
-pub use registry::{init, run_on_system};
+pub use registry::init;
+#[cfg(feature = "core")]
+pub use registry::run_on_system;
 
 pub const IN_PROCESS: bool = cfg!(feature = "in-process");
 pub use registry::{
