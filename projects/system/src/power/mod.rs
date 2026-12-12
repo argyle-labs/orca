@@ -640,10 +640,15 @@ mod tests {
         assert!(dispatch::execute_gated_names().contains(&"system.power.sleep"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn a_read_caller_cannot_force_sleep() {
         let power = Arc::new(FakePower::default());
         let _fake = provider::TestProvider::install(Arc::clone(&power));
+        let installed = provider::provider().unwrap();
+        assert!(std::ptr::addr_eq(
+            Arc::as_ptr(&installed),
+            Arc::as_ptr(&power)
+        ));
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::test_caller::ctx_as(dir.path(), "read");
         let err = dispatch::dispatch(
