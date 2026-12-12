@@ -86,7 +86,7 @@ async fn fall_back_on_eperm<F>(
     helper: impl FnOnce() -> F,
 ) -> Result<(String, String)>
 where
-    F: std::future::Future<Output = Result<(String, String)>>,
+    F: Future<Output = Result<(String, String)>>,
 {
     match direct {
         Err(e) if ethtool::is_eperm(&e) => helper()
@@ -280,19 +280,19 @@ mod tests {
         anyhow::Error::from(std::io::Error::from_raw_os_error(libc::EPERM)).context("read")
     }
 
-    fn modes(enabled: &str) -> Result<(String, String)> {
-        Ok((enabled.to_owned(), "pumbg".to_owned()))
+    fn modes(enabled: &str) -> (String, String) {
+        (enabled.to_owned(), "pumbg".to_owned())
     }
 
     #[tokio::test]
     async fn a_refused_direct_read_falls_back_to_the_helper() {
-        let read = fall_back_on_eperm(Err(eperm()), || async { modes("g") }).await;
+        let read = fall_back_on_eperm(Err(eperm()), || async { Ok(modes("g")) }).await;
         assert_eq!(read.unwrap().0, "g");
     }
 
     #[tokio::test]
     async fn only_a_refusal_reaches_the_helper() {
-        let direct = fall_back_on_eperm(modes("d"), || async { panic!("helper ran") }).await;
+        let direct = fall_back_on_eperm(Ok(modes("d")), || async { panic!("helper ran") }).await;
         assert_eq!(direct.unwrap().0, "d");
         let other = Err(anyhow::Error::from(std::io::Error::from_raw_os_error(
             libc::ENODEV,
