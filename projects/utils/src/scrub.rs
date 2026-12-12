@@ -570,7 +570,7 @@ pub fn excerpt(body: &str, scrubber: &Scrubber) -> String {
 #[cfg(feature = "scrub_text")]
 mod text {
     use super::{Cow, REDACTED, SECRET_URL_HOSTS, is_sensitive_key};
-    use regex::{Captures, Regex};
+    use regex_lite::{Captures, Regex};
     use std::sync::LazyLock;
 
     struct Rule {
@@ -578,9 +578,44 @@ mod text {
         guard: Option<fn(&Captures<'_>) -> bool>,
     }
 
+    const UNICODE_WHITESPACE: &str = r"\t\n\x0B\x0C\r \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}";
+
+    fn compile(pattern: &str) -> Regex {
+        let mut out = String::with_capacity(pattern.len());
+        let mut in_class = false;
+        let mut chars = pattern.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next() {
+                    Some('s') if in_class => out.push_str(UNICODE_WHITESPACE),
+                    Some('s') => {
+                        out.push('[');
+                        out.push_str(UNICODE_WHITESPACE);
+                        out.push(']');
+                    }
+                    Some(escaped) => {
+                        out.push('\\');
+                        out.push(escaped);
+                    }
+                    None => out.push('\\'),
+                },
+                '[' => {
+                    in_class = true;
+                    out.push(c);
+                }
+                ']' => {
+                    in_class = false;
+                    out.push(c);
+                }
+                _ => out.push(c),
+            }
+        }
+        Regex::new(&out).unwrap()
+    }
+
     fn rule(pattern: &str) -> Rule {
         Rule {
-            re: Regex::new(pattern).unwrap(),
+            re: compile(pattern),
             guard: None,
         }
     }
@@ -592,7 +627,7 @@ mod text {
 
     fn keyed(pattern: &str) -> Rule {
         Rule {
-            re: Regex::new(pattern).unwrap(),
+            re: compile(pattern),
             guard: Some(sensitive_key),
         }
     }
@@ -600,7 +635,7 @@ mod text {
     static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         let hosts = SECRET_URL_HOSTS
             .iter()
-            .map(|h| regex::escape(h))
+            .map(|h| regex_lite::escape(h))
             .collect::<Vec<_>>()
             .join("|");
         vec![
@@ -641,7 +676,7 @@ mod text {
     });
 
     static PEM_OPEN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----").unwrap());
+        LazyLock::new(|| compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----"));
 
     fn apply<'a>(rule: &Rule, text: Cow<'a, str>) -> Cow<'a, str> {
         let source: &str = &text;
@@ -1537,6 +1572,20 @@ mod tests {
                 scrub_line(r#"{"event":"tick","count":42} a=b version: 3"#),
                 std::borrow::Cow::Borrowed(_)
             ));
+        }
+
+        #[test]
+        fn unicode_whitespace_still_separates_secrets() {
+            assert_scrubbed("Authorization:\u{a0}Bearer CANARY123", "CANARY123");
+            assert_scrubbed("x\u{3000}API_TOKEN=CANARY123", "CANARY123");
+        }
+
+        #[test]
+        fn token_after_non_ascii_letter_is_scrubbed() {
+            assert_scrubbed(
+                "\u{e9}ghp_abcdefghijklmnopqrstuvwxyz0123",
+                "abcdefghijklmnop",
+            );
         }
     }
 }

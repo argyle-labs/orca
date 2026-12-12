@@ -21,7 +21,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -4882,7 +4881,7 @@ dependencies = [
  "orca-derive",
  "rand 0.10.5",
  "rcgen",
- "regex",
+ "regex-lite",
  "reqwest 0.13.5",
  "roxmltree 0.20.0",
  "rustls",
@@ -4952,7 +4951,6 @@ dependencies = [
  "futures-sink",
  "futures-util",
  "getrandom 0.2.17",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "hashbrown 0.17.2",
  "hyper",
@@ -6005,6 +6003,12 @@ dependencies = [
  "memchr",
  "regex-syntax",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"
@@ -7261,7 +7265,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
