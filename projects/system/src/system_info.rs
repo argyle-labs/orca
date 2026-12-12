@@ -189,6 +189,7 @@ pub fn spawn_refresher() {
                 claims_last_refresh = Some(tokio::time::Instant::now());
             }
             let mut snap = snapshot_from_sys(&sys, gpus);
+            snap.amd_gpu_device_gids = amd_gpu_device_gids();
             snap.claims = cached_claims.clone();
             snap.cluster = cached_facts.cluster.clone();
             if let Some(limit) = rss_ceiling_mb() {
@@ -422,6 +423,27 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
 
 /// Detect GPUs — NVIDIA via `nvidia-smi`, AMD via sysfs, Intel via sysfs.
 /// Collects from all sources and merges results.
+fn amd_gpu_device_gids() -> Vec<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let render_nodes = std::fs::read_dir("/dev/dri")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("renderD"))
+        });
+    let mut gids: Vec<u32> = std::iter::once(std::path::PathBuf::from("/dev/kfd"))
+        .chain(render_nodes)
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.gid())
+        .collect();
+    gids.sort_unstable();
+    gids.dedup();
+    gids
+}
+
 async fn collect_gpus() -> Vec<GpuInfo> {
     let mut gpus = Vec::new();
     if let Ok(nvidia) = collect_nvidia_gpus().await {
@@ -466,7 +488,6 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
             temperature_c: parts[4].parse::<f32>().ok(),
             driver_status: Some("ok".to_string()),
             driver_install_hint: None,
-            device_gids: Vec::new(),
         });
     }
     gpus
@@ -521,31 +542,10 @@ fn collect_amd_gpus() -> Vec<GpuInfo> {
                 temperature_c: None,
                 driver_status: Some("ok".to_string()),
                 driver_install_hint: None,
-                device_gids: amd_device_gids(&dev),
             });
         }
         gpus
     }
-}
-
-#[cfg(target_os = "linux")]
-fn amd_device_gids(dev: &std::path::Path) -> Vec<u32> {
-    use std::os::unix::fs::MetadataExt;
-    let render_nodes = std::fs::read_dir(dev.join("drm"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.starts_with("renderD"))
-        .map(|n| std::path::Path::new("/dev/dri").join(n));
-    let mut gids: Vec<u32> = std::iter::once(std::path::PathBuf::from("/dev/kfd"))
-        .chain(render_nodes)
-        .filter_map(|p| std::fs::metadata(p).ok())
-        .map(|m| m.gid())
-        .collect();
-    gids.sort_unstable();
-    gids.dedup();
-    gids
 }
 
 /// Read Intel GPU info from sysfs under `/sys/class/drm/card*/device/`.
@@ -592,7 +592,6 @@ fn collect_intel_gpus() -> Vec<GpuInfo> {
                 // via apt install intel-gpu-tools on Debian/Ubuntu.
                 driver_status: Some("no_metrics".to_string()),
                 driver_install_hint: Some("intel-gpu-tools".to_string()),
-                device_gids: Vec::new(),
             });
         }
         gpus
@@ -922,7 +921,6 @@ mod tests {
             temperature_c: Some(65.0),
             driver_status: Some("ok".into()),
             driver_install_hint: None,
-            device_gids: Vec::new(),
         };
         let sys = System::new_with_specifics(
             RefreshKind::new()

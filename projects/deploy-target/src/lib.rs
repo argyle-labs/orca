@@ -336,13 +336,14 @@ pub enum ComposeGpuCount {
 impl Serialize for ComposeGpuCount {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
-            ComposeGpuCount::All => s.serialize_str("all"),
-            ComposeGpuCount::Count(n) => s.serialize_u32(n.get()),
+            Self::All => s.serialize_str("all"),
+            Self::Count(n) => s.serialize_u32(n.get()),
         }
     }
 }
 
 impl GpuRequest {
+    #[must_use]
     pub fn compose_fields(&self, host: &GpuHostFacts) -> ComposeGpuFields {
         match self.vendor {
             GpuVendor::Nvidia => ComposeGpuFields {
@@ -369,14 +370,17 @@ impl GpuRequest {
         }
     }
 
+    #[must_use]
     pub fn podman_args(&self, host: &GpuHostFacts) -> Vec<String> {
         match self.vendor {
-            GpuVendor::Nvidia => match self.count {
-                None => vec!["--device".into(), "nvidia.com/gpu=all".into()],
-                Some(n) => (0..n.get())
-                    .flat_map(|i| ["--device".into(), format!("nvidia.com/gpu={i}")])
-                    .collect(),
-            },
+            GpuVendor::Nvidia => self.count.map_or_else(
+                || vec!["--device".into(), "nvidia.com/gpu=all".into()],
+                |n| {
+                    (0..n.get())
+                        .flat_map(|i| ["--device".into(), format!("nvidia.com/gpu={i}")])
+                        .collect()
+                },
+            ),
             GpuVendor::Amd => ["--device", "/dev/kfd", "--device", "/dev/dri"]
                 .map(String::from)
                 .into_iter()
@@ -975,7 +979,8 @@ impl WorkloadSpec {
         self
     }
 
-    pub fn with_gpu(mut self, gpu: GpuRequest) -> Self {
+    #[must_use]
+    pub const fn with_gpu(mut self, gpu: GpuRequest) -> Self {
         self.gpu = Some(gpu);
         self
     }
