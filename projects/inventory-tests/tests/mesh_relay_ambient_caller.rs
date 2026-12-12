@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use contract::{CallerIdentity, PeerRef, RemoteExec};
 
@@ -27,12 +27,12 @@ impl RemoteExec for OwnerLogs {
         &self,
         _peer: &str,
         _tool: &str,
-        _args: serde_json::Value,
+        args: serde_json::Value,
         _caller: Option<CallerIdentity>,
         _cid: Option<String>,
     ) -> anyhow::Result<serde_json::Value> {
         Ok(serde_json::json!({
-            "id": "web",
+            "id": args.get("id"),
             "runtime": "docker",
             "logs": format!("a\n{RECORD}\nb\n"),
         }))
@@ -62,10 +62,10 @@ struct Logs {
     logs: String,
 }
 
-async fn owner_logs(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
+async fn owner_logs(id: &str, ctx: &contract::ToolCtx) -> anyhow::Result<String> {
     let out = dispatch::dispatch(
         "container.detail",
-        serde_json::json!({ "id": "web", "system": OWNER }),
+        serde_json::json!({ "id": id, "system": OWNER }),
         ctx,
     )
     .await?;
@@ -74,14 +74,54 @@ async fn owner_logs(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
 
 #[tokio::test]
 async fn a_relayed_caller_less_container_detail_strips_audit_records() -> anyhow::Result<()> {
-    let logs = owner_logs(&host_ctx(true)?).await?;
+    let logs = owner_logs("web", &host_ctx(true)?).await?;
     assert_eq!(logs, "a\nb\n");
     Ok(())
 }
 
 #[tokio::test]
 async fn the_local_host_operator_reads_audit_records() -> anyhow::Result<()> {
-    let logs = owner_logs(&host_ctx(false)?).await?;
+    let logs = owner_logs("web", &host_ctx(false)?).await?;
     assert!(logs.contains(RECORD), "{logs}");
+    Ok(())
+}
+
+const RECORDED_ID: &str = "recorded";
+static RECORDED: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+
+struct Recorder;
+
+impl dispatch::action_sink::ActionSink for Recorder {
+    fn blocked(
+        &self,
+        _tool: &str,
+        _caller: Option<&CallerIdentity>,
+        _err: &mut contract::OrcaError,
+    ) {
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the sink stamps untyped tool output"
+    )]
+    fn follow_up(&self, _tool: &str, caller: Option<&CallerIdentity>, out: &mut serde_json::Value) {
+        if out.get("id").and_then(serde_json::Value::as_str) == Some(RECORDED_ID)
+            && let Ok(mut recorded) = RECORDED.lock()
+        {
+            recorded.push(caller.map(|c| c.username.clone()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_relayed_caller_less_call_is_not_recorded_as_the_host_operator() -> anyhow::Result<()> {
+    dispatch::action_sink::set_action_sink(Box::new(Recorder));
+    drop(owner_logs(RECORDED_ID, &host_ctx(true)?).await);
+    let recorded = RECORDED.lock().map_err(|e| anyhow::anyhow!("{e}"))?.clone();
+    assert!(!recorded.is_empty());
+    assert!(
+        recorded.iter().all(|c| c.as_deref() != Some("host_admin")),
+        "{recorded:?}"
+    );
     Ok(())
 }
