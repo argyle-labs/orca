@@ -120,7 +120,7 @@ async fn a_relay_cannot_sign_the_original_caller_onward() -> anyhow::Result<()> 
         anyhow::bail!("a relayed caller was re-signed by the relay");
     };
 
-    assert_eq!(spy.seen().await, vec![Some("admin".to_string())]);
+    assert_eq!(spy.seen().await, vec![Some(String::from("admin"))]);
     assert_opaque(
         &format!("{err:#}"),
         &[NEXT_HOP, RELAY, "admin", "role", "relay"],
@@ -150,7 +150,7 @@ async fn a_local_call_forwards_its_real_caller() -> anyhow::Result<()> {
 
     dispatch::dispatch(AUDIT, serde_json::json!({}), &ctx).await?;
 
-    assert_eq!(spy.seen().await, vec![Some("operator".to_string())]);
+    assert_eq!(spy.seen().await, vec![Some(String::from("operator"))]);
     Ok(())
 }
 

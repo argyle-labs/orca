@@ -45,7 +45,7 @@ impl RelayState {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct RelayedFanOut;
 
 impl std::fmt::Display for RelayedFanOut {
@@ -55,13 +55,6 @@ impl std::fmt::Display for RelayedFanOut {
 }
 
 impl std::error::Error for RelayedFanOut {}
-
-pub fn onward_caller(ctx: &ToolCtx) -> Result<Option<crate::CallerIdentity>, RelayedFanOut> {
-    match ctx.relay_caller() {
-        Some(_) if ctx.relayed() => Err(RelayedFanOut),
-        caller => Ok(caller),
-    }
-}
 
 pub fn custody_cleared(ctx: &ToolCtx) -> bool {
     ctx.service::<RelayingPeer>().is_err() || ctx.service::<CaProven>().is_ok()

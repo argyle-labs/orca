@@ -131,7 +131,9 @@ async fn page_on(
     cursor: Option<String>,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<crate::ContainersListOutput> {
-    let caller = contract::mesh_relay::onward_caller(ctx)?;
+    if ctx.relay_stops_here() {
+        return Err(contract::mesh_relay::RelayedFanOut.into());
+    }
     let svc = ctx.service::<Arc<dyn contract::RemoteExec>>()?;
     // Ask for every container, not just running ones: a stopped container is
     // still owned by its host, and `container.detail --view logs` on a stopped
@@ -148,7 +150,7 @@ async fn page_on(
             peer,
             <crate::ContainersList as contract::OrcaToolDef>::NAME,
             args,
-            caller,
+            ctx.relay_caller(),
             ctx.correlation_id().map(str::to_string),
         ),
     )

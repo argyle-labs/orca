@@ -106,10 +106,17 @@ impl ToolCtx {
             .or_else(|| (!self.relayed()).then(|| self.auth.clone()).flatten())
     }
 
+    #[must_use]
     pub fn relayed(&self) -> bool {
         self.service::<crate::mesh_relay::RelayingPeer>().is_ok()
     }
 
+    #[must_use]
+    pub fn relay_stops_here(&self) -> bool {
+        self.relayed() && self.verified_caller.is_some()
+    }
+
+    #[must_use]
     pub fn has_no_role(&self) -> bool {
         self.unbound || (self.relayed() && self.verified_caller.is_none())
     }

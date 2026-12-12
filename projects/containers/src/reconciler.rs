@@ -1594,7 +1594,9 @@ pub(crate) async fn tell_owner_update(
         .map_err(|e| {
             anyhow::anyhow!("cannot reach system `{peer}`: no mesh transport on this call: {e}")
         })?;
-    let caller = contract::mesh_relay::onward_caller(ctx)?;
+    if ctx.relay_stops_here() {
+        return Err(contract::mesh_relay::RelayedFanOut.into());
+    }
     #[allow(clippy::disallowed_types)]
     let payload = serde_json::to_value(args)?;
     let value = svc
@@ -1602,7 +1604,7 @@ pub(crate) async fn tell_owner_update(
             peer,
             <ContainerUpdate as contract::OrcaToolDef>::NAME,
             payload,
-            caller,
+            ctx.relay_caller(),
             ctx.correlation_id().map(str::to_string),
         )
         .await

@@ -1558,6 +1558,7 @@ pub struct CallOrigin {
 }
 
 impl CallOrigin {
+    #[must_use]
     pub fn of(ctx: &contract::ToolCtx) -> Self {
         Self {
             caller: ctx.relay_caller(),
@@ -1565,14 +1566,14 @@ impl CallOrigin {
         }
     }
 
-    pub(crate) fn here(caller: Option<contract::CallerIdentity>) -> Self {
+    pub(crate) const fn here(caller: Option<contract::CallerIdentity>) -> Self {
         Self {
             caller,
             relayed: false,
         }
     }
 
-    pub(crate) fn relayed(caller: Option<contract::CallerIdentity>) -> Self {
+    pub(crate) const fn relayed(caller: Option<contract::CallerIdentity>) -> Self {
         Self {
             caller,
             relayed: true,
