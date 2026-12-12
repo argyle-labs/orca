@@ -1501,9 +1501,11 @@ impl contract::RemoteExec for MeshRemoteExec {
         caller: Option<contract::CallerIdentity>,
         correlation_id: Option<String>,
     ) -> anyhow::Result<serde_json::Value> {
-        Ok(exec::exec(peer, tool, args, caller, correlation_id)
-            .await?
-            .result)
+        Ok(
+            exec::exec(peer, tool, args, CallOrigin::here(caller), correlation_id)
+                .await?
+                .result,
+        )
     }
 
     fn attaches_ca_proof(&self) -> bool {
@@ -1549,6 +1551,46 @@ impl contract::RemoteExec for MeshRemoteExec {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct CallOrigin {
+    caller: Option<contract::CallerIdentity>,
+    relayed: bool,
+}
+
+impl CallOrigin {
+    pub fn of(ctx: &contract::ToolCtx) -> Self {
+        Self {
+            caller: ctx.relay_caller(),
+            relayed: ctx.relayed(),
+        }
+    }
+
+    pub(crate) fn here(caller: Option<contract::CallerIdentity>) -> Self {
+        Self {
+            caller,
+            relayed: false,
+        }
+    }
+
+    pub(crate) fn relayed(caller: Option<contract::CallerIdentity>) -> Self {
+        Self {
+            caller,
+            relayed: true,
+        }
+    }
+
+    pub(crate) fn signed_caller(&self, tool: &str) -> Result<Option<contract::CallerIdentity>> {
+        if self.relayed && self.caller.is_some() {
+            return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+                tool,
+                "a relayed caller cannot be signed onward",
+            ))
+            .into());
+        }
+        Ok(self.caller.clone())
+    }
+}
+
 pub struct RelayedMeshRemoteExec;
 
 #[async_trait::async_trait]
@@ -1562,18 +1604,16 @@ impl contract::RemoteExec for RelayedMeshRemoteExec {
         caller: Option<contract::CallerIdentity>,
         correlation_id: Option<String>,
     ) -> anyhow::Result<serde_json::Value> {
-        if caller.is_some() {
-            return Err(contract::OrcaError::forbidden(utils::refusal::deny(
-                tool,
-                &format!("a relayed caller cannot be signed onward to {peer}"),
-            ))
-            .into());
-        }
-        Ok(
-            exec::exec_with(peer, tool, args, None, correlation_id, false)
-                .await?
-                .result,
+        Ok(exec::exec_with(
+            peer,
+            tool,
+            args,
+            CallOrigin::relayed(caller),
+            correlation_id,
+            false,
         )
+        .await?
+        .result)
     }
 
     async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
@@ -1986,7 +2026,7 @@ async fn mesh_tier_update(
             {
                 return Err(exec::promotion_refused("relayed by the member itself"));
             }
-            let secure = exec::promote(target.as_str(), ctx.relay_caller()).await?;
+            let secure = exec::promote(target.as_str(), CallOrigin::of(ctx)).await?;
             Ok(MeshTierOutput::Settings(MeshSettingsOutput { secure }))
         }
         MeshTierAction::Demote => Ok(MeshTierOutput::Settings(MeshSettingsOutput {
@@ -2859,7 +2899,7 @@ pub use exec_wire::{MeshExecParams, MeshExecResult};
 /// `REMOTE_OK` flag and 401s anything not in its allowlist.
 #[allow(clippy::disallowed_types)]
 pub async fn exec(host: &str, tool: &str, args: serde_json::Value) -> Result<MeshExecResult> {
-    exec_as(host, tool, args, None, None).await
+    exec_as(host, tool, args, CallOrigin::default(), None).await
 }
 
 /// Route-aware [`exec`] BY PEER IDENTITY: resolve the peer's ordered dial
@@ -2900,10 +2940,10 @@ pub async fn exec_as(
     host: &str,
     tool: &str,
     args: serde_json::Value,
-    caller: Option<contract::CallerIdentity>,
+    origin: CallOrigin,
     correlation_id: Option<String>,
 ) -> Result<MeshExecResult> {
-    exec_as_with(host, tool, args, caller, correlation_id, true).await
+    exec_as_with(host, tool, args, origin, correlation_id, true).await
 }
 
 /// Same as [`exec_as`] but lets a relay withhold its own CA proof
@@ -2913,11 +2953,11 @@ pub async fn exec_as_with(
     host: &str,
     tool: &str,
     args: serde_json::Value,
-    caller: Option<contract::CallerIdentity>,
+    origin: CallOrigin,
     correlation_id: Option<String>,
     attach_ca_proof: bool,
 ) -> Result<MeshExecResult> {
-    let Some(id) = caller else {
+    let Some(id) = origin.signed_caller(tool)? else {
         return call_typed(
             host,
             MESH_EXEC_METHOD,

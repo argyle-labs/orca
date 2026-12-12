@@ -60,6 +60,7 @@ where
     D::Args: serde::Serialize,
     D::Output: serde::de::DeserializeOwned,
 {
+    let caller = crate::mesh_relay::onward_caller(ctx)?;
     let svc = ctx.service::<Arc<dyn crate::RemoteExec>>()?;
     #[allow(clippy::disallowed_types)]
     let payload = serde_json::to_value(args)?;
@@ -68,7 +69,7 @@ where
             peer,
             D::NAME,
             payload,
-            ctx.relay_caller(),
+            caller,
             ctx.correlation_id().map(str::to_string),
         )
         .await?;
