@@ -28,11 +28,11 @@ allow = [
     "BSL-1.0",
     "CC0-1.0",
     "CDLA-Permissive-2.0",
-    "GPL-3.0-only",
     "ISC",
     "MIT",
     "MIT-0",
     "MPL-2.0",
+    "LicenseRef-PolyForm-Strict-1.0.0",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
@@ -50,5 +50,6 @@ skip = []
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+unused-allowed-source = "allow"
+allow-registry = ["https://github.com/rust-lang/crates.io-index", "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"]
 allow-git = []

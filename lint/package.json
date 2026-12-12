@@ -1,5 +1,6 @@
 {
   "name": "orca-lint",
+  "license": "LicenseRef-PolyForm-Strict-1.0.0",
   "private": true,
   "devDependencies": {
     "jscpd": "5.4.3",
