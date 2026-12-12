@@ -82,7 +82,7 @@ jobs:
             eval "$(cargo llvm-cov show-env --export-prefix)"
             export CARGO_TARGET_DIR="$target/llvm-cov-target"
           fi
-          cargo test --locked --no-run --all-features --all-targets "${pkgs[@]}" --message-format=json > clippy.json
+          ./scripts/clippy-replay.sh clippy.json "${pkgs[@]}"
 
       - name: actionlint
         if: ${{ !cancelled() }}

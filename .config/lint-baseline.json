@@ -15590,11 +15590,6 @@
         "projects/utils/src/search.rs#c90c5eb1317d15be": 1
       }
     },
-    "orca-verb-shape": {
-      "clippy::must_use_candidate": {
-        "projects/verb-shape/src/lib.rs#7bf7d31bc6323f70": 1
-      }
-    },
     "orca-wol": {
       "clippy::as_conversions": {
         "projects/wol/src/ethtool.rs#08b76cf25a4654c3": 2,
@@ -31279,11 +31274,6 @@
         "projects/utils/src/route.rs#e906d7be87a73e1a": 1,
         "projects/utils/src/scrub.rs#10719e90feebec6e": 1,
         "projects/utils/src/search.rs#c90c5eb1317d15be": 1
-      }
-    },
-    "orca-verb-shape": {
-      "clippy::must_use_candidate": {
-        "projects/verb-shape/src/lib.rs#7bf7d31bc6323f70": 1
       }
     },
     "orca-wol": {
