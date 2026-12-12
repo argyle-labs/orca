@@ -1562,8 +1562,15 @@ impl contract::RemoteExec for RelayedMeshRemoteExec {
         caller: Option<contract::CallerIdentity>,
         correlation_id: Option<String>,
     ) -> anyhow::Result<serde_json::Value> {
+        if caller.is_some() {
+            return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+                tool,
+                &format!("a relayed caller cannot be signed onward to {peer}"),
+            ))
+            .into());
+        }
         Ok(
-            exec::exec_with(peer, tool, args, caller, correlation_id, false)
+            exec::exec_with(peer, tool, args, None, correlation_id, false)
                 .await?
                 .result,
         )

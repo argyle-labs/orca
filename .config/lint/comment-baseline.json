@@ -170,7 +170,7 @@
   "projects/derive/src/endpoint_resource.rs": 186,
   "projects/derive/src/endpoint_resource_attr.rs": 31,
   "projects/derive/src/endpoint_tool.rs": 33,
-  "projects/derive/src/lib.rs": 347,
+  "projects/derive/src/lib.rs": 344,
   "projects/derive/src/orca_async.rs": 35,
   "projects/derive/src/plugin_error.rs": 38,
   "projects/derive/src/plugin_struct.rs": 71,
