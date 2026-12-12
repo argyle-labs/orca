@@ -2,7 +2,7 @@
   "name": "@argyle-labs/eslint-config",
   "version": "0.0.0",
   "description": "Strict typed ESLint flat config and tsconfig base shared by every argyle-labs TypeScript and Svelte UI.",
-  "license": "MIT",
+  "license": "LicenseRef-PolyForm-Strict-1.0.0",
   "type": "module",
   "exports": {
     ".": {
