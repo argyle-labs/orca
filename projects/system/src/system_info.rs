@@ -528,7 +528,6 @@ fn collect_amd_gpus() -> Vec<GpuInfo> {
     }
 }
 
-/// GIDs owning `/dev/kfd` and this card's `/dev/dri/renderD*` nodes.
 #[cfg(target_os = "linux")]
 fn amd_device_gids(dev: &std::path::Path) -> Vec<u32> {
     use std::os::unix::fs::MetadataExt;

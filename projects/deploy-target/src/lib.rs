@@ -269,9 +269,7 @@ pub struct WorkloadSpec {
     )]
     pub loopback_publish: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
-        description = "GPUs to pass through to the workload. Absent means none."
-    )]
+    #[schemars(description = "GPUs to pass through to the workload. Absent means none.")]
     pub gpu: Option<GpuRequest>,
 }
 
@@ -279,20 +277,19 @@ pub struct WorkloadSpec {
 #[serde(rename_all = "snake_case")]
 pub enum GpuVendor {
     Nvidia,
-    /// ROCm: exposed through device nodes, not a runtime hook.
     Amd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GpuRequest {
     pub vendor: GpuVendor,
-    /// `None` requests every GPU on the host. AMD ignores it: `/dev/dri`
-    /// exposes all render nodes.
+    #[schemars(
+        description = "GPUs to reserve; absent means all. Ignored for AMD, whose `/dev/dri` passthrough exposes every render node."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<std::num::NonZeroU32>,
 }
 
-/// The subset of a compose service that [`GpuRequest`] sets.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ComposeGpuFields {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -303,11 +300,8 @@ pub struct ComposeGpuFields {
     pub group_add: Vec<u32>,
 }
 
-/// Facts about the target host that GPU passthrough depends on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GpuHostFacts {
-    /// Host GIDs owning `/dev/kfd` and `/dev/dri/renderD*`. Numeric because
-    /// group names resolve against the image's `/etc/group`, not the host's.
     pub amd_gids: Vec<u32>,
 }
 
@@ -333,7 +327,6 @@ pub struct ComposeDeviceRequest {
     pub capabilities: Vec<String>,
 }
 
-/// Compose spells this as the literal `"all"` or an integer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeGpuCount {
     All,
@@ -350,7 +343,6 @@ impl Serialize for ComposeGpuCount {
 }
 
 impl GpuRequest {
-    /// Fields to merge into a compose service.
     pub fn compose_fields(&self, host: &GpuHostFacts) -> ComposeGpuFields {
         match self.vendor {
             GpuVendor::Nvidia => ComposeGpuFields {
@@ -377,7 +369,6 @@ impl GpuRequest {
         }
     }
 
-    /// `podman run` flags. NVIDIA goes through CDI, which podman supports natively.
     pub fn podman_args(&self, host: &GpuHostFacts) -> Vec<String> {
         match self.vendor {
             GpuVendor::Nvidia => match self.count {

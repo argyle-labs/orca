@@ -337,9 +337,9 @@ pub struct GpuInfo {
         description = "Suggested package to install to get full metrics. Distro-specific; only populated when `driver_status = \"no_driver\"` or `\"no_metrics\"`."
     )]
     pub driver_install_hint: Option<String>,
-    /// Host GIDs owning the GPU's compute/render device nodes (AMD:
-    /// `/dev/kfd`, `/dev/dri/renderD*`). Containers need these numerically:
-    /// group names resolve against the image's `/etc/group`, not the host's.
+    #[schemars(
+        description = "Host GIDs owning the GPU's compute/render device nodes (AMD: `/dev/kfd`, `/dev/dri/renderD*`). Numeric because containers resolve group names against the image's `/etc/group`."
+    )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub device_gids: Vec<u32>,
 }
