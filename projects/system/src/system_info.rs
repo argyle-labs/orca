@@ -169,6 +169,7 @@ pub fn spawn_refresher() {
         // providers over their platform API — same cost profile as claims, so
         // refreshed on the same slower cadence and cached between ticks.
         let mut cached_facts = contract::HostFacts::default();
+        let mut cached_amd_gids: Vec<u32> = Vec::new();
         let mut claims_last_refresh: Option<tokio::time::Instant> = None;
         loop {
             tokio::select! {
@@ -186,10 +187,11 @@ pub fn spawn_refresher() {
             if need_claims_refresh {
                 cached_claims = crate::topology::collect_claims().await;
                 cached_facts = contract::host_facts::collect().await;
+                cached_amd_gids = amd_gpu_device_gids();
                 claims_last_refresh = Some(tokio::time::Instant::now());
             }
             let mut snap = snapshot_from_sys(&sys, gpus);
-            snap.amd_gpu_device_gids = amd_gpu_device_gids();
+            snap.amd_gpu_device_gids.clone_from(&cached_amd_gids);
             snap.claims = cached_claims.clone();
             snap.cluster = cached_facts.cluster.clone();
             if let Some(limit) = rss_ceiling_mb() {
@@ -423,6 +425,17 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
 
 /// Detect GPUs — NVIDIA via `nvidia-smi`, AMD via sysfs, Intel via sysfs.
 /// Collects from all sources and merges results.
+async fn collect_gpus() -> Vec<GpuInfo> {
+    let mut gpus = Vec::new();
+    if let Ok(nvidia) = collect_nvidia_gpus().await {
+        gpus.extend(nvidia);
+    }
+    gpus.extend(collect_amd_gpus());
+    gpus.extend(collect_intel_gpus());
+    gpus
+}
+
+#[cfg(target_os = "linux")]
 fn amd_gpu_device_gids() -> Vec<u32> {
     use std::os::unix::fs::MetadataExt;
     let render_nodes = std::fs::read_dir("/dev/dri")
@@ -444,14 +457,9 @@ fn amd_gpu_device_gids() -> Vec<u32> {
     gids
 }
 
-async fn collect_gpus() -> Vec<GpuInfo> {
-    let mut gpus = Vec::new();
-    if let Ok(nvidia) = collect_nvidia_gpus().await {
-        gpus.extend(nvidia);
-    }
-    gpus.extend(collect_amd_gpus());
-    gpus.extend(collect_intel_gpus());
-    gpus
+#[cfg(not(target_os = "linux"))]
+const fn amd_gpu_device_gids() -> Vec<u32> {
+    Vec::new()
 }
 
 async fn collect_nvidia_gpus() -> anyhow::Result<Vec<GpuInfo>> {
