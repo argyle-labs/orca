@@ -17,14 +17,17 @@ pub const MAX_MACS: usize = 8;
 pub fn parse_mac(raw: &str) -> Result<Mac> {
     let octets: Vec<&str> = raw.trim().split([':', '-']).collect();
     anyhow::ensure!(octets.len() == 6, "`{raw}` is not a MAC address");
-    let mut mac = [0u8; 6];
-    for (slot, octet) in mac.iter_mut().zip(octets) {
+    let mut bytes = [0u8; 6];
+    for (slot, octet) in bytes.iter_mut().zip(octets) {
         anyhow::ensure!(octet.len() == 2, "`{raw}` is not a MAC address");
         *slot = u8::from_str_radix(octet, 16)
             .with_context(|| format!("`{raw}` is not a MAC address"))?;
     }
-    anyhow::ensure!(mac != [0; 6] && mac != [0xFF; 6], "`{raw}` cannot be woken");
-    Ok(mac)
+    anyhow::ensure!(
+        bytes != [0; 6] && bytes != [0xFF; 6],
+        "`{raw}` cannot be woken"
+    );
+    Ok(bytes)
 }
 
 pub fn format_mac(mac: &Mac) -> String {
