@@ -15472,9 +15472,7 @@
         "projects/utils/src/pki.rs#833267aa9c963dd5": 1,
         "projects/utils/src/pki.rs#ae86f693d8f176a3": 1,
         "projects/utils/src/pki.rs#b8a13c0e1cd69275": 2,
-        "projects/utils/src/scrub.rs#2c9e73e61dd7bb3d": 1,
-        "projects/utils/src/scrub.rs#7b2699a60140a3ca": 1,
-        "projects/utils/src/scrub.rs#8d1410ad0634d723": 2
+        "projects/utils/src/scrub.rs#2c9e73e61dd7bb3d": 1
       },
       "clippy::use_self": {
         "projects/utils/src/config_format.rs#4813198f35318350": 4,
