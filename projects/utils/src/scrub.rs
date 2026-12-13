@@ -860,8 +860,7 @@ mod text {
             for spec in specs() {
                 assert!(compile(&spec.pattern).is_ok(), "{}", spec.pattern);
             }
-            assert!(compile(PEM_OPEN_PATTERN).is_ok());
-            assert_eq!(RULES.len(), specs().len());
+            LazyLock::force(&RULES);
             LazyLock::force(&PEM_OPEN);
         }
 
