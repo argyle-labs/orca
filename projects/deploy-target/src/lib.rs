@@ -268,6 +268,130 @@ pub struct WorkloadSpec {
         description = "Also publish every port on `127.0.0.1`, for same-host clients such as a reverse proxy whose upstream is loopback."
     )]
     pub loopback_publish: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "GPUs to pass through to the workload. Absent means none.")]
+    pub gpu: Option<GpuRequest>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GpuRequest {
+    pub vendor: GpuVendor,
+    #[schemars(
+        description = "GPUs to reserve; absent means all. Ignored for AMD, whose `/dev/dri` passthrough exposes every render node."
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<std::num::NonZeroU32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ComposeGpuFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deploy: Option<ComposeDeploy>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub group_add: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GpuHostFacts {
+    pub amd_gids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComposeDeploy {
+    pub resources: ComposeResources,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComposeResources {
+    pub reservations: ComposeReservations,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComposeReservations {
+    pub devices: Vec<ComposeDeviceRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComposeDeviceRequest {
+    pub driver: String,
+    pub count: ComposeGpuCount,
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposeGpuCount {
+    All,
+    Count(std::num::NonZeroU32),
+}
+
+impl Serialize for ComposeGpuCount {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::All => s.serialize_str("all"),
+            Self::Count(n) => s.serialize_u32(n.get()),
+        }
+    }
+}
+
+impl GpuRequest {
+    #[must_use]
+    pub fn compose_fields(&self, host: &GpuHostFacts) -> ComposeGpuFields {
+        match self.vendor {
+            GpuVendor::Nvidia => ComposeGpuFields {
+                deploy: Some(ComposeDeploy {
+                    resources: ComposeResources {
+                        reservations: ComposeReservations {
+                            devices: vec![ComposeDeviceRequest {
+                                driver: "nvidia".into(),
+                                count: self
+                                    .count
+                                    .map_or(ComposeGpuCount::All, ComposeGpuCount::Count),
+                                capabilities: vec!["gpu".into()],
+                            }],
+                        },
+                    },
+                }),
+                ..Default::default()
+            },
+            GpuVendor::Amd => ComposeGpuFields {
+                deploy: None,
+                devices: vec!["/dev/kfd:/dev/kfd".into(), "/dev/dri:/dev/dri".into()],
+                group_add: host.amd_gids.clone(),
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn podman_args(&self, host: &GpuHostFacts) -> Vec<String> {
+        match self.vendor {
+            GpuVendor::Nvidia => self.count.map_or_else(
+                || vec!["--device".into(), "nvidia.com/gpu=all".into()],
+                |n| {
+                    (0..n.get())
+                        .flat_map(|i| ["--device".into(), format!("nvidia.com/gpu={i}")])
+                        .collect()
+                },
+            ),
+            GpuVendor::Amd => ["--device", "/dev/kfd", "--device", "/dev/dri"]
+                .map(String::from)
+                .into_iter()
+                .chain(
+                    host.amd_gids
+                        .iter()
+                        .flat_map(|g| ["--group-add".into(), g.to_string()]),
+                )
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -852,6 +976,12 @@ impl WorkloadSpec {
 
     pub fn with_ports(mut self, ports: Vec<String>) -> Self {
         self.ports = ports;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_gpu(mut self, gpu: GpuRequest) -> Self {
+        self.gpu = Some(gpu);
         self
     }
 
@@ -2622,5 +2752,93 @@ mod tests {
             ..Default::default()
         };
         assert!(spec.mount_errors().is_empty());
+    }
+
+    fn gpu(vendor: GpuVendor, count: Option<u32>) -> GpuRequest {
+        GpuRequest {
+            vendor,
+            count: count.and_then(std::num::NonZeroU32::new),
+        }
+    }
+
+    fn compose(req: GpuRequest) -> String {
+        serde_json::to_string(&req.compose_fields(&amd_host())).unwrap()
+    }
+
+    fn amd_host() -> GpuHostFacts {
+        GpuHostFacts {
+            amd_gids: vec![44, 993],
+        }
+    }
+
+    #[test]
+    fn nvidia_compose_reserves_all_gpus_by_default() {
+        assert_eq!(
+            compose(gpu(GpuVendor::Nvidia, None)),
+            r#"{"deploy":{"resources":{"reservations":{"devices":[{"driver":"nvidia","count":"all","capabilities":["gpu"]}]}}}}"#
+        );
+    }
+
+    #[test]
+    fn nvidia_compose_honors_count() {
+        assert!(compose(gpu(GpuVendor::Nvidia, Some(2))).contains(r#""count":2,"#));
+    }
+
+    #[test]
+    fn amd_compose_maps_rocm_devices_and_groups() {
+        assert_eq!(
+            compose(gpu(GpuVendor::Amd, None)),
+            r#"{"devices":["/dev/kfd:/dev/kfd","/dev/dri:/dev/dri"],"group_add":[44,993]}"#
+        );
+    }
+
+    #[test]
+    fn podman_nvidia_uses_cdi() {
+        assert_eq!(
+            gpu(GpuVendor::Nvidia, None).podman_args(&GpuHostFacts::default()),
+            ["--device", "nvidia.com/gpu=all"]
+        );
+        assert_eq!(
+            gpu(GpuVendor::Nvidia, Some(2)).podman_args(&GpuHostFacts::default()),
+            [
+                "--device",
+                "nvidia.com/gpu=0",
+                "--device",
+                "nvidia.com/gpu=1"
+            ]
+        );
+    }
+
+    #[test]
+    fn podman_amd_passes_kfd_dri_and_groups() {
+        assert_eq!(
+            gpu(GpuVendor::Amd, None).podman_args(&amd_host()),
+            [
+                "--device",
+                "/dev/kfd",
+                "--device",
+                "/dev/dri",
+                "--group-add",
+                "44",
+                "--group-add",
+                "993"
+            ]
+        );
+    }
+
+    #[test]
+    fn gpu_round_trips_and_is_optional() {
+        let spec: WorkloadSpec = serde_json::from_str(r#"{"name":"x"}"#).unwrap();
+        assert!(spec.gpu.is_none());
+        assert!(!serde_json::to_string(&spec).unwrap().contains("gpu"));
+        let spec: WorkloadSpec =
+            serde_json::from_str(r#"{"name":"x","gpu":{"vendor":"amd"}}"#).unwrap();
+        assert_eq!(spec.gpu, Some(gpu(GpuVendor::Amd, None)));
+        assert!(
+            serde_json::from_str::<WorkloadSpec>(
+                r#"{"name":"x","gpu":{"vendor":"nvidia","count":0}}"#
+            )
+            .is_err()
+        );
     }
 }
