@@ -728,14 +728,16 @@ mod text {
 
     const PEM_OPEN_PATTERN: &str = r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----";
 
+    #[expect(
+        clippy::expect_used,
+        reason = "patterns are constants; a rule that fails to compile must not be silently dropped"
+    )]
     static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         specs()
             .into_iter()
-            .filter_map(|spec| {
-                compile(&spec.pattern).ok().map(|re| Rule {
-                    re,
-                    guard: spec.guard,
-                })
+            .map(|spec| Rule {
+                re: compile(&spec.pattern).expect("scrub rule must compile"),
+                guard: spec.guard,
             })
             .collect()
     });
@@ -783,7 +785,12 @@ mod text {
         ]
     }
 
-    static PEM_OPEN: LazyLock<Option<Regex>> = LazyLock::new(|| compile(PEM_OPEN_PATTERN).ok());
+    #[expect(
+        clippy::expect_used,
+        reason = "pattern is a constant; without it PEM bodies would go unredacted"
+    )]
+    static PEM_OPEN: LazyLock<Regex> =
+        LazyLock::new(|| compile(PEM_OPEN_PATTERN).expect("PEM_OPEN must compile"));
 
     fn apply<'a>(rule: &Rule, text: Cow<'a, str>) -> Cow<'a, str> {
         let source: &str = &text;
@@ -821,8 +828,8 @@ mod text {
 
     fn opens_pem_block(line: &str) -> bool {
         PEM_OPEN
-            .as_ref()
-            .and_then(|open| open.find_iter(line).last())
+            .find_iter(line)
+            .last()
             .is_some_and(|open| !line[open.end()..].contains("-----END"))
     }
 
@@ -855,7 +862,7 @@ mod text {
             }
             assert!(compile(PEM_OPEN_PATTERN).is_ok());
             assert_eq!(RULES.len(), specs().len());
-            assert!(PEM_OPEN.is_some());
+            LazyLock::force(&PEM_OPEN);
         }
 
         #[test]
