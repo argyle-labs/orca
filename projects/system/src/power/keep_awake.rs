@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -119,85 +119,99 @@ struct Leases {
     sweeper: Option<tokio::task::JoinHandle<()>>,
 }
 
-fn leases() -> &'static Mutex<Leases> {
-    static LEASES: OnceLock<Mutex<Leases>> = OnceLock::new();
-    LEASES.get_or_init(|| Mutex::new(Leases::default()))
+#[derive(Clone, Default)]
+struct LeaseTable(Arc<Mutex<Leases>>);
+
+fn leases() -> &'static LeaseTable {
+    static LEASES: OnceLock<LeaseTable> = OnceLock::new();
+    LEASES.get_or_init(LeaseTable::default)
 }
 
 /// Take, renew or release a peer's lease. Only work this member's own
 /// `wakeFor` policy names can hold it awake.
 pub fn apply_lease(peer_id: &str, params: &LeaseParams, wake_for: &[String]) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        params.lease.len() <= MAX_LEASE_ID_LEN,
-        "a keep-awake lease id is at most {MAX_LEASE_ID_LEN} bytes"
-    );
-    let key = (peer_id.to_string(), params.lease.clone());
-    let mut table = leases().lock().unwrap_or_else(|e| e.into_inner());
-    if params.release {
-        table.held.remove(&key);
-        return Ok(());
-    }
-    anyhow::ensure!(
-        super::policy::WAKE_ACTIONS.contains(&params.what.as_str())
-            && wake_for.contains(&params.what),
-        "this system is not kept awake for `{}` work",
-        params.what
-    );
-    let now = Instant::now();
-    table
-        .stretches
-        .retain(|_, s| now.duration_since(s.capped.unwrap_or(s.last_held)) < LEASE_COOLDOWN);
-    let budget = (peer_id.to_string(), params.what.clone());
-    let stretch = table.stretches.entry(budget).or_insert(Stretch {
-        began: now,
-        last_held: now,
-        capped: None,
-    });
-    if stretch.capped.is_none() && now.duration_since(stretch.began) >= LEASE_MAX_LIFETIME {
-        stretch.capped = Some(now);
-    }
-    if stretch.capped.is_some() {
-        table
-            .held
-            .retain(|(p, _), l| !(p == peer_id && l.what == params.what));
-        anyhow::bail!(
-            "{peer_id} kept this system awake for `{}` work for its maximum stretch; it may again after a cooldown",
+    leases().apply(peer_id, params, wake_for)
+}
+
+impl LeaseTable {
+    fn apply(
+        &self,
+        peer_id: &str,
+        params: &LeaseParams,
+        wake_for: &[String],
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            params.lease.len() <= MAX_LEASE_ID_LEN,
+            "a keep-awake lease id is at most {MAX_LEASE_ID_LEN} bytes"
+        );
+        let key = (peer_id.to_string(), params.lease.clone());
+        let mut table = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if params.release {
+            table.held.remove(&key);
+            return Ok(());
+        }
+        anyhow::ensure!(
+            super::policy::WAKE_ACTIONS.contains(&params.what.as_str())
+                && wake_for.contains(&params.what),
+            "this system is not kept awake for `{}` work",
             params.what
         );
-    }
-    stretch.last_held = now;
-    match table.held.get_mut(&key) {
-        Some(lease) => lease.lapses = now + LEASE_TTL,
-        None => {
-            let held = table.held.keys().filter(|(p, _)| p == peer_id).count();
-            anyhow::ensure!(
-                held < MAX_LEASES_PER_PEER,
-                "{peer_id} already holds {held} keep-awake leases"
-            );
-            table.held.insert(
-                key,
-                Lease {
-                    _guard: keep_awake(format!("{} for {peer_id}", params.what)),
-                    what: params.what.clone(),
-                    lapses: now + LEASE_TTL,
-                },
+        let now = Instant::now();
+        table
+            .stretches
+            .retain(|_, s| now.duration_since(s.capped.unwrap_or(s.last_held)) < LEASE_COOLDOWN);
+        let budget = (peer_id.to_string(), params.what.clone());
+        let stretch = table.stretches.entry(budget).or_insert(Stretch {
+            began: now,
+            last_held: now,
+            capped: None,
+        });
+        if stretch.capped.is_none() && now.duration_since(stretch.began) >= LEASE_MAX_LIFETIME {
+            stretch.capped = Some(now);
+        }
+        if stretch.capped.is_some() {
+            table
+                .held
+                .retain(|(p, _), l| !(p == peer_id && l.what == params.what));
+            anyhow::bail!(
+                "{peer_id} kept this system awake for `{}` work for its maximum stretch; it may again after a cooldown",
+                params.what
             );
         }
+        stretch.last_held = now;
+        match table.held.get_mut(&key) {
+            Some(lease) => lease.lapses = now + LEASE_TTL,
+            None => {
+                let held = table.held.keys().filter(|(p, _)| p == peer_id).count();
+                anyhow::ensure!(
+                    held < MAX_LEASES_PER_PEER,
+                    "{peer_id} already holds {held} keep-awake leases"
+                );
+                table.held.insert(
+                    key,
+                    Lease {
+                        _guard: keep_awake(format!("{} for {peer_id}", params.what)),
+                        what: params.what.clone(),
+                        lapses: now + LEASE_TTL,
+                    },
+                );
+            }
+        }
+        if table.sweeper.as_ref().is_none_or(|t| t.is_finished()) {
+            table.sweeper = Some(tokio::spawn(sweep_lapsed_leases(self.clone())));
+        }
+        drop(table);
+        touch();
+        Ok(())
     }
-    if table.sweeper.as_ref().is_none_or(|t| t.is_finished()) {
-        table.sweeper = Some(tokio::spawn(sweep_lapsed_leases()));
-    }
-    drop(table);
-    touch();
-    Ok(())
 }
 
 /// One task per member drops leases past their deadline and exits once none
 /// are held.
-async fn sweep_lapsed_leases() {
+async fn sweep_lapsed_leases(leases: LeaseTable) {
     loop {
         let next = {
-            let mut table = leases().lock().unwrap_or_else(|e| e.into_inner());
+            let mut table = leases.0.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             table.held.retain(|_, l| l.lapses > now);
             match table.held.values().map(|l| l.lapses).min() {
@@ -240,7 +254,7 @@ pub async fn reconcile(
     }
 }
 
-pub async fn hold_while_busy(provider: std::sync::Arc<dyn PowerProvider>) {
+pub async fn hold_while_busy(provider: Arc<dyn PowerProvider>) {
     let mut rx = subscribe();
     let mut held = None;
     loop {
@@ -294,32 +308,39 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_lease_keeps_the_member_awake_until_released() {
         let peer = uuid::Uuid::now_v7().to_string();
+        let table = LeaseTable::default();
         let label = format!("model for {peer}");
-        apply_lease(&peer, &lease("l1", false), &model()).unwrap();
+        table.apply(&peer, &lease("l1", false), &model()).unwrap();
         assert!(work().contains(&label));
-        apply_lease(&peer, &lease("l1", true), &model()).unwrap();
+        table.apply(&peer, &lease("l1", true), &model()).unwrap();
         assert!(!work().contains(&label));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_member_that_did_not_opt_in_refuses_the_lease() {
         let peer = uuid::Uuid::now_v7().to_string();
-        assert!(apply_lease(&peer, &lease("l1", false), &[]).is_err());
+        let table = LeaseTable::default();
+        assert!(table.apply(&peer, &lease("l1", false), &[]).is_err());
         let unknown = LeaseParams {
             what: "evil\nreason".into(),
             ..lease("l2", false)
         };
-        assert!(apply_lease(&peer, &unknown, &["evil\nreason".into()]).is_err());
+        assert!(
+            table
+                .apply(&peer, &unknown, &["evil\nreason".into()])
+                .is_err()
+        );
         assert!(!work().iter().any(|w| w.contains(&peer)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_renewed_lease_outlives_its_first_ttl_and_an_abandoned_one_lapses() {
         let peer = uuid::Uuid::now_v7().to_string();
+        let table = LeaseTable::default();
         let label = format!("model for {peer}");
-        apply_lease(&peer, &lease("l1", false), &model()).unwrap();
+        table.apply(&peer, &lease("l1", false), &model()).unwrap();
         tokio::time::sleep(LEASE_TTL / 2).await;
-        apply_lease(&peer, &lease("l1", false), &model()).unwrap();
+        table.apply(&peer, &lease("l1", false), &model()).unwrap();
         tokio::time::sleep(LEASE_TTL / 2 + Duration::from_secs(1)).await;
         assert!(work().contains(&label));
         tokio::time::sleep(LEASE_TTL).await;
@@ -329,13 +350,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn no_lease_outlives_its_maximum_lifetime() {
         let peer = uuid::Uuid::now_v7().to_string();
+        let table = LeaseTable::default();
         let label = format!("model for {peer}");
-        apply_lease(&peer, &lease("l1", false), &model()).unwrap();
+        table.apply(&peer, &lease("l1", false), &model()).unwrap();
         let mut renewed = Duration::ZERO;
         while renewed < LEASE_MAX_LIFETIME {
             tokio::time::sleep(LEASE_TTL / 3).await;
             renewed += LEASE_TTL / 3;
-            if apply_lease(&peer, &lease("l1", false), &model()).is_err() {
+            if table.apply(&peer, &lease("l1", false), &model()).is_err() {
                 break;
             }
         }
@@ -352,12 +374,13 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             let peer = uuid::Uuid::now_v7().to_string();
-            apply_lease(&peer, &lease("l1", false), &model()).unwrap();
+            let table = LeaseTable::default();
+            table.apply(&peer, &lease("l1", false), &model()).unwrap();
             let tasks = tokio::runtime::Handle::current()
                 .metrics()
                 .num_alive_tasks();
             for _ in 0..50 {
-                apply_lease(&peer, &lease("l1", false), &model()).unwrap();
+                table.apply(&peer, &lease("l1", false), &model()).unwrap();
             }
             assert_eq!(
                 tokio::runtime::Handle::current()
@@ -365,63 +388,91 @@ mod tests {
                     .num_alive_tasks(),
                 tasks
             );
-            apply_lease(&peer, &lease("l1", true), &model()).unwrap();
+            table.apply(&peer, &lease("l1", true), &model()).unwrap();
         });
     }
 
     #[tokio::test(start_paused = true)]
     async fn fresh_lease_ids_do_not_reset_the_maximum_lifetime() {
         let peer = uuid::Uuid::now_v7().to_string();
+        let table = LeaseTable::default();
         let label = format!("model for {peer}");
         let mut elapsed = Duration::ZERO;
         let mut n = 0;
         while elapsed < LEASE_MAX_LIFETIME {
-            apply_lease(&peer, &lease(&n.to_string(), false), &model()).unwrap();
-            apply_lease(&peer, &lease(&n.to_string(), true), &model()).unwrap();
+            table
+                .apply(&peer, &lease(&n.to_string(), false), &model())
+                .unwrap();
+            table
+                .apply(&peer, &lease(&n.to_string(), true), &model())
+                .unwrap();
             n += 1;
             tokio::time::sleep(LEASE_TTL / 3).await;
             elapsed += LEASE_TTL / 3;
         }
-        assert!(apply_lease(&peer, &lease("fresh", false), &model()).is_err());
+        assert!(
+            table
+                .apply(&peer, &lease("fresh", false), &model())
+                .is_err()
+        );
         assert!(!work().contains(&label));
         tokio::time::sleep(LEASE_COOLDOWN - Duration::from_secs(1)).await;
-        assert!(apply_lease(&peer, &lease("fresh", false), &model()).is_err());
+        assert!(
+            table
+                .apply(&peer, &lease("fresh", false), &model())
+                .is_err()
+        );
         tokio::time::sleep(Duration::from_secs(1)).await;
-        apply_lease(&peer, &lease("fresh", false), &model()).unwrap();
+        table
+            .apply(&peer, &lease("fresh", false), &model())
+            .unwrap();
         assert!(work().contains(&label));
-        apply_lease(&peer, &lease("fresh", true), &model()).unwrap();
+        table.apply(&peer, &lease("fresh", true), &model()).unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_peer_idle_past_the_cooldown_starts_a_new_stretch() {
         let peer = uuid::Uuid::now_v7().to_string();
-        apply_lease(&peer, &lease("a", false), &model()).unwrap();
-        apply_lease(&peer, &lease("a", true), &model()).unwrap();
+        let table = LeaseTable::default();
+        table.apply(&peer, &lease("a", false), &model()).unwrap();
+        table.apply(&peer, &lease("a", true), &model()).unwrap();
         tokio::time::sleep(LEASE_MAX_LIFETIME).await;
-        apply_lease(&peer, &lease("b", false), &model()).unwrap();
-        apply_lease(&peer, &lease("b", true), &model()).unwrap();
+        table.apply(&peer, &lease("b", false), &model()).unwrap();
+        table.apply(&peer, &lease("b", true), &model()).unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_lease_id_longer_than_the_cap_is_refused() {
         let peer = uuid::Uuid::now_v7().to_string();
+        let table = LeaseTable::default();
         let at_cap = "x".repeat(MAX_LEASE_ID_LEN);
-        apply_lease(&peer, &lease(&at_cap, false), &model()).unwrap();
-        apply_lease(&peer, &lease(&at_cap, true), &model()).unwrap();
+        table
+            .apply(&peer, &lease(&at_cap, false), &model())
+            .unwrap();
+        table.apply(&peer, &lease(&at_cap, true), &model()).unwrap();
         let over = "x".repeat(MAX_LEASE_ID_LEN + 1);
-        assert!(apply_lease(&peer, &lease(&over, false), &model()).is_err());
+        assert!(table.apply(&peer, &lease(&over, false), &model()).is_err());
         assert!(!work().iter().any(|w| w.contains(&peer)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn one_peer_cannot_take_unbounded_leases() {
         let peer = uuid::Uuid::now_v7().to_string();
+        let table = LeaseTable::default();
         for i in 0..MAX_LEASES_PER_PEER {
-            apply_lease(&peer, &lease(&i.to_string(), false), &model()).unwrap();
+            table
+                .apply(&peer, &lease(&i.to_string(), false), &model())
+                .unwrap();
         }
-        assert!(apply_lease(&peer, &lease("one more", false), &model()).is_err());
+        assert!(
+            table
+                .apply(&peer, &lease("one more", false), &model())
+                .is_err()
+        );
         for i in 0..MAX_LEASES_PER_PEER {
-            apply_lease(&peer, &lease(&i.to_string(), true), &model()).unwrap();
+            table
+                .apply(&peer, &lease(&i.to_string(), true), &model())
+                .unwrap();
         }
     }
 

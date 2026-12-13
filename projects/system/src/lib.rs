@@ -58,6 +58,8 @@ pub mod supervisor;
 pub mod system_id;
 pub mod system_info_types;
 #[cfg(test)]
+pub(crate) mod test_caller;
+#[cfg(test)]
 pub(crate) mod test_env;
 #[cfg(test)]
 pub(crate) mod test_storage;

@@ -14,6 +14,7 @@ pub const MAX_STDIN: usize = 512;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
     Arm { iface: String },
+    Read { iface: String },
     Persist { macs: Vec<Mac> },
 }
 
@@ -25,6 +26,15 @@ pub fn parse(args: &[String], wired: &[Ethernet], stdin: &str) -> Result<Request
                 "`{iface}` is not a wired interface in /sys/class/net"
             );
             Ok(Request::Arm {
+                iface: iface.clone(),
+            })
+        }
+        [cmd, iface] if cmd == "read" => {
+            anyhow::ensure!(
+                wired.iter().any(|e| &e.iface == iface),
+                "`{iface}` is not a wired interface in /sys/class/net"
+            );
+            Ok(Request::Read {
                 iface: iface.clone(),
             })
         }
@@ -47,7 +57,9 @@ pub fn parse(args: &[String], wired: &[Ethernet], stdin: &str) -> Result<Request
             );
             Ok(Request::Persist { macs })
         }
-        _ => anyhow::bail!("usage: orca-wol arm <iface> | orca-wol persist < macs"),
+        _ => anyhow::bail!(
+            "usage: orca-wol arm <iface> | orca-wol read <iface> | orca-wol persist < macs"
+        ),
     }
 }
 
@@ -57,6 +69,13 @@ pub fn run(request: &Request) -> Result<String> {
             arm(iface)?;
             Ok(format!("{iface}: wake-on-lan g"))
         }
+        Request::Read { iface } => read(iface).map(|m| {
+            format!(
+                "{} {}",
+                crate::ethtool::letters(m.enabled),
+                crate::ethtool::letters(m.supported)
+            )
+        }),
         Request::Persist { macs } => {
             write_atomic(
                 Path::new(crate::LINK_PATH),
@@ -76,6 +95,16 @@ fn arm(iface: &str) -> Result<()> {
 #[cfg(not(target_os = "linux"))]
 fn arm(_iface: &str) -> Result<()> {
     anyhow::bail!("wake-on-lan is only armed on Linux")
+}
+
+#[cfg(target_os = "linux")]
+fn read(iface: &str) -> Result<crate::ethtool::WolModes> {
+    crate::ethtool::read_wol(iface)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read(_iface: &str) -> Result<crate::ethtool::WolModes> {
+    anyhow::bail!("wake-on-lan is only read on Linux")
 }
 
 /// Write through a fresh sibling file and rename, so a crash never leaves a
@@ -146,7 +175,19 @@ mod tests {
     }
 
     #[test]
-    fn anything_but_the_two_subcommands_is_refused() {
+    fn read_takes_only_a_listed_wired_interface() {
+        assert_eq!(
+            parse(&args(&["read", "enp5s0"]), &wired(), "").unwrap(),
+            Request::Read {
+                iface: "enp5s0".into()
+            }
+        );
+        assert!(parse(&args(&["read", "wlp4s0"]), &wired(), "").is_err());
+        assert!(parse(&args(&["read"]), &wired(), "").is_err());
+    }
+
+    #[test]
+    fn anything_but_the_subcommands_is_refused() {
         for a in [
             vec![],
             vec!["arm"],

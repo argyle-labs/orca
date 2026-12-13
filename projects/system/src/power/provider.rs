@@ -11,11 +11,16 @@ use serde::{Deserialize, Serialize};
 pub struct NicWol {
     pub iface: String,
     pub mac: String,
-    #[schemars(description = "ethtool letters: `g` magic packet, `d` disabled.")]
-    pub enabled: String,
-    pub supported: String,
+    #[schemars(
+        description = "ethtool letters: `g` magic packet, `d` disabled; null when unreadable."
+    )]
+    pub enabled: Option<String>,
+    pub supported: Option<String>,
     #[schemars(description = "Only magic packets wake it; stray traffic cannot.")]
     pub magic_only: bool,
+    #[schemars(description = "Why the modes could not be read.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -23,8 +28,13 @@ pub struct NicWol {
 pub struct ArmReport {
     pub iface: String,
     pub mac: String,
-    #[schemars(description = "The mode now in effect, read back from the kernel.")]
-    pub enabled: String,
+    #[schemars(
+        description = "The mode now in effect, read back from the kernel; null when unreadable."
+    )]
+    pub enabled: Option<String>,
+    #[schemars(description = "Why the mode could not be read back.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,7 +77,35 @@ pub trait PowerProvider: Send + Sync {
     async fn logind_state(&self) -> Result<crate::power_inspect_tools::LogindState>;
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PROVIDER: std::cell::RefCell<Option<Arc<dyn PowerProvider>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestProvider;
+
+#[cfg(test)]
+impl TestProvider {
+    pub(crate) fn install(provider: Arc<impl PowerProvider + 'static>) -> Self {
+        TEST_PROVIDER.set(Some(provider));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestProvider {
+    fn drop(&mut self) {
+        TEST_PROVIDER.set(None);
+    }
+}
+
 pub fn provider() -> Option<Arc<dyn PowerProvider>> {
+    #[cfg(test)]
+    if let Some(fake) = TEST_PROVIDER.with_borrow(Clone::clone) {
+        return Some(fake);
+    }
     #[cfg(target_os = "linux")]
     {
         Some(Arc::new(super::linux::LinuxPower))

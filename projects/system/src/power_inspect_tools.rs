@@ -9,20 +9,18 @@ use std::path::Path;
 use std::time::Duration;
 
 use derive::orca_tool;
-use plugin_toolkit::process::Command;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::journal_tools::{self, JournalEntry, JournalReadArgs};
-use crate::power::provider::PowerProvider;
+use crate::power::provider::{NicWol, PowerProvider};
 
 const RECENT_SLEEP_EVENTS: usize = 20;
 const SLEEP_EVENT_PATTERN: &str = "PM: suspend (entry|exit)";
 const WAKEUP_BUSES: [&str; 2] = ["usb", "pci"];
 const ARPHRD_ETHER: &str = "1";
-const IFNAMSIZ_MAX: usize = 15;
-const ETHTOOL_BUDGET: Duration = Duration::from_secs(3);
 const LOGIND_BUDGET: Duration = Duration::from_secs(3);
+const WOL_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -54,7 +52,7 @@ pub struct DeviceWakeup {
 #[serde(rename_all = "camelCase")]
 pub struct NicWake {
     pub iface: String,
-    #[schemars(description = "ethtool Wake-on letters in effect: `g` magic packet, `d` disabled.")]
+    #[schemars(description = "Wake-on letters in effect: `g` magic packet, `d` disabled.")]
     pub wake_on: Option<String>,
     pub supports_wake_on: Option<String>,
     #[schemars(description = "The NIC's own `power/wakeup` flag.")]
@@ -136,19 +134,6 @@ pub fn parse_acpi_wakeup(text: &str) -> Vec<AcpiWakeup> {
         .collect()
 }
 
-pub fn parse_ethtool(text: &str) -> (Option<String>, Option<String>) {
-    let mut wake_on = None;
-    let mut supports = None;
-    for line in text.lines().map(str::trim) {
-        if let Some(v) = line.strip_prefix("Supports Wake-on:") {
-            supports = Some(v.trim().to_string());
-        } else if let Some(v) = line.strip_prefix("Wake-on:") {
-            wake_on = Some(v.trim().to_string());
-        }
-    }
-    (wake_on, supports)
-}
-
 fn read_trimmed(path: &Path) -> std::io::Result<String> {
     Ok(std::fs::read_to_string(path)?.trim().to_string())
 }
@@ -226,34 +211,26 @@ pub fn read_sysfs(root: &Path, out: &mut PowerInspectOutput) {
     out.device_wakeup = device_wakeups(root);
 }
 
-pub fn valid_iface(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= IFNAMSIZ_MAX
-        && !name.starts_with('-')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_.@-".contains(c))
-}
-
-async fn nic_wake(iface: String, device_wakeup: Option<bool>) -> NicWake {
+fn nic_wake(iface: String, device_wakeup: Option<bool>, wol: Option<&[NicWol]>) -> NicWake {
     let mut nic = NicWake {
         iface,
         device_wakeup,
         ..Default::default()
     };
-    if !valid_iface(&nic.iface) {
-        nic.error = Some("interface name is not safe to pass to ethtool".to_string());
+    let Some(wol) = wol else {
+        nic.error = Some("wake-on modes are read only on Linux".to_owned());
         return nic;
-    }
-    match Command::new("ethtool")
-        .arg(&nic.iface)
-        .run_checked_within(ETHTOOL_BUDGET)
-        .await
-    {
-        Ok(stdout) => {
-            (nic.wake_on, nic.supports_wake_on) = parse_ethtool(&String::from_utf8_lossy(&stdout))
+    };
+    match wol.iter().find(|w| w.iface == nic.iface) {
+        Some(w) => {
+            nic.wake_on = w.enabled.clone();
+            nic.supports_wake_on = w.supported.clone();
+            nic.error = w.read_error.clone();
         }
-        Err(e) => nic.error = Some(e.to_string()),
+        None => {
+            nic.error =
+                Some("no usable MAC address, so its wake-on modes were not read".to_owned());
+        }
     }
     nic
 }
@@ -284,16 +261,36 @@ async fn read_logind(power: Option<&dyn PowerProvider>, out: &mut PowerInspectOu
     }
 }
 
-async fn inspect(root: &Path) -> PowerInspectOutput {
+async fn read_wol(
+    power: Option<&dyn PowerProvider>,
+    out: &mut PowerInspectOutput,
+) -> Option<Vec<NicWol>> {
+    let power = power?;
+    match tokio::time::timeout(WOL_BUDGET, power.wol()).await {
+        Ok(Ok(wol)) => Some(wol),
+        Ok(Err(e)) => {
+            out.errors.push(format!("wake-on-lan: {e:#}"));
+            Some(Vec::new())
+        }
+        Err(_) => {
+            out.errors
+                .push(format!("wake-on-lan: no answer within {WOL_BUDGET:?}"));
+            Some(Vec::new())
+        }
+    }
+}
+
+async fn inspect() -> PowerInspectOutput {
+    let root = Path::new("/");
     let mut out = PowerInspectOutput::default();
     read_sysfs(root, &mut out);
-    out.nics = futures::future::join_all(
-        wired_interfaces(root)
-            .into_iter()
-            .map(|(iface, device_wakeup)| nic_wake(iface, device_wakeup)),
-    )
-    .await;
-    read_logind(crate::power::provider::provider().as_deref(), &mut out).await;
+    let power = crate::power::provider::provider();
+    let wol = read_wol(power.as_deref(), &mut out).await;
+    out.nics = wired_interfaces(root)
+        .into_iter()
+        .map(|(iface, device_wakeup)| nic_wake(iface, device_wakeup, wol.as_deref()))
+        .collect();
+    read_logind(power.as_deref(), &mut out).await;
     let events = JournalReadArgs {
         grep: Some(SLEEP_EVENT_PATTERN.to_string()),
         kernel: true,
@@ -317,7 +314,7 @@ async fn system_power_inspect(
     _args: PowerInspectArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<PowerInspectOutput> {
-    Ok(inspect(Path::new("/")).await)
+    Ok(inspect().await)
 }
 
 #[cfg(test)]
@@ -374,17 +371,6 @@ mod tests {
     }
 
     #[test]
-    fn ethtool_wake_on_lines_parse() {
-        let text =
-            "Settings for enp5s0:\n\tSupports Wake-on: pumbg\n\tWake-on: g\n\tLink detected: yes\n";
-        assert_eq!(
-            parse_ethtool(text),
-            (Some("g".into()), Some("pumbg".into()))
-        );
-        assert_eq!(parse_ethtool("Settings for lo:\n"), (None, None));
-    }
-
-    #[test]
     fn inhibitor_rows_map_by_position() {
         let row = inhibitor((
             "sleep".into(),
@@ -413,21 +399,34 @@ mod tests {
     }
 
     #[test]
-    fn interface_names_are_checked_before_ethtool() {
-        for ok in ["enp5s0", "eth0.100", "br-lan", "veth@if3", "a_b"] {
-            assert!(valid_iface(ok), "{ok}");
-        }
-        for bad in [
-            "",
-            "-s",
-            "--change",
-            "eth0 wol g",
-            "eth0;x",
-            "averyveryverylong0",
-            "ëth0",
-        ] {
-            assert!(!valid_iface(bad), "{bad}");
-        }
+    fn an_unreadable_nic_carries_its_reason_and_null_modes() {
+        let wol = [
+            NicWol {
+                iface: "enp5s0".into(),
+                enabled: Some("g".into()),
+                supported: Some("pumbg".into()),
+                ..NicWol::default()
+            },
+            NicWol {
+                iface: "enp13s0".into(),
+                read_error: Some("Operation not permitted".into()),
+                ..NicWol::default()
+            },
+        ];
+        let ok = nic_wake("enp5s0".into(), Some(true), Some(&wol));
+        assert_eq!(ok.wake_on.as_deref(), Some("g"));
+        assert_eq!(ok.supports_wake_on.as_deref(), Some("pumbg"));
+        assert!(ok.error.is_none());
+
+        let denied = nic_wake("enp13s0".into(), Some(true), Some(&wol));
+        assert!(denied.wake_on.is_none());
+        assert_eq!(denied.error.as_deref(), Some("Operation not permitted"));
+
+        let unseen = nic_wake("eth9".into(), None, Some(&wol));
+        assert!(unseen.error.unwrap().contains("no usable MAC"));
+
+        let elsewhere = nic_wake("enp5s0".into(), None, None);
+        assert!(elsewhere.error.unwrap().contains("only on Linux"));
     }
 
     #[tokio::test]
@@ -448,13 +447,6 @@ mod tests {
         read_logind(None, &mut out).await;
         assert!(out.logind.is_none());
         assert_eq!(out.errors, ["logind: exists only on Linux"]);
-    }
-
-    #[tokio::test]
-    async fn an_unsafe_interface_name_is_reported_not_run() {
-        let nic = nic_wake("-s".into(), Some(true)).await;
-        assert!(nic.error.is_some());
-        assert!(nic.wake_on.is_none());
     }
 
     #[cfg(unix)]
