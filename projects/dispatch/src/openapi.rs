@@ -82,6 +82,8 @@ pub fn inject_tool_paths(spec: &mut Value) {
                 args_schema: (entry.args_schema)(),
                 output_schema: (entry.output_schema)(),
                 dry_run,
+                cli_args: TOOL_CLI_ARGS,
+                responses: TOOL_RESPONSES,
             },
             "",
         );
@@ -107,9 +109,7 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
             continue;
         };
         let path = tool_path(name);
-        if obj.get("paths").and_then(|p| p.get(&path)).is_some()
-            || surface.paths.contains_key(&path)
-        {
+        if surface.path_taken(obj, &path) {
             path_collisions.insert(path);
             continue;
         }
@@ -127,6 +127,8 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
                     .unwrap_or_else(|| json!({ "type": "object" })),
                 output_schema: def.get("output_schema").cloned().unwrap_or(json!({})),
                 dry_run: flag("execute_gated") || flag("dry_run_aware"),
+                cli_args: TOOL_CLI_ARGS,
+                responses: TOOL_RESPONSES,
             },
             tag_root(name),
         );
@@ -155,7 +157,28 @@ struct ToolOperation<'a> {
     args_schema: Value,
     output_schema: Value,
     dry_run: bool,
+    cli_args: &'a str,
+    responses: ResponseText,
 }
+
+struct ResponseText {
+    ok: &'static str,
+    not_found: &'static str,
+    failed: &'static str,
+}
+
+const TOOL_CLI_ARGS: &str = "'<args-json>'";
+const TOOL_RESPONSES: ResponseText = ResponseText {
+    ok: "Tool result",
+    not_found: "Unknown tool",
+    failed: "Tool execution failed",
+};
+const UNIT_CLI_ARGS: &str = "--json '<args>'";
+const UNIT_RESPONSES: ResponseText = ResponseText {
+    ok: "Unit result",
+    not_found: "Unknown unit op",
+    failed: "Unit op failed",
+};
 
 #[derive(Default)]
 struct Surface {
@@ -166,6 +189,10 @@ struct Surface {
 }
 
 impl Surface {
+    fn path_taken(&self, obj: &Map<String, Value>, path: &str) -> bool {
+        obj.get("paths").and_then(|p| p.get(path)).is_some() || self.paths.contains_key(path)
+    }
+
     fn prepare_schemas(
         &mut self,
         mut args_schema: Value,
@@ -200,20 +227,20 @@ impl Surface {
             o.insert("tags".to_owned(), json!([op.tag]));
             o.insert(
                 "x-codeSamples".to_owned(),
-                code_samples(op.name, "'<args-json>'"),
+                code_samples(op.name, op.cli_args),
             );
             o.insert("requestBody".to_owned(), request_body(&args_schema));
             o.insert(
                 "responses".to_owned(),
                 json!({
                     "200": {
-                        "description": "Tool result",
+                        "description": op.responses.ok,
                         "content": {
                             "application/json": { "schema": output_schema }
                         }
                     },
-                    "404": tool_error_response("Unknown tool"),
-                    "500": tool_error_response("Tool execution failed"),
+                    "404": tool_error_response(op.responses.not_found),
+                    "500": tool_error_response(op.responses.failed),
                 }),
             );
             if op.dry_run {
@@ -331,45 +358,32 @@ pub fn inject_unit_paths(spec: &mut Value) {
     };
 
     let mut surface = Surface::default();
-    let mut kinds_seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut path_collisions = std::collections::BTreeSet::new();
 
     for op in ops {
-        kinds_seen.insert(op.kind.clone());
-        let (args_schema, output_schema) =
-            surface.prepare_schemas(op.input_schema, op.output_schema, "");
-        let mut post = json!({
-            "operationId": operation_id_for(&op.name),
-            "summary": op.name,
-        });
-        if let Some(o) = post.as_object_mut() {
-            if !op.description.is_empty() {
-                o.insert("description".to_owned(), json!(op.description));
-            }
-            o.insert("tags".to_owned(), json!([op.kind]));
-            o.insert(
-                "x-codeSamples".to_owned(),
-                code_samples(&op.name, "--json '<args>'"),
-            );
-            o.insert("requestBody".to_owned(), request_body(&args_schema));
-            o.insert(
-                "responses".to_owned(),
-                json!({
-                    "200": {
-                        "description": "Unit result",
-                        "content": {
-                            "application/json": { "schema": output_schema }
-                        }
-                    },
-                    "404": tool_error_response("Unknown unit op"),
-                    "500": tool_error_response("Unit op failed"),
-                }),
-            );
+        let path = tool_path(&op.name);
+        if surface.path_taken(obj, &path) {
+            path_collisions.insert(path);
+            continue;
         }
-        surface
-            .paths
-            .insert(tool_path(&op.name), json!({ "post": post }));
+        surface.add_tool(
+            ToolOperation {
+                name: &op.name,
+                summary: &op.name,
+                description: &op.description,
+                tag: op.kind.clone(),
+                args_schema: op.input_schema,
+                output_schema: op.output_schema,
+                dry_run: false,
+                cli_args: UNIT_CLI_ARGS,
+                responses: UNIT_RESPONSES,
+            },
+            "",
+        );
     }
 
+    report_collisions("unit path", &path_collisions);
+    let kinds = std::mem::take(&mut surface.tags);
     surface.merge_into(obj, "unit");
 
     if let Some(arr) = obj
@@ -377,7 +391,7 @@ pub fn inject_unit_paths(spec: &mut Value) {
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
     {
-        for kind in &kinds_seen {
+        for kind in &kinds {
             let exists = arr
                 .iter()
                 .any(|t| t.get("name").and_then(|n| n.as_str()) == Some(kind.as_str()));
@@ -389,6 +403,7 @@ pub fn inject_unit_paths(spec: &mut Value) {
             }
         }
     }
+    merge_tool_tags(obj, &kinds);
 }
 
 /// OpenAPI tag for one tool: the first TWO domain segments
@@ -1056,6 +1071,8 @@ mod tests {
                 args_schema: gizmo_def()["input_schema"].clone(),
                 output_schema: gizmo_def()["output_schema"].clone(),
                 dry_run: true,
+                cli_args: TOOL_CLI_ARGS,
+                responses: TOOL_RESPONSES,
             },
             "gizmo",
         );
