@@ -1101,7 +1101,7 @@ pub struct AdoptRequest {
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(
     description = "A target instance's lifecycle state, reported by [`DeployTarget::status`] without mutating it. Distinct from [`DeployOutcome`] (which describes the result of an *action*): this is a pure observation the transfer engine's verify step polls against the destination before retiring the source."
 )]
@@ -1119,6 +1119,18 @@ pub struct TargetStatus {
     pub state: String,
     #[serde(default)]
     pub detail: Option<String>,
+}
+
+impl Default for TargetStatus {
+    fn default() -> Self {
+        Self {
+            workload: String::new(),
+            id: None,
+            exists: false,
+            state: "unknown".into(),
+            detail: None,
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -2862,5 +2874,6 @@ mod tests {
             ..Default::default()
         };
         assert!(!status.exists);
+        assert_eq!(status.state, "unknown");
     }
 }
