@@ -485,10 +485,6 @@ fn tool_error_response(desc: &str) -> Value {
     })
 }
 
-/// Two distinct Rust types with the same ident land on one `$defs` key, and
-/// the first body to arrive (which depends on `inventory` link order) would
-/// describe both. A name already present with a different body is recorded in
-/// `collisions` and the existing body kept; callers report them.
 fn hoist_defs(
     schema: &mut Value,
     namespace: &str,
@@ -550,10 +546,6 @@ fn merge_schemas(
     }
 }
 
-/// Collisions are logged, not asserted: the unit surface comes from the
-/// runtime plugin catalog, so a panic here would take down `/openapi.json`
-/// over a plugin's type names. The static tool surface is held to zero by
-/// `inventory-tests`' `no_duplicate_schema_names_in_the_spec`.
 fn report_collisions(surface: &str, collisions: &std::collections::BTreeSet<String>) {
     if !collisions.is_empty() {
         tracing::warn!(
