@@ -90,7 +90,7 @@ pub fn inject_tool_paths(spec: &mut Value) {
     }
     let tags = std::mem::take(&mut surface.tags);
     surface.merge_into(obj, "tool");
-    merge_tool_tags(obj, &tags);
+    merge_tool_tags(obj, &tags, |_| None);
 }
 
 pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String> {
@@ -141,7 +141,7 @@ pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String>
     let tags = std::mem::take(&mut surface.tags);
     let schema_collisions = surface.merge_into(obj, "plugin tool schema");
     conflicts.extend(schema_collisions.into_iter().map(|s| format!("schema {s}")));
-    merge_tool_tags(obj, &tags);
+    merge_tool_tags(obj, &tags, |_| None);
     conflicts
 }
 
@@ -307,7 +307,11 @@ fn request_body(schema: &Value) -> Value {
     })
 }
 
-fn merge_tool_tags(obj: &mut Map<String, Value>, tags_seen: &std::collections::BTreeSet<String>) {
+fn merge_tool_tags(
+    obj: &mut Map<String, Value>,
+    tags_seen: &std::collections::BTreeSet<String>,
+    describe: fn(&str) -> Option<String>,
+) {
     if tags_seen.is_empty() {
         return;
     }
@@ -335,19 +339,17 @@ fn merge_tool_tags(obj: &mut Map<String, Value>, tags_seen: &std::collections::B
                 .iter()
                 .any(|t| t.get("name").and_then(Value::as_str) == Some(tag.as_str()))
             {
-                arr.push(json!({ "name": tag }));
+                let mut entry = Map::new();
+                entry.insert("name".to_owned(), Value::String(tag.clone()));
+                if let Some(description) = describe(tag) {
+                    entry.insert("description".to_owned(), Value::String(description));
+                }
+                arr.push(Value::Object(entry));
             }
         }
     }
 }
 
-/// Inject the live, plugin-driven managed-unit surface into the spec: one
-/// `POST /api/v1/<kind>.<verb|action>` per [`crate::unit_surface::UnitOp`], with
-/// the op's typed input/output schemas. `unit` is internal — paths and tags key
-/// on the kind (`vm`, `lxc`, `container`). Unlike [`inject_tool_paths`] (which
-/// walks the static `inventory` slice), this reads the runtime provider catalog,
-/// so the generated spec always reflects currently-loaded plugins. Call it after
-/// `inject_tool_paths` so both sets of paths and hoisted defs coexist.
 pub fn inject_unit_paths(spec: &mut Value) {
     let ops = crate::unit_surface::unit_ops();
     if ops.is_empty() {
@@ -386,24 +388,9 @@ pub fn inject_unit_paths(spec: &mut Value) {
     let kinds = std::mem::take(&mut surface.tags);
     surface.merge_into(obj, "unit");
 
-    if let Some(arr) = obj
-        .entry("tags".to_string())
-        .or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut()
-    {
-        for kind in &kinds {
-            let exists = arr
-                .iter()
-                .any(|t| t.get("name").and_then(|n| n.as_str()) == Some(kind.as_str()));
-            if !exists {
-                arr.push(json!({
-                    "name": kind,
-                    "description": format!("Managed {kind} units (live, plugin-driven)")
-                }));
-            }
-        }
-    }
-    merge_tool_tags(obj, &kinds);
+    merge_tool_tags(obj, &kinds, |kind| {
+        Some(format!("Managed {kind} units (live, plugin-driven)"))
+    });
 }
 
 /// OpenAPI tag for one tool: the first TWO domain segments
