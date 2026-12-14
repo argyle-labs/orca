@@ -62,6 +62,7 @@ fn build_spec() -> utoipa::openapi::OpenApi {
     spec
 }
 
+#[must_use]
 pub fn orca_spec_json() -> serde_json::Value {
     orca_spec_json_with(&dispatch::dynamic_tool_defs())
 }
@@ -165,7 +166,10 @@ fn reachable_schemas(spec: &serde_json::Value) -> HashSet<String> {
                 map.values().for_each(|c| collect_refs(c, out));
             }
             serde_json::Value::Array(arr) => arr.iter().for_each(|c| collect_refs(c, out)),
-            _ => {}
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => {}
         }
     }
     let mut pending = Vec::new();

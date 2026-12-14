@@ -202,7 +202,7 @@ impl Surface {
                 "x-codeSamples".to_owned(),
                 code_samples(op.name, "'<args-json>'"),
             );
-            o.insert("requestBody".to_owned(), request_body(args_schema));
+            o.insert("requestBody".to_owned(), request_body(&args_schema));
             o.insert(
                 "responses".to_owned(),
                 json!({
@@ -271,7 +271,7 @@ fn code_samples(name: &str, cli_args: &str) -> Value {
     ])
 }
 
-fn request_body(schema: Value) -> Value {
+fn request_body(schema: &Value) -> Value {
     json!({
         "required": true,
         "content": {
@@ -350,7 +350,7 @@ pub fn inject_unit_paths(spec: &mut Value) {
                 "x-codeSamples".to_owned(),
                 code_samples(&op.name, "--json '<args>'"),
             );
-            o.insert("requestBody".to_owned(), request_body(args_schema));
+            o.insert("requestBody".to_owned(), request_body(&args_schema));
             o.insert(
                 "responses".to_owned(),
                 json!({
