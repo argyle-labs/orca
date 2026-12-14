@@ -67,6 +67,7 @@ pub fn orca_spec_json() -> serde_json::Value {
     dispatch::openapi::inject_tool_paths(&mut value);
     // Live, plugin-driven unit surface — reflects currently-loaded providers.
     dispatch::openapi::inject_unit_paths(&mut value);
+    dispatch::openapi::inject_plugin_tool_paths(&mut value, &dispatch::dynamic_tool_defs());
     dispatch::openapi::replace_boolean_schemas(&mut value);
     value["x-orca"] = serde_json::json!({
         "repo": "orca",

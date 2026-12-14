@@ -252,7 +252,14 @@ enum MeshAction {
 #[derive(Subcommand)]
 enum OpenapiAction {
     #[command(about = "Print the live OpenAPI 3 JSON spec to stdout (no envelope, no server boot)")]
-    Emit,
+    Emit {
+        #[arg(
+            long = "plugin-manifest",
+            value_name = "PATH",
+            help = "Plugin tool manifest (the JSON array a plugin prints under ORCA_PLUGIN_DUMP_MANIFEST=1) whose tools to include; repeatable"
+        )]
+        plugin_manifests: Vec<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -566,8 +573,9 @@ async fn main() -> Result<()> {
             } => system::mesh::cli::cmd_mesh_leave(wipe_secrets, wipe_all).await,
         },
         Some(Command::Openapi { action }) => match action {
-            OpenapiAction::Emit => {
+            OpenapiAction::Emit { plugin_manifests } => {
                 let mut spec = orca_spec_json();
+                inject_plugin_manifests(&mut spec, &plugin_manifests)?;
                 spec["info"]["version"] = utils::build_info::base_version().into();
                 println!("{}", serde_json::to_string_pretty(&spec)?);
                 Ok(())
@@ -575,6 +583,27 @@ async fn main() -> Result<()> {
         },
         None => unreachable!("arg_required_else_help prints help when no command is given"),
     }
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "plugin manifests are spliced into the dynamic OpenAPI document"
+)]
+fn inject_plugin_manifests(
+    spec: &mut serde_json::Value,
+    paths: &[std::path::PathBuf],
+) -> Result<()> {
+    let mut tools: Vec<serde_json::Value> = Vec::new();
+    for path in paths {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        let manifest: Vec<serde_json::Value> = serde_json::from_str(&text)
+            .with_context(|| format!("parse plugin manifest {}", path.display()))?;
+        tools.extend(manifest);
+    }
+    dispatch::openapi::inject_plugin_tool_paths(spec, &tools);
+    dispatch::openapi::replace_boolean_schemas(spec);
+    Ok(())
 }
 
 /// Publish this host's system id where the `db` crate can read it, then put any

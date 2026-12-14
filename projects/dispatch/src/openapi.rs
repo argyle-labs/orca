@@ -218,6 +218,166 @@ pub fn inject_tool_paths(spec: &mut Value) {
     }
 }
 
+pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) {
+    if defs.is_empty() {
+        return;
+    }
+    let Some(obj) = spec.as_object_mut() else {
+        return;
+    };
+
+    let mut new_paths: Map<String, Value> = Map::new();
+    let mut hoisted_defs: Map<String, Value> = Map::new();
+    let mut def_collisions: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut tags_seen = std::collections::BTreeSet::<String>::new();
+
+    for def in defs {
+        let Some(name) = def.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let path = format!("/api/v1/{name}");
+        if obj.get("paths").and_then(|p| p.get(&path)).is_some() {
+            continue;
+        }
+        let mut args_schema = def
+            .get("input_schema")
+            .cloned()
+            .unwrap_or_else(|| json!({ "type": "object" }));
+        let mut output_schema = def.get("output_schema").cloned().unwrap_or(json!({}));
+        let domain = name.rsplit_once('.').map_or("", |(d, _)| d);
+        let tag = tag_for(domain, name);
+        tags_seen.insert(tag.clone());
+
+        hoist_defs(&mut args_schema, &mut hoisted_defs, &mut def_collisions);
+        hoist_defs(&mut output_schema, &mut hoisted_defs, &mut def_collisions);
+        rewrite_refs(&mut args_schema);
+        rewrite_refs(&mut output_schema);
+        wrap_ref_siblings(&mut args_schema);
+        wrap_ref_siblings(&mut output_schema);
+        strip_meta(&mut args_schema);
+        strip_meta(&mut output_schema);
+
+        let path_item = plugin_tool_operation(name, &tag, def, &args_schema, &output_schema);
+        new_paths.insert(path, path_item);
+    }
+
+    for v in hoisted_defs.values_mut() {
+        rewrite_refs(v);
+        wrap_ref_siblings(v);
+        strip_meta(v);
+    }
+
+    let paths = obj
+        .entry("paths".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(paths_obj) = paths.as_object_mut() {
+        for (k, v) in new_paths {
+            paths_obj.insert(k, v);
+        }
+    }
+
+    let components = obj
+        .entry("components".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(components_obj) = components.as_object_mut() {
+        let schemas = components_obj
+            .entry("schemas".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(schemas_obj) = schemas.as_object_mut() {
+            merge_schemas(schemas_obj, hoisted_defs, &mut def_collisions);
+        }
+    }
+    report_collisions("plugin tool", &def_collisions);
+
+    merge_plugin_tags(obj, tags_seen);
+}
+
+fn merge_plugin_tags(obj: &mut Map<String, Value>, tags_seen: std::collections::BTreeSet<String>) {
+    let tags = obj
+        .entry("tags".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(arr) = tags.as_array_mut() {
+        for tag in &tags_seen {
+            if !arr
+                .iter()
+                .any(|t| t.get("name").and_then(Value::as_str) == Some(tag.as_str()))
+            {
+                arr.push(json!({ "name": tag }));
+            }
+        }
+    }
+
+    let mut grouped: std::collections::BTreeSet<String> = obj
+        .get("x-tagGroups")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g.get("tags").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|t| t.as_str().map(String::from))
+        .collect();
+    grouped.extend(tags_seen);
+    obj.insert(
+        "x-tagGroups".to_owned(),
+        Value::Array(build_tag_groups(&grouped)),
+    );
+}
+
+fn plugin_tool_operation(
+    name: &str,
+    tag: &str,
+    def: &Value,
+    args_schema: &Value,
+    output_schema: &Value,
+) -> Value {
+    let description = def
+        .get("description")
+        .and_then(Value::as_str)
+        .filter(|d| !d.is_empty() && *d != name)
+        .map_or(Value::Null, |d| Value::String(d.to_owned()));
+    let cli_form = format!("orca {}", name.replace('.', " "));
+    let mcp_sample = serde_json::to_string_pretty(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": mcp_name(name), "arguments": {} }
+    }))
+    .unwrap_or_default();
+    let mut post = json!({
+            "operationId": operation_id_for(name),
+            "summary": name,
+            "description": description,
+            "tags": [tag],
+            "x-codeSamples": [
+                { "lang": "shell", "label": "CLI",  "source": format!("{cli_form} '<args-json>'") },
+                { "lang": "json",  "label": "MCP",  "source": mcp_sample },
+            ],
+            "requestBody": {
+                "required": true,
+                "content": {
+                    "application/json": { "schema": args_schema }
+                }
+            },
+            "responses": {
+                "200": {
+                    "description": "Tool result",
+                    "content": {
+                        "application/json": { "schema": output_schema }
+                    }
+                },
+                "404": tool_error_response("Unknown tool"),
+                "500": tool_error_response("Tool execution failed"),
+            }
+    });
+    let flag = |k: &str| def.get(k).and_then(Value::as_bool).unwrap_or(false);
+    if (flag("execute_gated") || flag("dry_run_aware"))
+        && let Some(o) = post.as_object_mut()
+    {
+        o.insert("parameters".to_owned(), json!([dry_run_query_parameter()]));
+    }
+    json!({ "post": post })
+}
+
 /// Inject the live, plugin-driven managed-unit surface into the spec: one
 /// `POST /api/v1/<kind>.<verb|action>` per [`crate::unit_surface::UnitOp`], with
 /// the op's typed input/output schemas. `unit` is internal — paths and tags key
@@ -945,6 +1105,52 @@ mod tests {
         assert_eq!(collisions.iter().cloned().collect::<Vec<_>>(), ["Dup"]);
         assert_eq!(schemas["Dup"], json!({ "type": "string" }));
         assert_eq!(schemas["New"], json!({ "type": "boolean" }));
+    }
+
+    #[test]
+    fn inject_plugin_tool_paths_publishes_input_and_output_schemas() {
+        let gizmo = json!({
+            "name": "gizmo.widget.get",
+            "description": "Fetch a widget",
+            "input_schema": {
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "$defs": { "WidgetKind": { "type": "string" } }
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": { "kind": { "$ref": "#/$defs/WidgetKind" } }
+            },
+            "execute_gated": true,
+        });
+        let mut spec = json!({
+            "openapi": "3.1.0",
+            "paths": { "/api/v1/core.tool": { "post": { "summary": "core" } } }
+        });
+        inject_plugin_tool_paths(
+            &mut spec,
+            &[
+                gizmo,
+                json!({ "name": "core.tool", "description": "shadow" }),
+            ],
+        );
+
+        let op = &spec["paths"]["/api/v1/gizmo.widget.get"]["post"];
+        assert_eq!(op["tags"][0], "gizmo.widget");
+        let body = &op["requestBody"]["content"]["application/json"]["schema"];
+        assert!(body["properties"]["id"].is_object());
+        let out = &op["responses"]["200"]["content"]["application/json"]["schema"];
+        assert_eq!(
+            out["properties"]["kind"]["$ref"],
+            "#/components/schemas/WidgetKind"
+        );
+        assert!(spec["components"]["schemas"]["WidgetKind"].is_object());
+        assert_eq!(op["parameters"][0]["in"], "query");
+        assert_eq!(
+            spec["paths"]["/api/v1/core.tool"]["post"]["summary"],
+            "core"
+        );
+        assert_eq!(spec["x-tagGroups"][0]["name"], "Gizmo");
     }
 
     #[test]
