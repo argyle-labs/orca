@@ -1,4 +1,5 @@
 #![allow(clippy::disallowed_types)] // OpenAPI spec construction — dynamic JSON required
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use utoipa::OpenApi;
@@ -62,12 +63,16 @@ fn build_spec() -> utoipa::openapi::OpenApi {
 }
 
 pub fn orca_spec_json() -> serde_json::Value {
+    orca_spec_json_with(&dispatch::dynamic_tool_defs())
+}
+
+fn orca_spec_json_with(plugin_tool_defs: &[serde_json::Value]) -> serde_json::Value {
     let spec = SPEC.get().cloned().unwrap_or_else(build_spec);
     let mut value = serde_json::to_value(&spec).unwrap_or_default();
     dispatch::openapi::inject_tool_paths(&mut value);
     // Live, plugin-driven unit surface — reflects currently-loaded providers.
     dispatch::openapi::inject_unit_paths(&mut value);
-    dispatch::openapi::inject_plugin_tool_paths(&mut value, &dispatch::dynamic_tool_defs());
+    dispatch::openapi::inject_plugin_tool_paths(&mut value, plugin_tool_defs);
     dispatch::openapi::replace_boolean_schemas(&mut value);
     value["x-orca"] = serde_json::json!({
         "repo": "orca",
@@ -80,15 +85,104 @@ pub fn orca_spec_json() -> serde_json::Value {
 pub async fn openapi_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> impl axum::response::IntoResponse {
-    let mut spec = orca_spec_json();
+    let plugin_tool_defs = dispatch::dynamic_tool_defs();
+    let mut spec = orca_spec_json_with(&plugin_tool_defs);
+    let plugin_tools: HashSet<&str> = plugin_tool_defs
+        .iter()
+        .filter_map(|d| d.get("name").and_then(serde_json::Value::as_str))
+        .collect();
     let (role, can_mutate) = caller_of(auth.as_deref());
+    retain_paths_for_caller(&mut spec, role, can_mutate, &plugin_tools);
+    axum::Json(spec)
+}
+
+fn retain_paths_for_caller(
+    spec: &mut serde_json::Value,
+    role: Option<&str>,
+    can_mutate: bool,
+    plugin_tools: &HashSet<&str>,
+) {
+    let tags_before = operation_tags(spec);
+    let schemas_before = reachable_schemas(spec);
     if let Some(paths) = spec.get_mut("paths").and_then(|p| p.as_object_mut()) {
         paths.retain(|path, _| {
-            path.strip_prefix("/api/v1/")
-                .is_none_or(|tool| super::middleware::mcp_tool_role_allows(tool, role, can_mutate))
+            path.strip_prefix("/api/v1/").is_none_or(|tool| {
+                let required =
+                    dispatch::tool_roles::required_role_with(tool, |t| plugin_tools.contains(t));
+                super::middleware::tool_role_allows(tool, required, role, can_mutate)
+            })
         });
     }
-    axum::Json(spec)
+    let tags_after = operation_tags(spec);
+    let dropped = |name: &str| tags_before.contains(name) && !tags_after.contains(name);
+    if let Some(tags) = spec.get_mut("tags").and_then(|t| t.as_array_mut()) {
+        tags.retain(|t| !t["name"].as_str().is_some_and(dropped));
+    }
+    if let Some(groups) = spec.get_mut("x-tagGroups").and_then(|g| g.as_array_mut()) {
+        groups.retain_mut(|group| {
+            let Some(tags) = group.get_mut("tags").and_then(|t| t.as_array_mut()) else {
+                return true;
+            };
+            let had_tags = !tags.is_empty();
+            tags.retain(|t| !t.as_str().is_some_and(dropped));
+            !had_tags || !tags.is_empty()
+        });
+    }
+    let schemas_after = reachable_schemas(spec);
+    if let Some(schemas) = spec
+        .pointer_mut("/components/schemas")
+        .and_then(|s| s.as_object_mut())
+    {
+        schemas.retain(|name, _| !schemas_before.contains(name) || schemas_after.contains(name));
+    }
+}
+
+fn operation_tags(spec: &serde_json::Value) -> HashSet<String> {
+    spec.get("paths")
+        .and_then(|p| p.as_object())
+        .into_iter()
+        .flat_map(|paths| paths.values())
+        .filter_map(|item| item.as_object())
+        .flat_map(|item| item.values())
+        .filter_map(|op| op.get("tags").and_then(|t| t.as_array()))
+        .flatten()
+        .filter_map(|t| t.as_str().map(String::from))
+        .collect()
+}
+
+fn reachable_schemas(spec: &serde_json::Value) -> HashSet<String> {
+    const PREFIX: &str = "#/components/schemas/";
+    fn collect_refs(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(map) => {
+                if let Some(name) = map
+                    .get("$ref")
+                    .and_then(|r| r.as_str())
+                    .and_then(|r| r.strip_prefix(PREFIX))
+                {
+                    out.push(name.to_owned());
+                }
+                map.values().for_each(|c| collect_refs(c, out));
+            }
+            serde_json::Value::Array(arr) => arr.iter().for_each(|c| collect_refs(c, out)),
+            _ => {}
+        }
+    }
+    let mut pending = Vec::new();
+    if let Some(paths) = spec.get("paths") {
+        collect_refs(paths, &mut pending);
+    }
+    let schemas = spec.pointer("/components/schemas");
+    let mut seen = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if let Some(body) = schemas.and_then(|s| s.get(&name))
+            && !seen.contains(&name)
+        {
+            collect_refs(body, &mut pending);
+        }
+        seen.insert(name);
+    }
+    seen
 }
 
 fn caller_of(auth: Option<&super::middleware::AuthIdentity>) -> (Option<&str>, bool) {
@@ -128,3 +222,104 @@ pub async fn unit_catalog_handler(
 // `x-tagGroups` (hierarchical nav) directly from `dispatch::openapi`, so
 // one Scalar page renders all three surfaces. See
 // `projects/dispatch/src/openapi.rs::inject_tool_paths`.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dispatch::tool_roles::{PluginToolPolicy, ToolRole};
+    use serde_json::json;
+
+    fn spec_with_plugin_tools() -> serde_json::Value {
+        let mut spec = json!({
+            "paths": { "/api/auth/me": { "get": { "tags": ["auth"] } } },
+            "tags": [{ "name": "auth" }],
+            "components": { "schemas": { "Unused": { "type": "null" } } }
+        });
+        let def = |name: &str| {
+            json!({
+                "name": name,
+                "output_schema": { "$ref": "#/$defs/Out", "$defs": {
+                    "Out": { "properties": { "kind": { "$ref": "#/$defs/Kind" } } },
+                    "Kind": { "type": "string" }
+                } }
+            })
+        };
+        let conflicts = dispatch::openapi::inject_plugin_tool_paths(
+            &mut spec,
+            &[
+                def("filtgizmo.read.get"),
+                def("filtsecret.vault.get"),
+                def("filtloose.thing.get"),
+            ],
+        );
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+        dispatch::tool_roles::install_plugin_tools([
+            (
+                "filtgizmo.read.get".to_owned(),
+                PluginToolPolicy::from_manifest(ToolRole::Read, false, false),
+            ),
+            (
+                "filtsecret.vault.get".to_owned(),
+                PluginToolPolicy::from_manifest(ToolRole::Admin, false, false),
+            ),
+        ]);
+        spec
+    }
+
+    fn plugin_tools() -> HashSet<&'static str> {
+        HashSet::from([
+            "filtgizmo.read.get",
+            "filtsecret.vault.get",
+            "filtloose.thing.get",
+        ])
+    }
+
+    #[test]
+    fn a_non_admin_caller_sees_only_the_plugin_tools_its_role_allows() {
+        let mut spec = spec_with_plugin_tools();
+        retain_paths_for_caller(&mut spec, Some("read"), false, &plugin_tools());
+
+        let paths = spec["paths"].as_object().expect("paths");
+        assert!(paths.contains_key("/api/v1/filtgizmo.read.get"));
+        assert!(!paths.contains_key("/api/v1/filtsecret.vault.get"));
+        assert!(
+            !paths.contains_key("/api/v1/filtloose.thing.get"),
+            "a plugin tool without a policy fails closed to admin"
+        );
+        assert!(paths.contains_key("/api/auth/me"));
+
+        let tags: Vec<&str> = spec["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(tags, ["auth", "filtgizmo.read"]);
+        let groups: Vec<&str> = spec["x-tagGroups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .filter_map(|g| g["name"].as_str())
+            .collect();
+        assert_eq!(groups, ["Filtgizmo"]);
+
+        let schemas = spec["components"]["schemas"].as_object().expect("schemas");
+        assert!(schemas.contains_key("filtgizmo.Out"));
+        assert!(schemas.contains_key("filtgizmo.Kind"));
+        assert!(!schemas.contains_key("filtsecret.Out"));
+        assert!(!schemas.contains_key("filtsecret.Kind"));
+        assert!(!schemas.contains_key("filtloose.Out"));
+        assert!(
+            schemas.contains_key("Unused"),
+            "a schema nothing referenced before filtering stays"
+        );
+    }
+
+    #[test]
+    fn an_admin_caller_sees_every_plugin_tool() {
+        let mut spec = spec_with_plugin_tools();
+        let before = spec.clone();
+        retain_paths_for_caller(&mut spec, Some("admin"), false, &plugin_tools());
+        assert_eq!(spec, before);
+    }
+}

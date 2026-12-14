@@ -69,74 +69,143 @@ pub fn inject_tool_paths(spec: &mut Value) {
         Value::Array(vec![json!({ "cookieAuth": [] })]),
     );
 
-    let mut new_paths: Map<String, Value> = Map::new();
-    let mut hoisted_defs: Map<String, Value> = Map::new();
-    let mut def_collisions: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut tags_seen = std::collections::BTreeSet::<String>::new();
-
+    let mut surface = Surface::default();
     for entry in inventory::iter::<OpenApiToolRegistration> {
-        let path = format!("/api/v1/{}", entry.name);
-        let mut args_schema = (entry.args_schema)();
-        let mut output_schema = (entry.output_schema)();
-        let domain = tag_for(entry.domain, entry.name);
-        tags_seen.insert(domain.clone());
+        let dry_run = crate::registry::find(entry.name)
+            .is_some_and(|t| t.execute_gated() || t.dry_run_aware());
+        surface.add_tool(
+            ToolOperation {
+                name: entry.name,
+                summary: entry.title.unwrap_or(entry.name),
+                description: entry.description,
+                tag: tag_for(entry.domain, entry.name),
+                args_schema: (entry.args_schema)(),
+                output_schema: (entry.output_schema)(),
+                dry_run,
+            },
+            "",
+        );
+    }
+    let tags = std::mem::take(&mut surface.tags);
+    surface.merge_into(obj, "tool");
+    merge_tool_tags(obj, &tags);
+}
 
-        hoist_defs(&mut args_schema, &mut hoisted_defs, &mut def_collisions);
-        hoist_defs(&mut output_schema, &mut hoisted_defs, &mut def_collisions);
-        rewrite_refs(&mut args_schema);
-        rewrite_refs(&mut output_schema);
-        wrap_ref_siblings(&mut args_schema);
-        wrap_ref_siblings(&mut output_schema);
-        strip_meta(&mut args_schema);
-        strip_meta(&mut output_schema);
+pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) -> Vec<String> {
+    if defs.is_empty() {
+        return Vec::new();
+    }
+    let Some(obj) = spec.as_object_mut() else {
+        return Vec::new();
+    };
+    let mut conflicts = Vec::new();
+    let mut surface = Surface::default();
+    let mut path_collisions = std::collections::BTreeSet::new();
+    for def in defs {
+        let Some(name) = def.get("name").and_then(Value::as_str) else {
+            conflicts.push(format!("plugin tool def without a name: {def}"));
+            continue;
+        };
+        let path = tool_path(name);
+        if obj.get("paths").and_then(|p| p.get(&path)).is_some()
+            || surface.paths.contains_key(&path)
+        {
+            path_collisions.insert(path);
+            continue;
+        }
+        let flag = |k: &str| def.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let domain = name.rsplit_once('.').map_or("", |(d, _)| d);
+        surface.add_tool(
+            ToolOperation {
+                name,
+                summary: name,
+                description: def.get("description").and_then(Value::as_str).unwrap_or(""),
+                tag: tag_for(domain, name),
+                args_schema: def
+                    .get("input_schema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "type": "object" })),
+                output_schema: def.get("output_schema").cloned().unwrap_or(json!({})),
+                dry_run: flag("execute_gated") || flag("dry_run_aware"),
+            },
+            tag_root(name),
+        );
+    }
+    if !conflicts.is_empty() {
+        tracing::warn!(?conflicts, "OpenAPI skipped plugin tool defs");
+    }
+    report_collisions("plugin tool path", &path_collisions);
+    conflicts.extend(path_collisions.into_iter().map(|p| format!("path {p}")));
+    let tags = std::mem::take(&mut surface.tags);
+    let schema_collisions = surface.merge_into(obj, "plugin tool schema");
+    conflicts.extend(schema_collisions.into_iter().map(|s| format!("schema {s}")));
+    merge_tool_tags(obj, &tags);
+    conflicts
+}
 
-        let summary = entry.title.unwrap_or(entry.name);
-        let clean_desc_owned: String = entry
+fn tool_path(name: &str) -> String {
+    format!("/api/v1/{name}")
+}
+
+struct ToolOperation<'a> {
+    name: &'a str,
+    summary: &'a str,
+    description: &'a str,
+    tag: String,
+    args_schema: Value,
+    output_schema: Value,
+    dry_run: bool,
+}
+
+#[derive(Default)]
+struct Surface {
+    paths: Map<String, Value>,
+    defs: Map<String, Value>,
+    collisions: std::collections::BTreeSet<String>,
+    tags: std::collections::BTreeSet<String>,
+}
+
+impl Surface {
+    fn prepare_schemas(
+        &mut self,
+        mut args_schema: Value,
+        mut output_schema: Value,
+        defs_namespace: &str,
+    ) -> (Value, Value) {
+        for schema in [&mut args_schema, &mut output_schema] {
+            hoist_defs(schema, defs_namespace, &mut self.defs, &mut self.collisions);
+            normalize_schema(schema, defs_namespace);
+        }
+        (args_schema, output_schema)
+    }
+
+    fn add_tool(&mut self, op: ToolOperation<'_>, defs_namespace: &str) {
+        let (args_schema, output_schema) =
+            self.prepare_schemas(op.args_schema, op.output_schema, defs_namespace);
+        let mut post = json!({
+            "operationId": operation_id_for(op.name),
+            "summary": op.summary,
+        });
+        let description = op
             .description
             .strip_prefix("[MUTATES STATE] ")
-            .unwrap_or(entry.description)
-            .to_string();
-        let description_field: Value = if clean_desc_owned.is_empty() || clean_desc_owned == summary
+            .unwrap_or(op.description);
+        if !description.is_empty()
+            && description != op.summary
+            && let Some(o) = post.as_object_mut()
         {
-            Value::Null
-        } else {
-            Value::String(clean_desc_owned)
-        };
-        // CLI + MCP invocation forms rendered as Scalar code-sample tabs on
-        // the same operation page. Surfaces the 1:1 parity guarantee: every
-        // `#[orca_tool]` is callable identically over REST, CLI, and MCP.
-        let cli_form = format!("orca {}", entry.name.replace('.', " "));
-        let mcp_form = mcp_name(entry.name);
-        let mcp_sample = serde_json::to_string_pretty(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": mcp_form, "arguments": {} }
-        }))
-        .unwrap_or_default();
-        // The `?dryRun=` opt-in only exists where the tool honours it; any
-        // other tool refuses it, so it is not advertised there.
-        let parameters: Vec<Value> = crate::registry::find(entry.name)
-            .filter(|t| t.execute_gated() || t.dry_run_aware())
-            .map(|_| vec![dry_run_query_parameter()])
-            .unwrap_or_default();
-        let mut path_item = json!({
-            "post": {
-                "operationId": operation_id_for(entry.name),
-                "summary": summary,
-                "description": description_field,
-                "tags": [domain],
-                "x-codeSamples": [
-                    { "lang": "shell", "label": "CLI",  "source": format!("{cli_form} '<args-json>'") },
-                    { "lang": "json",  "label": "MCP",  "source": mcp_sample },
-                ],
-                "requestBody": {
-                    "required": true,
-                    "content": {
-                        "application/json": { "schema": args_schema }
-                    }
-                },
-                "responses": {
+            o.insert("description".to_owned(), json!(description));
+        }
+        if let Some(o) = post.as_object_mut() {
+            o.insert("tags".to_owned(), json!([op.tag]));
+            o.insert(
+                "x-codeSamples".to_owned(),
+                code_samples(op.name, "'<args-json>'"),
+            );
+            o.insert("requestBody".to_owned(), request_body(args_schema));
+            o.insert(
+                "responses".to_owned(),
+                json!({
                     "200": {
                         "description": "Tool result",
                         "content": {
@@ -145,168 +214,76 @@ pub fn inject_tool_paths(spec: &mut Value) {
                     },
                     "404": tool_error_response("Unknown tool"),
                     "500": tool_error_response("Tool execution failed"),
-                }
+                }),
+            );
+            if op.dry_run {
+                o.insert("parameters".to_owned(), json!([dry_run_query_parameter()]));
             }
-        });
+        }
+        self.tags.insert(op.tag);
+        self.paths
+            .insert(tool_path(op.name), json!({ "post": post }));
+    }
 
-        if !parameters.is_empty()
-            && let Some(post) = path_item.get_mut("post").and_then(Value::as_object_mut)
+    fn merge_into(
+        mut self,
+        obj: &mut Map<String, Value>,
+        surface: &str,
+    ) -> std::collections::BTreeSet<String> {
+        if let Some(paths) = obj
+            .entry("paths".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
         {
-            post.insert("parameters".to_owned(), Value::Array(parameters));
-        }
-        new_paths.insert(path, path_item);
-    }
-
-    // Rewrite refs inside hoisted defs themselves (they can reference each other).
-    for v in hoisted_defs.values_mut() {
-        rewrite_refs(v);
-        wrap_ref_siblings(v);
-        strip_meta(v);
-    }
-
-    // Merge new paths into the spec's paths object.
-    let paths = obj
-        .entry("paths".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(paths_obj) = paths.as_object_mut() {
-        for (k, v) in new_paths {
-            paths_obj.insert(k, v);
-        }
-    }
-
-    // Merge hoisted defs into components.schemas.
-    let components = obj
-        .entry("components".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(components_obj) = components.as_object_mut() {
-        let schemas = components_obj
-            .entry("schemas".to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Some(schemas_obj) = schemas.as_object_mut() {
-            merge_schemas(schemas_obj, hoisted_defs, &mut def_collisions);
-        }
-    }
-    report_collisions("tool", &def_collisions);
-
-    // `x-tagGroups` buys exactly one nav level above tags, so root domain →
-    // group, two-segment domain → tag. Group names are title-cased (`storage`
-    // → `Storage`) to stay out of the tag namespace: a group named `storage`
-    // would collide with the `storage` tag and render twice in Scalar.
-    if !tags_seen.is_empty() {
-        obj.insert(
-            "x-tagGroups".to_string(),
-            Value::Array(build_tag_groups(&tags_seen)),
-        );
-    }
-
-    // Append any new domain tags so generated SDKs group methods correctly.
-    if !tags_seen.is_empty() {
-        let tags = obj
-            .entry("tags".to_string())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Some(arr) = tags.as_array_mut() {
-            let existing: std::collections::BTreeSet<String> = arr
-                .iter()
-                .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
-                .collect();
-            for d in &tags_seen {
-                if !existing.contains(d) {
-                    arr.push(json!({ "name": d }));
-                }
+            for (k, v) in self.paths {
+                paths.entry(k).or_insert(v);
             }
         }
+        if let Some(schemas) = obj
+            .entry("components".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .and_then(|c| {
+                c.entry("schemas".to_owned())
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+            })
+        {
+            merge_schemas(schemas, self.defs, &mut self.collisions);
+        }
+        report_collisions(surface, &self.collisions);
+        self.collisions
     }
 }
 
-pub fn inject_plugin_tool_paths(spec: &mut Value, defs: &[Value]) {
-    if defs.is_empty() {
-        return;
-    }
-    let Some(obj) = spec.as_object_mut() else {
-        return;
-    };
-
-    let mut new_paths: Map<String, Value> = Map::new();
-    let mut hoisted_defs: Map<String, Value> = Map::new();
-    let mut def_collisions: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut tags_seen = std::collections::BTreeSet::<String>::new();
-
-    for def in defs {
-        let Some(name) = def.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        let path = format!("/api/v1/{name}");
-        if obj.get("paths").and_then(|p| p.get(&path)).is_some() {
-            continue;
-        }
-        let mut args_schema = def
-            .get("input_schema")
-            .cloned()
-            .unwrap_or_else(|| json!({ "type": "object" }));
-        let mut output_schema = def.get("output_schema").cloned().unwrap_or(json!({}));
-        let domain = name.rsplit_once('.').map_or("", |(d, _)| d);
-        let tag = tag_for(domain, name);
-        tags_seen.insert(tag.clone());
-
-        hoist_defs(&mut args_schema, &mut hoisted_defs, &mut def_collisions);
-        hoist_defs(&mut output_schema, &mut hoisted_defs, &mut def_collisions);
-        rewrite_refs(&mut args_schema);
-        rewrite_refs(&mut output_schema);
-        wrap_ref_siblings(&mut args_schema);
-        wrap_ref_siblings(&mut output_schema);
-        strip_meta(&mut args_schema);
-        strip_meta(&mut output_schema);
-
-        let path_item = plugin_tool_operation(name, &tag, def, &args_schema, &output_schema);
-        new_paths.insert(path, path_item);
-    }
-
-    for v in hoisted_defs.values_mut() {
-        rewrite_refs(v);
-        wrap_ref_siblings(v);
-        strip_meta(v);
-    }
-
-    let paths = obj
-        .entry("paths".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(paths_obj) = paths.as_object_mut() {
-        for (k, v) in new_paths {
-            paths_obj.insert(k, v);
-        }
-    }
-
-    let components = obj
-        .entry("components".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(components_obj) = components.as_object_mut() {
-        let schemas = components_obj
-            .entry("schemas".to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Some(schemas_obj) = schemas.as_object_mut() {
-            merge_schemas(schemas_obj, hoisted_defs, &mut def_collisions);
-        }
-    }
-    report_collisions("plugin tool", &def_collisions);
-
-    merge_plugin_tags(obj, tags_seen);
+fn code_samples(name: &str, cli_args: &str) -> Value {
+    let cli_form = format!("orca {} {cli_args}", name.replace('.', " "));
+    let mcp_sample = serde_json::to_string_pretty(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": mcp_name(name), "arguments": {} }
+    }))
+    .unwrap_or_default();
+    json!([
+        { "lang": "shell", "label": "CLI",  "source": cli_form },
+        { "lang": "json",  "label": "MCP",  "source": mcp_sample },
+    ])
 }
 
-fn merge_plugin_tags(obj: &mut Map<String, Value>, tags_seen: std::collections::BTreeSet<String>) {
-    let tags = obj
-        .entry("tags".to_owned())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    if let Some(arr) = tags.as_array_mut() {
-        for tag in &tags_seen {
-            if !arr
-                .iter()
-                .any(|t| t.get("name").and_then(Value::as_str) == Some(tag.as_str()))
-            {
-                arr.push(json!({ "name": tag }));
-            }
+fn request_body(schema: Value) -> Value {
+    json!({
+        "required": true,
+        "content": {
+            "application/json": { "schema": schema }
         }
-    }
+    })
+}
 
+fn merge_tool_tags(obj: &mut Map<String, Value>, tags_seen: &std::collections::BTreeSet<String>) {
+    if tags_seen.is_empty() {
+        return;
+    }
     let mut grouped: std::collections::BTreeSet<String> = obj
         .get("x-tagGroups")
         .and_then(Value::as_array)
@@ -316,66 +293,25 @@ fn merge_plugin_tags(obj: &mut Map<String, Value>, tags_seen: std::collections::
         .flatten()
         .filter_map(|t| t.as_str().map(String::from))
         .collect();
-    grouped.extend(tags_seen);
+    grouped.extend(tags_seen.iter().cloned());
     obj.insert(
         "x-tagGroups".to_owned(),
         Value::Array(build_tag_groups(&grouped)),
     );
-}
-
-fn plugin_tool_operation(
-    name: &str,
-    tag: &str,
-    def: &Value,
-    args_schema: &Value,
-    output_schema: &Value,
-) -> Value {
-    let description = def
-        .get("description")
-        .and_then(Value::as_str)
-        .filter(|d| !d.is_empty() && *d != name)
-        .map_or(Value::Null, |d| Value::String(d.to_owned()));
-    let cli_form = format!("orca {}", name.replace('.', " "));
-    let mcp_sample = serde_json::to_string_pretty(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": { "name": mcp_name(name), "arguments": {} }
-    }))
-    .unwrap_or_default();
-    let mut post = json!({
-            "operationId": operation_id_for(name),
-            "summary": name,
-            "description": description,
-            "tags": [tag],
-            "x-codeSamples": [
-                { "lang": "shell", "label": "CLI",  "source": format!("{cli_form} '<args-json>'") },
-                { "lang": "json",  "label": "MCP",  "source": mcp_sample },
-            ],
-            "requestBody": {
-                "required": true,
-                "content": {
-                    "application/json": { "schema": args_schema }
-                }
-            },
-            "responses": {
-                "200": {
-                    "description": "Tool result",
-                    "content": {
-                        "application/json": { "schema": output_schema }
-                    }
-                },
-                "404": tool_error_response("Unknown tool"),
-                "500": tool_error_response("Tool execution failed"),
-            }
-    });
-    let flag = |k: &str| def.get(k).and_then(Value::as_bool).unwrap_or(false);
-    if (flag("execute_gated") || flag("dry_run_aware"))
-        && let Some(o) = post.as_object_mut()
+    if let Some(arr) = obj
+        .entry("tags".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
     {
-        o.insert("parameters".to_owned(), json!([dry_run_query_parameter()]));
+        for tag in tags_seen {
+            if !arr
+                .iter()
+                .any(|t| t.get("name").and_then(Value::as_str) == Some(tag.as_str()))
+            {
+                arr.push(json!({ "name": tag }));
+            }
+        }
     }
-    json!({ "post": post })
 }
 
 /// Inject the live, plugin-driven managed-unit surface into the spec: one
@@ -394,53 +330,30 @@ pub fn inject_unit_paths(spec: &mut Value) {
         return;
     };
 
-    let mut new_paths: Map<String, Value> = Map::new();
-    let mut hoisted_defs: Map<String, Value> = Map::new();
-    let mut def_collisions: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut surface = Surface::default();
     let mut kinds_seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     for op in ops {
-        let path = format!("/api/v1/{}", op.name);
-        let kind = op.kind.clone();
-        let mut args_schema = op.input_schema;
-        let mut output_schema = op.output_schema;
-        kinds_seen.insert(kind.clone());
-
-        hoist_defs(&mut args_schema, &mut hoisted_defs, &mut def_collisions);
-        hoist_defs(&mut output_schema, &mut hoisted_defs, &mut def_collisions);
-        rewrite_refs(&mut args_schema);
-        rewrite_refs(&mut output_schema);
-        wrap_ref_siblings(&mut args_schema);
-        wrap_ref_siblings(&mut output_schema);
-        strip_meta(&mut args_schema);
-        strip_meta(&mut output_schema);
-
-        let cli_form = format!("orca {}", op.name.replace('.', " "));
-        let mcp_form = mcp_name(&op.name);
-        let mcp_sample = serde_json::to_string_pretty(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": mcp_form, "arguments": {} }
-        }))
-        .unwrap_or_default();
-        let path_item = json!({
-            "post": {
-                "operationId": operation_id_for(&op.name),
-                "summary": op.name,
-                "description": op.description,
-                "tags": [kind.clone()],
-                "x-codeSamples": [
-                    { "lang": "shell", "label": "CLI",  "source": format!("{cli_form} --json '<args>'") },
-                    { "lang": "json",  "label": "MCP",  "source": mcp_sample },
-                ],
-                "requestBody": {
-                    "required": true,
-                    "content": {
-                        "application/json": { "schema": args_schema }
-                    }
-                },
-                "responses": {
+        kinds_seen.insert(op.kind.clone());
+        let (args_schema, output_schema) =
+            surface.prepare_schemas(op.input_schema, op.output_schema, "");
+        let mut post = json!({
+            "operationId": operation_id_for(&op.name),
+            "summary": op.name,
+        });
+        if let Some(o) = post.as_object_mut() {
+            if !op.description.is_empty() {
+                o.insert("description".to_owned(), json!(op.description));
+            }
+            o.insert("tags".to_owned(), json!([op.kind]));
+            o.insert(
+                "x-codeSamples".to_owned(),
+                code_samples(&op.name, "--json '<args>'"),
+            );
+            o.insert("requestBody".to_owned(), request_body(args_schema));
+            o.insert(
+                "responses".to_owned(),
+                json!({
                     "200": {
                         "description": "Unit result",
                         "content": {
@@ -449,55 +362,30 @@ pub fn inject_unit_paths(spec: &mut Value) {
                     },
                     "404": tool_error_response("Unknown unit op"),
                     "500": tool_error_response("Unit op failed"),
-                }
-            }
-        });
-        new_paths.insert(path, path_item);
-    }
-
-    for v in hoisted_defs.values_mut() {
-        rewrite_refs(v);
-        wrap_ref_siblings(v);
-        strip_meta(v);
-    }
-
-    let paths = obj
-        .entry("paths".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(paths_obj) = paths.as_object_mut() {
-        for (k, v) in new_paths {
-            paths_obj.insert(k, v);
+                }),
+            );
         }
+        surface
+            .paths
+            .insert(tool_path(&op.name), json!({ "post": post }));
     }
 
-    let components = obj
-        .entry("components".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(components_obj) = components.as_object_mut() {
-        let schemas = components_obj
-            .entry("schemas".to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Some(schemas_obj) = schemas.as_object_mut() {
-            merge_schemas(schemas_obj, hoisted_defs, &mut def_collisions);
-        }
-    }
-    report_collisions("unit", &def_collisions);
+    surface.merge_into(obj, "unit");
 
-    if !kinds_seen.is_empty() {
-        let tags = obj
-            .entry("tags".to_string())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Some(arr) = tags.as_array_mut() {
-            for kind in &kinds_seen {
-                let exists = arr
-                    .iter()
-                    .any(|t| t.get("name").and_then(|n| n.as_str()) == Some(kind.as_str()));
-                if !exists {
-                    arr.push(json!({
-                        "name": kind,
-                        "description": format!("Managed {kind} units (live, plugin-driven)")
-                    }));
-                }
+    if let Some(arr) = obj
+        .entry("tags".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+    {
+        for kind in &kinds_seen {
+            let exists = arr
+                .iter()
+                .any(|t| t.get("name").and_then(|n| n.as_str()) == Some(kind.as_str()));
+            if !exists {
+                arr.push(json!({
+                    "name": kind,
+                    "description": format!("Managed {kind} units (live, plugin-driven)")
+                }));
             }
         }
     }
@@ -582,15 +470,13 @@ fn tool_error_response(desc: &str) -> Value {
     })
 }
 
-/// Pull `$defs` out of `schema` into the shared `out` map. Keeps schemars'
-/// definition names (they're already PascalCase and stable).
-///
 /// Two distinct Rust types with the same ident land on one `$defs` key, and
 /// the first body to arrive (which depends on `inventory` link order) would
 /// describe both. A name already present with a different body is recorded in
 /// `collisions` and the existing body kept; callers report them.
 fn hoist_defs(
     schema: &mut Value,
+    namespace: &str,
     out: &mut Map<String, Value>,
     collisions: &mut std::collections::BTreeSet<String>,
 ) {
@@ -598,7 +484,9 @@ fn hoist_defs(
         return;
     };
     if let Some(Value::Object(defs)) = obj.remove("$defs") {
-        for (name, def) in defs {
+        for (name, mut def) in defs {
+            normalize_schema(&mut def, namespace);
+            let name = component_name(namespace, &name);
             match out.get(&name) {
                 Some(existing) if *existing != def => {
                     collisions.insert(name);
@@ -610,6 +498,20 @@ fn hoist_defs(
             }
         }
     }
+}
+
+fn component_name(namespace: &str, name: &str) -> String {
+    if namespace.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{namespace}.{name}")
+    }
+}
+
+fn normalize_schema(v: &mut Value, namespace: &str) {
+    rewrite_refs(v, namespace);
+    wrap_ref_siblings(v);
+    strip_meta(v);
 }
 
 /// Merge hoisted defs into `components.schemas`. An existing entry (a
@@ -642,8 +544,8 @@ fn report_collisions(surface: &str, collisions: &std::collections::BTreeSet<Stri
         tracing::warn!(
             surface,
             ?collisions,
-            "OpenAPI schema names claimed by two different types; the spec \
-             describes one of each pair with the other's schema"
+            "OpenAPI names claimed twice with different definitions; the spec \
+             keeps the first claimant"
         );
     }
 }
@@ -657,13 +559,7 @@ fn report_collisions(surface: &str, collisions: &std::collections::BTreeSet<Stri
 /// it is empty — `dispatch`'s own test binary links none, so the walk would be
 /// vacuous here.
 pub fn colliding_schema_names() -> Vec<String> {
-    let mut defs: Map<String, Value> = Map::new();
-    let mut collisions = std::collections::BTreeSet::new();
-    for entry in inventory::iter::<OpenApiToolRegistration> {
-        hoist_defs(&mut (entry.args_schema)(), &mut defs, &mut collisions);
-        hoist_defs(&mut (entry.output_schema)(), &mut defs, &mut collisions);
-    }
-    collisions.into_iter().collect()
+    tool_surface_defs().1.into_iter().collect()
 }
 
 /// Tool-surface schema names whose body differs from the one already in
@@ -672,16 +568,8 @@ pub fn colliding_schema_names() -> Vec<String> {
 /// post-processed as the built spec's are ([`inject_tool_paths`] then
 /// [`replace_boolean_schemas`]).
 pub fn colliding_schema_names_with(components: &Map<String, Value>) -> Vec<String> {
-    let mut defs: Map<String, Value> = Map::new();
-    let mut collisions = std::collections::BTreeSet::new();
-    for entry in inventory::iter::<OpenApiToolRegistration> {
-        hoist_defs(&mut (entry.args_schema)(), &mut defs, &mut collisions);
-        hoist_defs(&mut (entry.output_schema)(), &mut defs, &mut collisions);
-    }
+    let (mut defs, mut collisions) = tool_surface_defs();
     for v in defs.values_mut() {
-        rewrite_refs(v);
-        wrap_ref_siblings(v);
-        strip_meta(v);
         replace_boolean_schemas(v);
     }
     let mut existing = components.clone();
@@ -689,23 +577,33 @@ pub fn colliding_schema_names_with(components: &Map<String, Value>) -> Vec<Strin
     collisions.into_iter().collect()
 }
 
+fn tool_surface_defs() -> (Map<String, Value>, std::collections::BTreeSet<String>) {
+    let mut defs: Map<String, Value> = Map::new();
+    let mut collisions = std::collections::BTreeSet::new();
+    for entry in inventory::iter::<OpenApiToolRegistration> {
+        hoist_defs(&mut (entry.args_schema)(), "", &mut defs, &mut collisions);
+        hoist_defs(&mut (entry.output_schema)(), "", &mut defs, &mut collisions);
+    }
+    (defs, collisions)
+}
+
 /// Rewrite all `$ref: "#/$defs/X"` → `$ref: "#/components/schemas/X"`,
 /// recursively, in place.
-fn rewrite_refs(v: &mut Value) {
+fn rewrite_refs(v: &mut Value, namespace: &str) {
     match v {
         Value::Object(map) => {
             if let Some(Value::String(s)) = map.get_mut("$ref")
                 && let Some(rest) = s.strip_prefix("#/$defs/")
             {
-                *s = format!("#/components/schemas/{rest}");
+                *s = format!("#/components/schemas/{}", component_name(namespace, rest));
             }
             for child in map.values_mut() {
-                rewrite_refs(child);
+                rewrite_refs(child, namespace);
             }
         }
         Value::Array(arr) => {
             for child in arr {
-                rewrite_refs(child);
+                rewrite_refs(child, namespace);
             }
         }
         _ => {}
@@ -971,7 +869,7 @@ mod tests {
                 "list": [{ "$ref": "#/$defs/Bar" }]
             }
         });
-        rewrite_refs(&mut v);
+        rewrite_refs(&mut v, "");
         assert_eq!(v["properties"]["child"]["$ref"], "#/components/schemas/Foo");
         assert_eq!(
             v["properties"]["list"][0]["$ref"],
@@ -1069,7 +967,7 @@ mod tests {
         let mut schema = json!({ "type": "object", "$defs": { "Foo": { "type": "string" } } });
         let mut out = Map::new();
         let mut collisions = std::collections::BTreeSet::new();
-        hoist_defs(&mut schema, &mut out, &mut collisions);
+        hoist_defs(&mut schema, "", &mut out, &mut collisions);
         assert!(schema.get("$defs").is_none());
         assert_eq!(out.get("Foo").unwrap(), &json!({ "type": "string" }));
     }
@@ -1084,8 +982,8 @@ mod tests {
             json!({ "$defs": { "Dup": { "type": "integer" }, "Same": { "type": "null" } } });
         let mut out = Map::new();
         let mut collisions = std::collections::BTreeSet::new();
-        hoist_defs(&mut a, &mut out, &mut collisions);
-        hoist_defs(&mut b, &mut out, &mut collisions);
+        hoist_defs(&mut a, "", &mut out, &mut collisions);
+        hoist_defs(&mut b, "", &mut out, &mut collisions);
         assert_eq!(collisions.iter().cloned().collect::<Vec<_>>(), ["Dup"]);
         // An identical repeat of the same type is not a collision.
         assert_eq!(out.get("Same").unwrap(), &json!({ "type": "null" }));
@@ -1107,11 +1005,10 @@ mod tests {
         assert_eq!(schemas["New"], json!({ "type": "boolean" }));
     }
 
-    #[test]
-    fn inject_plugin_tool_paths_publishes_input_and_output_schemas() {
-        let gizmo = json!({
+    fn gizmo_def() -> Value {
+        json!({
             "name": "gizmo.widget.get",
-            "description": "Fetch a widget",
+            "description": "[MUTATES STATE] Fetch a widget",
             "input_schema": {
                 "type": "object",
                 "properties": { "id": { "type": "string" } },
@@ -1122,35 +1019,177 @@ mod tests {
                 "properties": { "kind": { "$ref": "#/$defs/WidgetKind" } }
             },
             "execute_gated": true,
-        });
-        let mut spec = json!({
-            "openapi": "3.1.0",
-            "paths": { "/api/v1/core.tool": { "post": { "summary": "core" } } }
-        });
-        inject_plugin_tool_paths(
-            &mut spec,
-            &[
-                gizmo,
-                json!({ "name": "core.tool", "description": "shadow" }),
-            ],
-        );
+        })
+    }
 
+    #[test]
+    fn inject_plugin_tool_paths_publishes_input_and_output_schemas() {
+        let mut spec = json!({ "openapi": "3.1.0", "paths": {} });
+        let conflicts = inject_plugin_tool_paths(&mut spec, &[gizmo_def()]);
+
+        assert!(conflicts.is_empty(), "{conflicts:?}");
         let op = &spec["paths"]["/api/v1/gizmo.widget.get"]["post"];
         assert_eq!(op["tags"][0], "gizmo.widget");
+        assert_eq!(op["description"], "Fetch a widget");
         let body = &op["requestBody"]["content"]["application/json"]["schema"];
         assert!(body["properties"]["id"].is_object());
         let out = &op["responses"]["200"]["content"]["application/json"]["schema"];
         assert_eq!(
             out["properties"]["kind"]["$ref"],
-            "#/components/schemas/WidgetKind"
+            "#/components/schemas/gizmo.WidgetKind"
         );
-        assert!(spec["components"]["schemas"]["WidgetKind"].is_object());
+        assert!(spec["components"]["schemas"]["gizmo.WidgetKind"].is_object());
         assert_eq!(op["parameters"][0]["in"], "query");
+        assert_eq!(spec["tags"][0]["name"], "gizmo.widget");
+        assert_eq!(spec["x-tagGroups"][0]["name"], "Gizmo");
+    }
+
+    #[test]
+    fn plugin_and_core_tools_build_the_same_operation() {
+        let mut core = Surface::default();
+        core.add_tool(
+            ToolOperation {
+                name: "gizmo.widget.get",
+                summary: "gizmo.widget.get",
+                description: "[MUTATES STATE] Fetch a widget",
+                tag: "gizmo.widget".to_owned(),
+                args_schema: gizmo_def()["input_schema"].clone(),
+                output_schema: gizmo_def()["output_schema"].clone(),
+                dry_run: true,
+            },
+            "gizmo",
+        );
+        let mut spec = json!({ "paths": {} });
+        inject_plugin_tool_paths(&mut spec, &[gizmo_def()]);
+        assert_eq!(
+            spec["paths"]["/api/v1/gizmo.widget.get"],
+            core.paths["/api/v1/gizmo.widget.get"]
+        );
+    }
+
+    #[test]
+    fn a_description_equal_to_the_summary_or_empty_is_omitted() {
+        let mut spec = json!({ "paths": {} });
+        inject_plugin_tool_paths(
+            &mut spec,
+            &[
+                json!({ "name": "gizmo.a", "description": "gizmo.a" }),
+                json!({ "name": "gizmo.b", "description": "" }),
+            ],
+        );
+        for path in ["/api/v1/gizmo.a", "/api/v1/gizmo.b"] {
+            let post = spec["paths"][path]["post"].as_object().expect("post");
+            assert!(!post.contains_key("description"), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_tool_shadowing_a_published_path_is_reported_and_skipped() {
+        let mut spec = json!({
+            "paths": { "/api/v1/core.tool": { "post": { "summary": "core" } } }
+        });
+        let conflicts = inject_plugin_tool_paths(
+            &mut spec,
+            &[json!({ "name": "core.tool", "description": "shadow" })],
+        );
+        assert_eq!(conflicts, ["path /api/v1/core.tool"]);
         assert_eq!(
             spec["paths"]["/api/v1/core.tool"]["post"]["summary"],
             "core"
         );
-        assert_eq!(spec["x-tagGroups"][0]["name"], "Gizmo");
+    }
+
+    #[test]
+    fn two_plugin_defs_with_one_name_keep_the_first_and_report() {
+        let mut spec = json!({ "paths": {} });
+        let conflicts = inject_plugin_tool_paths(
+            &mut spec,
+            &[
+                json!({ "name": "gizmo.get", "description": "first" }),
+                json!({ "name": "gizmo.get", "description": "second" }),
+            ],
+        );
+        assert_eq!(conflicts, ["path /api/v1/gizmo.get"]);
+        assert_eq!(
+            spec["paths"]["/api/v1/gizmo.get"]["post"]["description"],
+            "first"
+        );
+    }
+
+    #[test]
+    fn plugin_defs_are_namespaced_away_from_core_and_other_plugins() {
+        let def = |name: &str, ty: &str| {
+            json!({
+                "name": name,
+                "output_schema": {
+                    "$ref": "#/$defs/Error",
+                    "$defs": { "Error": { "type": ty } }
+                }
+            })
+        };
+        let mut spec = json!({
+            "paths": {},
+            "components": { "schemas": { "Error": { "type": "object" } } }
+        });
+        let conflicts = inject_plugin_tool_paths(
+            &mut spec,
+            &[def("alpha.get", "string"), def("beta.get", "integer")],
+        );
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+        let schemas = &spec["components"]["schemas"];
+        assert_eq!(schemas["Error"]["type"], "object");
+        assert_eq!(schemas["alpha.Error"]["type"], "string");
+        assert_eq!(schemas["beta.Error"]["type"], "integer");
+        let out = |p: &str| {
+            spec["paths"][p]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+                ["$ref"]
+                .clone()
+        };
+        assert_eq!(out("/api/v1/alpha.get"), "#/components/schemas/alpha.Error");
+        assert_eq!(out("/api/v1/beta.get"), "#/components/schemas/beta.Error");
+    }
+
+    #[test]
+    fn a_clash_left_inside_one_namespace_is_reported() {
+        let def = |name: &str, ty: &str| json!({ "name": name, "input_schema": { "$defs": { "Kind": { "type": ty } } } });
+        let mut spec = json!({ "paths": {} });
+        let conflicts = inject_plugin_tool_paths(
+            &mut spec,
+            &[def("gizmo.a", "string"), def("gizmo.b", "integer")],
+        );
+        assert_eq!(conflicts, ["schema gizmo.Kind"]);
+    }
+
+    #[test]
+    fn a_plugin_def_without_a_name_is_reported_and_one_without_schemas_defaults() {
+        let mut spec = json!({ "paths": {} });
+        let conflicts = inject_plugin_tool_paths(
+            &mut spec,
+            &[
+                json!({ "description": "nameless" }),
+                json!({ "name": "gizmo.bare" }),
+            ],
+        );
+        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts[0].contains("without a name"), "{conflicts:?}");
+        let post = &spec["paths"]["/api/v1/gizmo.bare"]["post"];
+        assert_eq!(
+            post["requestBody"]["content"]["application/json"]["schema"],
+            json!({ "type": "object" })
+        );
+        assert_eq!(
+            post["responses"]["200"]["content"]["application/json"]["schema"],
+            json!({})
+        );
+        assert_eq!(spec["paths"].as_object().map(Map::len), Some(1));
+    }
+
+    #[test]
+    fn no_plugin_defs_leave_the_spec_untouched() {
+        let mut spec = json!({ "paths": { "/api/v1/a": {} }, "tags": [] });
+        let before = spec.clone();
+        assert!(inject_plugin_tool_paths(&mut spec, &[]).is_empty());
+        assert_eq!(spec, before);
     }
 
     #[test]
