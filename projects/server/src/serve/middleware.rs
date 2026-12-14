@@ -903,13 +903,22 @@ pub(crate) fn mcp_tool_role_allows(
     caller_role: Option<&str>,
     can_mutate: bool,
 ) -> bool {
+    tool_role_allows(
+        tool,
+        dispatch::tool_roles::required_role(tool),
+        caller_role,
+        can_mutate,
+    )
+}
+
+pub(crate) fn tool_role_allows(
+    tool: &str,
+    required: &'static str,
+    caller_role: Option<&str>,
+    can_mutate: bool,
+) -> bool {
     matches!(
-        role_decision(
-            tool,
-            dispatch::tool_roles::required_role(tool),
-            caller_role,
-            can_mutate
-        ),
+        role_decision(tool, required, caller_role, can_mutate),
         ToolRoleCheck::Pass
     )
 }

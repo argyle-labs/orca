@@ -172,11 +172,19 @@ pub fn required_role(tool: &str) -> &'static str {
     known_role(tool).unwrap_or("any")
 }
 
+pub fn required_role_with(tool: &str, plugin_owns: impl Fn(&str) -> bool) -> &'static str {
+    known_role_with(tool, plugin_owns).unwrap_or("any")
+}
+
 /// [`required_role`] without the fall-open: `None` exactly when the local
 /// dispatcher cannot route `tool` (no core, plugin, unit, diagnostics or UPS
 /// op under that name). Surfaces that must fail closed on an unrecognized
 /// name key off this.
 pub fn known_role(tool: &str) -> Option<&'static str> {
+    known_role_with(tool, crate::registry::dynamic_owns)
+}
+
+fn known_role_with(tool: &str, plugin_owns: impl Fn(&str) -> bool) -> Option<&'static str> {
     ROLES
         .get()
         .and_then(|m| m.get(tool).copied())
@@ -188,7 +196,7 @@ pub fn known_role(tool: &str) -> Option<&'static str> {
         // which fails closed to admin.
         .or_else(|| crate::registry::required_role(tool))
         .or_else(|| fixed_surface_role(tool))
-        .or_else(|| crate::registry::dynamic_owns(tool).then_some("admin"))
+        .or_else(|| plugin_owns(tool).then_some("admin"))
 }
 
 fn fixed_surface_role(tool: &str) -> Option<&'static str> {

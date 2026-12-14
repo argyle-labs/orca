@@ -252,7 +252,14 @@ enum MeshAction {
 #[derive(Subcommand)]
 enum OpenapiAction {
     #[command(about = "Print the live OpenAPI 3 JSON spec to stdout (no envelope, no server boot)")]
-    Emit,
+    Emit {
+        #[arg(
+            long = "plugin-manifest",
+            value_name = "PATH",
+            help = "Plugin tool manifest (the JSON array a plugin prints under ORCA_PLUGIN_DUMP_MANIFEST=1) whose tools to include; repeatable"
+        )]
+        plugin_manifests: Vec<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -566,8 +573,9 @@ async fn main() -> Result<()> {
             } => system::mesh::cli::cmd_mesh_leave(wipe_secrets, wipe_all).await,
         },
         Some(Command::Openapi { action }) => match action {
-            OpenapiAction::Emit => {
+            OpenapiAction::Emit { plugin_manifests } => {
                 let mut spec = orca_spec_json();
+                inject_plugin_manifests(&mut spec, &plugin_manifests)?;
                 spec["info"]["version"] = utils::build_info::base_version().into();
                 println!("{}", serde_json::to_string_pretty(&spec)?);
                 Ok(())
@@ -575,6 +583,66 @@ async fn main() -> Result<()> {
         },
         None => unreachable!("arg_required_else_help prints help when no command is given"),
     }
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "plugin manifests are spliced into the dynamic OpenAPI document"
+)]
+fn inject_plugin_manifests(
+    spec: &mut serde_json::Value,
+    paths: &[std::path::PathBuf],
+) -> Result<()> {
+    let mut tools: Vec<serde_json::Value> = Vec::new();
+    for path in paths {
+        for tool in read_plugin_manifest(path)? {
+            tools.push(serde_json::to_value(tool)?);
+        }
+    }
+    let conflicts = dispatch::openapi::inject_plugin_tool_paths(spec, &tools);
+    if !conflicts.is_empty() {
+        anyhow::bail!("plugin manifests conflict: {}", conflicts.join("; "));
+    }
+    dispatch::openapi::replace_boolean_schemas(spec);
+    Ok(())
+}
+
+fn read_plugin_manifest(path: &std::path::Path) -> Result<Vec<plugin_toolkit::abi::ToolDef>> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let tools: Vec<plugin_toolkit::abi::ToolDef> = serde_json::from_str(&text)
+        .with_context(|| format!("parse plugin manifest {}", path.display()))?;
+    if tools.is_empty() {
+        anyhow::bail!("plugin manifest {} declares no tools", path.display());
+    }
+    for tool in &tools {
+        validate_manifest_tool(tool)
+            .with_context(|| format!("plugin manifest {}", path.display()))?;
+    }
+    Ok(tools)
+}
+
+fn validate_manifest_tool(tool: &plugin_toolkit::abi::ToolDef) -> Result<()> {
+    let name = &tool.name;
+    let valid_segment = |seg: &str| {
+        !seg.is_empty()
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    if !name.split('.').all(valid_segment) {
+        anyhow::bail!(
+            "invalid tool name {name:?}: expected dot-separated segments of [A-Za-z0-9_-]"
+        );
+    }
+    for (side, schema) in [
+        ("input", &tool.input_schema),
+        ("output", &tool.output_schema),
+    ] {
+        if schema.as_object().is_none() {
+            anyhow::bail!("tool {name}: {side}_schema must be a JSON object");
+        }
+    }
+    Ok(())
 }
 
 /// Publish this host's system id where the `db` crate can read it, then put any
@@ -1344,6 +1412,14 @@ mod tests {
     use clap::CommandFactory;
     use contract::config::{Config, Model, Ports};
     use std::path::PathBuf;
+
+    #[test]
+    fn no_plugin_manifests_leave_the_emitted_spec_byte_identical() {
+        let mut spec = orca_spec_json();
+        let before = serde_json::to_string_pretty(&spec).unwrap();
+        inject_plugin_manifests(&mut spec, &[]).unwrap();
+        assert_eq!(serde_json::to_string_pretty(&spec).unwrap(), before);
+    }
 
     #[test]
     fn cli_version_is_the_stamped_orca_version() {

@@ -188,7 +188,7 @@
   "projects/dispatch/src/erased.rs": 157,
   "projects/dispatch/src/inventory_slice.rs": 10,
   "projects/dispatch/src/lib.rs": 40,
-  "projects/dispatch/src/openapi.rs": 132,
+  "projects/dispatch/src/openapi.rs": 108,
   "projects/dispatch/src/registry.rs": 312,
   "projects/dispatch/src/remote_ok.rs": 24,
   "projects/dispatch/src/tool_roles.rs": 69,
