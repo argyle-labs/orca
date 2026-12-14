@@ -195,7 +195,7 @@ impl Config {
     /// will not exist on most installs.
     #[deprecated(note = "use config::docs::get(name) — config docs are embedded")]
     pub fn config_dir(&self) -> PathBuf {
-        dirs::home_dir()
+        std::env::home_dir()
             .unwrap_or_default()
             .join("code/argyle-labs/orca/config")
     }

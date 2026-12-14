@@ -583,7 +583,7 @@
   "projects/utils/src/shell.rs": 2,
   "projects/utils/src/shutdown.rs": 45,
   "projects/utils/src/state/mod.rs": 46,
-  "projects/utils/src/time.rs": 62,
+  "projects/utils/src/time.rs": 43,
   "projects/utils/src/tls_pin.rs": 5,
   "projects/utils/src/touch.rs": 10,
   "projects/utils/src/url.rs": 16,

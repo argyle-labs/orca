@@ -56,7 +56,7 @@ impl Default for PluginStructAttr {
 }
 
 impl Parse for PluginStructAttr {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut out = PluginStructAttr::default();
         if input.is_empty() {
             return Ok(out);
@@ -64,11 +64,10 @@ impl Parse for PluginStructAttr {
         // Two grammars share this attr: bare idents (`args`, `output`) and
         // `key = value` pairs (currently only `crate = ::path`). Parse a flat
         // comma-separated list and dispatch per item.
-        let metas =
-            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated(input)?;
+        let metas = Punctuated::<Meta, syn::Token![,]>::parse_terminated(input)?;
         for m in metas {
             match m {
-                syn::Meta::Path(p) => {
+                Meta::Path(p) => {
                     let id: Ident = p.get_ident().cloned().ok_or_else(|| {
                         syn::Error::new_spanned(&p, "expected an identifier flag")
                     })?;
@@ -83,7 +82,7 @@ impl Parse for PluginStructAttr {
                         }
                     }
                 }
-                syn::Meta::NameValue(nv) => {
+                Meta::NameValue(nv) => {
                     let key = nv
                         .path
                         .get_ident()

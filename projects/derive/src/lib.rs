@@ -134,7 +134,7 @@ pub fn endpoint_resource(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[cfg(not(test))]
 #[proc_macro_attribute]
 pub fn snake_aliases(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let item = parse_macro_input!(item as syn::DeriveInput);
+    let item = parse_macro_input!(item as DeriveInput);
     snake_aliases::expand(item, snake_aliases::Case::Snake).into()
 }
 
@@ -144,7 +144,7 @@ pub fn snake_aliases(_attr: TokenStream, item: TokenStream) -> TokenStream {
 #[cfg(not(test))]
 #[proc_macro_attribute]
 pub fn camel_aliases(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let item = parse_macro_input!(item as syn::DeriveInput);
+    let item = parse_macro_input!(item as DeriveInput);
     snake_aliases::expand(item, snake_aliases::Case::Camel).into()
 }
 
@@ -156,7 +156,7 @@ pub fn camel_aliases(_attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn orca_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr = parse_macro_input!(attr as plugin_struct::PluginStructAttr);
-    let item = parse_macro_input!(item as syn::DeriveInput);
+    let item = parse_macro_input!(item as DeriveInput);
     plugin_struct::expand(attr, item).into()
 }
 
@@ -167,7 +167,7 @@ pub fn orca_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[cfg(not(test))]
 #[proc_macro_attribute]
 pub fn orca_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let item = parse_macro_input!(item as syn::DeriveInput);
+    let item = parse_macro_input!(item as DeriveInput);
     plugin_error::expand(item).into()
 }
 
@@ -181,7 +181,7 @@ pub fn orca_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn plugin_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr = parse_macro_input!(attr as plugin_struct::PluginStructAttr);
-    let item = parse_macro_input!(item as syn::DeriveInput);
+    let item = parse_macro_input!(item as DeriveInput);
     let span = item.ident.span();
     let mut out = plugin_struct::expand(attr, item);
     out.extend(deprecation_shim(
@@ -196,7 +196,7 @@ pub fn plugin_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[cfg(not(test))]
 #[proc_macro_attribute]
 pub fn plugin_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let item = parse_macro_input!(item as syn::DeriveInput);
+    let item = parse_macro_input!(item as DeriveInput);
     let span = item.ident.span();
     let mut out = plugin_error::expand(item);
     out.extend(deprecation_shim(
@@ -291,7 +291,7 @@ struct ToolAttr {
 }
 
 impl Parse for ToolAttr {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let items = Punctuated::<MetaNameValue, Token![,]>::parse_terminated(input)?;
         let mut domain = None;
         let mut verb = None;
@@ -1061,7 +1061,7 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
             .iter()
             .map(|p| Ident::new(p, Span::call_site()))
             .collect();
-        let protected_tys: Vec<&syn::Type> = cfg
+        let protected_tys: Vec<&Type> = cfg
             .protected
             .iter()
             .map(|p| {
@@ -1294,7 +1294,7 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
         Some(id) => quote! { ::core::option::Option::Some(#id) },
         None => quote! { ::core::option::Option::None },
     };
-    let risk_variant = syn::Ident::new(
+    let risk_variant = Ident::new(
         attr.risk
             .unwrap_or(if read_shaped { "Low" } else { "Medium" }),
         Span::call_site(),

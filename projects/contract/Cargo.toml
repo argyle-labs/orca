@@ -47,8 +47,7 @@ tracing = { workspace = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-dirs = { workspace = true }
-rust-embed = { workspace = true }
+include_dir = { workspace = true }
 # `rt` only: the cluster-roster / topology plugin proxies offload their
 # synchronous `invoke` thunk onto `spawn_blocking` so a slow subprocess plugin
 # never blocks an async worker — the same pattern the storage/notify proxies use.

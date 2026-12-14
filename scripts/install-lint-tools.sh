@@ -67,7 +67,7 @@ sha256() {
 
 fetch() {
   local url=$1 want=$2 out=$3 got
-  curl -fsSL --retry 3 -o "$out" "$url"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 20 -o "$out" "$url"
   got="$(sha256 "$out")"
   if [ "$got" != "$want" ]; then
     echo "install-lint-tools: sha256 mismatch for $url: got $got, want $want" >&2

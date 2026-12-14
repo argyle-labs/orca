@@ -42,7 +42,7 @@ pub(crate) struct EndpointResourceAttr {
 }
 
 impl Parse for EndpointResourceAttr {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let items = Punctuated::<MetaNameValue, Token![,]>::parse_terminated(input)?;
         let mut plugin = None;
         let mut table = None;

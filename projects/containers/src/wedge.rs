@@ -125,7 +125,7 @@ impl WedgeRecord {
     /// Whether enough time has passed since the last attempt that we're
     /// allowed to try again. `None` for `last_attempt_at` means we've
     /// never tried, so always Ok.
-    pub fn backoff_satisfied(&self, now: Timestamp) -> bool {
+    pub const fn backoff_satisfied(&self, now: Timestamp) -> bool {
         match self.last_attempt_at {
             None => true,
             Some(t) => (now.unix_seconds() - t.unix_seconds()) >= MIN_BACKOFF_BETWEEN_ATTEMPTS_SECS,

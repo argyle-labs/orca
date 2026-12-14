@@ -476,7 +476,7 @@ mod tests {
             .unwrap_or(json!({}));
         let ds = collect(&spec, "proxmox");
         let src = emit(&ds, &defs, "proxmox").unwrap();
-        syn::parse_file(&src).expect("real emitted table must be valid Rust");
+        syn2::parse_file(&src).expect("real emitted table must be valid Rust");
         let defs_json = serde_json::to_string(&defs).unwrap();
         eprintln!("operations:        {}", ds.len());
         eprintln!(
@@ -498,7 +498,7 @@ mod tests {
             .unwrap()
             .clone();
         let src = emit(&ds, &defs, "proxmox").unwrap();
-        syn::parse_file(&src).expect("emitted descriptor table must be valid Rust");
+        syn2::parse_file(&src).expect("emitted descriptor table must be valid Rust");
         assert!(src.contains("PROXMOX_TABLE"));
         assert!(src.contains("PROXMOX_DEFS"));
     }

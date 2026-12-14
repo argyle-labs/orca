@@ -4,7 +4,7 @@ ignore = [
     { id = "RUSTSEC-2024-0384", reason = "instant via backoff via rust_socketio, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2025-0141", reason = "bincode via syntect, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2024-0320", reason = "yaml-rust via syntect, unmaintained with no known vulnerability; cleared by #1402" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono, unmaintained with no known vulnerability; replaced in #1402" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono via cron and schemars 0.8, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2026-0620", reason = "unreachable: the AVX-512 backend needs the nightly-only curve25519_dalek_backend=unstable_avx512 cfg, and orca builds on stable; ed25519-dalek 3 in #1402" },
     { id = "RUSTSEC-2026-0183", reason = "unreachable: orca never calls git2 Remote::list; git2 0.21 in #1402" },
     { id = "RUSTSEC-2026-0184", reason = "unreachable: orca never uses git2 blame; git2 0.21 in #1402" },

@@ -30,9 +30,9 @@ impl Schedule {
     /// further occurrences.
     pub fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
         self.0
-            .after(&after.inner())
+            .after(&after.inner()?)
             .next()
-            .map(Timestamp::from_inner)
+            .and_then(Timestamp::from_inner)
     }
 
     /// The next firing strictly after the current instant.

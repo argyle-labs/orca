@@ -33,7 +33,7 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::{FnArg, ItemFn, Meta, Path, Token, parse_quote, parse2};
 
-pub fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
+pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     let func: ItemFn = match parse2(item) {
         Ok(f) => f,
         Err(e) => return e.to_compile_error(),
@@ -51,7 +51,7 @@ pub fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
         if let Meta::NameValue(nv) = &m
             && nv.path.is_ident("resolve")
         {
-            match syn::parse2::<Path>(nv.value.to_token_stream()) {
+            match parse2::<Path>(nv.value.to_token_stream()) {
                 Ok(p) => resolve = p,
                 Err(e) => return e.to_compile_error(),
             }

@@ -1008,7 +1008,6 @@
         "projects/containers/src/breaker.rs#320958161d6a753a": 1,
         "projects/containers/src/owner.rs#2adc49f1c6044a20": 1,
         "projects/containers/src/wedge.rs#2acc7f4e9f7a4f01": 1,
-        "projects/containers/src/wedge.rs#dcd4c21a03c20092": 1,
         "projects/containers/src/wedge.rs#f3d2fd8a176684bf": 1
       },
       "clippy::or_fun_call": {
@@ -1653,7 +1652,6 @@
         "projects/contract/src/backup.rs#e0b2a639ef416f63": 1,
         "projects/contract/src/backup.rs#e636fd9c0553745e": 1,
         "projects/contract/src/backup.rs#f7834124869f657e": 1,
-        "projects/contract/src/config/docs.rs#3ca07b85d5a73f4c": 1,
         "projects/contract/src/config/docs.rs#d0f7ab6b544663a5": 1,
         "projects/contract/src/config/docs.rs#d4e26318faaa79f7": 1,
         "projects/contract/src/config/mod.rs#08b72e07b55c3ac0": 1,
@@ -3690,8 +3688,8 @@
       },
       "clippy::too_many_lines": {
         "projects/derive/src/endpoint_resource.rs#6f4b6eacd6fb19a5": 1,
+        "projects/derive/src/lib.rs#30455bf0541b432a": 1,
         "projects/derive/src/lib.rs#7554d73145b47a67": 1,
-        "projects/derive/src/lib.rs#a67b524ad9e69ff6": 1,
         "projects/derive/src/lib.rs#ae419473ca3754d7": 1,
         "projects/derive/src/lib.rs#cc34912a5eb38088": 1,
         "projects/derive/src/plugin_error.rs#a4bd77fe1ee24308": 1
@@ -3709,28 +3707,8 @@
         "projects/derive/src/plugin_struct.rs#0a24ad61c2562a55": 1,
         "projects/derive/src/plugin_struct.rs#af64124c8602484e": 3
       },
-      "elided_lifetimes_in_paths": {
-        "projects/derive/src/endpoint_resource.rs#b791b4d23b7a8134": 2,
-        "projects/derive/src/endpoint_resource_attr.rs#b791b4d23b7a8134": 1,
-        "projects/derive/src/lib.rs#b791b4d23b7a8134": 1,
-        "projects/derive/src/plugin_struct.rs#b791b4d23b7a8134": 1
-      },
       "let_underscore_drop": {
         "projects/derive/src/snake_aliases.rs#49b4517e9d19b4e6": 1
-      },
-      "unreachable_pub": {
-        "projects/derive/src/endpoint_tool.rs#720af640ddc91ff7": 1,
-        "projects/derive/src/orca_async.rs#85662681bec358a7": 1
-      },
-      "unused_qualifications": {
-        "projects/derive/src/endpoint_tool.rs#e3185baaf3e912f1": 1,
-        "projects/derive/src/lib.rs#37571791fdf3f7c5": 1,
-        "projects/derive/src/lib.rs#b6bc8c9c03b37929": 1,
-        "projects/derive/src/lib.rs#bae3ed7ccf9e25d2": 6,
-        "projects/derive/src/plugin_struct.rs#249a0fd1ca5ec4c9": 1,
-        "projects/derive/src/plugin_struct.rs#700656c0eac46170": 1,
-        "projects/derive/src/plugin_struct.rs#b08311be8f3f06ab": 1,
-        "projects/derive/src/plugin_struct.rs#f9e0bcdd84b9419c": 1
       }
     },
     "orca-dev": {
@@ -8927,7 +8905,7 @@
         "projects/plugin-toolkit-build/src/descriptor.rs#603c184abcc8c0f9": 2
       },
       "clippy::match_same_arms": {
-        "projects/plugin-toolkit-build/src/openapi.rs#011ed7c39fd13434": 1
+        "projects/plugin-toolkit-build/src/openapi.rs#c549361fd631f8c6": 1
       },
       "clippy::missing_const_for_fn": {
         "projects/plugin-toolkit-build/src/plugin.rs#0ac7c17f7b032a7e": 1,
@@ -9101,7 +9079,7 @@
       },
       "clippy::too_many_lines": {
         "projects/plugin-toolkit-build/src/descriptor.rs#4cfdcce71a6639b5": 1,
-        "projects/plugin-toolkit-build/src/surface/openapi.rs#2480192e670f9933": 1,
+        "projects/plugin-toolkit-build/src/surface/openapi.rs#b8d7c6ec88860f07": 1,
         "projects/plugin-toolkit-build/src/surface_table/graphql.rs#e489ef6a0c260109": 1,
         "projects/plugin-toolkit-build/src/surface_table/openapi.rs#8f4078157f1539e4": 1
       },
@@ -11591,18 +11569,18 @@
         "projects/system/src/mesh/exec.rs#3deadba38734c424": 1,
         "projects/system/src/mesh/exec.rs#49a509bd9d647656": 1,
         "projects/system/src/mesh/exec.rs#4a959a5b07aa9d2e": 1,
-        "projects/system/src/mesh/exec.rs#b0518690977afce6": 1,
         "projects/system/src/mesh/exec.rs#5d8ed06dbd2ca24b": 1,
+        "projects/system/src/mesh/exec.rs#6246a6d5dfe57a43": 1,
         "projects/system/src/mesh/exec.rs#64e85e4a4987b7e8": 1,
+        "projects/system/src/mesh/exec.rs#716046063aa551d4": 1,
         "projects/system/src/mesh/exec.rs#7c34b65d520a8da9": 1,
         "projects/system/src/mesh/exec.rs#7e2a002307bbe67d": 1,
-        "projects/system/src/mesh/exec.rs#6246a6d5dfe57a43": 1,
         "projects/system/src/mesh/exec.rs#894781d68c3d928e": 1,
         "projects/system/src/mesh/exec.rs#91254c439b59e82e": 1,
         "projects/system/src/mesh/exec.rs#934c3604d4b15b30": 1,
         "projects/system/src/mesh/exec.rs#9f429df86dde8f28": 1,
-        "projects/system/src/mesh/exec.rs#716046063aa551d4": 1,
         "projects/system/src/mesh/exec.rs#afbfa2faa2db1004": 1,
+        "projects/system/src/mesh/exec.rs#b0518690977afce6": 1,
         "projects/system/src/mesh/exec.rs#b973ebe1ecf37796": 1,
         "projects/system/src/mesh/exec.rs#bac3fab100ea115d": 1,
         "projects/system/src/mesh/exec.rs#e0c523a2af4c5d10": 1,
@@ -11615,19 +11593,19 @@
         "projects/system/src/mesh/mdns.rs#9769a76045c6c614": 1,
         "projects/system/src/mesh/mdns.rs#985c2e83c4615aeb": 1,
         "projects/system/src/mesh/mesh_listener.rs#691e84e254e80de3": 1,
+        "projects/system/src/mesh/mod.rs#0444e5ed64b9f64c": 1,
         "projects/system/src/mesh/mod.rs#0661e5ba261431c4": 1,
-        "projects/system/src/mesh/mod.rs#faed2cd9bda8822c": 1,
         "projects/system/src/mesh/mod.rs#35aed207f0bd8a35": 1,
         "projects/system/src/mesh/mod.rs#52603f37224f09e7": 1,
         "projects/system/src/mesh/mod.rs#5b9d7d94078497ad": 1,
         "projects/system/src/mesh/mod.rs#6e5cb27f82906d8a": 1,
         "projects/system/src/mesh/mod.rs#77606e43db40142a": 1,
-        "projects/system/src/mesh/mod.rs#0444e5ed64b9f64c": 1,
         "projects/system/src/mesh/mod.rs#ae89d02331e3436a": 1,
         "projects/system/src/mesh/mod.rs#b438ab4dcd57eb2c": 1,
         "projects/system/src/mesh/mod.rs#c5c5b8881396c54e": 1,
         "projects/system/src/mesh/mod.rs#dbcf5fd74457f688": 1,
         "projects/system/src/mesh/mod.rs#f26b8f7e00e966e5": 1,
+        "projects/system/src/mesh/mod.rs#faed2cd9bda8822c": 1,
         "projects/system/src/mesh/mod.rs#fdf77f7880f433ce": 1,
         "projects/system/src/mesh/mod.rs#ff4ad77b96e5a431": 1,
         "projects/system/src/mesh/peer_info.rs#177a4c73f66cf969": 1,
@@ -13578,8 +13556,8 @@
         "projects/system/src/mesh/listener.rs#0e7c98ba720e30d6": 1,
         "projects/system/src/mesh/listener.rs#9253a4995b1ed8ad": 1,
         "projects/system/src/mesh/mdns.rs#ef3b71b0c9e51200": 1,
-        "projects/system/src/mesh/mod.rs#1e9351455ed62f6e": 1,
         "projects/system/src/mesh/mod.rs#0444e5ed64b9f64c": 1,
+        "projects/system/src/mesh/mod.rs#1e9351455ed62f6e": 1,
         "projects/system/src/mesh/mod.rs#ce62944f7a15bff2": 1,
         "projects/system/src/mesh/scheduler.rs#b979fb6fd2613acf": 1,
         "projects/system/src/mesh/transport.rs#850c2e1c1e299d59": 1,
@@ -13747,9 +13725,9 @@
         "projects/system/src/certs_tools.rs#3674662ee96969a2": 1,
         "projects/system/src/commands.rs#a7f7d6e5fa323fdc": 1,
         "projects/system/src/commands.rs#c5791ff1558d6eac": 1,
-        "projects/system/src/config_tools.rs#8eae637db2a7cce5": 1,
         "projects/system/src/config_tools.rs#62ece941b7d6f619": 1,
         "projects/system/src/config_tools.rs#82c9940fbdea5da0": 1,
+        "projects/system/src/config_tools.rs#8eae637db2a7cce5": 1,
         "projects/system/src/config_tools.rs#bbd168e574b9b3bd": 1,
         "projects/system/src/db_admin.rs#cd1f832528a93ea5": 1,
         "projects/system/src/db_admin.rs#fcdcf5beff04e259": 1,
@@ -14766,10 +14744,6 @@
         "projects/utils/src/route.rs#caf995c18dba6dad": 1,
         "projects/utils/src/secret.rs#0af71a36d3302b83": 1,
         "projects/utils/src/secret.rs#e1107f8fcb21e191": 1,
-        "projects/utils/src/time.rs#0601698e4b56bfa5": 1,
-        "projects/utils/src/time.rs#3e6d9e85a42efc25": 1,
-        "projects/utils/src/time.rs#4cf62b622606f568": 1,
-        "projects/utils/src/time.rs#a15b9ac7468f434a": 1,
         "projects/utils/src/tls_pin.rs#e09bd8a27e3b4992": 1
       },
       "clippy::missing_errors_doc": {
@@ -15086,23 +15060,6 @@
         "projects/utils/src/shutdown.rs#70a6a07d033bbe85": 1,
         "projects/utils/src/slug.rs#6acf0318f748875e": 1,
         "projects/utils/src/slug.rs#d2aa1c246113bd9c": 1,
-        "projects/utils/src/time.rs#011cee6381b3ea9a": 1,
-        "projects/utils/src/time.rs#215ad519258e9d97": 2,
-        "projects/utils/src/time.rs#4d0efbcadc153d08": 1,
-        "projects/utils/src/time.rs#570411a086526886": 1,
-        "projects/utils/src/time.rs#6acf2d84e0cd5671": 1,
-        "projects/utils/src/time.rs#8156a862b7957caf": 1,
-        "projects/utils/src/time.rs#855b516730a34339": 1,
-        "projects/utils/src/time.rs#96fb407bd96a0f58": 1,
-        "projects/utils/src/time.rs#a5c0590db6f268b5": 1,
-        "projects/utils/src/time.rs#c677264d232228f7": 1,
-        "projects/utils/src/time.rs#cb5adeb4ca15cff3": 1,
-        "projects/utils/src/time.rs#dda898a1b5c38fae": 1,
-        "projects/utils/src/time.rs#e060e93ff2e088ed": 1,
-        "projects/utils/src/time.rs#ecb0cefa841d313b": 1,
-        "projects/utils/src/time.rs#f503e8a3f21fb8f9": 1,
-        "projects/utils/src/time.rs#f78cce5c58bada49": 1,
-        "projects/utils/src/time.rs#f945ca89c10d95ca": 1,
         "projects/utils/src/time/poll.rs#343f0419454a4243": 1,
         "projects/utils/src/time/poll.rs#665ee3ddde83c859": 1,
         "projects/utils/src/time/poll.rs#bf82010f6f71eae9": 1,
@@ -15201,9 +15158,7 @@
         "projects/utils/src/http/mod.rs#e22814c97d9e9248": 1,
         "projects/utils/src/http/mod.rs#e6cb234a1b116863": 1,
         "projects/utils/src/http/mod.rs#e9ac4d3e42ba8921": 1,
-        "projects/utils/src/http/mod.rs#efdaa1321d5c57ab": 1,
-        "projects/utils/src/time.rs#412156ea3c96d9c1": 1,
-        "projects/utils/src/time.rs#5d74575c9483b7cb": 1
+        "projects/utils/src/http/mod.rs#efdaa1321d5c57ab": 1
       },
       "clippy::semicolon_if_nothing_returned": {
         "projects/utils/src/json_schema.rs#d98168ef60fc3249": 1,
@@ -15384,8 +15339,6 @@
         "projects/utils/src/refusal.rs#f82610e9c8bab480": 1,
         "projects/utils/src/route.rs#7edebdc14873ecd5": 1,
         "projects/utils/src/shutdown.rs#17182ea909d2bcc0": 1,
-        "projects/utils/src/time.rs#6e713d52c768fbd7": 1,
-        "projects/utils/src/time.rs#bdbcd41e9f7a8a62": 1,
         "projects/utils/src/url.rs#a3869582fc0f7a90": 1
       },
       "clippy::too_many_arguments": {
@@ -16688,7 +16641,6 @@
         "projects/containers/src/breaker.rs#320958161d6a753a": 1,
         "projects/containers/src/owner.rs#2adc49f1c6044a20": 1,
         "projects/containers/src/wedge.rs#2acc7f4e9f7a4f01": 1,
-        "projects/containers/src/wedge.rs#dcd4c21a03c20092": 1,
         "projects/containers/src/wedge.rs#f3d2fd8a176684bf": 1
       },
       "clippy::or_fun_call": {
@@ -17332,7 +17284,6 @@
         "projects/contract/src/backup.rs#e0b2a639ef416f63": 1,
         "projects/contract/src/backup.rs#e636fd9c0553745e": 1,
         "projects/contract/src/backup.rs#f7834124869f657e": 1,
-        "projects/contract/src/config/docs.rs#3ca07b85d5a73f4c": 1,
         "projects/contract/src/config/docs.rs#d0f7ab6b544663a5": 1,
         "projects/contract/src/config/docs.rs#d4e26318faaa79f7": 1,
         "projects/contract/src/config/mod.rs#08b72e07b55c3ac0": 1,
@@ -19369,8 +19320,8 @@
       },
       "clippy::too_many_lines": {
         "projects/derive/src/endpoint_resource.rs#6f4b6eacd6fb19a5": 1,
+        "projects/derive/src/lib.rs#30455bf0541b432a": 1,
         "projects/derive/src/lib.rs#7554d73145b47a67": 1,
-        "projects/derive/src/lib.rs#a67b524ad9e69ff6": 1,
         "projects/derive/src/lib.rs#ae419473ca3754d7": 1,
         "projects/derive/src/lib.rs#cc34912a5eb38088": 1,
         "projects/derive/src/plugin_error.rs#a4bd77fe1ee24308": 1
@@ -19388,28 +19339,8 @@
         "projects/derive/src/plugin_struct.rs#0a24ad61c2562a55": 1,
         "projects/derive/src/plugin_struct.rs#af64124c8602484e": 3
       },
-      "elided_lifetimes_in_paths": {
-        "projects/derive/src/endpoint_resource.rs#b791b4d23b7a8134": 2,
-        "projects/derive/src/endpoint_resource_attr.rs#b791b4d23b7a8134": 1,
-        "projects/derive/src/lib.rs#b791b4d23b7a8134": 1,
-        "projects/derive/src/plugin_struct.rs#b791b4d23b7a8134": 1
-      },
       "let_underscore_drop": {
         "projects/derive/src/snake_aliases.rs#49b4517e9d19b4e6": 1
-      },
-      "unreachable_pub": {
-        "projects/derive/src/endpoint_tool.rs#720af640ddc91ff7": 1,
-        "projects/derive/src/orca_async.rs#85662681bec358a7": 1
-      },
-      "unused_qualifications": {
-        "projects/derive/src/endpoint_tool.rs#e3185baaf3e912f1": 1,
-        "projects/derive/src/lib.rs#37571791fdf3f7c5": 1,
-        "projects/derive/src/lib.rs#b6bc8c9c03b37929": 1,
-        "projects/derive/src/lib.rs#bae3ed7ccf9e25d2": 6,
-        "projects/derive/src/plugin_struct.rs#249a0fd1ca5ec4c9": 1,
-        "projects/derive/src/plugin_struct.rs#700656c0eac46170": 1,
-        "projects/derive/src/plugin_struct.rs#b08311be8f3f06ab": 1,
-        "projects/derive/src/plugin_struct.rs#f9e0bcdd84b9419c": 1
       }
     },
     "orca-dev": {
@@ -24603,7 +24534,7 @@
         "projects/plugin-toolkit-build/src/descriptor.rs#603c184abcc8c0f9": 2
       },
       "clippy::match_same_arms": {
-        "projects/plugin-toolkit-build/src/openapi.rs#011ed7c39fd13434": 1
+        "projects/plugin-toolkit-build/src/openapi.rs#c549361fd631f8c6": 1
       },
       "clippy::missing_const_for_fn": {
         "projects/plugin-toolkit-build/src/plugin.rs#0ac7c17f7b032a7e": 1,
@@ -24777,7 +24708,7 @@
       },
       "clippy::too_many_lines": {
         "projects/plugin-toolkit-build/src/descriptor.rs#4cfdcce71a6639b5": 1,
-        "projects/plugin-toolkit-build/src/surface/openapi.rs#2480192e670f9933": 1,
+        "projects/plugin-toolkit-build/src/surface/openapi.rs#b8d7c6ec88860f07": 1,
         "projects/plugin-toolkit-build/src/surface_table/graphql.rs#e489ef6a0c260109": 1,
         "projects/plugin-toolkit-build/src/surface_table/openapi.rs#8f4078157f1539e4": 1
       },
@@ -27262,18 +27193,18 @@
         "projects/system/src/mesh/exec.rs#3deadba38734c424": 1,
         "projects/system/src/mesh/exec.rs#49a509bd9d647656": 1,
         "projects/system/src/mesh/exec.rs#4a959a5b07aa9d2e": 1,
-        "projects/system/src/mesh/exec.rs#b0518690977afce6": 1,
         "projects/system/src/mesh/exec.rs#5d8ed06dbd2ca24b": 1,
+        "projects/system/src/mesh/exec.rs#6246a6d5dfe57a43": 1,
         "projects/system/src/mesh/exec.rs#64e85e4a4987b7e8": 1,
+        "projects/system/src/mesh/exec.rs#716046063aa551d4": 1,
         "projects/system/src/mesh/exec.rs#7c34b65d520a8da9": 1,
         "projects/system/src/mesh/exec.rs#7e2a002307bbe67d": 1,
-        "projects/system/src/mesh/exec.rs#6246a6d5dfe57a43": 1,
         "projects/system/src/mesh/exec.rs#894781d68c3d928e": 1,
         "projects/system/src/mesh/exec.rs#91254c439b59e82e": 1,
         "projects/system/src/mesh/exec.rs#934c3604d4b15b30": 1,
         "projects/system/src/mesh/exec.rs#9f429df86dde8f28": 1,
-        "projects/system/src/mesh/exec.rs#716046063aa551d4": 1,
         "projects/system/src/mesh/exec.rs#afbfa2faa2db1004": 1,
+        "projects/system/src/mesh/exec.rs#b0518690977afce6": 1,
         "projects/system/src/mesh/exec.rs#b973ebe1ecf37796": 1,
         "projects/system/src/mesh/exec.rs#bac3fab100ea115d": 1,
         "projects/system/src/mesh/exec.rs#e0c523a2af4c5d10": 1,
@@ -27286,19 +27217,19 @@
         "projects/system/src/mesh/mdns.rs#9769a76045c6c614": 1,
         "projects/system/src/mesh/mdns.rs#985c2e83c4615aeb": 1,
         "projects/system/src/mesh/mesh_listener.rs#691e84e254e80de3": 1,
+        "projects/system/src/mesh/mod.rs#0444e5ed64b9f64c": 1,
         "projects/system/src/mesh/mod.rs#0661e5ba261431c4": 1,
-        "projects/system/src/mesh/mod.rs#faed2cd9bda8822c": 1,
         "projects/system/src/mesh/mod.rs#35aed207f0bd8a35": 1,
         "projects/system/src/mesh/mod.rs#52603f37224f09e7": 1,
         "projects/system/src/mesh/mod.rs#5b9d7d94078497ad": 1,
         "projects/system/src/mesh/mod.rs#6e5cb27f82906d8a": 1,
         "projects/system/src/mesh/mod.rs#77606e43db40142a": 1,
-        "projects/system/src/mesh/mod.rs#0444e5ed64b9f64c": 1,
         "projects/system/src/mesh/mod.rs#ae89d02331e3436a": 1,
         "projects/system/src/mesh/mod.rs#b438ab4dcd57eb2c": 1,
         "projects/system/src/mesh/mod.rs#c5c5b8881396c54e": 1,
         "projects/system/src/mesh/mod.rs#dbcf5fd74457f688": 1,
         "projects/system/src/mesh/mod.rs#f26b8f7e00e966e5": 1,
+        "projects/system/src/mesh/mod.rs#faed2cd9bda8822c": 1,
         "projects/system/src/mesh/mod.rs#fdf77f7880f433ce": 1,
         "projects/system/src/mesh/mod.rs#ff4ad77b96e5a431": 1,
         "projects/system/src/mesh/peer_info.rs#177a4c73f66cf969": 1,
@@ -29212,8 +29143,8 @@
         "projects/system/src/mesh/listener.rs#0e7c98ba720e30d6": 1,
         "projects/system/src/mesh/listener.rs#9253a4995b1ed8ad": 1,
         "projects/system/src/mesh/mdns.rs#ef3b71b0c9e51200": 1,
-        "projects/system/src/mesh/mod.rs#1e9351455ed62f6e": 1,
         "projects/system/src/mesh/mod.rs#0444e5ed64b9f64c": 1,
+        "projects/system/src/mesh/mod.rs#1e9351455ed62f6e": 1,
         "projects/system/src/mesh/mod.rs#ce62944f7a15bff2": 1,
         "projects/system/src/mesh/scheduler.rs#b979fb6fd2613acf": 1,
         "projects/system/src/mesh/transport.rs#850c2e1c1e299d59": 1,
@@ -29378,9 +29309,9 @@
         "projects/system/src/certs_tools.rs#3674662ee96969a2": 1,
         "projects/system/src/commands.rs#a7f7d6e5fa323fdc": 1,
         "projects/system/src/commands.rs#c5791ff1558d6eac": 1,
-        "projects/system/src/config_tools.rs#8eae637db2a7cce5": 1,
         "projects/system/src/config_tools.rs#62ece941b7d6f619": 1,
         "projects/system/src/config_tools.rs#82c9940fbdea5da0": 1,
+        "projects/system/src/config_tools.rs#8eae637db2a7cce5": 1,
         "projects/system/src/config_tools.rs#bbd168e574b9b3bd": 1,
         "projects/system/src/db_admin.rs#cd1f832528a93ea5": 1,
         "projects/system/src/db_admin.rs#fcdcf5beff04e259": 1,
@@ -30411,10 +30342,6 @@
         "projects/utils/src/route.rs#caf995c18dba6dad": 1,
         "projects/utils/src/secret.rs#0af71a36d3302b83": 1,
         "projects/utils/src/secret.rs#e1107f8fcb21e191": 1,
-        "projects/utils/src/time.rs#0601698e4b56bfa5": 1,
-        "projects/utils/src/time.rs#3e6d9e85a42efc25": 1,
-        "projects/utils/src/time.rs#4cf62b622606f568": 1,
-        "projects/utils/src/time.rs#a15b9ac7468f434a": 1,
         "projects/utils/src/tls_pin.rs#e09bd8a27e3b4992": 1
       },
       "clippy::missing_errors_doc": {
@@ -30731,23 +30658,6 @@
         "projects/utils/src/shutdown.rs#70a6a07d033bbe85": 1,
         "projects/utils/src/slug.rs#6acf0318f748875e": 1,
         "projects/utils/src/slug.rs#d2aa1c246113bd9c": 1,
-        "projects/utils/src/time.rs#011cee6381b3ea9a": 1,
-        "projects/utils/src/time.rs#215ad519258e9d97": 2,
-        "projects/utils/src/time.rs#4d0efbcadc153d08": 1,
-        "projects/utils/src/time.rs#570411a086526886": 1,
-        "projects/utils/src/time.rs#6acf2d84e0cd5671": 1,
-        "projects/utils/src/time.rs#8156a862b7957caf": 1,
-        "projects/utils/src/time.rs#855b516730a34339": 1,
-        "projects/utils/src/time.rs#96fb407bd96a0f58": 1,
-        "projects/utils/src/time.rs#a5c0590db6f268b5": 1,
-        "projects/utils/src/time.rs#c677264d232228f7": 1,
-        "projects/utils/src/time.rs#cb5adeb4ca15cff3": 1,
-        "projects/utils/src/time.rs#dda898a1b5c38fae": 1,
-        "projects/utils/src/time.rs#e060e93ff2e088ed": 1,
-        "projects/utils/src/time.rs#ecb0cefa841d313b": 1,
-        "projects/utils/src/time.rs#f503e8a3f21fb8f9": 1,
-        "projects/utils/src/time.rs#f78cce5c58bada49": 1,
-        "projects/utils/src/time.rs#f945ca89c10d95ca": 1,
         "projects/utils/src/time/poll.rs#343f0419454a4243": 1,
         "projects/utils/src/time/poll.rs#665ee3ddde83c859": 1,
         "projects/utils/src/time/poll.rs#bf82010f6f71eae9": 1,
@@ -30846,9 +30756,7 @@
         "projects/utils/src/http/mod.rs#e22814c97d9e9248": 1,
         "projects/utils/src/http/mod.rs#e6cb234a1b116863": 1,
         "projects/utils/src/http/mod.rs#e9ac4d3e42ba8921": 1,
-        "projects/utils/src/http/mod.rs#efdaa1321d5c57ab": 1,
-        "projects/utils/src/time.rs#412156ea3c96d9c1": 1,
-        "projects/utils/src/time.rs#5d74575c9483b7cb": 1
+        "projects/utils/src/http/mod.rs#efdaa1321d5c57ab": 1
       },
       "clippy::semicolon_if_nothing_returned": {
         "projects/utils/src/json_schema.rs#d98168ef60fc3249": 1,
@@ -31025,8 +30933,6 @@
         "projects/utils/src/refusal.rs#f82610e9c8bab480": 1,
         "projects/utils/src/route.rs#7edebdc14873ecd5": 1,
         "projects/utils/src/shutdown.rs#17182ea909d2bcc0": 1,
-        "projects/utils/src/time.rs#6e713d52c768fbd7": 1,
-        "projects/utils/src/time.rs#bdbcd41e9f7a8a62": 1,
         "projects/utils/src/url.rs#a3869582fc0f7a90": 1
       },
       "clippy::too_many_arguments": {

@@ -91,11 +91,11 @@ fn schema_kind(schema: &Value, defs: &Map<String, Value>) -> Option<&'static str
 }
 
 pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> {
-    let file = syn::parse_file(src).unwrap();
+    let file = syn2::parse_file(src).unwrap();
     let mut structs: BTreeMap<String, BTreeMap<String, Field>> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for item in &file.items {
-        if let syn::Item::Struct(s) = item {
+        if let syn2::Item::Struct(s) = item {
             let fields = s
                 .fields
                 .iter()
@@ -114,7 +114,7 @@ pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> 
         }
     }
     for item in &file.items {
-        let syn::Item::Fn(f) = item else { continue };
+        let syn2::Item::Fn(f) = item else { continue };
         let attr = f
             .attrs
             .iter()
@@ -123,10 +123,10 @@ pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> 
         let mut kv: BTreeMap<String, String> = BTreeMap::new();
         attr.parse_nested_meta(|meta| {
             let key = meta.path.get_ident().unwrap().to_string();
-            let lit: syn::Lit = meta.value()?.parse()?;
+            let lit: syn2::Lit = meta.value()?.parse()?;
             let val = match lit {
-                syn::Lit::Str(s) => s.value(),
-                syn::Lit::Bool(b) => b.value.to_string(),
+                syn2::Lit::Str(s) => s.value(),
+                syn2::Lit::Bool(b) => b.value.to_string(),
                 _ => unreachable!(),
             };
             kv.insert(key, val);

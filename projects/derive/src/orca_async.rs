@@ -26,11 +26,11 @@ use quote::quote;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
 use syn::{
-    FnArg, GenericParam, Item, Lifetime, LifetimeParam, ReturnType, Signature, Type, WhereClause,
-    parse_quote, parse2,
+    FnArg, GenericParam, Item, Lifetime, LifetimeParam, ReceiverKind, ReturnType, Signature, Type,
+    WhereClause, parse_quote, parse2,
 };
 
-pub fn expand(item: TokenStream2) -> TokenStream2 {
+pub(crate) fn expand(item: TokenStream2) -> TokenStream2 {
     match parse2::<Item>(item) {
         Ok(Item::Trait(mut it)) => {
             for m in it.items.iter_mut() {
@@ -80,7 +80,7 @@ fn rewrite_async_sig(sig: &mut Signature) -> bool {
     for arg in sig.inputs.iter_mut() {
         match arg {
             FnArg::Receiver(r) => {
-                if let Some((_amp, lt)) = &mut r.reference {
+                if let ReceiverKind::Reference(_amp, lt, _mut) = &mut r.kind {
                     match lt {
                         Some(existing) => fresh.push(existing.clone()),
                         None => {

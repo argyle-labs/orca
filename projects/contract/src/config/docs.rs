@@ -12,13 +12,16 @@
 //! Lookup is case-insensitive on the basename (`tool_rules`, `TOOL_RULES`,
 //! and `Tool_Rules` all resolve to `TOOL_RULES.md`).
 
-#[derive(rust_embed::RustEmbed)]
-#[folder = "config-docs"]
-struct ConfigDocs;
+static CONFIG_DOCS: include_dir::Dir<'_> =
+    include_dir::include_dir!("$CARGO_MANIFEST_DIR/config-docs");
+
+fn filenames() -> impl Iterator<Item = &'static str> {
+    CONFIG_DOCS.files().filter_map(|f| f.path().to_str())
+}
 
 /// All embedded config doc filenames (e.g. `TOOL_RULES.md`, `plugin-schema.json`).
 pub fn list_filenames() -> Vec<String> {
-    let mut names: Vec<String> = ConfigDocs::iter().map(|s| s.to_string()).collect();
+    let mut names: Vec<String> = filenames().map(str::to_owned).collect();
     names.sort();
     names
 }
@@ -26,9 +29,9 @@ pub fn list_filenames() -> Vec<String> {
 /// All embedded config doc base names without extension (e.g. `TOOL_RULES`,
 /// `plugin-schema`). Useful for the CLI lister.
 pub fn list_basenames() -> Vec<String> {
-    let mut names: Vec<String> = ConfigDocs::iter()
+    let mut names: Vec<String> = filenames()
         .filter_map(|s| {
-            let path = std::path::Path::new(s.as_ref());
+            let path = std::path::Path::new(s);
             path.file_stem().map(|s| s.to_string_lossy().into_owned())
         })
         .collect();
@@ -50,8 +53,8 @@ pub fn get(name: &str) -> Option<String> {
         name.to_string(),
     ];
     for candidate in candidates {
-        if let Some(file) = ConfigDocs::get(&candidate) {
-            return Some(String::from_utf8_lossy(&file.data).into_owned());
+        if let Some(file) = CONFIG_DOCS.get_file(&candidate) {
+            return Some(String::from_utf8_lossy(file.contents()).into_owned());
         }
     }
     None

@@ -44,7 +44,7 @@ xml = ["dep:roxmltree"]
 yaml = ["dep:serde_yaml"]
 # `utils::schedule` — cron parsing + firing-time math. Confines the `cron` crate
 # (and its transitive chrono) so a scheduling consumer needs neither directly.
-schedule = ["dep:cron"]
+schedule = ["dep:cron", "dep:chrono"]
 user = []
 # `utils::http` — reqwest client + rustls TLS. Pulls `rt` for tokio: the module
 # is async and `tokio-rustls` needs it, so `http` alone failed to compile until
@@ -64,7 +64,7 @@ pki = ["dep:rcgen", "dep:ed25519-dalek", "dep:x509-parser", "dep:rustls", "dep:r
 # Standard
 anyhow = { workspace = true }
 thiserror = { workspace = true }
-chrono = { workspace = true }
+chrono = { workspace = true, optional = true }
 serde = { workspace = true }
 derive = { workspace = true }
 serde_json = { workspace = true }
@@ -99,7 +99,7 @@ ed25519-dalek = { workspace = true, optional = true }
 # rand / time / base64 are small and shared by light modules (json_schema,
 # state), so they stay always-on rather than gate behind pki.
 rand = { workspace = true }
-time = { workspace = true }
+time = { workspace = true, features = ["formatting", "parsing", "large-dates"] }
 base64 = { workspace = true }
 x509-parser = { workspace = true, optional = true }
 

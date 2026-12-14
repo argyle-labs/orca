@@ -38,7 +38,7 @@ pub(crate) struct EndpointField {
 }
 
 impl Parse for EndpointField {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let attrs: Vec<Attribute> = input.call(Attribute::parse_outer)?;
         let mut secret = false;
         for attr in &attrs {
@@ -121,7 +121,7 @@ pub(crate) fn parse_skip(raw: &str) -> std::collections::HashSet<String> {
 }
 
 impl Parse for EndpointResource {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut plugin: Option<LitStr> = None;
         let mut table: Option<String> = None;
         let mut fields: Option<Vec<EndpointField>> = None;
