@@ -1070,7 +1070,7 @@ impl WorkloadSpec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[schemars(description = "Outcome of a [`DeployTarget::launch`] / `stop` / `restart` operation.")]
 pub struct DeployOutcome {
     #[schemars(description = "The workload name acted on.")]
@@ -1101,7 +1101,7 @@ pub struct AdoptRequest {
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[schemars(
     description = "A target instance's lifecycle state, reported by [`DeployTarget::status`] without mutating it. Distinct from [`DeployOutcome`] (which describes the result of an *action*): this is a pure observation the transfer engine's verify step polls against the destination before retiring the source."
 )]
@@ -2840,5 +2840,27 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn plugin_facing_specs_build_from_default_without_gpu() {
+        let spec = WorkloadSpec {
+            name: "x".into(),
+            ..Default::default()
+        };
+        assert!(spec.gpu.is_none());
+        let wire: WorkloadSpec =
+            serde_json::from_str(r#"{"name":"x","image":"img","ports":[]}"#).unwrap();
+        assert!(wire.gpu.is_none());
+        let outcome = DeployOutcome {
+            workload: "x".into(),
+            ..Default::default()
+        };
+        assert!(outcome.id.is_none());
+        let status = TargetStatus {
+            workload: "x".into(),
+            ..Default::default()
+        };
+        assert!(!status.exists);
     }
 }
