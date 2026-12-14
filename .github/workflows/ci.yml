@@ -115,8 +115,28 @@ jobs:
           git fetch -q "${depth[@]}" origin "+refs/heads/*:refs/remotes/origin/*"
           mapfile -t scope < <(jq -r '.[] | "--crate", .' crate-selection.json)
           [ "${#scope[@]}" -gt 0 ] || { echo "no crates selected; nothing to ratchet"; exit 0; }
-          cargo run --locked -q -p orca-lint-ratchet -- check --root . --from-json clippy.json \
-            --baseline .config/lint-baseline.json "${scope[@]}"
+          ratchet() {
+            cargo run --locked -q -p orca-lint-ratchet -- "$1" --root . --from-json clippy.json \
+              --baseline .config/lint-baseline.json "${scope[@]}"
+          }
+          ratchet check && exit 0
+          ratchet update
+          git diff .config/lint-baseline.json > lint-baseline.patch
+          if [ ! -s lint-baseline.patch ]; then
+            echo "ratchet failed with no baseline change"
+            rm lint-baseline.patch
+            exit 1
+          fi
+          echo "::group::Baseline diff (git apply lint-baseline.patch; artifact lint-baseline-patch)"
+          cat lint-baseline.patch
+          echo "::endgroup::"
+          exit 1
+      - name: Upload baseline patch
+        if: ${{ failure() && hashFiles('lint-baseline.patch') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-baseline-patch
+          path: lint-baseline.patch
       - name: No-default-features checks
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         shell: bash
