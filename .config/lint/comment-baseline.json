@@ -548,7 +548,7 @@
   "projects/system/src/update_state.rs": 69,
   "projects/system/src/userspace_mounts.rs": 96,
   "projects/system/tests/plugin_manager.rs": 40,
-  "projects/utils/Cargo.toml": 51,
+  "projects/utils/Cargo.toml": 47,
   "projects/utils/src/atomic.rs": 62,
   "projects/utils/src/capacity_trend.rs": 77,
   "projects/utils/src/config_format.rs": 82,

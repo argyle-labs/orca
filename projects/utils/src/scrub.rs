@@ -570,7 +570,7 @@ pub fn excerpt(body: &str, scrubber: &Scrubber) -> String {
 #[cfg(feature = "scrub_text")]
 mod text {
     use super::{Cow, REDACTED, SECRET_URL_HOSTS, is_sensitive_key};
-    use regex::{Captures, Regex};
+    use regex_lite::{Captures, Regex};
     use std::sync::LazyLock;
 
     struct Rule {
@@ -578,9 +578,138 @@ mod text {
         guard: Option<fn(&Captures<'_>) -> bool>,
     }
 
-    fn rule(pattern: &str) -> Rule {
-        Rule {
-            re: Regex::new(pattern).unwrap(),
+    const UNICODE_WHITESPACE: &str = r"\t\n\x0B\x0C\r \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}";
+
+    const UNICODE_FOLDS: [(char, char, &str); 2] =
+        [('k', 'K', r"\x{212A}"), ('s', 'S', r"\x{17F}")];
+
+    const fn class_literal(escaped: char) -> char {
+        match escaped {
+            't' => '\t',
+            'n' => '\n',
+            'r' => '\r',
+            other => other,
+        }
+    }
+
+    fn translate_class(
+        chars: &mut std::str::Chars<'_>,
+        case_insensitive: bool,
+    ) -> Result<String, String> {
+        let mut body = String::new();
+        let mut members: Vec<(char, char)> = Vec::new();
+        let mut pending_range = false;
+        if chars.as_str().starts_with('^') {
+            chars.next();
+            body.push('^');
+        }
+        loop {
+            let literal = match chars.next() {
+                None => return Err("unterminated class".to_owned()),
+                Some(']') => break,
+                Some('\\') => match chars.next() {
+                    Some('s') => {
+                        body.push_str(UNICODE_WHITESPACE);
+                        continue;
+                    }
+                    Some(e) if e.is_ascii_punctuation() || matches!(e, 't' | 'n' | 'r') => {
+                        body.push('\\');
+                        body.push(e);
+                        class_literal(e)
+                    }
+                    other => return Err(format!("unsupported class escape \\{other:?}")),
+                },
+                Some('-') if !members.is_empty() && !chars.as_str().starts_with(']') => {
+                    body.push('-');
+                    pending_range = true;
+                    continue;
+                }
+                Some(c) => {
+                    body.push(c);
+                    c
+                }
+            };
+            match (pending_range, members.last_mut()) {
+                (true, Some(range)) => range.1 = literal,
+                _ => members.push((literal, literal)),
+            }
+            pending_range = false;
+        }
+        if case_insensitive {
+            for (lower, upper, fold) in UNICODE_FOLDS {
+                if members
+                    .iter()
+                    .any(|&(lo, hi)| (lo..=hi).contains(&lower) || (lo..=hi).contains(&upper))
+                {
+                    body.push_str(fold);
+                }
+            }
+        }
+        Ok(body)
+    }
+
+    fn compile(pattern: &str) -> Result<Regex, String> {
+        let case_insensitive = pattern.starts_with("(?i)");
+        if pattern.match_indices("(?i").any(|(at, _)| at > 0) {
+            return Err("(?i) is only supported as a leading flag".to_owned());
+        }
+        let mut out = String::with_capacity(pattern.len());
+        let mut chars = pattern.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next() {
+                    Some('s') => {
+                        out.push('[');
+                        out.push_str(UNICODE_WHITESPACE);
+                        out.push(']');
+                    }
+                    Some('S') => {
+                        out.push_str("[^");
+                        out.push_str(UNICODE_WHITESPACE);
+                        out.push(']');
+                    }
+                    Some(e) if e.is_ascii_punctuation() || matches!(e, 'b' | 't' | 'n' | 'r') => {
+                        out.push('\\');
+                        out.push(e);
+                    }
+                    other => return Err(format!("unsupported escape \\{other:?}")),
+                },
+                '[' => {
+                    out.push('[');
+                    out.push_str(&translate_class(&mut chars, case_insensitive)?);
+                    out.push(']');
+                }
+                '(' if chars.as_str().starts_with("?P<") => {
+                    out.push('(');
+                    out.extend(chars.by_ref().take_while(|&named| named != '>'));
+                    out.push('>');
+                }
+                _ => match UNICODE_FOLDS
+                    .iter()
+                    .find(|&&(lower, upper, _)| case_insensitive && (c == lower || c == upper))
+                {
+                    Some((lower, upper, fold)) => {
+                        out.push('[');
+                        out.push(*lower);
+                        out.push(*upper);
+                        out.push_str(fold);
+                        out.push(']');
+                    }
+                    None => out.push(c),
+                },
+            }
+        }
+        Regex::new(&out).map_err(|e| e.to_string())
+    }
+
+    struct Spec {
+        pattern: String,
+        guard: Option<fn(&Captures<'_>) -> bool>,
+    }
+
+    fn rule(pattern: &str) -> Spec {
+        Spec {
+            pattern: pattern.to_owned(),
             guard: None,
         }
     }
@@ -590,17 +719,33 @@ mod text {
             .is_some_and(|key| is_sensitive_key(key.as_str()))
     }
 
-    fn keyed(pattern: &str) -> Rule {
-        Rule {
-            re: Regex::new(pattern).unwrap(),
+    fn keyed(pattern: &str) -> Spec {
+        Spec {
+            pattern: pattern.to_owned(),
             guard: Some(sensitive_key),
         }
     }
 
+    const PEM_OPEN_PATTERN: &str = r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----";
+
+    #[expect(
+        clippy::expect_used,
+        reason = "patterns are constants; a rule that fails to compile must not be silently dropped"
+    )]
     static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+        specs()
+            .into_iter()
+            .map(|spec| Rule {
+                re: compile(&spec.pattern).expect("scrub rule must compile"),
+                guard: spec.guard,
+            })
+            .collect()
+    });
+
+    fn specs() -> Vec<Spec> {
         let hosts = SECRET_URL_HOSTS
             .iter()
-            .map(|h| regex::escape(h))
+            .map(|h| regex_lite::escape(h))
             .collect::<Vec<_>>()
             .join("|");
         vec![
@@ -638,10 +783,14 @@ mod text {
                 r##"(?P<pre>(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*:[ \t]+)(?P<sec>"[^"]*"|'[^']*'|[^\s"',;]+)"##,
             ),
         ]
-    });
+    }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "pattern is a constant; without it PEM bodies would go unredacted"
+    )]
     static PEM_OPEN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----").unwrap());
+        LazyLock::new(|| compile(PEM_OPEN_PATTERN).expect("PEM_OPEN must compile"));
 
     fn apply<'a>(rule: &Rule, text: Cow<'a, str>) -> Cow<'a, str> {
         let source: &str = &text;
@@ -700,6 +849,36 @@ mod text {
             out.push_str(ending);
         }
         out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn every_rule_compiles() {
+            for spec in specs() {
+                assert!(compile(&spec.pattern).is_ok(), "{}", spec.pattern);
+            }
+            LazyLock::force(&RULES);
+            LazyLock::force(&PEM_OPEN);
+        }
+
+        #[test]
+        fn unsupported_escapes_are_rejected() {
+            for pattern in [r"\w+", r"\d", r"\p{L}", r"[\w]", r"[^\S]", r"a(?i)b"] {
+                assert!(compile(pattern).is_err(), "{pattern}");
+            }
+        }
+
+        #[test]
+        fn non_whitespace_excludes_unicode_whitespace() {
+            let re = compile(r"a\Sb");
+            assert_eq!(
+                re.map(|re| (re.is_match("axb"), re.is_match("a\u{3000}b"))),
+                Ok((true, false))
+            );
+        }
     }
 }
 
@@ -1537,6 +1716,32 @@ mod tests {
                 scrub_line(r#"{"event":"tick","count":42} a=b version: 3"#),
                 std::borrow::Cow::Borrowed(_)
             ));
+        }
+
+        #[test]
+        fn unicode_whitespace_still_separates_secrets() {
+            assert_scrubbed("Authorization:\u{a0}Bearer CANARY123", "CANARY123");
+            assert_scrubbed("x\u{3000}API_TOKEN=CANARY123", "CANARY123");
+        }
+
+        #[test]
+        fn token_after_non_ascii_letter_is_scrubbed() {
+            assert_scrubbed(
+                "\u{e9}ghp_abcdefghijklmnopqrstuvwxyz0123",
+                "abcdefghijklmnop",
+            );
+        }
+
+        #[test]
+        fn unicode_case_folds_still_match_keys() {
+            assert_scrubbed("x-api-\u{212A}ey: CANARYK1", "CANARYK1");
+            assert_scrubbed("x-auth-to\u{212A}en=CANARYK2", "CANARYK2");
+        }
+
+        #[test]
+        fn unicode_case_folds_stay_inside_secrets() {
+            assert_scrubbed("Authorization: Bearer CANARY\u{17F}TAIL3", "TAIL3");
+            assert_scrubbed("x-api-key: CANARY\u{212A}TAIL4", "TAIL4");
         }
     }
 }
