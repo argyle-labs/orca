@@ -8,6 +8,7 @@ pub const COLD_FILL: Duration = Duration::from_secs(2);
 
 const KEY_SEPARATOR: char = '\u{1f}';
 
+#[must_use]
 pub fn caller_scoped_key(system: &str, ctx: &crate::ToolCtx, view: &str) -> String {
     format!(
         "{system}{KEY_SEPARATOR}{}{KEY_SEPARATOR}{view}",
@@ -38,7 +39,7 @@ struct Slots<T> {
 }
 
 impl<T> Slots<T> {
-    fn next_ticket(&mut self) -> u64 {
+    const fn next_ticket(&mut self) -> u64 {
         self.last_ticket += 1;
         self.last_ticket
     }
@@ -69,7 +70,7 @@ impl<T> Slot<T> {
         }
     }
 
-    fn issued_this_incarnation(&self, ticket: u64) -> bool {
+    const fn issued_this_incarnation(&self, ticket: u64) -> bool {
         ticket > self.tickets_before_creation
     }
 }
@@ -202,7 +203,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
         match refresh {
             Some(refresh) => refresh.settle(fetch().await),
             None if self.peek(key).is_some_and(|c| c.stale) => {
-                let _ = filled.changed().await;
+                filled.changed().await.ok();
             }
             None => {}
         }
@@ -443,7 +444,7 @@ mod tests {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::ZERO));
         let cancelled = tokio::time::timeout(
             Duration::from_millis(10),
-            CACHE.refresh("k", || std::future::pending()),
+            CACHE.refresh("k", std::future::pending),
         )
         .await;
         assert!(cancelled.is_err());
@@ -526,7 +527,7 @@ mod tests {
         let retired = format!("retired{KEY_SEPARATOR}scope{KEY_SEPARATOR}v");
         CACHE.refresh(&live, || async { Ok(1) }).await;
         CACHE.refresh(&retired, || async { Ok(2) }).await;
-        CACHE.retain_systems(&HashSet::from(["live".to_string()]));
+        CACHE.retain_systems(&HashSet::from(["live".to_owned()]));
         assert!(CACHE.peek(&live).is_some());
         assert!(CACHE.peek(&retired).is_none());
     }

@@ -132,6 +132,7 @@ pub struct PeerUpdateFields {
     pub checked_at: i64,
 }
 
+#[derive(Debug)]
 pub struct Observed<T> {
     pub value: T,
     pub age: Duration,
@@ -182,6 +183,7 @@ fn fetch_detail(
     }
 }
 
+#[allow(clippy::disallowed_types)]
 fn self_update_probe_args() -> serde_json::Value {
     serde_json::json!({ "self_only": true })
 }
@@ -381,7 +383,7 @@ mod tests {
         Observed {
             value: (),
             age: Duration::from_secs(age_secs),
-            last_refresh_error: error.map(str::to_string),
+            last_refresh_error: error.map(str::to_owned),
         }
     }
 
