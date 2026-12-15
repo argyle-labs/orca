@@ -132,34 +132,104 @@ pub struct PeerUpdateFields {
     pub checked_at: i64,
 }
 
-/// Fetch (or serve from cache) a peer's `system.detail`. `force` bypasses the
-/// TTL — used after an update applies so the new version surfaces at once.
-pub async fn peer_detail(peer_id: &str, force: bool) -> Result<SystemStatusReport> {
-    let owned = peer_id.to_owned();
-    let fetch = || async move {
-        let res = crate::mesh::exec_peer(&owned, "system.detail", serde_json::json!({})).await?;
-        let report: SystemStatusReport =
-            serde_json::from_value(res.result).context("decode system.detail response")?;
-        Ok(report)
-    };
-    read_or_refresh(&DETAIL_CACHE, peer_id, force, fetch, "system.detail").await
+pub struct Observed<T> {
+    pub value: T,
+    pub age: Duration,
+    pub last_refresh_error: Option<String>,
 }
 
-/// Fetch (or serve from cache) a peer's `system.update` state.
-pub async fn peer_update(peer_id: &str, force: bool) -> Result<PeerUpdateFields> {
+impl<T> Observed<T> {
+    #[must_use]
+    pub fn reachable_within(&self, ttl: Duration) -> Option<bool> {
+        if self.last_refresh_error.is_some() {
+            Some(false)
+        } else if self.age < ttl {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    fn from_cached(cached: contract::swr::Cached<T>, what: &str) -> Result<Self>
+    where
+        T: Clone,
+    {
+        let age = cached.age.unwrap_or(Duration::MAX);
+        let last_refresh_error = cached.error.clone();
+        let value = cached.into_value(what)?.as_ref().clone();
+        Ok(Self {
+            value,
+            age,
+            last_refresh_error,
+        })
+    }
+}
+
+fn fetch_detail(
+    peer_id: &str,
+) -> impl FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<SystemStatusReport>> + Send>>
++ Send
++ 'static {
     let owned = peer_id.to_owned();
-    let fetch = || async move {
-        let res = crate::mesh::exec_peer(
-            &owned,
-            "system.update",
-            serde_json::json!({ "self_only": true }),
-        )
-        .await?;
-        let out: crate::commands::SystemUpdateOutput =
-            serde_json::from_value(res.result).context("decode SystemUpdateOutput")?;
-        Ok(update_fields_from_output(out))
-    };
-    read_or_refresh(&UPDATE_CACHE, peer_id, force, fetch, "system.update").await
+    move || {
+        Box::pin(async move {
+            let res =
+                crate::mesh::exec_peer(&owned, "system.detail", serde_json::json!({})).await?;
+            let report: SystemStatusReport =
+                serde_json::from_value(res.result).context("decode system.detail response")?;
+            Ok(report)
+        })
+    }
+}
+
+fn self_update_probe_args() -> serde_json::Value {
+    serde_json::json!({ "self_only": true })
+}
+
+fn fetch_update(
+    peer_id: &str,
+) -> impl FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<PeerUpdateFields>> + Send>>
++ Send
++ 'static {
+    let owned = peer_id.to_owned();
+    move || {
+        Box::pin(async move {
+            let res =
+                crate::mesh::exec_peer(&owned, "system.update", self_update_probe_args()).await?;
+            let out: crate::commands::SystemUpdateOutput =
+                serde_json::from_value(res.result).context("decode SystemUpdateOutput")?;
+            Ok(update_fields_from_output(out))
+        })
+    }
+}
+
+pub async fn peer_detail(peer_id: &str, force: bool) -> Result<Observed<SystemStatusReport>> {
+    read_or_refresh(
+        &DETAIL_CACHE,
+        peer_id,
+        force,
+        fetch_detail(peer_id),
+        "system.detail",
+    )
+    .await
+}
+
+pub async fn peer_update(peer_id: &str, force: bool) -> Result<Observed<PeerUpdateFields>> {
+    read_or_refresh(
+        &UPDATE_CACHE,
+        peer_id,
+        force,
+        fetch_update(peer_id),
+        "system.update",
+    )
+    .await
+}
+
+pub async fn revalidate(peer_id: &str) {
+    tokio::join!(
+        DETAIL_CACHE.revalidate(peer_id, fetch_detail(peer_id)),
+        UPDATE_CACHE.revalidate(peer_id, fetch_update(peer_id)),
+    );
 }
 
 async fn read_or_refresh<T, F, Fut>(
@@ -168,7 +238,7 @@ async fn read_or_refresh<T, F, Fut>(
     force: bool,
     fetch: F,
     what: &str,
-) -> Result<T>
+) -> Result<Observed<T>>
 where
     T: Clone + Send + Sync + 'static,
     F: FnOnce() -> Fut + Send + 'static,
@@ -182,11 +252,7 @@ where
     if force && let Some(e) = cached.error {
         anyhow::bail!("{e}");
     }
-    let reason = cached.missing_reason(what);
-    cached
-        .value
-        .map(|v| v.as_ref().clone())
-        .ok_or_else(|| anyhow::anyhow!(reason))
+    Observed::from_cached(cached, what)
 }
 
 /// Distill `SystemUpdateOutput` into the cached slice. `current_version` is
@@ -218,6 +284,7 @@ fn update_fields_from_output(out: crate::commands::SystemUpdateOutput) -> PeerUp
 pub fn remove(peer_id: &str) {
     DETAIL_CACHE.remove(peer_id);
     UPDATE_CACHE.remove(peer_id);
+    crate::system::forget_remote_answers(peer_id);
     if let Ok(mut g) = PING_CACHE.write() {
         g.remove(peer_id);
     }
@@ -228,6 +295,7 @@ pub fn remove(peer_id: &str) {
 pub fn retain_only(active_peer_ids: &std::collections::HashSet<String>) {
     DETAIL_CACHE.retain(|k| active_peer_ids.contains(k));
     UPDATE_CACHE.retain(|k| active_peer_ids.contains(k));
+    crate::system::retain_remote_answers(active_peer_ids);
     if let Ok(mut g) = PING_CACHE.write() {
         g.retain(|k, _| active_peer_ids.contains(k));
     }
@@ -298,5 +366,97 @@ mod tests {
         assert!(is_fresh(base, base + Duration::from_secs(29), ttl));
         assert!(!is_fresh(base, base + Duration::from_secs(30), ttl));
         assert!(!is_fresh(base, base + Duration::from_secs(31), ttl));
+    }
+
+    #[test]
+    fn the_update_probe_asks_each_peer_only_about_itself() {
+        let args = self_update_probe_args();
+        assert_eq!(args.get("self_only"), Some(&serde_json::Value::Bool(true)));
+        let decoded: crate::commands::SystemUpdateArgs =
+            serde_json::from_value(args).expect("decodes as SystemUpdateArgs");
+        assert!(decoded.self_only);
+    }
+
+    fn observed(age_secs: u64, error: Option<&str>) -> Observed<()> {
+        Observed {
+            value: (),
+            age: Duration::from_secs(age_secs),
+            last_refresh_error: error.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_peer_is_reachable_only_on_fresh_successful_evidence() {
+        assert_eq!(observed(5, None).reachable_within(DETAIL_TTL), Some(true));
+        assert_eq!(observed(500, None).reachable_within(DETAIL_TTL), None);
+        assert_eq!(
+            observed(5, Some("refused")).reachable_within(DETAIL_TTL),
+            Some(false)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_value_with_a_failed_refresh_reports_the_failure_and_its_age() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
+        CACHE.refresh("p", || async { Ok(1) }).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        let got = read_or_refresh(
+            &CACHE,
+            "p",
+            false,
+            || async { Err(anyhow::anyhow!("connection refused")) },
+            "probe",
+        )
+        .await
+        .expect("last good value still served");
+        assert_eq!(got.value, 1);
+        tokio::task::yield_now().await;
+        let got = read_or_refresh(&CACHE, "p", false, || async { Ok(2) }, "probe")
+            .await
+            .unwrap();
+        assert_eq!(got.value, 1);
+        assert_eq!(got.age, Duration::from_secs(20));
+        assert_eq!(
+            got.last_refresh_error.as_deref(),
+            Some("connection refused")
+        );
+        assert_eq!(got.reachable_within(Duration::from_secs(10)), Some(false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forced_refresh_returns_the_new_value_or_its_error() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(10)));
+        CACHE.refresh("p", || async { Ok(1) }).await;
+        let forced = read_or_refresh(&CACHE, "p", true, || async { Ok(2) }, "probe")
+            .await
+            .unwrap();
+        assert_eq!(forced.value, 2);
+        assert_eq!(forced.age, Duration::ZERO);
+        let failed = read_or_refresh(
+            &CACHE,
+            "p",
+            true,
+            || async { Err(anyhow::anyhow!("gone")) },
+            "probe",
+        )
+        .await;
+        assert_eq!(failed.err().map(|e| e.to_string()).as_deref(), Some("gone"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cold_peer_whose_first_refresh_failed_is_an_error_not_a_value() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        let got = read_or_refresh(
+            &CACHE,
+            "p",
+            false,
+            || async { Err(anyhow::anyhow!("no route")) },
+            "probe",
+        )
+        .await;
+        assert_eq!(
+            got.err().map(|e| e.to_string()).as_deref(),
+            Some("no route")
+        );
     }
 }

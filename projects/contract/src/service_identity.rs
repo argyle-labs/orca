@@ -123,21 +123,21 @@ pub fn deregister_backend(name: &str) -> bool {
 /// Fan `list_registrations()` out across every registered provider and
 /// concatenate. A provider that errors is logged and skipped — one broken
 /// plugin must not blank out the whole set.
-pub async fn collect_registrations() -> Vec<ServiceRegistration> {
+pub async fn collect_registrations() -> anyhow::Result<Vec<ServiceRegistration>> {
     #[cfg(feature = "in-process")]
     {
-        REGISTRATIONS
+        Ok(REGISTRATIONS
             .read("all", crate::swr::COLD_FILL, || async {
                 Ok(collect_registrations_live().await)
             })
             .await
-            .value
-            .map(|v| v.as_ref().clone())
-            .unwrap_or_default()
+            .into_value("service registrations")?
+            .as_ref()
+            .clone())
     }
     #[cfg(not(feature = "in-process"))]
     {
-        collect_registrations_live().await
+        Ok(collect_registrations_live().await)
     }
 }
 

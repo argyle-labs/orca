@@ -181,9 +181,13 @@ async fn backup_providers() -> ProvidersOutput {
             Ok(backup_providers_live().await.providers)
         })
         .await;
+    let not_ready = cached
+        .value
+        .is_none()
+        .then(|| cached.missing_reason("backup providers"));
     ProvidersOutput {
         providers: cached.value.map(|v| v.as_ref().clone()).unwrap_or_default(),
-        system_errors: cached.error.into_iter().collect(),
+        system_errors: cached.error.or(not_ready).into_iter().collect(),
     }
 }
 
@@ -284,7 +288,7 @@ pub struct TargetInfo {
     pub system: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetsOutput {
     #[schemars(
@@ -306,7 +310,23 @@ pub struct TargetsOutput {
     pub system_errors: Vec<String>,
 }
 
+static LOCAL_TARGETS: std::sync::LazyLock<contract::swr::Swr<TargetsOutput>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
+
 async fn backup_targets(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
+    let key = contract::swr::caller_scoped_key("", ctx, "targets");
+    let ctx = ctx.for_shared_fetch();
+    Ok(LOCAL_TARGETS
+        .read(&key, contract::swr::COLD_FILL, move || async move {
+            backup_targets_live(&ctx).await
+        })
+        .await
+        .into_value("backup targets")?
+        .as_ref()
+        .clone())
+}
+
+async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
     let placement = target::placement();
     let mut registered = Vec::new();
     for t in target::targets() {
@@ -2924,7 +2944,7 @@ mod tests {
             locations: vec![location("nas")],
             fail_available: false,
         }));
-        let out = backup_targets(&ctx()).await.unwrap();
+        let out = backup_targets_live(&ctx()).await.unwrap();
         let ti = out
             .registered
             .iter()
@@ -2947,7 +2967,7 @@ mod tests {
             locations: vec![location("x")],
             fail_available: true,
         }));
-        let out = backup_targets(&ctx()).await.unwrap();
+        let out = backup_targets_live(&ctx()).await.unwrap();
         let ti = out
             .registered
             .iter()

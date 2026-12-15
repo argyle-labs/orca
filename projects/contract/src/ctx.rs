@@ -154,6 +154,30 @@ impl ToolCtx {
         self.correlation_id.as_deref()
     }
 
+    #[must_use]
+    pub fn cache_scope(&self) -> String {
+        let principal = self.relay_caller().map_or_else(
+            || "anonymous".to_string(),
+            |c| format!("{}:{}:{}", c.user_id, c.role, c.can_mutate),
+        );
+        format!(
+            "{principal}|relayed={}|verified={}|no_role={}",
+            self.relayed(),
+            self.verified_caller.is_some(),
+            self.has_no_role()
+        )
+    }
+
+    #[must_use]
+    pub fn for_shared_fetch(&self) -> Self {
+        let mut shared = self.clone();
+        shared.correlation_id = None;
+        shared.dry_run = false;
+        shared.peer_target = None;
+        shared.call_budget = None;
+        shared
+    }
+
     pub fn set_unbound(&mut self, unbound: bool) {
         self.unbound = unbound;
     }
@@ -275,6 +299,31 @@ mod tests {
             role: "admin".into(),
             can_mutate: false,
         }
+    }
+
+    #[test]
+    fn callers_with_different_roles_get_different_cache_scopes() {
+        let admin = ToolCtx::new(cfg()).with_auth(id("ann"));
+        let mut viewer_identity = id("ann");
+        viewer_identity.role = "viewer".into();
+        let viewer = ToolCtx::new(cfg()).with_auth(viewer_identity);
+        let other_admin = ToolCtx::new(cfg()).with_auth(id("bob"));
+        assert_ne!(admin.cache_scope(), viewer.cache_scope());
+        assert_ne!(admin.cache_scope(), other_admin.cache_scope());
+        assert_ne!(admin.cache_scope(), ToolCtx::new(cfg()).cache_scope());
+        assert_eq!(admin.cache_scope(), admin.clone().cache_scope());
+    }
+
+    #[test]
+    fn a_shared_fetch_carries_no_per_request_state() {
+        let mut ctx = ToolCtx::new(cfg()).with_auth(id("ann")).with_peer("p");
+        ctx.set_correlation_id(Some("cid-1".into()));
+        ctx.set_dry_run(true);
+        let shared = ctx.for_shared_fetch();
+        assert_eq!(shared.correlation_id(), None);
+        assert!(!shared.dry_run());
+        assert_eq!(shared.peer(), None);
+        assert_eq!(shared.cache_scope(), ctx.cache_scope());
     }
 
     #[test]

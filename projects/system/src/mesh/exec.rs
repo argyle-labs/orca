@@ -1331,12 +1331,7 @@ async fn refresh_liveness_once() -> Result<()> {
             // network.topology_view) hit cache instead of dialing on the read
             // path. Only for reachable peers; best-effort, route-aware by peer_id.
             if reachable {
-                let warm = async {
-                    let (_detail, _update) = tokio::join!(
-                        crate::mesh::peer_info::peer_detail(&peer_id, false),
-                        crate::mesh::peer_info::peer_update(&peer_id, false),
-                    );
-                };
+                let warm = crate::mesh::peer_info::revalidate(&peer_id);
                 // Best-effort: a warm that times out leaves the last-good cache
                 // entry in place for the next pass.
                 if tokio::time::timeout(WARM_TIMEOUT, warm).await.is_err() {
@@ -1451,7 +1446,10 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
         crate::mesh::peer_info::peer_update(&peer_id, false),
     );
     match detail {
-        Ok(rep) => {
+        Ok(observed) => {
+            p.reachable = observed.reachable_within(crate::mesh::peer_info::DETAIL_TTL);
+            p.probe_error = observed.last_refresh_error;
+            let rep = observed.value;
             p.version = Some(rep.version);
             p.target = Some(rep.target);
             p.frontend = Some(rep.frontend);
@@ -1459,17 +1457,14 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
             p.channel = rep.channel;
             p.pinned_to = rep.pinned_to;
             p.system = Some(rep.topology);
-            // A successful live fetch IS the reachability signal; the snapshot is
-            // fresh (age 0) because we just fetched it.
-            p.reachable = Some(true);
-            p.latency_ms = Some(0);
+            p.latency_ms = None;
         }
         Err(e) => {
             p.reachable = Some(false);
             p.probe_error = Some(format!("{e:#}"));
         }
     }
-    if let Ok(u) = update {
+    if let Ok(u) = update.map(|observed| observed.value) {
         if u.version.is_some() {
             p.version.clone_from(&u.version);
         }

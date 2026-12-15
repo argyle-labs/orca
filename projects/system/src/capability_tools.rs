@@ -45,7 +45,7 @@ impl From<HostCapability> for CapabilityRow {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Read shape for `system.detail{view=capabilities}`: every provider this host has ever probed or had set by an operator. Empty before the first daemon startup probe runs."

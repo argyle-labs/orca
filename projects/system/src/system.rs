@@ -97,11 +97,11 @@ pub struct TopologyFacts {
         description = "This host's interface MACs — the join key inference matches against other peers' claims."
     )]
     pub macs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Things this host claims to run (VMs/containers/LXCs). Each claim's `macs` is matched against peers' `macs` to build the topology tree."
+        description = "Things this host claims to run (VMs/containers/LXCs). Each claim's `macs` is matched against peers' `macs` to build the topology tree. Absent when the answering verb does not report claims (`system.list`); an empty list means the host reported none."
     )]
-    pub claims: Vec<contract::TopologyClaim>,
+    pub claims: Option<Vec<contract::TopologyClaim>>,
 }
 
 impl From<&SystemInfoReport> for TopologyFacts {
@@ -123,7 +123,7 @@ impl From<&SystemInfoReport> for TopologyFacts {
                 .filter_map(|i| i.mac.clone())
                 .filter(|m| !m.is_empty())
                 .collect(),
-            claims: r.claims.clone(),
+            claims: Some(r.claims.clone()),
         }
     }
 }
@@ -273,7 +273,7 @@ pub struct DiskHealth {
     pub used_pct: u8,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(untagged)]
 #[schemars(
     description = "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call)."
@@ -284,8 +284,20 @@ pub enum SystemDetailOutput {
     Retention(RetentionListOutput),
 }
 
-static REMOTE_DETAIL: std::sync::LazyLock<contract::swr::Swr<String>> =
+static REMOTE_DETAIL: std::sync::LazyLock<contract::swr::Swr<SystemDetailOutput>> =
     std::sync::LazyLock::new(|| contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL));
+
+const REMOTE_COLD_FILL: std::time::Duration = contract::fanout::SYSTEM_DEADLINE;
+
+pub(crate) fn forget_remote_answers(system_id: &str) {
+    REMOTE_DETAIL.retain_systems_where(|id| id != system_id);
+    REMOTE_HEALTH.retain_systems_where(|id| id != system_id);
+}
+
+pub(crate) fn retain_remote_answers(live_system_ids: &std::collections::HashSet<String>) {
+    REMOTE_DETAIL.retain_systems(live_system_ids);
+    REMOTE_HEALTH.retain_systems(live_system_ids);
+}
 
 static REMOTE_HEALTH: std::sync::LazyLock<contract::swr::Swr<SystemHealthResult>> =
     std::sync::LazyLock::new(|| contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL));
@@ -312,17 +324,16 @@ async fn system_detail(
                 view: args.view,
                 id: None,
             };
-            let key = format!("{id}|{:?}", args.view);
-            let (id, ctx) = (id.to_owned(), ctx.clone());
-            let cached = REMOTE_DETAIL
-                .read(&key, contract::swr::COLD_FILL, move || async move {
-                    let out = dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await?;
-                    Ok(serde_json::to_string(&out)?)
+            let key = contract::swr::caller_scoped_key(id, ctx, &format!("{:?}", args.view));
+            let (id, ctx) = (id.to_owned(), ctx.for_shared_fetch());
+            let mut out = REMOTE_DETAIL
+                .read(&key, REMOTE_COLD_FILL, move || async move {
+                    dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await
                 })
-                .await;
-            let reason = cached.missing_reason("system.detail");
-            let json = cached.value.ok_or_else(|| anyhow::anyhow!(reason))?;
-            let mut out: SystemDetailOutput = serde_json::from_str(&json)?;
+                .await
+                .into_value("system.detail")?
+                .as_ref()
+                .clone();
             if let SystemDetailOutput::Summary(report) = &mut out {
                 report.is_local = false;
             }
@@ -543,17 +554,15 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
     let args = SystemHealthArgs {
         id: Some(id.clone()),
     };
-    let (target, owned_ctx) = (id.clone(), ctx.clone());
-    let cached = REMOTE_HEALTH
-        .read(id, contract::swr::COLD_FILL, move || async move {
+    let key = contract::swr::caller_scoped_key(id, ctx, "");
+    let (target, owned_ctx) = (id.clone(), ctx.for_shared_fetch());
+    let answer = REMOTE_HEALTH
+        .read(&key, REMOTE_COLD_FILL, move || async move {
             dispatch::cli::exec_remote::<SystemHealth>(&target, args, &owned_ctx).await
         })
-        .await;
-    let reason = cached.missing_reason("system.health");
-    let answer = cached
-        .value
-        .map(|r| r.as_ref().clone())
-        .ok_or_else(|| anyhow::anyhow!(reason));
+        .await
+        .into_value("system.health")
+        .map(|r| r.as_ref().clone());
     match answer {
         Ok(SystemHealthResult::One(h)) => MeshHealthRow {
             host: host.to_string(),
@@ -1246,7 +1255,7 @@ mod tests {
         let facts = TopologyFacts::from(&r);
         assert_eq!(facts.hostname.as_deref(), Some("willow"));
         assert_eq!(facts.macs, vec!["aa:bb:cc:00:11:22".to_string()]);
-        assert!(facts.claims.is_empty());
+        assert!(facts.claims.is_some_and(|c| c.is_empty()));
     }
 
     #[test]

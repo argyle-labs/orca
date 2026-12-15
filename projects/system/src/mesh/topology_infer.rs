@@ -41,7 +41,7 @@ pub fn infer(peers: &mut [MeshPeerDto]) {
         let Some(sys) = &emitter.system else {
             continue;
         };
-        for claim in &sys.claims {
+        for claim in sys.claims.iter().flatten() {
             for mac in &claim.macs {
                 let key = mac.to_ascii_lowercase();
                 if let Some(child_id) = mac_owner.get(&key)
@@ -83,7 +83,7 @@ mod tests {
     fn peer(id: &str, mac: Option<&str>, claims: Vec<TopologyClaim>) -> MeshPeerDto {
         let sys = TopologyFacts {
             macs: mac.map(|m| m.to_string()).into_iter().collect(),
-            claims,
+            claims: Some(claims),
             ..Default::default()
         };
         MeshPeerDto {

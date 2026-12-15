@@ -1727,7 +1727,7 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> anyhow::Resul
     if args.instances {
         let mut out = collect_mesh_instances().await?;
         for facts in out.members.iter_mut().filter_map(|m| m.system.as_mut()) {
-            facts.claims.clear();
+            facts.claims = None;
         }
         return Ok(MeshListResult::Instances(Box::new(out)));
     }
@@ -1795,7 +1795,7 @@ pub async fn collect_mesh_snapshot(ctx: &contract::ToolCtx) -> anyhow::Result<Me
     let (members, candidates, stale, inbound_offers) = classify_snapshot(members, now_secs);
 
     let clusters = match ctx.service::<std::sync::Arc<dyn contract::ClusterRoster>>() {
-        Ok(svc) => svc.list_clusters().await.unwrap_or_default(),
+        Ok(svc) => svc.list_clusters().await?,
         Err(_) => Vec::new(),
     };
     let cluster_membership = match_clusters(&members, &clusters);

@@ -528,13 +528,20 @@ async fn gather_within(
         .into_iter()
         .map(|row| (String::new(), row))
         .collect();
-    let systems = owner::all_systems(ctx).await;
+    let remotes: Vec<(String, String)> = owner::all_systems(ctx)
+        .await
+        .into_iter()
+        .filter(|(id, _)| !id.is_empty())
+        .collect();
+    cache.retain_systems(&remotes.iter().map(|(id, _)| id.clone()).collect());
     let permits = Arc::new(tokio::sync::Semaphore::new(FAN_OUT_CONCURRENCY));
     let mut set = tokio::task::JoinSet::new();
-    for (id, name) in systems.into_iter().filter(|(id, _)| !id.is_empty()) {
-        let ctx = ctx.clone();
+    for (id, name) in remotes {
+        let key = contract::swr::caller_scoped_key(&id, ctx, "");
+        let system = id.clone();
+        let display_name = name.clone();
+        let ctx = ctx.for_shared_fetch();
         let permits = permits.clone();
-        let key = id.clone();
         let fetch = move || async move {
             let _permit = permits.acquire_owned().await?;
             let answer = async {
@@ -554,14 +561,12 @@ async fn gather_within(
                 .map_err(|e| anyhow::anyhow!(owner::system_error(&name, &e)))
         };
         set.spawn(async move {
-            let cached = cache.read(&key, contract::swr::COLD_FILL, fetch).await;
-            match (cached.value, cached.error) {
-                (Some(answer), _) => Ok((key, answer)),
-                (None, Some(why)) => Err(why),
-                (None, None) => Err(format!(
-                    "{key}: not cached yet; a background refresh is in flight"
-                )),
-            }
+            cache
+                .read(&key, contract::swr::COLD_FILL, fetch)
+                .await
+                .into_value(&display_name)
+                .map(|answer| (system, answer))
+                .map_err(|e| format!("{e:#}"))
         });
     }
     let mut system_errors = Vec::new();
@@ -1229,6 +1234,77 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fleet.system_errors, vec!["alpha: timeout".to_string()]);
+    }
+
+    struct RoleGated;
+
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for RoleGated {
+        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
+            Ok(vec![contract::PeerRef {
+                id: "peer-role-gated".into(),
+                name: "alpha".into(),
+                is_local: false,
+            }])
+        }
+
+        #[allow(clippy::disallowed_types)]
+        async fn exec(
+            &self,
+            _peer: &str,
+            _tool: &str,
+            _args: serde_json::Value,
+            caller: Option<contract::CallerIdentity>,
+            _correlation_id: Option<String>,
+        ) -> anyhow::Result<serde_json::Value> {
+            if caller.is_none_or(|c| c.role != "admin") {
+                anyhow::bail!("forbidden");
+            }
+            let out = super::ContainersListOutput {
+                containers: vec![published(&[("0.0.0.0", 1)])],
+                ..Default::default()
+            };
+            Ok(serde_json::to_value(out)?)
+        }
+    }
+
+    fn ctx_as(role: &str) -> contract::ToolCtx {
+        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
+            contract::config::Config::load().unwrap(),
+        ))
+        .with_auth(contract::CallerIdentity {
+            user_id: format!("u-{role}"),
+            username: role.into(),
+            role: role.into(),
+            can_mutate: false,
+        });
+        ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(std::sync::Arc::new(
+            RoleGated,
+        ));
+        ctx
+    }
+
+    #[tokio::test]
+    async fn the_fleet_cache_never_serves_one_callers_rows_or_denial_to_another() {
+        static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
+            LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
+        let args = ContainersListArgs::default();
+        let deadline = std::time::Duration::from_secs(5);
+        let viewer = gather_within(&args, &ctx_as("viewer"), deadline, &CACHE)
+            .await
+            .unwrap();
+        let admin = gather_within(&args, &ctx_as("admin"), deadline, &CACHE)
+            .await
+            .unwrap();
+        let viewer_again = gather_within(&args, &ctx_as("viewer"), deadline, &CACHE)
+            .await
+            .unwrap();
+        assert!(admin.system_errors.is_empty(), "{:?}", admin.system_errors);
+        assert!(admin.row_systems.iter().any(|id| id == "peer-role-gated"));
+        for denied in [viewer, viewer_again] {
+            assert!(!denied.row_systems.iter().any(|id| id == "peer-role-gated"));
+            assert_eq!(denied.system_errors.len(), 1);
+        }
     }
 
     struct Paged {

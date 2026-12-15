@@ -185,9 +185,9 @@ impl ClusterRoster for AggregateClusterRoster {
             Ok(CLUSTERS
                 .read("all", crate::swr::COLD_FILL, list_clusters_live)
                 .await
-                .value
-                .map(|v| v.as_ref().clone())
-                .unwrap_or_default())
+                .into_value("cluster roster")?
+                .as_ref()
+                .clone())
         }
         #[cfg(not(feature = "in-process"))]
         {
