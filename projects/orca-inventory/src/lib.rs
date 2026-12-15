@@ -209,7 +209,9 @@ async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutpu
     augment_clusters_from_system(&instances, &mut cluster_by_peer);
     let summaries = build_cluster_summaries(&clusters);
 
-    let regs = contract::service_identity::collect_registrations().await?;
+    let regs = contract::service_identity::collect_registrations()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("service registrations: not cached yet"))?;
     let (roots, children_of, claim_children) = build_forest(&instances, &regs);
     let bucketed = bucket_roots(
         roots,

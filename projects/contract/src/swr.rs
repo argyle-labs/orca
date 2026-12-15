@@ -111,9 +111,9 @@ impl<T> Cached<T> {
             .unwrap_or_else(|| format!("{what}: not cached yet; a background refresh is in flight"))
     }
 
-    pub fn into_value(self, what: &str) -> anyhow::Result<Arc<T>> {
-        let reason = self.missing_reason(what);
-        self.value.ok_or_else(|| anyhow::anyhow!(reason))
+    #[must_use]
+    pub fn missing(&self, what: &str) -> anyhow::Error {
+        anyhow::anyhow!(self.missing_reason(what))
     }
 
     #[must_use]

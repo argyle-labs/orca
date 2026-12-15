@@ -32,15 +32,33 @@ use std::sync::Arc;
 /// empty roster, and callers must treat it as "answer locally" rather than
 /// "the fleet is empty".
 pub async fn systems(ctx: &ToolCtx) -> Vec<(String, String)> {
-    let Ok(svc) = ctx.service::<Arc<dyn crate::RemoteExec>>() else {
+    known_roster(ctx).await.unwrap_or_default()
+}
+
+pub async fn known_roster(ctx: &ToolCtx) -> Option<Vec<(String, String)>> {
+    let svc = ctx.service::<Arc<dyn crate::RemoteExec>>().ok()?;
+    let peers = svc.peers().await.ok()?;
+    Some(
+        peers
+            .into_iter()
+            .map(|p| (if p.is_local { String::new() } else { p.id }, p.name))
+            .collect(),
+    )
+}
+
+pub async fn remote_systems_pruning<T: Send + Sync + 'static>(
+    ctx: &ToolCtx,
+    cache: &crate::swr::Swr<T>,
+) -> Vec<(String, String)> {
+    let Some(roster) = known_roster(ctx).await else {
         return Vec::new();
     };
-    svc.peers()
-        .await
-        .unwrap_or_default()
+    let remotes: Vec<(String, String)> = roster
         .into_iter()
-        .map(|p| (if p.is_local { String::new() } else { p.id }, p.name))
-        .collect()
+        .filter(|(id, _)| !id.is_empty())
+        .collect();
+    cache.retain_systems(&remotes.iter().map(|(id, _)| id.clone()).collect());
+    remotes
 }
 
 /// Dispatch one tool to one system and decode its typed output.
@@ -167,13 +185,7 @@ where
 {
     let call = Arc::new(call);
     let mut set = tokio::task::JoinSet::new();
-    let remotes: Vec<(String, String)> = systems(ctx)
-        .await
-        .into_iter()
-        .filter(|(id, _)| !id.is_empty())
-        .collect();
-    cache.retain_systems(&remotes.iter().map(|(id, _)| id.clone()).collect());
-    for (id, name) in remotes {
+    for (id, name) in remote_systems_pruning(ctx, cache).await {
         let key = crate::swr::caller_scoped_key(&id, ctx, "");
         let ctx = ctx.for_shared_fetch();
         let call = Arc::clone(&call);
@@ -462,7 +474,7 @@ mod tests {
             fail: None,
         });
         let as_role = |role: &str| {
-            ctx_with(Arc::clone(&r)).with_auth(crate::CallerIdentity {
+            ctx_with(Arc::clone(&r)).with_auth(CallerIdentity {
                 user_id: format!("u-{role}"),
                 username: role.into(),
                 role: role.into(),
@@ -480,7 +492,7 @@ mod tests {
         let admin = gather_cached(&as_role("admin"), &CACHE, vec![], rows_seen_by_role).await;
         let viewer_again =
             gather_cached(&as_role("viewer"), &CACHE, vec![], rows_seen_by_role).await;
-        assert_eq!(admin.rows, vec!["secret-for-admin".to_string()]);
+        assert_eq!(admin.rows, vec!["secret-for-admin".to_owned()]);
         assert!(admin.system_errors.is_empty(), "{:?}", admin.system_errors);
         for denied in [viewer, viewer_again] {
             assert!(denied.rows.is_empty());
@@ -508,7 +520,7 @@ mod tests {
             )])
         })
         .await;
-        assert_eq!(out.rows, vec!["None/false".to_string()]);
+        assert_eq!(out.rows, vec!["None/false".to_owned()]);
     }
 
     #[tokio::test(start_paused = true)]

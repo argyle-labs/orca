@@ -316,14 +316,16 @@ static LOCAL_TARGETS: std::sync::LazyLock<contract::swr::Swr<TargetsOutput>> =
 async fn backup_targets(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
     let key = contract::swr::caller_scoped_key("", ctx, "targets");
     let ctx = ctx.for_shared_fetch();
-    Ok(LOCAL_TARGETS
+    let cached = LOCAL_TARGETS
         .read(&key, contract::swr::COLD_FILL, move || async move {
             backup_targets_live(&ctx).await
         })
-        .await
-        .into_value("backup targets")?
-        .as_ref()
-        .clone())
+        .await;
+    let targets = cached
+        .value
+        .as_deref()
+        .ok_or_else(|| cached.missing("backup targets"))?;
+    Ok(targets.clone())
 }
 
 async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {

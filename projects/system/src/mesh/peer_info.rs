@@ -151,13 +151,17 @@ impl<T> Observed<T> {
         }
     }
 
-    fn from_cached(cached: contract::swr::Cached<T>, what: &str) -> Result<Self>
+    fn from_cached(cached: &contract::swr::Cached<T>, what: &str) -> Result<Self>
     where
         T: Clone,
     {
         let age = cached.age.unwrap_or(Duration::MAX);
         let last_refresh_error = cached.error.clone();
-        let value = cached.into_value(what)?.as_ref().clone();
+        let value = cached
+            .value
+            .as_deref()
+            .ok_or_else(|| cached.missing(what))?
+            .clone();
         Ok(Self {
             value,
             age,
@@ -183,10 +187,7 @@ fn fetch_detail(
     }
 }
 
-#[allow(clippy::disallowed_types)]
-fn self_update_probe_args() -> serde_json::Value {
-    serde_json::json!({ "self_only": true })
-}
+const SELF_UPDATE_PROBE_ARGS: &str = r#"{ "self_only": true }"#;
 
 fn fetch_update(
     peer_id: &str,
@@ -196,8 +197,12 @@ fn fetch_update(
     let owned = peer_id.to_owned();
     move || {
         Box::pin(async move {
-            let res =
-                crate::mesh::exec_peer(&owned, "system.update", self_update_probe_args()).await?;
+            let res = crate::mesh::exec_peer(
+                &owned,
+                "system.update",
+                serde_json::from_str(SELF_UPDATE_PROBE_ARGS)?,
+            )
+            .await?;
             let out: crate::commands::SystemUpdateOutput =
                 serde_json::from_value(res.result).context("decode SystemUpdateOutput")?;
             Ok(update_fields_from_output(out))
@@ -205,7 +210,10 @@ fn fetch_update(
     }
 }
 
-pub async fn peer_detail(peer_id: &str, force: bool) -> Result<Observed<SystemStatusReport>> {
+pub(crate) async fn peer_detail(
+    peer_id: &str,
+    force: bool,
+) -> Result<Observed<SystemStatusReport>> {
     read_or_refresh(
         &DETAIL_CACHE,
         peer_id,
@@ -216,7 +224,7 @@ pub async fn peer_detail(peer_id: &str, force: bool) -> Result<Observed<SystemSt
     .await
 }
 
-pub async fn peer_update(peer_id: &str, force: bool) -> Result<Observed<PeerUpdateFields>> {
+pub(crate) async fn peer_update(peer_id: &str, force: bool) -> Result<Observed<PeerUpdateFields>> {
     read_or_refresh(
         &UPDATE_CACHE,
         peer_id,
@@ -254,7 +262,7 @@ where
     if force && let Some(e) = cached.error {
         anyhow::bail!("{e}");
     }
-    Observed::from_cached(cached, what)
+    Observed::from_cached(&cached, what)
 }
 
 /// Distill `SystemUpdateOutput` into the cached slice. `current_version` is
@@ -372,10 +380,8 @@ mod tests {
 
     #[test]
     fn the_update_probe_asks_each_peer_only_about_itself() {
-        let args = self_update_probe_args();
-        assert_eq!(args.get("self_only"), Some(&serde_json::Value::Bool(true)));
         let decoded: crate::commands::SystemUpdateArgs =
-            serde_json::from_value(args).expect("decodes as SystemUpdateArgs");
+            serde_json::from_str(SELF_UPDATE_PROBE_ARGS).expect("decodes as SystemUpdateArgs");
         assert!(decoded.self_only);
     }
 

@@ -157,7 +157,7 @@ impl ToolCtx {
     #[must_use]
     pub fn cache_scope(&self) -> String {
         let principal = self.relay_caller().map_or_else(
-            || "anonymous".to_string(),
+            || "anonymous".to_owned(),
             |c| format!("{}:{}:{}", c.user_id, c.role, c.can_mutate),
         );
         format!(
@@ -311,7 +311,8 @@ mod tests {
         assert_ne!(admin.cache_scope(), viewer.cache_scope());
         assert_ne!(admin.cache_scope(), other_admin.cache_scope());
         assert_ne!(admin.cache_scope(), ToolCtx::new(cfg()).cache_scope());
-        assert_eq!(admin.cache_scope(), admin.clone().cache_scope());
+        let same_admin = ToolCtx::new(cfg()).with_auth(id("ann"));
+        assert_eq!(admin.cache_scope(), same_admin.cache_scope());
     }
 
     #[test]

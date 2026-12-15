@@ -273,7 +273,7 @@ pub struct DiskHealth {
     pub used_pct: u8,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(untagged)]
 #[schemars(
     description = "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call)."
@@ -326,13 +326,15 @@ async fn system_detail(
             };
             let key = contract::swr::caller_scoped_key(id, ctx, &format!("{:?}", args.view));
             let (id, ctx) = (id.to_owned(), ctx.for_shared_fetch());
-            let mut out = REMOTE_DETAIL
+            let cached = REMOTE_DETAIL
                 .read(&key, REMOTE_COLD_FILL, move || async move {
                     dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await
                 })
-                .await
-                .into_value("system.detail")?
-                .as_ref()
+                .await;
+            let mut out = cached
+                .value
+                .as_deref()
+                .ok_or_else(|| cached.missing("system.detail"))?
                 .clone();
             if let SystemDetailOutput::Summary(report) = &mut out {
                 report.is_local = false;
@@ -556,13 +558,16 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
     };
     let key = contract::swr::caller_scoped_key(id, ctx, "");
     let (target, owned_ctx) = (id.clone(), ctx.for_shared_fetch());
-    let answer = REMOTE_HEALTH
+    let cached = REMOTE_HEALTH
         .read(&key, REMOTE_COLD_FILL, move || async move {
             dispatch::cli::exec_remote::<SystemHealth>(&target, args, &owned_ctx).await
         })
-        .await
-        .into_value("system.health")
-        .map(|r| r.as_ref().clone());
+        .await;
+    let answer = cached
+        .value
+        .as_deref()
+        .cloned()
+        .ok_or_else(|| cached.missing("system.health"));
     match answer {
         Ok(SystemHealthResult::One(h)) => MeshHealthRow {
             host: host.to_string(),

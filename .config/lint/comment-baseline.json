@@ -55,7 +55,7 @@
   "projects/containers/src/breaker.rs": 350,
   "projects/containers/src/ffi.rs": 39,
   "projects/containers/src/lib.rs": 223,
-  "projects/containers/src/owner.rs": 127,
+  "projects/containers/src/owner.rs": 122,
   "projects/containers/src/reconciler.rs": 523,
   "projects/containers/src/wedge.rs": 209,
   "projects/contract/Cargo.toml": 26,

@@ -528,15 +528,9 @@ async fn gather_within(
         .into_iter()
         .map(|row| (String::new(), row))
         .collect();
-    let remotes: Vec<(String, String)> = owner::all_systems(ctx)
-        .await
-        .into_iter()
-        .filter(|(id, _)| !id.is_empty())
-        .collect();
-    cache.retain_systems(&remotes.iter().map(|(id, _)| id.clone()).collect());
     let permits = Arc::new(tokio::sync::Semaphore::new(FAN_OUT_CONCURRENCY));
     let mut set = tokio::task::JoinSet::new();
-    for (id, name) in remotes {
+    for (id, name) in contract::fanout::remote_systems_pruning(ctx, cache).await {
         let key = contract::swr::caller_scoped_key(&id, ctx, "");
         let system = id.clone();
         let display_name = name.clone();
@@ -561,12 +555,12 @@ async fn gather_within(
                 .map_err(|e| anyhow::anyhow!(owner::system_error(&name, &e)))
         };
         set.spawn(async move {
-            cache
-                .read(&key, contract::swr::COLD_FILL, fetch)
-                .await
-                .into_value(&display_name)
+            let cached = cache.read(&key, contract::swr::COLD_FILL, fetch).await;
+            cached
+                .value
+                .clone()
                 .map(|answer| (system, answer))
-                .map_err(|e| format!("{e:#}"))
+                .ok_or_else(|| cached.missing_reason(&display_name))
         });
     }
     let mut system_errors = Vec::new();
@@ -1236,51 +1230,20 @@ mod tests {
         assert_eq!(fleet.system_errors, vec!["alpha: timeout".to_string()]);
     }
 
-    struct RoleGated;
-
-    #[async_trait::async_trait]
-    impl contract::RemoteExec for RoleGated {
-        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
-            Ok(vec![contract::PeerRef {
-                id: "peer-role-gated".into(),
-                name: "alpha".into(),
-                is_local: false,
-            }])
-        }
-
-        #[allow(clippy::disallowed_types)]
-        async fn exec(
-            &self,
-            _peer: &str,
-            _tool: &str,
-            _args: serde_json::Value,
-            caller: Option<contract::CallerIdentity>,
-            _correlation_id: Option<String>,
-        ) -> anyhow::Result<serde_json::Value> {
-            if caller.is_none_or(|c| c.role != "admin") {
-                anyhow::bail!("forbidden");
-            }
-            let out = super::ContainersListOutput {
-                containers: vec![published(&[("0.0.0.0", 1)])],
-                ..Default::default()
-            };
-            Ok(serde_json::to_value(out)?)
-        }
-    }
-
     fn ctx_as(role: &str) -> contract::ToolCtx {
-        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ))
-        .with_auth(contract::CallerIdentity {
-            user_id: format!("u-{role}"),
-            username: role.into(),
-            role: role.into(),
-            can_mutate: false,
+        let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()))
+            .with_auth(contract::CallerIdentity {
+                user_id: format!("u-{role}"),
+                username: role.into(),
+                role: role.into(),
+                can_mutate: false,
+            });
+        let admin_only = Arc::new(Paged {
+            endless: false,
+            admin_only: true,
+            calls: Default::default(),
         });
-        ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(std::sync::Arc::new(
-            RoleGated,
-        ));
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(admin_only);
         ctx
     }
 
@@ -1300,15 +1263,16 @@ mod tests {
             .await
             .unwrap();
         assert!(admin.system_errors.is_empty(), "{:?}", admin.system_errors);
-        assert!(admin.row_systems.iter().any(|id| id == "peer-role-gated"));
+        assert!(admin.row_systems.iter().any(|id| id == "peer-a"));
         for denied in [viewer, viewer_again] {
-            assert!(!denied.row_systems.iter().any(|id| id == "peer-role-gated"));
+            assert!(!denied.row_systems.iter().any(|id| id == "peer-a"));
             assert_eq!(denied.system_errors.len(), 1);
         }
     }
 
     struct Paged {
         endless: bool,
+        admin_only: bool,
         calls: std::sync::atomic::AtomicUsize,
     }
 
@@ -1333,9 +1297,12 @@ mod tests {
             _peer: &str,
             _tool: &str,
             args: serde_json::Value,
-            _caller: Option<contract::CallerIdentity>,
+            caller: Option<contract::CallerIdentity>,
             _correlation_id: Option<String>,
         ) -> anyhow::Result<serde_json::Value> {
+            if self.admin_only && caller.is_none_or(|c| c.role != "admin") {
+                anyhow::bail!("forbidden");
+            }
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let first = args["cursor"].is_null();
             let out = super::ContainersListOutput {
@@ -1350,6 +1317,7 @@ mod tests {
     fn paged_ctx(endless: bool) -> (std::sync::Arc<Paged>, contract::ToolCtx) {
         let remote = std::sync::Arc::new(Paged {
             endless,
+            admin_only: false,
             calls: Default::default(),
         });
         let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
@@ -1360,6 +1328,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(fleet_cache)]
     async fn the_publish_audit_reads_every_page_of_every_system() {
         let (remote, ctx) = paged_ctx(false);
         let out = super::container_publish_audit(Default::default(), &ctx)
@@ -1372,6 +1341,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(fleet_cache)]
     async fn a_system_that_never_stops_paging_is_marked_truncated() {
         let (remote, ctx) = paged_ctx(true);
         let out = super::container_publish_audit(Default::default(), &ctx)
@@ -1430,6 +1400,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[serial_test::serial(fleet_cache)]
     async fn the_fan_out_is_bounded_and_findings_are_paged() {
         let remote = std::sync::Arc::new(Crowd {
             in_flight: Default::default(),
