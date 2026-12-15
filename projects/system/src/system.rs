@@ -58,7 +58,7 @@ pub struct StorageReport {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[schemars(
     description = "Lean topology facts surfaced on the roster's `system.detail` and carried through the mesh roster (`MeshPeerDto`/`MeshInstance`) so parent-inference, cluster grouping, and host-card rendering work without fetching the fat `SystemInfoReport`. Every field here is one the roster/topology consumers actually read — the heavy host facts (hardware, processes, interfaces, history, charts) live on `system.info.detail` and are never dialed on a read path. Projected from a collected `SystemInfoReport` via `From`."
 )]

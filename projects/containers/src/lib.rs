@@ -1241,7 +1241,7 @@ mod tests {
         let admin_only = Arc::new(Paged {
             endless: false,
             admin_only: true,
-            calls: Default::default(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
         });
         ctx.register_service::<Arc<dyn contract::RemoteExec>>(admin_only);
         ctx

@@ -26928,9 +26928,6 @@
         "projects/system/src/mesh/peer_info.rs#777a8ff5e841319c": 1,
         "projects/system/src/mesh/route_health.rs#777a8ff5e841319c": 1
       },
-      "clippy::large_futures": {
-        "projects/system/src/mesh/exec.rs#456ce598e52197ee": 1
-      },
       "clippy::literal_string_with_formatting_args": {
         "projects/system/src/hook.rs#c6cb7a883e87b007": 1
       },
@@ -27229,8 +27226,6 @@
         "projects/system/src/mesh/mod.rs#faed2cd9bda8822c": 1,
         "projects/system/src/mesh/mod.rs#fdf77f7880f433ce": 1,
         "projects/system/src/mesh/mod.rs#ff4ad77b96e5a431": 1,
-        "projects/system/src/mesh/peer_info.rs#177a4c73f66cf969": 1,
-        "projects/system/src/mesh/peer_info.rs#d5dc7e3edcb7dfb6": 1,
         "projects/system/src/mesh/power_state.rs#0ba006f63f0d5449": 1,
         "projects/system/src/mesh/power_state.rs#205bf7a6c4ed5a76": 1,
         "projects/system/src/mesh/power_state.rs#44b8cab59d145710": 1,
@@ -29757,8 +29752,6 @@
         "projects/system/src/supervisor.rs#7e506db5c0e75228": 1,
         "projects/system/src/supervisor.rs#cd381012021e1b36": 1,
         "projects/system/src/system.rs#0480961eb2a20547": 1,
-        "projects/system/src/system.rs#0bc84a6b9fa880c9": 1,
-        "projects/system/src/system.rs#120615c89e71eb6f": 1,
         "projects/system/src/system.rs#52b43843de48deb5": 1,
         "projects/system/src/system.rs#9afba8a6545a1a5e": 1,
         "projects/system/src/system.rs#ea7da0c1842deb9b": 1,
