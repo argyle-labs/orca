@@ -464,7 +464,7 @@
   "projects/system/src/mesh/mdns.rs": 49,
   "projects/system/src/mesh/mesh_listener.rs": 119,
   "projects/system/src/mesh/mod.rs": 582,
-  "projects/system/src/mesh/peer_info.rs": 84,
+  "projects/system/src/mesh/peer_info.rs": 68,
   "projects/system/src/mesh/power_state.rs": 32,
   "projects/system/src/mesh/refusal.rs": 2,
   "projects/system/src/mesh/roster_sync.rs": 139,

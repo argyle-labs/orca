@@ -184,6 +184,21 @@ pub struct SystemStatusReport {
         description = "Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. Was `system.daemon.status`. The `mode` and `version` of the running daemon are sourced into the parent fields above."
     )]
     pub daemon: DaemonRuntimeStatus,
+    #[serde(default)]
+    #[schemars(
+        description = "True when the system answering is the one the caller is connected to; false when the report was fetched from another system over the mesh."
+    )]
+    pub is_local: bool,
+}
+
+impl std::fmt::Debug for SystemStatusReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystemStatusReport")
+            .field("machine_id", &self.machine_id)
+            .field("version", &self.version)
+            .field("is_local", &self.is_local)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive::orca_struct(args)]
@@ -269,6 +284,12 @@ pub enum SystemDetailOutput {
     Retention(RetentionListOutput),
 }
 
+static REMOTE_DETAIL: std::sync::LazyLock<contract::swr::Swr<String>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL));
+
+static REMOTE_HEALTH: std::sync::LazyLock<contract::swr::Swr<SystemHealthResult>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL));
+
 #[orca_tool(
     domain = "system",
     verb = "detail",
@@ -291,13 +312,27 @@ async fn system_detail(
                 view: args.view,
                 id: None,
             };
-            return dispatch::cli::exec_remote::<SystemDetail>(id, remote, ctx).await;
+            let key = format!("{id}|{:?}", args.view);
+            let (id, ctx) = (id.to_owned(), ctx.clone());
+            let cached = REMOTE_DETAIL
+                .read(&key, contract::swr::COLD_FILL, move || async move {
+                    let out = dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await?;
+                    Ok(serde_json::to_string(&out)?)
+                })
+                .await;
+            let reason = cached.missing_reason("system.detail");
+            let json = cached.value.ok_or_else(|| anyhow::anyhow!(reason))?;
+            let mut out: SystemDetailOutput = serde_json::from_str(&json)?;
+            if let SystemDetailOutput::Summary(report) = &mut out {
+                report.is_local = false;
+            }
+            return Ok(out);
         }
     }
     match args.view {
-        SystemDetailView::Summary => Ok(SystemDetailOutput::Summary(Box::new(
-            system_summary(ctx).await?,
-        ))),
+        SystemDetailView::Summary => {
+            Ok(SystemDetailOutput::Summary(Box::new(system_summary(ctx)?)))
+        }
         SystemDetailView::Capabilities => {
             Ok(SystemDetailOutput::Capabilities(CapabilityListOutput {
                 capabilities: crate::capability::list()?
@@ -323,7 +358,7 @@ pub struct SystemHealthArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "One system's row in a mesh-wide health report.")]
 pub struct MeshHealthRow {
@@ -345,7 +380,7 @@ pub struct MeshHealthRow {
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Health of every system in the mesh — what a bare `orca system health` answers."
@@ -354,7 +389,7 @@ pub struct MeshHealthReport {
     pub systems: Vec<MeshHealthRow>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(untagged)]
 #[schemars(
     description = "Untagged so ONE system's health still serializes as a bare [`HealthReport`], preserving every existing decoder of this verb.\n\n`Mesh` is ordered FIRST: its `systems` field is required, so a single-system payload can never decode as `Mesh`, whereas the reverse is not guaranteed."
@@ -508,7 +543,18 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
     let args = SystemHealthArgs {
         id: Some(id.clone()),
     };
-    match dispatch::cli::exec_remote::<SystemHealth>(id, args, ctx).await {
+    let (target, owned_ctx) = (id.clone(), ctx.clone());
+    let cached = REMOTE_HEALTH
+        .read(id, contract::swr::COLD_FILL, move || async move {
+            dispatch::cli::exec_remote::<SystemHealth>(&target, args, &owned_ctx).await
+        })
+        .await;
+    let reason = cached.missing_reason("system.health");
+    let answer = cached
+        .value
+        .map(|r| r.as_ref().clone())
+        .ok_or_else(|| anyhow::anyhow!(reason));
+    match answer {
         Ok(SystemHealthResult::One(h)) => MeshHealthRow {
             host: host.to_string(),
             id: id.to_string(),
@@ -577,7 +623,7 @@ fn probe_orca_disk(dir: &std::path::Path) -> Option<DiskHealth> {
 }
 
 /// The `view=summary` body — the lean install/state/config snapshot.
-async fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
+fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
     let report = install_status_report()?;
     let storage = collect_storage(&ctx.config.db_path);
 
@@ -652,6 +698,7 @@ async fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusR
         machine_id,
         channels,
         daemon,
+        is_local: true,
     })
 }
 

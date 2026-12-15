@@ -1725,9 +1725,11 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> anyhow::Resul
     // The former `system.list --snapshot` / `system.list --instances` verbs fold into `system.list`
     // as query flags — one roster verb, richer shapes on demand.
     if args.instances {
-        return Ok(MeshListResult::Instances(Box::new(
-            collect_mesh_instances().await?,
-        )));
+        let mut out = collect_mesh_instances().await?;
+        for facts in out.members.iter_mut().filter_map(|m| m.system.as_mut()) {
+            facts.claims.clear();
+        }
+        return Ok(MeshListResult::Instances(Box::new(out)));
     }
     if args.snapshot {
         return Ok(MeshListResult::Snapshot(Box::new(

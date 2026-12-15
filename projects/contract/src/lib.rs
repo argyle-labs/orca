@@ -192,6 +192,8 @@ mod ctx;
 #[cfg(feature = "in-process")]
 pub mod fanout;
 pub mod mesh_relay;
+#[cfg(feature = "in-process")]
+pub mod swr;
 pub use utils::invocation_scope;
 pub mod grants;
 pub mod identity_provision;

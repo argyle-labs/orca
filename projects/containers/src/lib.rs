@@ -499,13 +499,18 @@ async fn cached_addresses(ctx: &contract::ToolCtx, peer: Option<&str>) -> Vec<st
 /// Longest one system may take to answer every page of a fleet fan-out.
 const SYSTEM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
+type SystemAnswer = (owner::SystemContainers, Vec<std::net::IpAddr>);
+
+static FLEET: LazyLock<contract::swr::Swr<SystemAnswer>> =
+    LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
+
 /// This system's containers (filtered by `args.runtime` / `args.all`) merged
 /// with every other system's, each system read to its last page.
 async fn gather_every_system(
     args: &ContainersListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Fleet> {
-    gather_within(args, ctx, SYSTEM_DEADLINE).await
+    gather_within(args, ctx, SYSTEM_DEADLINE, &FLEET).await
 }
 
 /// [`gather_every_system`] with each system held to `deadline`; a system that
@@ -514,6 +519,7 @@ async fn gather_within(
     args: &ContainersListArgs,
     ctx: &contract::ToolCtx,
     deadline: std::time::Duration,
+    cache: &'static contract::swr::Swr<SystemAnswer>,
 ) -> anyhow::Result<Fleet> {
     let (runtimes, local_rows, adapter_errors) = collect_locally(args).await?;
     let mut host_addresses = std::collections::HashMap::new();
@@ -528,15 +534,13 @@ async fn gather_within(
     for (id, name) in systems.into_iter().filter(|(id, _)| !id.is_empty()) {
         let ctx = ctx.clone();
         let permits = permits.clone();
-        set.spawn(async move {
-            let _permit = permits
-                .acquire_owned()
-                .await
-                .map_err(|e| format!("{name}: {e}"))?;
+        let key = id.clone();
+        let fetch = move || async move {
+            let _permit = permits.acquire_owned().await?;
             let answer = async {
                 let got = owner::list_on(&id, &ctx).await?;
                 let addresses = cached_addresses(&ctx, Some(&id)).await;
-                Ok::<_, anyhow::Error>((id.clone(), got, addresses))
+                Ok::<_, anyhow::Error>((got, addresses))
             };
             tokio::time::timeout(deadline, answer)
                 .await
@@ -547,17 +551,28 @@ async fn gather_within(
                     )
                     .into())
                 })
-                .map_err(|e| owner::system_error(&name, &e))
+                .map_err(|e| anyhow::anyhow!(owner::system_error(&name, &e)))
+        };
+        set.spawn(async move {
+            let cached = cache.read(&key, contract::swr::COLD_FILL, fetch).await;
+            match (cached.value, cached.error) {
+                (Some(answer), _) => Ok((key, answer)),
+                (None, Some(why)) => Err(why),
+                (None, None) => Err(format!(
+                    "{key}: not cached yet; a background refresh is in flight"
+                )),
+            }
         });
     }
     let mut system_errors = Vec::new();
     let mut truncated = false;
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok(Ok((id, got, addresses))) => {
+            Ok(Ok((id, answer))) => {
+                let (got, addresses) = answer.as_ref();
                 truncated |= got.truncated;
-                tagged.extend(got.rows.into_iter().map(|row| (id.clone(), row)));
-                host_addresses.insert(id, addresses);
+                tagged.extend(got.rows.iter().cloned().map(|row| (id.clone(), row)));
+                host_addresses.insert(id, addresses.clone());
             }
             Ok(Err(why)) => system_errors.push(why),
             Err(e) => system_errors.push(format!("fan-out task failed: {e}")),
@@ -1201,13 +1216,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_system_that_misses_the_deadline_is_reported_as_a_timeout() {
+        static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
+            LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
         let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
             contract::config::Config::load().unwrap(),
         ));
         ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(std::sync::Arc::new(
             Silent,
         ));
-        let fleet = super::gather_within(&Default::default(), &ctx, std::time::Duration::ZERO)
+        let args = ContainersListArgs::default();
+        let fleet = gather_within(&args, &ctx, std::time::Duration::ZERO, &CACHE)
             .await
             .unwrap();
         assert_eq!(fleet.system_errors, vec!["alpha: timeout".to_string()]);
@@ -1222,7 +1240,12 @@ mod tests {
     impl contract::RemoteExec for Paged {
         async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
             Ok(vec![contract::PeerRef {
-                id: "peer-a".into(),
+                id: if self.endless {
+                    "peer-endless"
+                } else {
+                    "peer-a"
+                }
+                .into(),
                 name: "alpha".into(),
                 is_local: false,
             }])

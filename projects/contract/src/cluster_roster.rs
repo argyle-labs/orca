@@ -180,17 +180,37 @@ impl ClusterRoster for AggregateClusterRoster {
     }
 
     async fn list_clusters(&self) -> Result<Vec<ClusterEntry>> {
-        let mut out = Vec::new();
-        for backend in backends() {
-            match backend.list_clusters().await {
-                Ok(mut v) => out.append(&mut v),
-                Err(e) => tracing::warn!(
-                    provider = %backend.name(),
-                    error = %e,
-                    "cluster roster provider failed",
-                ),
-            }
+        #[cfg(feature = "in-process")]
+        {
+            Ok(CLUSTERS
+                .read("all", crate::swr::COLD_FILL, list_clusters_live)
+                .await
+                .value
+                .map(|v| v.as_ref().clone())
+                .unwrap_or_default())
         }
-        Ok(out)
+        #[cfg(not(feature = "in-process"))]
+        {
+            list_clusters_live().await
+        }
     }
+}
+
+#[cfg(feature = "in-process")]
+static CLUSTERS: LazyLock<crate::swr::Swr<Vec<ClusterEntry>>> =
+    LazyLock::new(|| crate::swr::Swr::new(std::time::Duration::from_secs(30)));
+
+async fn list_clusters_live() -> Result<Vec<ClusterEntry>> {
+    let mut out = Vec::new();
+    for backend in backends() {
+        match backend.list_clusters().await {
+            Ok(mut v) => out.append(&mut v),
+            Err(e) => tracing::warn!(
+                provider = %backend.name(),
+                error = %e,
+                "cluster roster provider failed",
+            ),
+        }
+    }
+    Ok(out)
 }

@@ -115,7 +115,7 @@ where
         let ctx = ctx.clone();
         let call = Arc::clone(&call);
         set.spawn(async move {
-            match call(id, ctx).await {
+            match within_deadline(call(id, ctx)).await {
                 Ok(rows) => Ok(rows),
                 // Named, because an error that does not say which system it is
                 // about cannot be acted on.
@@ -130,6 +130,68 @@ where
         match joined {
             Ok(Ok(mut got)) => rows.append(&mut got),
             Ok(Err(why)) => system_errors.push(why),
+            Err(e) => system_errors.push(format!("fan-out task failed: {e}")),
+        }
+    }
+    system_errors.sort();
+    Gathered {
+        rows,
+        system_errors,
+    }
+}
+
+pub const SYSTEM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn within_deadline<T>(fut: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    tokio::time::timeout(SYSTEM_DEADLINE, fut)
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::OrcaError::new(
+                crate::ErrorKind::Timeout,
+                format!("did not answer within {}s", SYSTEM_DEADLINE.as_secs()),
+            )
+            .into())
+        })
+}
+
+pub async fn gather_cached<T, F, Fut>(
+    ctx: &ToolCtx,
+    cache: &'static crate::swr::Swr<Vec<T>>,
+    local: Vec<T>,
+    call: F,
+) -> Gathered<T>
+where
+    T: Clone + Send + Sync + 'static,
+    F: Fn(String, ToolCtx) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = anyhow::Result<Vec<T>>> + Send + 'static,
+{
+    let call = Arc::new(call);
+    let mut set = tokio::task::JoinSet::new();
+    for (id, name) in systems(ctx)
+        .await
+        .into_iter()
+        .filter(|(id, _)| !id.is_empty())
+    {
+        let ctx = ctx.clone();
+        let call = Arc::clone(&call);
+        set.spawn(async move {
+            let key = id.clone();
+            let cached = cache
+                .read(&key, crate::swr::COLD_FILL, move || {
+                    within_deadline(call(id, ctx))
+                })
+                .await;
+            (name, cached)
+        });
+    }
+    let mut rows = local;
+    let mut system_errors = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((name, cached)) => match &cached.value {
+                Some(got) => rows.extend(got.iter().cloned()),
+                None => system_errors.push(format!("{name}: {}", cached.missing_reason("system"))),
+            },
             Err(e) => system_errors.push(format!("fan-out task failed: {e}")),
         }
     }
@@ -338,5 +400,57 @@ mod tests {
         };
         exec_at::<Probe>("peer-a", &(), &bare).await.unwrap();
         assert_eq!(rec.0.lock().unwrap().last(), Some(&None));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cached_fan_out_answers_without_waiting_on_a_slow_system() {
+        static CACHE: std::sync::LazyLock<crate::swr::Swr<Vec<&'static str>>> =
+            std::sync::LazyLock::new(|| crate::swr::Swr::new(std::time::Duration::ZERO));
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let r = Arc::new(Roster {
+            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
+            dialed: Mutex::new(Vec::new()),
+            fail: None,
+        });
+        let ctx = ctx_with(r);
+        let slow_after_first = |_: String, _: ToolCtx| async {
+            if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            Ok(vec!["remote"])
+        };
+        let first = gather_cached(&ctx, &CACHE, vec!["local"], slow_after_first).await;
+        assert!(first.rows.contains(&"remote"));
+        let started = std::time::Instant::now();
+        let second = gather_cached(&ctx, &CACHE, vec!["local"], slow_after_first).await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(50),
+            "a warm read must not wait on the system: {:?}",
+            started.elapsed()
+        );
+        assert!(second.rows.contains(&"remote"));
+        assert!(second.system_errors.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_system_that_never_answers_is_cut_off_at_the_deadline() {
+        let r = Arc::new(Roster {
+            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
+            dialed: Mutex::new(Vec::new()),
+            fail: None,
+        });
+        let ctx = ctx_with(r);
+        let out = gather(&ctx, vec![1], |_, _| async {
+            std::future::pending::<()>().await;
+            Ok(vec![2])
+        })
+        .await;
+        assert_eq!(out.rows, vec![1]);
+        assert_eq!(out.system_errors.len(), 1);
+        assert!(
+            out.system_errors[0].starts_with("willow:"),
+            "{:?}",
+            out.system_errors
+        );
     }
 }
