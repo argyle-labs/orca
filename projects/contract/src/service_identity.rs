@@ -127,12 +127,11 @@ pub async fn collect_registrations() -> Option<Vec<ServiceRegistration>> {
     #[cfg(feature = "in-process")]
     {
         REGISTRATIONS
-            .read("all", crate::swr::COLD_FILL, || async {
-                Ok(collect_registrations_live().await)
-            })
+            .read("all", || async { Ok(collect_registrations_live().await) })
             .await
             .value
-            .map(|v| v.as_ref().clone())
+            .as_deref()
+            .cloned()
     }
     #[cfg(not(feature = "in-process"))]
     {

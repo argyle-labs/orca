@@ -211,7 +211,7 @@ async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutpu
 
     let regs = contract::service_identity::collect_registrations()
         .await
-        .ok_or_else(|| anyhow::anyhow!("service registrations: not cached yet"))?;
+        .ok_or_else(|| contract::swr::warming("service registrations"))?;
     let (roots, children_of, claim_children) = build_forest(&instances, &regs);
     let bucketed = bucket_roots(
         roots,

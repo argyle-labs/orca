@@ -285,21 +285,16 @@ pub enum SystemDetailOutput {
 }
 
 static REMOTE_DETAIL: std::sync::LazyLock<contract::swr::Swr<SystemDetailOutput>> =
-    std::sync::LazyLock::new(|| contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL));
-
-const REMOTE_COLD_FILL: std::time::Duration = contract::fanout::SYSTEM_DEADLINE;
-
-pub(crate) fn forget_remote_answers(system_id: &str) {
-    REMOTE_DETAIL.retain_systems_where(|id| id != system_id);
-    REMOTE_HEALTH.retain_systems_where(|id| id != system_id);
-}
-
-pub(crate) fn retain_remote_answers(live_system_ids: &std::collections::HashSet<String>) {
-    REMOTE_DETAIL.retain_systems(live_system_ids);
-    REMOTE_HEALTH.retain_systems(live_system_ids);
-}
+    std::sync::LazyLock::new(|| {
+        contract::swr::Swr::per_system(crate::mesh::peer_info::HOST_STATUS_TTL)
+    });
 
 static REMOTE_HEALTH: std::sync::LazyLock<contract::swr::Swr<SystemHealthResult>> =
+    std::sync::LazyLock::new(|| {
+        contract::swr::Swr::per_system(crate::mesh::peer_info::HOST_STATUS_TTL)
+    });
+
+static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>> =
     std::sync::LazyLock::new(|| contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL));
 
 #[orca_tool(
@@ -320,17 +315,18 @@ async fn system_detail(
             // Ask with NO id: the peer reports on itself. Forwarding the id
             // would let a name it does not recognise bounce onward, and a
             // resolution loop is a worse failure than a clear miss.
-            let remote = SystemDetailArgs {
-                view: args.view,
-                id: None,
-            };
             let key = contract::swr::caller_scoped_key(id, ctx, &format!("{:?}", args.view));
-            let (id, ctx) = (id.to_owned(), ctx.for_shared_fetch());
-            let cached = REMOTE_DETAIL
-                .read(&key, REMOTE_COLD_FILL, move || async move {
-                    dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await
-                })
-                .await;
+            let (id, ctx, view) = (id.to_owned(), ctx.for_shared_fetch(), args.view);
+            let cached =
+                REMOTE_DETAIL
+                    .read(&key, move || {
+                        let (id, ctx) = (id.clone(), ctx.clone());
+                        let remote = SystemDetailArgs { view, id: None };
+                        async move {
+                            dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await
+                        }
+                    })
+                    .await;
             let mut out = cached
                 .value
                 .as_deref()
@@ -343,9 +339,9 @@ async fn system_detail(
         }
     }
     match args.view {
-        SystemDetailView::Summary => {
-            Ok(SystemDetailOutput::Summary(Box::new(system_summary(ctx)?)))
-        }
+        SystemDetailView::Summary => Ok(SystemDetailOutput::Summary(Box::new(
+            cached_summary(ctx).await?,
+        ))),
         SystemDetailView::Capabilities => {
             Ok(SystemDetailOutput::Capabilities(CapabilityListOutput {
                 capabilities: crate::capability::list()?
@@ -553,14 +549,15 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
     if let Some(row) = cached_row_for(id, host) {
         return row;
     }
-    let args = SystemHealthArgs {
-        id: Some(id.clone()),
-    };
     let key = contract::swr::caller_scoped_key(id, ctx, "");
-    let (target, owned_ctx) = (id.clone(), ctx.for_shared_fetch());
+    let (target, shared) = (id.clone(), ctx.for_shared_fetch());
     let cached = REMOTE_HEALTH
-        .read(&key, REMOTE_COLD_FILL, move || async move {
-            dispatch::cli::exec_remote::<SystemHealth>(&target, args, &owned_ctx).await
+        .read(&key, move || {
+            let (target, shared) = (target.clone(), shared.clone());
+            let args = SystemHealthArgs {
+                id: Some(target.clone()),
+            };
+            async move { dispatch::cli::exec_remote::<SystemHealth>(&target, args, &shared).await }
         })
         .await;
     let answer = cached
@@ -634,6 +631,21 @@ fn probe_orca_disk(dir: &std::path::Path) -> Option<DiskHealth> {
         avail_gb: d.avail / 1024 / 1024 / 1024,
         used_pct,
     })
+}
+
+async fn cached_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
+    let shared = ctx.for_shared_fetch();
+    let cached = LOCAL_SUMMARY
+        .read_filling("", move || {
+            let shared = shared.clone();
+            async move { tokio::task::spawn_blocking(move || system_summary(&shared)).await? }
+        })
+        .await;
+    cached
+        .value
+        .as_deref()
+        .cloned()
+        .ok_or_else(|| cached.missing("system.detail"))
 }
 
 /// The `view=summary` body — the lean install/state/config snapshot.

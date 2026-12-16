@@ -203,7 +203,7 @@ pub mod roles;
 mod tool;
 
 pub use cluster_roster::{AggregateClusterRoster, ClusterEntry, ClusterNode, ClusterRoster};
-pub use ctx::ToolCtx;
+pub use ctx::{Outgoing, ToolCtx};
 pub use remote::{CallerIdentity, PeerRef, RemoteExec};
 pub use tool::OrcaTool;
 

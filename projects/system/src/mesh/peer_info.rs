@@ -58,9 +58,11 @@ fn is_fresh(fetched_at: Instant, now: Instant, ttl: Duration) -> bool {
     now.duration_since(fetched_at) < ttl
 }
 
-static DETAIL_CACHE: LazyLock<Swr<SystemStatusReport>> = LazyLock::new(|| Swr::new(DETAIL_TTL));
+static DETAIL_AS_NODE: LazyLock<Swr<SystemStatusReport>> =
+    LazyLock::new(|| Swr::per_system(DETAIL_TTL));
 
-static UPDATE_CACHE: LazyLock<Swr<PeerUpdateFields>> = LazyLock::new(|| Swr::new(UPDATE_TTL));
+static UPDATE_AS_NODE: LazyLock<Swr<PeerUpdateFields>> =
+    LazyLock::new(|| Swr::per_system(UPDATE_TTL));
 
 /// The liveness slice a roster row needs: reachability + version + last probe
 /// error. Populated by the background refresher, read (never fetched) on the
@@ -133,22 +135,25 @@ pub struct PeerUpdateFields {
 }
 
 #[derive(Debug)]
-pub struct Observed<T> {
+pub struct ObservedAsNode<T> {
     pub value: T,
     pub age: Duration,
     pub last_refresh_error: Option<String>,
 }
 
-impl<T> Observed<T> {
+impl<T> ObservedAsNode<T> {
     #[must_use]
-    pub fn reachable_within(&self, ttl: Duration) -> Option<bool> {
-        if self.last_refresh_error.is_some() {
-            Some(false)
-        } else if self.age < ttl {
-            Some(true)
-        } else {
-            None
-        }
+    pub fn reachable_within(&self, ttl: Duration, liveness: Option<&PeerLiveness>) -> Option<bool> {
+        liveness.map_or_else(
+            || {
+                if self.age < ttl {
+                    Some(true)
+                } else {
+                    self.last_refresh_error.as_ref().map(|_| false)
+                }
+            },
+            |live| Some(live.reachable),
+        )
     }
 
     fn from_cached(cached: &contract::swr::Cached<T>, what: &str) -> Result<Self>
@@ -170,19 +175,34 @@ impl<T> Observed<T> {
     }
 }
 
+type NodeExec = fn(
+    String,
+    &'static str,
+    &'static str,
+) -> contract::BoxFuture<'static, Result<crate::mesh::MeshExecResult>>;
+
+fn exec_as_node(
+    peer_id: String,
+    tool: &'static str,
+    args: &'static str,
+) -> contract::BoxFuture<'static, Result<crate::mesh::MeshExecResult>> {
+    Box::pin(
+        async move { crate::mesh::exec_peer(&peer_id, tool, serde_json::from_str(args)?).await },
+    )
+}
+
+const DETAIL_PROBE_ARGS: &str = "{}";
+
 fn fetch_detail(
     peer_id: &str,
-) -> impl FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<SystemStatusReport>> + Send>>
-+ Send
-+ 'static {
+    exec: NodeExec,
+) -> impl Fn() -> contract::BoxFuture<'static, Result<SystemStatusReport>> + Send + Sync + 'static {
     let owned = peer_id.to_owned();
     move || {
+        let owned = owned.clone();
         Box::pin(async move {
-            let res =
-                crate::mesh::exec_peer(&owned, "system.detail", serde_json::json!({})).await?;
-            let report: SystemStatusReport =
-                serde_json::from_value(res.result).context("decode system.detail response")?;
-            Ok(report)
+            let res = exec(owned, "system.detail", DETAIL_PROBE_ARGS).await?;
+            serde_json::from_value(res.result).context("decode system.detail response")
         })
     }
 }
@@ -191,18 +211,13 @@ const SELF_UPDATE_PROBE_ARGS: &str = r#"{ "self_only": true }"#;
 
 fn fetch_update(
     peer_id: &str,
-) -> impl FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<PeerUpdateFields>> + Send>>
-+ Send
-+ 'static {
+    exec: NodeExec,
+) -> impl Fn() -> contract::BoxFuture<'static, Result<PeerUpdateFields>> + Send + Sync + 'static {
     let owned = peer_id.to_owned();
     move || {
+        let owned = owned.clone();
         Box::pin(async move {
-            let res = crate::mesh::exec_peer(
-                &owned,
-                "system.update",
-                serde_json::from_str(SELF_UPDATE_PROBE_ARGS)?,
-            )
-            .await?;
+            let res = exec(owned, "system.update", SELF_UPDATE_PROBE_ARGS).await?;
             let out: crate::commands::SystemUpdateOutput =
                 serde_json::from_value(res.result).context("decode SystemUpdateOutput")?;
             Ok(update_fields_from_output(out))
@@ -210,35 +225,38 @@ fn fetch_update(
     }
 }
 
-pub(crate) async fn peer_detail(
+pub(crate) async fn detail_as_node(
     peer_id: &str,
     force: bool,
-) -> Result<Observed<SystemStatusReport>> {
+) -> Result<ObservedAsNode<SystemStatusReport>> {
     read_or_refresh(
-        &DETAIL_CACHE,
+        &DETAIL_AS_NODE,
         peer_id,
         force,
-        fetch_detail(peer_id),
+        fetch_detail(peer_id, exec_as_node),
         "system.detail",
     )
     .await
 }
 
-pub(crate) async fn peer_update(peer_id: &str, force: bool) -> Result<Observed<PeerUpdateFields>> {
+pub(crate) async fn update_as_node(
+    peer_id: &str,
+    force: bool,
+) -> Result<ObservedAsNode<PeerUpdateFields>> {
     read_or_refresh(
-        &UPDATE_CACHE,
+        &UPDATE_AS_NODE,
         peer_id,
         force,
-        fetch_update(peer_id),
+        fetch_update(peer_id, exec_as_node),
         "system.update",
     )
     .await
 }
 
-pub async fn revalidate(peer_id: &str) {
+pub async fn revalidate_as_node(peer_id: &str) {
     tokio::join!(
-        DETAIL_CACHE.revalidate(peer_id, fetch_detail(peer_id)),
-        UPDATE_CACHE.revalidate(peer_id, fetch_update(peer_id)),
+        DETAIL_AS_NODE.revalidate(peer_id, fetch_detail(peer_id, exec_as_node)),
+        UPDATE_AS_NODE.revalidate(peer_id, fetch_update(peer_id, exec_as_node)),
     );
 }
 
@@ -248,21 +266,21 @@ async fn read_or_refresh<T, F, Fut>(
     force: bool,
     fetch: F,
     what: &str,
-) -> Result<Observed<T>>
+) -> Result<ObservedAsNode<T>>
 where
     T: Clone + Send + Sync + 'static,
-    F: FnOnce() -> Fut + Send + 'static,
+    F: Fn() -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<T>> + Send + 'static,
 {
     let cached = if force {
         cache.refresh(peer_id, fetch).await
     } else {
-        cache.read(peer_id, contract::swr::COLD_FILL, fetch).await
+        cache.read(peer_id, fetch).await
     };
     if force && let Some(e) = cached.error {
         anyhow::bail!("{e}");
     }
-    Observed::from_cached(&cached, what)
+    ObservedAsNode::from_cached(&cached, what)
 }
 
 /// Distill `SystemUpdateOutput` into the cached slice. `current_version` is
@@ -292,9 +310,7 @@ fn update_fields_from_output(out: crate::commands::SystemUpdateOutput) -> PeerUp
 /// Drop a peer's cached observed-state (all datums). Called from peer-retirement
 /// paths (mesh kick / leave / forget) so cardinality stays bounded by live peers.
 pub fn remove(peer_id: &str) {
-    DETAIL_CACHE.remove(peer_id);
-    UPDATE_CACHE.remove(peer_id);
-    crate::system::forget_remote_answers(peer_id);
+    contract::swr::forget_system_everywhere(peer_id);
     if let Ok(mut g) = PING_CACHE.write() {
         g.remove(peer_id);
     }
@@ -303,9 +319,7 @@ pub fn remove(peer_id: &str) {
 /// Retain only the supplied peer ids; evict everything else. Called from the
 /// periodic peer reconcile to GC entries whose peer row has been removed.
 pub fn retain_only(active_peer_ids: &std::collections::HashSet<String>) {
-    DETAIL_CACHE.retain(|k| active_peer_ids.contains(k));
-    UPDATE_CACHE.retain(|k| active_peer_ids.contains(k));
-    crate::system::retain_remote_answers(active_peer_ids);
+    contract::swr::maintain_all(Some(active_peer_ids));
     if let Ok(mut g) = PING_CACHE.write() {
         g.retain(|k, _| active_peer_ids.contains(k));
     }
@@ -378,29 +392,92 @@ mod tests {
         assert!(!is_fresh(base, base + Duration::from_secs(31), ttl));
     }
 
-    #[test]
-    fn the_update_probe_asks_each_peer_only_about_itself() {
+    static SENT: std::sync::Mutex<Vec<(String, &'static str, &'static str)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    fn recording_exec(
+        peer_id: String,
+        tool: &'static str,
+        args: &'static str,
+    ) -> contract::BoxFuture<'static, Result<crate::mesh::MeshExecResult>> {
+        SENT.lock().unwrap().push((peer_id, tool, args));
+        Box::pin(async { anyhow::bail!("recorded") })
+    }
+
+    #[tokio::test]
+    async fn the_update_probe_asks_each_peer_only_about_itself() {
         let decoded: crate::commands::SystemUpdateArgs =
             serde_json::from_str(SELF_UPDATE_PROBE_ARGS).expect("decodes as SystemUpdateArgs");
         assert!(decoded.self_only);
+        fetch_update("p-update", recording_exec)()
+            .await
+            .unwrap_err();
+        let sent = SENT.lock().unwrap().clone();
+        assert!(sent.contains(&(
+            "p-update".to_owned(),
+            "system.update",
+            SELF_UPDATE_PROBE_ARGS
+        )));
     }
 
-    fn observed(age_secs: u64, error: Option<&str>) -> Observed<()> {
-        Observed {
+    fn observed(age_secs: u64, error: Option<&str>) -> ObservedAsNode<()> {
+        ObservedAsNode {
             value: (),
             age: Duration::from_secs(age_secs),
             last_refresh_error: error.map(str::to_owned),
         }
     }
 
+    fn liveness(reachable: bool) -> PeerLiveness {
+        PeerLiveness {
+            reachable,
+            version: None,
+            probe_error: None,
+        }
+    }
+
     #[test]
-    fn a_peer_is_reachable_only_on_fresh_successful_evidence() {
-        assert_eq!(observed(5, None).reachable_within(DETAIL_TTL), Some(true));
-        assert_eq!(observed(500, None).reachable_within(DETAIL_TTL), None);
+    fn reachability_comes_from_liveness_first_and_detail_age_second() {
         assert_eq!(
-            observed(5, Some("refused")).reachable_within(DETAIL_TTL),
+            observed(500, Some("refused")).reachable_within(DETAIL_TTL, Some(&liveness(true))),
+            Some(true)
+        );
+        assert_eq!(
+            observed(5, None).reachable_within(DETAIL_TTL, Some(&liveness(false))),
             Some(false)
         );
+        assert_eq!(
+            observed(5, None).reachable_within(DETAIL_TTL, None),
+            Some(true)
+        );
+        assert_eq!(
+            observed(5, Some("refused")).reachable_within(DETAIL_TTL, None),
+            Some(true)
+        );
+        assert_eq!(observed(500, None).reachable_within(DETAIL_TTL, None), None);
+        assert_eq!(
+            observed(500, Some("refused")).reachable_within(DETAIL_TTL, None),
+            Some(false)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_warm_up_leaves_a_slow_healthy_peer_reachable() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
+        CACHE.refresh("p", || async { Ok(1) }).await;
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let warm = CACHE.revalidate("p", || async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(2)
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), warm)
+                .await
+                .is_err()
+        );
+        let got = ObservedAsNode::from_cached(&CACHE.peek("p").unwrap(), "probe").unwrap();
+        assert!(got.last_refresh_error.is_none());
+        assert_eq!(got.reachable_within(DETAIL_TTL, None), Some(true));
     }
 
     #[tokio::test(start_paused = true)]
@@ -408,27 +485,22 @@ mod tests {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
         CACHE.refresh("p", || async { Ok(1) }).await;
         tokio::time::advance(Duration::from_secs(20)).await;
-        let got = read_or_refresh(
-            &CACHE,
-            "p",
-            false,
-            || async { Err(anyhow::anyhow!("connection refused")) },
-            "probe",
-        )
-        .await
-        .expect("last good value still served");
-        assert_eq!(got.value, 1);
-        tokio::task::yield_now().await;
+        CACHE
+            .revalidate("p", || async { Err(anyhow::anyhow!("connection refused")) })
+            .await;
         let got = read_or_refresh(&CACHE, "p", false, || async { Ok(2) }, "probe")
             .await
-            .unwrap();
+            .expect("last good value still served");
         assert_eq!(got.value, 1);
         assert_eq!(got.age, Duration::from_secs(20));
         assert_eq!(
             got.last_refresh_error.as_deref(),
             Some("connection refused")
         );
-        assert_eq!(got.reachable_within(Duration::from_secs(10)), Some(false));
+        assert_eq!(
+            got.reachable_within(Duration::from_secs(10), None),
+            Some(false)
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -452,19 +524,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cold_peer_whose_first_refresh_failed_is_an_error_not_a_value() {
+    async fn a_cold_peer_is_warming_and_after_a_failed_first_refresh_is_that_error() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
-        let got = read_or_refresh(
-            &CACHE,
-            "p",
-            false,
-            || async { Err(anyhow::anyhow!("no route")) },
-            "probe",
-        )
-        .await;
-        assert_eq!(
-            got.err().map(|e| e.to_string()).as_deref(),
-            Some("no route")
-        );
+        let no_route = || async { Err(anyhow::anyhow!("no route")) };
+        let cold = read_or_refresh(&CACHE, "p", false, no_route, "probe").await;
+        assert!(cold.unwrap_err().to_string().contains("probe: warming"));
+        CACHE.revalidate("p", no_route).await;
+        let failed = read_or_refresh(&CACHE, "p", false, no_route, "probe").await;
+        assert!(failed.unwrap_err().to_string().contains("probe: no route"));
     }
 }

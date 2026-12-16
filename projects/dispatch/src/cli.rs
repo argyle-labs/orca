@@ -270,13 +270,14 @@ pub async fn exec_remote<T: contract::OrcaToolDef>(
     // ambient operator identity on ToolCtx is set at build_tool_ctx; the
     // transport mints a signed caller token from it so the recipient can verify
     // origin and derive the role from its replicated users table.
+    let outgoing = ctx.outgoing();
     let result = svc
         .exec(
             peer,
             T::NAME,
             args_value,
-            ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_string),
+            outgoing.caller,
+            outgoing.correlation_id,
         )
         .await?;
     #[allow(clippy::disallowed_types)]
@@ -2651,6 +2652,73 @@ mod tests {
                 .unwrap()
                 .push((peer.to_string(), tool.to_string()));
             Ok(serde_json::json!({}))
+        }
+    }
+
+    struct WireRecorder(std::sync::Mutex<Vec<(String, Option<String>)>>);
+
+    #[async_trait::async_trait]
+    impl RemoteExec for WireRecorder {
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
+        async fn exec(
+            &self,
+            peer: &str,
+            tool: &str,
+            args: serde_json::Value,
+            caller: Option<contract::CallerIdentity>,
+            correlation_id: Option<String>,
+        ) -> Result<serde_json::Value> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((format!("{peer}|{tool}|{args}|{caller:?}"), correlation_id));
+            Ok(serde_json::Value::Null)
+        }
+    }
+
+    struct WireProbe;
+
+    impl contract::OrcaToolDef for WireProbe {
+        const NAME: &'static str = "probe.detail";
+        const DESCRIPTION: &'static str = "";
+        type Args = ();
+        type Output = ();
+    }
+
+    fn identity(name: &str, role: &str) -> contract::CallerIdentity {
+        contract::CallerIdentity {
+            user_id: format!("u-{name}"),
+            username: name.into(),
+            role: role.into(),
+            can_mutate: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shared_fetch_sends_what_the_request_would_except_correlation_and_dry_run() {
+        let direct = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()))
+            .with_auth(identity("host", "admin"));
+        let mut verified = direct.clone();
+        verified.set_verified_caller(Some(identity("alice", "member")));
+        let mut relayed = direct.clone();
+        relayed.register_service(contract::mesh_relay::RelayingPeer("peer-b".into()));
+        for mut ctx in [direct, verified, relayed] {
+            let wire = Arc::new(WireRecorder(std::sync::Mutex::new(Vec::new())));
+            let transport: Arc<dyn RemoteExec> = Arc::<WireRecorder>::clone(&wire);
+            ctx.register_service(transport);
+            ctx.set_correlation_id(Some("cid-1".into()));
+            ctx.set_dry_run(true);
+            ctx.set_call_chain(vec!["system.list".into()]);
+            let shared = ctx.for_shared_fetch();
+            exec_remote::<WireProbe>("peer-a", (), &ctx).await.unwrap();
+            exec_remote::<WireProbe>("peer-a", (), &shared)
+                .await
+                .unwrap();
+            let sent = wire.0.lock().unwrap().clone();
+            assert_eq!(sent[0].0, sent[1].0);
+            assert_eq!(sent[0].1.as_deref(), Some("cid-1"));
+            assert_eq!(sent[1].1, None);
+            assert_eq!(ctx.cache_scope(), shared.cache_scope());
         }
     }
 

@@ -182,9 +182,7 @@ impl ClusterRoster for AggregateClusterRoster {
     async fn list_clusters(&self) -> Result<Vec<ClusterEntry>> {
         #[cfg(feature = "in-process")]
         {
-            let cached = CLUSTERS
-                .read("all", crate::swr::COLD_FILL, list_clusters_live)
-                .await;
+            let cached = CLUSTERS.read("all", list_clusters_live).await;
             let clusters = cached
                 .value
                 .as_deref()

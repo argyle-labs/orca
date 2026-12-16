@@ -23,42 +23,24 @@
 use crate::ToolCtx;
 use std::sync::Arc;
 
-/// Every system in the mesh, as `(id, display name)`, the local one included.
-///
-/// The local system carries an EMPTY id — it must be answered in process.
-///
-/// `None` from the transport means there is no mesh at all (a standalone
-/// install, a plugin subprocess, a test double). That is NOT the same as an
-/// empty roster, and callers must treat it as "answer locally" rather than
-/// "the fleet is empty".
-pub async fn systems(ctx: &ToolCtx) -> Vec<(String, String)> {
-    known_roster(ctx).await.unwrap_or_default()
-}
-
-pub async fn known_roster(ctx: &ToolCtx) -> Option<Vec<(String, String)>> {
-    let svc = ctx.service::<Arc<dyn crate::RemoteExec>>().ok()?;
-    let peers = svc.peers().await.ok()?;
-    Some(
-        peers
-            .into_iter()
-            .map(|p| (if p.is_local { String::new() } else { p.id }, p.name))
-            .collect(),
-    )
-}
-
-pub async fn remote_systems_pruning<T: Send + Sync + 'static>(
+pub async fn remote_systems(
     ctx: &ToolCtx,
-    cache: &crate::swr::Swr<T>,
+    system_errors: &mut Vec<String>,
 ) -> Vec<(String, String)> {
-    let Some(roster) = known_roster(ctx).await else {
+    let Ok(svc) = ctx.service::<Arc<dyn crate::RemoteExec>>() else {
         return Vec::new();
     };
-    let remotes: Vec<(String, String)> = roster
-        .into_iter()
-        .filter(|(id, _)| !id.is_empty())
-        .collect();
-    cache.retain_systems(&remotes.iter().map(|(id, _)| id.clone()).collect());
-    remotes
+    match svc.peers().await {
+        Ok(peers) => peers
+            .into_iter()
+            .filter(|p| !p.is_local)
+            .map(|p| (p.id, p.name))
+            .collect(),
+        Err(e) => {
+            system_errors.push(format!("mesh roster unavailable: {e:#}"));
+            Vec::new()
+        }
+    }
 }
 
 /// Dispatch one tool to one system and decode its typed output.
@@ -84,13 +66,14 @@ where
     let svc = ctx.service::<Arc<dyn crate::RemoteExec>>()?;
     #[allow(clippy::disallowed_types)]
     let payload = serde_json::to_value(args)?;
+    let outgoing = ctx.outgoing();
     let value = svc
         .exec(
             peer,
             D::NAME,
             payload,
-            ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_string),
+            outgoing.caller,
+            outgoing.correlation_id,
         )
         .await?;
     #[allow(clippy::disallowed_types)]
@@ -125,11 +108,9 @@ where
 {
     let call = Arc::new(call);
     let mut set = tokio::task::JoinSet::new();
-    for (id, name) in systems(ctx)
-        .await
-        .into_iter()
-        .filter(|(id, _)| !id.is_empty())
-    {
+    let mut system_errors = Vec::new();
+    let remotes = remote_systems(ctx, &mut system_errors).await;
+    for (id, name) in remotes {
         let ctx = ctx.clone();
         let call = Arc::clone(&call);
         set.spawn(async move {
@@ -143,7 +124,6 @@ where
     }
 
     let mut rows = local;
-    let mut system_errors = Vec::new();
     while let Some(joined) = set.join_next().await {
         match joined {
             Ok(Ok(mut got)) => rows.append(&mut got),
@@ -175,6 +155,7 @@ async fn within_deadline<T>(fut: impl Future<Output = anyhow::Result<T>>) -> any
 pub async fn gather_cached<T, F, Fut>(
     ctx: &ToolCtx,
     cache: &'static crate::swr::Swr<Vec<T>>,
+    view: &str,
     local: Vec<T>,
     call: F,
 ) -> Gathered<T>
@@ -185,26 +166,25 @@ where
 {
     let call = Arc::new(call);
     let mut set = tokio::task::JoinSet::new();
-    for (id, name) in remote_systems_pruning(ctx, cache).await {
-        let key = crate::swr::caller_scoped_key(&id, ctx, "");
+    let mut system_errors = Vec::new();
+    let remotes = remote_systems(ctx, &mut system_errors).await;
+    for (id, name) in remotes {
+        let key = crate::swr::caller_scoped_key(&id, ctx, view);
         let ctx = ctx.for_shared_fetch();
         let call = Arc::clone(&call);
         set.spawn(async move {
             let cached = cache
-                .read(&key, crate::swr::COLD_FILL, move || {
-                    within_deadline(call(id, ctx))
-                })
+                .read(&key, move || within_deadline(call(id.clone(), ctx.clone())))
                 .await;
             (name, cached)
         });
     }
     let mut rows = local;
-    let mut system_errors = Vec::new();
     while let Some(joined) = set.join_next().await {
         match joined {
             Ok((name, cached)) => match &cached.value {
                 Some(got) => rows.extend(got.iter().cloned()),
-                None => system_errors.push(format!("{name}: {}", cached.missing_reason("system"))),
+                None => system_errors.push(format!("{name}: {}", cached.missing_reason())),
             },
             Err(e) => system_errors.push(format!("fan-out task failed: {e}")),
         }
@@ -283,24 +263,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_local_system_is_listed_with_an_empty_id() {
+    async fn the_local_system_is_never_listed_as_remote() {
         let r = Arc::new(Roster {
-            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
+            peers: vec![peer("id-m", "mint", true), peer("id-w", "willow", false)],
             dialed: Mutex::new(Vec::new()),
             fail: None,
         });
-        let got = systems(&ctx_with(r)).await;
-        assert!(got.contains(&(String::new(), "mint".to_string())));
-        assert!(got.contains(&("id-w".to_string(), "willow".to_string())));
+        let got = remote_systems(&ctx_with(r), &mut Vec::new()).await;
+        assert_eq!(got, vec![("id-w".to_string(), "willow".to_string())]);
     }
 
     #[tokio::test]
     async fn no_transport_is_not_an_empty_fleet() {
-        // A standalone install has no mesh. Callers must answer locally, not
-        // conclude the fleet is empty — so this returns nothing and `gather`
-        // still hands back exactly the local rows.
         let ctx = ToolCtx::new(cfg());
-        assert!(systems(&ctx).await.is_empty());
+        let mut system_errors = Vec::new();
+        assert!(remote_systems(&ctx, &mut system_errors).await.is_empty());
+        assert!(system_errors.is_empty());
         let out = gather(&ctx, vec![1, 2], |_, _| async { Ok(vec![99]) }).await;
         assert_eq!(out.rows, vec![1, 2], "local rows must survive untouched");
         assert!(out.system_errors.is_empty());
@@ -419,7 +397,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_cached_fan_out_answers_without_waiting_on_a_slow_system() {
         static CACHE: std::sync::LazyLock<crate::swr::Swr<Vec<&'static str>>> =
-            std::sync::LazyLock::new(|| crate::swr::Swr::new(std::time::Duration::ZERO));
+            std::sync::LazyLock::new(|| crate::swr::Swr::per_system(std::time::Duration::ZERO));
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let r = Arc::new(Roster {
             peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
@@ -433,13 +411,51 @@ mod tests {
             }
             Ok(vec!["remote"])
         };
-        let first = gather_cached(&ctx, &CACHE, vec!["local"], slow_after_first).await;
-        assert!(first.rows.contains(&"remote"));
         let started = tokio::time::Instant::now();
-        let second = gather_cached(&ctx, &CACHE, vec!["local"], slow_after_first).await;
+        let cold = gather_cached(&ctx, &CACHE, "", vec!["local"], slow_after_first).await;
         assert_eq!(started.elapsed(), std::time::Duration::ZERO);
-        assert!(second.rows.contains(&"remote"));
-        assert!(second.system_errors.is_empty());
+        assert_eq!(cold.rows, vec!["local"]);
+        assert_eq!(cold.system_errors, vec!["willow: warming".to_owned()]);
+        CACHE.until_settled(1).await;
+        let warm = gather_cached(&ctx, &CACHE, "", vec!["local"], slow_after_first).await;
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+        assert!(warm.rows.contains(&"remote"));
+        assert!(warm.system_errors.is_empty());
+    }
+
+    struct NoRoster;
+
+    #[async_trait::async_trait]
+    impl RemoteExec for NoRoster {
+        async fn peers(&self) -> anyhow::Result<Vec<PeerRef>> {
+            anyhow::bail!("peer table unreadable")
+        }
+        #[expect(clippy::disallowed_types, reason = "RemoteExec carries wire JSON")]
+        async fn exec(
+            &self,
+            _peer: &str,
+            _tool: &str,
+            _args: serde_json::Value,
+            _caller: Option<CallerIdentity>,
+            _correlation_id: Option<String>,
+        ) -> anyhow::Result<serde_json::Value> {
+            Ok(serde_json::Value::Null)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_roster_is_reported_by_every_fan_out() {
+        static CACHE: std::sync::LazyLock<crate::swr::Swr<Vec<u8>>> =
+            std::sync::LazyLock::new(|| crate::swr::Swr::per_system(std::time::Duration::ZERO));
+        let mut ctx = ToolCtx::new(cfg());
+        ctx.register_service::<Arc<dyn RemoteExec>>(Arc::new(NoRoster));
+        let expected = vec!["mesh roster unavailable: peer table unreadable".to_owned()];
+        let live = gather(&ctx, vec![1], |_, _| async { Ok(vec![2]) }).await;
+        assert_eq!(live.rows, vec![1]);
+        assert_eq!(live.system_errors, expected);
+        let cached = gather_cached(&ctx, &CACHE, "", vec![1], |_, _| async { Ok(vec![2]) }).await;
+        assert_eq!(cached.rows, vec![1]);
+        assert_eq!(cached.system_errors, expected);
     }
 
     #[tokio::test(start_paused = true)]
@@ -467,7 +483,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn cached_fan_out_answers_never_cross_callers() {
         static CACHE: std::sync::LazyLock<crate::swr::Swr<Vec<String>>> =
-            std::sync::LazyLock::new(|| crate::swr::Swr::new(std::time::Duration::from_mins(1)));
+            std::sync::LazyLock::new(|| {
+                crate::swr::Swr::per_system(std::time::Duration::from_mins(1))
+            });
         let r = Arc::new(Roster {
             peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
             dialed: Mutex::new(Vec::new()),
@@ -488,10 +506,13 @@ mod tests {
             }
             Ok(vec![format!("secret-for-{role}")])
         };
-        let viewer = gather_cached(&as_role("viewer"), &CACHE, vec![], rows_seen_by_role).await;
-        let admin = gather_cached(&as_role("admin"), &CACHE, vec![], rows_seen_by_role).await;
+        gather_cached(&as_role("viewer"), &CACHE, "", vec![], rows_seen_by_role).await;
+        gather_cached(&as_role("admin"), &CACHE, "", vec![], rows_seen_by_role).await;
+        CACHE.until_settled(2).await;
+        let viewer = gather_cached(&as_role("viewer"), &CACHE, "", vec![], rows_seen_by_role).await;
+        let admin = gather_cached(&as_role("admin"), &CACHE, "", vec![], rows_seen_by_role).await;
         let viewer_again =
-            gather_cached(&as_role("viewer"), &CACHE, vec![], rows_seen_by_role).await;
+            gather_cached(&as_role("viewer"), &CACHE, "", vec![], rows_seen_by_role).await;
         assert_eq!(admin.rows, vec!["secret-for-admin".to_owned()]);
         assert!(admin.system_errors.is_empty(), "{:?}", admin.system_errors);
         for denied in [viewer, viewer_again] {
@@ -501,9 +522,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn cached_fan_out_views_never_share_answers() {
+        static CACHE: std::sync::LazyLock<crate::swr::Swr<Vec<String>>> =
+            std::sync::LazyLock::new(|| {
+                crate::swr::Swr::per_system(std::time::Duration::from_mins(1))
+            });
+        let ctx = ctx_with(Arc::new(Roster {
+            peers: vec![peer("id-w", "willow", false)],
+            dialed: Mutex::new(Vec::new()),
+            fail: None,
+        }));
+        for view in ["kind=a", "kind=b"] {
+            gather_cached(&ctx, &CACHE, view, vec![], move |_, _| {
+                std::future::ready(Ok(vec![view.to_owned()]))
+            })
+            .await;
+        }
+        CACHE.until_settled(2).await;
+        for view in ["kind=a", "kind=b"] {
+            let got = gather_cached(&ctx, &CACHE, view, vec![], |_, _| async {
+                Ok(vec!["unused".to_owned()])
+            })
+            .await;
+            assert_eq!(got.rows, vec![view.to_owned()]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_cached_fan_out_never_forwards_another_requests_correlation_id() {
         static CACHE: std::sync::LazyLock<crate::swr::Swr<Vec<String>>> =
-            std::sync::LazyLock::new(|| crate::swr::Swr::new(std::time::Duration::from_mins(1)));
+            std::sync::LazyLock::new(|| {
+                crate::swr::Swr::per_system(std::time::Duration::from_mins(1))
+            });
         let r = Arc::new(Roster {
             peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
             dialed: Mutex::new(Vec::new()),
@@ -512,38 +562,16 @@ mod tests {
         let mut ctx = ctx_with(r);
         ctx.set_correlation_id(Some("first-request".into()));
         ctx.set_dry_run(true);
-        let out = gather_cached(&ctx, &CACHE, vec![], |_, ctx: ToolCtx| async move {
+        let seen = |_, ctx: ToolCtx| async move {
             Ok(vec![format!(
                 "{:?}/{}",
                 ctx.correlation_id(),
                 ctx.dry_run()
             )])
-        })
-        .await;
-        assert_eq!(out.rows, vec!["None/false".to_owned()]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_cached_fan_out_drops_systems_that_left_the_roster() {
-        static CACHE: std::sync::LazyLock<crate::swr::Swr<Vec<u8>>> =
-            std::sync::LazyLock::new(|| crate::swr::Swr::new(std::time::Duration::from_mins(1)));
-        let ctx = |peers| {
-            ctx_with(Arc::new(Roster {
-                peers,
-                dialed: Mutex::new(Vec::new()),
-                fail: None,
-            }))
         };
-        let both = ctx(vec![
-            peer("id-w", "willow", false),
-            peer("id-m", "maple", false),
-        ]);
-        gather_cached(&both, &CACHE, vec![], |_, _| async { Ok(vec![1]) }).await;
-        let willow_only = ctx(vec![peer("id-w", "willow", false)]);
-        gather_cached(&willow_only, &CACHE, vec![], |_, _| async { Ok(vec![1]) }).await;
-        let maple_key = crate::swr::caller_scoped_key("id-m", &willow_only, "");
-        let willow_key = crate::swr::caller_scoped_key("id-w", &willow_only, "");
-        assert!(CACHE.peek(&maple_key).is_none());
-        assert!(CACHE.peek(&willow_key).is_some());
+        gather_cached(&ctx, &CACHE, "", vec![], seen).await;
+        CACHE.until_settled(1).await;
+        let out = gather_cached(&ctx, &CACHE, "", vec![], seen).await;
+        assert_eq!(out.rows, vec!["None/false".to_owned()]);
     }
 }

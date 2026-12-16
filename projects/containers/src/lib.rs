@@ -185,6 +185,8 @@ fn register_entry(name: Option<String>, adapter: Arc<dyn RuntimeAdapter>) {
     } else {
         reg.push(AdapterEntry { name, adapter });
     }
+    drop(reg);
+    LOCAL_LISTING.clear();
 }
 
 /// Snapshot of currently-registered adapters. Cheap clone of an `Arc` per
@@ -207,7 +209,10 @@ pub fn deregister_adapter(name: &str) -> bool {
         .expect("containers adapter registry poisoned");
     let before = reg.len();
     reg.retain(|e| e.name.as_deref() != Some(name));
-    before != reg.len()
+    let removed = before != reg.len();
+    drop(reg);
+    LOCAL_LISTING.clear();
+    removed
 }
 
 /// Replace the entire registry contents with `adapters`. Intended for tests
@@ -232,6 +237,7 @@ pub fn reset_registry() {
         .write()
         .expect("containers adapter registry poisoned")
         .clear();
+    LOCAL_LISTING.clear();
 }
 
 /// Build the default adapter set for `detected`. One trait object per
@@ -502,7 +508,12 @@ const SYSTEM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 type SystemAnswer = (owner::SystemContainers, Vec<std::net::IpAddr>);
 
 static FLEET: LazyLock<contract::swr::Swr<SystemAnswer>> =
-    LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
+    LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
+
+type LocalListing = (Vec<String>, Vec<Container>, Vec<AdapterListError>);
+
+static LOCAL_LISTING: LazyLock<contract::swr::Swr<LocalListing>> =
+    LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(5)));
 
 /// This system's containers (filtered by `args.runtime` / `args.all`) merged
 /// with every other system's, each system read to its last page.
@@ -511,6 +522,38 @@ async fn gather_every_system(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Fleet> {
     gather_within(args, ctx, SYSTEM_DEADLINE, &FLEET).await
+}
+
+fn fetch_system(
+    id: String,
+    name: String,
+    ctx: contract::ToolCtx,
+    permits: Arc<tokio::sync::Semaphore>,
+    deadline: std::time::Duration,
+) -> impl Fn() -> contract::BoxFuture<'static, anyhow::Result<SystemAnswer>> + Send + Sync + 'static
+{
+    move || {
+        let (id, name, ctx, permits) =
+            (id.clone(), name.clone(), ctx.clone(), Arc::clone(&permits));
+        Box::pin(async move {
+            let _permit = permits.acquire_owned().await?;
+            let answer = async {
+                let got = owner::list_on(&id, &ctx).await?;
+                let addresses = cached_addresses(&ctx, Some(&id)).await;
+                Ok::<_, anyhow::Error>((got, addresses))
+            };
+            tokio::time::timeout(deadline, answer)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(contract::OrcaError::new(
+                        contract::ErrorKind::Timeout,
+                        format!("did not finish within {}s", deadline.as_secs()),
+                    )
+                    .into())
+                })
+                .map_err(|e| anyhow::anyhow!(owner::system_error(&name, &e)))
+        })
+    }
 }
 
 /// [`gather_every_system`] with each system held to `deadline`; a system that
@@ -530,40 +573,33 @@ async fn gather_within(
         .collect();
     let permits = Arc::new(tokio::sync::Semaphore::new(FAN_OUT_CONCURRENCY));
     let mut set = tokio::task::JoinSet::new();
-    for (id, name) in contract::fanout::remote_systems_pruning(ctx, cache).await {
+    let mut system_errors = Vec::new();
+    let remotes = contract::fanout::remote_systems(ctx, &mut system_errors).await;
+    for (id, name) in remotes {
         let key = contract::swr::caller_scoped_key(&id, ctx, "");
         let system = id.clone();
         let display_name = name.clone();
-        let ctx = ctx.for_shared_fetch();
-        let permits = permits.clone();
-        let fetch = move || async move {
-            let _permit = permits.acquire_owned().await?;
-            let answer = async {
-                let got = owner::list_on(&id, &ctx).await?;
-                let addresses = cached_addresses(&ctx, Some(&id)).await;
-                Ok::<_, anyhow::Error>((got, addresses))
-            };
-            tokio::time::timeout(deadline, answer)
-                .await
-                .unwrap_or_else(|_| {
-                    Err(contract::OrcaError::new(
-                        contract::ErrorKind::Timeout,
-                        format!("did not finish within {}s", deadline.as_secs()),
-                    )
-                    .into())
-                })
-                .map_err(|e| anyhow::anyhow!(owner::system_error(&name, &e)))
-        };
+        let fetch = fetch_system(
+            id,
+            name,
+            ctx.for_shared_fetch(),
+            Arc::clone(&permits),
+            deadline,
+        );
         set.spawn(async move {
-            let cached = cache.read(&key, contract::swr::COLD_FILL, fetch).await;
+            let cached = cache.read(&key, fetch).await;
             cached
                 .value
                 .clone()
                 .map(|answer| (system, answer))
-                .ok_or_else(|| cached.missing_reason(&display_name))
+                .ok_or_else(|| {
+                    cached
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| format!("{display_name}: {}", contract::swr::WARMING))
+                })
         });
     }
-    let mut system_errors = Vec::new();
     let mut truncated = false;
     while let Some(joined) = set.join_next().await {
         match joined {
@@ -783,10 +819,29 @@ async fn list_locally(args: ContainersListArgs) -> anyhow::Result<ContainersList
     })
 }
 
+async fn collect_locally(args: &ContainersListArgs) -> anyhow::Result<LocalListing> {
+    let runtime = args.runtime.as_deref().map(str::to_ascii_lowercase);
+    let all = args.all;
+    let key = format!("{runtime:?}|{all:?}");
+    let cached = LOCAL_LISTING
+        .read_filling(&key, move || {
+            let args = ContainersListArgs {
+                runtime: runtime.clone(),
+                all,
+                ..Default::default()
+            };
+            async move { collect_locally_live(&args).await }
+        })
+        .await;
+    cached
+        .value
+        .as_deref()
+        .cloned()
+        .ok_or_else(|| cached.missing("containers"))
+}
+
 /// This system's containers, unpaged and sorted by `(host, name)`.
-async fn collect_locally(
-    args: &ContainersListArgs,
-) -> anyhow::Result<(Vec<String>, Vec<Container>, Vec<AdapterListError>)> {
+async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<LocalListing> {
     let detected = detect_available_runtimes()?;
 
     // Resolve the adapter set. Tests / bootstraps that called
@@ -1216,10 +1271,8 @@ mod tests {
     #[tokio::test]
     async fn a_system_that_misses_the_deadline_is_reported_as_a_timeout() {
         static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
-            LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
-        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ));
+            LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
+        let mut ctx = fleet_ctx();
         ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(std::sync::Arc::new(
             Silent,
         ));
@@ -1231,13 +1284,12 @@ mod tests {
     }
 
     fn ctx_as(role: &str) -> contract::ToolCtx {
-        let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()))
-            .with_auth(contract::CallerIdentity {
-                user_id: format!("u-{role}"),
-                username: role.into(),
-                role: role.into(),
-                can_mutate: false,
-            });
+        let mut ctx = fleet_ctx().with_auth(contract::CallerIdentity {
+            user_id: format!("u-{role}"),
+            username: role.into(),
+            role: role.into(),
+            can_mutate: false,
+        });
         let admin_only = Arc::new(Paged {
             endless: false,
             admin_only: true,
@@ -1250,7 +1302,7 @@ mod tests {
     #[tokio::test]
     async fn the_fleet_cache_never_serves_one_callers_rows_or_denial_to_another() {
         static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
-            LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
+            LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
         let args = ContainersListArgs::default();
         let deadline = std::time::Duration::from_secs(5);
         let viewer = gather_within(&args, &ctx_as("viewer"), deadline, &CACHE)
@@ -1320,9 +1372,7 @@ mod tests {
             admin_only: false,
             calls: Default::default(),
         });
-        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ));
+        let mut ctx = fleet_ctx();
         ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(remote.clone());
         (remote, ctx)
     }
@@ -1406,9 +1456,7 @@ mod tests {
             in_flight: Default::default(),
             peak: Default::default(),
         });
-        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ));
+        let mut ctx = fleet_ctx();
         ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(remote.clone());
         let first = super::container_publish_audit(
             super::ContainerPublishAuditArgs {
@@ -1464,10 +1512,7 @@ mod tests {
             role: "admin".into(),
             can_mutate: true,
         };
-        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ))
-        .with_auth(host);
+        let mut ctx = fleet_ctx().with_auth(host);
         ctx.set_verified_caller(Some(contract::CallerIdentity {
             user_id: "u-alice".into(),
             username: "alice".into(),
@@ -1784,6 +1829,11 @@ mod tests {
 
     // ── containers.list / container.detail / container.create tools ────────
 
+    fn fleet_ctx() -> contract::ToolCtx {
+        contract::swr::set_first_fill_budget(std::time::Duration::from_mins(2));
+        tool_ctx()
+    }
+
     fn tool_ctx() -> contract::ToolCtx {
         use contract::config::{Config, Model};
         contract::ToolCtx::new(Arc::new(Config {
@@ -1817,7 +1867,7 @@ mod tests {
 
     impl SpyMesh {
         fn ctx(self) -> contract::ToolCtx {
-            let mut ctx = tool_ctx();
+            let mut ctx = fleet_ctx();
             ctx.register_service(Arc::new(self) as Arc<dyn contract::RemoteExec>);
             ctx
         }

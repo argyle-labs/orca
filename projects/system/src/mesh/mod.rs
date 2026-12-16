@@ -1533,13 +1533,7 @@ impl contract::RemoteExec for MeshRemoteExec {
         // a second enumeration here could disagree with the one a fleet roll
         // uses, and a domain searching a different set than the roller walks
         // is how a container goes missing on a host that is plainly joined.
-        let local_id = crate::host_identity::try_machine_id().ok_or_else(|| {
-            anyhow::anyhow!("this system has no id: host identity was not initialized")
-        })?;
-        Ok(peer_refs(
-            crate::mesh::fleet_update::fleet_targets()?,
-            local_id,
-        ))
+        roster_snapshot().map_or_else(refresh_roster, Ok)
     }
 
     async fn host_addresses(&self, peer: Option<&str>) -> anyhow::Result<Vec<std::net::IpAddr>> {
@@ -1560,7 +1554,7 @@ impl contract::RemoteExec for MeshRemoteExec {
         // Trait method (RemoteExec): force-refresh the peer's write-through
         // system.detail cache so the next system.list reflects a just-applied
         // update without waiting out the TTL.
-        crate::mesh::peer_info::peer_detail(peer, true).await?;
+        peer_info::detail_as_node(peer, true).await?;
         Ok(())
     }
 }
@@ -1644,6 +1638,26 @@ impl contract::RemoteExec for RelayedMeshRemoteExec {
     }
 }
 
+static ROSTER: std::sync::RwLock<Option<Vec<contract::PeerRef>>> = std::sync::RwLock::new(None);
+
+fn roster_snapshot() -> Option<Vec<contract::PeerRef>> {
+    ROSTER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+pub(crate) fn refresh_roster() -> Result<Vec<contract::PeerRef>> {
+    let local_id = crate::host_identity::try_machine_id().ok_or_else(|| {
+        anyhow::anyhow!("this system has no id: host identity was not initialized")
+    })?;
+    let roster = peer_refs(fleet_update::fleet_targets()?, local_id);
+    *ROSTER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(roster.clone());
+    Ok(roster)
+}
+
 /// Project fleet targets to `PeerRef`s, giving the local entry this system's
 /// real id so a caller addressing this system by its own id matches.
 fn peer_refs(
@@ -1724,17 +1738,29 @@ async fn assemble_members() -> anyhow::Result<Vec<MeshMember>> {
 async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<MeshListResult> {
     // The former `system.list --snapshot` / `system.list --instances` verbs fold into `system.list`
     // as query flags — one roster verb, richer shapes on demand.
+    let sees_update_state = may_see_update_state(ctx);
     if args.instances {
         let mut out = collect_mesh_instances().await?;
-        for facts in out.members.iter_mut().filter_map(|m| m.system.as_mut()) {
-            facts.claims = None;
+        for member in &mut out.members {
+            if let Some(facts) = member.system.as_mut() {
+                facts.claims = None;
+            }
+            if !sees_update_state {
+                member.hide_update_state();
+            }
         }
         return Ok(MeshListResult::Instances(Box::new(out)));
     }
     if args.snapshot {
-        return Ok(MeshListResult::Snapshot(Box::new(
-            collect_mesh_snapshot(ctx).await?,
-        )));
+        let mut out = collect_mesh_snapshot(ctx).await?;
+        if !sees_update_state {
+            for member in &mut out.members {
+                if let MeshMember::Joined(peer) = member {
+                    peer.hide_update_state();
+                }
+            }
+        }
+        return Ok(MeshListResult::Snapshot(Box::new(out)));
     }
     // `system.list` is THE thin systems roster: identity + addressing from the
     // cached `mesh_peers` row, plus a LIVE-LITE per-host probe for
@@ -1763,6 +1789,29 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> anyhow::Resul
         next_cursor: page.next_cursor,
         total: page.total,
     }))
+}
+
+fn may_see_update_state(ctx: &contract::ToolCtx) -> bool {
+    let required =
+        dispatch::required_role(<crate::commands::SystemUpdate as contract::OrcaToolDef>::NAME)
+            .unwrap_or("super-admin");
+    ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies(required))
+}
+
+impl MeshPeerDto {
+    fn hide_update_state(&mut self) {
+        self.update_latest = None;
+        self.update_available = None;
+        self.update_checked_secs = None;
+    }
+}
+
+impl MeshInstance {
+    fn hide_update_state(&mut self) {
+        self.update_latest = None;
+        self.update_available = false;
+        self.update_checked_secs = None;
+    }
 }
 
 fn with_trust_wire(mut peers: Vec<MeshPeerDto>, legacy: bool) -> Vec<MeshPeerDto> {
@@ -4133,6 +4182,39 @@ mod mesh_snapshot_tests {
     }
 
     // ── system.list --instances helpers ────────────────────────────────────────────────
+
+    #[test]
+    fn update_state_is_shown_only_to_callers_the_update_verb_admits() {
+        let as_role = |role: &str| {
+            contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap())).with_auth(
+                contract::CallerIdentity {
+                    user_id: format!("u-{role}"),
+                    username: role.into(),
+                    role: role.into(),
+                    can_mutate: false,
+                },
+            )
+        };
+        assert!(!may_see_update_state(&as_role("read-only")));
+        assert!(!may_see_update_state(&as_role("user")));
+        assert!(may_see_update_state(&as_role("admin")));
+        let mut owner = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        owner.set_owner_cli(true);
+        assert!(may_see_update_state(&owner));
+        let mut peer = make_peer("p1", "h", "active", false);
+        peer.update_latest = Some("v2".into());
+        peer.update_available = Some(true);
+        peer.update_checked_secs = Some(5);
+        peer.hide_update_state();
+        assert_eq!(
+            (
+                peer.update_latest,
+                peer.update_available,
+                peer.update_checked_secs
+            ),
+            (None, None, None)
+        );
+    }
 
     fn make_peer(peer_id: &str, hostname: &str, status: &str, local: bool) -> MeshPeerDto {
         match joined(peer_id, hostname, status, local) {

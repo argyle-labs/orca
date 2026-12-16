@@ -3,6 +3,13 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[derive(Debug, Clone)]
+pub struct Outgoing {
+    pub caller: Option<crate::CallerIdentity>,
+    pub relaying_peer: Option<String>,
+    pub correlation_id: Option<String>,
+}
+
 /// Shared context passed to every tool invocation.
 ///
 /// Carries the global `Config` plus a type-keyed registry of abstract
@@ -155,14 +162,31 @@ impl ToolCtx {
     }
 
     #[must_use]
+    pub fn outgoing(&self) -> Outgoing {
+        Outgoing {
+            caller: self.relay_caller(),
+            relaying_peer: self
+                .service::<crate::mesh_relay::RelayingPeer>()
+                .ok()
+                .map(|p| p.0),
+            correlation_id: self.correlation_id.clone(),
+        }
+    }
+
+    #[must_use]
     pub fn cache_scope(&self) -> String {
-        let principal = self.relay_caller().map_or_else(
+        let Outgoing {
+            caller,
+            relaying_peer,
+            correlation_id: _,
+        } = self.outgoing();
+        let principal = caller.map_or_else(
             || "anonymous".to_owned(),
             |c| format!("{}:{}:{}", c.user_id, c.role, c.can_mutate),
         );
         format!(
-            "{principal}|relayed={}|verified={}|no_role={}",
-            self.relayed(),
+            "{principal}|via={}|verified={}|no_role={}",
+            relaying_peer.unwrap_or_default(),
             self.verified_caller.is_some(),
             self.has_no_role()
         )
@@ -175,6 +199,7 @@ impl ToolCtx {
         shared.dry_run = false;
         shared.peer_target = None;
         shared.call_budget = None;
+        shared.call_chain = Vec::new();
         shared
     }
 
@@ -316,11 +341,25 @@ mod tests {
     }
 
     #[test]
+    fn relays_from_different_peers_get_different_cache_scopes() {
+        let relayed_by = |peer: &str| {
+            let mut ctx = ToolCtx::new(cfg());
+            ctx.register_service(crate::mesh_relay::RelayingPeer(peer.into()));
+            ctx
+        };
+        assert!(relayed_by("a").relay_caller().is_none());
+        assert_ne!(relayed_by("a").cache_scope(), relayed_by("b").cache_scope());
+        assert_eq!(relayed_by("a").cache_scope(), relayed_by("a").cache_scope());
+    }
+
+    #[test]
     fn a_shared_fetch_carries_no_per_request_state() {
         let mut ctx = ToolCtx::new(cfg()).with_auth(id("ann")).with_peer("p");
         ctx.set_correlation_id(Some("cid-1".into()));
         ctx.set_dry_run(true);
+        ctx.set_call_chain(vec!["system.list".into()]);
         let shared = ctx.for_shared_fetch();
+        assert!(shared.call_chain().is_empty());
         assert_eq!(shared.correlation_id(), None);
         assert!(!shared.dry_run());
         assert_eq!(shared.peer(), None);

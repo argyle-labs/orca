@@ -1331,7 +1331,7 @@ async fn refresh_liveness_once() -> Result<()> {
             // network.topology_view) hit cache instead of dialing on the read
             // path. Only for reachable peers; best-effort, route-aware by peer_id.
             if reachable {
-                let warm = crate::mesh::peer_info::revalidate(&peer_id);
+                let warm = crate::mesh::peer_info::revalidate_as_node(&peer_id);
                 // Best-effort: a warm that times out leaves the last-good cache
                 // entry in place for the next pass.
                 if tokio::time::timeout(WARM_TIMEOUT, warm).await.is_err() {
@@ -1413,11 +1413,6 @@ async fn list_enriched_impl() -> Result<Vec<MeshPeerDto>> {
     Ok(out)
 }
 
-/// Fetch a remote peer's observed state on demand and fold it into its DTO.
-/// `system.detail` (runtime fields + OS snapshot + reachability) and
-/// `system.update` (version/channel/pin/update-availability) run concurrently.
-/// A `system.detail` failure marks the peer unreachable; an update failure just
-/// leaves the update fields unset — neither aborts the caller.
 async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
     let peer_id = p.peer_id.clone();
     if utils::reachability::is_asleep(&peer_id) {
@@ -1426,11 +1421,6 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
         p.probe_error = None;
         return p;
     }
-    // Telemetry comes SOLELY from the write-through detail/update caches
-    // (`peer_detail`/`peer_update`), route-aware by peer_id and kept warm by the
-    // background liveness refresher — so this read hits cache instead of dialing.
-    // On a genuine miss the write-through fetches once and caches; on failure the
-    // field stays absent, never a stale mirror.
     p.version = None;
     p.target = None;
     p.frontend = None;
@@ -1442,12 +1432,14 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
     p.update_available = None;
     p.update_checked_secs = None;
     let (detail, update) = tokio::join!(
-        crate::mesh::peer_info::peer_detail(&peer_id, false),
-        crate::mesh::peer_info::peer_update(&peer_id, false),
+        crate::mesh::peer_info::detail_as_node(&peer_id, false),
+        crate::mesh::peer_info::update_as_node(&peer_id, false),
     );
+    let liveness = crate::mesh::peer_info::liveness_if_fresh(&peer_id);
     match detail {
         Ok(observed) => {
-            p.reachable = observed.reachable_within(crate::mesh::peer_info::DETAIL_TTL);
+            p.reachable =
+                observed.reachable_within(crate::mesh::peer_info::DETAIL_TTL, liveness.as_ref());
             p.probe_error = observed.last_refresh_error;
             let rep = observed.value;
             p.version = Some(rep.version);
@@ -1460,7 +1452,7 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
             p.latency_ms = None;
         }
         Err(e) => {
-            p.reachable = Some(false);
+            p.reachable = liveness.as_ref().map(|live| live.reachable);
             p.probe_error = Some(format!("{e:#}"));
         }
     }

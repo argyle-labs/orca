@@ -1,12 +1,65 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
 
-pub const COLD_FILL: Duration = Duration::from_secs(2);
-
 const KEY_SEPARATOR: char = '\u{1f}';
+
+const IDLE_TTLS_BEFORE_EVICTION: u32 = 4;
+
+pub const MAX_KEYS_PER_CACHE: usize = 1024;
+
+pub const WARMING: &str = "warming";
+
+pub const WARMING_CODE: &str = "cache.warming";
+
+static FIRST_FILL_BUDGET_MS: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_first_fill_budget(budget: Duration) {
+    let millis = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX);
+    FIRST_FILL_BUDGET_MS.store(millis, Ordering::Relaxed);
+}
+
+fn first_fill_budget() -> Duration {
+    Duration::from_millis(FIRST_FILL_BUDGET_MS.load(Ordering::Relaxed))
+}
+
+type InRoster<'a> = &'a dyn Fn(&str) -> bool;
+
+trait Maintained: Send + Sync {
+    fn maintain(&'static self, in_roster: Option<InRoster<'_>>);
+    fn forget_system(&self, system: &str);
+}
+
+static CACHES: Mutex<Vec<&'static dyn Maintained>> = Mutex::new(Vec::new());
+
+fn registered_caches() -> Vec<&'static dyn Maintained> {
+    CACHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+pub fn maintain_all<S: std::hash::BuildHasher>(live_systems: Option<&HashSet<String, S>>) {
+    let contains = live_systems.map(|live| move |system: &str| live.contains(system));
+    let in_roster = contains.as_ref().map(|f| -> InRoster<'_> { f });
+    for cache in registered_caches() {
+        cache.maintain(in_roster);
+    }
+}
+
+#[must_use]
+pub fn warming(what: &str) -> anyhow::Error {
+    Cached::<()>::empty().missing(what)
+}
+
+pub fn forget_system_everywhere(system: &str) {
+    for cache in registered_caches() {
+        cache.forget_system(system);
+    }
+}
 
 #[must_use]
 pub fn caller_scoped_key(system: &str, ctx: &crate::ToolCtx, view: &str) -> String {
@@ -20,15 +73,30 @@ fn system_of(key: &str) -> &str {
     key.split(KEY_SEPARATOR).next().unwrap_or(key)
 }
 
+type Fetch<T> = Arc<dyn Fn() -> crate::BoxFuture<'static, anyhow::Result<T>> + Send + Sync>;
+
+fn boxed<T, F, Fut>(fetch: F) -> Fetch<T>
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+{
+    Arc::new(move || Box::pin(fetch()))
+}
+
 pub struct Swr<T> {
     ttl: Duration,
+    keyed_by_system: bool,
+    registered: AtomicBool,
     slots: Mutex<Slots<T>>,
+    #[cfg(test)]
+    settled: tokio::sync::watch::Sender<u64>,
 }
 
 impl<T> std::fmt::Debug for Swr<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Swr")
             .field("ttl", &self.ttl)
+            .field("keyed_by_system", &self.keyed_by_system)
             .finish_non_exhaustive()
     }
 }
@@ -43,6 +111,21 @@ impl<T> Slots<T> {
         self.last_ticket += 1;
         self.last_ticket
     }
+
+    fn make_room_for_one_more(&mut self) {
+        if self.by_key.len() < MAX_KEYS_PER_CACHE {
+            return;
+        }
+        let least_recently_read = self
+            .by_key
+            .iter()
+            .filter(|(_, slot)| slot.refreshes_in_flight == 0)
+            .min_by_key(|(_, slot)| slot.read_at)
+            .map(|(key, _)| key.clone());
+        if let Some(key) = least_recently_read {
+            self.by_key.remove(&key);
+        }
+    }
 }
 
 struct Slot<T> {
@@ -50,6 +133,8 @@ struct Slot<T> {
     value_at: Option<Instant>,
     error: Option<String>,
     attempted_at: Option<Instant>,
+    read_at: Instant,
+    fetch: Option<Fetch<T>>,
     tickets_before_creation: u64,
     newest_applied_ticket: u64,
     refreshes_in_flight: usize,
@@ -63,6 +148,8 @@ impl<T> Slot<T> {
             value_at: None,
             error: None,
             attempted_at: None,
+            read_at: Instant::now(),
+            fetch: None,
             tickets_before_creation,
             newest_applied_ticket: tickets_before_creation,
             refreshes_in_flight: 0,
@@ -105,15 +192,20 @@ impl<T> Cached<T> {
     }
 
     #[must_use]
-    pub fn missing_reason(&self, what: &str) -> String {
-        self.error
-            .clone()
-            .unwrap_or_else(|| format!("{what}: not cached yet; a background refresh is in flight"))
+    pub fn missing_reason(&self) -> String {
+        self.error.clone().unwrap_or_else(|| WARMING.to_owned())
     }
 
     #[must_use]
     pub fn missing(&self, what: &str) -> anyhow::Error {
-        anyhow::anyhow!(self.missing_reason(what))
+        crate::OrcaError {
+            kind: crate::ErrorKind::Unavailable,
+            message: format!("{what}: {}", self.missing_reason()),
+            code: self.error.is_none().then(|| WARMING_CODE.to_owned()),
+            context: None,
+            remediation: None,
+        }
+        .into()
     }
 
     #[must_use]
@@ -130,22 +222,23 @@ struct Refreshing<T: Send + Sync + 'static> {
 }
 
 impl<T: Send + Sync + 'static> Refreshing<T> {
-    fn settle(mut self, outcome: anyhow::Result<T>) {
-        self.settled = true;
-        self.cache.store(&self.key, self.ticket, outcome);
+    fn start(mut self, fetch: Fetch<T>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let outcome = match tokio::spawn(async move { fetch().await }).await {
+                Ok(outcome) => outcome,
+                Err(e) if e.is_panic() => Err(anyhow::anyhow!("refresh panicked")),
+                Err(_) => return,
+            };
+            self.settled = true;
+            self.cache.store(&self.key, self.ticket, outcome);
+        })
     }
 }
 
 impl<T: Send + Sync + 'static> Drop for Refreshing<T> {
     fn drop(&mut self) {
         if !self.settled {
-            self.cache.store(
-                &self.key,
-                self.ticket,
-                Err(anyhow::anyhow!(
-                    "refresh did not finish: it panicked or was cancelled"
-                )),
-            );
+            self.cache.release(&self.key, self.ticket);
         }
     }
 }
@@ -153,55 +246,93 @@ impl<T: Send + Sync + 'static> Drop for Refreshing<T> {
 impl<T: Send + Sync + 'static> Swr<T> {
     #[must_use]
     pub fn new(ttl: Duration) -> Self {
+        Self::build(ttl, false)
+    }
+
+    #[must_use]
+    pub fn per_system(ttl: Duration) -> Self {
+        Self::build(ttl, true)
+    }
+
+    fn build(ttl: Duration, keyed_by_system: bool) -> Self {
         Self {
             ttl,
+            keyed_by_system,
+            registered: AtomicBool::new(false),
             slots: Mutex::new(Slots {
                 by_key: HashMap::new(),
                 last_ticket: 0,
             }),
+            #[cfg(test)]
+            settled: tokio::sync::watch::Sender::new(0),
         }
     }
 
-    pub async fn read<F, Fut>(&'static self, key: &str, first_fill: Duration, fetch: F) -> Cached<T>
+    pub async fn read<F, Fut>(&'static self, key: &str, fetch: F) -> Cached<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
     {
-        let (mut filled, refresh) = self.claim(key, false);
+        self.read_within(key, Some(first_fill_budget()), boxed(fetch))
+            .await
+    }
+
+    pub async fn read_filling<F, Fut>(&'static self, key: &str, fetch: F) -> Cached<T>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+    {
+        self.read_within(key, None, boxed(fetch)).await
+    }
+
+    async fn read_within(
+        &'static self,
+        key: &str,
+        first_fill: Option<Duration>,
+        fetch: Fetch<T>,
+    ) -> Cached<T> {
+        let (mut filled, refresh) = self.claim(key, false, &fetch);
         if let Some(refresh) = refresh {
-            tokio::spawn(async move { refresh.settle(fetch().await) });
+            refresh.start(fetch);
         }
-        if self.never_attempted(key)
-            && !first_fill.is_zero()
-            && tokio::time::timeout(first_fill, filled.changed())
-                .await
-                .is_err()
-        {
-            return Cached::empty();
+        if self.never_attempted(key) {
+            match first_fill {
+                None => {
+                    filled.changed().await.ok();
+                }
+                Some(budget) if !budget.is_zero() => {
+                    tokio::time::timeout(budget, filled.changed()).await.ok();
+                }
+                Some(_) => {}
+            }
         }
         self.peek(key).unwrap_or_else(Cached::empty)
     }
 
     pub async fn refresh<F, Fut>(&'static self, key: &str, fetch: F) -> Cached<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
     {
-        let (_, refresh) = self.claim(key, true);
+        let fetch = boxed(fetch);
+        let (_, refresh) = self.claim(key, true, &fetch);
         if let Some(refresh) = refresh {
-            refresh.settle(fetch().await);
+            refresh.start(fetch).await.ok();
         }
         self.peek(key).unwrap_or_else(Cached::empty)
     }
 
     pub async fn revalidate<F, Fut>(&'static self, key: &str, fetch: F) -> Cached<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
     {
-        let (mut filled, refresh) = self.claim(key, false);
+        let fetch = boxed(fetch);
+        let (mut filled, refresh) = self.claim(key, false, &fetch);
         match refresh {
-            Some(refresh) => refresh.settle(fetch().await),
+            Some(refresh) => {
+                refresh.start(fetch).await.ok();
+            }
             None if self.peek(key).is_some_and(|c| c.stale) => {
                 filled.changed().await.ok();
             }
@@ -226,16 +357,16 @@ impl<T: Send + Sync + 'static> Swr<T> {
         self.lock().by_key.remove(key);
     }
 
+    pub fn clear(&self) {
+        self.lock().by_key.clear();
+    }
+
     pub fn retain(&self, keep: impl Fn(&str) -> bool) {
         self.lock().by_key.retain(|k, _| keep(k));
     }
 
     pub fn retain_systems(&self, live_systems: &HashSet<String>) {
-        self.retain_systems_where(|system| live_systems.contains(system));
-    }
-
-    pub fn retain_systems_where(&self, keep: impl Fn(&str) -> bool) {
-        self.retain(|k| keep(system_of(k)));
+        self.retain(|k| live_systems.contains(system_of(k)));
     }
 
     fn never_attempted(&self, key: &str) -> bool {
@@ -245,17 +376,33 @@ impl<T: Send + Sync + 'static> Swr<T> {
             .is_none_or(|slot| slot.attempted_at.is_none())
     }
 
+    fn register(&'static self) {
+        if !self.registered.swap(true, Ordering::AcqRel) {
+            CACHES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(self);
+        }
+    }
+
     fn claim(
         &'static self,
         key: &str,
         force: bool,
+        fetch: &Fetch<T>,
     ) -> (tokio::sync::watch::Receiver<u64>, Option<Refreshing<T>>) {
+        self.register();
         let mut slots = self.lock();
         let tickets_so_far = slots.last_ticket;
+        if !slots.by_key.contains_key(key) {
+            slots.make_room_for_one_more();
+        }
         let slot = slots
             .by_key
             .entry(key.to_owned())
             .or_insert_with(|| Slot::new(tickets_so_far));
+        slot.read_at = Instant::now();
+        slot.fetch = Some(Arc::clone(fetch));
         let filled = slot.filled.subscribe();
         let start = force || (slot.refreshes_in_flight == 0 && !self.is_fresh(slot));
         if !start {
@@ -264,13 +411,38 @@ impl<T: Send + Sync + 'static> Swr<T> {
         slot.refreshes_in_flight += 1;
         let ticket = slots.next_ticket();
         drop(slots);
-        let refresh = Refreshing {
+        (filled, Some(self.refreshing(key, ticket)))
+    }
+
+    fn refreshing(&'static self, key: &str, ticket: u64) -> Refreshing<T> {
+        Refreshing {
             cache: self,
             key: key.to_owned(),
             ticket,
             settled: false,
-        };
-        (filled, Some(refresh))
+        }
+    }
+
+    fn rewarm_stale(&'static self) {
+        let mut slots = self.lock();
+        let stale: Vec<(String, Fetch<T>)> = slots
+            .by_key
+            .iter()
+            .filter(|(_, slot)| slot.refreshes_in_flight == 0 && !self.is_fresh(slot))
+            .filter_map(|(key, slot)| slot.fetch.clone().map(|f| (key.clone(), f)))
+            .collect();
+        let mut due = Vec::with_capacity(stale.len());
+        for (key, fetch) in stale {
+            let ticket = slots.next_ticket();
+            if let Some(slot) = slots.by_key.get_mut(&key) {
+                slot.refreshes_in_flight += 1;
+                due.push((self.refreshing(&key, ticket), fetch));
+            }
+        }
+        drop(slots);
+        for (refresh, fetch) in due {
+            refresh.start(fetch);
+        }
     }
 
     fn is_fresh(&self, slot: &Slot<T>) -> bool {
@@ -279,29 +451,46 @@ impl<T: Send + Sync + 'static> Swr<T> {
 
     fn store(&self, key: &str, ticket: u64, outcome: anyhow::Result<T>) {
         let mut slots = self.lock();
-        let Some(slot) = slots.by_key.get_mut(key) else {
-            return;
-        };
-        if !slot.issued_this_incarnation(ticket) {
-            return;
-        }
-        slot.refreshes_in_flight = slot.refreshes_in_flight.saturating_sub(1);
-        if ticket < slot.newest_applied_ticket {
-            return;
-        }
-        let now = Instant::now();
-        match outcome {
-            Ok(v) => {
-                slot.value = Some(Arc::new(v));
-                slot.value_at = Some(now);
-                slot.error = None;
+        if let Some(slot) = slots.by_key.get_mut(key)
+            && slot.issued_this_incarnation(ticket)
+        {
+            slot.refreshes_in_flight = slot.refreshes_in_flight.saturating_sub(1);
+            if ticket >= slot.newest_applied_ticket {
+                let now = Instant::now();
+                match outcome {
+                    Ok(v) => {
+                        slot.value = Some(Arc::new(v));
+                        slot.value_at = Some(now);
+                        slot.error = None;
+                    }
+                    Err(e) => slot.error = Some(format!("{e:#}")),
+                }
+                slot.attempted_at = Some(now);
+                slot.newest_applied_ticket = ticket;
+                slot.filled.send_modify(|g| *g += 1);
             }
-            Err(e) => slot.error = Some(format!("{e:#}")),
         }
-        slot.attempted_at = Some(now);
-        slot.newest_applied_ticket = ticket;
-        slot.filled.send_modify(|g| *g += 1);
         drop(slots);
+        #[cfg(test)]
+        self.note_settled();
+    }
+
+    fn release(&self, key: &str, ticket: u64) {
+        let mut slots = self.lock();
+        if let Some(slot) = slots.by_key.get_mut(key)
+            && slot.issued_this_incarnation(ticket)
+        {
+            slot.refreshes_in_flight = slot.refreshes_in_flight.saturating_sub(1);
+            slot.filled.send_modify(|g| *g += 1);
+        }
+        drop(slots);
+        #[cfg(test)]
+        self.note_settled();
+    }
+
+    #[cfg(test)]
+    fn note_settled(&self) {
+        self.settled.send_modify(|n| *n += 1);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Slots<T>> {
@@ -317,19 +506,40 @@ impl<T: Send + Sync + 'static> Swr<T> {
             .get(key)
             .map_or(0, |slot| slot.refreshes_in_flight)
     }
+
+    #[cfg(test)]
+    pub(crate) async fn until_settled(&self, count: u64) {
+        self.settled
+            .subscribe()
+            .wait_for(|settled| *settled >= count)
+            .await
+            .ok();
+    }
+}
+
+impl<T: Send + Sync + 'static> Maintained for Swr<T> {
+    fn maintain(&'static self, in_roster: Option<InRoster<'_>>) {
+        let idle_after = self.ttl.saturating_mul(IDLE_TTLS_BEFORE_EVICTION);
+        self.lock().by_key.retain(|key, slot| {
+            let in_use = slot.refreshes_in_flight > 0 || slot.read_at.elapsed() < idle_after;
+            let listed = !self.keyed_by_system || in_roster.is_none_or(|f| f(system_of(key)));
+            in_use && listed
+        });
+        self.rewarm_stale();
+    }
+
+    fn forget_system(&self, system: &str) {
+        if self.keyed_by_system {
+            self.retain(|key| system_of(key) != system);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::LazyLock;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    async fn until_settled<T: Send + Sync + 'static>(cache: &Swr<T>, key: &str) {
-        while cache.refreshes_in_flight(key) > 0 {
-            tokio::task::yield_now().await;
-        }
-    }
+    use std::sync::atomic::AtomicUsize;
 
     #[tokio::test(start_paused = true)]
     async fn stale_read_answers_from_cache_without_waiting_on_the_source() {
@@ -337,7 +547,7 @@ mod tests {
         CACHE.refresh("k", || async { Ok(1) }).await;
         let started = Instant::now();
         let got = CACHE
-            .read("k", Duration::from_secs(5), || async {
+            .read("k", || async {
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 Ok(2)
             })
@@ -347,14 +557,14 @@ mod tests {
         assert!(got.stale);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn refresh_is_single_flight_per_key() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::ZERO));
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         static RELEASE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
         for _ in 0..20 {
             CACHE
-                .read("k", Duration::ZERO, || async {
+                .read("k", || async {
                     CALLS.fetch_add(1, Ordering::SeqCst);
                     RELEASE.notified().await;
                     Ok(1)
@@ -363,28 +573,67 @@ mod tests {
         }
         assert_eq!(CACHE.refreshes_in_flight("k"), 1);
         RELEASE.notify_one();
-        until_settled(&CACHE, "k").await;
+        CACHE.until_settled(1).await;
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
         assert_eq!(CACHE.peek("k").unwrap().value.as_deref(), Some(&1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cold_read_answers_warming_without_waiting_by_default() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        let started = Instant::now();
+        let cold = CACHE
+            .read("k", || async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                Ok(8)
+            })
+            .await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(cold.value.is_none());
+        let err = cold.missing("probe");
+        let typed = err.downcast_ref::<crate::OrcaError>().unwrap();
+        assert_eq!(typed.kind, crate::ErrorKind::Unavailable);
+        assert_eq!(typed.code.as_deref(), Some(WARMING_CODE));
+        assert_eq!(typed.message, "probe: warming");
     }
 
     #[tokio::test(start_paused = true)]
     async fn first_fill_waits_only_up_to_its_budget() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
         let quick = CACHE
-            .read("fast", Duration::from_secs(5), || async { Ok(7) })
+            .read_within(
+                "fast",
+                Some(Duration::from_secs(5)),
+                boxed(|| async { Ok(7) }),
+            )
             .await;
         assert_eq!(quick.value.as_deref(), Some(&7));
         let started = Instant::now();
         let slow = CACHE
-            .read("slow", Duration::from_millis(30), || async {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                Ok(8)
-            })
+            .read_within(
+                "slow",
+                Some(Duration::from_millis(30)),
+                boxed(|| async {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    Ok(8)
+                }),
+            )
             .await;
         assert_eq!(started.elapsed(), Duration::from_millis(30));
         assert!(slow.value.is_none());
-        assert!(slow.missing_reason("slow").contains("not cached yet"));
+        assert_eq!(slow.missing_reason(), WARMING);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_filling_read_waits_for_the_first_answer() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        let got = CACHE
+            .read_filling("k", || async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                Ok(4)
+            })
+            .await;
+        assert_eq!(got.value.as_deref(), Some(&4));
     }
 
     #[tokio::test(start_paused = true)]
@@ -396,7 +645,7 @@ mod tests {
             .refresh("k", || async { Err(anyhow::anyhow!("refused")) })
             .await;
         let got = CACHE
-            .read("k", Duration::ZERO, || async {
+            .read("k", || async {
                 CALLS.fetch_add(1, Ordering::SeqCst);
                 Ok(2)
             })
@@ -418,50 +667,81 @@ mod tests {
         assert_eq!(got.age, Some(Duration::from_secs(40)));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_panicking_fetch_records_an_error_and_does_not_wedge_the_key() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::ZERO));
         let first = CACHE
-            .read("k", Duration::from_secs(30), || async {
-                panic!("fetch blew up")
-            })
+            .refresh("k", || async { panic!("fetch blew up") })
             .await;
         assert!(first.value.is_none());
-        assert!(first.error.unwrap().contains("panicked or was cancelled"));
+        assert_eq!(first.error.as_deref(), Some("refresh panicked"));
         assert_eq!(CACHE.refreshes_in_flight("k"), 0);
-        let second = CACHE
-            .read("k", Duration::from_secs(30), || async { Ok(5) })
-            .await;
-        until_settled(&CACHE, "k").await;
+        CACHE.read("k", || async { Ok(5) }).await;
+        CACHE.until_settled(2).await;
         let recovered = CACHE.peek("k").unwrap();
-        assert!(second.value.is_none() || second.value.as_deref() == Some(&5));
         assert_eq!(recovered.value.as_deref(), Some(&5));
         assert!(recovered.error.is_none());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cancelled_forced_refresh_records_an_error_and_does_not_wedge_the_key() {
+    async fn a_caller_that_stops_waiting_does_not_cancel_or_fail_the_refresh() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::ZERO));
-        let cancelled = tokio::time::timeout(
+        static RELEASE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+        let gave_up = tokio::time::timeout(
             Duration::from_millis(10),
-            CACHE.refresh("k", std::future::pending),
+            CACHE.refresh("k", || async {
+                RELEASE.notified().await;
+                Ok(9)
+            }),
         )
         .await;
-        assert!(cancelled.is_err());
-        assert_eq!(CACHE.refreshes_in_flight("k"), 0);
-        let cached = CACHE.peek("k").unwrap();
-        assert!(cached.error.unwrap().contains("panicked or was cancelled"));
-        let next = CACHE.refresh("k", || async { Ok(9) }).await;
-        assert_eq!(next.value.as_deref(), Some(&9));
+        assert!(gave_up.is_err());
+        assert!(CACHE.peek("k").unwrap().error.is_none());
+        assert_eq!(CACHE.refreshes_in_flight("k"), 1);
+        RELEASE.notify_one();
+        CACHE.until_settled(1).await;
+        assert_eq!(CACHE.peek("k").unwrap().value.as_deref(), Some(&9));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_revalidate_records_no_failure() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
+        CACHE.refresh("k", || async { Ok(1) }).await;
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let gave_up = tokio::time::timeout(
+            Duration::from_secs(2),
+            CACHE.revalidate("k", std::future::pending),
+        )
+        .await;
+        assert!(gave_up.is_err());
+        let cached = CACHE.peek("k").unwrap();
+        assert!(cached.error.is_none());
+        assert_eq!(cached.value.as_deref(), Some(&1));
+    }
+
+    #[test]
+    fn a_refresh_cancelled_by_runtime_shutdown_releases_the_key_without_an_error() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::ZERO));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            CACHE.read("k", std::future::pending).await;
+            tokio::task::yield_now().await;
+        });
+        drop(runtime);
+        assert!(CACHE.peek("k").unwrap().error.is_none());
+        assert_eq!(CACHE.refreshes_in_flight("k"), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_older_background_result_never_overwrites_a_newer_forced_one() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::ZERO));
         static BACKGROUND_CALLS: AtomicUsize = AtomicUsize::new(0);
         static RELEASE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
         CACHE
-            .read("k", Duration::ZERO, || async {
+            .read("k", || async {
                 BACKGROUND_CALLS.fetch_add(1, Ordering::SeqCst);
                 RELEASE.notified().await;
                 Ok(1)
@@ -470,53 +750,47 @@ mod tests {
         let forced = CACHE.refresh("k", || async { Ok(2) }).await;
         assert_eq!(forced.value.as_deref(), Some(&2));
         CACHE
-            .read("k", Duration::ZERO, || async {
+            .read("k", || async {
                 BACKGROUND_CALLS.fetch_add(1, Ordering::SeqCst);
                 Ok(3)
             })
             .await;
         RELEASE.notify_one();
-        until_settled(&CACHE, "k").await;
+        CACHE.until_settled(2).await;
         assert_eq!(BACKGROUND_CALLS.load(Ordering::SeqCst), 1);
         assert_eq!(CACHE.peek("k").unwrap().value.as_deref(), Some(&2));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_refresh_that_lands_after_its_key_was_removed_does_not_bring_it_back() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::ZERO));
         static RELEASE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
-        static LANDED: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
         CACHE
-            .read("k", Duration::ZERO, || async {
+            .read("k", || async {
                 RELEASE.notified().await;
-                LANDED.notify_one();
                 Ok(1)
             })
             .await;
         CACHE.remove("k");
         RELEASE.notify_one();
-        LANDED.notified().await;
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        CACHE.until_settled(1).await;
         assert!(CACHE.peek("k").is_none());
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_refresh_from_before_removal_does_not_land_in_the_recreated_key() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
         static RELEASE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
-        static LANDED: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
         CACHE
-            .read("k", Duration::ZERO, || async {
+            .read("k", || async {
                 RELEASE.notified().await;
-                LANDED.notify_one();
                 Ok(1)
             })
             .await;
         CACHE.remove("k");
         CACHE.refresh("k", || async { Ok(2) }).await;
         RELEASE.notify_one();
-        LANDED.notified().await;
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        CACHE.until_settled(2).await;
         assert_eq!(CACHE.peek("k").unwrap().value.as_deref(), Some(&2));
     }
 
@@ -530,6 +804,63 @@ mod tests {
         CACHE.retain_systems(&HashSet::from(["live".to_owned()]));
         assert!(CACHE.peek(&live).is_some());
         assert!(CACHE.peek(&retired).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn maintenance_prunes_only_caches_keyed_by_system() {
+        static PER_SYSTEM: LazyLock<Swr<u32>> =
+            LazyLock::new(|| Swr::per_system(Duration::from_mins(1)));
+        static PLAIN: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        let retired = format!("retired{KEY_SEPARATOR}scope{KEY_SEPARATOR}v");
+        PER_SYSTEM.refresh(&retired, || async { Ok(1) }).await;
+        PLAIN.refresh("all", || async { Ok(1) }).await;
+        let roster = HashSet::from(["live".to_owned()]);
+        let in_roster = |system: &str| roster.contains(system);
+        PER_SYSTEM.maintain(Some(&in_roster));
+        PLAIN.maintain(Some(&in_roster));
+        assert!(PER_SYSTEM.peek(&retired).is_none());
+        assert!(PLAIN.peek("all").is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn maintenance_evicts_keys_nobody_read_for_four_ttls() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
+        CACHE.refresh("idle", || async { Ok(1) }).await;
+        tokio::time::advance(Duration::from_secs(30)).await;
+        CACHE.refresh("recent", || async { Ok(2) }).await;
+        tokio::time::advance(Duration::from_secs(15)).await;
+        CACHE.maintain(None);
+        assert!(CACHE.peek("idle").is_none());
+        assert!(CACHE.peek("recent").is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cache_never_holds_more_than_its_cap_evicting_the_least_recently_read() {
+        static CACHE: LazyLock<Swr<usize>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        for n in 0..=MAX_KEYS_PER_CACHE {
+            CACHE
+                .refresh(&n.to_string(), move || async move { Ok(n) })
+                .await;
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+        assert_eq!(CACHE.lock().by_key.len(), MAX_KEYS_PER_CACHE);
+        assert!(CACHE.peek("0").is_none());
+        assert!(CACHE.peek(&MAX_KEYS_PER_CACHE.to_string()).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn maintenance_rewarms_a_stale_key_that_is_still_being_read() {
+        static CACHE: LazyLock<Swr<usize>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        CACHE
+            .refresh("k", || async { Ok(CALLS.fetch_add(1, Ordering::SeqCst)) })
+            .await;
+        tokio::time::advance(Duration::from_secs(11)).await;
+        CACHE.maintain(None);
+        CACHE.until_settled(2).await;
+        let rewarmed = CACHE.peek("k").unwrap();
+        assert_eq!(rewarmed.value.as_deref(), Some(&1));
+        assert!(!rewarmed.stale);
     }
 
     #[tokio::test(start_paused = true)]
