@@ -187,13 +187,18 @@ pub fn spawn_refresher() {
             if need_claims_refresh {
                 cached_claims = crate::topology::collect_claims().await;
                 cached_facts = contract::host_facts::collect().await;
+                refresh_cluster_roster().await;
                 cached_amd_gids = amd_gpu_device_gids();
                 claims_last_refresh = Some(tokio::time::Instant::now());
             }
             let mut snap = snapshot_from_sys(&sys, gpus);
             snap.amd_gpu_device_gids.clone_from(&cached_amd_gids);
             snap.claims = cached_claims.clone();
-            snap.cluster = cached_facts.cluster.clone();
+            snap.cluster = own_cluster(
+                &crate::mesh::cached_cluster_roster(),
+                &snap,
+                cached_facts.cluster.as_deref(),
+            );
             if let Some(limit) = rss_ceiling_mb() {
                 rss_ceiling_watch(snap.process_rss_mb, rss_exceeds(&snap, limit), limit);
             }
@@ -206,6 +211,37 @@ pub fn spawn_refresher() {
             }
         }
     }));
+}
+
+async fn refresh_cluster_roster() {
+    use contract::ClusterRoster;
+    match contract::cluster_roster::AggregateClusterRoster
+        .list_clusters()
+        .await
+    {
+        Ok(clusters) => crate::mesh::cache_cluster_roster(clusters),
+        Err(e) => tracing::debug!("cluster roster refresh failed: {e:#}"),
+    }
+}
+
+fn own_cluster(
+    roster: &[contract::ClusterEntry],
+    snap: &SystemInfoReport,
+    reported: Option<&str>,
+) -> Option<String> {
+    let ips: Vec<&str> = snap
+        .interfaces
+        .iter()
+        .flat_map(|i| i.ipv4.iter().chain(i.ipv6.iter()))
+        .map(String::as_str)
+        .chain(snap.primary_ipv4.as_deref())
+        .collect();
+    if let Some(name) = crate::mesh::cluster_of_host(roster, snap.hostname.as_deref(), &ips) {
+        return Some(name);
+    }
+    let reported = reported?;
+    let roster_knows = roster.iter().any(|c| c.name.as_deref() == Some(reported));
+    (!roster_knows).then(|| reported.to_string())
 }
 
 /// Synchronously collect a fresh snapshot (no prior `System` state — CPU
@@ -327,6 +363,7 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
     let host_fs = system_type::RealHostFs;
     let sys_type = system_type::detect(&host_fs);
     report.system_type_label = Some(labels::system_type_label(&sys_type));
+    report.system_family = Some(system_type::family(&sys_type).to_string());
     report.system_type = Some(sys_type);
     let caps = system_type::detect_capabilities(&host_fs);
     report.capability_labels = caps.iter().map(|c| labels::capability_label(c)).collect();
@@ -1126,5 +1163,44 @@ mod tests {
             Some(v) => unsafe { std::env::set_var("ORCA_RSS_CEILING_MB", v) },
             None => unsafe { std::env::remove_var("ORCA_RSS_CEILING_MB") },
         }
+    }
+
+    fn roster() -> Vec<contract::ClusterEntry> {
+        vec![contract::ClusterEntry {
+            endpoint: "p1".into(),
+            name: Some("cluster-1".into()),
+            quorate: Some(true),
+            nodes: vec![contract::ClusterNode {
+                name: "node-1".into(),
+                ip: Some("192.0.2.11".into()),
+                online: Some(true),
+            }],
+        }]
+    }
+
+    fn snap(hostname: &str, ip: &str) -> super::SystemInfoReport {
+        super::SystemInfoReport {
+            hostname: Some(hostname.into()),
+            primary_ipv4: Some(ip.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn own_cluster_tags_a_roster_node() {
+        let got = super::own_cluster(&roster(), &snap("node-1", "192.0.2.11"), None);
+        assert_eq!(got.as_deref(), Some("cluster-1"));
+    }
+
+    #[test]
+    fn own_cluster_rejects_a_connection_holder_that_is_not_a_node() {
+        let got = super::own_cluster(&roster(), &snap("laptop", "192.0.2.50"), Some("cluster-1"));
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn own_cluster_keeps_a_reported_cluster_the_roster_does_not_know() {
+        let got = super::own_cluster(&[], &snap("node-1", "192.0.2.11"), Some("cluster-1"));
+        assert_eq!(got.as_deref(), Some("cluster-1"));
     }
 }

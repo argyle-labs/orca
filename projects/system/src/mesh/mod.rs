@@ -367,7 +367,7 @@ pub struct MeshStaleRow {
     pub hostname: String,
     pub addr: String,
     pub port: u16,
-    #[schemars(description = "\"departed\" | \"orphan\" | \"stale self identity\".")]
+    #[schemars(description = "\"departed\" | \"orphan\".")]
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Unix seconds.")]
@@ -533,14 +533,22 @@ fn classify_snapshot(
     Vec<MeshStaleRow>,
     Vec<MeshInboundOffer>,
 ) {
-    // Identify "self" hostname so we can drop this host's own mDNS echoes.
-    let own_hostname = members
-        .iter()
-        .find_map(|m| match m {
-            MeshMember::Joined(p) if p.local => Some(p.hostname.to_lowercase()),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let own = members.iter().find_map(|m| match m {
+        MeshMember::Joined(p) if p.local => Some(p.as_ref()),
+        _ => None,
+    });
+    let own_id = own.map(|p| p.peer_id.clone());
+    let own_fp = own.and_then(|p| p.pubkey_fp.clone());
+    let own_hostname = own.map(|p| p.hostname.to_lowercase()).unwrap_or_default();
+    let is_self_echo = |d: &MeshDiscoveryRowDto| {
+        d.peer_id.is_some() && d.peer_id == own_id
+            || own_fp.as_deref() == Some(d.pubkey_fp.as_str())
+            || !own_hostname.is_empty() && d.hostname.to_lowercase() == own_hostname
+    };
+    let members: Vec<MeshMember> = members
+        .into_iter()
+        .filter(|m| !matches!(m, MeshMember::Discovered(d) if is_self_echo(d)))
+        .collect();
 
     // Active joined peer_ids — discovered rows that match these are paired
     // echoes, not candidates.
@@ -597,10 +605,7 @@ fn classify_snapshot(
                 {
                     continue;
                 }
-                let is_self_echo =
-                    !own_hostname.is_empty() && d.hostname.to_lowercase() == own_hostname;
-                let unclaimed = d.discovery_state == "unclaimed";
-                if unclaimed && !is_self_echo {
+                if d.discovery_state == "unclaimed" {
                     candidates.push(MeshCandidate {
                         pubkey_fp: d.pubkey_fp.clone(),
                         id: peer_id
@@ -619,11 +624,7 @@ fn classify_snapshot(
                         hostname: d.hostname.clone(),
                         addr: d.addr.clone(),
                         port: d.port,
-                        reason: if is_self_echo {
-                            "stale self identity".into()
-                        } else {
-                            "orphan".into()
-                        },
+                        reason: "orphan".into(),
                         last_seen_at: Some(d.last_seen_at),
                     });
                 }
@@ -695,6 +696,65 @@ pub fn match_clusters_instances(
         }
     }
     out
+}
+
+static CLUSTER_ROSTER: std::sync::LazyLock<std::sync::RwLock<Vec<contract::ClusterEntry>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(Vec::new()));
+
+pub fn cache_cluster_roster(clusters: Vec<contract::ClusterEntry>) {
+    if let Ok(mut g) = CLUSTER_ROSTER.write() {
+        *g = clusters;
+    }
+}
+
+pub fn cached_cluster_roster() -> Vec<contract::ClusterEntry> {
+    CLUSTER_ROSTER.read().map(|g| g.clone()).unwrap_or_default()
+}
+
+pub fn cluster_of_host(
+    clusters: &[contract::ClusterEntry],
+    hostname: Option<&str>,
+    ips: &[&str],
+) -> Option<String> {
+    let named = || {
+        clusters
+            .iter()
+            .filter_map(|c| c.name.as_deref().map(|n| (n, c)))
+    };
+    for (name, entry) in named() {
+        if entry
+            .nodes
+            .iter()
+            .any(|n| n.ip.as_deref().is_some_and(|ip| ips.contains(&ip)))
+        {
+            return Some(name.to_string());
+        }
+    }
+    let host = hostname?.to_lowercase();
+    named()
+        .find(|(_, entry)| entry.nodes.iter().any(|n| n.name.to_lowercase() == host))
+        .map(|(name, _)| name.to_string())
+}
+
+fn apply_cluster_membership(instances: &mut [MeshInstance], clusters: &[contract::ClusterEntry]) {
+    if clusters.is_empty() {
+        return;
+    }
+    let membership = match_clusters_instances(instances, clusters);
+    let known: std::collections::HashSet<&str> =
+        clusters.iter().filter_map(|c| c.name.as_deref()).collect();
+    for inst in instances.iter_mut() {
+        let Some(sys) = inst.system.as_mut() else {
+            continue;
+        };
+        match membership.get(&inst.peer_id) {
+            Some(name) => sys.cluster = Some(name.clone()),
+            None if sys.cluster.as_deref().is_some_and(|c| known.contains(c)) => {
+                sys.cluster = None;
+            }
+            None => {}
+        }
+    }
 }
 
 fn match_clusters(
@@ -807,7 +867,9 @@ pub struct MeshInstance {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_checked_secs: Option<u64>,
 
-    #[schemars(description = "`\"up\"` | `\"down\"` | `\"unknown\"`.")]
+    #[schemars(
+        description = "From the cached reachability probe: `\"up\"` (reachable), `\"down\"` (unreachable; `error` carries the probe error), `\"asleep\"`, or `\"unknown\"` (not yet probed). The local row is `\"up\"`."
+    )]
     pub health: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -839,9 +901,48 @@ pub struct MeshInstance {
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct MeshInstancesOutput {
     pub members: Vec<MeshInstance>,
+    #[serde(default)]
+    #[schemars(
+        description = "Hypervisor guests (Proxmox `lxc` / `vm`) that do not run orca, one entry per `(provider_instance, provider_id)` however many cluster nodes report them. A guest whose MAC matches a member is that member and appears only in `members`."
+    )]
+    pub guests: Vec<MeshGuest>,
     pub candidates: Vec<MeshCandidate>,
     pub stale: Vec<MeshStaleRow>,
     pub inbound_offers: Vec<MeshInboundOffer>,
+}
+
+#[derive::camel_aliases]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[schemars(description = "One hypervisor guest as a topology node.")]
+pub struct MeshGuest {
+    #[schemars(
+        description = "Stable UUIDv7 minted by the reporting provider; `<provider_instance>:<provider_id>` from a reporter that predates claim uuids."
+    )]
+    pub id: String,
+    #[schemars(description = "`\"lxc\"` | `\"vm\"`.")]
+    pub kind: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "`\"running\"` | `\"stopped\"` | `\"paused\"`; absent when the provider cannot observe it."
+    )]
+    pub state: Option<String>,
+    pub provider: String,
+    pub provider_instance: String,
+    #[schemars(description = "Provider-native id (Proxmox vmid).")]
+    pub provider_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Hypervisor node name the guest runs on, as the provider reports it."
+    )]
+    pub runs_on: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Member `id` of the node the guest runs on. Absent when `runs_on` names no member."
+    )]
+    pub parent_peer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macs: Vec<String>,
 }
 
 /// Pure helper. Project a `MeshPeerDto` (or the synthetic local row) into the
@@ -864,17 +965,7 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
     } else {
         format!("{}:{}", p.addr, p.port)
     };
-    let health = if is_local {
-        // local health is filled in by the caller via the local probe; default
-        // to "unknown" so a stale local row doesn't misreport.
-        "unknown".to_string()
-    } else if p.asleep {
-        "asleep".to_string()
-    } else if p.status == "active" {
-        "up".to_string()
-    } else {
-        "down".to_string()
-    };
+    let (health, error) = instance_health(p);
     let addresses: Vec<MeshInstanceAddress> = p
         .routes
         .iter()
@@ -903,7 +994,7 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         update_latest: p.update_latest.clone(),
         update_checked_secs: p.update_checked_secs,
         health,
-        error: None,
+        error,
         last_checked: Some(now_secs),
         status: if is_local {
             None
@@ -914,6 +1005,17 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         system: p.system.clone(),
         reachable_addrs,
         available_versions: Vec::new(),
+    }
+}
+
+fn instance_health(p: &MeshPeerDto) -> (String, Option<String>) {
+    if p.asleep {
+        return ("asleep".into(), None);
+    }
+    match p.reachable {
+        Some(true) => ("up".into(), None),
+        Some(false) => ("down".into(), p.probe_error.clone()),
+        None => ("unknown".into(), p.probe_error.clone()),
     }
 }
 
@@ -1911,7 +2013,7 @@ pub async fn collect_mesh_instances() -> anyhow::Result<MeshInstancesOutput> {
             status: "active".into(),
             routes: Routes::new(),
             local: true,
-            reachable: None,
+            reachable: Some(true),
             latency_ms: None,
             probe_error: None,
             version: None,
@@ -1937,9 +2039,20 @@ pub async fn collect_mesh_instances() -> anyhow::Result<MeshInstancesOutput> {
             instances.push(build_instance(p, false, now_secs));
         }
     }
+    apply_cluster_membership(&mut instances, &cached_cluster_roster());
+
+    let joined: Vec<MeshPeerDto> = members_classified
+        .into_iter()
+        .filter_map(|m| match m {
+            MeshMember::Joined(p) if p.local || p.status == "active" => Some(*p),
+            _ => None,
+        })
+        .collect();
+    let guests = crate::mesh::topology_infer::guests(&joined);
 
     Ok(MeshInstancesOutput {
         members: instances,
+        guests,
         candidates,
         stale,
         inbound_offers,
@@ -4112,11 +4225,26 @@ mod mesh_snapshot_tests {
             discovered("fp1", Some("x"), "MyHost", "unclaimed"),
             discovered("fp2", Some("y"), "other", "unclaimed"),
         ];
-        let (_m, candidates, stale, _o) = classify_snapshot(members, 0);
+        let (members, candidates, stale, _o) = classify_snapshot(members, 0);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].hostname, "other");
-        // self-echo lands in stale with the dedicated reason.
-        assert!(stale.iter().any(|s| s.reason == "stale self identity"));
+        assert!(stale.is_empty());
+        assert_eq!(members.len(), 2);
+    }
+
+    #[test]
+    fn self_echo_matched_by_machine_id_or_pubkey_is_dropped_everywhere() {
+        let mut me = make_peer("self-id", "node-1", "active", true);
+        me.pubkey_fp = Some("own-fp".into());
+        let members = vec![
+            MeshMember::Joined(Box::new(me)),
+            discovered("fp1", Some("self-id"), "node-1.local", "mesh:other"),
+            discovered("own-fp", None, "renamed", "unclaimed"),
+        ];
+        let (members, candidates, stale, _o) = classify_snapshot(members, 0);
+        assert!(candidates.is_empty());
+        assert!(stale.is_empty());
+        assert_eq!(members.len(), 1);
     }
 
     #[test]
@@ -4303,19 +4431,59 @@ mod mesh_snapshot_tests {
         assert_eq!(inst.peer_id, "019e7105-0000-7000-8000-000000000001");
         assert_eq!(inst.id, inst.peer_id);
         assert_eq!(inst.origin, "");
-        // Local health defaults to "unknown" — frontend overlays the real
-        // value from /api/health.
-        assert_eq!(inst.health, "unknown");
     }
 
     #[test]
-    fn build_instance_system_role_health_from_status() {
-        let p = make_peer(
+    fn build_instance_local_row_up_when_reachable() {
+        let mut p = make_peer(
+            "019e7105-0000-7000-8000-000000000001",
+            "myhost",
+            "active",
+            true,
+        );
+        p.reachable = Some(true);
+        assert_eq!(build_instance(&p, true, 1000).health, "up");
+    }
+
+    #[test]
+    fn build_instance_unreachable_active_peer_is_down_with_probe_error() {
+        let mut p = make_peer(
+            "019e7105-0000-7000-8000-00000000000b",
+            "node-1",
+            "active",
+            false,
+        );
+        p.reachable = Some(false);
+        p.probe_error = Some("connect 192.0.2.10:12002 timed out".into());
+        let inst = build_instance(&p, false, 1000);
+        assert_eq!(inst.health, "down");
+        assert_eq!(
+            inst.error.as_deref(),
+            Some("connect 192.0.2.10:12002 timed out")
+        );
+    }
+
+    #[test]
+    fn build_instance_unprobed_peer_is_unknown() {
+        let mut p = make_peer(
+            "019e7105-0000-7000-8000-00000000000c",
+            "node-1",
+            "active",
+            false,
+        );
+        p.reachable = None;
+        assert_eq!(build_instance(&p, false, 1000).health, "unknown");
+    }
+
+    #[test]
+    fn build_instance_system_role_health_from_probe() {
+        let mut p = make_peer(
             "019e7105-0000-7000-8000-00000000000a",
             "ha",
             "active",
             false,
         );
+        p.reachable = Some(true);
         let inst = build_instance(&p, false, 1000);
         assert_eq!(inst.role, "system");
         assert_eq!(inst.id, "019e7105-0000-7000-8000-00000000000a");
@@ -4561,7 +4729,9 @@ mod added_coverage {
 
     #[test]
     fn build_instance_down_health_for_inactive_remote() {
-        let inst = build_instance(&peer("p", "h", "departed", false), false, 5);
+        let mut p = peer("p", "h", "departed", false);
+        p.reachable = Some(false);
+        let inst = build_instance(&p, false, 5);
         assert_eq!(inst.health, "down");
         assert_eq!(inst.last_checked, Some(5));
         assert!(!inst.update_available);

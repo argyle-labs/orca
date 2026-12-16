@@ -1,10 +1,5 @@
 //! Read-time `parent_peer_id` inference from TopologyClaims.
 //!
-//! Every host's topology facts carry `macs` plus a `claims` list describing
-//! children it runs (VMs, LXCs, containers). The claim is the join key: when
-//! peer A claims child C with MAC `aa:bb:cc:…` and peer B reports that same
-//! MAC, B is the child — B's `parent_peer_id` = A.peer_id.
-//!
 //! Pure function, no IO. Called from `exec::list_enriched_impl`
 //! after `system` fields are hydrated so the topology tree falls out of
 //! a single locally-mirrored read.
@@ -16,12 +11,120 @@ use std::collections::HashMap;
 /// every peer that any other peer claims via a matching MAC. Idempotent —
 /// re-running on the same slice produces the same result.
 pub fn infer(peers: &mut [MeshPeerDto]) {
-    // MAC → peer_id index from every peer's reported MACs. Skip zero/empty
-    // MACs (sysinfo on alpine LXC returns those; the sysfs fallback fills real
-    // ones but old snapshots may still leak through). Lowercased so the claim
-    // side can match without normalizing.
-    let mut mac_owner: HashMap<String, String> = HashMap::new();
-    for p in peers.iter() {
+    let mac_owner = mac_owner_index(peers);
+    let host_index = host_index(peers);
+
+    let mut by_runs_on: HashMap<usize, (String, String)> = HashMap::new();
+    let mut by_emitter: HashMap<usize, (String, String)> = HashMap::new();
+    for emitter in peers.iter() {
+        let Some(sys) = &emitter.system else {
+            continue;
+        };
+        for claim in sys.claims.iter().flatten() {
+            let kind = parent_kind_for(&claim.kind).to_string();
+            for mac in &claim.macs {
+                let Some(child_id) = mac_owner.get(&mac.to_ascii_lowercase()) else {
+                    continue;
+                };
+                let Some(idx) = peers.iter().position(|p| &p.peer_id == child_id) else {
+                    continue;
+                };
+                match claim.runs_on.as_deref() {
+                    Some(runs_on) => {
+                        if let Some(parent) = host_index.get(&host_key(runs_on))
+                            && parent != child_id
+                        {
+                            by_runs_on
+                                .entry(idx)
+                                .or_insert_with(|| (parent.clone(), kind.clone()));
+                        }
+                    }
+                    None if &emitter.peer_id != child_id => {
+                        by_emitter
+                            .entry(idx)
+                            .or_insert_with(|| (emitter.peer_id.clone(), kind.clone()));
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    for (idx, peer) in peers.iter_mut().enumerate() {
+        let Some(sys) = peer.system.as_mut() else {
+            continue;
+        };
+        if sys.parent_peer_id.is_some() {
+            continue;
+        }
+        if let Some((parent, kind)) = by_runs_on.get(&idx).or_else(|| by_emitter.get(&idx)) {
+            sys.parent_peer_id = Some(parent.clone());
+            sys.parent_kind = Some(kind.clone());
+        }
+    }
+}
+
+pub fn guests(peers: &[MeshPeerDto]) -> Vec<crate::mesh::MeshGuest> {
+    let mac_owner = mac_owner_index(peers);
+    let host_index = host_index(peers);
+
+    let mut chosen: std::collections::BTreeMap<(String, String), (&contract::TopologyClaim, &str)> =
+        std::collections::BTreeMap::new();
+    for emitter in peers.iter() {
+        let Some(sys) = &emitter.system else {
+            continue;
+        };
+        for claim in sys.claims.iter().flatten() {
+            if claim.kind != "lxc" && claim.kind != "vm" {
+                continue;
+            }
+            if claim
+                .macs
+                .iter()
+                .any(|m| mac_owner.contains_key(&m.to_ascii_lowercase()))
+            {
+                continue;
+            }
+            let key = (claim.provider_instance.clone(), claim.id.clone());
+            let keep_existing = chosen
+                .get(&key)
+                .is_some_and(|(prev, _)| prev.runs_on.is_some() || claim.runs_on.is_none());
+            if !keep_existing {
+                chosen.insert(key, (claim, emitter.peer_id.as_str()));
+            }
+        }
+    }
+
+    chosen
+        .into_values()
+        .map(|(claim, emitter)| {
+            let parent_peer_id = match claim.runs_on.as_deref() {
+                Some(runs_on) => host_index.get(&host_key(runs_on)).cloned(),
+                None => Some(emitter.to_string()),
+            };
+            crate::mesh::MeshGuest {
+                id: if claim.uuid.is_empty() {
+                    format!("{}:{}", claim.provider_instance, claim.id)
+                } else {
+                    claim.uuid.clone()
+                },
+                kind: claim.kind.clone(),
+                name: claim.name.clone(),
+                state: claim.state.clone(),
+                provider: claim.provider.clone(),
+                provider_instance: claim.provider_instance.clone(),
+                provider_id: claim.id.clone(),
+                runs_on: claim.runs_on.clone(),
+                parent_peer_id,
+                macs: claim.macs.iter().map(|m| m.to_ascii_lowercase()).collect(),
+            }
+        })
+        .collect()
+}
+
+fn mac_owner_index(peers: &[MeshPeerDto]) -> HashMap<String, String> {
+    let mut mac_owner = HashMap::new();
+    for p in peers {
         let Some(sys) = &p.system else { continue };
         for mac in &sys.macs {
             let key = mac.to_ascii_lowercase();
@@ -31,39 +134,26 @@ pub fn infer(peers: &mut [MeshPeerDto]) {
             mac_owner.insert(key, p.peer_id.clone());
         }
     }
+    mac_owner
+}
 
-    // For each emitter peer, walk its claims; any claim whose MAC matches
-    // a child peer's interface MAC pins that child's parent_peer_id to the
-    // emitter. First match wins — multiple emitters claiming the same MAC
-    // is a misconfiguration; the loop is deterministic over slice order.
-    let mut assignments: Vec<(usize, String, String)> = Vec::new();
-    for emitter in peers.iter() {
-        let Some(sys) = &emitter.system else {
-            continue;
-        };
-        for claim in sys.claims.iter().flatten() {
-            for mac in &claim.macs {
-                let key = mac.to_ascii_lowercase();
-                if let Some(child_id) = mac_owner.get(&key)
-                    && child_id != &emitter.peer_id
-                    && let Some(idx) = peers.iter().position(|p| &p.peer_id == child_id)
-                {
-                    let kind = parent_kind_for(&claim.kind);
-                    assignments.push((idx, emitter.peer_id.clone(), kind.to_string()));
-                }
-            }
+fn host_index(peers: &[MeshPeerDto]) -> HashMap<String, String> {
+    let mut index = HashMap::new();
+    for p in peers {
+        let names = std::iter::once(p.peer_id.as_str())
+            .chain(std::iter::once(p.hostname.as_str()))
+            .chain(p.system.as_ref().and_then(|s| s.hostname.as_deref()));
+        for name in names.filter(|n| !n.is_empty()) {
+            index
+                .entry(host_key(name))
+                .or_insert_with(|| p.peer_id.clone());
         }
     }
+    index
+}
 
-    for (idx, parent_id, kind) in assignments {
-        let Some(sys) = peers[idx].system.as_mut() else {
-            continue;
-        };
-        if sys.parent_peer_id.is_none() {
-            sys.parent_peer_id = Some(parent_id);
-            sys.parent_kind = Some(kind);
-        }
-    }
+fn host_key(name: &str) -> String {
+    name.split('.').next().unwrap_or(name).to_ascii_lowercase()
 }
 
 fn parent_kind_for(claim_kind: &str) -> &'static str {
@@ -112,6 +202,115 @@ mod tests {
             system: Some(sys),
             pubkey_fp: None,
         }
+    }
+
+    fn claim_on(kind: &str, mac: &str, runs_on: &str) -> TopologyClaim {
+        TopologyClaim {
+            runs_on: Some(runs_on.into()),
+            ..claim(kind, mac)
+        }
+    }
+
+    fn parent_of<'a>(peers: &'a [MeshPeerDto], id: &str) -> Option<&'a str> {
+        peers
+            .iter()
+            .find(|p| p.peer_id == id)
+            .and_then(|p| p.system.as_ref())
+            .and_then(|s| s.parent_peer_id.as_deref())
+    }
+
+    #[test]
+    fn runs_on_decides_parent_when_two_emitters_claim_same_mac() {
+        let mut peers = vec![
+            peer(
+                "node-1",
+                Some("aa:bb:cc:00:00:01"),
+                vec![claim_on("lxc", "aa:bb:cc:00:00:09", "node-2")],
+            ),
+            peer(
+                "node-2",
+                Some("aa:bb:cc:00:00:02"),
+                vec![claim_on("lxc", "aa:bb:cc:00:00:09", "node-2")],
+            ),
+            peer("guest", Some("aa:bb:cc:00:00:09"), vec![]),
+        ];
+        infer(&mut peers);
+        assert_eq!(parent_of(&peers, "guest"), Some("node-2"));
+    }
+
+    #[test]
+    fn runs_on_wins_over_emitter_without_runs_on() {
+        let mut peers = vec![
+            peer(
+                "laptop",
+                Some("aa:bb:cc:00:00:01"),
+                vec![claim("lxc", "aa:bb:cc:00:00:09")],
+            ),
+            peer(
+                "node-1",
+                Some("aa:bb:cc:00:00:02"),
+                vec![claim_on("lxc", "aa:bb:cc:00:00:09", "node-1.lan")],
+            ),
+            peer("guest", Some("aa:bb:cc:00:00:09"), vec![]),
+        ];
+        infer(&mut peers);
+        assert_eq!(parent_of(&peers, "guest"), Some("node-1"));
+    }
+
+    #[test]
+    fn unresolved_runs_on_does_not_fall_back_to_emitter() {
+        let mut peers = vec![
+            peer(
+                "laptop",
+                Some("aa:bb:cc:00:00:01"),
+                vec![claim_on("lxc", "aa:bb:cc:00:00:09", "node-9")],
+            ),
+            peer("guest", Some("aa:bb:cc:00:00:09"), vec![]),
+        ];
+        infer(&mut peers);
+        assert_eq!(parent_of(&peers, "guest"), None);
+    }
+
+    #[test]
+    fn guests_dedupe_by_instance_and_id_and_parent_by_runs_on() {
+        let mut on_node_2 = claim_on("vm", "aa:bb:cc:00:00:07", "node-2");
+        on_node_2.id = "101".into();
+        on_node_2.name = "nas-1".into();
+        on_node_2.state = Some("running".into());
+        let peers = vec![
+            peer("node-1", Some("aa:bb:cc:00:00:01"), vec![on_node_2.clone()]),
+            peer("node-2", Some("aa:bb:cc:00:00:02"), vec![on_node_2]),
+        ];
+        let out = guests(&peers);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].kind, "vm");
+        assert_eq!(out[0].name, "nas-1");
+        assert_eq!(out[0].state.as_deref(), Some("running"));
+        assert_eq!(out[0].parent_peer_id.as_deref(), Some("node-2"));
+        assert_eq!(out[0].id, "p1:101");
+    }
+
+    #[test]
+    fn guest_matching_a_member_mac_merges_into_the_member() {
+        let peers = vec![
+            peer(
+                "node-1",
+                Some("aa:bb:cc:00:00:01"),
+                vec![claim_on("lxc", "aa:bb:cc:00:00:09", "node-1")],
+            ),
+            peer("guest", Some("aa:bb:cc:00:00:09"), vec![]),
+        ];
+        assert!(guests(&peers).is_empty());
+    }
+
+    #[test]
+    fn guests_skip_containers() {
+        let peers = vec![peer(
+            "node-1",
+            Some("aa:bb:cc:00:00:01"),
+            vec![claim("container", "aa:bb:cc:00:00:09")],
+        )];
+        assert!(guests(&peers).is_empty());
     }
 
     fn claim(kind: &str, mac: &str) -> TopologyClaim {

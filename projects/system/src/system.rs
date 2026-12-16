@@ -69,13 +69,20 @@ pub struct TopologyFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fqdn: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Canonical system-type tag (`proxmox-ve`, `unraid`, `macos`, ...).")]
+    #[schemars(
+        description = "Canonical system-type tag (`proxmox-ve`, `unraid`, `macos`, or the os-release id such as `bazzite`)."
+    )]
     pub system_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Human label for `system_type` (server-owned).")]
     pub system_type_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Cluster membership (self-reported, mesh-propagated).")]
+    #[schemars(description = "OS family of `system_type`: `linux`, `macos` or `freebsd`.")]
+    pub system_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Cluster this host is a node of, per the cluster roster. A host merely holding a connection to a cluster is not tagged."
+    )]
     pub cluster: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Hypervisor / container kind (`kvm`, `lxc`, `docker`, `none`, ...).")]
@@ -111,6 +118,7 @@ impl From<&SystemInfoReport> for TopologyFacts {
             fqdn: r.fqdn.clone(),
             system_type: r.system_type.clone(),
             system_type_label: r.system_type_label.clone(),
+            system_family: r.system_family.clone(),
             cluster: r.cluster.clone(),
             virtualization: r.virtualization.clone(),
             parent_peer_id: r.parent_peer_id.clone(),

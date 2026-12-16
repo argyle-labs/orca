@@ -27,6 +27,7 @@ pub trait HostFs {
     fn os_long(&self) -> Option<String>;
     /// True when `name` resolves to an executable on `PATH`.
     fn which(&self, name: &str) -> bool;
+    fn distro_id(&self) -> Option<String>;
 }
 
 pub struct RealHostFs;
@@ -46,6 +47,9 @@ impl HostFs for RealHostFs {
             return false;
         };
         std::env::split_paths(&path).any(|dir| dir.join(name).is_file())
+    }
+    fn distro_id(&self) -> Option<String> {
+        Some(sysinfo::System::distribution_id()).filter(|s| !s.is_empty())
     }
 }
 
@@ -135,7 +139,18 @@ pub fn detect<F: HostFs>(fs: &F) -> String {
         _ => {}
     }
 
-    tag::LINUX.to_string()
+    fs.distro_id()
+        .map(|id| id.to_ascii_lowercase())
+        .filter(|id| id != tag::LINUX && id != tag::MACOS)
+        .unwrap_or_else(|| tag::LINUX.to_string())
+}
+
+pub fn family(system_type: &str) -> &'static str {
+    match system_type {
+        tag::MACOS => "macos",
+        tag::TRUENAS_CORE => "freebsd",
+        _ => "linux",
+    }
 }
 
 /// Expected capability profile for a system type. Used by the UI to compute
@@ -223,6 +238,7 @@ mod tests {
         os_name: Option<String>,
         os_long: Option<String>,
         on_path: HashSet<String>,
+        distro_id: Option<String>,
     }
 
     impl FakeHostFs {
@@ -242,6 +258,10 @@ mod tests {
             self.on_path.insert(b.to_string());
             self
         }
+        fn with_distro_id(mut self, id: &str) -> Self {
+            self.distro_id = Some(id.to_string());
+            self
+        }
     }
 
     impl HostFs for FakeHostFs {
@@ -256,6 +276,9 @@ mod tests {
         }
         fn which(&self, name: &str) -> bool {
             self.on_path.contains(name)
+        }
+        fn distro_id(&self) -> Option<String> {
+            self.distro_id.clone()
         }
     }
 
@@ -359,6 +382,28 @@ mod tests {
         // No markers, no recognized os_name → catch-all.
         let fs = FakeHostFs::default().with_os_name("Some Weird Distro");
         assert_eq!(detect(&fs), tag::LINUX);
+    }
+
+    #[test]
+    fn detect_reports_os_release_id_for_other_distros() {
+        let fs = FakeHostFs::default()
+            .with_os_name("Linux")
+            .with_distro_id("bazzite");
+        assert_eq!(detect(&fs), "bazzite");
+        assert_eq!(family("bazzite"), "linux");
+    }
+
+    #[test]
+    fn detect_generic_linux_distro_id_falls_back_to_linux() {
+        let fs = FakeHostFs::default().with_distro_id("linux");
+        assert_eq!(detect(&fs), tag::LINUX);
+    }
+
+    #[test]
+    fn family_of_known_types() {
+        assert_eq!(family(tag::MACOS), "macos");
+        assert_eq!(family(tag::TRUENAS_CORE), "freebsd");
+        assert_eq!(family(tag::PROXMOX_VE), "linux");
     }
 
     #[test]

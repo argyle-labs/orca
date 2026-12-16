@@ -51,9 +51,15 @@ pub struct SystemInfoReport {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Canonical system-type tag for this host. Exactly one value per host. Drives expected-capability lookup and service-discovery class selection. Values: `\"unraid\"`, `\"proxmox-ve\"`, `\"proxmox-backup-server\"`, `\"macos\"`, `\"debian\"`, `\"alpine\"`, `\"nixos\"`, `\"truenas-scale\"`, `\"truenas-core\"`, `\"linux\"` (fallback). `None` only when the detector failed to run."
+        description = "Canonical system-type tag for this host. Exactly one value per host. Drives expected-capability lookup and service-discovery class selection. Values: `\"unraid\"`, `\"proxmox-ve\"`, `\"proxmox-backup-server\"`, `\"macos\"`, `\"debian\"`, `\"alpine\"`, `\"nixos\"`, `\"truenas-scale\"`, `\"truenas-core\"`, otherwise the os-release `ID` (`\"bazzite\"`, `\"ubuntu\"`, ...), `\"linux\"` when that is absent. `None` only when the detector failed to run."
     )]
     pub system_type: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "OS family of `system_type`: `\"linux\"`, `\"macos\"` or `\"freebsd\"`."
+    )]
+    pub system_family: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(

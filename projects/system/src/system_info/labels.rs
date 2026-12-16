@@ -20,6 +20,9 @@ pub fn system_type_label(t: &str) -> String {
         "alpine" => "Alpine",
         "nixos" => "NixOS",
         "linux" => "Linux",
+        "bazzite" => "Bazzite",
+        "ubuntu" => "Ubuntu",
+        "fedora" => "Fedora",
         other => return other.to_string(),
     }
     .to_string()
