@@ -190,7 +190,7 @@ pub(crate) async fn apply_retention_set(
 
 // ── list (folded into `system.detail{view=retention}`) ──────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RetentionListOutput {
     #[schemars(

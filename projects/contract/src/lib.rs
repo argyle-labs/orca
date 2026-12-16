@@ -192,6 +192,8 @@ mod ctx;
 #[cfg(feature = "in-process")]
 pub mod fanout;
 pub mod mesh_relay;
+#[cfg(feature = "in-process")]
+pub mod swr;
 pub use utils::invocation_scope;
 pub mod grants;
 pub mod identity_provision;
@@ -201,7 +203,7 @@ pub mod roles;
 mod tool;
 
 pub use cluster_roster::{AggregateClusterRoster, ClusterEntry, ClusterNode, ClusterRoster};
-pub use ctx::ToolCtx;
+pub use ctx::{Outgoing, ToolCtx};
 pub use remote::{CallerIdentity, PeerRef, RemoteExec};
 pub use tool::OrcaTool;
 

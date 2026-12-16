@@ -58,7 +58,7 @@ pub struct StorageReport {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[schemars(
     description = "Lean topology facts surfaced on the roster's `system.detail` and carried through the mesh roster (`MeshPeerDto`/`MeshInstance`) so parent-inference, cluster grouping, and host-card rendering work without fetching the fat `SystemInfoReport`. Every field here is one the roster/topology consumers actually read — the heavy host facts (hardware, processes, interfaces, history, charts) live on `system.info.detail` and are never dialed on a read path. Projected from a collected `SystemInfoReport` via `From`."
 )]
@@ -97,11 +97,11 @@ pub struct TopologyFacts {
         description = "This host's interface MACs — the join key inference matches against other peers' claims."
     )]
     pub macs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Things this host claims to run (VMs/containers/LXCs). Each claim's `macs` is matched against peers' `macs` to build the topology tree."
+        description = "Things this host claims to run (VMs/containers/LXCs). Each claim's `macs` is matched against peers' `macs` to build the topology tree. Absent when the answering verb does not report claims (`system.list`); an empty list means the host reported none."
     )]
-    pub claims: Vec<contract::TopologyClaim>,
+    pub claims: Option<Vec<contract::TopologyClaim>>,
 }
 
 impl From<&SystemInfoReport> for TopologyFacts {
@@ -123,7 +123,7 @@ impl From<&SystemInfoReport> for TopologyFacts {
                 .filter_map(|i| i.mac.clone())
                 .filter(|m| !m.is_empty())
                 .collect(),
-            claims: r.claims.clone(),
+            claims: Some(r.claims.clone()),
         }
     }
 }
@@ -184,6 +184,21 @@ pub struct SystemStatusReport {
         description = "Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. Was `system.daemon.status`. The `mode` and `version` of the running daemon are sourced into the parent fields above."
     )]
     pub daemon: DaemonRuntimeStatus,
+    #[serde(default)]
+    #[schemars(
+        description = "True when the system answering is the one the caller is connected to; false when the report was fetched from another system over the mesh."
+    )]
+    pub is_local: bool,
+}
+
+impl std::fmt::Debug for SystemStatusReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystemStatusReport")
+            .field("machine_id", &self.machine_id)
+            .field("version", &self.version)
+            .field("is_local", &self.is_local)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive::orca_struct(args)]
@@ -258,7 +273,7 @@ pub struct DiskHealth {
     pub used_pct: u8,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(untagged)]
 #[schemars(
     description = "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call)."
@@ -268,6 +283,19 @@ pub enum SystemDetailOutput {
     Capabilities(CapabilityListOutput),
     Retention(RetentionListOutput),
 }
+
+static REMOTE_DETAIL: std::sync::LazyLock<contract::swr::Swr<SystemDetailOutput>> =
+    std::sync::LazyLock::new(|| {
+        contract::swr::Swr::per_system(crate::mesh::peer_info::HOST_STATUS_TTL)
+    });
+
+static REMOTE_HEALTH: std::sync::LazyLock<contract::swr::Swr<SystemHealthResult>> =
+    std::sync::LazyLock::new(|| {
+        contract::swr::Swr::per_system(crate::mesh::peer_info::HOST_STATUS_TTL)
+    });
+
+static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL));
 
 #[orca_tool(
     domain = "system",
@@ -281,22 +309,31 @@ async fn system_detail(
     // Named, and it is not us: resolve the id to a route and ask that system
     // about ITSELF. It answers locally by the arm below, so this recurses
     // exactly one hop (#647).
-    if let Some(id) = args.id.as_deref() {
-        let local = collect_health(ctx)?;
-        if !is_self(id, &local) {
-            // Ask with NO id: the peer reports on itself. Forwarding the id
-            // would let a name it does not recognise bounce onward, and a
-            // resolution loop is a worse failure than a clear miss.
-            let remote = SystemDetailArgs {
-                view: args.view,
-                id: None,
-            };
-            return dispatch::cli::exec_remote::<SystemDetail>(id, remote, ctx).await;
+    if let Some(id) = args.id.as_deref()
+        && !names_this_system(id, ctx)?
+    {
+        let key = contract::swr::caller_scoped_key(id, ctx, &format!("{:?}", args.view));
+        let (id, ctx, view) = (id.to_owned(), ctx.for_shared_fetch(), args.view);
+        let cached = REMOTE_DETAIL
+            .read(&key, move || {
+                let (id, ctx) = (id.clone(), ctx.clone());
+                let remote = SystemDetailArgs { view, id: None };
+                async move { dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await }
+            })
+            .await;
+        let mut out = cached
+            .value
+            .as_deref()
+            .ok_or_else(|| cached.missing("system.detail"))?
+            .clone();
+        if let SystemDetailOutput::Summary(report) = &mut out {
+            report.is_local = false;
         }
+        return Ok(out);
     }
     match args.view {
         SystemDetailView::Summary => Ok(SystemDetailOutput::Summary(Box::new(
-            system_summary(ctx).await?,
+            cached_summary(ctx).await?,
         ))),
         SystemDetailView::Capabilities => {
             Ok(SystemDetailOutput::Capabilities(CapabilityListOutput {
@@ -323,7 +360,7 @@ pub struct SystemHealthArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "One system's row in a mesh-wide health report.")]
 pub struct MeshHealthRow {
@@ -345,7 +382,7 @@ pub struct MeshHealthRow {
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Health of every system in the mesh — what a bare `orca system health` answers."
@@ -354,7 +391,7 @@ pub struct MeshHealthReport {
     pub systems: Vec<MeshHealthRow>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(untagged)]
 #[schemars(
     description = "Untagged so ONE system's health still serializes as a bare [`HealthReport`], preserving every existing decoder of this verb.\n\n`Mesh` is ordered FIRST: its `systems` field is required, so a single-system payload can never decode as `Mesh`, whereas the reverse is not guaranteed."
@@ -446,6 +483,13 @@ fn is_self(id: &str, local: &HealthReport) -> bool {
     id.eq_ignore_ascii_case(&local.machine_id)
 }
 
+fn names_this_system(id: &str, ctx: &contract::ToolCtx) -> anyhow::Result<bool> {
+    crate::host_identity::try_machine_id().map_or_else(
+        || addresses_this_system(id, ctx),
+        |own| Ok(id.eq_ignore_ascii_case(own)),
+    )
+}
+
 /// Does `id` address THIS system? The termination case every id-addressed verb
 /// needs: the system is the resource, and when the resource is us there is no
 /// further hop to make (#647). Wraps the local health read so callers in other
@@ -505,10 +549,23 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
     if let Some(row) = cached_row_for(id, host) {
         return row;
     }
-    let args = SystemHealthArgs {
-        id: Some(id.clone()),
-    };
-    match dispatch::cli::exec_remote::<SystemHealth>(id, args, ctx).await {
+    let key = contract::swr::caller_scoped_key(id, ctx, "");
+    let (target, shared) = (id.clone(), ctx.for_shared_fetch());
+    let cached = REMOTE_HEALTH
+        .read(&key, move || {
+            let (target, shared) = (target.clone(), shared.clone());
+            let args = SystemHealthArgs {
+                id: Some(target.clone()),
+            };
+            async move { dispatch::cli::exec_remote::<SystemHealth>(&target, args, &shared).await }
+        })
+        .await;
+    let answer = cached
+        .value
+        .as_deref()
+        .cloned()
+        .ok_or_else(|| cached.missing("system.health"));
+    match answer {
         Ok(SystemHealthResult::One(h)) => MeshHealthRow {
             host: host.to_string(),
             id: id.to_string(),
@@ -576,8 +633,23 @@ fn probe_orca_disk(dir: &std::path::Path) -> Option<DiskHealth> {
     })
 }
 
+async fn cached_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
+    let shared = ctx.for_shared_fetch();
+    let cached = LOCAL_SUMMARY
+        .read_filling("", move || {
+            let shared = shared.clone();
+            async move { tokio::task::spawn_blocking(move || system_summary(&shared)).await? }
+        })
+        .await;
+    cached
+        .value
+        .as_deref()
+        .cloned()
+        .ok_or_else(|| cached.missing("system.detail"))
+}
+
 /// The `view=summary` body — the lean install/state/config snapshot.
-async fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
+fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
     let report = install_status_report()?;
     let storage = collect_storage(&ctx.config.db_path);
 
@@ -652,6 +724,7 @@ async fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusR
         machine_id,
         channels,
         daemon,
+        is_local: true,
     })
 }
 
@@ -1199,7 +1272,7 @@ mod tests {
         let facts = TopologyFacts::from(&r);
         assert_eq!(facts.hostname.as_deref(), Some("willow"));
         assert_eq!(facts.macs, vec!["aa:bb:cc:00:11:22".to_string()]);
-        assert!(facts.claims.is_empty());
+        assert!(facts.claims.is_some_and(|c| c.is_empty()));
     }
 
     #[test]

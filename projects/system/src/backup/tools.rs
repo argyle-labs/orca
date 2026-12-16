@@ -79,7 +79,7 @@ async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
 
 // ── providers ─────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInfo {
     #[schemars(description = "The `--kind` selector (`host`, `service`, …).")]
@@ -164,7 +164,45 @@ async fn backup_detail(
     }
 }
 
+use contract::fanout::gather_cached;
+
+static LOCAL_PROVIDERS: std::sync::LazyLock<contract::swr::Swr<Vec<ProviderInfo>>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
+
+static FLEET_PROVIDERS: std::sync::LazyLock<contract::swr::Swr<Vec<ProviderInfo>>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
+
+static FLEET_TARGETS: std::sync::LazyLock<contract::swr::Swr<Vec<TargetInfo>>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
+
+static LOCAL_BACKUPS: std::sync::LazyLock<contract::swr::Swr<Vec<BackupRecord>>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
+
+static FLEET_BACKUPS: std::sync::LazyLock<contract::swr::Swr<Vec<BackupRecord>>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
+
+fn forget_listed_backups() {
+    LOCAL_BACKUPS.clear();
+    FLEET_BACKUPS.clear();
+}
+
 async fn backup_providers() -> ProvidersOutput {
+    let cached = LOCAL_PROVIDERS
+        .read_filling("local", || async {
+            Ok(backup_providers_live().await.providers)
+        })
+        .await;
+    let not_ready = cached
+        .value
+        .is_none()
+        .then(|| format!("backup providers: {}", cached.missing_reason()));
+    ProvidersOutput {
+        providers: cached.value.map(|v| v.as_ref().clone()).unwrap_or_default(),
+        system_errors: cached.error.or(not_ready).into_iter().collect(),
+    }
+}
+
+async fn backup_providers_live() -> ProvidersOutput {
     let mut providers = Vec::new();
     for p in provider::providers() {
         // Listing is tolerant: a provider whose enumeration momentarily
@@ -195,7 +233,8 @@ async fn backup_providers() -> ProvidersOutput {
 /// stays actionable without the caller ever selecting one.
 async fn backup_providers_fleetwide(ctx: &ToolCtx) -> ProvidersOutput {
     let local = backup_providers().await;
-    let gathered = contract::fanout::gather(ctx, local.providers, |id, ctx| async move {
+    let cache = &FLEET_PROVIDERS;
+    let gathered = gather_cached(ctx, cache, "", local.providers, |id, ctx| async move {
         let mut rows = exec_providers_at(&id, &ctx).await?.providers;
         // Stamp the owner on arrival: the remote reports its own rows with an
         // empty system (it is local to itself), which would read as ours.
@@ -237,7 +276,7 @@ async fn exec_providers_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<Provider
 
 // ── targets ───────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetInfo {
     #[schemars(description = "The target KIND (`local`, or a plugin's `nfs`/`s3`/…).")]
@@ -260,7 +299,7 @@ pub struct TargetInfo {
     pub system: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetsOutput {
     #[schemars(
@@ -282,7 +321,26 @@ pub struct TargetsOutput {
     pub system_errors: Vec<String>,
 }
 
+static LOCAL_TARGETS: std::sync::LazyLock<contract::swr::Swr<TargetsOutput>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
+
 async fn backup_targets(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
+    let key = contract::swr::caller_scoped_key("", ctx, "targets");
+    let ctx = ctx.for_shared_fetch();
+    let cached = LOCAL_TARGETS
+        .read_filling(&key, move || {
+            let ctx = ctx.clone();
+            async move { backup_targets_live(&ctx).await }
+        })
+        .await;
+    let targets = cached
+        .value
+        .as_deref()
+        .ok_or_else(|| cached.missing("backup targets"))?;
+    Ok(targets.clone())
+}
+
+async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
     let placement = target::placement();
     let mut registered = Vec::new();
     for t in target::targets() {
@@ -319,7 +377,8 @@ async fn backup_targets(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
 /// that question unanswerable without naming a host.
 async fn backup_targets_fleetwide(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
     let local = backup_targets(ctx).await?;
-    let gathered = contract::fanout::gather(ctx, local.registered, |id, ctx| async move {
+    let cache = &FLEET_TARGETS;
+    let gathered = gather_cached(ctx, cache, "", local.registered, |id, ctx| async move {
         let mut rows = exec_targets_at(&id, &ctx).await?.registered;
         for r in &mut rows {
             r.system = id.clone();
@@ -417,7 +476,8 @@ async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<Back
     // Forward the caller's filters: a `--kind`/`--instance` the caller asked
     // for must survive the hop, or each system answers a different question.
     let (kind, instance) = (args.kind.clone(), args.instance.clone());
-    let gathered = contract::fanout::gather(ctx, local, move |id, ctx| {
+    let view = format!("{kind:?}|{instance:?}");
+    let gathered = gather_cached(ctx, &FLEET_BACKUPS, &view, local, move |id, ctx| {
         let args = BackupListArgs {
             kind: kind.clone(),
             instance: instance.clone(),
@@ -442,9 +502,26 @@ async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<Back
 
 /// This host's backups across every configured target.
 async fn list_locally(args: &BackupListArgs, ctx: &ToolCtx) -> Vec<BackupRecord> {
+    let (kind, instance) = (args.kind.clone(), args.instance.clone());
+    let key = contract::swr::caller_scoped_key("", ctx, &format!("{kind:?}|{instance:?}"));
+    let shared = ctx.for_shared_fetch();
+    let cached = LOCAL_BACKUPS
+        .read_filling(&key, move || {
+            let (kind, instance, shared) = (kind.clone(), instance.clone(), shared.clone());
+            async move { Ok(list_locally_live(kind.as_deref(), instance.as_deref(), &shared).await) }
+        })
+        .await;
+    cached.value.as_deref().cloned().unwrap_or_default()
+}
+
+async fn list_locally_live(
+    kind: Option<&str>,
+    instance: Option<&str>,
+    ctx: &ToolCtx,
+) -> Vec<BackupRecord> {
     let mut backups = Vec::new();
     for (r, store) in open_targets(&configured_target_refs(), ctx, true).await {
-        match store.list(args.kind.as_deref(), args.instance.as_deref()) {
+        match store.list(kind, instance) {
             Ok(mut recs) => backups.append(&mut recs),
             Err(e) => tracing::warn!("[backup] list on target {}/{}: {e:#}", r.kind, r.name),
         }
@@ -572,10 +649,13 @@ async fn backup_run(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<Backup
     if ctx.service::<crate::mesh::RelayingPeer>().is_ok() {
         args.local_only = true;
     }
-    if !args.local_only {
-        return backup_run_fleetwide(args, ctx).await;
-    }
-    run_here(args, ctx).await
+    let ran = if args.local_only {
+        run_here(args, ctx).await
+    } else {
+        backup_run_fleetwide(args, ctx).await
+    };
+    forget_listed_backups();
+    ran
 }
 
 /// Run on every system at once.
@@ -1118,6 +1198,7 @@ async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<Back
                 .push(format!("target {}/{}: sync failed: {e:#}", r.kind, r.name));
         }
     }
+    forget_listed_backups();
     Ok(out)
 }
 
@@ -2382,7 +2463,7 @@ mod tests {
         provider::register_provider(Arc::new(StubProvider { kind: good.into() }));
         provider::register_provider(Arc::new(FailEnumProvider));
 
-        let out = backup_providers().await;
+        let out = backup_providers_live().await;
         let g = out
             .providers
             .iter()
@@ -2899,7 +2980,7 @@ mod tests {
             locations: vec![location("nas")],
             fail_available: false,
         }));
-        let out = backup_targets(&ctx()).await.unwrap();
+        let out = backup_targets_live(&ctx()).await.unwrap();
         let ti = out
             .registered
             .iter()
@@ -2922,7 +3003,7 @@ mod tests {
             locations: vec![location("x")],
             fail_available: true,
         }));
-        let out = backup_targets(&ctx()).await.unwrap();
+        let out = backup_targets_live(&ctx()).await.unwrap();
         let ti = out
             .registered
             .iter()

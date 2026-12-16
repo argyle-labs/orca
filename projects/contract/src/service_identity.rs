@@ -123,7 +123,27 @@ pub fn deregister_backend(name: &str) -> bool {
 /// Fan `list_registrations()` out across every registered provider and
 /// concatenate. A provider that errors is logged and skipped — one broken
 /// plugin must not blank out the whole set.
-pub async fn collect_registrations() -> Vec<ServiceRegistration> {
+pub async fn collect_registrations() -> Option<Vec<ServiceRegistration>> {
+    #[cfg(feature = "in-process")]
+    {
+        REGISTRATIONS
+            .read("all", || async { Ok(collect_registrations_live().await) })
+            .await
+            .value
+            .as_deref()
+            .cloned()
+    }
+    #[cfg(not(feature = "in-process"))]
+    {
+        Some(collect_registrations_live().await)
+    }
+}
+
+#[cfg(feature = "in-process")]
+static REGISTRATIONS: LazyLock<crate::swr::Swr<Vec<ServiceRegistration>>> =
+    LazyLock::new(|| crate::swr::Swr::new(std::time::Duration::from_secs(30)));
+
+async fn collect_registrations_live() -> Vec<ServiceRegistration> {
     let mut out = Vec::new();
     for backend in backends() {
         match backend.list_registrations().await {

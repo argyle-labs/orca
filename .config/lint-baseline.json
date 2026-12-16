@@ -863,7 +863,6 @@
       "clippy::clone_on_ref_ptr": {
         "projects/containers/src/ffi.rs#f13cf95a7554e62f": 1,
         "projects/containers/src/lib.rs#a599a67008e46a77": 2,
-        "projects/containers/src/lib.rs#b00601139020e7bb": 1,
         "projects/containers/src/lib.rs#c8b3dcbcd748a995": 1,
         "projects/containers/src/lib.rs#cb0d43c42c2690e5": 1,
         "projects/containers/src/reconciler.rs#4532119f67c74f4b": 1,
@@ -873,7 +872,7 @@
         "projects/containers/src/reconciler.rs#e97894cb89fbfaf0": 5
       },
       "clippy::default_trait_access": {
-        "projects/containers/src/lib.rs#9dead4e8dce2aee4": 13,
+        "projects/containers/src/lib.rs#9dead4e8dce2aee4": 12,
         "projects/containers/src/reconciler.rs#9dead4e8dce2aee4": 1
       },
       "clippy::derive_partial_eq_without_eq": {
@@ -1185,7 +1184,6 @@
       },
       "unused_qualifications": {
         "projects/containers/src/breaker.rs#d3746c49ebf17e8a": 22,
-        "projects/containers/src/lib.rs#06708a5d1c8a3a3f": 1,
         "projects/containers/src/lib.rs#0b94948811f3f7fc": 2,
         "projects/containers/src/lib.rs#0f004b4eaef8203b": 1,
         "projects/containers/src/lib.rs#1174cd621f290791": 1,
@@ -1203,7 +1201,7 @@
         "projects/containers/src/lib.rs#97e2b0c7dae1ad53": 4,
         "projects/containers/src/lib.rs#c4aa959d5d2a1cd9": 4,
         "projects/containers/src/lib.rs#cb3d7e604adf0bc8": 2,
-        "projects/containers/src/lib.rs#d576bbecfd613d6b": 8,
+        "projects/containers/src/lib.rs#d576bbecfd613d6b": 4,
         "projects/containers/src/lib.rs#d829b494802a29c4": 4,
         "projects/containers/src/lib.rs#ee1c815715c5ac53": 1,
         "projects/containers/src/lib.rs#fd14b24fa5cb22dc": 2,
@@ -1865,13 +1863,9 @@
         "projects/contract/src/diagnostics.rs#b899ff115eff07c2": 1,
         "projects/contract/src/diagnostics.rs#c6ae005891f893db": 1,
         "projects/contract/src/diagnostics.rs#f99d4bdf5f6f4a0d": 1,
-        "projects/contract/src/fanout.rs#09a7e12fa1538468": 1,
         "projects/contract/src/fanout.rs#2de6a2d3919e5590": 1,
-        "projects/contract/src/fanout.rs#5098a28128d49635": 1,
-        "projects/contract/src/fanout.rs#55a303fe99eba43f": 1,
         "projects/contract/src/fanout.rs#8dc62c97d0db3019": 1,
         "projects/contract/src/fanout.rs#a90066bbb8d9b10f": 1,
-        "projects/contract/src/fanout.rs#b32cf59af4b9c117": 1,
         "projects/contract/src/fanout.rs#f6f4d4dfd2a5579c": 1,
         "projects/contract/src/guard.rs#7232b10c9c72e7ad": 1,
         "projects/contract/src/guard.rs#72587234ccfebcea": 1,
@@ -4248,7 +4242,7 @@
         "projects/dispatch/src/cli.rs#224defcbe9dc63b2": 1,
         "projects/dispatch/src/cli.rs#4583019cd8eb7197": 1,
         "projects/dispatch/src/cli.rs#527cac01202336a1": 4,
-        "projects/dispatch/src/cli.rs#55a303fe99eba43f": 6,
+        "projects/dispatch/src/cli.rs#55a303fe99eba43f": 5,
         "projects/dispatch/src/cli.rs#6390cd31f069ac86": 1,
         "projects/dispatch/src/cli.rs#6a29e343840c24f6": 1,
         "projects/dispatch/src/cli.rs#6a7da62109d15778": 1,
@@ -11051,7 +11045,6 @@
         "projects/system/src/mesh/mod.rs#7c72a140d9c0ff0c": 3,
         "projects/system/src/mesh/peer_info.rs#7c72a140d9c0ff0c": 1,
         "projects/system/src/mesh/peer_info.rs#d8a155291b4c46b5": 1,
-        "projects/system/src/mesh/peer_info.rs#f819ff52c9fca834": 4,
         "projects/system/src/mesh/power_state.rs#7b5ce29dc5ffb8c0": 1,
         "projects/system/src/mesh/roster_sync.rs#1c50d7c82fbb6129": 1,
         "projects/system/src/periodic.rs#7b5ce29dc5ffb8c0": 1,
@@ -11170,7 +11163,6 @@
         "projects/system/src/mesh/cli.rs#1c24459ce46351cf": 1,
         "projects/system/src/mesh/cli.rs#cb6830d5180dfd41": 1,
         "projects/system/src/mesh/cli.rs#d1ae17b62bb38b81": 1,
-        "projects/system/src/mesh/peer_info.rs#ee89b205a77bbede": 1,
         "projects/system/src/service_endpoint.rs#ee89b205a77bbede": 1
       },
       "clippy::get_unwrap": {
@@ -11302,9 +11294,6 @@
       "clippy::iter_on_single_items": {
         "projects/system/src/mesh/peer_info.rs#777a8ff5e841319c": 1,
         "projects/system/src/mesh/route_health.rs#777a8ff5e841319c": 1
-      },
-      "clippy::large_futures": {
-        "projects/system/src/mesh/exec.rs#456ce598e52197ee": 1
       },
       "clippy::literal_string_with_formatting_args": {
         "projects/system/src/hook.rs#c6cb7a883e87b007": 1
@@ -11608,8 +11597,6 @@
         "projects/system/src/mesh/mod.rs#faed2cd9bda8822c": 1,
         "projects/system/src/mesh/mod.rs#fdf77f7880f433ce": 1,
         "projects/system/src/mesh/mod.rs#ff4ad77b96e5a431": 1,
-        "projects/system/src/mesh/peer_info.rs#177a4c73f66cf969": 1,
-        "projects/system/src/mesh/peer_info.rs#d5dc7e3edcb7dfb6": 1,
         "projects/system/src/mesh/power_state.rs#0ba006f63f0d5449": 1,
         "projects/system/src/mesh/power_state.rs#205bf7a6c4ed5a76": 1,
         "projects/system/src/mesh/power_state.rs#44b8cab59d145710": 1,
@@ -12713,7 +12700,7 @@
         "projects/system/src/mesh/mod.rs#e2eff17415388057": 1,
         "projects/system/src/mesh/mod.rs#e3ff17cd7db5bd83": 1,
         "projects/system/src/mesh/mod.rs#e8ea58894416a71f": 3,
-        "projects/system/src/mesh/peer_info.rs#4be64391681b4649": 2,
+        "projects/system/src/mesh/peer_info.rs#4be64391681b4649": 1,
         "projects/system/src/mesh/peer_info.rs#831266fade73e076": 1,
         "projects/system/src/mesh/peer_info.rs#faaea9ae2f754e8b": 1,
         "projects/system/src/mesh/power_state.rs#058420ebf18b0e48": 1,
@@ -13641,7 +13628,6 @@
       },
       "clippy::unchecked_time_subtraction": {
         "projects/system/src/disk_usage_tools.rs#da6891de5ef0bbad": 1,
-        "projects/system/src/mesh/peer_info.rs#10167cdb52c690e1": 2,
         "projects/system/src/power/keep_awake.rs#198167a17af5385b": 1
       },
       "clippy::undocumented_unsafe_blocks": {
@@ -13770,7 +13756,6 @@
         "projects/system/src/storage_tools.rs#ad6ef1289baac755": 1,
         "projects/system/src/storage_tools.rs#c3fb867bd6622984": 1,
         "projects/system/src/supervisor.rs#92fb2eaeb5a90a6e": 1,
-        "projects/system/src/system.rs#3673cf6c31e91b7c": 1,
         "projects/system/src/system.rs#ef01dd61240416b5": 1,
         "projects/system/src/system_info_tool.rs#5675d59191b1ddb1": 1,
         "projects/system/src/system_info_tool.rs#d4235bcd81311fea": 1,
@@ -14182,12 +14167,8 @@
         "projects/system/src/supervisor.rs#7e506db5c0e75228": 1,
         "projects/system/src/supervisor.rs#cd381012021e1b36": 1,
         "projects/system/src/system.rs#0480961eb2a20547": 1,
-        "projects/system/src/system.rs#0bc84a6b9fa880c9": 1,
-        "projects/system/src/system.rs#120615c89e71eb6f": 1,
         "projects/system/src/system.rs#52b43843de48deb5": 1,
-        "projects/system/src/system.rs#88ba47845410a7b4": 1,
         "projects/system/src/system.rs#9afba8a6545a1a5e": 1,
-        "projects/system/src/system.rs#a54317b9e0dff765": 1,
         "projects/system/src/system.rs#ea7da0c1842deb9b": 1,
         "projects/system/src/system_id.rs#16b4f1a24a5cbe93": 1,
         "projects/system/src/system_id.rs#f15022a383175182": 1,
@@ -14353,7 +14334,6 @@
         "projects/system/src/mesh/mod.rs#79072b406e8bbe7d": 1,
         "projects/system/src/mesh/mod.rs#8667f0d68c556ae1": 1,
         "projects/system/src/mesh/mod.rs#88b1609bb78794e8": 1,
-        "projects/system/src/mesh/mod.rs#8d3b86f0681b40d6": 1,
         "projects/system/src/mesh/mod.rs#92d795f60f9f1445": 1,
         "projects/system/src/mesh/mod.rs#93039715345ac762": 1,
         "projects/system/src/mesh/mod.rs#b112f505e9a3f25f": 2,
@@ -14363,9 +14343,7 @@
         "projects/system/src/mesh/mod.rs#d576bbecfd613d6b": 1,
         "projects/system/src/mesh/mod.rs#e86b94a7d0a8d08e": 1,
         "projects/system/src/mesh/mod.rs#ec4501170f4327e0": 2,
-        "projects/system/src/mesh/mod.rs#f2b939af2eae4156": 1,
         "projects/system/src/mesh/mod.rs#feb935e0fab3dc42": 1,
-        "projects/system/src/mesh/peer_info.rs#6d7df8fcb10e5b99": 1,
         "projects/system/src/mesh/power_state.rs#43b95203503ad706": 1,
         "projects/system/src/mesh/power_state.rs#f71194183a1d688a": 1,
         "projects/system/src/mesh/scheduler.rs#43b95203503ad706": 1,
@@ -16496,7 +16474,6 @@
       "clippy::clone_on_ref_ptr": {
         "projects/containers/src/ffi.rs#f13cf95a7554e62f": 1,
         "projects/containers/src/lib.rs#a599a67008e46a77": 2,
-        "projects/containers/src/lib.rs#b00601139020e7bb": 1,
         "projects/containers/src/lib.rs#c8b3dcbcd748a995": 1,
         "projects/containers/src/lib.rs#cb0d43c42c2690e5": 1,
         "projects/containers/src/reconciler.rs#4532119f67c74f4b": 1,
@@ -16506,7 +16483,7 @@
         "projects/containers/src/reconciler.rs#e97894cb89fbfaf0": 5
       },
       "clippy::default_trait_access": {
-        "projects/containers/src/lib.rs#9dead4e8dce2aee4": 13,
+        "projects/containers/src/lib.rs#9dead4e8dce2aee4": 12,
         "projects/containers/src/reconciler.rs#9dead4e8dce2aee4": 1
       },
       "clippy::derive_partial_eq_without_eq": {
@@ -16817,7 +16794,6 @@
       },
       "unused_qualifications": {
         "projects/containers/src/breaker.rs#d3746c49ebf17e8a": 22,
-        "projects/containers/src/lib.rs#06708a5d1c8a3a3f": 1,
         "projects/containers/src/lib.rs#0b94948811f3f7fc": 2,
         "projects/containers/src/lib.rs#0f004b4eaef8203b": 1,
         "projects/containers/src/lib.rs#1174cd621f290791": 1,
@@ -16835,7 +16811,7 @@
         "projects/containers/src/lib.rs#97e2b0c7dae1ad53": 4,
         "projects/containers/src/lib.rs#c4aa959d5d2a1cd9": 4,
         "projects/containers/src/lib.rs#cb3d7e604adf0bc8": 2,
-        "projects/containers/src/lib.rs#d576bbecfd613d6b": 8,
+        "projects/containers/src/lib.rs#d576bbecfd613d6b": 4,
         "projects/containers/src/lib.rs#d829b494802a29c4": 4,
         "projects/containers/src/lib.rs#ee1c815715c5ac53": 1,
         "projects/containers/src/lib.rs#fd14b24fa5cb22dc": 2,
@@ -17497,13 +17473,9 @@
         "projects/contract/src/diagnostics.rs#b899ff115eff07c2": 1,
         "projects/contract/src/diagnostics.rs#c6ae005891f893db": 1,
         "projects/contract/src/diagnostics.rs#f99d4bdf5f6f4a0d": 1,
-        "projects/contract/src/fanout.rs#09a7e12fa1538468": 1,
         "projects/contract/src/fanout.rs#2de6a2d3919e5590": 1,
-        "projects/contract/src/fanout.rs#5098a28128d49635": 1,
-        "projects/contract/src/fanout.rs#55a303fe99eba43f": 1,
         "projects/contract/src/fanout.rs#8dc62c97d0db3019": 1,
         "projects/contract/src/fanout.rs#a90066bbb8d9b10f": 1,
-        "projects/contract/src/fanout.rs#b32cf59af4b9c117": 1,
         "projects/contract/src/fanout.rs#f6f4d4dfd2a5579c": 1,
         "projects/contract/src/guard.rs#7232b10c9c72e7ad": 1,
         "projects/contract/src/guard.rs#72587234ccfebcea": 1,
@@ -19880,7 +19852,7 @@
         "projects/dispatch/src/cli.rs#224defcbe9dc63b2": 1,
         "projects/dispatch/src/cli.rs#4583019cd8eb7197": 1,
         "projects/dispatch/src/cli.rs#527cac01202336a1": 4,
-        "projects/dispatch/src/cli.rs#55a303fe99eba43f": 6,
+        "projects/dispatch/src/cli.rs#55a303fe99eba43f": 5,
         "projects/dispatch/src/cli.rs#6390cd31f069ac86": 1,
         "projects/dispatch/src/cli.rs#6a29e343840c24f6": 1,
         "projects/dispatch/src/cli.rs#6a7da62109d15778": 1,
@@ -26683,7 +26655,6 @@
         "projects/system/src/mesh/mod.rs#7c72a140d9c0ff0c": 3,
         "projects/system/src/mesh/peer_info.rs#7c72a140d9c0ff0c": 1,
         "projects/system/src/mesh/peer_info.rs#d8a155291b4c46b5": 1,
-        "projects/system/src/mesh/peer_info.rs#f819ff52c9fca834": 4,
         "projects/system/src/mesh/power_state.rs#7b5ce29dc5ffb8c0": 1,
         "projects/system/src/mesh/roster_sync.rs#1c50d7c82fbb6129": 1,
         "projects/system/src/periodic.rs#7b5ce29dc5ffb8c0": 1,
@@ -26799,7 +26770,6 @@
         "projects/system/src/mesh/cli.rs#1c24459ce46351cf": 1,
         "projects/system/src/mesh/cli.rs#cb6830d5180dfd41": 1,
         "projects/system/src/mesh/cli.rs#d1ae17b62bb38b81": 1,
-        "projects/system/src/mesh/peer_info.rs#ee89b205a77bbede": 1,
         "projects/system/src/service_endpoint.rs#ee89b205a77bbede": 1
       },
       "clippy::get_unwrap": {
@@ -26930,9 +26900,6 @@
       "clippy::iter_on_single_items": {
         "projects/system/src/mesh/peer_info.rs#777a8ff5e841319c": 1,
         "projects/system/src/mesh/route_health.rs#777a8ff5e841319c": 1
-      },
-      "clippy::large_futures": {
-        "projects/system/src/mesh/exec.rs#456ce598e52197ee": 1
       },
       "clippy::literal_string_with_formatting_args": {
         "projects/system/src/hook.rs#c6cb7a883e87b007": 1
@@ -27232,8 +27199,6 @@
         "projects/system/src/mesh/mod.rs#faed2cd9bda8822c": 1,
         "projects/system/src/mesh/mod.rs#fdf77f7880f433ce": 1,
         "projects/system/src/mesh/mod.rs#ff4ad77b96e5a431": 1,
-        "projects/system/src/mesh/peer_info.rs#177a4c73f66cf969": 1,
-        "projects/system/src/mesh/peer_info.rs#d5dc7e3edcb7dfb6": 1,
         "projects/system/src/mesh/power_state.rs#0ba006f63f0d5449": 1,
         "projects/system/src/mesh/power_state.rs#205bf7a6c4ed5a76": 1,
         "projects/system/src/mesh/power_state.rs#44b8cab59d145710": 1,
@@ -28309,7 +28274,7 @@
         "projects/system/src/mesh/mod.rs#e2eff17415388057": 1,
         "projects/system/src/mesh/mod.rs#e3ff17cd7db5bd83": 1,
         "projects/system/src/mesh/mod.rs#e8ea58894416a71f": 3,
-        "projects/system/src/mesh/peer_info.rs#4be64391681b4649": 2,
+        "projects/system/src/mesh/peer_info.rs#4be64391681b4649": 1,
         "projects/system/src/mesh/peer_info.rs#831266fade73e076": 1,
         "projects/system/src/mesh/peer_info.rs#faaea9ae2f754e8b": 1,
         "projects/system/src/mesh/power_state.rs#058420ebf18b0e48": 1,
@@ -29229,7 +29194,6 @@
       },
       "clippy::unchecked_time_subtraction": {
         "projects/system/src/disk_usage_tools.rs#da6891de5ef0bbad": 1,
-        "projects/system/src/mesh/peer_info.rs#10167cdb52c690e1": 2,
         "projects/system/src/power/keep_awake.rs#198167a17af5385b": 1
       },
       "clippy::undocumented_unsafe_blocks": {
@@ -29354,7 +29318,6 @@
         "projects/system/src/storage_tools.rs#ad6ef1289baac755": 1,
         "projects/system/src/storage_tools.rs#c3fb867bd6622984": 1,
         "projects/system/src/supervisor.rs#92fb2eaeb5a90a6e": 1,
-        "projects/system/src/system.rs#3673cf6c31e91b7c": 1,
         "projects/system/src/system.rs#ef01dd61240416b5": 1,
         "projects/system/src/system_info_tool.rs#5675d59191b1ddb1": 1,
         "projects/system/src/system_info_tool.rs#d4235bcd81311fea": 1,
@@ -29762,12 +29725,8 @@
         "projects/system/src/supervisor.rs#7e506db5c0e75228": 1,
         "projects/system/src/supervisor.rs#cd381012021e1b36": 1,
         "projects/system/src/system.rs#0480961eb2a20547": 1,
-        "projects/system/src/system.rs#0bc84a6b9fa880c9": 1,
-        "projects/system/src/system.rs#120615c89e71eb6f": 1,
         "projects/system/src/system.rs#52b43843de48deb5": 1,
-        "projects/system/src/system.rs#88ba47845410a7b4": 1,
         "projects/system/src/system.rs#9afba8a6545a1a5e": 1,
-        "projects/system/src/system.rs#a54317b9e0dff765": 1,
         "projects/system/src/system.rs#ea7da0c1842deb9b": 1,
         "projects/system/src/system_id.rs#16b4f1a24a5cbe93": 1,
         "projects/system/src/system_id.rs#f15022a383175182": 1,
@@ -29924,7 +29883,6 @@
         "projects/system/src/mesh/mod.rs#79072b406e8bbe7d": 1,
         "projects/system/src/mesh/mod.rs#8667f0d68c556ae1": 1,
         "projects/system/src/mesh/mod.rs#88b1609bb78794e8": 1,
-        "projects/system/src/mesh/mod.rs#8d3b86f0681b40d6": 1,
         "projects/system/src/mesh/mod.rs#92d795f60f9f1445": 1,
         "projects/system/src/mesh/mod.rs#93039715345ac762": 1,
         "projects/system/src/mesh/mod.rs#b112f505e9a3f25f": 2,
@@ -29934,9 +29892,7 @@
         "projects/system/src/mesh/mod.rs#d576bbecfd613d6b": 1,
         "projects/system/src/mesh/mod.rs#e86b94a7d0a8d08e": 1,
         "projects/system/src/mesh/mod.rs#ec4501170f4327e0": 2,
-        "projects/system/src/mesh/mod.rs#f2b939af2eae4156": 1,
         "projects/system/src/mesh/mod.rs#feb935e0fab3dc42": 1,
-        "projects/system/src/mesh/peer_info.rs#6d7df8fcb10e5b99": 1,
         "projects/system/src/mesh/power_state.rs#43b95203503ad706": 1,
         "projects/system/src/mesh/power_state.rs#f71194183a1d688a": 1,
         "projects/system/src/mesh/scheduler.rs#43b95203503ad706": 1,

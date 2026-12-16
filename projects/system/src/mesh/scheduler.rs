@@ -49,6 +49,9 @@ async fn tick() -> Result<()> {
             .map(|p| p.peer_id)
             .collect())
     })?;
+    if let Err(e) = crate::mesh::refresh_roster() {
+        tracing::warn!("mesh.scheduler roster refresh failed: {e:#}");
+    }
     crate::mesh::peer_info::retain_only(&active_ids);
     Ok(())
 }

@@ -343,20 +343,6 @@ pub async fn resolve_system(sel: &str, ctx: &contract::ToolCtx) -> anyhow::Resul
     }
 }
 
-/// Every system in the mesh, as `(id, display name)`, local one included.
-///
-/// The local system is returned with an EMPTY id: it has no roster row of its
-/// own and must never be dialed over the mesh. Callers answer for it in
-/// process.
-pub async fn all_systems(ctx: &contract::ToolCtx) -> Vec<(String, String)> {
-    mesh(ctx)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| (if p.is_local { String::new() } else { p.id }, p.name))
-        .collect()
-}
-
 /// Ask one system for its containers. Public so `container.list` can fan out
 /// over the same bounded, decoded call the owner search uses — one path, so a
 /// fan-out and a search can never disagree about what a system reported.

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use crate::system::SystemStatusReport;
 use anyhow::{Context, Result};
+use contract::swr::Swr;
 
 /// TTL for a peer's `system.detail` snapshot (runtime fields + OS SystemInfo).
 /// Medium: `system.detail` is the heavier call (storage walk, diagnostics), and
@@ -57,11 +58,11 @@ fn is_fresh(fetched_at: Instant, now: Instant, ttl: Duration) -> bool {
     now.duration_since(fetched_at) < ttl
 }
 
-static DETAIL_CACHE: LazyLock<RwLock<HashMap<String, CacheEntry<SystemStatusReport>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+static DETAIL_AS_NODE: LazyLock<Swr<SystemStatusReport>> =
+    LazyLock::new(|| Swr::per_system(DETAIL_TTL));
 
-static UPDATE_CACHE: LazyLock<RwLock<HashMap<String, CacheEntry<PeerUpdateFields>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+static UPDATE_AS_NODE: LazyLock<Swr<PeerUpdateFields>> =
+    LazyLock::new(|| Swr::per_system(UPDATE_TTL));
 
 /// The liveness slice a roster row needs: reachability + version + last probe
 /// error. Populated by the background refresher, read (never fetched) on the
@@ -133,39 +134,153 @@ pub struct PeerUpdateFields {
     pub checked_at: i64,
 }
 
-/// Fetch (or serve from cache) a peer's `system.detail`. `force` bypasses the
-/// TTL — used after an update applies so the new version surfaces at once.
-pub async fn peer_detail(peer_id: &str, force: bool) -> Result<SystemStatusReport> {
-    get_or_fetch(&DETAIL_CACHE, peer_id, DETAIL_TTL, force, || async {
-        let res = crate::mesh::exec_peer(peer_id, "system.detail", serde_json::json!({})).await?;
-        let report: SystemStatusReport =
-            serde_json::from_value(res.result).context("decode system.detail response")?;
-        Ok(report)
-    })
+#[derive(Debug)]
+pub struct ObservedAsNode<T> {
+    pub value: T,
+    pub age: Duration,
+    pub last_refresh_error: Option<String>,
+}
+
+impl<T> ObservedAsNode<T> {
+    #[must_use]
+    pub fn reachable_within(&self, ttl: Duration, liveness: Option<&PeerLiveness>) -> Option<bool> {
+        liveness.map_or_else(
+            || {
+                if self.age < ttl {
+                    Some(true)
+                } else {
+                    self.last_refresh_error.as_ref().map(|_| false)
+                }
+            },
+            |live| Some(live.reachable),
+        )
+    }
+
+    fn from_cached(cached: &contract::swr::Cached<T>, what: &str) -> Result<Self>
+    where
+        T: Clone,
+    {
+        let age = cached.age.unwrap_or(Duration::MAX);
+        let last_refresh_error = cached.error.clone();
+        let value = cached
+            .value
+            .as_deref()
+            .ok_or_else(|| cached.missing(what))?
+            .clone();
+        Ok(Self {
+            value,
+            age,
+            last_refresh_error,
+        })
+    }
+}
+
+type NodeExec = fn(
+    String,
+    &'static str,
+    &'static str,
+) -> contract::BoxFuture<'static, Result<crate::mesh::MeshExecResult>>;
+
+fn exec_as_node(
+    peer_id: String,
+    tool: &'static str,
+    args: &'static str,
+) -> contract::BoxFuture<'static, Result<crate::mesh::MeshExecResult>> {
+    Box::pin(
+        async move { crate::mesh::exec_peer(&peer_id, tool, serde_json::from_str(args)?).await },
+    )
+}
+
+const DETAIL_PROBE_ARGS: &str = "{}";
+
+fn fetch_detail(
+    peer_id: &str,
+    exec: NodeExec,
+) -> impl Fn() -> contract::BoxFuture<'static, Result<SystemStatusReport>> + Send + Sync + 'static {
+    let owned = peer_id.to_owned();
+    move || {
+        let owned = owned.clone();
+        Box::pin(async move {
+            let res = exec(owned, "system.detail", DETAIL_PROBE_ARGS).await?;
+            serde_json::from_value(res.result).context("decode system.detail response")
+        })
+    }
+}
+
+const SELF_UPDATE_PROBE_ARGS: &str = r#"{ "self_only": true }"#;
+
+fn fetch_update(
+    peer_id: &str,
+    exec: NodeExec,
+) -> impl Fn() -> contract::BoxFuture<'static, Result<PeerUpdateFields>> + Send + Sync + 'static {
+    let owned = peer_id.to_owned();
+    move || {
+        let owned = owned.clone();
+        Box::pin(async move {
+            let res = exec(owned, "system.update", SELF_UPDATE_PROBE_ARGS).await?;
+            let out: crate::commands::SystemUpdateOutput =
+                serde_json::from_value(res.result).context("decode SystemUpdateOutput")?;
+            Ok(update_fields_from_output(out))
+        })
+    }
+}
+
+pub(crate) async fn detail_as_node(
+    peer_id: &str,
+    force: bool,
+) -> Result<ObservedAsNode<SystemStatusReport>> {
+    read_or_refresh(
+        &DETAIL_AS_NODE,
+        peer_id,
+        force,
+        fetch_detail(peer_id, exec_as_node),
+        "system.detail",
+    )
     .await
 }
 
-/// Fetch (or serve from cache) a peer's `system.update` state.
-pub async fn peer_update(peer_id: &str, force: bool) -> Result<PeerUpdateFields> {
-    get_or_fetch(&UPDATE_CACHE, peer_id, UPDATE_TTL, force, || async {
-        // `self_only`: ask this peer about ITSELF. Since no id means every
-        // system, a bare `{}` here would make each liveness pass ask every peer
-        // to fan out across the whole fleet — an O(n^2) storm on a timer, whose
-        // reply would not decode as `SystemUpdateOutput` either. Hand-written
-        // key, so it must match `SystemUpdateArgs`' wire spelling (snake_case
-        // for one release, which every peer accepts). Never send both
-        // spellings: serde rejects the pair as a duplicate field.
-        let res = crate::mesh::exec_peer(
-            peer_id,
-            "system.update",
-            serde_json::json!({ "self_only": true }),
-        )
-        .await?;
-        let out: crate::commands::SystemUpdateOutput =
-            serde_json::from_value(res.result).context("decode SystemUpdateOutput")?;
-        Ok(update_fields_from_output(out))
-    })
+pub(crate) async fn update_as_node(
+    peer_id: &str,
+    force: bool,
+) -> Result<ObservedAsNode<PeerUpdateFields>> {
+    read_or_refresh(
+        &UPDATE_AS_NODE,
+        peer_id,
+        force,
+        fetch_update(peer_id, exec_as_node),
+        "system.update",
+    )
     .await
+}
+
+pub async fn revalidate_as_node(peer_id: &str) {
+    tokio::join!(
+        DETAIL_AS_NODE.revalidate(peer_id, fetch_detail(peer_id, exec_as_node)),
+        UPDATE_AS_NODE.revalidate(peer_id, fetch_update(peer_id, exec_as_node)),
+    );
+}
+
+async fn read_or_refresh<T, F, Fut>(
+    cache: &'static Swr<T>,
+    peer_id: &str,
+    force: bool,
+    fetch: F,
+    what: &str,
+) -> Result<ObservedAsNode<T>>
+where
+    T: Clone + Send + Sync + 'static,
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<T>> + Send + 'static,
+{
+    let cached = if force {
+        cache.refresh(peer_id, fetch).await
+    } else {
+        cache.read(peer_id, fetch).await
+    };
+    if force && let Some(e) = cached.error {
+        anyhow::bail!("{e}");
+    }
+    ObservedAsNode::from_cached(&cached, what)
 }
 
 /// Distill `SystemUpdateOutput` into the cached slice. `current_version` is
@@ -192,51 +307,10 @@ fn update_fields_from_output(out: crate::commands::SystemUpdateOutput) -> PeerUp
     }
 }
 
-/// Generic get-or-fetch over a per-peer cache. Serves a cached value while it's
-/// younger than `ttl` (unless `force`), otherwise runs `fetch`, stores the
-/// result, and returns it. A failed fetch does NOT evict the prior entry — the
-/// error propagates and the last good value survives for the next attempt.
-async fn get_or_fetch<T, F, Fut>(
-    cache: &RwLock<HashMap<String, CacheEntry<T>>>,
-    peer_id: &str,
-    ttl: Duration,
-    force: bool,
-    fetch: F,
-) -> Result<T>
-where
-    T: Clone,
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
-{
-    if !force
-        && let Ok(g) = cache.read()
-        && let Some(entry) = g.get(peer_id)
-        && is_fresh(entry.fetched_at, Instant::now(), ttl)
-    {
-        return Ok(entry.value.clone());
-    }
-    let value = fetch().await?;
-    if let Ok(mut g) = cache.write() {
-        g.insert(
-            peer_id.to_string(),
-            CacheEntry {
-                value: value.clone(),
-                fetched_at: Instant::now(),
-            },
-        );
-    }
-    Ok(value)
-}
-
 /// Drop a peer's cached observed-state (all datums). Called from peer-retirement
 /// paths (mesh kick / leave / forget) so cardinality stays bounded by live peers.
 pub fn remove(peer_id: &str) {
-    if let Ok(mut g) = DETAIL_CACHE.write() {
-        g.remove(peer_id);
-    }
-    if let Ok(mut g) = UPDATE_CACHE.write() {
-        g.remove(peer_id);
-    }
+    contract::swr::forget_system_everywhere(peer_id);
     if let Ok(mut g) = PING_CACHE.write() {
         g.remove(peer_id);
     }
@@ -245,12 +319,7 @@ pub fn remove(peer_id: &str) {
 /// Retain only the supplied peer ids; evict everything else. Called from the
 /// periodic peer reconcile to GC entries whose peer row has been removed.
 pub fn retain_only(active_peer_ids: &std::collections::HashSet<String>) {
-    if let Ok(mut g) = DETAIL_CACHE.write() {
-        g.retain(|k, _| active_peer_ids.contains(k));
-    }
-    if let Ok(mut g) = UPDATE_CACHE.write() {
-        g.retain(|k, _| active_peer_ids.contains(k));
-    }
+    contract::swr::maintain_all(Some(active_peer_ids));
     if let Ok(mut g) = PING_CACHE.write() {
         g.retain(|k, _| active_peer_ids.contains(k));
     }
@@ -259,7 +328,6 @@ pub fn retain_only(active_peer_ids: &std::collections::HashSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn touch_liveness_refreshes_without_a_value_change() {
@@ -324,87 +392,145 @@ mod tests {
         assert!(!is_fresh(base, base + Duration::from_secs(31), ttl));
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn fresh_entry_served_from_cache_without_fetch() {
-        let cache: RwLock<HashMap<String, CacheEntry<u64>>> = RwLock::new(HashMap::new());
-        let calls = AtomicUsize::new(0);
-        let fetch = || async {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Ok(7u64)
-        };
-        // First call populates.
-        let v1 = get_or_fetch(&cache, "p", Duration::from_secs(300), false, fetch)
-            .await
-            .unwrap();
-        assert_eq!(v1, 7);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        // Second call within TTL serves cache — fetch NOT called again.
-        let fetch2 = || async {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Ok(99u64)
-        };
-        let v2 = get_or_fetch(&cache, "p", Duration::from_secs(300), false, fetch2)
-            .await
-            .unwrap();
-        assert_eq!(v2, 7, "served the cached value, not the new fetch");
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "no second fetch");
+    static SENT: std::sync::Mutex<Vec<(String, &'static str, &'static str)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    fn recording_exec(
+        peer_id: String,
+        tool: &'static str,
+        args: &'static str,
+    ) -> contract::BoxFuture<'static, Result<crate::mesh::MeshExecResult>> {
+        SENT.lock().unwrap().push((peer_id, tool, args));
+        Box::pin(async { anyhow::bail!("recorded") })
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn force_bypasses_a_fresh_entry() {
-        let cache: RwLock<HashMap<String, CacheEntry<u64>>> = RwLock::new(HashMap::new());
-        get_or_fetch(&cache, "p", Duration::from_secs(300), false, || async {
-            Ok(1u64)
-        })
-        .await
-        .unwrap();
-        let v = get_or_fetch(&cache, "p", Duration::from_secs(300), true, || async {
-            Ok(2u64)
-        })
-        .await
-        .unwrap();
-        assert_eq!(v, 2, "force refetched despite a fresh entry");
+    #[tokio::test]
+    async fn the_update_probe_asks_each_peer_only_about_itself() {
+        let decoded: crate::commands::SystemUpdateArgs =
+            serde_json::from_str(SELF_UPDATE_PROBE_ARGS).expect("decodes as SystemUpdateArgs");
+        assert!(decoded.self_only);
+        fetch_update("p-update", recording_exec)()
+            .await
+            .unwrap_err();
+        let sent = SENT.lock().unwrap().clone();
+        assert!(sent.contains(&(
+            "p-update".to_owned(),
+            "system.update",
+            SELF_UPDATE_PROBE_ARGS
+        )));
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn stale_entry_triggers_refetch() {
-        let cache: RwLock<HashMap<String, CacheEntry<u64>>> = RwLock::new(HashMap::new());
-        // Seed a manually-aged entry (fetched well in the past) with a tiny TTL.
-        {
-            let mut g = cache.write().unwrap();
-            g.insert(
-                "p".into(),
-                CacheEntry {
-                    value: 1u64,
-                    fetched_at: Instant::now() - Duration::from_secs(10),
-                },
-            );
+    fn observed(age_secs: u64, error: Option<&str>) -> ObservedAsNode<()> {
+        ObservedAsNode {
+            value: (),
+            age: Duration::from_secs(age_secs),
+            last_refresh_error: error.map(str::to_owned),
         }
-        let v = get_or_fetch(&cache, "p", Duration::from_millis(1), false, || async {
-            Ok(2u64)
-        })
-        .await
-        .unwrap();
-        assert_eq!(v, 2, "stale entry was refetched");
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn failed_fetch_preserves_prior_value() {
-        let cache: RwLock<HashMap<String, CacheEntry<u64>>> = RwLock::new(HashMap::new());
-        // Seed a deterministically-stale entry (fetched in the past).
-        cache.write().unwrap().insert(
-            "p".into(),
-            CacheEntry {
-                value: 5u64,
-                fetched_at: Instant::now() - Duration::from_secs(10),
-            },
+    fn liveness(reachable: bool) -> PeerLiveness {
+        PeerLiveness {
+            reachable,
+            version: None,
+            probe_error: None,
+        }
+    }
+
+    #[test]
+    fn reachability_comes_from_liveness_first_and_detail_age_second() {
+        assert_eq!(
+            observed(500, Some("refused")).reachable_within(DETAIL_TTL, Some(&liveness(true))),
+            Some(true)
         );
-        // Stale + failing fetch → error, but the cached entry stays untouched.
-        let err = get_or_fetch(&cache, "p", Duration::from_millis(1), false, || async {
-            anyhow::bail!("boom")
-        })
+        assert_eq!(
+            observed(5, None).reachable_within(DETAIL_TTL, Some(&liveness(false))),
+            Some(false)
+        );
+        assert_eq!(
+            observed(5, None).reachable_within(DETAIL_TTL, None),
+            Some(true)
+        );
+        assert_eq!(
+            observed(5, Some("refused")).reachable_within(DETAIL_TTL, None),
+            Some(true)
+        );
+        assert_eq!(observed(500, None).reachable_within(DETAIL_TTL, None), None);
+        assert_eq!(
+            observed(500, Some("refused")).reachable_within(DETAIL_TTL, None),
+            Some(false)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_warm_up_leaves_a_slow_healthy_peer_reachable() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
+        CACHE.refresh("p", || async { Ok(1) }).await;
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let warm = CACHE.revalidate("p", || async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(2)
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), warm)
+                .await
+                .is_err()
+        );
+        let got = ObservedAsNode::from_cached(&CACHE.peek("p").unwrap(), "probe").unwrap();
+        assert!(got.last_refresh_error.is_none());
+        assert_eq!(got.reachable_within(DETAIL_TTL, None), Some(true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_value_with_a_failed_refresh_reports_the_failure_and_its_age() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
+        CACHE.refresh("p", || async { Ok(1) }).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        CACHE
+            .revalidate("p", || async { Err(anyhow::anyhow!("connection refused")) })
+            .await;
+        let got = read_or_refresh(&CACHE, "p", false, || async { Ok(2) }, "probe")
+            .await
+            .expect("last good value still served");
+        assert_eq!(got.value, 1);
+        assert_eq!(got.age, Duration::from_secs(20));
+        assert_eq!(
+            got.last_refresh_error.as_deref(),
+            Some("connection refused")
+        );
+        assert_eq!(
+            got.reachable_within(Duration::from_secs(10), None),
+            Some(false)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forced_refresh_returns_the_new_value_or_its_error() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(10)));
+        CACHE.refresh("p", || async { Ok(1) }).await;
+        let forced = read_or_refresh(&CACHE, "p", true, || async { Ok(2) }, "probe")
+            .await
+            .unwrap();
+        assert_eq!(forced.value, 2);
+        assert_eq!(forced.age, Duration::ZERO);
+        let failed = read_or_refresh(
+            &CACHE,
+            "p",
+            true,
+            || async { Err(anyhow::anyhow!("gone")) },
+            "probe",
+        )
         .await;
-        assert!(err.is_err());
-        assert_eq!(cache.read().unwrap().get("p").unwrap().value, 5);
+        assert_eq!(failed.err().map(|e| e.to_string()).as_deref(), Some("gone"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cold_peer_is_warming_and_after_a_failed_first_refresh_is_that_error() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        let no_route = || async { Err(anyhow::anyhow!("no route")) };
+        let cold = read_or_refresh(&CACHE, "p", false, no_route, "probe").await;
+        assert!(cold.unwrap_err().to_string().contains("probe: warming"));
+        CACHE.revalidate("p", no_route).await;
+        let failed = read_or_refresh(&CACHE, "p", false, no_route, "probe").await;
+        assert!(failed.unwrap_err().to_string().contains("probe: no route"));
     }
 }

@@ -52,10 +52,10 @@ include_dir = { workspace = true }
 # synchronous `invoke` thunk onto `spawn_blocking` so a slow subprocess plugin
 # never blocks an async worker — the same pattern the storage/notify proxies use.
 # In-process only (host-side proxy) — a thin subprocess plugin links no tokio.
-tokio = { workspace = true, features = ["rt"], optional = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }
 utils = { workspace = true, features = ["test-scope"] }
 
 [lints]

@@ -964,6 +964,7 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
     // Reuse the MCP path's ToolCtx builder so every service trait (Docker,
     // Plugins, McpRegistry, etc.) is registered exactly once. Dispatch goes
     // through `OrcaTool::run` directly, not the inventory walk.
+    contract::swr::set_first_fill_budget(contract::fanout::SYSTEM_DEADLINE);
     let mut ctx = mcp::build_local_tool_ctx(config);
     ctx.set_owner_cli(true);
     let ctx = Arc::new(ctx);

@@ -202,14 +202,16 @@ async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutpu
     let instances = instances_out.members;
 
     let clusters = match ctx.service::<std::sync::Arc<dyn contract::ClusterRoster>>() {
-        Ok(svc) => svc.list_clusters().await.unwrap_or_default(),
+        Ok(svc) => svc.list_clusters().await?,
         Err(_) => Vec::new(),
     };
     let mut cluster_by_peer = match_clusters_instances(&instances, &clusters);
     augment_clusters_from_system(&instances, &mut cluster_by_peer);
     let summaries = build_cluster_summaries(&clusters);
 
-    let regs = contract::service_identity::collect_registrations().await;
+    let regs = contract::service_identity::collect_registrations()
+        .await
+        .ok_or_else(|| contract::swr::warming("service registrations"))?;
     let (roots, children_of, claim_children) = build_forest(&instances, &regs);
     let bucketed = bucket_roots(
         roots,
@@ -318,7 +320,7 @@ fn canonicalize_instances(instances: &[MeshInstance]) -> Vec<MeshInstance> {
             *p = canonical_peer_id(p).to_string();
         }
         if let Some(sys) = c.system.as_mut() {
-            for claim in &mut sys.claims {
+            for claim in sys.claims.iter_mut().flatten() {
                 for (k, v) in claim.labels.iter_mut() {
                     if plugin_toolkit::scrub::is_secret(k, v) {
                         *v = plugin_toolkit::scrub::REDACTED.to_string();
@@ -347,7 +349,7 @@ fn build_forest(
         let Some(sys) = inst.system.as_ref() else {
             continue;
         };
-        for c in &sys.claims {
+        for c in sys.claims.iter().flatten() {
             for m in &c.macs {
                 if !m.is_empty() {
                     mac_index.insert(m.to_lowercase(), inst.peer_id.clone());
@@ -480,7 +482,7 @@ fn synthesize_claim_nodes(
             continue;
         };
         let rhost = sys.hostname.clone().unwrap_or_else(|| inst.label.clone());
-        for c in &sys.claims {
+        for c in sys.claims.iter().flatten() {
             let is_peer = c
                 .macs
                 .iter()
@@ -1042,7 +1044,7 @@ mod tests {
 
     fn with_claim_mac(mut i: MeshInstance, mac: &str) -> MeshInstance {
         let sys = i.system.as_mut().unwrap();
-        sys.claims.push(TopologyClaim {
+        sys.claims.get_or_insert_default().push(TopologyClaim {
             kind: "guest".into(),
             id: "1".into(),
             name: "guest".into(),
@@ -1066,7 +1068,7 @@ mod tests {
         runs_on: Option<&str>,
     ) -> MeshInstance {
         let sys = i.system.as_mut().unwrap();
-        sys.claims.push(TopologyClaim {
+        sys.claims.get_or_insert_default().push(TopologyClaim {
             kind: kind.into(),
             id: native_id.into(),
             name: name.into(),
@@ -1210,7 +1212,7 @@ mod tests {
         port: u16,
     ) -> MeshInstance {
         let sys = i.system.as_mut().unwrap();
-        sys.claims.push(TopologyClaim {
+        sys.claims.get_or_insert_default().push(TopologyClaim {
             kind: kind.into(),
             id: native_id.into(),
             name: name.into(),
@@ -1241,7 +1243,7 @@ mod tests {
             "app",
             8080,
         );
-        host.system.as_mut().unwrap().claims[0].labels = BTreeMap::from([
+        host.system.as_mut().unwrap().claims.as_mut().unwrap()[0].labels = BTreeMap::from([
             ("app".to_string(), "media".to_string()),
             (
                 "traefik.http.middlewares.a.basicauth.users".to_string(),
@@ -1253,7 +1255,7 @@ mod tests {
             ),
         ]);
         let (roots, _, claims) = build_forest(&[host], &[]);
-        let peer_labels = &roots[0].system.as_ref().unwrap().claims[0].labels;
+        let peer_labels = &roots[0].system.as_ref().unwrap().claims.as_ref().unwrap()[0].labels;
         let node_labels = &claims["host"][0].labels;
         for labels in [peer_labels, node_labels] {
             assert_eq!(labels["app"], "media");
@@ -1423,7 +1425,7 @@ mod tests {
         service_identity: Option<&str>,
     ) -> MeshInstance {
         let sys = i.system.as_mut().unwrap();
-        sys.claims.push(TopologyClaim {
+        sys.claims.get_or_insert_default().push(TopologyClaim {
             kind: "container".into(),
             id: native_id.into(),
             uuid: uuid.into(),
@@ -1536,14 +1538,14 @@ mod tests {
 
     /// Set `routes` on the most recently pushed claim of a peer.
     fn with_claim_routes(mut i: MeshInstance, routes: contract::topology::Routes) -> MeshInstance {
-        let claims = &mut i.system.as_mut().unwrap().claims;
+        let claims = i.system.as_mut().unwrap().claims.as_mut().unwrap();
         claims.last_mut().unwrap().routes = routes;
         i
     }
 
     /// Set `state` on the most recently pushed claim of a peer.
     fn with_claim_state(mut i: MeshInstance, state: &str) -> MeshInstance {
-        let claims = &mut i.system.as_mut().unwrap().claims;
+        let claims = i.system.as_mut().unwrap().claims.as_mut().unwrap();
         claims.last_mut().unwrap().state = Some(state.to_string());
         i
     }
