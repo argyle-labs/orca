@@ -256,6 +256,14 @@ mod tests {
         })
     }
 
+    fn mint_and_willow() -> Arc<Roster> {
+        Arc::new(Roster {
+            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
+            dialed: Mutex::new(Vec::new()),
+            fail: None,
+        })
+    }
+
     fn ctx_with(roster: Arc<Roster>) -> ToolCtx {
         let mut ctx = ToolCtx::new(cfg());
         ctx.register_service::<Arc<dyn RemoteExec>>(roster as Arc<dyn RemoteExec>);
@@ -286,11 +294,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_local_system_is_never_dialed() {
-        let r = Arc::new(Roster {
-            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
-            dialed: Mutex::new(Vec::new()),
-            fail: None,
-        });
+        let r = mint_and_willow();
         let ctx = ctx_with(Arc::clone(&r));
         let out = gather(&ctx, vec!["local"], |id, ctx| async move {
             let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
@@ -399,11 +403,7 @@ mod tests {
         static CACHE: std::sync::LazyLock<crate::swr::Swr<Vec<&'static str>>> =
             std::sync::LazyLock::new(|| crate::swr::Swr::per_system(std::time::Duration::ZERO));
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let r = Arc::new(Roster {
-            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
-            dialed: Mutex::new(Vec::new()),
-            fail: None,
-        });
+        let r = mint_and_willow();
         let ctx = ctx_with(r);
         let slow_after_first = |_: String, _: ToolCtx| async {
             if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
@@ -460,11 +460,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_system_that_never_answers_is_cut_off_at_the_deadline() {
-        let r = Arc::new(Roster {
-            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
-            dialed: Mutex::new(Vec::new()),
-            fail: None,
-        });
+        let r = mint_and_willow();
         let ctx = ctx_with(r);
         let out = gather(&ctx, vec![1], |_, _| async {
             std::future::pending::<()>().await;
@@ -486,11 +482,7 @@ mod tests {
             std::sync::LazyLock::new(|| {
                 crate::swr::Swr::per_system(std::time::Duration::from_mins(1))
             });
-        let r = Arc::new(Roster {
-            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
-            dialed: Mutex::new(Vec::new()),
-            fail: None,
-        });
+        let r = mint_and_willow();
         let as_role = |role: &str| {
             ctx_with(Arc::clone(&r)).with_auth(CallerIdentity {
                 user_id: format!("u-{role}"),
@@ -554,11 +546,7 @@ mod tests {
             std::sync::LazyLock::new(|| {
                 crate::swr::Swr::per_system(std::time::Duration::from_mins(1))
             });
-        let r = Arc::new(Roster {
-            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
-            dialed: Mutex::new(Vec::new()),
-            fail: None,
-        });
+        let r = mint_and_willow();
         let mut ctx = ctx_with(r);
         ctx.set_correlation_id(Some("first-request".into()));
         ctx.set_dry_run(true);
