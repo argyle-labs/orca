@@ -3557,7 +3557,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains("nonce"), "{err:#}");
-            let mut tampered = env.clone();
+            let mut tampered = env;
             tampered.payload = tampered.payload.replacen('{', "{\"x\":1,", 1);
             let err =
                 crate::mesh::transport::verify_export(&tampered, &fp, &me, &requester, &nonce)

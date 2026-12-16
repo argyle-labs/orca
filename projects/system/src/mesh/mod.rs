@@ -5548,7 +5548,7 @@ mod handler_dispatch_tests {
             !verify(TARGET, TARGET, &grant, now),
             "self-relayed promotion"
         );
-        let mut tampered = grant.clone();
+        let mut tampered = grant;
         tampered.nonce = "other".into();
         assert!(!verify(TARGET, RELAY, &tampered, now), "nonce is signed");
         let forged = exec::issue_promotion_grant(rogue.path(), true, OWN, TARGET, now).unwrap();

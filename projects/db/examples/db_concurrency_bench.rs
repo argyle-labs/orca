@@ -65,6 +65,10 @@ enum Route {
 /// Returns (wall_ms, p50_ms, p95_ms, max_ms) over all per-call latencies.
 fn run(db: &Db, threads: usize, route: Route) -> (f64, f64, f64, f64) {
     let start = Instant::now();
+    #[expect(
+        clippy::needless_collect,
+        reason = "threads must all spawn before joining to run concurrently"
+    )]
     let handles: Vec<_> = (0..threads)
         .map(|_| {
             let db = db.clone();

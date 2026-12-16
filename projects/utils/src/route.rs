@@ -76,6 +76,10 @@ fn default_true() -> bool {
     true
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde `skip_serializing_if` passes by reference"
+)]
 fn is_false(b: &bool) -> bool {
     !*b
 }

@@ -2166,7 +2166,7 @@ mod tests {
             "remote_ok tool must advertise `peer`"
         );
         // local_only: schema untouched.
-        let without = advertise_ambient(base.clone(), false);
+        let without = advertise_ambient(base, false);
         assert!(without["properties"].get("peer").is_none());
     }
 

@@ -125,7 +125,7 @@ pub fn ups_cli_command() -> clap::Command {
         .subcommand(
             clap::Command::new("config")
                 .about("Read UPS power/shutdown config across providers")
-                .arg(provider_arg.clone())
+                .arg(provider_arg)
                 .arg(clap::Arg::new("id").long("id").value_name("UPS_ID")),
         )
         .subcommand(

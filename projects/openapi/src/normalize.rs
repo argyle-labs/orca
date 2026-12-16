@@ -308,16 +308,12 @@ fn keep_one_json_media_type(
         .find(|k| *k == "application/json" || k.starts_with("application/json;"))
         .or_else(|| content.keys().find(|k| k.contains("json")))
         .cloned()?;
-    let dropped: Vec<String> = content
+    let surfaced: Vec<String> = content
         .keys()
-        .filter(|k| **k != json_key)
+        .filter(|k| **k != json_key && !is_json_equivalent(k))
         .cloned()
         .collect();
     content.retain(|k, _| *k == json_key);
-    let surfaced: Vec<String> = dropped
-        .into_iter()
-        .filter(|k| !is_json_equivalent(k))
-        .collect();
     (!surfaced.is_empty()).then_some((json_key, surfaced))
 }
 

@@ -935,7 +935,7 @@ mod tests {
             )
             .is_ok()
         );
-        let mut g = s.clone();
+        let mut g = s;
         g.kind = SurfaceKind::Graphql;
         let mut mutation = op("POST", "admin", false);
         mutation.path = "mutation M { x }".into();

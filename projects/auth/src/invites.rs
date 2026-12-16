@@ -1126,6 +1126,10 @@ mod tests {
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         drop(conn);
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        #[expect(
+            clippy::needless_collect,
+            reason = "all threads must spawn before any join or the barrier deadlocks"
+        )]
         let handles: Vec<_> = (0..8)
             .map(|i| {
                 let (path, token, barrier) = (path.clone(), token.clone(), barrier.clone());

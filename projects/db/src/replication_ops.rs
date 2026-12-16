@@ -679,7 +679,7 @@ mod tests {
 
     fn peer_op(entity: &str, key_col: &str, key_val: &str, stamp_ms: i64) -> Value {
         serde_json::json!([{
-            "op_id": utils::id::new().to_string(), "entity": entity, "key_col": key_col,
+            "op_id": utils::id::new(), "entity": entity, "key_col": key_col,
             "key_val": key_val, "op": "delete", "origin": "peer", "stamp_ms": stamp_ms,
         }])
     }
@@ -762,7 +762,7 @@ mod tests {
 
     fn peer_mesh_op(op: &str, key_val: &str) -> Value {
         serde_json::json!([{
-            "op_id": utils::id::new().to_string(), "entity": "mesh_peers", "key_col": "peer_id",
+            "op_id": utils::id::new(), "entity": "mesh_peers", "key_col": "peer_id",
             "key_val": key_val, "op": op, "origin": "peer",
             "stamp_ms": utils::time::now_millis_since_epoch(),
         }])

@@ -1566,6 +1566,10 @@ mod tests {
         // `port_is_free` re-opens the very window the allocator just closed, so
         // the assertion could fail without the allocator being wrong. Holding
         // the listeners is the actual guarantee callers depend on.
+        #[expect(
+            clippy::needless_collect,
+            reason = "all three listeners must be bound at once"
+        )]
         let held: Vec<_> = [http, https, mesh]
             .into_iter()
             .map(|p| {

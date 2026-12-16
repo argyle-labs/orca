@@ -1659,9 +1659,7 @@ mod tests {
     fn build_root_adds_global_peer_flag_even_with_empty_inventory() {
         let cmd = build_root(Command::new("orca"));
         // The global --peer flag is always present.
-        let m = cmd
-            .clone()
-            .try_get_matches_from(["orca", "--peer", "host-e"]);
+        let m = cmd.try_get_matches_from(["orca", "--peer", "host-e"]);
         assert!(m.is_ok(), "global --peer must parse: {m:?}");
     }
 
@@ -2025,11 +2023,7 @@ mod tests {
         // With an empty inventory there are no domains, but the global --peer is
         // still attached and must be accepted anywhere on the line.
         let cmd = build_root(Command::new("orca"));
-        assert!(
-            cmd.clone()
-                .try_get_matches_from(["orca", "--peer", "h"])
-                .is_ok()
-        );
+        assert!(cmd.try_get_matches_from(["orca", "--peer", "h"]).is_ok());
     }
 
     // ── env-driven URL/port resolution (serialized: mutates process env) ─────

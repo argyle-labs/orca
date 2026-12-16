@@ -286,9 +286,7 @@ pub fn set(
     }
     // A row keeps the id it already has; a new one is minted here so the
     // returned id is known without a second read.
-    let row_id = prior
-        .as_ref()
-        .map_or_else(|| utils::id::new().to_string(), |p| p.id.clone());
+    let row_id = prior.as_ref().map_or_else(utils::id::new, |p| p.id.clone());
 
     conn.execute(
         "INSERT INTO config_rows (id, host_owner, noun, name, json, is_replica, updated_at, updated_by, uuidv7)
@@ -362,8 +360,7 @@ pub fn upsert_mesh_row(
     // An id the owner sent wins; otherwise the row keeps the one it has, and a
     // genuinely new row gets a fresh one.
     let row_id = if uuidv7.is_empty() {
-        get_owned(conn, host_owner, noun, name)?
-            .map_or_else(|| utils::id::new().to_string(), |p| p.id)
+        get_owned(conn, host_owner, noun, name)?.map_or_else(utils::id::new, |p| p.id)
     } else {
         uuidv7.to_string()
     };
@@ -811,7 +808,7 @@ mod tests {
         conn.execute(
             "INSERT INTO config_rows (id, host_owner, noun, name, json, is_replica, updated_at, updated_by, uuidv7)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, '2026-07-26T20:51:23Z', 'system.retention.set', ?1)",
-            params![utils::id::new().to_string(), owner, noun, name, json],
+            params![utils::id::new(), owner, noun, name, json],
         )
         .unwrap();
     }

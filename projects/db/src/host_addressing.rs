@@ -226,8 +226,7 @@ mod tests {
         // A dual-homed host stores every LAN IPv4 as an equal row.
         upsert_host_addressing(&conn, "lan_v4", "10.0.0.6", "autodetect").unwrap();
         let rows = list_host_addressing(&conn).unwrap();
-        let lan: Vec<_> = rows.iter().filter(|r| r.kind == "lan_v4").collect();
-        assert_eq!(lan.len(), 2);
+        assert_eq!(rows.iter().filter(|r| r.kind == "lan_v4").count(), 2);
 
         // Clear by source drops both autodetect lan_v4 rows.
         let n = clear_host_addressing_by_source(&conn, "autodetect").unwrap();

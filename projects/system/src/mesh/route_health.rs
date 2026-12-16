@@ -342,7 +342,7 @@ mod tests {
         {
             let mut g = cache().lock().unwrap();
             g.insert(
-                (p.to_owned(), addr.clone()),
+                (p.to_owned(), addr),
                 Route {
                     last_success_ms: None,
                     consecutive_failures: 20,

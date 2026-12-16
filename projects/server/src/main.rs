@@ -1689,7 +1689,7 @@ mod tests {
         let p = mgr
             .ensure_default_for(&conn, contract::config::LOCAL_USER)
             .expect("default profile must resolve after bootstrap");
-        assert!(!p.id.to_string().is_empty(), "profile id must be set");
+        assert!(!p.id.is_empty(), "profile id must be set");
     }
 
     #[test]

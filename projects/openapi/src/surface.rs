@@ -1356,7 +1356,7 @@ mod tests {
         let mut get = s.ops[0].clone();
         get.method = "get".into();
         assert!(!s.execute_gated(&get));
-        let mut g = s.clone();
+        let mut g = s;
         g.kind = SurfaceKind::Graphql;
         get.path = "query Q { a }".into();
         assert!(!g.execute_gated(&get));

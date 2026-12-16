@@ -1470,8 +1470,8 @@ mod exec_db_op_tests {
         let l2 = exec_db_op(
             &conn,
             &DbOp::List {
-                namespace: ns.clone(),
-                table: table.clone(),
+                namespace: ns,
+                table,
             },
         )
         .unwrap();

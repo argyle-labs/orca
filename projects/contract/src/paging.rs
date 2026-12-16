@@ -179,7 +179,7 @@ mod tests {
             all.clone(),
             &PageParams {
                 limit: Some(50),
-                cursor: p1.next_cursor.clone(),
+                cursor: p1.next_cursor,
             },
         );
         assert_eq!(p2.items, (50..100).collect::<Vec<_>>());
@@ -189,7 +189,7 @@ mod tests {
             all,
             &PageParams {
                 limit: Some(50),
-                cursor: p2.next_cursor.clone(),
+                cursor: p2.next_cursor,
             },
         );
         assert_eq!(p3.items, (100..125).collect::<Vec<_>>());
