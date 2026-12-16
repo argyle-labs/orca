@@ -921,11 +921,11 @@ pub async fn dispatch(args: VerbArgs) -> Result<VerbOutcome> {
             Ok(VerbOutcome::Items(merged))
         }
         VerbArgs::Detail(d) => route_targeted(&d.id.clone(), VerbArgs::Detail(d)).await,
-        VerbArgs::Update(u) => mutated(route_targeted(&u.id.clone(), VerbArgs::Update(u)).await),
-        VerbArgs::Delete(d) => mutated(route_targeted(&d.id.clone(), VerbArgs::Delete(d)).await),
+        VerbArgs::Update(u) => route_targeted(&u.id.clone(), VerbArgs::Update(u)).await,
+        VerbArgs::Delete(d) => route_targeted(&d.id.clone(), VerbArgs::Delete(d)).await,
         // Upsert carries the target id: route by its manager (owner_of resolves by
         // manager name, so create-if-absent works even before the item exists).
-        VerbArgs::Upsert(u) => mutated(route_targeted(&u.id.clone(), VerbArgs::Upsert(u)).await),
+        VerbArgs::Upsert(u) => route_targeted(&u.id.clone(), VerbArgs::Upsert(u)).await,
         VerbArgs::Create(_) => Err(anyhow::anyhow!(
             "Create has no target to route from; call dispatch_to(provider, args)"
         )),
@@ -961,19 +961,7 @@ pub async fn dispatch_to(provider: &str, args: VerbArgs) -> Result<VerbOutcome> 
         .into_iter()
         .find(|p| p.name() == provider)
         .ok_or_else(|| anyhow::anyhow!("no unit provider named '{provider}'"))?;
-    let reads_only = matches!(args, VerbArgs::List(_) | VerbArgs::Detail(_));
-    let outcome = invoke_targeted(&*p, args).await;
-    if reads_only {
-        outcome
-    } else {
-        mutated(outcome)
-    }
-}
-
-fn mutated<T>(outcome: T) -> T {
-    #[cfg(feature = "in-process")]
-    crate::swr::forget_container_listings();
-    outcome
+    invoke_targeted(&*p, args).await
 }
 
 // ── Update-with-backup guard (MINIMAL-BACKUP.md §4.3) ──────────────────────────
