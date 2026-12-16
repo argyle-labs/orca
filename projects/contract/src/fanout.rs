@@ -278,7 +278,7 @@ mod tests {
             fail: None,
         });
         let got = remote_systems(&ctx_with(r), &mut Vec::new()).await;
-        assert_eq!(got, vec![("id-w".to_string(), "nas-1".to_string())]);
+        assert_eq!(got, vec![("id-w".to_owned(), "nas-1".to_owned())]);
     }
 
     #[tokio::test]
