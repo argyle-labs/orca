@@ -76,8 +76,11 @@ impl ContainerRuntimeProxy {
         let invoke = self.invoke.clone();
         let call =
             utils::invocation_scope::capture("container_runtime", &format!("{:?}", self.kind));
-        let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-            .await
+        let out = tokio::task::spawn_blocking(move || invoke(op, args, call)).await;
+        if matches!(op, "start" | "stop" | "restart" | "attempt_unwedge") {
+            contract::swr::forget_container_listings();
+        }
+        let out = out
             .map_err(|e| AdapterError::Transport(format!("{op} join: {e}")))?
             .map_err(|e| {
                 // A plugin error is a JSON-encoded `AdapterError` (variant
@@ -233,4 +236,46 @@ pub fn register_from_def(
         }),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proxy() -> ContainerRuntimeProxy {
+        ContainerRuntimeProxy {
+            kind: RuntimeKind::Docker,
+            wedge_capable: false,
+            build_cache_prune: false,
+            dangling_image_prune: false,
+            invoke: Arc::new(|op, _, _| match op {
+                "logs" => Ok(serde_json::json!("")),
+                _ => Ok(serde_json::Value::Null),
+            }),
+        }
+    }
+
+    async fn listing_is_stale_after(op: impl Future<Output = ()>) -> bool {
+        crate::LOCAL_LISTING
+            .refresh("proxy-test", || async {
+                Ok((Vec::new(), Vec::new(), Vec::new()))
+            })
+            .await;
+        op.await;
+        crate::LOCAL_LISTING
+            .peek("proxy-test")
+            .is_some_and(|c| c.stale && c.value.is_some())
+    }
+
+    #[tokio::test]
+    async fn a_start_through_the_proxy_expires_the_listing_and_a_read_does_not() {
+        let adapter = proxy();
+        assert!(listing_is_stale_after(async { adapter.start("c1").await.unwrap() }).await);
+        assert!(
+            !listing_is_stale_after(async {
+                adapter.logs("c1", LogTail(1)).await.unwrap();
+            })
+            .await
+        );
+    }
 }

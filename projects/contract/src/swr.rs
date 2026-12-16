@@ -90,10 +90,23 @@ where
     Arc::new(move || Box::pin(fetch()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnContainerChange {
+    Ignore,
+    Expire,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhenIdle {
+    Evict,
+    Keep,
+}
+
 pub struct Swr<T> {
     ttl: Duration,
     keyed_by_system: bool,
-    lists_containers: bool,
+    on_container_change: OnContainerChange,
+    when_idle: WhenIdle,
     registered: AtomicBool,
     slots: Mutex<Slots<T>>,
     #[cfg(test)]
@@ -145,6 +158,7 @@ struct Slot<T> {
     fetch: Option<Fetch<T>>,
     tickets_before_creation: u64,
     newest_applied_ticket: u64,
+    fresh_after_ticket: u64,
     refreshes_in_flight: usize,
     filled: tokio::sync::watch::Sender<u64>,
 }
@@ -160,6 +174,7 @@ impl<T> Slot<T> {
             fetch: None,
             tickets_before_creation,
             newest_applied_ticket: tickets_before_creation,
+            fresh_after_ticket: tickets_before_creation,
             refreshes_in_flight: 0,
             filled: tokio::sync::watch::Sender::new(0),
         }
@@ -264,7 +279,13 @@ impl<T: Send + Sync + 'static> Swr<T> {
 
     #[must_use]
     pub const fn listing_containers(mut self) -> Self {
-        self.lists_containers = true;
+        self.on_container_change = OnContainerChange::Expire;
+        self
+    }
+
+    #[must_use]
+    pub const fn kept_while_idle(mut self) -> Self {
+        self.when_idle = WhenIdle::Keep;
         self
     }
 
@@ -272,7 +293,8 @@ impl<T: Send + Sync + 'static> Swr<T> {
         Self {
             ttl,
             keyed_by_system,
-            lists_containers: false,
+            on_container_change: OnContainerChange::Ignore,
+            when_idle: WhenIdle::Evict,
             registered: AtomicBool::new(false),
             slots: Mutex::new(Slots {
                 by_key: HashMap::new(),
@@ -378,7 +400,10 @@ impl<T: Send + Sync + 'static> Swr<T> {
 
     pub fn expire(&self) {
         let expired = Instant::now().checked_sub(self.ttl);
-        for slot in self.lock().by_key.values_mut() {
+        let mut slots = self.lock();
+        let issued = slots.last_ticket;
+        for slot in slots.by_key.values_mut() {
+            slot.fresh_after_ticket = issued;
             if slot.attempted_at.is_some() {
                 slot.attempted_at = expired;
             }
@@ -448,11 +473,13 @@ impl<T: Send + Sync + 'static> Swr<T> {
     }
 
     fn rewarm_stale(&'static self) {
+        let idle_after = self.idle_after();
         let mut slots = self.lock();
         let stale: Vec<(String, Fetch<T>)> = slots
             .by_key
             .iter()
             .filter(|(_, slot)| slot.refreshes_in_flight == 0 && !self.is_fresh(slot))
+            .filter(|(_, slot)| slot.read_at.elapsed() < idle_after)
             .filter_map(|(key, slot)| slot.fetch.clone().map(|f| (key.clone(), f)))
             .collect();
         let mut due = Vec::with_capacity(stale.len());
@@ -467,6 +494,10 @@ impl<T: Send + Sync + 'static> Swr<T> {
         for (refresh, fetch) in due {
             refresh.start(fetch);
         }
+    }
+
+    const fn idle_after(&self) -> Duration {
+        self.ttl.saturating_mul(IDLE_TTLS_BEFORE_EVICTION)
     }
 
     fn is_fresh(&self, slot: &Slot<T>) -> bool {
@@ -489,7 +520,11 @@ impl<T: Send + Sync + 'static> Swr<T> {
                     }
                     Err(e) => slot.error = Some(format!("{e:#}")),
                 }
-                slot.attempted_at = Some(now);
+                slot.attempted_at = if ticket > slot.fresh_after_ticket {
+                    Some(now)
+                } else {
+                    now.checked_sub(self.ttl)
+                };
                 slot.newest_applied_ticket = ticket;
                 slot.filled.send_modify(|g| *g += 1);
             }
@@ -543,9 +578,11 @@ impl<T: Send + Sync + 'static> Swr<T> {
 
 impl<T: Send + Sync + 'static> Maintained for Swr<T> {
     fn maintain(&'static self, in_roster: Option<InRoster<'_>>) {
-        let idle_after = self.ttl.saturating_mul(IDLE_TTLS_BEFORE_EVICTION);
+        let idle_after = self.idle_after();
         self.lock().by_key.retain(|key, slot| {
-            let in_use = slot.refreshes_in_flight > 0 || slot.read_at.elapsed() < idle_after;
+            let in_use = self.when_idle == WhenIdle::Keep
+                || slot.refreshes_in_flight > 0
+                || slot.read_at.elapsed() < idle_after;
             let listed = !self.keyed_by_system || in_roster.is_none_or(|f| f(system_of(key)));
             in_use && listed
         });
@@ -559,13 +596,8 @@ impl<T: Send + Sync + 'static> Maintained for Swr<T> {
     }
 
     fn forget_if_lists_containers(&self) {
-        if !self.lists_containers {
-            return;
-        }
-        if self.keyed_by_system {
+        if self.on_container_change == OnContainerChange::Expire {
             self.expire();
-        } else {
-            self.clear();
         }
     }
 }
@@ -911,15 +943,19 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_container_change_forgets_only_container_listings() {
+    async fn a_container_change_expires_only_container_listings() {
         static LISTING: LazyLock<Swr<u32>> =
             LazyLock::new(|| Swr::new(Duration::from_mins(1)).listing_containers());
         static OTHER: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
         LISTING.refresh("k", || async { Ok(1) }).await;
         OTHER.refresh("k", || async { Ok(1) }).await;
         forget_container_listings();
-        assert!(LISTING.peek("k").is_none());
-        assert!(OTHER.peek("k").is_some());
+        assert!(
+            LISTING
+                .peek("k")
+                .is_some_and(|c| c.stale && c.value.is_some())
+        );
+        assert!(OTHER.peek("k").is_some_and(|c| !c.stale));
     }
 
     #[tokio::test(start_paused = true)]
@@ -932,5 +968,40 @@ mod tests {
         let expired = FLEET.peek("node-1").unwrap();
         assert_eq!(expired.value.as_deref(), Some(&1));
         assert!(expired.stale);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fetch_started_before_expiry_stores_as_stale() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        static RELEASE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+        tokio::time::advance(Duration::from_mins(2)).await;
+        let slow = tokio::spawn(CACHE.refresh("k", || async {
+            RELEASE.notified().await;
+            Ok(1)
+        }));
+        tokio::task::yield_now().await;
+        CACHE.expire();
+        RELEASE.notify_one();
+        slow.await.unwrap();
+        let stored = CACHE.peek("k").unwrap();
+        assert_eq!(stored.value.as_deref(), Some(&1));
+        assert!(stored.stale);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_kept_key_is_neither_evicted_nor_recomputed() {
+        static CACHE: LazyLock<Swr<usize>> =
+            LazyLock::new(|| Swr::new(Duration::from_secs(10)).kept_while_idle());
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        CACHE
+            .refresh("k", || async { Ok(CALLS.fetch_add(1, Ordering::SeqCst)) })
+            .await;
+        tokio::time::advance(Duration::from_mins(10)).await;
+        CACHE.maintain(None);
+        tokio::task::yield_now().await;
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        let idle = CACHE.peek("k").unwrap();
+        assert_eq!(idle.value.as_deref(), Some(&0));
+        assert!(idle.stale);
     }
 }

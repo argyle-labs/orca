@@ -30,6 +30,7 @@ const PAIRING_CODE_LEN: usize = 6;
 /// Spawn the scheduler. Returns immediately; the task runs until the process
 /// exits.
 pub fn spawn() -> tokio::task::JoinHandle<()> {
+    tokio::spawn(warm_local_summary());
     periodic::spawn(
         periodic::PeriodicSpec {
             name: "mesh.scheduler.run",
@@ -53,7 +54,6 @@ async fn tick() -> Result<()> {
         tracing::warn!("mesh.scheduler roster refresh failed: {e:#}");
     }
     crate::mesh::peer_info::retain_only(&active_ids);
-    tokio::spawn(warm_local_summary());
     Ok(())
 }
 

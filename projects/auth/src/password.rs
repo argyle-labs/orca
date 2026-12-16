@@ -77,6 +77,17 @@ mod tests {
     }
 
     #[test]
+    fn a_hash_stored_by_argon2_0_5_still_verifies() {
+        let stored = concat!(
+            "$argon2id$v=19$m=19456,t=2,p=1$BwcHBwcHBwcHBwcHBwcHBw$",
+            "YKyQnOC5V1VGBUUiy3+cYg1ACUwGP",
+            "nP6VMRgR0vdBWA",
+        );
+        assert!(verify_password("hunter2", stored).unwrap());
+        assert!(!verify_password("hunter3", stored).unwrap());
+    }
+
+    #[test]
     fn malformed_hash_errors() {
         assert!(verify_password("x", "not-a-phc-string").is_err());
     }
