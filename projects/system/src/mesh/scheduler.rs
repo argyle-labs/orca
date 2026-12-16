@@ -53,7 +53,18 @@ async fn tick() -> Result<()> {
         tracing::warn!("mesh.scheduler roster refresh failed: {e:#}");
     }
     crate::mesh::peer_info::retain_only(&active_ids);
+    tokio::spawn(warm_local_summary());
     Ok(())
+}
+
+async fn warm_local_summary() {
+    let warmed = match db::startup::shared_config() {
+        Ok(config) => crate::system::warm_local_summary(&contract::ToolCtx::new(config)).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = warmed {
+        tracing::warn!("mesh.scheduler system.detail warm failed: {e:#}");
+    }
 }
 
 pub fn mint_pairing_code() -> String {

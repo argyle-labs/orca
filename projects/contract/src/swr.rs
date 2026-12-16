@@ -31,6 +31,7 @@ type InRoster<'a> = &'a dyn Fn(&str) -> bool;
 trait Maintained: Send + Sync {
     fn maintain(&'static self, in_roster: Option<InRoster<'_>>);
     fn forget_system(&self, system: &str);
+    fn forget_if_lists_containers(&self);
 }
 
 static CACHES: Mutex<Vec<&'static dyn Maintained>> = Mutex::new(Vec::new());
@@ -53,6 +54,12 @@ pub fn maintain_all<S: std::hash::BuildHasher>(live_systems: Option<&HashSet<Str
 #[must_use]
 pub fn warming(what: &str) -> anyhow::Error {
     Cached::<()>::empty().missing(what)
+}
+
+pub fn forget_container_listings() {
+    for cache in registered_caches() {
+        cache.forget_if_lists_containers();
+    }
 }
 
 pub fn forget_system_everywhere(system: &str) {
@@ -86,6 +93,7 @@ where
 pub struct Swr<T> {
     ttl: Duration,
     keyed_by_system: bool,
+    lists_containers: bool,
     registered: AtomicBool,
     slots: Mutex<Slots<T>>,
     #[cfg(test)]
@@ -254,10 +262,17 @@ impl<T: Send + Sync + 'static> Swr<T> {
         Self::build(ttl, true)
     }
 
+    #[must_use]
+    pub const fn listing_containers(mut self) -> Self {
+        self.lists_containers = true;
+        self
+    }
+
     fn build(ttl: Duration, keyed_by_system: bool) -> Self {
         Self {
             ttl,
             keyed_by_system,
+            lists_containers: false,
             registered: AtomicBool::new(false),
             slots: Mutex::new(Slots {
                 by_key: HashMap::new(),
@@ -359,6 +374,15 @@ impl<T: Send + Sync + 'static> Swr<T> {
 
     pub fn clear(&self) {
         self.lock().by_key.clear();
+    }
+
+    pub fn expire(&self) {
+        let expired = Instant::now().checked_sub(self.ttl);
+        for slot in self.lock().by_key.values_mut() {
+            if slot.attempted_at.is_some() {
+                slot.attempted_at = expired;
+            }
+        }
     }
 
     pub fn retain(&self, keep: impl Fn(&str) -> bool) {
@@ -531,6 +555,17 @@ impl<T: Send + Sync + 'static> Maintained for Swr<T> {
     fn forget_system(&self, system: &str) {
         if self.keyed_by_system {
             self.retain(|key| system_of(key) != system);
+        }
+    }
+
+    fn forget_if_lists_containers(&self) {
+        if !self.lists_containers {
+            return;
+        }
+        if self.keyed_by_system {
+            self.expire();
+        } else {
+            self.clear();
         }
     }
 }
@@ -873,5 +908,29 @@ mod tests {
         let revalidated = CACHE.revalidate("k", || async { Ok(3) }).await;
         assert_eq!(revalidated.value.as_deref(), Some(&3));
         assert!(!revalidated.stale);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_container_change_forgets_only_container_listings() {
+        static LISTING: LazyLock<Swr<u32>> =
+            LazyLock::new(|| Swr::new(Duration::from_mins(1)).listing_containers());
+        static OTHER: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        LISTING.refresh("k", || async { Ok(1) }).await;
+        OTHER.refresh("k", || async { Ok(1) }).await;
+        forget_container_listings();
+        assert!(LISTING.peek("k").is_none());
+        assert!(OTHER.peek("k").is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_container_change_expires_a_fleet_listing_but_keeps_its_rows() {
+        static FLEET: LazyLock<Swr<u32>> =
+            LazyLock::new(|| Swr::per_system(Duration::from_mins(1)).listing_containers());
+        tokio::time::advance(Duration::from_mins(2)).await;
+        FLEET.refresh("node-1", || async { Ok(1) }).await;
+        forget_container_listings();
+        let expired = FLEET.peek("node-1").unwrap();
+        assert_eq!(expired.value.as_deref(), Some(&1));
+        assert!(expired.stale);
     }
 }

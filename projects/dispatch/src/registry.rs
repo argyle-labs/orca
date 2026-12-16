@@ -566,13 +566,17 @@ pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
     if crate::erased::dry_run_requested(&args)? {
         return dispatch_inner(name, args, ctx).await;
     }
+    let result = dispatch_inner(name, args, ctx).await;
+    #[cfg(feature = "in-process")]
+    if crate::tool_roles::is_data_mutation(name) {
+        contract::swr::forget_container_listings();
+    }
     match crate::action_sink::sink() {
         Some(sink) => {
-            let result = dispatch_inner(name, args, ctx).await;
             let caller = ctx.relay_caller();
             crate::action_sink::record(sink, name, caller.as_ref(), result)
         }
-        None => dispatch_inner(name, args, ctx).await,
+        None => result,
     }
 }
 
