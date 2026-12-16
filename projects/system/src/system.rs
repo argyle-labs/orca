@@ -310,8 +310,7 @@ async fn system_detail(
     // about ITSELF. It answers locally by the arm below, so this recurses
     // exactly one hop (#647).
     if let Some(id) = args.id.as_deref() {
-        let local = collect_health(ctx)?;
-        if !is_self(id, &local) {
+        if !names_this_system(id, ctx)? {
             // Ask with NO id: the peer reports on itself. Forwarding the id
             // would let a name it does not recognise bounce onward, and a
             // resolution loop is a worse failure than a clear miss.
@@ -488,6 +487,13 @@ fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
 
 fn is_self(id: &str, local: &HealthReport) -> bool {
     id.eq_ignore_ascii_case(&local.machine_id)
+}
+
+fn names_this_system(id: &str, ctx: &contract::ToolCtx) -> anyhow::Result<bool> {
+    crate::host_identity::try_machine_id().map_or_else(
+        || addresses_this_system(id, ctx),
+        |own| Ok(id.eq_ignore_ascii_case(own)),
+    )
 }
 
 /// Does `id` address THIS system? The termination case every id-addressed verb
