@@ -16,6 +16,7 @@ BASE="${1:-origin/main}"
 
 if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
   export RUSTC_WRAPPER=sccache
+  export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$ROOT}"
 fi
 
 # Files that touch the Rust build graph: any .rs source + Cargo.toml manifests

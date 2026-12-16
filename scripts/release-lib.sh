@@ -453,7 +453,7 @@ stage_target_asset() {
   local asset="orca-${version}-${target}"
   cd "$REPO_ROOT" || return
   mkdir -p "$DIST_DIR"
-  cp "target/${target}/${RELEASE_PROFILE}/orca" "${DIST_DIR}/${asset}"
+  cp "$("$REPO_ROOT/scripts/target-dir.sh")/${target}/${RELEASE_PROFILE}/orca" "${DIST_DIR}/${asset}"
   # Ad-hoc sign Darwin assets BEFORE hashing so the published sha256 matches
   # what install.sh writes to disk. Without the signature, macOS Gatekeeper
   # SIGKILLs the binary on first launch — even when invoked from launchd.
@@ -480,7 +480,7 @@ stage_target_asset() {
   case "$target" in
     *-linux-*)
       local wol="orca-wol-${version}-${target}"
-      cp "target/${target}/${RELEASE_PROFILE}/orca-wol" "${DIST_DIR}/${wol}"
+      cp "$("$REPO_ROOT/scripts/target-dir.sh")/${target}/${RELEASE_PROFILE}/orca-wol" "${DIST_DIR}/${wol}"
       ( cd "$DIST_DIR" && shasum -a 256 "$wol" > "${wol}.sha256" )
       ;;
   esac

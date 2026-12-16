@@ -35,7 +35,7 @@ run_micro() {
   echo "== db-crate microbench (writer path vs reader pool) =="
   cargo build --release -p orca-db --example db_concurrency_bench
   ORCA_DB_PATH="$(mktemp -u)_bench.db" \
-    ./target/release/examples/db_concurrency_bench
+    "$(scripts/target-dir.sh)/release/examples/db_concurrency_bench"
 }
 
 run_daemon() {
@@ -43,7 +43,7 @@ run_daemon() {
   local db; db="$(mktemp -u)_bench.db"
   echo "== daemon end-to-end bench (orca pod list) on port $port =="
   cargo build --release --bin orca
-  local ORCA=./target/release/orca
+  local ORCA; ORCA="$(scripts/target-dir.sh)/release/orca"
 
   ORCA_DB_PATH="$db" "$ORCA" daemon --port "$port" >/tmp/bench-daemon.log 2>&1 &
   local pid=$!

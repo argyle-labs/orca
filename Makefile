@@ -30,6 +30,7 @@ HOST_TARGET := $(shell rustc -vV | awk '/^host:/ {print $$2}')
 # Keep native / wasm / mobile cargo target dirs separate so switching
 # `--target` doesn't thrash the incremental cache. CI is unaffected — each
 # matrix job builds a single target into the default target/.
+CARGO_TARGET       := $(shell bash scripts/target-dir.sh)
 TARGET_DIR_NATIVE  := target/native
 TARGET_DIR_IOS     := target/ios
 TARGET_DIR_ANDROID := target/android
@@ -68,12 +69,12 @@ build-headless:
 # Refresh synced specs from upstream repos. Independent of build.
 sync:
 	cargo build --manifest-path projects/server/Cargo.toml
-	target/debug/orca spec sync --all
+	$(CARGO_TARGET)/debug/orca spec sync --all
 
 # Refresh external specs without a full build — useful between builds
 specs:
 	cargo build --manifest-path projects/server/Cargo.toml
-	target/debug/orca spec sync --all
+	$(CARGO_TARGET)/debug/orca spec sync --all
 
 # Kill all dev processes (cargo-watch, op run dev.sh, orca serve --dev, dev daemon)
 kill-dev:
@@ -105,7 +106,7 @@ deploy:
 	echo "→ ORCA_RELEASE_VERSION=$$ver"; \
 	ORCA_RELEASE_VERSION=$$ver $(MAKE) build
 	@$(MAKE) kill-dev
-	bash scripts/install-binary.sh target/$(HOST_TARGET)/release/orca $(INSTALL_PATH)
+	bash scripts/install-binary.sh $(CARGO_TARGET)/$(HOST_TARGET)/release/orca $(INSTALL_PATH)
 	$(INSTALL_PATH) system install --execute
 	@echo "daemon installed"
 
@@ -127,7 +128,7 @@ unraid-install:
 # system-installed binary to be the debug build.
 install-dev:
 	cargo build --manifest-path projects/server/Cargo.toml
-	bash scripts/install-binary.sh target/debug/orca $(INSTALL_PATH)
+	bash scripts/install-binary.sh $(CARGO_TARGET)/debug/orca $(INSTALL_PATH)
 
 # Watch for changes and rebuild+install on save (requires cargo-watch).
 # Install cargo-watch with: cargo install cargo-watch
