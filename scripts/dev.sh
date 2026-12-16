@@ -143,7 +143,7 @@ echo ""
 # backend dead until the next save. Loop exits when the script's trap kills
 # the whole process group.
 DEV_LINUX_TARGET=x86_64-unknown-linux-gnu
-CARGO_TARGET="$(scripts/target-dir.sh)"
+CARGO_TARGET="$(scripts/target-dir.sh)" || exit 1
 DEV_BINARY=${CARGO_TARGET}/${DEV_LINUX_TARGET}/release/orca
 export ORCA_LOG=${ORCA_LOG:-info,orca=debug,hyper=warn,mio=warn,h2=warn,reqwest=warn,rustls=warn,tower_http=warn,tungstenite=warn,mdns_sd=warn,mdns=warn}
 DEV_SERVER_CMD='while true; do "'"$CARGO_TARGET"'"/debug/orca serve --dev; echo "  [server exited — respawning in 1s]"; sleep 1; done'

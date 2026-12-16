@@ -41,5 +41,6 @@ jobs=$(release_cargo_jobs 1)
 
 cargo_build_target "$target" "$jobs"
 
-bin="$("$REPO_ROOT/scripts/target-dir.sh")/${target}/release/orca"
+cargo_target="$("$REPO_ROOT/scripts/target-dir.sh")" || die "could not resolve the cargo target dir"
+bin="${cargo_target}/${target}/release/orca"
 log "built → ${bin}"

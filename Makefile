@@ -30,7 +30,7 @@ HOST_TARGET := $(shell rustc -vV | awk '/^host:/ {print $$2}')
 # Keep native / wasm / mobile cargo target dirs separate so switching
 # `--target` doesn't thrash the incremental cache. CI is unaffected — each
 # matrix job builds a single target into the default target/.
-CARGO_TARGET       := $(shell bash scripts/target-dir.sh)
+CARGO_TARGET        = $(or $(shell bash scripts/target-dir.sh),$(error could not resolve the cargo target dir))
 TARGET_DIR_NATIVE  := target/native
 TARGET_DIR_IOS     := target/ios
 TARGET_DIR_ANDROID := target/android

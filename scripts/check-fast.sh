@@ -81,8 +81,6 @@ done
 echo "==> lint ratchet"
 clippy_json="$(mktemp)"
 trap 'rm -f "$clippy_json"' EXIT
-RUSTC_WORKSPACE_WRAPPER="$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)"
-export RUSTC_WORKSPACE_WRAPPER
 ./scripts/clippy-replay.sh "$clippy_json" "${p_args[@]}"
 cargo run --locked -q -p orca-lint-ratchet -- check --root . --from-json "$clippy_json" \
   --baseline .config/lint-baseline.json "${r_args[@]}"

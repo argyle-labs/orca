@@ -69,6 +69,7 @@ jobs:
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Replay clippy diagnostics as JSON
+        id: replay
         if: ${{ hashFiles('crate-selection.json') != '' }}
         shell: bash
         env:
@@ -82,14 +83,15 @@ jobs:
             eval "$(cargo llvm-cov show-env --export-prefix)"
             export CARGO_TARGET_DIR="$target/llvm-cov-target"
           fi
+          echo "timings=${CARGO_TARGET_DIR:-$(scripts/target-dir.sh)}/cargo-timings" >> "$GITHUB_OUTPUT"
           ./scripts/clippy-replay.sh clippy.json "${pkgs[@]}"
       - name: Upload build timings
-        if: ${{ !cancelled() && hashFiles('crate-selection.json') != '' }}
+        if: ${{ !cancelled() && steps.replay.outputs.timings != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: cargo-timings
-          path: target/**/cargo-timings/
-          if-no-files-found: ignore
+          path: ${{ steps.replay.outputs.timings }}
+          if-no-files-found: warn
           retention-days: 14
 
       - name: actionlint

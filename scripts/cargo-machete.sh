@@ -3,5 +3,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 scripts/install-lint-tools.sh --check cargo-machete
-mapfile -t crates < <(git ls-files '*/Cargo.toml' | grep -v '^projects/workspace-hack/' | xargs -n1 dirname)
+crates=()
+while IFS= read -r manifest; do
+  grep -q '^\[package\]' "$manifest" && crates+=("$(dirname "$manifest")")
+done < <(git ls-files 'Cargo.toml' '*/Cargo.toml' | grep -v '^projects/workspace-hack/')
 cargo machete "${crates[@]}"
