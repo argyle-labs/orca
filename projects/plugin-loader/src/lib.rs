@@ -562,7 +562,11 @@ fn register_deploy_target_backend(def: &BackendDef, invoke: BackendInvoke) -> Re
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
         let args = sj::from_str(&args_json)
             .map_err(|e| DeployError::Transport(format!("encode args for '{op}': {e}")))?;
-        match invoke(op, args, call) {
+        let answered = invoke(op, args, call);
+        if op != deploy_target::OP_STATUS {
+            contract::swr::forget_container_listings();
+        }
+        match answered {
             Ok(v) => sj::to_string(&v)
                 .map_err(|e| DeployError::Transport(format!("decode result for '{op}': {e}"))),
             Err(v) => Err(DeployError::Transport(contract::render_invoke_error(&v))),
@@ -3628,6 +3632,42 @@ mod loader_tests {
             deploy_target::target_by_triple(&id).is_none(),
             "deregister_host removed it"
         );
+    }
+
+    #[tokio::test]
+    async fn a_deploy_mutation_expires_container_listings_and_a_status_read_does_not() -> Result<()>
+    {
+        use plugin_toolkit::deploy_target::{self, Runtime, TargetId, TargetKind};
+        static LISTING: std::sync::LazyLock<contract::swr::Swr<u32>> =
+            std::sync::LazyLock::new(|| {
+                contract::swr::Swr::new(std::time::Duration::from_mins(1)).listing_containers()
+            });
+        let host = "loader-deploy-expire";
+        let invoke: BackendInvoke = Arc::new(|_op: &str, _args: sj::Value, _call| {
+            Ok(sj::json!({ "workload": "w", "exists": false, "state": "absent" }))
+        });
+        let def = BackendDef {
+            domain: "deploy_target".to_owned(),
+            name: host.to_owned(),
+            runtime: "docker".to_owned(),
+            kind: "cli".to_owned(),
+            invoke_prefix: host.to_owned(),
+            ..Default::default()
+        };
+        register_deploy_target_backend(&def, invoke)?;
+        let target = deploy_target::target_by_triple(&TargetId {
+            host: host.to_owned(),
+            runtime: Runtime::Docker,
+            kind: TargetKind::Cli,
+        })
+        .ok_or_else(|| anyhow!("target is registered"))?;
+        LISTING.refresh("k", || async { Ok(1) }).await;
+        target.status("w").await?;
+        assert!(LISTING.peek("k").is_some_and(|c| !c.stale));
+        target.stop("w").await?;
+        assert!(LISTING.peek("k").is_some_and(|c| c.stale));
+        domain_deregister("deploy_target", host);
+        Ok(())
     }
 
     /// The error arm of the deploy-target bridge thunk: an error `Value` from

@@ -295,7 +295,9 @@ static REMOTE_HEALTH: std::sync::LazyLock<contract::swr::Swr<SystemHealthResult>
     });
 
 static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>> =
-    std::sync::LazyLock::new(|| contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL));
+    std::sync::LazyLock::new(|| {
+        contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL).kept_while_idle()
+    });
 
 #[orca_tool(
     domain = "system",

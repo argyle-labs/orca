@@ -442,11 +442,9 @@ async fn service_create(
                 }
                 spec.validate_for_target(&target.data_roots())?;
                 let key = deploy_target::target_key(&target.id());
-                let launched =
+                let mut launched =
                     utils::invocation_scope::targeting("deploy_target", &key, target.launch(&spec))
-                        .await;
-                contract::swr::forget_container_listings();
-                let mut launched = launched?;
+                        .await?;
                 if let Some(warning) = unverified {
                     tracing::warn!(host = target.host(), "{warning}");
                     launched.detail = Some(with_warning(launched.detail.take(), &warning));

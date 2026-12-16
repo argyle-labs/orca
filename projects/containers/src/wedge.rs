@@ -514,7 +514,6 @@ pub async fn attempt_unwedge(
 
     let started = std::time::Instant::now();
     let call_result = recoverer.attempt_unwedge(container).await;
-    contract::swr::forget_container_listings();
     let post_probe = adapter.probe_liveness(container).await;
     let elapsed = started.elapsed().as_secs_f64();
 

@@ -1142,9 +1142,7 @@ async fn container_create(
         );
     }
     let adapter = adapter_for(args.runtime.as_deref())?;
-    let ran = adapter.exec(&args.id, &args.cmd, args.stdin).await;
-    contract::swr::forget_container_listings();
-    Ok(ran?)
+    Ok(adapter.exec(&args.id, &args.cmd, args.stdin).await?)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

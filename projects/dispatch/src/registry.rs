@@ -567,10 +567,6 @@ pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
         return dispatch_inner(name, args, ctx).await;
     }
     let result = dispatch_inner(name, args, ctx).await;
-    #[cfg(feature = "in-process")]
-    if crate::tool_roles::is_data_mutation(name) {
-        contract::swr::forget_container_listings();
-    }
     match crate::action_sink::sink() {
         Some(sink) => {
             let caller = ctx.relay_caller();

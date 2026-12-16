@@ -131,7 +131,7 @@
   "projects/db/src/lib.rs": 478,
   "projects/db/src/maintenance.rs": 94,
   "projects/db/src/mesh/mod.rs": 27,
-  "projects/db/src/mesh/peerdb.rs": 263,
+  "projects/db/src/mesh/peerdb.rs": 261,
   "projects/db/src/mesh/registry.rs": 10,
   "projects/db/src/metrics.rs": 61,
   "projects/db/src/models.rs": 12,
