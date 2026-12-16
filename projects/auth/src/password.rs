@@ -6,10 +6,7 @@
 //! parameters and salts are paired with the hash they produced.
 
 use anyhow::Result;
-use argon2::{
-    Argon2,
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
-};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 
 /// True only in a debug/test build with `ORCA_TEST_FAST_KDF` set. Release
 /// builds compile `cfg!(debug_assertions)` to `false`, so this is a hard `false`
@@ -52,10 +49,8 @@ pub fn hash_password(plaintext: &str) -> Result<String> {
     use rand::Rng;
     let mut salt_bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut salt_bytes);
-    let salt =
-        SaltString::encode_b64(&salt_bytes).map_err(|e| anyhow::anyhow!("encode salt: {e}"))?;
     Ok(argon()
-        .hash_password(plaintext.as_bytes(), &salt)
+        .hash_password_with_salt(plaintext.as_bytes(), &salt_bytes)
         .map_err(|e| anyhow::anyhow!("argon2 hash: {e}"))?
         .to_string())
 }
@@ -97,9 +92,8 @@ mod tests {
             use rand::Rng;
             let mut salt_bytes = [0u8; 16];
             rand::rng().fill_bytes(&mut salt_bytes);
-            let salt = SaltString::encode_b64(&salt_bytes).unwrap();
             let h = argon_with(fast)
-                .hash_password(b"pw", &salt)
+                .hash_password_with_salt(b"pw", &salt_bytes)
                 .unwrap()
                 .to_string();
             let parsed = PasswordHash::new(&h).unwrap();

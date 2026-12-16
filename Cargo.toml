@@ -82,6 +82,7 @@ rusqlite = { version = "0.43", features = [
     # `functions` lets us register scalar SQL functions (e.g. `uuidv7()` used by
     # backfill migrations to mint time-ordered ids from utils::id::new).
     "functions",
+    "hooks",
 ] }
 
 # Cron expression parser for the in-process scheduler. Pure parser; the
@@ -92,7 +93,7 @@ cron = "0.16.0"
 axum = { version = "0.8", features = ["macros", "ws"] }
 utoipa = { version = "5", features = ["axum_extras"] }
 schemars = { version = "1", features = ["derive"] }
-jsonschema = { version = "0.46.5", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 
 # Typed GraphQL client codegen. Used by per-backend integration crates that
 # need to call a remote GraphQL API with typed structs instead of opaque
@@ -113,7 +114,7 @@ zeroize = "1"
 # Per-host bootstrap signing key for the pre-join channel (mesh/offer +
 # mesh/join-confirm). Independent of mesh PKI: this key is the orca's
 # "I am this host" anchor before any CA exists. PKCS8 PEM on disk.
-ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 
 # REPL/TUI
 rustyline = "18"
@@ -148,7 +149,7 @@ sysinfo = { version = "0.32", default-features = false, features = ["system", "d
 # Centralized member deps (dep-hygiene consolidation — single source of truth).
 # Previously pinned locally in individual member crates; hoisted here so there
 # is exactly one version per crate across the workspace.
-argon2 = "0.5"
+argon2 = "0.6"
 axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
 base64 = "0.22"
 bytes = "1"
@@ -167,7 +168,7 @@ libc = "0.2"
 wol = { path = "projects/wol", package = "orca-wol" }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 rustix = { version = "1", features = ["fs"] }
-md-5 = "0.10"
+md-5 = "0.11"
 mdns-sd = "0.19"
 # `profiling` compiles jemalloc with `--enable-prof` so heap profiling is
 # available on every build via `MALLOC_CONF=prof:true,...` at runtime. It stays
@@ -180,7 +181,7 @@ tikv-jemallocator = { version = "0.6", features = ["background_threads", "profil
 # Pairs with `tikv-jemallocator` as the global allocator.
 tikv-jemalloc-ctl = { version = "0.6", features = ["stats"] }
 moka = { version = "0.12", features = ["sync"] }
-mysql_async = { version = "0.36", default-features = false, features = ["default-rustls-ring"] }
+mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
 notify = "8"
 oas3 = "0.22"
 once_cell = "1"
