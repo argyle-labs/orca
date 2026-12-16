@@ -309,33 +309,27 @@ async fn system_detail(
     // Named, and it is not us: resolve the id to a route and ask that system
     // about ITSELF. It answers locally by the arm below, so this recurses
     // exactly one hop (#647).
-    if let Some(id) = args.id.as_deref() {
-        if !names_this_system(id, ctx)? {
-            // Ask with NO id: the peer reports on itself. Forwarding the id
-            // would let a name it does not recognise bounce onward, and a
-            // resolution loop is a worse failure than a clear miss.
-            let key = contract::swr::caller_scoped_key(id, ctx, &format!("{:?}", args.view));
-            let (id, ctx, view) = (id.to_owned(), ctx.for_shared_fetch(), args.view);
-            let cached =
-                REMOTE_DETAIL
-                    .read(&key, move || {
-                        let (id, ctx) = (id.clone(), ctx.clone());
-                        let remote = SystemDetailArgs { view, id: None };
-                        async move {
-                            dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await
-                        }
-                    })
-                    .await;
-            let mut out = cached
-                .value
-                .as_deref()
-                .ok_or_else(|| cached.missing("system.detail"))?
-                .clone();
-            if let SystemDetailOutput::Summary(report) = &mut out {
-                report.is_local = false;
-            }
-            return Ok(out);
+    if let Some(id) = args.id.as_deref()
+        && !names_this_system(id, ctx)?
+    {
+        let key = contract::swr::caller_scoped_key(id, ctx, &format!("{:?}", args.view));
+        let (id, ctx, view) = (id.to_owned(), ctx.for_shared_fetch(), args.view);
+        let cached = REMOTE_DETAIL
+            .read(&key, move || {
+                let (id, ctx) = (id.clone(), ctx.clone());
+                let remote = SystemDetailArgs { view, id: None };
+                async move { dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await }
+            })
+            .await;
+        let mut out = cached
+            .value
+            .as_deref()
+            .ok_or_else(|| cached.missing("system.detail"))?
+            .clone();
+        if let SystemDetailOutput::Summary(report) = &mut out {
+            report.is_local = false;
         }
+        return Ok(out);
     }
     match args.view {
         SystemDetailView::Summary => Ok(SystemDetailOutput::Summary(Box::new(

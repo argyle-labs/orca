@@ -524,7 +524,7 @@
   "projects/system/src/storage_tools.rs": 500,
   "projects/system/src/supervisor.rs": 60,
   "projects/system/src/sysadmin.rs": 92,
-  "projects/system/src/system.rs": 114,
+  "projects/system/src/system.rs": 111,
   "projects/system/src/system_detail_view.rs": 33,
   "projects/system/src/system_id.rs": 37,
   "projects/system/src/system_info.rs": 147,
