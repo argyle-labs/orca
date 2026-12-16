@@ -17,14 +17,28 @@ pub use registry::*;
 
 static ROSTER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+static ROSTER_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn roster_generation() -> u64 {
     ROSTER_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub fn roster_written() {
+    ROSTER_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+pub fn roster_dirty() -> bool {
+    ROSTER_DIRTY.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub fn take_roster_dirty() -> bool {
+    ROSTER_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel)
 }
 
 pub(crate) fn watch_roster_writes(conn: &mut Connection) {
     let watched = conn.update_hook(Some(|_, _: &str, table: &str, _| {
         if table == "mesh_peers" {
-            ROSTER_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            ROSTER_DIRTY.store(true, std::sync::atomic::Ordering::Release);
         }
     }));
     if let Err(e) = watched {
@@ -122,5 +136,6 @@ pub fn update_hostname(conn: &Connection, peer_id: &str, hostname: &str) -> Resu
         "UPDATE mesh_peers SET peer_hostname = ?1 WHERE peer_id = ?2 AND peer_hostname <> ?1",
         rusqlite::params![hostname, peer_id],
     )?;
+    roster_written();
     Ok(())
 }

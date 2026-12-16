@@ -522,6 +522,7 @@ pub fn upsert_peer(
             "bootstrap",
         )?;
     }
+    crate::mesh::roster_written();
     Ok(())
 }
 
@@ -553,6 +554,7 @@ pub fn cleanup_unknown_stub_at(conn: &Connection, peer_addr: &str) -> Result<()>
         &format!("DELETE FROM mesh_peers WHERE peer_id = 'unknown' AND {matches_addr}"),
         params![peer_addr],
     )?;
+    crate::mesh::roster_written();
     Ok(())
 }
 
@@ -587,6 +589,7 @@ fn merge_peer_rows(conn: &Connection, canonical_id: &str, stale_ids: &[String]) 
         params![now, canonical_id],
     )?;
     tx.commit()?;
+    crate::mesh::roster_written();
     Ok(())
 }
 
@@ -842,6 +845,7 @@ pub fn mark_peer_departed(conn: &Connection, peer_id: &str) -> Result<()> {
         "UPDATE mesh_peers SET departed_at = ?, last_seen_at = ? WHERE peer_id = ?",
         params![now, now, peer_id],
     )?;
+    crate::mesh::roster_written();
     Ok(())
 }
 
@@ -854,6 +858,7 @@ pub fn unmark_peer_departed(conn: &Connection, peer_id: &str) -> Result<bool> {
         "UPDATE mesh_peers SET departed_at = NULL, last_seen_at = ? WHERE peer_id = ? AND departed_at IS NOT NULL",
         params![now, peer_id],
     )?;
+    crate::mesh::roster_written();
     Ok(updated > 0)
 }
 
@@ -886,6 +891,7 @@ pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
     // (see retire_superseded_identities) — so tombstoning the old id is correct.
     write_forget_tombstone(&tx, peer_id)?;
     tx.commit()?;
+    crate::mesh::roster_written();
     Ok(removed)
 }
 
@@ -1107,6 +1113,7 @@ pub fn wipe_mesh_membership(conn: &Connection) -> Result<()> {
     tx.execute("DELETE FROM mesh_discovery", [])?;
     tx.execute("DELETE FROM mesh_self", [])?;
     tx.commit()?;
+    crate::mesh::roster_written();
     Ok(())
 }
 
@@ -1234,10 +1241,10 @@ mod tests {
     // `peer.`/`unclaimed.` prefix forms are retired). Distinct hosts get
     // distinct ids; a "duplicate row for the same host" is modeled as a second
     // uuidv7 sharing the same address + pinned key.
-    const FREYR: &str = "019e7105-0000-7000-8000-0000000f0001";
-    const FREYR_DUP: &str = "019e7105-0000-7000-8000-0000000f0002";
-    const MAPLE: &str = "019e7105-0000-7000-8000-0000000a0001";
-    const MAPLE_DUP: &str = "019e7105-0000-7000-8000-0000000a0002";
+    const NODE_1: &str = "019e7105-0000-7000-8000-0000000f0001";
+    const NODE_1_DUP: &str = "019e7105-0000-7000-8000-0000000f0002";
+    const NAS_1: &str = "019e7105-0000-7000-8000-0000000a0001";
+    const NAS_1_DUP: &str = "019e7105-0000-7000-8000-0000000a0002";
     const HOSTG: &str = "019e7105-0000-7000-8000-000000900001";
     const HOSTX: &str = "019e7105-0000-7000-8000-000000000011";
     const HOSTY: &str = "019e7105-0000-7000-8000-000000000012";
@@ -1264,51 +1271,63 @@ mod tests {
     fn every_roster_write_advances_the_roster_generation() {
         let (_d, c) = test_conn();
         let before = crate::mesh::roster_generation();
-        upsert_peer(&c, MAPLE, "node-1", "192.0.2.10", 12002, None, "").unwrap();
+        upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
         let joined = crate::mesh::roster_generation();
         assert!(joined > before);
-        c.execute(
-            "UPDATE mesh_peers SET peer_hostname = 'nas-1' WHERE peer_id = ?1",
-            params![MAPLE],
-        )
-        .unwrap();
+        crate::mesh::update_hostname(&c, NAS_1, "nas-1").unwrap();
         let renamed = crate::mesh::roster_generation();
         assert!(renamed > joined);
-        forget_peer(&c, MAPLE).unwrap();
-        assert!(crate::mesh::roster_generation() > renamed);
+        forget_peer(&c, NAS_1).unwrap();
+        let forgotten = crate::mesh::roster_generation();
+        assert!(forgotten > renamed);
+        wipe_mesh_membership(&c).unwrap();
+        assert!(crate::mesh::roster_generation() > forgotten);
+    }
+
+    #[test]
+    fn a_write_outside_the_seam_marks_the_roster_dirty() {
+        let (_d, c) = test_conn();
+        upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
+        crate::mesh::take_roster_dirty();
+        c.execute(
+            "UPDATE mesh_peers SET peer_hostname = 'nas-1' WHERE peer_id = ?1",
+            params![NAS_1],
+        )
+        .unwrap();
+        assert!(crate::mesh::take_roster_dirty());
     }
 
     #[test]
     fn forget_writes_durable_replicated_tombstone() {
         let (_d, c) = test_conn();
-        forget_peer(&c, MAPLE).unwrap();
+        forget_peer(&c, NAS_1).unwrap();
         // A `delete` op for (mesh_peers, peer_id) now exists in the command-log so
         // the eviction replicates and cannot be resurrected.
         let op: String = c
             .query_row(
                 "SELECT op FROM replication_ops WHERE entity = 'mesh_peers' AND key_val = ?1",
-                params![MAPLE],
+                params![NAS_1],
                 |r| r.get(0),
             )
             .unwrap();
         assert_eq!(op, "delete");
         // The ingest gate reports the peer as forgotten.
-        assert!(is_peer_forgotten(&c, MAPLE).unwrap());
+        assert!(is_peer_forgotten(&c, NAS_1).unwrap());
         // An unrelated peer is unaffected.
-        assert!(!is_peer_forgotten(&c, FREYR).unwrap());
+        assert!(!is_peer_forgotten(&c, NODE_1).unwrap());
     }
 
     #[test]
     fn forget_tombstone_expires_after_ttl() {
         let (_d, c) = test_conn();
-        write_forget_tombstone(&c, MAPLE).unwrap();
+        write_forget_tombstone(&c, NAS_1).unwrap();
         // Within the TTL window the peer is suppressed.
         let now = utils::time::now_millis_since_epoch();
         assert!(
             crate::replication_ops::is_deleted(
                 &c,
                 "mesh_peers",
-                MAPLE,
+                NAS_1,
                 now,
                 crate::replication_ops::DEFAULT_TTL_MS
             )
@@ -1321,7 +1340,7 @@ mod tests {
             !crate::replication_ops::is_deleted(
                 &c,
                 "mesh_peers",
-                MAPLE,
+                NAS_1,
                 future,
                 crate::replication_ops::DEFAULT_TTL_MS
             )
@@ -1333,24 +1352,24 @@ mod tests {
     fn clear_forget_tombstone_supersedes_delete() {
         let (_d, c) = test_conn();
         // A prior forget leaves a replicated delete-tombstone.
-        write_forget_tombstone(&c, MAPLE).unwrap();
-        assert!(is_peer_forgotten(&c, MAPLE).unwrap());
+        write_forget_tombstone(&c, NAS_1).unwrap();
+        assert!(is_peer_forgotten(&c, NAS_1).unwrap());
         // Re-admission on either side (inviter join-confirm / joiner accept)
         // supersedes it with an LWW upsert, so the resurrection guard no longer
         // reaps the peer and the clear propagates to peers still holding it.
-        clear_forget_tombstone(&c, MAPLE).unwrap();
-        assert!(!is_peer_forgotten(&c, MAPLE).unwrap());
+        clear_forget_tombstone(&c, NAS_1).unwrap();
+        assert!(!is_peer_forgotten(&c, NAS_1).unwrap());
         let op: String = c
             .query_row(
                 "SELECT op FROM replication_ops WHERE entity = 'mesh_peers' AND key_val = ?1",
-                params![MAPLE],
+                params![NAS_1],
                 |r| r.get(0),
             )
             .unwrap();
         assert_eq!(op, "upsert");
         // No-op when no tombstone is present.
-        clear_forget_tombstone(&c, FREYR).unwrap();
-        assert!(!is_peer_forgotten(&c, FREYR).unwrap());
+        clear_forget_tombstone(&c, NODE_1).unwrap();
+        assert!(!is_peer_forgotten(&c, NODE_1).unwrap());
     }
 
     #[test]
@@ -1361,7 +1380,7 @@ mod tests {
             "fp1",
             Some("host-g"),
             "host-g",
-            "10.0.0.5",
+            "192.0.2.5",
             12002,
             "unclaimed",
             false,
@@ -1397,38 +1416,36 @@ mod tests {
     #[test]
     fn converge_never_fuses_distinct_hosts_sharing_an_address() {
         let (_d, c) = test_conn();
-        // Two DIFFERENT hosts (distinct keys) transiently at the same dial
-        // address — the baldur/willow scramble. Convergence must NOT fold them.
-        let baldur = "019e7105-5f48-7b22-beba-525ada45ac37";
-        let willow = "019f9cab-a9c9-7352-a9e8-2d05d0545340";
+        let node_2 = "019e7105-5f48-7b22-beba-525ada45ac37";
+        let nas_2 = "019f9cab-a9c9-7352-a9e8-2d05d0545340";
         upsert_peer(
             &c,
-            baldur,
-            "baldur",
+            node_2,
+            "node-2",
             "10.0.0.6",
             12002,
-            Some("fp-baldur"),
+            Some("fp-node-2"),
             "ca",
         )
         .unwrap();
         upsert_peer(
             &c,
-            willow,
-            "willow",
+            nas_2,
+            "nas-2",
             "10.0.0.6",
             12002,
-            Some("fp-willow"),
+            Some("fp-nas-2"),
             "ca",
         )
         .unwrap();
         assert_eq!(
-            converge_peer_identity(&c, willow, "10.0.0.6").unwrap(),
+            converge_peer_identity(&c, nas_2, "10.0.0.6").unwrap(),
             0,
             "distinct keys at the same address must never fuse"
         );
         let ids = active_ids(&c);
         assert!(
-            ids.contains(baldur) && ids.contains(willow),
+            ids.contains(node_2) && ids.contains(nas_2),
             "both distinct identities survive"
         );
 
@@ -1437,10 +1454,10 @@ mod tests {
         upsert_peer(
             &c,
             dup,
-            "baldur",
+            "node-2",
             "10.0.0.6",
             12002,
-            Some("fp-baldur"),
+            Some("fp-node-2"),
             "ca",
         )
         .unwrap();
@@ -1454,25 +1471,25 @@ mod tests {
     fn dedup_same_identity_collapses_only_same_addr_and_fp() {
         let (_d, c) = test_conn();
         // freyr: two rows, SAME addr + SAME fp → collapse (keep the freshest).
-        upsert_peer(&c, FREYR, "freyr", "192.0.2.15", 12002, Some("fpF"), "ca").unwrap();
+        upsert_peer(&c, NODE_1, "node-1", "192.0.2.15", 12002, Some("fpF"), "ca").unwrap();
         upsert_peer(
             &c,
-            FREYR_DUP,
-            "freyr",
+            NODE_1_DUP,
+            "node-1",
             "192.0.2.15",
             12002,
             Some("fpF"),
             "ca",
         )
         .unwrap();
-        bump_last_seen(&c, FREYR_DUP);
+        bump_last_seen(&c, NODE_1_DUP);
         // maple: two rows, SAME addr but DIFFERENT fp (re-keyed) → left for the
         // handshake path.
-        upsert_peer(&c, MAPLE, "maple", "192.0.2.11", 12002, Some("fpA"), "ca").unwrap();
+        upsert_peer(&c, NAS_1, "nas-1", "192.0.2.11", 12002, Some("fpA"), "ca").unwrap();
         upsert_peer(
             &c,
-            MAPLE_DUP,
-            "maple",
+            NAS_1_DUP,
+            "nas-1",
             "192.0.2.11",
             12002,
             Some("fpB"),
@@ -1483,38 +1500,38 @@ mod tests {
         let retired = dedup_same_identity_rows(&c).unwrap();
         assert_eq!(
             retired, 1,
-            "only the same-addr same-fp freyr pair collapses"
+            "only the same-addr same-fp node-1 pair collapses"
         );
         let ids = active_ids(&c);
-        assert!(ids.contains(FREYR_DUP), "freyr canonical = freshest row");
-        assert!(!ids.contains(FREYR), "freyr stale dup retired");
+        assert!(ids.contains(NODE_1_DUP), "node-1 canonical = freshest row");
+        assert!(!ids.contains(NODE_1), "node-1 stale dup retired");
         assert!(
-            ids.contains(MAPLE) && ids.contains(MAPLE_DUP),
-            "maple re-keyed rows left for handshake convergence"
+            ids.contains(NAS_1) && ids.contains(NAS_1_DUP),
+            "nas-1 re-keyed rows left for handshake convergence"
         );
     }
 
     #[test]
     fn converge_folds_duplicate_row_onto_freshest_row() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, FREYR, "freyr", "192.0.2.15", 12002, Some("fp"), "ca").unwrap();
+        upsert_peer(&c, NODE_1, "node-1", "192.0.2.15", 12002, Some("fp"), "ca").unwrap();
         upsert_peer(
             &c,
-            FREYR_DUP,
-            "freyr",
+            NODE_1_DUP,
+            "node-1",
             "192.0.2.15",
             12002,
             Some("fp"),
             "ca",
         )
         .unwrap();
-        bump_last_seen(&c, FREYR_DUP);
+        bump_last_seen(&c, NODE_1_DUP);
 
-        let n = converge_peer_identity(&c, FREYR, "192.0.2.15").unwrap();
+        let n = converge_peer_identity(&c, NODE_1, "192.0.2.15").unwrap();
         assert_eq!(n, 1);
         let ids = active_ids(&c);
         assert_eq!(ids.len(), 1);
-        assert!(ids.contains(FREYR_DUP), "freshest row is canonical");
+        assert!(ids.contains(NODE_1_DUP), "freshest row is canonical");
     }
 
     fn bump_last_seen(c: &Connection, id: &str) {
@@ -1594,7 +1611,7 @@ mod tests {
             &c,
             HOSTG,
             "host-g",
-            "10.0.0.5",
+            "192.0.2.5",
             12002,
             Some("fp1"),
             "ca-pem",
@@ -1602,7 +1619,7 @@ mod tests {
         .unwrap();
         let peers = list_peers(&c).unwrap();
         assert_eq!(peers.len(), 1);
-        assert_eq!(peers[0].peer_addr, "10.0.0.5");
+        assert_eq!(peers[0].peer_addr, "192.0.2.5");
         assert_eq!(peers[0].peer_port, 12002);
         assert_eq!(peers[0].pubkey_fp.as_deref(), Some("fp1"));
         assert!(peers[0].departed_at.is_none());
@@ -1611,10 +1628,10 @@ mod tests {
     #[test]
     fn rejoining_clears_departed() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "host-g", "10.0.0.5", 12002, None, "ca-pem").unwrap();
+        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, None, "ca-pem").unwrap();
         mark_peer_departed(&c, HOSTG).unwrap();
         assert!(is_peer_departed(&c, HOSTG).unwrap());
-        upsert_peer(&c, HOSTG, "host-g", "10.0.0.5", 12002, None, "ca-pem").unwrap();
+        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, None, "ca-pem").unwrap();
         assert!(!is_peer_departed(&c, HOSTG).unwrap());
     }
 
@@ -1779,13 +1796,13 @@ mod tests {
     #[test]
     fn wipe_clears_state() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "host-g", "10.0.0.5", 12002, None, "ca-pem").unwrap();
+        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, None, "ca-pem").unwrap();
         upsert_discovery(
             &c,
             "fp1",
             None,
             "host-g",
-            "10.0.0.5",
+            "192.0.2.5",
             12002,
             "unclaimed",
             false,
@@ -1815,7 +1832,7 @@ mod tests {
 
     #[test]
     fn addr_route_kind_classifies_v4_v6_and_fqdn() {
-        assert_eq!(addr_route_kind("10.0.0.5"), "lan_v4");
+        assert_eq!(addr_route_kind("192.0.2.5"), "lan_v4");
         assert_eq!(addr_route_kind("host.local"), "lan_v4");
         assert_eq!(addr_route_kind("fe80::1"), "lan_v6");
         assert_eq!(addr_route_kind("2001:db8::dead:beef"), "lan_v6");
@@ -1849,7 +1866,7 @@ mod tests {
             "fpZ",
             Some("pid1"),
             "host-g",
-            "10.0.0.5",
+            "192.0.2.5",
             12002,
             "unclaimed",
             true,
@@ -1897,10 +1914,10 @@ mod tests {
     #[test]
     fn peer_row_serialize_shape() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "host-g", "10.0.0.5", 12002, Some("fp1"), "ca").unwrap();
+        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, Some("fp1"), "ca").unwrap();
         let peer_json = serde_json::to_string(&list_peers(&c).unwrap()[0]).unwrap();
         assert!(
-            peer_json.contains("\"peer_addr\":\"10.0.0.5\""),
+            peer_json.contains("\"peer_addr\":\"192.0.2.5\""),
             "{peer_json}"
         );
         assert!(!peer_json.contains("secure"), "{peer_json}");
@@ -1917,7 +1934,7 @@ mod tests {
             "old-fp",
             None,
             "me",
-            "10.0.0.5",
+            "192.0.2.5",
             12002,
             "unclaimed",
             false,
@@ -1949,7 +1966,7 @@ mod tests {
             "new-fp",
             None,
             "me",
-            "10.0.0.5",
+            "192.0.2.5",
             12002,
             "unclaimed",
             false,
@@ -2302,9 +2319,9 @@ mod tests {
     #[test]
     fn upsert_peer_preserves_pubkey_fp_on_null_update() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "host-g", "10.0.0.5", 12002, Some("fp1"), "ca").unwrap();
+        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, Some("fp1"), "ca").unwrap();
         // A later upsert with None fp must COALESCE-preserve the pinned key.
-        upsert_peer(&c, HOSTG, "host-g", "10.0.0.5", 12002, None, "ca").unwrap();
+        upsert_peer(&c, HOSTG, "host-g", "192.0.2.5", 12002, None, "ca").unwrap();
         assert_eq!(pinned_pubkey_fp(&c, HOSTG).unwrap().as_deref(), Some("fp1"));
     }
 
@@ -2317,12 +2334,12 @@ mod tests {
             pinned_pubkey_fp(&c, HOSTG).unwrap().is_none(),
             "unknown peer"
         );
-        upsert_peer(&c, HOSTG, "h", "10.0.0.5", 12002, None, "ca").unwrap();
+        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, None, "ca").unwrap();
         assert!(
             pinned_pubkey_fp(&c, HOSTG).unwrap().is_none(),
             "no pinned fp"
         );
-        upsert_peer(&c, HOSTG, "h", "10.0.0.5", 12002, Some("fp1"), "ca").unwrap();
+        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, Some("fp1"), "ca").unwrap();
         assert_eq!(pinned_pubkey_fp(&c, HOSTG).unwrap().as_deref(), Some("fp1"));
         mark_peer_departed(&c, HOSTG).unwrap();
         assert!(
@@ -2358,7 +2375,7 @@ mod tests {
     fn peer_exists_reflects_row_presence() {
         let (_d, c) = test_conn();
         assert!(!peer_exists(&c, HOSTG).unwrap());
-        upsert_peer(&c, HOSTG, "h", "10.0.0.5", 12002, None, "ca").unwrap();
+        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, None, "ca").unwrap();
         assert!(peer_exists(&c, HOSTG).unwrap());
     }
 
@@ -2368,10 +2385,10 @@ mod tests {
         // No row → None.
         assert!(peer_pubkey_fp_raw(&c, HOSTG).unwrap().is_none());
         // Row without pinned fp → Some(None).
-        upsert_peer(&c, HOSTG, "h", "10.0.0.5", 12002, None, "ca").unwrap();
+        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, None, "ca").unwrap();
         assert_eq!(peer_pubkey_fp_raw(&c, HOSTG).unwrap(), Some(None));
         // Row with pinned fp → Some(Some(fp)).
-        upsert_peer(&c, HOSTG, "h", "10.0.0.5", 12002, Some("fpX"), "ca").unwrap();
+        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, Some("fpX"), "ca").unwrap();
         assert_eq!(
             peer_pubkey_fp_raw(&c, HOSTG).unwrap(),
             Some(Some("fpX".to_string()))
@@ -2383,7 +2400,7 @@ mod tests {
     #[test]
     fn unmark_peer_departed_only_when_departed() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "h", "10.0.0.5", 12002, None, "ca").unwrap();
+        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, None, "ca").unwrap();
         // Not departed → returns false, no change.
         assert!(!unmark_peer_departed(&c, HOSTG).unwrap());
         mark_peer_departed(&c, HOSTG).unwrap();
@@ -2400,13 +2417,13 @@ mod tests {
     #[test]
     fn forget_peer_purges_all_tables_and_counts() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, MAPLE, "maple", "10.0.0.5", 12002, Some("fp"), "ca").unwrap();
+        upsert_peer(&c, NAS_1, "nas-1", "192.0.2.5", 12002, Some("fp"), "ca").unwrap();
         upsert_discovery(
             &c,
             "fp",
-            Some(MAPLE),
-            "maple",
-            "10.0.0.5",
+            Some(NAS_1),
+            "nas-1",
+            "192.0.2.5",
             12002,
             "unclaimed",
             false,
@@ -2417,22 +2434,22 @@ mod tests {
             "o",
             "out",
             "fp",
-            "maple",
-            "10.0.0.5",
+            "nas-1",
+            "192.0.2.5",
             12002,
             &hash_code("c"),
             None,
-            Some(MAPLE),
+            Some(NAS_1),
             None,
             300,
             None,
             &[],
         )
         .unwrap();
-        let removed = forget_peer(&c, MAPLE).unwrap();
+        let removed = forget_peer(&c, NAS_1).unwrap();
         assert_eq!(removed, 3);
-        assert!(!peer_exists(&c, MAPLE).unwrap());
-        assert!(is_peer_forgotten(&c, MAPLE).unwrap());
+        assert!(!peer_exists(&c, NAS_1).unwrap());
+        assert!(is_peer_forgotten(&c, NAS_1).unwrap());
     }
 
     // ── mesh_self: ca_previous_expires_at ─────────────────────────────────────
@@ -2453,8 +2470,8 @@ mod tests {
     #[test]
     fn converge_noop_for_single_row() {
         let (_d, c) = test_conn();
-        upsert_peer(&c, HOSTG, "h", "10.0.0.5", 12002, Some("fp"), "ca").unwrap();
-        assert_eq!(converge_peer_identity(&c, HOSTG, "10.0.0.5").unwrap(), 0);
+        upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, Some("fp"), "ca").unwrap();
+        assert_eq!(converge_peer_identity(&c, HOSTG, "192.0.2.5").unwrap(), 0);
     }
 
     #[test]

@@ -306,6 +306,7 @@ pub fn apply_pending_deletes(conn: &Connection) -> Result<usize> {
             ),
         }
     }
+    crate::mesh::roster_written();
     Ok(removed)
 }
 
