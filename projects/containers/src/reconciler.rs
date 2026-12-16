@@ -1957,6 +1957,20 @@ mod tests {
         assert_eq!(a.started_ids(), vec!["id-c1"]);
     }
 
+    fn always_dead_adapter() -> Arc<FakeAdapter> {
+        Arc::new(FakeAdapter::new(
+            RuntimeKind::Docker,
+            vec![mk(
+                "c1",
+                RestartPolicy::Always,
+                ContainerState::Dead,
+                None,
+                vec![],
+                vec![],
+            )],
+        ))
+    }
+
     #[tokio::test]
     async fn a_start_forgets_the_local_container_listing() {
         crate::LOCAL_LISTING
@@ -1964,17 +1978,7 @@ mod tests {
                 Ok((Vec::new(), Vec::new(), Vec::new()))
             })
             .await;
-        let a = Arc::new(FakeAdapter::new(
-            RuntimeKind::Docker,
-            vec![mk(
-                "c1",
-                RestartPolicy::Always,
-                ContainerState::Dead,
-                None,
-                vec![],
-                vec![],
-            )],
-        ));
+        let a = always_dead_adapter();
         run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(a.started_ids(), vec!["id-c1"]);
         assert!(crate::LOCAL_LISTING.peek("start-test").is_none());
@@ -1982,17 +1986,7 @@ mod tests {
 
     #[tokio::test]
     async fn always_dead_starts() {
-        let a = Arc::new(FakeAdapter::new(
-            RuntimeKind::Docker,
-            vec![mk(
-                "c1",
-                RestartPolicy::Always,
-                ContainerState::Dead,
-                None,
-                vec![],
-                vec![],
-            )],
-        ));
+        let a = always_dead_adapter();
         let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
         assert_eq!(a.started_ids(), vec!["id-c1"]);
