@@ -21,7 +21,7 @@ pub(crate) fn now_for(peer: &str) -> i64 {
 
 #[cfg(test)]
 pub(crate) fn assume(peer: &str, offset: i64) {
-    OFFSETS.lock().unwrap().insert(peer.to_string(), offset);
+    OFFSETS.lock().unwrap().insert(peer.to_owned(), offset);
 }
 
 /// Record `peer`'s clock from a refusal. Returns true when the offset changed,
@@ -34,7 +34,7 @@ pub(crate) fn learn(peer: &str, err: &anyhow::Error) -> bool {
     let Ok(mut m) = OFFSETS.lock() else {
         return false;
     };
-    let previous = m.insert(peer.to_string(), measured).unwrap_or(0);
+    let previous = m.insert(peer.to_owned(), measured).unwrap_or(0);
     (measured - previous).abs() > 1
 }
 

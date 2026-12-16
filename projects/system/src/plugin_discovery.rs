@@ -63,11 +63,11 @@ pub fn synthesized_entry(name: &str) -> Option<CatalogEntry> {
     }
     let repo_url = repo_url_for(&format!("{PLUGIN_ORG}/{name}"));
     Some(CatalogEntry {
-        name: name.to_string(),
-        target_software: name.to_string(),
+        name: name.to_owned(),
+        target_software: name.to_owned(),
         docs_url: format!("{repo_url}#readme"),
         repo_url,
-        status: "unreleased".to_string(),
+        status: "unreleased".to_owned(),
     })
 }
 
@@ -85,7 +85,7 @@ fn plugin_name_of(asset: &str, version: &str) -> Option<(String, String)> {
     TARGET_TRIPLES.iter().find_map(|triple| {
         let stem = asset.strip_suffix(&format!("-{triple}"))?;
         let name = stem.strip_suffix(&format!("-v{version}"))?;
-        is_allowed_plugin_id(name).then(|| (name.to_string(), triple.to_string()))
+        is_allowed_plugin_id(name).then(|| (name.to_owned(), triple.to_string()))
     })
 }
 
@@ -96,7 +96,7 @@ fn docs_url_of(repo: &OrgRepo, repo_url: &str) -> String {
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .find(|s| url::Url::parse(s).is_ok_and(|u| u.scheme() == "https" && u.host().is_some()))
-        .map(str::to_string)
+        .map(str::to_owned)
         .unwrap_or_else(|| format!("{repo_url}#readme"))
 }
 
@@ -142,7 +142,7 @@ pub fn entries_for_repo(
             name,
             repo_url: repo_url.clone(),
             docs_url: docs_url.clone(),
-            status: status.to_string(),
+            status: status.to_owned(),
         })
         .collect()
 }
@@ -297,7 +297,7 @@ pub async fn discover_from(
                 .filter(|e| e.repo_url == repo_url)
                 .cloned()
                 .collect();
-            repo_entries(req, repo, triple.to_string(), kept)
+            repo_entries(req, repo, triple.to_owned(), kept)
         })
         .collect();
     let results: Vec<(Vec<CatalogEntry>, bool)> = futures::stream::iter(lookups)
@@ -319,7 +319,7 @@ mod tests {
 
     fn repo(name: &str, topics: &[&str]) -> OrgRepo {
         OrgRepo {
-            name: name.to_string(),
+            name: name.to_owned(),
             full_name: format!("{PLUGIN_ORG}/{name}"),
             topics: topics.iter().map(|t| t.to_string()).collect(),
             archived: false,
@@ -330,7 +330,7 @@ mod tests {
 
     fn release(tag: &str, prerelease: bool, assets: &[&str]) -> DiscoveredRelease {
         DiscoveredRelease {
-            tag_name: tag.to_string(),
+            tag_name: tag.to_owned(),
             prerelease,
             assets: assets
                 .iter()
@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn the_repo_website_is_the_docs_url() {
         let mut r = repo("nut", &["plugin"]);
-        r.website = Some("https://docs.example/nut".to_string());
+        r.website = Some("https://docs.example/nut".to_owned());
         let got = entries_for_repo(&r, &[], TRIPLE);
         assert_eq!(got[0].docs_url, "https://docs.example/nut");
     }
@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn duplicate_names_prefer_the_repo_named_after_the_plugin() {
         let mut a = synthesized_entry("sonarr").unwrap();
-        a.repo_url = "https://github.com/argyle-labs/arr".to_string();
+        a.repo_url = "https://github.com/argyle-labs/arr".to_owned();
         let b = synthesized_entry("sonarr").unwrap();
         let got = dedupe_entries(vec![a.clone(), b.clone()]);
         assert_eq!(got.len(), 1);
@@ -507,9 +507,9 @@ mod tests {
     #[test]
     fn duplicate_names_without_an_owner_are_dropped() {
         let mut a = synthesized_entry("sonarr").unwrap();
-        a.repo_url = "https://github.com/argyle-labs/arr".to_string();
+        a.repo_url = "https://github.com/argyle-labs/arr".to_owned();
         let mut b = synthesized_entry("sonarr").unwrap();
-        b.repo_url = "https://github.com/argyle-labs/evil".to_string();
+        b.repo_url = "https://github.com/argyle-labs/evil".to_owned();
         assert!(dedupe_entries(vec![a.clone(), b]).is_empty());
         let got = dedupe_entries(vec![a.clone()]);
         assert_eq!(got.len(), 1);
@@ -553,8 +553,8 @@ mod tests {
     #[test]
     fn a_non_https_website_falls_back_to_the_readme() {
         let mut r = repo("nut", &["plugin"]);
-        r.website = Some("javascript:alert(1)".to_string());
-        r.homepage = Some("http://docs.example/nut".to_string());
+        r.website = Some("javascript:alert(1)".to_owned());
+        r.homepage = Some("http://docs.example/nut".to_owned());
         let got = entries_for_repo(&r, &[], TRIPLE);
         assert_eq!(got[0].docs_url, "https://github.com/argyle-labs/nut#readme");
     }
@@ -581,7 +581,7 @@ mod tests {
             .mount(&server)
             .await;
         let mut prev = synthesized_entry("nut").unwrap();
-        prev.status = "available".to_string();
+        prev.status = "available".to_owned();
         let got = discover_from(&server.uri(), "", TRIPLE, &[prev])
             .await
             .unwrap();

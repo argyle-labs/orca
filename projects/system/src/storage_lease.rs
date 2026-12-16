@@ -165,7 +165,7 @@ impl LeaseStore {
         let lease = Lease {
             id: uuid::Uuid::now_v7(),
             path: path.display().to_string(),
-            holder: holder.trim().to_string(),
+            holder: holder.trim().to_owned(),
             expires_unix: now_unix()?.saturating_add(ttl_secs),
         };
         self.update(|leases| {

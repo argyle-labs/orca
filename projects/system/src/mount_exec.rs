@@ -66,12 +66,12 @@ pub struct MountReq {
 /// can never be read as a flag. An empty option string omits `-o` entirely
 /// rather than passing `-o ""` (which some `mount` builds reject).
 pub fn mount_argv(req: &MountReq) -> Vec<String> {
-    let mut argv = vec!["-t".to_string(), req.fstype.clone()];
+    let mut argv = vec!["-t".to_owned(), req.fstype.clone()];
     if !req.options.is_empty() {
-        argv.push("-o".to_string());
+        argv.push("-o".to_owned());
         argv.push(req.options.clone());
     }
-    argv.push("--".to_string());
+    argv.push("--".to_owned());
     argv.push(req.source.clone());
     argv.push(req.target.clone());
     argv
@@ -85,7 +85,7 @@ pub fn mount_argv(req: &MountReq) -> Vec<String> {
 /// #402. Propagation flags are per-mount and reset on remount, so this must be
 /// re-applied on every (re)mount — which it is, since every mount flows here.
 pub fn make_rshared_argv(target: &str) -> Vec<String> {
-    vec!["--make-rshared".to_string(), target.to_string()]
+    vec!["--make-rshared".to_owned(), target.to_owned()]
 }
 
 /// Build the `umount(8)` argument vector. `-l` (lazy) + `-f` (force) detaches a
@@ -93,10 +93,10 @@ pub fn make_rshared_argv(target: &str) -> Vec<String> {
 /// re-mount; `--` guards the target. Mirrors the existing self-heal release.
 pub fn umount_argv(target: &str) -> Vec<String> {
     vec![
-        "-l".to_string(),
-        "-f".to_string(),
-        "--".to_string(),
-        target.to_string(),
+        "-l".to_owned(),
+        "-f".to_owned(),
+        "--".to_owned(),
+        target.to_owned(),
     ]
 }
 
@@ -194,7 +194,7 @@ async fn exec(program: &str, argv: &[String]) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
     }
 }
 
@@ -204,10 +204,10 @@ mod tests {
 
     fn req(source: &str, opts: &str) -> MountReq {
         MountReq {
-            source: source.to_string(),
-            target: "/mnt/data".to_string(),
-            fstype: "nfs4".to_string(),
-            options: opts.to_string(),
+            source: source.to_owned(),
+            target: "/mnt/data".to_owned(),
+            fstype: "nfs4".to_owned(),
+            options: opts.to_owned(),
             secret_file: None,
         }
     }

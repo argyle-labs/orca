@@ -258,7 +258,7 @@ pub(crate) fn fleet_targets() -> Result<Vec<Target>> {
     Ok(order_targets(
         remote,
         crate::host_identity::cli_hostname_or_fallback(),
-        local_id.to_string(),
+        local_id.to_owned(),
     ))
 }
 
@@ -281,7 +281,7 @@ fn order_targets(
     targets.push(Target {
         host: local_host,
         peer_id: local_id,
-        peer_ref: LOCAL_PEER.to_string(),
+        peer_ref: LOCAL_PEER.to_owned(),
         is_local: true,
     });
     targets
@@ -592,14 +592,14 @@ async fn probe_or_apply(
 ) -> FleetPluginResult {
     let args = PluginUpdateArgs {
         allow_unsigned: false,
-        name: name.to_string(),
+        name: name.to_owned(),
         execute,
         version: None,
         prerelease,
     };
     let mut row = FleetPluginResult {
         host: t.host.clone(),
-        name: name.to_string(),
+        name: name.to_owned(),
         installed,
         ..Default::default()
     };
@@ -631,7 +631,7 @@ fn plugin_row_outcome(
     let installed = out.installed_version.as_deref();
     let changed = installed.is_none_or(|cur| norm(cur) != norm(target));
     if out.executed && changed {
-        return (UpdateRowStatus::Updated, None, Some(target.to_string()));
+        return (UpdateRowStatus::Updated, None, Some(target.to_owned()));
     }
     if out.update_available && !out.executed {
         return (UpdateRowStatus::UpdateAvailable, None, None);
@@ -824,7 +824,7 @@ pub async fn fleet_update(
         out.notes.push(
             "plugin phase SKIPPED (--daemons-only): no plugin was probed or \
                    updated on any host"
-                .to_string(),
+                .to_owned(),
         );
     } else {
         for t in &targets {
@@ -1363,10 +1363,10 @@ mod tests {
     #[test]
     fn order_targets_puts_local_last() {
         let remote = vec![
-            ("thor".to_string(), "id-thor".to_string()),
-            ("loki".to_string(), "id-loki".to_string()),
+            ("thor".to_owned(), "id-thor".to_owned()),
+            ("loki".to_owned(), "id-loki".to_owned()),
         ];
-        let targets = order_targets(remote, "mint".to_string(), "id-mint".to_string());
+        let targets = order_targets(remote, "mint".to_owned(), "id-mint".to_owned());
         // Every remote peer precedes the single local entry.
         assert_eq!(targets.len(), 3);
         assert!(targets[..targets.len() - 1].iter().all(|t| !t.is_local));
@@ -1417,7 +1417,7 @@ mod tests {
         let local = Target {
             host: "self".into(),
             peer_id: String::new(),
-            peer_ref: LOCAL_PEER.to_string(),
+            peer_ref: LOCAL_PEER.to_owned(),
             is_local: true,
         };
         let out = dispatch_at::<Probe>(&local, A, &ctx).await.unwrap();
@@ -1436,7 +1436,7 @@ mod tests {
 
     #[test]
     fn order_targets_local_only_fleet() {
-        let targets = order_targets(vec![], "solo".to_string(), "id-solo".to_string());
+        let targets = order_targets(vec![], "solo".to_owned(), "id-solo".to_owned());
         assert_eq!(targets.len(), 1);
         assert!(targets[0].is_local);
         assert_eq!(targets[0].peer_id, "id-solo");
@@ -1943,6 +1943,6 @@ mod tests {
         let raw = std::fs::read_to_string(&found).unwrap();
         let back: crate::fleet::FleetUpdateOutput = serde_json::from_str(&raw).unwrap();
         assert!(!back.dry_run);
-        assert_eq!(back.notes, vec!["thor: applied 0.2.1-rc.8".to_string()]);
+        assert_eq!(back.notes, vec!["thor: applied 0.2.1-rc.8".to_owned()]);
     }
 }

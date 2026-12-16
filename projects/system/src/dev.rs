@@ -23,7 +23,7 @@ fn dev_source_path() -> Option<PathBuf> {
 
 pub fn read_dev_source() -> Option<String> {
     let raw = std::fs::read_to_string(dev_source_path()?).ok()?;
-    let trimmed = raw.trim().to_string();
+    let trimmed = raw.trim().to_owned();
     if trimmed.is_empty() {
         None
     } else {
@@ -160,7 +160,7 @@ mod tests {
         let _dir = isolated_orca_home("dev_src");
         assert!(read_dev_source().is_none());
         write_dev_source("http://localhost:9999").unwrap();
-        assert_eq!(read_dev_source(), Some("http://localhost:9999".to_string()));
+        assert_eq!(read_dev_source(), Some("http://localhost:9999".to_owned()));
         clear_dev_source().unwrap();
         assert!(read_dev_source().is_none());
     }

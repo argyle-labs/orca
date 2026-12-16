@@ -82,10 +82,10 @@ pub fn disable(provider: &str, reason: &str) -> Result<HostCapability> {
         return Err(anyhow!("unknown capability `{provider}`"));
     }
     let row = HostCapability {
-        provider: provider.to_string(),
+        provider: provider.to_owned(),
         state: CapabilityState::Disabled,
         last_probed: now_unix(),
-        reason: Some(reason.to_string()),
+        reason: Some(reason.to_owned()),
         detail: None,
     };
     let conn = db::open_default()?;
@@ -150,14 +150,14 @@ async fn probe_and_store(probe: &dyn CapabilityProbe) -> Result<HostCapability> 
     let result = probe.probe().await;
     let row = match result {
         ProbeResult::Available { detail } => HostCapability {
-            provider: name.to_string(),
+            provider: name.to_owned(),
             state: CapabilityState::Available,
             last_probed: now_unix(),
             reason: None,
             detail,
         },
         ProbeResult::Absent { reason } => HostCapability {
-            provider: name.to_string(),
+            provider: name.to_owned(),
             state: CapabilityState::Absent,
             last_probed: now_unix(),
             reason: Some(reason),
@@ -202,7 +202,7 @@ impl CapabilityProbe for ProxmoxProbe {
         #[cfg(not(target_os = "linux"))]
         {
             ProbeResult::Absent {
-                reason: "proxmox is linux-only".to_string(),
+                reason: "proxmox is linux-only".to_owned(),
             }
         }
     }
@@ -235,12 +235,12 @@ impl CapabilityProbe for DockerProbe {
             }
             Err(_) => {
                 return ProbeResult::Absent {
-                    reason: "docker version timed out after 3s".to_string(),
+                    reason: "docker version timed out after 3s".to_owned(),
                 };
             }
         };
         if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
             let reason = if stderr.is_empty() {
                 format!("docker version exited {}", out.status)
             } else {
@@ -248,7 +248,7 @@ impl CapabilityProbe for DockerProbe {
             };
             return ProbeResult::Absent { reason };
         }
-        let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         ProbeResult::Available {
             detail: if version.is_empty() {
                 None

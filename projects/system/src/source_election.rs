@@ -90,17 +90,17 @@ pub fn transition(sources: &[String], current: Option<&str>, election: &Election
         Some(cur) if cur == elected => Transition::Unchanged,
         Some(cur) => match sources.iter().position(|s| s == cur) {
             Some(cur_idx) if elected_idx < cur_idx => Transition::FailBack {
-                to: elected.to_string(),
+                to: elected.to_owned(),
             },
             Some(_) => Transition::Degrade {
-                to: elected.to_string(),
+                to: elected.to_owned(),
             },
             None => Transition::Mount {
-                to: elected.to_string(),
+                to: elected.to_owned(),
             },
         },
         None => Transition::Mount {
-            to: elected.to_string(),
+            to: elected.to_owned(),
         },
     }
 }

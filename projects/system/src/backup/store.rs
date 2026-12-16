@@ -227,8 +227,8 @@ impl BackupStore {
 
         Ok(BackupSlot {
             id,
-            domain: kind.to_string(),
-            instance: instance.to_string(),
+            domain: kind.to_owned(),
+            instance: instance.to_owned(),
             dir,
             payload,
             created_ms,
@@ -484,10 +484,10 @@ fn remove_slot(dir: &Path, id: &str) -> Result<()> {
 /// The writer identity stamped on every backup this host commits.
 pub(crate) fn local_writer() -> BackupWriter {
     BackupWriter {
-        host: crate::host_identity::hostname().to_string(),
+        host: crate::host_identity::hostname().to_owned(),
         machine_id: crate::host_identity::try_machine_id()
             .unwrap_or_default()
-            .to_string(),
+            .to_owned(),
     }
 }
 
@@ -504,9 +504,9 @@ fn id_host_segment(host: &str) -> String {
     }
     let trimmed = out.trim_matches('-');
     if trimmed.is_empty() {
-        "host".to_string()
+        "host".to_owned()
     } else {
-        trimmed.to_string()
+        trimmed.to_owned()
     }
 }
 
@@ -532,7 +532,7 @@ fn sanitize_segment(seg: &str) -> String {
         .map(|c| if std::path::is_separator(c) { '_' } else { c })
         .collect();
     match cleaned.as_str() {
-        "" | "." | ".." => "_".to_string(),
+        "" | "." | ".." => "_".to_owned(),
         _ => cleaned,
     }
 }
@@ -571,7 +571,7 @@ impl BackupSlot {
             kind: self.domain,
             instance: self.instance,
             created_ms: self.created_ms,
-            path: PAYLOAD.to_string(),
+            path: PAYLOAD.to_owned(),
             size_bytes,
             file_count,
             checksum,
@@ -774,7 +774,7 @@ mod tests {
 
     /// The default `[kind, instance]` collection layout used by most tests.
     fn coll(domain: &str, instance: &str) -> Vec<String> {
-        vec![domain.to_string(), instance.to_string()]
+        vec![domain.to_owned(), instance.to_owned()]
     }
 
     /// Write one backup with `body` as the payload's `data.txt`, return its record.
@@ -791,11 +791,7 @@ mod tests {
         // File a backup under a rich taxonomy layout, but with identity
         // (kind=host, instance=thor) that differs from the directory names.
         let (_tmp, store) = store();
-        let layout = vec![
-            "hosts".to_string(),
-            "labeled".to_string(),
-            "thor".to_string(),
-        ];
+        let layout = vec!["hosts".to_owned(), "labeled".to_owned(), "thor".to_owned()];
         let slot = store.new_slot(&layout, "host", "thor").unwrap();
         fs::write(slot.payload_dir().join("d.txt"), "x").unwrap();
         let rec = slot.commit(None, None).unwrap();
@@ -975,9 +971,9 @@ mod tests {
         assert_eq!(rec.date().len(), 10, "the date still derives from the id");
 
         let mut ids = vec![
-            "20260101-000000-zeta".to_string(),
-            "20260102-000000-alpha".to_string(),
-            "20260101-120000".to_string(),
+            "20260101-000000-zeta".to_owned(),
+            "20260102-000000-alpha".to_owned(),
+            "20260101-120000".to_owned(),
         ];
         ids.sort();
         assert_eq!(
@@ -1020,7 +1016,7 @@ mod tests {
         assert_eq!(sanitize_segment("a/b"), "a_b");
         // A malicious layout segment cannot escape the store root.
         let (_tmp, store) = store();
-        let evil = vec!["..".to_string(), "..".to_string(), "etc".to_string()];
+        let evil = vec!["..".to_owned(), "..".to_owned(), "etc".to_owned()];
         let slot = store.new_slot(&evil, "host", "default").unwrap();
         assert!(
             slot.payload_dir().starts_with(store.root()),

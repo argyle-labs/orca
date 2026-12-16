@@ -192,8 +192,8 @@ fn raise_notification(dry_run: bool, summary: &[String]) {
     let verb = if dry_run { "proposed" } else { "applied" };
     let title = format!("Container reconcile: {} action(s) {verb}", summary.len());
     let input = RaiseInput {
-        key: NOTIFY_KEY.to_string(),
-        source: NOTIFY_SOURCE.to_string(),
+        key: NOTIFY_KEY.to_owned(),
+        source: NOTIFY_SOURCE.to_owned(),
         source_ref: None,
         severity: Severity::Warn,
         actionable: dry_run,

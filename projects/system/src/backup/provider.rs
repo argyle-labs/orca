@@ -49,7 +49,7 @@ pub trait BackupProvider: Send + Sync {
     /// (a data-loss footgun). The `["default"]` singleton is the deliberate
     /// value of a single-instance kind, never an error fallback.
     fn instances(&self) -> Result<Vec<String>> {
-        Ok(vec!["default".to_string()])
+        Ok(vec!["default".to_owned()])
     }
 
     /// The labeled layout segments this instance's backups are filed under,
@@ -64,7 +64,7 @@ pub trait BackupProvider: Send + Sync {
     /// provider overrides this to declare its taxonomy. Segments are sanitized by
     /// the store, so a provider need not escape path separators itself.
     fn layout(&self, instance: &str) -> Vec<String> {
-        vec![self.kind().to_string(), instance.to_string()]
+        vec![self.kind().to_owned(), instance.to_owned()]
     }
 
     /// Whether `backup.sync` may run this kind: restore the newest backup
@@ -106,7 +106,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupProvider>>>> =
 /// reaching this replace-by-kind registry.
 pub fn register_provider(provider: Arc<dyn BackupProvider>) {
     let mut g = GLOBAL.write().expect("backup provider registry poisoned");
-    let kind = provider.kind().to_string();
+    let kind = provider.kind().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.kind() == kind) {
         *slot = provider;
     } else {
@@ -191,10 +191,7 @@ mod tests {
         register_provider(Arc::new(Fake { kind: kind.into() }));
         let p = provider(kind).expect("registered");
         assert_eq!(p.kind(), kind);
-        assert_eq!(
-            p.instances().unwrap(),
-            vec!["a".to_string(), "b".to_string()]
-        );
+        assert_eq!(p.instances().unwrap(), vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(p.title(), kind, "title defaults to kind");
 
         // Re-register replaces, does not duplicate.

@@ -126,8 +126,8 @@ pub fn parse_pct_config(vmid: &str, text: &str) -> Vec<ParsedMount> {
             }
         }
         out.push(ParsedMount {
-            key: key.to_string(),
-            source: source.to_string(),
+            key: key.to_owned(),
+            source: source.to_owned(),
             target,
             // A bind is identified by the source being a path, not by a flag.
             kind: if source.starts_with('/') {
@@ -205,8 +205,8 @@ fn finding_for(f: &MountFinding) -> Finding {
         ),
     };
     Finding {
-        id: id.to_string(),
-        provider: PROVIDER_NAME.to_string(),
+        id: id.to_owned(),
+        provider: PROVIDER_NAME.to_owned(),
         severity,
         title,
         detail: f.detail.clone(),
@@ -255,7 +255,7 @@ async fn vmids() -> Result<Vec<String>> {
         .skip(1) // header
         .filter_map(|l| l.split_whitespace().next())
         .filter(|id| id.chars().all(|c| c.is_ascii_digit()) && !id.is_empty())
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect())
 }
 

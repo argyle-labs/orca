@@ -128,7 +128,7 @@ pub struct RetentionSetOutput {
 pub(crate) async fn apply_retention_set(
     args: &RetentionSetArgs,
 ) -> anyhow::Result<RetentionSetOutput> {
-    let local_host = crate::host_identity::machine_id().to_string();
+    let local_host = crate::host_identity::machine_id().to_owned();
 
     // Instance-global knobs are only meaningful for the whole instance, not a
     // single peer — reject them when scoped to a peer rather than silently

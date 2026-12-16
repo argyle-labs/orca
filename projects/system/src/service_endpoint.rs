@@ -101,7 +101,7 @@ pub fn validate_tags(raw: &[String]) -> Result<BTreeSet<String>> {
 fn validate_label(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
+        .map(str::to_owned)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +216,7 @@ fn owner_of(conn: &Connection, origin_system_id: &str) -> Owner {
     if origin_system_id == db::config_store::local_system_id(conn) {
         Owner::Here
     } else {
-        Owner::Origin(origin_system_id.to_string())
+        Owner::Origin(origin_system_id.to_owned())
     }
 }
 
@@ -304,19 +304,19 @@ fn update_here(
     if let Some(u) = patch.url {
         ep.url = validate_url(u)?;
         require_system_for_loopback(conn, &ep.url, &resolve_instance(&ep.instance_id)?)?;
-        applied.push("url".to_string());
+        applied.push("url".to_owned());
     }
     if let Some(p) = patch.protocol {
         ep.protocol = validate_protocol(p)?;
-        applied.push("protocol".to_string());
+        applied.push("protocol".to_owned());
     }
     if let Some(t) = patch.tags {
         ep.tags = validate_tags(t)?;
-        applied.push("tags".to_string());
+        applied.push("tags".to_owned());
     }
     if let Some(l) = patch.label {
         ep.label = validate_label(Some(l));
-        applied.push("label".to_string());
+        applied.push("label".to_owned());
     }
     if applied.is_empty() {
         bail!("no fields to update; pass at least one flag");
@@ -833,7 +833,7 @@ mod tests {
             assert!(utils::id::is_uuidv7(&inst.id));
             assert_eq!(resolve_instance(&inst.id).unwrap(), inst);
 
-            let tags = vec!["llm".to_string()];
+            let tags = vec!["llm".to_owned()];
             let mut n = new("ollama/main", "http://10.0.10.21:1234/v1", "ollama", &tags);
             n.label = Some("  gpu box ");
             let ep = create(conn, n).unwrap();
@@ -1128,7 +1128,7 @@ mod tests {
             );
             assert_eq!(crate::system_id::resolve(conn, &utils::id::new()), None);
             endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
-            let llm = vec!["llm".to_string()];
+            let llm = vec!["llm".to_owned()];
             let tagged = create(
                 conn,
                 new("ollama/main", "http://127.0.0.1:11434", "ollama", &llm),

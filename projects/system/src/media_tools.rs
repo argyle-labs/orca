@@ -232,7 +232,7 @@ async fn media_detail(
         servers.push(entry);
     }
     Ok(MediaDetailOutput {
-        media_type: ty.as_str().to_string(),
+        media_type: ty.as_str().to_owned(),
         downloaded_by,
         served_by: servers,
     })
@@ -304,16 +304,16 @@ async fn gather_units(want_type: Option<MediaType>) -> (Vec<MediaUnit>, Vec<Medi
                 let server = roles.contains(&MediaRole::ServedBy);
                 partials.extend(us.into_iter().map(|mut u| {
                     if acquirer {
-                        u.downloaded_by.push(b.name().to_string());
+                        u.downloaded_by.push(b.name().to_owned());
                     }
                     if server {
-                        u.served_by.push(b.name().to_string());
+                        u.served_by.push(b.name().to_owned());
                     }
                     u
                 }));
             }
             Err(e) => errors.push(MediaUnitError {
-                provider: b.name().to_string(),
+                provider: b.name().to_owned(),
                 error: e.to_string(),
             }),
         }
@@ -399,8 +399,8 @@ async fn media_unit_detail(
     // Canonicalize the same way the merge did, or a caller's `IMDB/0133093` would
     // never match the unit keyed under `imdb/tt0133093`.
     let want = media::identity::canonicalize(&media::ExternalId {
-        source: source.to_string(),
-        id: id.to_string(),
+        source: source.to_owned(),
+        id: id.to_owned(),
     });
     let want_type = match args.media_type.as_deref() {
         Some(s) => Some(parse_media_type(s)?),
@@ -533,8 +533,8 @@ async fn media_unit_rescan(
                 anyhow::anyhow!("`--id` must be `<source>:<id>` (e.g. `tvdb:121361`), got `{raw}`")
             })?;
             Ok(media::identity::canonicalize(&media::ExternalId {
-                source: source.to_string(),
-                id: id.to_string(),
+                source: source.to_owned(),
+                id: id.to_owned(),
             }))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -561,7 +561,7 @@ async fn media_unit_rescan(
 
     let results = media::notify_path_invalidated(ty, &target).await;
     Ok(MediaUnitRescanOutput {
-        media_type: ty.as_str().to_string(),
+        media_type: ty.as_str().to_owned(),
         target,
         results,
     })

@@ -67,7 +67,7 @@ impl LxcDevPassthroughResult {
 /// matching, so a near-miss like `/dev/net/tun2` is refused, not accepted.
 pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), String> {
     if op.dev_path.is_empty() {
-        return Err("dev_path is empty".to_string());
+        return Err("dev_path is empty".to_owned());
     }
     if op.dev_path.split('/').any(|seg| seg == "..") {
         return Err(format!(
@@ -213,7 +213,7 @@ mod tests {
     fn op(dev_path: &str) -> LxcDevPassthroughOp {
         LxcDevPassthroughOp {
             vmid: 113,
-            dev_path: dev_path.to_string(),
+            dev_path: dev_path.to_owned(),
         }
     }
 

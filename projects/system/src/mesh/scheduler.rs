@@ -120,8 +120,8 @@ pub async fn push_offer(
     let mesh_ca_cert_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))
         .context("read mesh CA cert")?;
 
-    let inviter_hostname = crate::host_identity::hostname().to_string();
-    let inviter_peer_id = crate::host_identity::machine_id().to_string();
+    let inviter_hostname = crate::host_identity::hostname().to_owned();
+    let inviter_peer_id = crate::host_identity::machine_id().to_owned();
 
     #[derive(serde::Serialize)]
     struct OfferBody<'a> {
@@ -155,7 +155,7 @@ pub async fn push_offer(
     let env = utils::pki::sign_envelope(&signing, &body)?;
 
     // Pinned dial to the joiner's bootstrap surface.
-    let verifier = utils::pki::pinned_bootstrap_verifier(joiner_pubkey_fp.to_string());
+    let verifier = utils::pki::pinned_bootstrap_verifier(joiner_pubkey_fp.to_owned());
     let client_config = ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(verifier)
@@ -286,10 +286,10 @@ mod tests {
                 assert_eq!(
                     addrs,
                     vec![
-                        "10.0.0.5".to_string(),
-                        "100.64.0.9".to_string(),
-                        "fd00::2".to_string(),
-                        "fe80::1".to_string(),
+                        "10.0.0.5".to_owned(),
+                        "100.64.0.9".to_owned(),
+                        "fd00::2".to_owned(),
+                        "fe80::1".to_owned(),
                     ]
                 );
             },

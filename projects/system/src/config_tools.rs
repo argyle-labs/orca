@@ -149,7 +149,7 @@ mod native_support {
 
     /// This host's system id, which is what owns a config row.
     pub(super) fn local_system(_conn: &db::Conn) -> String {
-        crate::host_identity::machine_id().to_string()
+        crate::host_identity::machine_id().to_owned()
     }
 }
 

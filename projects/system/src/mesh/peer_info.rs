@@ -97,7 +97,7 @@ pub fn liveness_if_fresh(peer_id: &str) -> Option<PeerLiveness> {
 pub fn put_liveness(peer_id: &str, value: PeerLiveness) {
     if let Ok(mut g) = PING_CACHE.write() {
         g.insert(
-            peer_id.to_string(),
+            peer_id.to_owned(),
             CacheEntry {
                 value,
                 fetched_at: Instant::now(),
@@ -358,7 +358,7 @@ mod tests {
             peer,
             PeerLiveness {
                 reachable: true,
-                version: Some("0.1.7".to_string()),
+                version: Some("0.1.7".to_owned()),
                 probe_error: None,
             },
         );
@@ -376,7 +376,7 @@ mod tests {
         let drop_it = "liveness-test-drop";
         put_liveness(keep, PeerLiveness::default());
         put_liveness(drop_it, PeerLiveness::default());
-        let active: std::collections::HashSet<String> = [keep.to_string()].into_iter().collect();
+        let active: std::collections::HashSet<String> = [keep.to_owned()].into_iter().collect();
         retain_only(&active);
         assert!(liveness_if_fresh(keep).is_some());
         assert!(liveness_if_fresh(drop_it).is_none());

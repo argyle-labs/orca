@@ -167,7 +167,7 @@ mod tests {
     }
 
     fn sent_to(lan_v4: &[&str], local: &[LocalNet]) -> Vec<String> {
-        let lan_v4: Vec<String> = lan_v4.iter().map(|a| (*a).to_string()).collect();
+        let lan_v4: Vec<String> = lan_v4.iter().map(|a| (*a).to_owned()).collect();
         destinations(&lan_v4, local)
             .iter()
             .map(ToString::to_string)

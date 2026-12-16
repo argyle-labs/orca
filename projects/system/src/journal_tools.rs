@@ -144,9 +144,9 @@ pub fn lines_cap(requested: Option<usize>) -> usize {
 
 pub fn journalctl_args(args: &JournalReadArgs) -> anyhow::Result<Vec<String>> {
     let mut argv = vec![
-        "--no-pager".to_string(),
-        "--quiet".to_string(),
-        "--output=json".to_string(),
+        "--no-pager".to_owned(),
+        "--quiet".to_owned(),
+        "--output=json".to_owned(),
         format!("--lines={}", lines_cap(args.lines)),
     ];
     if let Some(unit) = &args.unit {
@@ -169,7 +169,7 @@ pub fn journalctl_args(args: &JournalReadArgs) -> anyhow::Result<Vec<String>> {
         argv.push(format!("--grep={grep}"));
     }
     if args.kernel {
-        argv.push("--dmesg".to_string());
+        argv.push("--dmesg".to_owned());
     }
     Ok(argv)
 }
@@ -264,7 +264,7 @@ fn into_output(output: Output, cap: usize) -> anyhow::Result<JournalReadOutput> 
     let notice = stderr
         .lines()
         .find(|line| line.starts_with("Hint:"))
-        .map(|hint| utils::scrub::redact_text(&truncate_message(hint.to_string())));
+        .map(|hint| utils::scrub::redact_text(&truncate_message(hint.to_owned())));
     Ok(JournalReadOutput { entries, notice })
 }
 
@@ -385,7 +385,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert!(argv.contains(&"--lines=1000".to_string()));
+        assert!(argv.contains(&"--lines=1000".to_owned()));
     }
 
     #[test]

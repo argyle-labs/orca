@@ -116,7 +116,7 @@ pub fn try_machine_id() -> Option<&'static str> {
 /// `hostname()` is now self-healing, so this just delegates. Prefer
 /// `hostname()` in new code.
 pub fn cli_hostname_or_fallback() -> String {
-    hostname().to_string()
+    hostname().to_owned()
 }
 
 /// Read the hostname from the OS **without spawning a subprocess**.
@@ -134,9 +134,9 @@ pub fn cli_hostname_or_fallback() -> String {
 /// the `hostname` binary itself reads.
 fn capture_hostname() -> String {
     let raw = sysinfo::System::host_name()
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
+        .unwrap_or_else(|| "unknown".to_owned());
     strip_macos_suffix(&raw)
 }
 
@@ -150,10 +150,10 @@ fn strip_macos_suffix(name: &str) -> String {
         let (head, tail) = trimmed.split_at(idx);
         let tail_digits = &tail[1..]; // skip the '-'
         if !tail_digits.is_empty() && tail_digits.chars().all(|c| c.is_ascii_digit()) {
-            return head.to_string();
+            return head.to_owned();
         }
     }
-    trimmed.to_string()
+    trimmed.to_owned()
 }
 
 fn machine_id_path(app_dir: &Path) -> PathBuf {
@@ -174,7 +174,7 @@ fn read_id_lines(path: &Path) -> Vec<String> {
         .ok()
         .map(|s| {
             s.lines()
-                .map(|l| l.trim().to_string())
+                .map(|l| l.trim().to_owned())
                 .filter(|l| !l.is_empty())
                 .collect()
         })
@@ -189,7 +189,7 @@ fn append_id_line(path: &Path, id: &str) {
     if ids.iter().any(|x| x == id) {
         return;
     }
-    ids.push(id.to_string());
+    ids.push(id.to_owned());
     if let Err(e) = std::fs::write(path, format!("{}\n", ids.join("\n"))) {
         tracing::warn!("failed to record identity ledger {}: {e}", path.display());
     }
@@ -244,7 +244,7 @@ fn load_or_generate_machine_id(app_dir: &Path) -> Result<String> {
         let trimmed = existing.trim();
         if !trimmed.is_empty() {
             if utils::id::is_uuidv7(trimmed) {
-                return Ok(trimmed.to_string());
+                return Ok(trimmed.to_owned());
             }
             // Migration for hosts provisioned by an older build that anchored
             // identity to the OS machine-id (`/etc/machine-id` / `IOPlatformUUID`,
@@ -307,9 +307,9 @@ use utils::time::now_secs_since_epoch as now_secs;
 
 fn make_row(kind: &str, value: String, source: &str) -> HostAddressingRow {
     HostAddressingRow {
-        kind: kind.to_string(),
+        kind: kind.to_owned(),
         value,
-        source: source.to_string(),
+        source: source.to_owned(),
         last_seen_at: now_secs(),
     }
 }
@@ -324,13 +324,13 @@ pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
     // display_name: setting wins; OS hostname fallback.
     let (display_value, display_source) = match db::settings::get(conn, "host.display_name") {
         Ok(Some(v)) if !v.trim().is_empty() => (v, SOURCE_MANUAL),
-        _ => (hostname().to_string(), SOURCE_AUTODETECT),
+        _ => (hostname().to_owned(), SOURCE_AUTODETECT),
     };
     out.push(make_row(KEY_DISPLAY_NAME, display_value, display_source));
 
     // fqdn: manual-only at this slice (Caddy autodetect = slice 4b).
     if let Ok(Some(v)) = db::settings::get(conn, "host.fqdn") {
-        let v = v.trim().to_string();
+        let v = v.trim().to_owned();
         if !v.is_empty() {
             out.push(make_row(KEY_FQDN, v, SOURCE_MANUAL));
         }
@@ -560,7 +560,7 @@ mod tests {
 
         let migrated = load_or_generate_machine_id(dir.path()).unwrap();
         let shed = read_id_lines(&superseded_path(dir.path()));
-        assert_eq!(shed, vec![legacy.to_string()], "old id must be recorded");
+        assert_eq!(shed, vec![legacy.to_owned()], "old id must be recorded");
         assert!(!shed.contains(&migrated), "current id is never superseded");
 
         // Idempotent: a second migration of the SAME shed id doesn't duplicate.
@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn make_row_populates_fields() {
-        let r = make_row(KEY_LAN_V4, "10.0.0.5".to_string(), SOURCE_AUTODETECT);
+        let r = make_row(KEY_LAN_V4, "10.0.0.5".to_owned(), SOURCE_AUTODETECT);
         assert_eq!(r.kind, KEY_LAN_V4);
         assert_eq!(r.value, "10.0.0.5");
         assert_eq!(r.source, SOURCE_AUTODETECT);
@@ -646,19 +646,19 @@ mod tests {
     #[test]
     fn pick_tailscale_ips_first_of_each_family() {
         let (v4, v6) = pick_tailscale_ips(vec![
-            "100.64.0.1".to_string(),
-            "100.64.0.2".to_string(),
-            "fd00::1".to_string(),
-            "fd00::2".to_string(),
+            "100.64.0.1".to_owned(),
+            "100.64.0.2".to_owned(),
+            "fd00::1".to_owned(),
+            "fd00::2".to_owned(),
         ]);
-        assert_eq!(v4, Some("100.64.0.1".to_string()));
-        assert_eq!(v6, Some("fd00::1".to_string()));
+        assert_eq!(v4, Some("100.64.0.1".to_owned()));
+        assert_eq!(v6, Some("fd00::1".to_owned()));
     }
 
     #[test]
     fn pick_tailscale_ips_v4_only() {
-        let (v4, v6) = pick_tailscale_ips(vec!["100.64.0.9".to_string()]);
-        assert_eq!(v4, Some("100.64.0.9".to_string()));
+        let (v4, v6) = pick_tailscale_ips(vec!["100.64.0.9".to_owned()]);
+        assert_eq!(v4, Some("100.64.0.9".to_owned()));
         assert!(v6.is_none());
     }
 
@@ -679,7 +679,7 @@ mod tests {
         let parsed: TailscaleStatus = serde_json::from_str(json).unwrap();
         assert_eq!(
             parsed.self_.tailscale_ips,
-            vec!["100.64.0.1".to_string(), "fd00::1".to_string()]
+            vec!["100.64.0.1".to_owned(), "fd00::1".to_owned()]
         );
     }
 
@@ -702,7 +702,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("ledger");
         std::fs::write(&p, "  a  \n\n   \nb\n").unwrap();
-        assert_eq!(read_id_lines(&p), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(read_id_lines(&p), vec!["a".to_owned(), "b".to_owned()]);
     }
 
     #[test]
@@ -715,7 +715,7 @@ mod tests {
         append_id_line(&p, "id-1");
         assert_eq!(
             read_id_lines(&p),
-            vec!["id-1".to_string(), "id-2".to_string()]
+            vec!["id-1".to_owned(), "id-2".to_owned()]
         );
     }
 
@@ -735,7 +735,7 @@ mod tests {
         record_superseded_id(tmp.path(), "old-id");
         assert_eq!(
             read_id_lines(&superseded_path(tmp.path())),
-            vec!["old-id".to_string()]
+            vec!["old-id".to_owned()]
         );
     }
 

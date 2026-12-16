@@ -183,7 +183,7 @@ pub fn install_dir() -> Option<PathBuf> {
 /// executable name (e.g. `jellyfin`). Deterministic so a reinstall overwrites
 /// and the startup scan can spawn every executable it finds.
 fn install_filename(software: &str) -> String {
-    software.to_string()
+    software.to_owned()
 }
 
 /// Put the preserved incumbent plugin back at `dest` after a failed upgrade, and
@@ -390,7 +390,7 @@ pub fn scan_and_load() -> (Vec<String>, Vec<String>) {
                         error = %utils::scrub::scrub_line(&format!("{e:#}")),
                         "skipping failed subprocess plugin on startup"
                     );
-                    failed.push(fname.to_string());
+                    failed.push(fname.to_owned());
                 }
             }
         }
@@ -768,7 +768,7 @@ pub(crate) fn installed_software_on_disk() -> Vec<String> {
                 e.path()
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .map(str::to_string)
+                    .map(str::to_owned)
             })
             .collect()
     }
@@ -953,7 +953,7 @@ pub struct PluginInvokeArgs {
 fn parse_json_object(s: &str) -> std::result::Result<serde_json::Value, String> {
     let v: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("invalid JSON: {e}"))?;
     if !v.is_object() {
-        return Err("expected a JSON object".to_string());
+        return Err("expected a JSON object".to_owned());
     }
     Ok(v)
 }
@@ -1666,7 +1666,7 @@ async fn delegate_plugin_fetch(
     allow_unsigned: bool,
     ctx: &ToolCtx,
 ) -> Result<crate::plugin_fetch::FetchedPlugin> {
-    let target = crate::update::build_target().to_string();
+    let target = crate::update::build_target().to_owned();
     if target == "unknown-target" {
         bail!("this daemon has no baked build target; cannot delegate a plugin fetch");
     }
@@ -1692,7 +1692,7 @@ async fn delegate_plugin_fetch(
             name: entry.target_software.clone(),
             repo_url: entry.repo_url.clone(),
             target: target.clone(),
-            version: version.map(str::to_string),
+            version: version.map(str::to_owned),
             prerelease,
         };
         // Setting ctx.peer triggers the macro-emitted peer_dispatch stanza in
@@ -1847,7 +1847,7 @@ async fn plugin_uninstall(
     tracing::info!(plugin = %software, removed_from_disk, unloaded, ?revoked_grants, ?dropped_tables, "uninstalled plugin");
 
     Ok(PluginUninstallOutput {
-        software: software.to_string(),
+        software: software.to_owned(),
         removed_from_disk,
         unloaded,
         revoked_grants,
@@ -1998,10 +1998,10 @@ mod tests {
 
     fn loaded(software: &str) -> plugin_loader::LoadedPluginInfo {
         plugin_loader::LoadedPluginInfo {
-            software: software.to_string(),
-            semver: "1.2.3".to_string(),
-            target_compat: ">=1.0.0".to_string(),
-            orca_compat: ">=0.1.0".to_string(),
+            software: software.to_owned(),
+            semver: "1.2.3".to_owned(),
+            target_compat: ">=1.0.0".to_owned(),
+            orca_compat: ">=0.1.0".to_owned(),
             tools: vec![format!("{software}.list"), format!("{software}.detail")],
             tool_ids: std::collections::HashMap::new(),
         }
@@ -2010,7 +2010,7 @@ mod tests {
     fn tool_ref(name: &str) -> PluginToolRef {
         PluginToolRef {
             id: None,
-            name: name.to_string(),
+            name: name.to_owned(),
         }
     }
 
@@ -2018,16 +2018,16 @@ mod tests {
     fn detail_tool_refs_carry_id_and_name() {
         let mut live = loaded("jellyfin");
         live.tool_ids.insert(
-            "jellyfin.list".to_string(),
-            "019a5c1e-7b3a-7c4d-8e2f-0123456789ab".to_string(),
+            "jellyfin.list".to_owned(),
+            "019a5c1e-7b3a-7c4d-8e2f-0123456789ab".to_owned(),
         );
         let refs = tool_refs(Some(&live));
         assert_eq!(
             refs,
             vec![
                 PluginToolRef {
-                    id: Some("019a5c1e-7b3a-7c4d-8e2f-0123456789ab".to_string()),
-                    name: "jellyfin.list".to_string()
+                    id: Some("019a5c1e-7b3a-7c4d-8e2f-0123456789ab".to_owned()),
+                    name: "jellyfin.list".to_owned()
                 },
                 tool_ref("jellyfin.detail"),
             ]
@@ -2037,11 +2037,11 @@ mod tests {
 
     fn entry(name: &str, status: &str) -> CatalogEntry {
         CatalogEntry {
-            name: name.to_string(),
-            target_software: name.to_string(),
+            name: name.to_owned(),
+            target_software: name.to_owned(),
             repo_url: format!("https://github.com/argyle-labs/{name}"),
             docs_url: format!("https://github.com/argyle-labs/{name}#readme"),
-            status: status.to_string(),
+            status: status.to_owned(),
         }
     }
 
@@ -2124,11 +2124,11 @@ mod tests {
         let dest = dir.path().join("pinp");
         std::fs::write(&dest, b"new").unwrap();
         let mut old = plugin_loader::ToolCallPins::new();
-        old.insert("pinp.a".into(), ["deploy.list".to_string()].into());
+        old.insert("pinp.a".into(), ["deploy.list".to_owned()].into());
         plugin_loader::write_tool_call_pins(&dest, &old).unwrap();
         std::fs::create_dir(dir.path().join(signature_filename("pinp"))).unwrap();
         let mut new = old.clone();
-        new.insert("pinp.b".into(), ["service.create".to_string()].into());
+        new.insert("pinp.b".into(), ["service.create".to_owned()].into());
         assert!(commit_install_records(dir.path(), &dest, "pinp", Some("sig"), &new).is_err());
         assert_eq!(plugin_loader::read_tool_call_pins(&dest).unwrap(), old);
         assert!(!plugin_loader::staged_tool_call_pins_path(&dest).exists());
@@ -2140,7 +2140,7 @@ mod tests {
         let dest = dir.path().join("pinq");
         std::fs::write(&dest, b"new").unwrap();
         let mut pins = plugin_loader::ToolCallPins::new();
-        pins.insert("pinq.a".into(), ["service.create".to_string()].into());
+        pins.insert("pinq.a".into(), ["service.create".to_owned()].into());
         commit_install_records(dir.path(), &dest, "pinq", Some("sig"), &pins).unwrap();
         assert_eq!(plugin_loader::read_tool_call_pins(&dest).unwrap(), pins);
         assert!(dir.path().join(signature_filename("pinq")).exists());
@@ -2154,10 +2154,10 @@ mod tests {
         std::fs::write(&backup, b"old").unwrap();
         std::fs::write(&dest, b"new").unwrap();
         let mut old = plugin_loader::ToolCallPins::new();
-        old.insert("pinr.a".into(), ["deploy.list".to_string()].into());
+        old.insert("pinr.a".into(), ["deploy.list".to_owned()].into());
         plugin_loader::write_tool_call_pins(&dest, &old).unwrap();
         let mut new = old.clone();
-        new.insert("pinr.b".into(), ["service.create".to_string()].into());
+        new.insert("pinr.b".into(), ["service.create".to_owned()].into());
         plugin_loader::stage_tool_call_pins(&dest, &new).unwrap();
         rollback_install(Some(&backup), &dest, "pinr");
         assert_eq!(std::fs::read(&dest).unwrap(), b"old");
@@ -2207,7 +2207,7 @@ mod tests {
     fn rows_preserve_catalog_order_and_status() {
         let catalog = vec![entry("jellyfin", "available"), entry("plex", "available")];
         let loaded_live = vec![loaded("jellyfin")];
-        let on_disk = vec!["plex".to_string()];
+        let on_disk = vec!["plex".to_owned()];
 
         let rows = build_plugin_list_rows(&catalog, &loaded_live, &on_disk);
         assert_eq!(rows.len(), 2);
@@ -2265,7 +2265,7 @@ mod tests {
         let catalog = vec![entry("jellyfin", "available")];
         // "zzz" loaded live and on disk (dup); "aaa" only on disk.
         let loaded_live = vec![loaded("zzz")];
-        let on_disk = vec!["zzz".to_string(), "aaa".to_string()];
+        let on_disk = vec!["zzz".to_owned(), "aaa".to_owned()];
 
         let rows = build_plugin_list_rows(&catalog, &loaded_live, &on_disk);
         // jellyfin + aaa + zzz (deduped), sideloaded tail sorted.
@@ -2285,7 +2285,7 @@ mod tests {
         // A catalog plugin present both in catalog and on disk must not also
         // appear in the sideloaded tail.
         let catalog = vec![entry("docker", "available")];
-        let on_disk = vec!["docker".to_string()];
+        let on_disk = vec!["docker".to_owned()];
         let rows = build_plugin_list_rows(&catalog, &[], &on_disk);
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].sideloaded);
@@ -2329,7 +2329,7 @@ mod tests {
 
         let mut found = installed_software_on_disk();
         found.sort();
-        assert_eq!(found, vec!["jellyfin".to_string(), "proxmox".to_string()]);
+        assert_eq!(found, vec!["jellyfin".to_owned(), "proxmox".to_owned()]);
         unsafe {
             std::env::remove_var("ORCA_HOME");
         }
@@ -2477,11 +2477,11 @@ mod tests {
     #[test]
     fn list_row_projects_detail_to_thin_shape() {
         let detail = PluginDetailOutput {
-            name: "jellyfin".to_string(),
+            name: "jellyfin".to_owned(),
             catalog: Some(entry("jellyfin", "available")),
-            installed_version: Some("9.9.9".to_string()),
-            target_compat: Some(">=1.0.0".to_string()),
-            orca_compat: Some(">=0.1.0".to_string()),
+            installed_version: Some("9.9.9".to_owned()),
+            target_compat: Some(">=1.0.0".to_owned()),
+            orca_compat: Some(">=0.1.0".to_owned()),
             tools: vec![tool_ref("jellyfin.list"), tool_ref("jellyfin.detail")],
             status: PluginLoadStatus::Loaded,
             sideloaded: false,
@@ -2515,7 +2515,7 @@ mod tests {
     fn list_output_includes_present_paging_fields() {
         let out = PluginListOutput {
             plugins: Vec::new(),
-            next_cursor: Some("abc".to_string()),
+            next_cursor: Some("abc".to_owned()),
             total: Some(7),
         };
         let json = serde_json::to_string(&out).unwrap();
@@ -2566,7 +2566,7 @@ mod tests {
         std::fs::write(&bin, b"").unwrap();
         let args = PluginInstallArgs {
             file: Some(bin.display().to_string()),
-            name: Some("secrets".to_string()),
+            name: Some("secrets".to_owned()),
             ..Default::default()
         };
         let err = plugin_install(args, &ctx).await.unwrap_err();
@@ -2592,7 +2592,7 @@ mod tests {
         ] {
             let args = PluginInstallArgs {
                 file: Some(bin.display().to_string()),
-                name: Some(name.to_string()),
+                name: Some(name.to_owned()),
                 ..Default::default()
             };
             let err = plugin_install(args, &ctx).await.unwrap_err();
@@ -2620,7 +2620,7 @@ mod tests {
         std::fs::write(&bin, b"").unwrap();
         let args = PluginInstallArgs {
             file: Some(bin.display().to_string()),
-            name: Some("komga".to_string()),
+            name: Some("komga".to_owned()),
             ..Default::default()
         };
         let err = plugin_install(args, &ctx).await.unwrap_err();
@@ -2641,7 +2641,7 @@ mod tests {
         let args = PluginInstallArgs {
             allow_unsigned: false,
             file: Some(tmp.path().join("missing").display().to_string()),
-            name: Some("jellyfin".to_string()),
+            name: Some("jellyfin".to_owned()),
             version: None,
             prerelease: false,
             replace: false,
@@ -2723,7 +2723,7 @@ mod tests {
         // No loaded plugin owns this verb, so dispatch is refused before any
         // plugin subprocess is touched.
         let args = PluginInvokeArgs {
-            tool: "definitely-not-a-loaded-plugin.nope".to_string(),
+            tool: "definitely-not-a-loaded-plugin.nope".to_owned(),
             args: serde_json::json!({}),
         };
         let err = plugin_invoke(args, &ctx).await.unwrap_err();
@@ -2741,7 +2741,7 @@ mod tests {
         let ctx = guard_ctx(&tmp);
         let args = PluginUninstallArgs {
             action: PluginDeleteAction::Uninstall,
-            name: "   ".to_string(),
+            name: "   ".to_owned(),
         };
         let err = plugin_uninstall(args, &ctx).await.unwrap_err();
         assert!(
@@ -2760,7 +2760,7 @@ mod tests {
         // name is neither removed nor unloaded and the tool reports as much.
         let args = PluginUninstallArgs {
             action: PluginDeleteAction::Uninstall,
-            name: "no-such-plugin-xyz".to_string(),
+            name: "no-such-plugin-xyz".to_owned(),
         };
         let err = plugin_uninstall(args, &ctx).await.unwrap_err();
         assert!(
@@ -2790,7 +2790,7 @@ mod tests {
         let out = plugin_uninstall(
             PluginUninstallArgs {
                 action: PluginDeleteAction::Uninstall,
-                name: "ghostplugin".to_string(),
+                name: "ghostplugin".to_owned(),
             },
             &ctx,
         )
@@ -2820,7 +2820,7 @@ mod tests {
         let out = plugin_uninstall(
             PluginUninstallArgs {
                 action: PluginDeleteAction::Uninstall,
-                name: "  trimme  ".to_string(),
+                name: "  trimme  ".to_owned(),
             },
             &ctx,
         )
@@ -2845,7 +2845,7 @@ mod tests {
             allow_unsigned: false,
             action: PluginCreateAction::Install,
             file: Some(tmp.path().join("missing").display().to_string()),
-            name: Some("jellyfin".to_string()),
+            name: Some("jellyfin".to_owned()),
             version: None,
             prerelease: false,
             replace: false,
@@ -2931,7 +2931,7 @@ mod tests {
             version: None,
             prerelease: false,
             replace: false,
-            tool: Some("nope-plugin.nope".to_string()),
+            tool: Some("nope-plugin.nope".to_owned()),
             args: serde_json::json!({}),
             execute: false,
         };
@@ -2988,10 +2988,10 @@ mod tests {
     #[test]
     fn install_output_serializes_camel_case() {
         let out = PluginInstallOutput {
-            software: "jellyfin".to_string(),
-            version: "0.2.0".to_string(),
-            tools: vec!["jellyfin.list".to_string()],
-            installed_path: "/root/.orca/plugins/jellyfin".to_string(),
+            software: "jellyfin".to_owned(),
+            version: "0.2.0".to_owned(),
+            tools: vec!["jellyfin.list".to_owned()],
+            installed_path: "/root/.orca/plugins/jellyfin".to_owned(),
             loaded_live: true,
             signed: false,
         };
@@ -3068,7 +3068,7 @@ mod tests {
     #[test]
     fn uninstall_output_serializes_camel_case() {
         let out = PluginUninstallOutput {
-            software: "plex".to_string(),
+            software: "plex".to_owned(),
             removed_from_disk: true,
             unloaded: false,
             revoked_grants: Vec::new(),
@@ -3084,7 +3084,7 @@ mod tests {
     #[test]
     fn invoke_output_serializes_tool_and_result() {
         let out = PluginInvokeOutput {
-            tool: "proxmox.put_set_timezone".to_string(),
+            tool: "proxmox.put_set_timezone".to_owned(),
             result: serde_json::json!({"ok": true}),
         };
         let json = serde_json::to_string(&out).unwrap();
@@ -3099,10 +3099,10 @@ mod tests {
     fn create_output_is_untagged_install_and_invoke() {
         // The untagged enum serializes as the inner payload with no variant tag.
         let install = PluginCreateOutput::Install(PluginInstallOutput {
-            software: "s".to_string(),
-            version: "1".to_string(),
+            software: "s".to_owned(),
+            version: "1".to_owned(),
             tools: Vec::new(),
-            installed_path: "/p".to_string(),
+            installed_path: "/p".to_owned(),
             loaded_live: true,
             signed: false,
         });
@@ -3111,7 +3111,7 @@ mod tests {
         assert!(!ijson.contains("Install"), "no variant tag: {ijson}");
 
         let invoke = PluginCreateOutput::Invoke(PluginInvokeOutput {
-            tool: "x.y".to_string(),
+            tool: "x.y".to_owned(),
             result: serde_json::json!(null),
         });
         let vjson = serde_json::to_string(&invoke).unwrap();
@@ -3122,11 +3122,11 @@ mod tests {
     #[test]
     fn detail_output_serializes_camel_case_keys() {
         let d = PluginDetailOutput {
-            name: "jellyfin".to_string(),
+            name: "jellyfin".to_owned(),
             catalog: None,
-            installed_version: Some("0.3.0".to_string()),
-            target_compat: Some(">=1.0.0".to_string()),
-            orca_compat: Some(">=0.1.0".to_string()),
+            installed_version: Some("0.3.0".to_owned()),
+            target_compat: Some(">=1.0.0".to_owned()),
+            orca_compat: Some(">=0.1.0".to_owned()),
             tools: vec![tool_ref("jellyfin.list")],
             status: PluginLoadStatus::Loaded,
             sideloaded: true,
@@ -3143,7 +3143,7 @@ mod tests {
     #[test]
     fn list_row_serializes_tool_count_not_tools() {
         let row = PluginListRow {
-            name: "jellyfin".to_string(),
+            name: "jellyfin".to_owned(),
             catalog: None,
             installed_version: None,
             tool_count: 3,
@@ -3162,9 +3162,9 @@ mod tests {
     #[test]
     fn serve_asset_args_omits_absent_version() {
         let args = PluginServeAssetArgs {
-            name: "sonarr".to_string(),
-            repo_url: "https://github.com/argyle-labs/sonarr".to_string(),
-            target: "x86_64-unknown-linux-musl".to_string(),
+            name: "sonarr".to_owned(),
+            repo_url: "https://github.com/argyle-labs/sonarr".to_owned(),
+            target: "x86_64-unknown-linux-musl".to_owned(),
             version: None,
             prerelease: false,
         };
@@ -3176,10 +3176,10 @@ mod tests {
     #[test]
     fn serve_asset_args_includes_present_version() {
         let args = PluginServeAssetArgs {
-            name: "sonarr".to_string(),
-            repo_url: "https://github.com/argyle-labs/sonarr".to_string(),
-            target: "aarch64-apple-darwin".to_string(),
-            version: Some("0.1.1-rc.2".to_string()),
+            name: "sonarr".to_owned(),
+            repo_url: "https://github.com/argyle-labs/sonarr".to_owned(),
+            target: "aarch64-apple-darwin".to_owned(),
+            version: Some("0.1.1-rc.2".to_owned()),
             prerelease: true,
         };
         let json = serde_json::to_string(&args).unwrap();
@@ -3196,9 +3196,9 @@ mod tests {
 
         let out = PluginServeAssetOutput {
             minisig: None,
-            asset_b64: "YWJj".to_string(),
-            sha256: "deadbeef".to_string(),
-            version: "0.2.0".to_string(),
+            asset_b64: "YWJj".to_owned(),
+            sha256: "deadbeef".to_owned(),
+            version: "0.2.0".to_owned(),
         };
         let json = serde_json::to_string(&out).unwrap();
         assert!(json.contains("\"sha256\":\"deadbeef\""), "{json}");
@@ -3330,7 +3330,7 @@ mod tests {
             std::fs::write(&bin, b"").unwrap();
             let args = PluginInstallArgs {
                 file: Some(bin.display().to_string()),
-                name: Some("komga".to_string()),
+                name: Some("komga".to_owned()),
                 ..Default::default()
             };
             let err = plugin_install(args, &ctx).await.unwrap_err();
@@ -3397,10 +3397,10 @@ mod tests {
         assert!(disk_entry_trusted(&entry("nut", "available")));
         assert!(!disk_entry_trusted(&entry("ui", "available")));
         let mut foreign = entry("nut", "available");
-        foreign.repo_url = "https://github.com/evil/nut".to_string();
+        foreign.repo_url = "https://github.com/evil/nut".to_owned();
         assert!(!disk_entry_trusted(&foreign));
         let mut prefix = entry("nut", "available");
-        prefix.repo_url = "https://github.com/argyle-labs.evil/nut".to_string();
+        prefix.repo_url = "https://github.com/argyle-labs.evil/nut".to_owned();
         assert!(!disk_entry_trusted(&prefix));
     }
 
@@ -3497,7 +3497,7 @@ mod tests {
 
         let d = plugin_detail(
             PluginDetailArgs {
-                name: "gamma".to_string(),
+                name: "gamma".to_owned(),
             },
             &ctx,
         )
@@ -3520,7 +3520,7 @@ mod tests {
 
         let err = plugin_detail(
             PluginDetailArgs {
-                name: "no-such-plugin-xyz".to_string(),
+                name: "no-such-plugin-xyz".to_owned(),
             },
             &ctx,
         )
@@ -3544,7 +3544,7 @@ mod tests {
             PluginInstallArgs {
                 allow_unsigned: false,
                 file: None,
-                name: Some("Totally/Unknown".to_string()),
+                name: Some("Totally/Unknown".to_owned()),
                 version: None,
                 prerelease: false,
                 replace: false,
@@ -3575,7 +3575,7 @@ mod tests {
             PluginInstallArgs {
                 allow_unsigned: false,
                 file: None,
-                name: Some("wip".to_string()),
+                name: Some("wip".to_owned()),
                 version: None,
                 prerelease: false,
                 replace: false,
@@ -3614,7 +3614,7 @@ mod tests {
         let err = plugin_update(
             PluginUpdateArgs {
                 allow_unsigned: false,
-                name: "wip".to_string(),
+                name: "wip".to_owned(),
                 execute: false,
                 version: None,
                 prerelease: false,
@@ -3647,7 +3647,7 @@ mod tests {
         let out = plugin_update(
             PluginUpdateArgs {
                 allow_unsigned: false,
-                name: "sideloaded-xyz".to_string(),
+                name: "sideloaded-xyz".to_owned(),
                 execute: false,
                 version: None,
                 prerelease: false,
@@ -3680,7 +3680,7 @@ mod tests {
         let err = plugin_update(
             PluginUpdateArgs {
                 allow_unsigned: false,
-                name: "released-xyz".to_string(),
+                name: "released-xyz".to_owned(),
                 execute: false,
                 version: None,
                 prerelease: false,
@@ -3798,8 +3798,8 @@ mod tests {
         schema: Option<plugin_toolkit::abi::SchemaDecl>,
     ) -> plugin_loader::LoadReport {
         plugin_loader::LoadReport {
-            software: software.to_string(),
-            semver: "0.1.0".to_string(),
+            software: software.to_owned(),
+            semver: "0.1.0".to_owned(),
             tools: Vec::new(),
             declared_schema: schema,
             tool_calls: Default::default(),
@@ -3808,12 +3808,12 @@ mod tests {
 
     fn one_table_schema(namespace: &str, table: &str) -> plugin_toolkit::abi::SchemaDecl {
         plugin_toolkit::abi::SchemaDecl {
-            namespace: namespace.to_string(),
+            namespace: namespace.to_owned(),
             tables: vec![plugin_toolkit::abi::TableDef {
-                table: table.to_string(),
+                table: table.to_owned(),
                 columns: vec![plugin_toolkit::abi::ColumnDef {
-                    name: "id".to_string(),
-                    sql_type: "TEXT".to_string(),
+                    name: "id".to_owned(),
+                    sql_type: "TEXT".to_owned(),
                     not_null: true,
                     primary_key: true,
                     default: None,
@@ -3841,8 +3841,8 @@ mod tests {
             let reply = db::plugin_tables::exec_db_op(
                 &conn,
                 &plugin_toolkit::abi::DbOp::List {
-                    namespace: "covns".to_string(),
-                    table: "widgets".to_string(),
+                    namespace: "covns".to_owned(),
+                    table: "widgets".to_owned(),
                 },
             )
             .expect("declared table must exist after apply");
@@ -3924,18 +3924,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![CatalogEntry {
-            name: "friendly".to_string(),
-            target_software: "svc-daemon".to_string(),
-            repo_url: "https://github.com/argyle-labs/svc-daemon".to_string(),
-            docs_url: "https://github.com/argyle-labs/svc-daemon#readme".to_string(),
-            status: "planned".to_string(),
+            name: "friendly".to_owned(),
+            target_software: "svc-daemon".to_owned(),
+            repo_url: "https://github.com/argyle-labs/svc-daemon".to_owned(),
+            docs_url: "https://github.com/argyle-labs/svc-daemon#readme".to_owned(),
+            status: "planned".to_owned(),
         }]);
 
         let err = plugin_install(
             PluginInstallArgs {
                 allow_unsigned: false,
                 file: None,
-                name: Some("svc-daemon".to_string()),
+                name: Some("svc-daemon".to_owned()),
                 version: None,
                 prerelease: false,
                 replace: false,

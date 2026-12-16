@@ -109,9 +109,9 @@ pub fn parse_mem_sleep(text: &str) -> MemSleep {
     for word in text.split_whitespace() {
         let bare = word.trim_start_matches('[').trim_end_matches(']');
         if bare.len() != word.len() {
-            out.current = Some(bare.to_string());
+            out.current = Some(bare.to_owned());
         }
-        out.options.push(bare.to_string());
+        out.options.push(bare.to_owned());
     }
     out
 }
@@ -121,21 +121,21 @@ pub fn parse_acpi_wakeup(text: &str) -> Vec<AcpiWakeup> {
         .skip(1)
         .filter_map(|line| {
             let mut cols = line.split_whitespace();
-            let device = cols.next()?.to_string();
-            let s_state = cols.next()?.to_string();
+            let device = cols.next()?.to_owned();
+            let s_state = cols.next()?.to_owned();
             let status = cols.next()?.trim_start_matches('*');
             Some(AcpiWakeup {
                 device,
                 s_state,
                 enabled: status == "enabled",
-                sysfs: cols.next().map(str::to_string),
+                sysfs: cols.next().map(str::to_owned),
             })
         })
         .collect()
 }
 
 fn read_trimmed(path: &Path) -> std::io::Result<String> {
-    Ok(std::fs::read_to_string(path)?.trim().to_string())
+    Ok(std::fs::read_to_string(path)?.trim().to_owned())
 }
 
 fn wakeup_flag(dev: &Path) -> Option<bool> {
@@ -201,7 +201,7 @@ pub fn read_sysfs(root: &Path, out: &mut PowerInspectOutput) {
         Err(e) => out.errors.push(format!("/sys/power/mem_sleep: {e}")),
     }
     match read_trimmed(&root.join("sys/power/state")) {
-        Ok(text) => out.sleep_states = text.split_whitespace().map(str::to_string).collect(),
+        Ok(text) => out.sleep_states = text.split_whitespace().map(str::to_owned).collect(),
         Err(e) => out.errors.push(format!("/sys/power/state: {e}")),
     }
     match std::fs::read_to_string(root.join("proc/acpi/wakeup")) {
@@ -249,7 +249,7 @@ pub fn inhibitor(
 
 async fn read_logind(power: Option<&dyn PowerProvider>, out: &mut PowerInspectOutput) {
     let Some(power) = power else {
-        out.errors.push("logind: exists only on Linux".to_string());
+        out.errors.push("logind: exists only on Linux".to_owned());
         return;
     };
     match tokio::time::timeout(LOGIND_BUDGET, power.logind_state()).await {
@@ -292,7 +292,7 @@ async fn inspect() -> PowerInspectOutput {
         .collect();
     read_logind(power.as_deref(), &mut out).await;
     let events = JournalReadArgs {
-        grep: Some(SLEEP_EVENT_PATTERN.to_string()),
+        grep: Some(SLEEP_EVENT_PATTERN.to_owned()),
         kernel: true,
         lines: Some(RECENT_SLEEP_EVENTS),
         ..Default::default()
@@ -529,6 +529,6 @@ mod tests {
         write(root, "sys/class/net/lo/type", "772\n");
         write(root, "sys/class/net/br0/type", "1\n");
 
-        assert_eq!(wired_interfaces(root), [("enp5s0".to_string(), Some(true))]);
+        assert_eq!(wired_interfaces(root), [("enp5s0".to_owned(), Some(true))]);
     }
 }

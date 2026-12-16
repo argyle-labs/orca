@@ -192,43 +192,43 @@ pub mod endpoint_db {
     /// on update.
     fn to_dbrow(ep: &EndpointRow) -> DbRow {
         let mut m = DbRow::new();
-        m.insert("id".to_string(), DbValue::Text(ep.id.clone()));
-        m.insert("name".to_string(), DbValue::Text(ep.name.clone()));
-        m.insert("share_id".to_string(), DbValue::Text(ep.share_id.clone()));
-        m.insert("host".to_string(), DbValue::Text(ep.host.clone()));
-        m.insert("target".to_string(), DbValue::Text(ep.target.clone()));
-        m.insert("guest".to_string(), ToDbValue::to_dbvalue(&ep.guest));
+        m.insert("id".to_owned(), DbValue::Text(ep.id.clone()));
+        m.insert("name".to_owned(), DbValue::Text(ep.name.clone()));
+        m.insert("share_id".to_owned(), DbValue::Text(ep.share_id.clone()));
+        m.insert("host".to_owned(), DbValue::Text(ep.host.clone()));
+        m.insert("target".to_owned(), DbValue::Text(ep.target.clone()));
+        m.insert("guest".to_owned(), ToDbValue::to_dbvalue(&ep.guest));
         m.insert(
-            "remount_policy".to_string(),
+            "remount_policy".to_owned(),
             match &ep.remount_policy {
                 Some(p) => DbValue::Text(
-                    plugin_toolkit::serde_json::to_string(p).unwrap_or_else(|_| "{}".to_string()),
+                    plugin_toolkit::serde_json::to_string(p).unwrap_or_else(|_| "{}".to_owned()),
                 ),
                 None => DbValue::Null,
             },
         );
         m.insert(
-            "health".to_string(),
+            "health".to_owned(),
             DbValue::Text(
                 plugin_toolkit::serde_json::to_value(ep.health)
                     .ok()
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_else(|| "missing".to_string()),
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "missing".to_owned()),
             ),
         );
         m.insert(
-            "active_route".to_string(),
+            "active_route".to_owned(),
             ToDbValue::to_dbvalue(&ep.active_route),
         );
         m.insert(
-            "active_options".to_string(),
+            "active_options".to_owned(),
             ToDbValue::to_dbvalue(&ep.active_options),
         );
-        m.insert("drift".to_string(), DbValue::Bool(ep.drift));
-        m.insert("multi_mounted".to_string(), DbValue::Bool(ep.multi_mounted));
-        m.insert("enabled".to_string(), DbValue::Bool(ep.enabled));
+        m.insert("drift".to_owned(), DbValue::Bool(ep.drift));
+        m.insert("multi_mounted".to_owned(), DbValue::Bool(ep.multi_mounted));
+        m.insert("enabled".to_owned(), DbValue::Bool(ep.enabled));
         m.insert(
-            "updated_at".to_string(),
+            "updated_at".to_owned(),
             DbValue::Int(plugin_toolkit::now_millis_since_epoch()),
         );
         m
@@ -272,7 +272,7 @@ pub mod endpoint_db {
     pub fn list() -> Result<Vec<EndpointRow>> {
         let reply = db_op(&DbOp::List {
             namespace: String::new(),
-            table: TABLE.to_string(),
+            table: TABLE.to_owned(),
         })?;
         reply.rows.iter().map(from_dbrow).collect()
     }
@@ -280,9 +280,9 @@ pub mod endpoint_db {
     pub fn get_by_id(id: &str) -> Result<Option<EndpointRow>> {
         let reply = db_op(&DbOp::Get {
             namespace: String::new(),
-            table: TABLE.to_string(),
-            key_col: "id".to_string(),
-            key: id.to_string(),
+            table: TABLE.to_owned(),
+            key_col: "id".to_owned(),
+            key: id.to_owned(),
         })?;
         match reply.rows.first() {
             Some(r) => Ok(Some(from_dbrow(r)?)),
@@ -302,7 +302,7 @@ pub mod endpoint_db {
     pub fn insert(ep: &EndpointRow) -> Result<()> {
         db_op(&DbOp::Insert {
             namespace: String::new(),
-            table: TABLE.to_string(),
+            table: TABLE.to_owned(),
             row: to_dbrow(ep),
         })?;
         Ok(())
@@ -311,8 +311,8 @@ pub mod endpoint_db {
     pub fn update(ep: &EndpointRow) -> Result<bool> {
         let reply = db_op(&DbOp::Update {
             namespace: String::new(),
-            table: TABLE.to_string(),
-            key_col: "id".to_string(),
+            table: TABLE.to_owned(),
+            key_col: "id".to_owned(),
             row: to_dbrow(ep),
         })?;
         Ok(reply.affected > 0)
@@ -321,9 +321,9 @@ pub mod endpoint_db {
     pub fn remove(id: &str) -> Result<bool> {
         let reply = db_op(&DbOp::Delete {
             namespace: String::new(),
-            table: TABLE.to_string(),
-            key_col: "id".to_string(),
-            key: id.to_string(),
+            table: TABLE.to_owned(),
+            key_col: "id".to_owned(),
+            key: id.to_owned(),
         })?;
         Ok(reply.affected > 0)
     }

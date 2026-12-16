@@ -89,7 +89,7 @@ fn layers_for(
 ) -> (Vec<(String, PowerConfig)>, Vec<String>) {
     let mut scopes = vec![Scope::Fleet];
     scopes.extend(classes.iter().cloned().map(Scope::Class));
-    scopes.push(Scope::Member(local.to_string()));
+    scopes.push(Scope::Member(local.to_owned()));
     let mut layers = Vec::new();
     let mut unparseable = Vec::new();
     for token in scopes.iter().map(Scope::token) {
@@ -131,7 +131,7 @@ pub struct ResolvedPolicy {
 pub fn resolve() -> Result<ResolvedPolicy> {
     let local = crate::host_identity::try_machine_id()
         .ok_or_else(|| anyhow::anyhow!("this system has no identity yet"))?
-        .to_string();
+        .to_owned();
     let classes = member_classes(files::ops::orca_home().as_deref());
     let (stored, mut ignored) = db::pool::with_pooled_or_open(|conn| {
         let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
@@ -180,7 +180,7 @@ async fn system_power_config_upsert(
     args: PowerConfigUpsertArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<PowerConfigUpsertOutput> {
-    let local = crate::host_identity::machine_id().to_string();
+    let local = crate::host_identity::machine_id().to_owned();
     let scope = match args.scope.as_deref() {
         Some(s) => Scope::parse(s)?,
         None => Scope::Member(local.clone()),
@@ -191,7 +191,7 @@ async fn system_power_config_upsert(
     let token = scope.token();
     let updated_by = ctx
         .verified_caller()
-        .map_or(LOCAL_WRITER.to_string(), |c| c.user_id.clone());
+        .map_or(LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
     db::pool::with_pooled_or_open(|conn| {
         db::config_store::set(
             conn,
@@ -223,7 +223,7 @@ mod tests {
 
     fn stored(rows: &[(&str, &str)]) -> HashMap<String, String> {
         rows.iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
     }
 

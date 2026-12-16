@@ -93,9 +93,9 @@ async fn resolve_scope(id: &str, given: Option<String>) -> Option<String> {
 /// supplies it, otherwise there is none to give.
 fn scope_from_unit(unit: Option<&contract::unit::UnitId>, given: Option<&str>) -> Option<String> {
     if let Some(g) = given {
-        return Some(g.to_string());
+        return Some(g.to_owned());
     }
-    unit.and_then(|u| u.manager_scope().1.map(str::to_string))
+    unit.and_then(|u| u.manager_scope().1.map(str::to_owned))
 }
 
 fn short_host(name: &str) -> &str {
@@ -241,7 +241,7 @@ async fn guest_exec_run(args: GuestExecArgs, ctx: &ToolCtx) -> Result<ExecOutput
         args.node.as_deref(),
         crate::host_identity::hostname(),
     ) {
-        let node = node.to_string();
+        let node = node.to_owned();
         let local = GuestExecArgs { node: None, ..args };
         return dispatch::cli::exec_remote::<GuestExecRun>(&node, local, ctx).await;
     }
@@ -421,7 +421,7 @@ async fn guest_write_file(args: GuestWriteFileArgs, ctx: &ToolCtx) -> Result<()>
         args.node.as_deref(),
         crate::host_identity::hostname(),
     ) {
-        let node = node.to_string();
+        let node = node.to_owned();
         let local = GuestWriteFileArgs { node: None, ..args };
         return dispatch::cli::exec_remote::<GuestWriteFile>(&node, local, ctx).await;
     }
@@ -473,7 +473,7 @@ mod tests {
         spec::surfaces::Invocation::from_ctx(&c)
             .unwrap()
             .for_plugin_invoke(true, role, &[], &args)
-            .with_tool_calls(&["guest.read_packages".to_string(), "guest.exec".to_string()])
+            .with_tool_calls(&["guest.read_packages".to_owned(), "guest.exec".to_owned()])
     }
 
     fn call(tool: &str, inv: &spec::surfaces::Invocation) -> Result<serde_json::Value> {
@@ -532,7 +532,7 @@ mod tests {
             Box::pin(async move {
                 let mut out = ExecOutput {
                     exit_code: Some(code),
-                    stdout: stdout.to_string(),
+                    stdout: stdout.to_owned(),
                     ..Default::default()
                 };
                 match fault {
@@ -696,7 +696,7 @@ mod tests {
         )
         .expect("numeric vmid maps");
         assert_eq!(op.vmid, 100);
-        assert_eq!(op.argv, vec!["df".to_string(), "-h".to_string()]);
+        assert_eq!(op.argv, vec!["df".to_owned(), "-h".to_owned()]);
     }
 
     #[test]
@@ -831,7 +831,7 @@ mod tests {
 
     fn unit(manager: &str) -> contract::unit::UnitId {
         contract::unit::UnitId {
-            manager: manager.to_string(),
+            manager: manager.to_owned(),
             kind: "vm".into(),
             id: "113".into(),
             name: "jellyfin".into(),
@@ -845,7 +845,7 @@ mod tests {
         // meant ssh + pct exec by hand (#563).
         assert_eq!(
             scope_from_unit(Some(&unit("proxmox@cluster-a")), None),
-            Some("cluster-a".to_string())
+            Some("cluster-a".to_owned())
         );
     }
 
@@ -854,7 +854,7 @@ mod tests {
         // A stale registry must not be unoverridable.
         assert_eq!(
             scope_from_unit(Some(&unit("proxmox@cluster-a")), Some("cluster-b")),
-            Some("cluster-b".to_string())
+            Some("cluster-b".to_owned())
         );
     }
 

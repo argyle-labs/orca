@@ -50,14 +50,14 @@ impl Advertisement {
             // Identity is the full-uuid machine_id (never a short/prefixed
             // form); join state lives in `state` alongside it. No synthetic
             // prefixes per feedback-no-id-prefixes.
-            peer_id: machine_id.to_string(),
+            peer_id: machine_id.to_owned(),
             state: match mesh_id {
                 Some(id) => format!("mesh:{id}"),
-                None => "unclaimed".to_string(),
+                None => "unclaimed".to_owned(),
             },
             can_invite,
-            pubkey_fp: pubkey_fp.to_string(),
-            hostname: hostname.to_string(),
+            pubkey_fp: pubkey_fp.to_owned(),
+            hostname: hostname.to_owned(),
             port,
         }
     }
@@ -111,7 +111,7 @@ impl Mdns {
             warn!("[mdns] accept_unsolicited(true) failed: {e}");
         }
         let info = ad.into_service_info()?;
-        let instance_fullname = info.get_fullname().to_string();
+        let instance_fullname = info.get_fullname().to_owned();
         daemon.register(info).context("register mDNS service")?;
 
         let browse_rx = daemon.browse(SERVICE_TYPE).context("start mDNS browse")?;
@@ -205,7 +205,7 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
 
     let props = info.get_properties();
     let pubkey_fp = match props.get_property_val_str("pubkey_fp") {
-        Some(v) if !v.is_empty() => v.to_string(),
+        Some(v) if !v.is_empty() => v.to_owned(),
         _ => {
             warn!(
                 "[mdns] peer {} has no pubkey_fp, skipping",
@@ -214,11 +214,11 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
             return;
         }
     };
-    let peer_id = props.get_property_val_str("peer_id").map(str::to_string);
+    let peer_id = props.get_property_val_str("peer_id").map(str::to_owned);
     let state = props
         .get_property_val_str("state")
         .unwrap_or("unclaimed")
-        .to_string();
+        .to_owned();
     let can_invite = props.get_property_val_str("can_invite") == Some("1");
     let port = props
         .get_property_val_str("port")
@@ -229,7 +229,7 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
         .get_hostname()
         .trim_end_matches(".local.")
         .trim_end_matches('.')
-        .to_string();
+        .to_owned();
     let addr = pick_best_addr(info.get_addresses().iter().map(|s| s.to_ip_addr()))
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| hostname.clone());
@@ -259,7 +259,7 @@ pub fn build_advertisement(pki_dir: PathBuf, port: u16) -> Result<Advertisement>
     let signing = utils::pki::load_or_init_bootstrap_key(&pki_dir)?;
     let pubkey_fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
 
-    let hostname = crate::host_identity::hostname().to_string();
+    let hostname = crate::host_identity::hostname().to_owned();
     let can_invite = utils::pki::has_mesh_ca_key(&pki_dir);
     // mesh_id + secure from DB; failures non-fatal (we just advertise unclaimed).
     let (mesh_id, secure) = db::pool::with_pooled_or_open(|conn| {

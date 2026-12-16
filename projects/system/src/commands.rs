@@ -154,7 +154,7 @@ async fn system_delete(
         SystemDeleteAction::Remove => {
             let mut report = cmd_uninstall_report();
             match crate::daemon::uninstall_service() {
-                Ok(()) => report.done.push("daemon supervisor removed".to_string()),
+                Ok(()) => report.done.push("daemon supervisor removed".to_owned()),
                 Err(e) => report
                     .errors
                     .push(format!("daemon supervisor removal failed: {e}")),
@@ -241,7 +241,7 @@ async fn system_serve_release(
         return Ok(FetchReleaseAssetOutput {
             asset_b64: utils::encoding::base64_encode(&bytes),
             sha256,
-            version: utils::build_info::version().to_string(),
+            version: utils::build_info::version().to_owned(),
         });
     }
 
@@ -255,7 +255,7 @@ async fn system_serve_release(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(v) => v.to_string(),
+        Some(v) => v.to_owned(),
         None => {
             let ch_name = args.channel.as_deref().unwrap_or("stable");
             let channel = crate::update_state::Channel::parse(ch_name);
@@ -862,7 +862,7 @@ async fn run_system_update(
     if let Some(raw) = args.release_source.as_deref().map(str::trim) {
         let store = match raw.to_ascii_lowercase().as_str() {
             "github" | "default" | "" => String::new(),
-            _ => raw.to_string(),
+            _ => raw.to_owned(),
         };
         // `http://` is permitted for an internal Gitea origin reached over the
         // trusted LAN/mesh (the vanity https name isn't resolvable on every host).
@@ -913,7 +913,7 @@ async fn run_system_update(
                 {
                     errors.push(format!("write host.display_name setting: {e}"));
                 }
-                hostname_applied = Some(name.to_string());
+                hostname_applied = Some(name.to_owned());
                 notes.push(format!("hostname set to {name}"));
             }
             Err(e) => errors.push(format!("hostname set failed: {e}")),
@@ -927,7 +927,7 @@ async fn run_system_update(
     {
         match db::open_default().and_then(|c| db::settings::set(&c, "host.fqdn", v)) {
             Ok(()) => {
-                fqdn_applied = Some(v.to_string());
+                fqdn_applied = Some(v.to_owned());
                 notes.push(format!("fqdn set to {v}"));
             }
             Err(e) => errors.push(format!("fqdn set failed: {e}")),
@@ -994,7 +994,7 @@ async fn run_system_update(
                 {
                     errors.push(format!("host refresh hook failed: {e}"));
                 }
-                notes.push("host addressing channels re-detected".to_string());
+                notes.push("host addressing channels re-detected".to_owned());
             }
             Err(e) => errors.push(format!("host refresh db open failed: {e}")),
         }
@@ -1238,11 +1238,11 @@ async fn run_system_update(
     let (fetch_blocked, fetch_blocked_reason) = fetch_capability();
 
     Ok(SystemUpdateOutput {
-        current_version: utils::build_info::version().to_string(),
-        channel: ch_marker.as_marker().to_string(),
+        current_version: utils::build_info::version().to_owned(),
+        channel: ch_marker.as_marker().to_owned(),
         channels: Channel::all()
             .iter()
-            .map(|c| c.as_marker().to_string())
+            .map(|c| c.as_marker().to_owned())
             .collect(),
         // Pin removed: hosts always track channel-latest. Field kept for wire
         // compatibility with older peers; always None now.
@@ -1272,7 +1272,7 @@ pub(crate) fn no_peer_message() -> String {
     "no paired mesh member available to delegate the private-asset fetch. Pair a member that \
      holds an `orca.github_token`, or set a local `orca.github_token` secret to fetch the asset \
      directly."
-        .to_string()
+        .to_owned()
 }
 
 /// Can this host obtain a release asset at all? Returns `(blocked, reason)`.
@@ -1326,7 +1326,7 @@ async fn delegate_fetch_and_apply(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(normalise_version);
-    let target = build_target().to_string();
+    let target = build_target().to_owned();
 
     let conn = db::open_default().context("open orca.db for peer enumeration")?;
     let candidates: Vec<db::mesh::peerdb::PeerRow> = db::mesh::peerdb::list_peers(&conn)
@@ -1348,7 +1348,7 @@ async fn delegate_fetch_and_apply(
         let args = FetchReleaseAssetArgs {
             version: pinned.clone(),
             target: target.clone(),
-            channel: Some(channel.as_marker().to_string()),
+            channel: Some(channel.as_marker().to_owned()),
         };
         // Setting ctx.peer triggers the macro-emitted peer_dispatch stanza
         // inside `system_serve_release`, routing the call through
@@ -1388,7 +1388,7 @@ async fn delegate_fetch_and_apply(
 
 fn normalise_version(v: &str) -> String {
     if v.starts_with('v') {
-        v.to_string()
+        v.to_owned()
     } else {
         format!("v{v}")
     }
@@ -1495,7 +1495,7 @@ async fn find_release_by_tag(
     let release: Release = resp
         .json()
         .with_context(|| format!("parse release json for {v_tag} at {api}"))?;
-    let stripped = release.tag_name.trim_start_matches('v').to_string();
+    let stripped = release.tag_name.trim_start_matches('v').to_owned();
     let build_target = option_env!("ORCA_BUILD_TARGET").unwrap_or("unknown-target");
     // Resolve across the linux musl/gnu fallback (a static-musl asset also runs
     // on glibc hosts), preferring the versioned name over legacy within each
@@ -1532,7 +1532,7 @@ async fn set_os_hostname(name: &str) -> Result<()> {
     if name.is_empty() || name.contains(char::is_whitespace) {
         anyhow::bail!("invalid hostname");
     }
-    let name = name.to_string();
+    let name = name.to_owned();
     tokio::task::spawn_blocking(move || -> Result<()> {
         #[cfg(target_os = "linux")]
         {
@@ -1898,7 +1898,7 @@ mod tests {
         }"#;
         let decoded: SystemUpdateOutput = serde_json::from_str(older_peer_json).unwrap();
         assert_eq!(decoded.applied.as_deref(), Some("v0.0.5-rc.3"));
-        assert_eq!(decoded.notes, vec!["binary swapped".to_string()]);
+        assert_eq!(decoded.notes, vec!["binary swapped".to_owned()]);
         assert!(decoded.errors.is_empty());
         assert!(decoded.current_version.is_empty());
         assert!(decoded.channel.is_empty());
@@ -1924,7 +1924,7 @@ mod tests {
     #[test]
     fn require_cap_name_returns_trimmed_name() {
         let args = SystemUpdateArgs {
-            name: Some("  docker  ".to_string()),
+            name: Some("  docker  ".to_owned()),
             ..Default::default()
         };
         assert_eq!(require_cap_name(&args).unwrap(), "docker");
@@ -1940,7 +1940,7 @@ mod tests {
     #[test]
     fn require_cap_name_errors_when_blank() {
         let args = SystemUpdateArgs {
-            name: Some("   ".to_string()),
+            name: Some("   ".to_owned()),
             ..Default::default()
         };
         assert!(require_cap_name(&args).is_err());
@@ -2028,8 +2028,8 @@ mod tests {
         // SystemUpdateOutput (top-level `current_version`), preserving the
         // wire contract older peers decode with.
         let out = SystemUpdateOutput {
-            current_version: "0.0.9".to_string(),
-            channel: "beta".to_string(),
+            current_version: "0.0.9".to_owned(),
+            channel: "beta".to_owned(),
             ..Default::default()
         };
         let result = SystemUpdateResult::Update(Box::new(out));
@@ -2043,7 +2043,7 @@ mod tests {
     #[test]
     fn delete_output_kill_serializes_as_bare_payload() {
         let out = SystemDeleteOutput::Kill(SystemKillOutput {
-            killed_patterns: vec!["mcp-serve".to_string()],
+            killed_patterns: vec!["mcp-serve".to_owned()],
         });
         let json = serde_json::to_string(&out).unwrap();
         // Untagged: no `Kill` wrapper key — the payload is bare.
@@ -2059,7 +2059,7 @@ mod tests {
     #[test]
     fn pending_restart_round_trips() {
         let pr = PendingRestart {
-            target: "0.0.9".to_string(),
+            target: "0.0.9".to_owned(),
             age_secs: 42,
         };
         let json = serde_json::to_string(&pr).unwrap();
@@ -2107,7 +2107,7 @@ mod tests {
     #[test]
     fn require_cap_name_errors_when_only_reason_present() {
         let args = SystemUpdateArgs {
-            reason: Some("maintenance".to_string()),
+            reason: Some("maintenance".to_owned()),
             ..Default::default()
         };
         assert!(require_cap_name(&args).is_err());
@@ -2193,7 +2193,7 @@ mod tests {
     #[test]
     fn delete_output_remove_serializes_as_bare_report() {
         let out = SystemDeleteOutput::Remove(InstallReport {
-            done: vec!["daemon supervisor removed".to_string()],
+            done: vec!["daemon supervisor removed".to_owned()],
             skipped: vec![],
             errors: vec![],
         });
@@ -2213,10 +2213,10 @@ mod tests {
     #[test]
     fn update_result_capability_serializes_bare_camel_case() {
         let row = CapabilityRow {
-            provider: "docker".to_string(),
-            state: "disabled".to_string(),
+            provider: "docker".to_owned(),
+            state: "disabled".to_owned(),
             last_probed: 1_700_000_000,
-            reason: Some("maintenance".to_string()),
+            reason: Some("maintenance".to_owned()),
             detail: None,
         };
         let result = SystemUpdateResult::Capability(row);
@@ -2254,9 +2254,9 @@ mod tests {
     #[test]
     fn fetch_release_output_round_trips_with_values() {
         let out = FetchReleaseAssetOutput {
-            asset_b64: "QUJD".to_string(),
-            sha256: "deadbeef".to_string(),
-            version: "0.0.9".to_string(),
+            asset_b64: "QUJD".to_owned(),
+            sha256: "deadbeef".to_owned(),
+            version: "0.0.9".to_owned(),
         };
         let json = serde_json::to_string(&out).unwrap();
         let back: FetchReleaseAssetOutput = serde_json::from_str(&json).unwrap();
@@ -2270,14 +2270,14 @@ mod tests {
     #[test]
     fn update_output_serializes_all_populated_fields() {
         let out = SystemUpdateOutput {
-            current_version: "0.0.8".to_string(),
-            channel: "stable".to_string(),
-            addressing_set: vec!["lan_v4=10.0.0.2".to_string()],
-            hostname: Some("host-a".to_string()),
-            fqdn: Some("host-a.example".to_string()),
-            os_package_result: Some("upgraded".to_string()),
+            current_version: "0.0.8".to_owned(),
+            channel: "stable".to_owned(),
+            addressing_set: vec!["lan_v4=10.0.0.2".to_owned()],
+            hostname: Some("host-a".to_owned()),
+            fqdn: Some("host-a.example".to_owned()),
+            os_package_result: Some("upgraded".to_owned()),
             update_available: Some(true),
-            notes: vec!["applied v0.0.8".to_string()],
+            notes: vec!["applied v0.0.8".to_owned()],
             ..Default::default()
         };
         let json = serde_json::to_string(&out).unwrap();
@@ -2461,7 +2461,7 @@ mod tests {
                 assert_eq!(out.current_version, "0.0.9");
                 assert_eq!(out.channel, "beta");
                 assert_eq!(out.applied.as_deref(), Some("0.0.9"));
-                assert_eq!(out.notes, vec!["applied v0.0.9".to_string()]);
+                assert_eq!(out.notes, vec!["applied v0.0.9".to_owned()]);
             }
             _ => panic!("expected Update variant"),
         }
@@ -2505,7 +2505,7 @@ mod tests {
     #[test]
     fn pending_restart_clone_and_debug() {
         let pr = PendingRestart {
-            target: "0.0.9".to_string(),
+            target: "0.0.9".to_owned(),
             age_secs: 7,
         };
         let cloned = pr.clone();
@@ -2521,7 +2521,7 @@ mod tests {
         use crate::retention_tools::{RetentionSetOutput, RetentionView};
         let out = RetentionSetOutput {
             effective: RetentionView {
-                peer_id: Some("peer-1".to_string()),
+                peer_id: Some("peer-1".to_owned()),
                 days: 30.0,
                 max_mb: Some(512.0),
                 max_rows: 10_000,
@@ -2588,9 +2588,9 @@ mod tests {
     #[test]
     fn fetch_release_asset_output_roundtrips() {
         let out = FetchReleaseAssetOutput {
-            asset_b64: "YWJj".to_string(),
-            sha256: "deadbeef".to_string(),
-            version: "0.0.6-rc.1".to_string(),
+            asset_b64: "YWJj".to_owned(),
+            sha256: "deadbeef".to_owned(),
+            version: "0.0.6-rc.1".to_owned(),
         };
         let json = serde_json::to_string(&out).unwrap();
         let back: FetchReleaseAssetOutput = serde_json::from_str(&json).unwrap();
@@ -2606,8 +2606,8 @@ mod tests {
         // that expect `SystemUpdateOutput` straight from a `{}` call keep
         // working.
         let out = SystemUpdateOutput {
-            current_version: "9.9.9".to_string(),
-            channel: "beta".to_string(),
+            current_version: "9.9.9".to_owned(),
+            channel: "beta".to_owned(),
             ..Default::default()
         };
         let res = SystemUpdateResult::Update(Box::new(out));
@@ -2656,8 +2656,8 @@ mod tests {
         // the base64 asset decodes, and that the reported sha256 matches the
         // hash of the decoded bytes (the caller re-verifies before swapping).
         let args = FetchReleaseAssetArgs {
-            version: Some(utils::build_info::version().to_string()),
-            target: build_target().to_string(),
+            version: Some(utils::build_info::version().to_owned()),
+            target: build_target().to_owned(),
             channel: None,
         };
         let ctx = serve_ctx();
@@ -2677,7 +2677,7 @@ mod tests {
         // version comparison, so `vX.Y.Z` still hits the fast path.
         let args = FetchReleaseAssetArgs {
             version: Some(format!("v{}", utils::build_info::version())),
-            target: build_target().to_string(),
+            target: build_target().to_owned(),
             channel: None,
         };
         let ctx = serve_ctx();
@@ -2731,7 +2731,7 @@ mod tests {
     #[tokio::test]
     async fn system_update_dry_run_with_a_version_does_not_apply() {
         let args = SystemUpdateArgs {
-            version: Some("0.0.1".to_string()),
+            version: Some("0.0.1".to_owned()),
             self_only: true,
             list_channels: true,
             ..Default::default()
@@ -2818,7 +2818,7 @@ mod tests {
     #[tokio::test]
     async fn system_update_dry_run_refuses_a_mutation_it_cannot_preview() {
         let args = SystemUpdateArgs {
-            hostname: Some("renamed".to_string()),
+            hostname: Some("renamed".to_owned()),
             self_only: true,
             ..Default::default()
         };
@@ -2837,7 +2837,7 @@ mod tests {
     async fn system_update_disable_cap_requires_name() {
         let args = SystemUpdateArgs {
             action: Some(SystemUpdateAction::DisableCap),
-            reason: Some("maint".to_string()),
+            reason: Some("maint".to_owned()),
             ..Default::default()
         };
         let ctx = serve_ctx();
@@ -2851,7 +2851,7 @@ mod tests {
     async fn system_update_disable_cap_requires_reason() {
         let args = SystemUpdateArgs {
             action: Some(SystemUpdateAction::DisableCap),
-            name: Some("docker".to_string()),
+            name: Some("docker".to_owned()),
             ..Default::default()
         };
         let ctx = serve_ctx();
@@ -2865,8 +2865,8 @@ mod tests {
     async fn system_update_disable_cap_rejects_unknown_provider() {
         let args = SystemUpdateArgs {
             action: Some(SystemUpdateAction::DisableCap),
-            name: Some("not-a-real-provider".to_string()),
-            reason: Some("maint".to_string()),
+            name: Some("not-a-real-provider".to_owned()),
+            reason: Some("maint".to_owned()),
             ..Default::default()
         };
         let ctx = serve_ctx();
@@ -2880,7 +2880,7 @@ mod tests {
     async fn system_update_enable_cap_rejects_unknown_provider() {
         let args = SystemUpdateArgs {
             action: Some(SystemUpdateAction::EnableCap),
-            name: Some("not-a-real-provider".to_string()),
+            name: Some("not-a-real-provider".to_owned()),
             ..Default::default()
         };
         let ctx = serve_ctx();
@@ -2896,7 +2896,7 @@ mod tests {
         // provider lookup.
         let args = SystemUpdateArgs {
             action: Some(SystemUpdateAction::RecheckCap),
-            name: Some("   ".to_string()),
+            name: Some("   ".to_owned()),
             ..Default::default()
         };
         let ctx = serve_ctx();
@@ -2910,7 +2910,7 @@ mod tests {
     async fn system_update_recheck_cap_rejects_unknown_provider() {
         let args = SystemUpdateArgs {
             action: Some(SystemUpdateAction::RecheckCap),
-            name: Some("not-a-real-provider".to_string()),
+            name: Some("not-a-real-provider".to_owned()),
             ..Default::default()
         };
         let ctx = serve_ctx();
@@ -2954,7 +2954,7 @@ mod tests {
     #[test]
     fn pending_restart_defaults_and_roundtrips() {
         let pr = PendingRestart {
-            target: "0.0.7".to_string(),
+            target: "0.0.7".to_owned(),
             age_secs: 42,
         };
         let json = serde_json::to_string(&pr).unwrap();

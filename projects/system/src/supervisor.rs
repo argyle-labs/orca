@@ -72,8 +72,8 @@ pub fn parse_openrc_crashed(out: &str) -> Vec<BrokenService> {
         // OpenRC prefixes advisory chatter with `*`; a service name never has one.
         .filter(|l| !l.starts_with('*'))
         .map(|name| BrokenService {
-            name: name.to_string(),
-            detail: "crashed (started, then the process died)".to_string(),
+            name: name.to_owned(),
+            detail: "crashed (started, then the process died)".to_owned(),
         })
         .collect()
 }
@@ -95,9 +95,9 @@ pub fn parse_systemd_failed(out: &str) -> Vec<BrokenService> {
             }
             let rest: Vec<&str> = cols.collect();
             Some(BrokenService {
-                name: name.to_string(),
+                name: name.to_owned(),
                 detail: if rest.is_empty() {
-                    "failed".to_string()
+                    "failed".to_owned()
                 } else {
                     rest.join(" ")
                 },
@@ -131,7 +131,7 @@ pub fn parse_launchd_failed(out: &str, label_prefixes: &[&str]) -> Vec<BrokenSer
                 return None;
             }
             Some(BrokenService {
-                name: label.to_string(),
+                name: label.to_owned(),
                 detail: format!("not running; last exit status {status}"),
             })
         })
@@ -265,7 +265,7 @@ async fn service_restart(
             && i == last
         {
             return Ok(ServiceRestartOutput {
-                name: name.to_string(),
+                name: name.to_owned(),
                 init: format!("{init:?}"),
                 steps,
                 restarted: false,
@@ -274,7 +274,7 @@ async fn service_restart(
         }
     }
     Ok(ServiceRestartOutput {
-        name: name.to_string(),
+        name: name.to_owned(),
         init: format!("{init:?}"),
         steps,
         restarted: true,

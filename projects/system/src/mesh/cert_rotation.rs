@@ -150,7 +150,7 @@ fn read_leaf(path: &std::path::Path) -> String {
 async fn renew(pki_d: &std::path::Path, need_server: bool, need_client: bool) -> Result<()> {
     if utils::pki::has_mesh_ca_key(pki_d) {
         // Cert CN must be stable across hostname flaps — use machine_id.
-        let host = crate::host_identity::machine_id().to_string();
+        let host = crate::host_identity::machine_id().to_owned();
         if need_server {
             utils::pki::reissue_mesh_server_cert(pki_d, &host)
                 .context("self-sign mesh server cert")?;
@@ -197,7 +197,7 @@ fn not_after(cert_pem: &str) -> String {
         .ok()
         .and_then(|s| utils::time::Timestamp::from_unix_seconds(s.expires_at))
         .map(|t| t.to_rfc3339())
-        .unwrap_or_else(|| "unparseable".to_string())
+        .unwrap_or_else(|| "unparseable".to_owned())
 }
 
 /// `periodic` logs tick errors at debug, so the warn here is what makes a
@@ -208,8 +208,8 @@ fn report_renewal_failure(server_pem: &str, client_pem: &str, err: &anyhow::Erro
     warn!("[cert-rotation] mesh cert renewal failed with {days_left} day(s) left: {err:#}");
     let host = crate::host_identity::display_hostname();
     let input = RaiseInput {
-        key: NOTIFY_KEY.to_string(),
-        source: NOTIFY_SOURCE.to_string(),
+        key: NOTIFY_KEY.to_owned(),
+        source: NOTIFY_SOURCE.to_owned(),
         source_ref: None,
         severity: renewal_severity(days_left),
         actionable: true,
@@ -335,7 +335,7 @@ fn leaf_pair(v: &serde_json::Value) -> Result<(String, String)> {
     let field = |name: &str| {
         v.get(name)
             .and_then(|x| x.as_str())
-            .map(str::to_string)
+            .map(str::to_owned)
             .with_context(|| format!("refresh response missing {name}"))
     };
     Ok((field("client_cert_pem")?, field("server_cert_pem")?))
@@ -379,7 +379,7 @@ async fn refresh_via_peer(policy: DialPolicy) -> Result<()> {
 /// the signer (`listener::handle_refresh_cert`) enforces CA custody and CN
 /// identity.
 async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
-    let host = crate::host_identity::machine_id().to_string();
+    let host = crate::host_identity::machine_id().to_owned();
     let mut plans: Vec<(pdb::PeerRow, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
         let peers = pdb::list_peers(conn)?;
         Ok(peers
@@ -459,7 +459,7 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
 /// record of us, then signs the CSRs. Dial targets come from the multi-address
 /// dialer so a peer with a stale legacy addr is still reached.
 async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
-    let host = crate::host_identity::machine_id().to_string();
+    let host = crate::host_identity::machine_id().to_owned();
     // Any non-departed member with a pinned bootstrap fp is a candidate. The
     // signer authorizes us server-side (known non-departed peer + matching
     // bootstrap fp) and only a CA-key holder can actually sign — non-holders
@@ -661,10 +661,7 @@ mod tests {
             let server_sum = utils::pki::cert_summary(&server).unwrap();
             let client_sum = utils::pki::cert_summary(&client).unwrap();
             assert_eq!(server_sum.cn, "orca-mesh-server");
-            assert_eq!(
-                client_sum.cn,
-                crate::host_identity::machine_id().to_string()
-            );
+            assert_eq!(client_sum.cn, crate::host_identity::machine_id().to_owned());
         });
     }
 
@@ -732,7 +729,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             crate::host_identity::init(dir.path()).unwrap();
-            let own = crate::host_identity::machine_id().to_string();
+            let own = crate::host_identity::machine_id().to_owned();
             let departed = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(&conn, &own, "me", "127.0.0.1", 1, Some("fp-self"), "").unwrap();
@@ -764,7 +761,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             crate::host_identity::init(dir.path()).unwrap();
-            let own = crate::host_identity::machine_id().to_string();
+            let own = crate::host_identity::machine_id().to_owned();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(&conn, &own, "me", "127.0.0.1", 1, Some("fp-self"), "").unwrap();
             drop(conn);
@@ -1042,13 +1039,13 @@ mod tests {
             let pki = pki_dir();
             utils::pki::init_mesh_ca(&pki, TEST_CN).unwrap();
             notifications::dismissable::raise(RaiseInput {
-                key: NOTIFY_KEY.to_string(),
-                source: NOTIFY_SOURCE.to_string(),
+                key: NOTIFY_KEY.to_owned(),
+                source: NOTIFY_SOURCE.to_owned(),
                 source_ref: None,
                 severity: Severity::Warn,
                 actionable: true,
                 fix: None,
-                title: "stale".to_string(),
+                title: "stale".to_owned(),
                 body: None,
                 user_id: None,
             })
@@ -1098,10 +1095,10 @@ mod tests {
     fn peer_row(port: u16) -> pdb::PeerRow {
         pdb::PeerRow {
             peer_id: utils::id::new(),
-            peer_hostname: "p".to_string(),
-            peer_addr: "10.0.0.1".to_string(),
+            peer_hostname: "p".to_owned(),
+            peer_addr: "10.0.0.1".to_owned(),
             peer_port: port,
-            pubkey_fp: Some("fp".to_string()),
+            pubkey_fp: Some("fp".to_owned()),
             first_seen_at: 0,
             last_seen_at: 0,
             departed_at: None,
@@ -1116,9 +1113,9 @@ mod tests {
     fn peer_candidates_try_stored_then_canonical_port_deduped() {
         let p = peer_row(40123);
         let targets = vec![
-            "10.0.0.1".to_string(),
-            "box.example".to_string(),
-            "10.0.0.1".to_string(),
+            "10.0.0.1".to_owned(),
+            "box.example".to_owned(),
+            "10.0.0.1".to_owned(),
         ];
         assert_eq!(
             pairs(&peer_candidates(&p, &targets, 12002)),
@@ -1143,8 +1140,8 @@ mod tests {
 
     fn candidate(peer_id: &str) -> Candidate {
         Candidate {
-            peer_id: peer_id.to_string(),
-            addr: "127.0.0.1".to_string(),
+            peer_id: peer_id.to_owned(),
+            addr: "127.0.0.1".to_owned(),
             port: 1,
             pinned_fp: None,
         }
@@ -1249,11 +1246,11 @@ mod tests {
     /// the signer's clock, in seconds.
     fn mtls_refused_then_bootstrap(serve_as: Option<&str>, signer_offset: i64) -> Fallback {
         let dir = tempfile::tempdir().unwrap();
-        let serve_as = serve_as.map(str::to_string);
+        let serve_as = serve_as.map(str::to_owned);
         let home = dir.path().to_path_buf();
         with_home_db(dir.path(), async move {
             crate::host_identity::init(&home).unwrap();
-            let own = crate::host_identity::machine_id().to_string();
+            let own = crate::host_identity::machine_id().to_owned();
             let pki = pki_dir();
             utils::pki::init_mesh_ca(&pki, &own).unwrap();
             let rogue = tempfile::tempdir().unwrap();
@@ -1292,12 +1289,7 @@ mod tests {
                     let Ok(tls) = acceptor.accept(tcp).await else {
                         continue;
                     };
-                    let sni = tls
-                        .get_ref()
-                        .1
-                        .server_name()
-                        .unwrap_or_default()
-                        .to_string();
+                    let sni = tls.get_ref().1.server_name().unwrap_or_default().to_owned();
                     if utils::mesh_compat::accepts_bootstrap_sni(&sni) {
                         crate::mesh::bootstrap::handle_mesh_bootstrap_connection_as(
                             tls, peer, &serve_as,
@@ -1359,13 +1351,13 @@ mod tests {
 
     fn raise_stale_notification() {
         notifications::dismissable::raise(RaiseInput {
-            key: NOTIFY_KEY.to_string(),
-            source: NOTIFY_SOURCE.to_string(),
+            key: NOTIFY_KEY.to_owned(),
+            source: NOTIFY_SOURCE.to_owned(),
             source_ref: None,
             severity: Severity::Warn,
             actionable: true,
             fix: None,
-            title: "stale".to_string(),
+            title: "stale".to_owned(),
             body: None,
             user_id: None,
         })

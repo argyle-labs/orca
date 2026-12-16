@@ -82,7 +82,7 @@ pub fn linux_asset_candidates(build_target: &str) -> Vec<String> {
     }
     // Only linux has the gnu/musl split we fall back across.
     if !build_target.contains("-linux-") {
-        return vec![build_target.to_string()];
+        return vec![build_target.to_owned()];
     }
     let Some(arch) = arch_of(build_target) else {
         return Vec::new();
@@ -136,7 +136,7 @@ pub fn missing_release_assets(
         let has_bin = present_asset_names.iter().any(|a| a == &bin);
         let has_sha = present_asset_names.iter().any(|a| a == &sha);
         if !has_bin || !has_sha {
-            missing.push((*triple).to_string());
+            missing.push((*triple).to_owned());
         }
     }
     missing
@@ -172,15 +172,15 @@ mod tests {
         assert_eq!(
             linux_asset_candidates("x86_64-unknown-linux-gnu"),
             vec![
-                "x86_64-unknown-linux-musl".to_string(),
-                "x86_64-unknown-linux-gnu".to_string(),
+                "x86_64-unknown-linux-musl".to_owned(),
+                "x86_64-unknown-linux-gnu".to_owned(),
             ]
         );
         assert_eq!(
             linux_asset_candidates("aarch64-unknown-linux-musl"),
             vec![
-                "aarch64-unknown-linux-musl".to_string(),
-                "aarch64-unknown-linux-gnu".to_string(),
+                "aarch64-unknown-linux-musl".to_owned(),
+                "aarch64-unknown-linux-gnu".to_owned(),
             ]
         );
     }
@@ -189,7 +189,7 @@ mod tests {
     fn darwin_resolves_to_itself_only() {
         assert_eq!(
             linux_asset_candidates("aarch64-apple-darwin"),
-            vec!["aarch64-apple-darwin".to_string()]
+            vec!["aarch64-apple-darwin".to_owned()]
         );
     }
 
@@ -205,8 +205,8 @@ mod tests {
         // musl, no darwin) — every triple is incomplete. aarch64-gnu is not a
         // release triple, so its binary does not count.
         let present = vec![
-            "ntfy-v0.1.0-x86_64-unknown-linux-gnu".to_string(),
-            "ntfy-v0.1.0-aarch64-unknown-linux-gnu".to_string(),
+            "ntfy-v0.1.0-x86_64-unknown-linux-gnu".to_owned(),
+            "ntfy-v0.1.0-aarch64-unknown-linux-gnu".to_owned(),
         ];
         let missing = missing_release_assets("ntfy", "0.1.0", &present);
         assert_eq!(

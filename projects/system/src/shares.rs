@@ -77,7 +77,7 @@ pub fn parse_sync_targets(raw: &str) -> Vec<SyncTargetSpec> {
 }
 
 pub fn encode_sync_targets(targets: &[SyncTargetSpec]) -> String {
-    serde_json::to_string(targets).unwrap_or_else(|_| "[]".to_string())
+    serde_json::to_string(targets).unwrap_or_else(|_| "[]".to_owned())
 }
 
 #[cfg(test)]
@@ -97,9 +97,9 @@ mod tests {
     #[test]
     fn round_trips_through_encode_and_parse() {
         let targets = vec![SyncTargetSpec {
-            source: "/data/photos".to_string(),
-            target: "nas:/backup/photos".to_string(),
-            method: "syncthing".to_string(),
+            source: "/data/photos".to_owned(),
+            target: "nas:/backup/photos".to_owned(),
+            method: "syncthing".to_owned(),
         }];
         let encoded = encode_sync_targets(&targets);
         assert_eq!(parse_sync_targets(&encoded), targets);

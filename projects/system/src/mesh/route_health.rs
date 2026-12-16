@@ -67,9 +67,7 @@ fn now_ms() -> u64 {
 /// and any pending stale-route notification flag.
 pub fn record_success(peer_id: &str, addr: &str) {
     let mut g = cache().lock().expect("route_health poisoned");
-    let r = g
-        .entry((peer_id.to_string(), addr.to_string()))
-        .or_default();
+    let r = g.entry((peer_id.to_owned(), addr.to_owned())).or_default();
     r.last_success_ms = Some(now_ms());
     r.consecutive_failures = 0;
     r.first_fail_ms = None;
@@ -81,9 +79,7 @@ pub fn record_success(peer_id: &str, addr: &str) {
 pub fn record_failure(peer_id: &str, addr: &str) {
     let now = now_ms();
     let mut g = cache().lock().expect("route_health poisoned");
-    let r = g
-        .entry((peer_id.to_string(), addr.to_string()))
-        .or_default();
+    let r = g.entry((peer_id.to_owned(), addr.to_owned())).or_default();
     r.consecutive_failures = r.consecutive_failures.saturating_add(1);
     r.first_fail_ms.get_or_insert(now);
 }
@@ -93,7 +89,7 @@ pub fn record_failure(peer_id: &str, addr: &str) {
 ///   1 = neutral (never dialed, or stale success) → preserve preference order
 ///   2 = currently failing (failures since last success) → try last
 fn rank(g: &HashMap<(String, String), Route>, peer_id: &str, addr: &str, now: u64) -> u8 {
-    match g.get(&(peer_id.to_string(), addr.to_string())) {
+    match g.get(&(peer_id.to_owned(), addr.to_owned())) {
         Some(r)
             if r.last_success_ms
                 .is_some_and(|t| now.saturating_sub(t) <= TTL_MS) =>
@@ -234,7 +230,7 @@ pub fn known_down(peer_id: &str, current_addresses: &[String]) -> Option<KnownDo
     let mut down_since_ms: Option<u64> = None;
     let mut consecutive_failures = 0u32;
     for addr in current_addresses {
-        let r = g.get(&(peer_id.to_string(), addr.clone()))?;
+        let r = g.get(&(peer_id.to_owned(), addr.clone()))?;
         match check_route(r, now) {
             RouteCheck::Reachable => return None,
             RouteCheck::Unknown => continue,
@@ -310,7 +306,7 @@ mod tests {
         record_success(p, "good");
         record_failure(p, "bad");
         // "neutral" never dialed.
-        let mut targets = vec!["bad".to_string(), "neutral".to_string(), "good".to_string()];
+        let mut targets = vec!["bad".to_owned(), "neutral".to_owned(), "good".to_owned()];
         reorder(p, &mut targets);
         assert_eq!(targets, vec!["good", "neutral", "bad"]);
     }
@@ -319,7 +315,7 @@ mod tests {
     fn reorder_is_stable_within_a_tier() {
         let p = "peer-stable";
         // All neutral → original order preserved.
-        let mut targets = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let mut targets = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
         reorder(p, &mut targets);
         assert_eq!(targets, vec!["a", "b", "c"]);
     }
@@ -330,7 +326,7 @@ mod tests {
         record_failure(p, "x");
         record_failure(p, "x");
         record_success(p, "x");
-        let mut targets = vec!["x".to_string(), "y".to_string()];
+        let mut targets = vec!["x".to_owned(), "y".to_owned()];
         reorder(p, &mut targets);
         // x now fresh-success → ranks first.
         assert_eq!(targets, vec!["x", "y"]);
@@ -341,12 +337,12 @@ mod tests {
     #[test]
     fn stale_route_reported_once_after_sustained_failure() {
         let p = "peer-stale";
-        let addr = "dead".to_string();
+        let addr = "dead".to_owned();
         // Seed a failing streak whose first failure is well past the threshold.
         {
             let mut g = cache().lock().unwrap();
             g.insert(
-                (p.to_string(), addr.clone()),
+                (p.to_owned(), addr.clone()),
                 Route {
                     last_success_ms: None,
                     consecutive_failures: 20,
@@ -377,11 +373,11 @@ mod tests {
         let drop = "peer-retain-drop";
         record_failure(keep, "a");
         record_failure(drop, "b");
-        let active: HashSet<String> = [keep.to_string()].into_iter().collect();
+        let active: HashSet<String> = [keep.to_owned()].into_iter().collect();
         retain_peers(&active);
         let g = cache().lock().unwrap();
-        assert!(g.contains_key(&(keep.to_string(), "a".to_string())));
-        assert!(!g.contains_key(&(drop.to_string(), "b".to_string())));
+        assert!(g.contains_key(&(keep.to_owned(), "a".to_owned())));
+        assert!(!g.contains_key(&(drop.to_owned(), "b".to_owned())));
     }
 
     #[test]
@@ -393,11 +389,11 @@ mod tests {
     #[test]
     fn known_down_is_none_with_a_recent_success_despite_an_old_failure() {
         let p = "peer-known-down-recent-success";
-        let addr = "a".to_string();
+        let addr = "a".to_owned();
         {
             let mut g = cache().lock().unwrap();
             g.insert(
-                (p.to_string(), addr),
+                (p.to_owned(), addr),
                 Route {
                     last_success_ms: Some(now_ms()),
                     consecutive_failures: 3,
@@ -412,12 +408,12 @@ mod tests {
     #[test]
     fn known_down_is_some_for_a_failing_streak_past_ttl() {
         let p = "peer-known-down-failing";
-        let addr = "a".to_string();
+        let addr = "a".to_owned();
         let first_fail = now_ms().saturating_sub(TTL_MS + 5_000);
         {
             let mut g = cache().lock().unwrap();
             g.insert(
-                (p.to_string(), addr),
+                (p.to_owned(), addr),
                 Route {
                     last_success_ms: None,
                     consecutive_failures: 4,
@@ -434,13 +430,13 @@ mod tests {
     #[test]
     fn known_down_is_some_when_every_current_address_is_cached_and_failing() {
         let p = "peer-known-down-all-current-failing";
-        let addr_a = "a".to_string();
-        let addr_b = "b".to_string();
+        let addr_a = "a".to_owned();
+        let addr_b = "b".to_owned();
         let first_fail = now_ms().saturating_sub(TTL_MS + 5_000);
         {
             let mut g = cache().lock().unwrap();
             g.insert(
-                (p.to_string(), addr_a.clone()),
+                (p.to_owned(), addr_a.clone()),
                 Route {
                     last_success_ms: None,
                     consecutive_failures: 4,
@@ -449,7 +445,7 @@ mod tests {
                 },
             );
             g.insert(
-                (p.to_string(), addr_b.clone()),
+                (p.to_owned(), addr_b.clone()),
                 Route {
                     last_success_ms: None,
                     consecutive_failures: 2,
@@ -469,12 +465,12 @@ mod tests {
         // current address that has no cache entry at all (never dialed) must
         // fail open to `None`, not report the peer down.
         let p = "peer-known-down-untried-address";
-        let stale = "stale".to_string();
-        let untried = "untried".to_string();
+        let stale = "stale".to_owned();
+        let untried = "untried".to_owned();
         {
             let mut g = cache().lock().unwrap();
             g.insert(
-                (p.to_string(), stale.clone()),
+                (p.to_owned(), stale.clone()),
                 Route {
                     last_success_ms: None,
                     consecutive_failures: 4,
@@ -492,11 +488,11 @@ mod tests {
         // happen (record_failure always sets both together) but must skip
         // the route rather than aborting the whole check.
         let p = "peer-known-down-invariant-violation";
-        let addr = "a".to_string();
+        let addr = "a".to_owned();
         {
             let mut g = cache().lock().unwrap();
             g.insert(
-                (p.to_string(), addr.clone()),
+                (p.to_owned(), addr.clone()),
                 Route {
                     last_success_ms: None,
                     consecutive_failures: 4,

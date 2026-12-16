@@ -413,7 +413,7 @@ fn check_dpkg(args: &[String]) -> Result<(), String> {
     if action {
         Ok(())
     } else {
-        Err("refused dpkg: only read-only query actions are allowed".to_string())
+        Err("refused dpkg: only read-only query actions are allowed".to_owned())
     }
 }
 
@@ -489,7 +489,7 @@ fn check_apk(args: &[String]) -> Result<(), String> {
     }
     match subcommand {
         Some(_) => Ok(()),
-        None => Err("refused apk: needs a subcommand".to_string()),
+        None => Err("refused apk: needs a subcommand".to_owned()),
     }
 }
 
@@ -661,7 +661,7 @@ pub fn validate(op: &LxcExecOp) -> Result<(), String> {
     let prog = op
         .argv
         .first()
-        .ok_or_else(|| "empty argv: no command to run".to_string())?;
+        .ok_or_else(|| "empty argv: no command to run".to_owned())?;
     let cmd = resolve_command(prog)?;
     let args = &op.argv[1..];
     match cmd {
@@ -729,7 +729,7 @@ pub async fn execute_privileged_lxc(op: LxcExecOp) -> LxcExecResult {
 
     // `pct exec <vmid> -- <argv...>` — the `--` terminates pct's own option
     // parsing so an argv starting with `-` is passed through to the container.
-    let mut pct_argv: Vec<String> = vec!["exec".to_string(), op.vmid.to_string(), "--".to_string()];
+    let mut pct_argv: Vec<String> = vec!["exec".to_owned(), op.vmid.to_string(), "--".to_owned()];
     pct_argv.extend(op.argv.iter().cloned());
 
     cmd.args(&pct_argv);
@@ -854,10 +854,10 @@ fn split_owner(owner: Option<&str>) -> Option<(String, Option<String>)> {
     }
     match raw.split_once(':') {
         Some((u, g)) if !g.trim().is_empty() => {
-            Some((u.trim().to_string(), Some(g.trim().to_string())))
+            Some((u.trim().to_owned(), Some(g.trim().to_owned())))
         }
-        Some((u, _)) => Some((u.trim().to_string(), None)),
-        None => Some((raw.to_string(), None)),
+        Some((u, _)) => Some((u.trim().to_owned(), None)),
+        None => Some((raw.to_owned(), None)),
     }
 }
 
@@ -1051,20 +1051,20 @@ pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
         drop(f);
 
         let mut argv: Vec<String> = vec![
-            "push".to_string(),
+            "push".to_owned(),
             op.vmid.to_string(),
             host_tmp.to_string_lossy().into_owned(),
             op.path.clone(),
         ];
         if let Some(mode) = op.mode.as_deref().filter(|m| !m.trim().is_empty()) {
-            argv.push("--perms".to_string());
-            argv.push(mode.trim().to_string());
+            argv.push("--perms".to_owned());
+            argv.push(mode.trim().to_owned());
         }
         if let Some((user, group)) = split_owner(op.owner.as_deref()) {
-            argv.push("--user".to_string());
+            argv.push("--user".to_owned());
             argv.push(user);
             if let Some(group) = group {
-                argv.push("--group".to_string());
+                argv.push("--group".to_owned());
                 argv.push(group);
             }
         }
@@ -1611,11 +1611,11 @@ mod tests {
     fn split_owner_variants() {
         assert_eq!(
             split_owner(Some("root:root")),
-            Some(("root".to_string(), Some("root".to_string())))
+            Some(("root".to_owned(), Some("root".to_owned())))
         );
-        assert_eq!(split_owner(Some("root")), Some(("root".to_string(), None)));
+        assert_eq!(split_owner(Some("root")), Some(("root".to_owned(), None)));
         // A trailing colon with no group applies just the user.
-        assert_eq!(split_owner(Some("root:")), Some(("root".to_string(), None)));
+        assert_eq!(split_owner(Some("root:")), Some(("root".to_owned(), None)));
         assert_eq!(split_owner(Some("")), None);
         assert_eq!(split_owner(Some("   ")), None);
         assert_eq!(split_owner(None), None);

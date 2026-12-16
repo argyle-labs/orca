@@ -58,7 +58,7 @@ pub async fn resync() -> Result<()> {
         return Ok(());
     }
 
-    let own_peer_id = crate::host_identity::machine_id().to_string();
+    let own_peer_id = crate::host_identity::machine_id().to_owned();
 
     // Build (source, ordered dial-targets) plans while the conn is alive.
     // Every source is dialed across ALL of its known addresses (LAN v4/v6,
@@ -706,7 +706,7 @@ mod tests {
                 let conn = db::open_default().unwrap();
                 assert_eq!(
                     pdb::peer_pubkey_fp_raw(&conn, UUID_A).unwrap(),
-                    Some(Some("aa:bb".to_string())),
+                    Some(Some("aa:bb".to_owned())),
                     "existing pin is preserved, not clobbered"
                 );
             }));
@@ -741,7 +741,7 @@ mod tests {
                 let conn = db::open_default().unwrap();
                 assert_eq!(
                     pdb::peer_pubkey_fp_raw(&conn, UUID_A).unwrap(),
-                    Some(Some("cc:dd".to_string())),
+                    Some(Some("cc:dd".to_owned())),
                     "pubkey_fp was backfilled onto the existing row"
                 );
             }));

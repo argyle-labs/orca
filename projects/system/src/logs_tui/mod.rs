@@ -154,7 +154,7 @@ fn level_style(level: Option<&str>) -> Style {
 fn short_target(t: &str) -> String {
     let parts: Vec<&str> = t.split("::").collect();
     if parts.len() <= 2 {
-        t.to_string()
+        t.to_owned()
     } else {
         parts[parts.len() - 2..].join("::")
     }
@@ -266,7 +266,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     } else if let Some(flash) = &app.flash {
         flash.clone()
     } else {
-        "j/k move · g/G ends · 1-5 levels · t targets · / search · y copy line · Y copy view · enter detail · f follow · r reset · ? help · q quit".to_string()
+        "j/k move · g/G ends · 1-5 levels · t targets · / search · y copy line · Y copy view · enter detail · f follow · r reset · ? help · q quit".to_owned()
     };
     let style = if app.searching {
         Style::default().fg(Color::Yellow)
@@ -346,7 +346,7 @@ fn draw_detail(f: &mut Frame, app: &App) {
             .ok()
             .and_then(|v| serde_json::to_string_pretty(&v).ok())
             .unwrap_or_else(|| r.raw.clone()),
-        None => "(no line selected)".to_string(),
+        None => "(no line selected)".to_owned(),
     };
     f.render_widget(
         Paragraph::new(body).wrap(Wrap { trim: false }).block(
@@ -688,7 +688,7 @@ mod tests {
         (0..buf.area.height)
             .map(|y| {
                 (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .map(|x| buf[(x, y)].symbol().to_owned())
                     .collect::<String>()
             })
             .collect::<Vec<_>>()
@@ -802,7 +802,7 @@ mod tests {
         let out: String = (0..buf.area.height)
             .map(|y| {
                 (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .map(|x| buf[(x, y)].symbol().to_owned())
                     .collect::<String>()
             })
             .collect::<Vec<_>>()

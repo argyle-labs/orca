@@ -116,7 +116,7 @@ pub fn mint(
         caller_user_id: identity.user_id.clone(),
         caller_username: identity.username.clone(),
         role: identity.role.clone(),
-        tool: tool.to_string(),
+        tool: tool.to_owned(),
         args_hash: args_hash(args),
     };
     utils::pki::sign_bound_envelope(

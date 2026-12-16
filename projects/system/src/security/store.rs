@@ -140,9 +140,9 @@ impl FindingsStore {
         let mut seen = vec![false; self.findings.len()];
         for sf in report.findings {
             let k = (
-                member_id.to_string(),
+                member_id.to_owned(),
                 unit_id.to_string(),
-                scanner.to_string(),
+                scanner.to_owned(),
                 sf.id.clone(),
                 sf.package.clone(),
             );
@@ -165,9 +165,9 @@ impl FindingsStore {
                     index.insert(k, self.findings.len());
                     seen.push(true);
                     self.findings.push(Finding {
-                        member_id: member_id.to_string(),
+                        member_id: member_id.to_owned(),
                         unit_id: unit_id.clone(),
-                        scanner: scanner.to_string(),
+                        scanner: scanner.to_owned(),
                         finding: sf,
                         first_seen_ms: now_ms,
                         last_seen_ms: now_ms,
@@ -377,7 +377,7 @@ pub async fn scan_into(
     }
     let mut outcomes = Vec::with_capacity(selected.len());
     for s in selected {
-        let name = s.name().to_string();
+        let name = s.name().to_owned();
         let result = match s
             .scan(ScanRequest {
                 unit_id: unit_id.clone(),
@@ -387,7 +387,7 @@ pub async fn scan_into(
             Ok(report) => {
                 let (path, member_id, unit_id, name) = (
                     path.to_path_buf(),
-                    member_id.to_string(),
+                    member_id.to_owned(),
                     unit_id.clone(),
                     name.clone(),
                 );
@@ -415,7 +415,7 @@ pub async fn scan_into(
         });
     }
     Ok(ScanSummary {
-        member_id: member_id.to_string(),
+        member_id: member_id.to_owned(),
         unit_id: unit_id.clone(),
         scanners: outcomes,
     })
@@ -441,7 +441,7 @@ mod tests {
             id: id.into(),
             severity: sev,
             title: None,
-            package: pkg.map(str::to_string),
+            package: pkg.map(str::to_owned),
             file: None,
             installed_version: Some("1.0".into()),
             fixed_version: None,
@@ -724,10 +724,7 @@ mod tests {
             s.merge(M, &u(1), "trivy", report(keep, true), now, retention);
         }
         let ids: HashSet<_> = s.findings().iter().map(|f| f.finding.id.clone()).collect();
-        assert_eq!(
-            ids,
-            HashSet::from(["CVE-2".to_string(), "CVE-3".to_string()])
-        );
+        assert_eq!(ids, HashSet::from(["CVE-2".to_owned(), "CVE-3".to_owned()]));
 
         s.merge(M, &u(1), "trivy", report(vec![], false), 200, retention);
         assert!(s.findings().is_empty());

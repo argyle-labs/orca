@@ -247,13 +247,13 @@ fn x_axis_labels(history: &[SystemHistoryPoint]) -> Vec<String> {
     let now = history[history.len() - 1].ts;
     let first = history[0].ts;
     let mid = history[history.len() / 2].ts;
-    vec![rel_time(first, now), rel_time(mid, now), "now".to_string()]
+    vec![rel_time(first, now), rel_time(mid, now), "now".to_owned()]
 }
 
 fn rel_time(target_ts: i64, now_ts: i64) -> String {
     let dt = now_ts - target_ts;
     if dt < 5 {
-        return "now".to_string();
+        return "now".to_owned();
     }
     if dt < 60 {
         return format!("-{dt}s");

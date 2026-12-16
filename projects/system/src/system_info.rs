@@ -229,7 +229,7 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
     let (virt, dmi_vendor, dmi_product) = detect_virtualization();
     let mut report = SystemInfoReport {
         snapshot_at_unix: Some(utils::time::now().unix_seconds()),
-        arch: Some(std::env::consts::ARCH.to_string()),
+        arch: Some(std::env::consts::ARCH.to_owned()),
         os_name: System::name(),
         os_version: System::os_version(),
         kernel_version: System::kernel_version(),
@@ -250,7 +250,7 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
     report.cpu_logical = Some(sys.cpus().len() as u32);
     report.cpu_physical = sys.physical_core_count().map(|c| c as u32);
     if let Some(c) = sys.cpus().first() {
-        report.cpu_model = Some(c.brand().to_string());
+        report.cpu_model = Some(c.brand().to_owned());
     }
     // global_cpu_usage() requires two refreshes (delta); first call → 0.
     let usage = sys.global_cpu_usage();
@@ -488,13 +488,13 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
             continue;
         }
         gpus.push(GpuInfo {
-            name: parts[0].to_string(),
-            vendor: "nvidia".to_string(),
+            name: parts[0].to_owned(),
+            vendor: "nvidia".to_owned(),
             vram_total_mb: parts[1].parse::<u64>().ok(),
             vram_used_mb: parts[2].parse::<u64>().ok(),
             utilization_percent: parts[3].parse::<f32>().ok(),
             temperature_c: parts[4].parse::<f32>().ok(),
-            driver_status: Some("ok".to_string()),
+            driver_status: Some("ok".to_owned()),
             driver_install_hint: None,
         });
     }
@@ -729,26 +729,26 @@ fn classify_virtualization(s: &ContainerSignals) -> Option<String> {
         .or(Some(s.systemd_container.trim()))
         .filter(|c| !c.is_empty());
     if let Some(c) = declared {
-        return Some(if c.starts_with("lxc") { "lxc" } else { c }.to_string());
+        return Some(if c.starts_with("lxc") { "lxc" } else { c }.to_owned());
     }
     if s.dockerenv || s.cgroup.contains("/docker/") || s.cgroup.contains("docker-") {
-        return Some("docker".to_string());
+        return Some("docker".to_owned());
     }
     if s.cgroup.contains("/lxc/")
         || s.cgroup.contains("lxc-")
         || s.mountinfo.lines().any(lxcfs_over_proc)
     {
-        return Some("lxc".to_string());
+        return Some("lxc".to_owned());
     }
     match s.vendor {
-        Some("QEMU") => Some("kvm".to_string()),
-        Some("VMware, Inc.") => Some("vmware".to_string()),
+        Some("QEMU") => Some("kvm".to_owned()),
+        Some("VMware, Inc.") => Some("vmware".to_owned()),
         Some("Microsoft Corporation") if s.product == Some("Virtual Machine") => {
-            Some("hyperv".to_string())
+            Some("hyperv".to_owned())
         }
-        Some("Xen") => Some("xen".to_string()),
-        Some("innotek GmbH") => Some("virtualbox".to_string()),
-        Some(_) => Some("none".to_string()),
+        Some("Xen") => Some("xen".to_owned()),
+        Some("innotek GmbH") => Some("virtualbox".to_owned()),
+        Some(_) => Some("none".to_owned()),
         None => None,
     }
 }

@@ -354,7 +354,7 @@ async fn discover_live_shares(provider: Option<&str>) -> StorageSharesOutput {
         match b.list_shares().await {
             Ok(found) => shares.extend(found.into_iter().map(|s| {
                 ShareRow {
-                    provider: b.name().to_string(),
+                    provider: b.name().to_owned(),
                     configured_sources: s
                         .target
                         .as_deref()
@@ -368,7 +368,7 @@ async fn discover_live_shares(provider: Option<&str>) -> StorageSharesOutput {
                 }
             })),
             Err(e) => errors.push(StorageBackendError {
-                provider: b.name().to_string(),
+                provider: b.name().to_owned(),
                 error: e.to_string(),
             }),
         }
@@ -700,7 +700,7 @@ async fn wait_source_healthy(
 ) -> bool {
     let deadline = std::time::Instant::now() + overall;
     loop {
-        let h = host.to_string();
+        let h = host.to_owned();
         let live = tokio::task::spawn_blocking(move || {
             plugin_toolkit::storage::probe_source_nfs(&h, per_attempt)
         })
@@ -729,50 +729,50 @@ fn share_row_edit(args: &StorageShareUpdateArgs) -> anyhow::Result<StorageShareE
     let mut applied: Vec<String> = Vec::new();
     if let Some(v) = args.id.clone() {
         row.id = v.into();
-        applied.push("id".to_string());
+        applied.push("id".to_owned());
     }
     if let Some(v) = args.backend.clone() {
         row.backend = v;
-        applied.push("backend".to_string());
+        applied.push("backend".to_owned());
     }
     if let Some(v) = args.fstype.clone() {
         row.fstype = v;
-        applied.push("fstype".to_string());
+        applied.push("fstype".to_owned());
     }
     if let Some(v) = args.options.clone() {
         row.options = v;
-        applied.push("options".to_string());
+        applied.push("options".to_owned());
     }
     if let Some(v) = args.credential.clone() {
         row.credential = Some(v);
-        applied.push("credential".to_string());
+        applied.push("credential".to_owned());
     }
     if let Some(v) = args.replication.clone() {
         // Empty string clears the ref; any other value sets it.
         row.replication = if v.is_empty() { None } else { Some(v) };
-        applied.push("replication".to_string());
+        applied.push("replication".to_owned());
     }
     if let Some(v) = args.sync_targets.clone() {
         row.sync_targets = if v.is_empty() {
-            "[]".to_string()
+            "[]".to_owned()
         } else {
             let targets: Vec<contract::SyncTargetSpec> = serde_json::from_str(&v)
                 .map_err(|e| anyhow::anyhow!("invalid syncTargets JSON: {e}"))?;
             crate::shares::encode_sync_targets(&targets)
         };
-        applied.push("sync_targets".to_string());
+        applied.push("sync_targets".to_owned());
     }
     if let Some(v) = args.fleet_export {
         row.fleet_export = v;
-        applied.push("fleet_export".to_string());
+        applied.push("fleet_export".to_owned());
     }
     if !args.routes.is_empty() {
         row.routes = plugin_toolkit::route::Routes::from(args.routes.clone());
-        applied.push("routes".to_string());
+        applied.push("routes".to_owned());
     }
     if let Some(v) = args.enabled {
         row.enabled = v;
-        applied.push("enabled".to_string());
+        applied.push("enabled".to_owned());
     }
     if applied.is_empty() {
         anyhow::bail!("no fields to update; pass at least one flag");
@@ -824,7 +824,7 @@ async fn share_coord(
             steps.push(format!("resumed route {route_value} (enabled=true)"));
             Ok(StorageShareCoordOutput {
                 share: share_entry(&row),
-                route: route_value.to_string(),
+                route: route_value.to_owned(),
                 held: false,
                 source_healthy: None,
                 steps,
@@ -845,7 +845,7 @@ async fn share_coord(
             }
             Ok(StorageShareCoordOutput {
                 share: share_entry(&row),
-                route: route_value.to_string(),
+                route: route_value.to_owned(),
                 held: true,
                 source_healthy: None,
                 steps,
@@ -890,7 +890,7 @@ async fn share_coord(
             steps.push(format!("resumed route {route_value}"));
             Ok(StorageShareCoordOutput {
                 share: share_entry(&row),
-                route: route_value.to_string(),
+                route: route_value.to_owned(),
                 held: false,
                 source_healthy: Some(healthy),
                 steps,
@@ -1144,7 +1144,7 @@ async fn storage_share_repair_permissions(
     // looked healthy for eleven days (#610, #620).
     let applied = !errors && (applied_mode.is_some() || applied_owner.is_some());
     if !applied && steps.is_empty() {
-        steps.push("no change applied".to_string());
+        steps.push("no change applied".to_owned());
     }
 
     Ok(StorageShareRepairPermsOutput {
@@ -1234,14 +1234,14 @@ async fn storage_exports(
         }
         match b.list_exports().await {
             Ok(found) => exports.extend(found.into_iter().map(|e: ExportEntry| ExportRow {
-                provider: b.name().to_string(),
+                provider: b.name().to_owned(),
                 path: e.path,
                 allowed_clients: e.allowed_clients,
                 options: e.options,
                 fsid: e.fsid,
             })),
             Err(e) => errors.push(StorageBackendError {
-                provider: b.name().to_string(),
+                provider: b.name().to_owned(),
                 error: e.to_string(),
             }),
         }
@@ -1292,7 +1292,7 @@ pub struct StorageExportWriteOutput {
 
 fn export_row(provider: &str, e: ExportEntry) -> ExportRow {
     ExportRow {
-        provider: provider.to_string(),
+        provider: provider.to_owned(),
         path: e.path,
         allowed_clients: e.allowed_clients,
         options: e.options,
@@ -1592,9 +1592,9 @@ pub fn plan_recovery<'a>(
     let mut by_backend: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (backend, target) in entries {
         by_backend
-            .entry(backend.to_string())
+            .entry(backend.to_owned())
             .or_default()
-            .push(target.to_string());
+            .push(target.to_owned());
     }
 
     let mut plan = RecoveryPlan::default();
@@ -1894,27 +1894,27 @@ fn mount_row_edit(args: &StorageMountUpdateArgs) -> anyhow::Result<StorageMountE
     let mut applied: Vec<String> = Vec::new();
     if let Some(v) = args.name.clone() {
         row.name = v;
-        applied.push("name".to_string());
+        applied.push("name".to_owned());
     }
     if let Some(v) = args.share_id.clone() {
         row.share_id = v.into();
-        applied.push("share_id".to_string());
+        applied.push("share_id".to_owned());
     }
     if let Some(v) = args.host.clone() {
         row.host = v.into();
-        applied.push("host".to_string());
+        applied.push("host".to_owned());
     }
     if let Some(v) = args.target.clone() {
         row.target = v;
-        applied.push("target".to_string());
+        applied.push("target".to_owned());
     }
     if let Some(v) = args.remount_policy.clone() {
         row.remount_policy = parse_remount_policy_arg(&v)?;
-        applied.push("remount_policy".to_string());
+        applied.push("remount_policy".to_owned());
     }
     if let Some(v) = args.enabled {
         row.enabled = v;
-        applied.push("enabled".to_string());
+        applied.push("enabled".to_owned());
     }
     if applied.is_empty() {
         anyhow::bail!("no fields to update; pass at least one flag");
@@ -2046,7 +2046,7 @@ async fn mount_unmount_addressed(
         );
     }
     let provider = match args.provider.as_deref() {
-        Some(p) => p.to_string(),
+        Some(p) => p.to_owned(),
         None => crate::shares::endpoint_db::list()
             .unwrap_or_default()
             .into_iter()
@@ -2127,7 +2127,7 @@ async fn authoritative_foreign_views(
         return out;
     };
     let caller = ctx.relay_caller();
-    let corr = ctx.correlation_id().map(str::to_string);
+    let corr = ctx.correlation_id().map(str::to_owned);
     let mut set = tokio::task::JoinSet::new();
     for host in foreign_hosts {
         let svc = svc.clone();
@@ -2626,11 +2626,11 @@ mod tests {
         assert_eq!(
             plan.backend_calls,
             vec![(
-                "nfs".to_string(),
-                vec!["/mnt/a".to_string(), "/mnt/b".to_string()]
+                "nfs".to_owned(),
+                vec!["/mnt/a".to_owned(), "/mnt/b".to_owned()]
             )]
         );
-        assert_eq!(plan.fallback_targets, vec!["/mnt/c".to_string()]);
+        assert_eq!(plan.fallback_targets, vec!["/mnt/c".to_owned()]);
     }
 
     #[test]
@@ -2643,7 +2643,7 @@ mod tests {
             |_| false,
         );
         assert!(plan.backend_calls.is_empty());
-        assert_eq!(plan.fallback_targets, vec!["/mnt/a".to_string()]);
+        assert_eq!(plan.fallback_targets, vec!["/mnt/a".to_owned()]);
     }
 
     #[test]
@@ -2838,7 +2838,7 @@ mod tests {
             options: "vers=4.2".into(),
             credential: None,
             replication: None,
-            sync_targets: "[]".to_string(),
+            sync_targets: "[]".to_owned(),
             fleet_export: false,
             routes: plugin_toolkit::route::Routes::from(routes),
             enabled: true,
@@ -2916,8 +2916,8 @@ mod tests {
             target: "/mnt/data".into(),
             remount_policy: None,
             health: plugin_toolkit::storage::MountHealth::Ok,
-            active_route: active_route.map(str::to_string),
-            active_options: active_options.map(str::to_string),
+            active_route: active_route.map(str::to_owned),
+            active_options: active_options.map(str::to_owned),
             drift,
             multi_mounted,
             enabled: true,
@@ -3445,13 +3445,13 @@ mod tests {
         assert_eq!(
             plan.backend_calls[0].1,
             vec![
-                "/mnt/a".to_string(),
-                "/mnt/b".to_string(),
-                "/mnt/c".to_string()
+                "/mnt/a".to_owned(),
+                "/mnt/b".to_owned(),
+                "/mnt/c".to_owned()
             ]
         );
         assert_eq!(plan.backend_calls[1].0, "smb");
-        assert_eq!(plan.backend_calls[1].1, vec!["/mnt/x".to_string()]);
+        assert_eq!(plan.backend_calls[1].1, vec!["/mnt/x".to_owned()]);
     }
 
     // ── mount_view full field mapping ─────────────────────────────────────
@@ -3815,7 +3815,7 @@ mod tests {
         m.no_stale_found = true;
         let c = m.clone();
         m.recovered.push("/mnt/b".into());
-        assert_eq!(c.recovered, vec!["/mnt/a".to_string()]);
+        assert_eq!(c.recovered, vec!["/mnt/a".to_owned()]);
         assert!(c.no_stale_found);
     }
 
@@ -3878,7 +3878,7 @@ mod tests {
             options: "vers=4.2".into(),
             credential: None,
             replication: None,
-            sync_targets: "[]".to_string(),
+            sync_targets: "[]".to_owned(),
             fleet_export: false,
             routes: Default::default(),
             enabled: true,
@@ -4167,11 +4167,11 @@ mod tests {
     /// `Locally` and the local branch is what gets exercised.
     fn seed_local_mount(id: &str, share_id: &str, guest: Option<&str>) {
         let row = crate::mounts::EndpointRow {
-            guest: guest.map(str::to_string),
+            guest: guest.map(str::to_owned),
             id: id.into(),
             name: format!("m-{id}"),
             share_id: share_id.into(),
-            host: crate::host_identity::machine_id().to_string(),
+            host: crate::host_identity::machine_id().to_owned(),
             target: "/mnt/data".into(),
             remount_policy: None,
             health: plugin_toolkit::storage::MountHealth::Ok,
@@ -4248,7 +4248,7 @@ mod tests {
                 options: String::new(),
                 credential: None,
                 replication: None,
-                sync_targets: "[]".to_string(),
+                sync_targets: "[]".to_owned(),
                 fleet_export: false,
                 routes: Default::default(),
                 enabled: true,
@@ -4322,7 +4322,7 @@ mod tests {
                 host: "01900000-0000-7000-8000-0000000000a1".parse().unwrap(),
                 target: target.into(),
                 remount_policy: None,
-                guest: guest.map(str::to_string),
+                guest: guest.map(str::to_owned),
                 force: false,
             };
             for (field, a) in [
@@ -5108,7 +5108,7 @@ mod tests {
         ) -> Result<plugin_toolkit::storage::MountOutcome, plugin_toolkit::storage::StorageError>
         {
             Ok(plugin_toolkit::storage::MountOutcome {
-                target: target.to_string(),
+                target: target.to_owned(),
                 mounted: false,
                 recovered: false,
                 detail: Some("unmounted by fake".into()),
@@ -5119,7 +5119,7 @@ mod tests {
             id: &str,
         ) -> Result<plugin_toolkit::storage::Usage, plugin_toolkit::storage::StorageError> {
             Ok(plugin_toolkit::storage::Usage {
-                id: id.to_string(),
+                id: id.to_owned(),
                 total_bytes: 100,
                 used_bytes: 40,
                 available_bytes: 60,
@@ -5149,7 +5149,7 @@ mod tests {
         f: impl FnOnce() -> T,
     ) -> T {
         let _reg = crate::test_storage::Registered::new(std::sync::Arc::new(FakeBackend {
-            name: name.to_string(),
+            name: name.to_owned(),
             caps: caps.to_vec(),
         }));
         f()
@@ -5345,7 +5345,7 @@ mod tests {
                 _caller: Option<CallerIdentity>,
                 _correlation_id: Option<String>,
             ) -> anyhow::Result<serde_json::Value> {
-                *self.0.lock().unwrap() = Some((tool.to_string(), args));
+                *self.0.lock().unwrap() = Some((tool.to_owned(), args));
                 Ok(serde_json::Value::Null)
             }
         }
@@ -5499,8 +5499,8 @@ mod tests {
         });
         // The capable backend owns the target, so no autofs fallback runs and its
         // remounted/recovered outcome is folded through.
-        assert!(merged.recovered.contains(&"/mnt/data".to_string()));
-        assert!(merged.remounted.contains(&"/mnt/absent".to_string()));
+        assert!(merged.recovered.contains(&"/mnt/data".to_owned()));
+        assert!(merged.remounted.contains(&"/mnt/absent".to_owned()));
         assert!(!merged.no_stale_found);
     }
 
@@ -5529,9 +5529,9 @@ mod tests {
             });
             // `remounted` is appended onto `recovered`, `still_missing` onto
             // `still_stale` — the flat surface the tool reports.
-            assert!(out.recovered.contains(&"/mnt/data".to_string()));
-            assert!(out.recovered.contains(&"/mnt/absent".to_string()));
-            assert!(out.still_stale.contains(&"/mnt/stuck".to_string()));
+            assert!(out.recovered.contains(&"/mnt/data".to_owned()));
+            assert!(out.recovered.contains(&"/mnt/absent".to_owned()));
+            assert!(out.still_stale.contains(&"/mnt/stuck".to_owned()));
             assert!(!out.no_stale_found);
         });
     }
@@ -5544,14 +5544,14 @@ mod tests {
     #[test]
     fn repair_perms_output_round_trips_when_every_optional_field_is_empty() {
         let out = StorageShareRepairPermsOutput {
-            path: "/mnt/user/pbs".to_string(),
+            path: "/mnt/user/pbs".to_owned(),
             applied: false,
             current: None,
             candidates: Vec::new(),
             owner_candidates: Vec::new(),
             applied_mode: None,
             applied_owner: None,
-            steps: vec!["no candidate found".to_string()],
+            steps: vec!["no candidate found".to_owned()],
         };
 
         let wire = serde_json::to_string(&out).expect("serialize");

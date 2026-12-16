@@ -31,7 +31,7 @@ impl Record {
     /// Parse one line. Never fails: an unparseable line becomes a `Record`
     /// whose `message` is the whole line and whose level is `None`.
     pub fn parse(raw: &str) -> Record {
-        let raw = raw.trim_end_matches(['\n', '\r']).to_string();
+        let raw = raw.trim_end_matches(['\n', '\r']).to_owned();
         let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&raw) else {
             return Record {
                 message: raw.clone(),
@@ -42,7 +42,7 @@ impl Record {
                 fields: BTreeMap::new(),
             };
         };
-        let take = |k: &str| map.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let take = |k: &str| map.get(k).and_then(|v| v.as_str()).map(str::to_owned);
         let mut fields = BTreeMap::new();
         for (k, v) in &map {
             if matches!(k.as_str(), "timestamp" | "level" | "target" | "message") {
@@ -101,7 +101,7 @@ pub struct Filters {
 impl Default for Filters {
     fn default() -> Self {
         Filters {
-            levels: LEVELS.iter().map(|l| ((*l).to_string(), true)).collect(),
+            levels: LEVELS.iter().map(|l| ((*l).to_owned(), true)).collect(),
             muted_targets: BTreeMap::new(),
             search: String::new(),
             show_unlevelled: true,
@@ -115,7 +115,7 @@ impl Filters {
     }
 
     pub fn toggle_level(&mut self, level: &str) {
-        let e = self.levels.entry(level.to_string()).or_insert(true);
+        let e = self.levels.entry(level.to_owned()).or_insert(true);
         *e = !*e;
     }
 
@@ -124,10 +124,7 @@ impl Filters {
     }
 
     pub fn toggle_target(&mut self, target: &str) {
-        let e = self
-            .muted_targets
-            .entry(target.to_string())
-            .or_insert(false);
+        let e = self.muted_targets.entry(target.to_owned()).or_insert(false);
         *e = !*e;
     }
 
@@ -287,8 +284,8 @@ mod tests {
             ));
         }
         let t = targets_by_volume(&recs);
-        assert_eq!(t[0], ("orca::serve::middleware".to_string(), 3));
-        assert_eq!(t[1], ("orca::mesh".to_string(), 1));
+        assert_eq!(t[0], ("orca::serve::middleware".to_owned(), 3));
+        assert_eq!(t[1], ("orca::mesh".to_owned(), 1));
     }
 
     #[test]

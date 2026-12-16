@@ -80,7 +80,7 @@ pub async fn dispatch_proven(
     }
     local.set_caller(None);
     local.set_verified_caller(caller);
-    local.register_service(crate::mesh::RelayingPeer(relaying_peer.to_string()));
+    local.register_service(crate::mesh::RelayingPeer(relaying_peer.to_owned()));
     if ca_proven {
         local.register_service(crate::mesh::CaProven);
     }

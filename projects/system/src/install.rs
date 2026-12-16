@@ -80,7 +80,7 @@ struct DiscoveredProject {
 fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
     let mut out = vec![DiscoveredProject {
         root: home.to_path_buf(),
-        vault_name: "global".to_string(),
+        vault_name: "global".to_owned(),
         slug: path_to_slug(home),
     }];
 
@@ -98,7 +98,7 @@ fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default()
-            .to_string();
+            .to_owned();
         if name1.is_empty() || name1.starts_with('.') {
             continue;
         }
@@ -120,7 +120,7 @@ fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or_default()
-                    .to_string();
+                    .to_owned();
                 if name2.is_empty() || name2.starts_with('.') {
                     continue;
                 }
@@ -456,7 +456,7 @@ fn step_claude_md(home: &Path, report: &mut InstallReport) {
     // Compose the base directive with any CLAUDE.md fragments contributed by
     // registered providers — each under its own heading. Empty today; the seam
     // lets a plugin extend the global directive without editing this template.
-    let mut contents = GLOBAL_CLAUDE_MD.to_string();
+    let mut contents = GLOBAL_CLAUDE_MD.to_owned();
     let fragments = agents::compose_prompt_fragments();
     for fragment in &fragments {
         contents.push_str(&format!(
@@ -527,13 +527,13 @@ fn step_git_hooks(report: &mut InstallReport) {
         .or_else(|| std::env::current_dir().ok().and_then(|p| find_git_root(&p)));
 
     let Some(root) = repo_root else {
-        report.skip("git hooks: not inside an orca git repo — skipped".to_string());
+        report.skip("git hooks: not inside an orca git repo — skipped".to_owned());
         return;
     };
 
     let hooks_dir = root.join(".githooks");
     if !hooks_dir.exists() {
-        report.skip("git hooks: .githooks not present — skipped".to_string());
+        report.skip("git hooks: .githooks not present — skipped".to_owned());
         return;
     }
 
@@ -549,7 +549,7 @@ fn step_git_hooks(report: &mut InstallReport) {
 
     match output {
         Ok(o) if o.status.success() => {
-            report.ok("git hooks: core.hooksPath = .githooks".to_string());
+            report.ok("git hooks: core.hooksPath = .githooks".to_owned());
         }
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr);
@@ -616,7 +616,7 @@ fn step_global_commit_guard(home: &Path, report: &mut InstallReport) {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         .filter(|s| !s.is_empty());
 
     let (hooks_dir, set_path) = resolve_hooks_dir(home, existing, default_dir);
@@ -762,7 +762,7 @@ fn step_mcp_registration(home: &Path, report: &mut InstallReport) {
 
     // Absent config is normal (Claude Code not installed yet) — start from an
     // empty object so the entry is there when it does appear.
-    let raw = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_owned());
     let mut root: serde_json::Value = match serde_json::from_str(&raw) {
         Ok(v) => v,
         Err(e) => {
@@ -841,7 +841,7 @@ fn step_remove_mcp(home: &Path, report: &mut InstallReport) {
     let path = home.join(".claude.json");
 
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        report.skip("MCP: no Claude client config to clean".to_string());
+        report.skip("MCP: no Claude client config to clean".to_owned());
         return;
     };
     let mut root: serde_json::Value = match serde_json::from_str(&raw) {
@@ -878,30 +878,30 @@ fn step_remove_claude_md(home: &Path, report: &mut InstallReport) {
     // a regular file here, so any plain file present is user-owned).
     if is_symlink(&vault_link) {
         match std::fs::remove_file(&vault_link) {
-            Ok(_) => report.ok("vault CLAUDE.md: removed legacy symlink".to_string()),
+            Ok(_) => report.ok("vault CLAUDE.md: removed legacy symlink".to_owned()),
             Err(e) => report.err(format!("vault CLAUDE.md: remove failed: {e}")),
         }
     } else if vault_link.exists() {
-        report.skip("vault CLAUDE.md: not a symlink — leaving in place".to_string());
+        report.skip("vault CLAUDE.md: not a symlink — leaving in place".to_owned());
     } else {
-        report.skip("vault CLAUDE.md: not present".to_string());
+        report.skip("vault CLAUDE.md: not present".to_owned());
     }
 
     // ~/.claude/CLAUDE.md: orca-managed file (or legacy symlink). Remove
     // only if it matches our directive content or is a symlink we placed.
     match std::fs::symlink_metadata(&dot_path) {
         Ok(meta) if meta.file_type().is_symlink() => match std::fs::remove_file(&dot_path) {
-            Ok(_) => report.ok("~/.claude/CLAUDE.md: removed legacy symlink".to_string()),
+            Ok(_) => report.ok("~/.claude/CLAUDE.md: removed legacy symlink".to_owned()),
             Err(e) => report.err(format!("~/.claude/CLAUDE.md: remove failed: {e}")),
         },
         Ok(_) => match std::fs::read_to_string(&dot_path) {
             Ok(s) if s == GLOBAL_CLAUDE_MD => match std::fs::remove_file(&dot_path) {
-                Ok(_) => report.ok("~/.claude/CLAUDE.md: removed".to_string()),
+                Ok(_) => report.ok("~/.claude/CLAUDE.md: removed".to_owned()),
                 Err(e) => report.err(format!("~/.claude/CLAUDE.md: remove failed: {e}")),
             },
-            _ => report.skip("~/.claude/CLAUDE.md: user-modified — leaving in place".to_string()),
+            _ => report.skip("~/.claude/CLAUDE.md: user-modified — leaving in place".to_owned()),
         },
-        Err(_) => report.skip("~/.claude/CLAUDE.md: not present".to_string()),
+        Err(_) => report.skip("~/.claude/CLAUDE.md: not present".to_owned()),
     }
 }
 
@@ -943,9 +943,9 @@ fn local_hostname() -> String {
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
+        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 fn force_symlink(src: &Path, dest: &Path, report: &mut InstallReport, label: &str) {
@@ -1113,7 +1113,7 @@ mod tests {
     fn resolve_hooks_dir_expands_tilde() {
         let home = Path::new("/home/u");
         let (dir, set) =
-            resolve_hooks_dir(home, Some("~/myhooks".to_string()), PathBuf::from("/def"));
+            resolve_hooks_dir(home, Some("~/myhooks".to_owned()), PathBuf::from("/def"));
         assert_eq!(dir, PathBuf::from("/home/u/myhooks"));
         assert!(!set);
     }
@@ -1123,7 +1123,7 @@ mod tests {
         let home = Path::new("/home/u");
         let (dir, set) = resolve_hooks_dir(
             home,
-            Some("/etc/githooks".to_string()),
+            Some("/etc/githooks".to_owned()),
             PathBuf::from("/def"),
         );
         assert_eq!(dir, PathBuf::from("/etc/githooks"));
@@ -1317,7 +1317,7 @@ mod tests {
         // Only a leading "~/" is expanded; a bare "~" stays literal.
         let (dir, set) = resolve_hooks_dir(
             Path::new("/home/u"),
-            Some("~".to_string()),
+            Some("~".to_owned()),
             PathBuf::from("/def"),
         );
         assert_eq!(dir, PathBuf::from("~"));
@@ -2011,7 +2011,7 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_string()
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
 
         std::fs::create_dir_all(&remote).unwrap();
@@ -2133,7 +2133,7 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_string()
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
 
         std::fs::create_dir_all(&remote).unwrap();

@@ -63,8 +63,8 @@ fn finding_for(p: &Projection) -> Option<Finding> {
         // Info finding on every new host trains operators to ignore the report.
         Trend::Unknown => None,
         Trend::Stable if p.used_fraction >= HIGH_WATER => Some(Finding {
-            id: "fs-high-water".to_string(),
-            provider: PROVIDER_NAME.to_string(),
+            id: "fs-high-water".to_owned(),
+            provider: PROVIDER_NAME.to_owned(),
             severity: Severity::Warn,
             title: format!("Filesystem {pct:.0}% full (not growing)"),
             detail: format!(
@@ -83,8 +83,8 @@ fn finding_for(p: &Projection) -> Option<Finding> {
             // anyone — Info is the honest severity.
             let days = p.days_to_full()?;
             Some(Finding {
-                id: "fs-filling".to_string(),
-                provider: PROVIDER_NAME.to_string(),
+                id: "fs-filling".to_owned(),
+                provider: PROVIDER_NAME.to_owned(),
                 severity: Severity::Info,
                 title: format!("Filesystem filling: ~{days:.0} days of headroom"),
                 detail: format!(
@@ -99,8 +99,8 @@ fn finding_for(p: &Projection) -> Option<Finding> {
         Trend::FillingFast => {
             let days = p.days_to_full()?;
             Some(Finding {
-                id: "fs-filling-fast".to_string(),
-                provider: PROVIDER_NAME.to_string(),
+                id: "fs-filling-fast".to_owned(),
+                provider: PROVIDER_NAME.to_owned(),
                 severity: Severity::Crit,
                 title: format!("Filesystem full in ~{days:.1} days"),
                 detail: format!(
@@ -402,8 +402,8 @@ mod tests {
     async fn repair_is_an_honest_error_not_a_fake_success() {
         let r = CapacityDiagnostics
             .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_string(),
-                repair_id: "fs-filling-fast".to_string(),
+                provider: PROVIDER_NAME.to_owned(),
+                repair_id: "fs-filling-fast".to_owned(),
                 confirm: true,
             })
             .await;

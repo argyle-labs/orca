@@ -81,14 +81,14 @@ pub fn plan(desired: &str, observed: &[GuestTz]) -> Vec<TzAction> {
             // truncated it, and the guest is running on an undefined zone.
             Some(tz) if tz.trim().is_empty() => Some(TzAction::Set {
                 id: g.id.clone(),
-                from: "(empty)".to_string(),
-                to: desired.trim().to_string(),
+                from: "(empty)".to_owned(),
+                to: desired.trim().to_owned(),
             }),
             Some(tz) if same_zone(tz, desired) => None,
             Some(tz) => Some(TzAction::Set {
                 id: g.id.clone(),
-                from: tz.trim().to_string(),
-                to: desired.trim().to_string(),
+                from: tz.trim().to_owned(),
+                to: desired.trim().to_owned(),
             }),
             None => Some(TzAction::Unknown { id: g.id.clone() }),
         })
@@ -110,8 +110,8 @@ mod tests {
 
     fn tz(id: &str, zone: Option<&str>) -> GuestTz {
         GuestTz {
-            id: id.to_string(),
-            timezone: zone.map(str::to_string),
+            id: id.to_owned(),
+            timezone: zone.map(str::to_owned),
         }
     }
 

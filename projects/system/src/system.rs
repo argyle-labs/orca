@@ -469,8 +469,8 @@ async fn system_health(
 /// reported rather than probed.
 fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
     MeshHealthRow {
-        host: host.to_string(),
-        id: id.to_string(),
+        host: host.to_owned(),
+        id: id.to_owned(),
         health: None,
         error: Some(format!(
             "not probed: roster row `{id}` is not a UUID, so it cannot be addressed by id; \
@@ -531,7 +531,7 @@ fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
         .unwrap_or(0);
     let down_secs = now_ms.saturating_sub(down.down_since_ms) / 1000;
     Some(MeshHealthRow {
-        host: host.to_string(),
+        host: host.to_owned(),
         id: id.to_string(),
         health: None,
         error: Some(format!(
@@ -567,7 +567,7 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
         .ok_or_else(|| cached.missing("system.health"));
     match answer {
         Ok(SystemHealthResult::One(h)) => MeshHealthRow {
-            host: host.to_string(),
+            host: host.to_owned(),
             id: id.to_string(),
             health: Some(*h),
             error: None,
@@ -575,13 +575,13 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
         // A mesh-shaped answer from a single-system probe means the peer did not
         // understand the id — reporting it as health would be a guess.
         Ok(SystemHealthResult::Mesh(_)) => MeshHealthRow {
-            host: host.to_string(),
+            host: host.to_owned(),
             id: id.to_string(),
             health: None,
             error: Some("system answered with a mesh-wide report to a single-system probe".into()),
         },
         Err(e) => MeshHealthRow {
-            host: host.to_string(),
+            host: host.to_owned(),
             id: id.to_string(),
             health: None,
             error: Some(format!("{e:#}")),
@@ -601,7 +601,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         .map(|c| c.value)
         .unwrap_or_else(os_hostname);
     let machine_id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id"))
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().to_owned())
         .unwrap_or_default();
     Ok(HealthReport {
         healthy: daemon.running,
@@ -671,17 +671,17 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
     // (Option A — keep the mesh field, repopulate it from the seam). Report the
     // owning provider's name, or "disabled" when no plugin owns root.
     let frontend = contract::web::root_owner()
-        .map(|p| p.name().to_string())
-        .unwrap_or_else(|| "disabled".to_string());
+        .map(|p| p.name().to_owned())
+        .unwrap_or_else(|| "disabled".to_owned());
     // Dev is a STATE (env `ORCA_DEV` / `-dev+` build / `DaemonMode::Dev`),
     // surfaced here as `mode: "dev"` — never as a channel.
     let mode = if crate::update::is_dev() {
-        Some("dev".to_string())
+        Some("dev".to_owned())
     } else {
         utils::state::read().ok().flatten().map(|s| match s.mode {
-            utils::state::DaemonMode::Daemon => "daemon".to_string(),
-            utils::state::DaemonMode::Parked => "parked".to_string(),
-            utils::state::DaemonMode::Dev => "dev".to_string(),
+            utils::state::DaemonMode::Daemon => "daemon".to_owned(),
+            utils::state::DaemonMode::Parked => "parked".to_owned(),
+            utils::state::DaemonMode::Dev => "dev".to_owned(),
         })
     };
     // None ≡ Stable: an absent marker is the stable channel, so always report
@@ -691,7 +691,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
         read_channel_marker()
             .unwrap_or(update_state::Channel::Stable)
             .as_marker()
-            .to_string(),
+            .to_owned(),
     );
     // Pin removed: hosts always track channel-latest. Always None.
     let pinned_to: Option<String> = None;
@@ -714,7 +714,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
         .map(|c| c.value.clone())
         .unwrap_or_else(os_hostname);
     let machine_id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id"))
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().to_owned())
         .unwrap_or_default();
     let daemon = daemon::collect_runtime_status()?;
 
@@ -862,7 +862,7 @@ fn web_route_table() -> Vec<WebRouteStatus> {
                 .unwrap_or_default();
             WebRouteStatus {
                 active_owner: contract::web::active_owner(&path)
-                    .unwrap_or_else(|| p.name().to_string()),
+                    .unwrap_or_else(|| p.name().to_owned()),
                 path,
                 contenders,
             }
@@ -1107,8 +1107,8 @@ mod tests {
                     active_pid: pid,
                     port: 12002,
                     mode: utils::state::DaemonMode::Daemon,
-                    binary: "/usr/local/bin/orca".to_string(),
-                    version: "0.0.0-test".to_string(),
+                    binary: "/usr/local/bin/orca".to_owned(),
+                    version: "0.0.0-test".to_owned(),
                     started_at: utils::time::Timestamp::now(),
                 })
                 .expect("write daemon state");
@@ -1253,7 +1253,7 @@ mod tests {
         let back: WebRouteStatus = serde_json::from_str(&json).unwrap();
         assert_eq!(back.path, "/");
         assert_eq!(back.active_owner, "peacock");
-        assert_eq!(back.contenders, vec!["otherui".to_string()]);
+        assert_eq!(back.contenders, vec!["otherui".to_owned()]);
     }
 
     #[test]
@@ -1297,7 +1297,7 @@ mod tests {
         ];
         let facts = TopologyFacts::from(&r);
         assert_eq!(facts.hostname.as_deref(), Some("willow"));
-        assert_eq!(facts.macs, vec!["aa:bb:cc:00:11:22".to_string()]);
+        assert_eq!(facts.macs, vec!["aa:bb:cc:00:11:22".to_owned()]);
         assert!(facts.claims.is_some_and(|c| c.is_empty()));
     }
 
@@ -1360,6 +1360,6 @@ mod tests {
         assert_eq!(back.routes.len(), 1);
         assert_eq!(back.routes[0].path, "/app");
         assert!(back.selected.is_none());
-        assert_eq!(back.notes, vec!["a note".to_string()]);
+        assert_eq!(back.notes, vec!["a note".to_owned()]);
     }
 }

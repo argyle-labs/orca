@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn orca_work_keeps_it_awake() {
-        let work = vec!["backup".to_string()];
+        let work = vec!["backup".to_owned()];
         assert_eq!(
             decide(&inputs(&work)),
             Decision::Stay("orca is working: backup".into())

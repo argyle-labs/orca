@@ -653,13 +653,13 @@ pub fn match_clusters_instances(
         for n in &entry.nodes {
             if let Some(ip) = n.ip.as_deref() {
                 by_ip
-                    .entry(ip.to_string())
-                    .or_insert_with(|| cname.to_string());
+                    .entry(ip.to_owned())
+                    .or_insert_with(|| cname.to_owned());
             }
             if !n.name.is_empty() {
                 by_host
                     .entry(n.name.to_lowercase())
-                    .or_insert_with(|| cname.to_string());
+                    .or_insert_with(|| cname.to_owned());
             }
         }
     }
@@ -710,13 +710,13 @@ fn match_clusters(
         for n in &entry.nodes {
             if let Some(ip) = n.ip.as_deref() {
                 by_ip
-                    .entry(ip.to_string())
-                    .or_insert_with(|| cname.to_string());
+                    .entry(ip.to_owned())
+                    .or_insert_with(|| cname.to_owned());
             }
             if !n.name.is_empty() {
                 by_host
                     .entry(n.name.to_lowercase())
-                    .or_insert_with(|| cname.to_string());
+                    .or_insert_with(|| cname.to_owned());
             }
         }
     }
@@ -867,13 +867,13 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
     let health = if is_local {
         // local health is filled in by the caller via the local probe; default
         // to "unknown" so a stale local row doesn't misreport.
-        "unknown".to_string()
+        "unknown".to_owned()
     } else if p.asleep {
-        "asleep".to_string()
+        "asleep".to_owned()
     } else if p.status == "active" {
-        "up".to_string()
+        "up".to_owned()
     } else {
-        "down".to_string()
+        "down".to_owned()
     };
     let addresses: Vec<MeshInstanceAddress> = p
         .routes
@@ -958,7 +958,7 @@ fn reachable_addrs(
     if !is_ip && role != "local" && !label.is_empty() {
         return vec![format!("{label}:{port}")];
     }
-    vec![origin.to_string()]
+    vec![origin.to_owned()]
 }
 
 // ── system.join — unified pairing entry point ───────────────────────────────────
@@ -1674,7 +1674,7 @@ fn peer_refs(
         .into_iter()
         .map(|t| contract::PeerRef {
             id: if t.is_local {
-                local_id.to_string()
+                local_id.to_owned()
             } else {
                 t.peer_id
             },
@@ -1708,7 +1708,7 @@ async fn assemble_members() -> anyhow::Result<Vec<MeshMember>> {
 
     let own_key = crate::host_identity::machine_id();
     let mut claimed: std::collections::HashSet<String> = std::collections::HashSet::new();
-    claimed.insert(own_key.to_string());
+    claimed.insert(own_key.to_owned());
     for p in &joined {
         claimed.insert(p.peer_id.clone());
     }
@@ -1901,8 +1901,8 @@ pub async fn collect_mesh_instances() -> anyhow::Result<MeshInstancesOutput> {
         // host's real identity — locality is signalled by `local: true`, not by
         // masking the id (see build_instance).
         let synthetic = MeshPeerDto {
-            peer_id: crate::host_identity::machine_id().to_string(),
-            hostname: crate::host_identity::hostname().to_string(),
+            peer_id: crate::host_identity::machine_id().to_owned(),
+            hostname: crate::host_identity::hostname().to_owned(),
             addr: String::new(),
             port: 12000,
             last_seen_at: 0,
@@ -2820,7 +2820,7 @@ pub fn reconcile_mesh_leaf_identity(
 /// last-resort case, reset). Best-effort: any error is surfaced to the caller,
 /// which logs at warn and proceeds with startup.
 pub fn reset_if_stale_mesh_identity(pki_dir: &std::path::Path) -> Result<bool> {
-    let expected = crate::host_identity::machine_id().to_string();
+    let expected = crate::host_identity::machine_id().to_owned();
     let conn = ::db::open_default()?;
     let outcome = reconcile_mesh_leaf_identity(pki_dir, &expected, &conn)?;
     Ok(!matches!(
@@ -3011,7 +3011,7 @@ pub async fn exec_peer(
     drop(conn);
     crate::mesh::wire_compat::check(peer_id, peer_id, &targets, tool, &args).await?;
     crate::mesh::dialer::try_targets_tracked(Some(peer_id), &targets, |t| {
-        let tool = tool.to_string();
+        let tool = tool.to_owned();
         let args = args.clone();
         async move { exec(&t, &tool, args).await }
     })
@@ -3049,7 +3049,7 @@ pub async fn exec_as_with(
             host,
             MESH_EXEC_METHOD,
             Some(MeshExecParams {
-                tool: tool.to_string(),
+                tool: tool.to_owned(),
                 args,
                 caller_role: None,
                 caller_token: None,
@@ -3082,7 +3082,7 @@ pub async fn exec_as_with(
                 .map(|b| b.nonce.clone())
                 .context("caller token is not bound")?;
             Ok(MeshExecParams {
-                tool: tool.to_string(),
+                tool: tool.to_owned(),
                 args: args.clone(),
                 caller_role: Some(id.role.clone()),
                 ca_proof: attach_ca_proof
@@ -3325,7 +3325,7 @@ const PEER_MESSAGE_MAX: usize = 4096;
 fn peer_error(addr: &str, err: utils::jsonrpc::ErrorObject) -> anyhow::Error {
     let answered = anyhow::Error::new(PeerAnswered {
         peer_id: None,
-        addr: addr.to_string(),
+        addr: addr.to_owned(),
     });
     let message = sanitize_peer_message(&err.message);
     let data = err.data.as_ref();
@@ -3486,7 +3486,7 @@ mod mesh_tests {
         let dir = tempfile::tempdir().unwrap();
         utils::pki::init_mesh_ca(dir.path(), "founder").unwrap();
         let key = rcgen::KeyPair::generate().unwrap();
-        let csr = rcgen::CertificateParams::new(vec![utils::pki::MESH_SERVER_SAN.to_string()])
+        let csr = rcgen::CertificateParams::new(vec![utils::pki::MESH_SERVER_SAN.to_owned()])
             .unwrap()
             .serialize_request(&key)
             .unwrap()
@@ -3520,7 +3520,7 @@ mod mesh_tests {
 
     #[tokio::test]
     async fn tracked_dial_scopes_the_expected_peer() {
-        let targets = vec!["10.0.0.5".to_string()];
+        let targets = vec!["10.0.0.5".to_owned()];
         let seen = dialer::try_targets_tracked(Some("system-x"), &targets, |_| async {
             Ok(DIAL_PEER.try_with(Clone::clone).ok())
         })
@@ -3538,7 +3538,7 @@ mod mesh_tests {
     fn classified(kind: &str, code: &str, message: &str) -> utils::jsonrpc::ErrorObject {
         utils::jsonrpc::ErrorObject {
             code: -32603,
-            message: message.to_string(),
+            message: message.to_owned(),
             data: Some(serde_json::json!({ "kind": kind, "code": code })),
         }
     }
@@ -4464,10 +4464,10 @@ mod added_coverage {
             first_seen_at: 0,
             last_seen_at: 0,
         });
-        assert_eq!(member_sort_key(&j), (0, "z".to_string()));
-        assert_eq!(member_sort_key(&h), (1, "off".to_string()));
+        assert_eq!(member_sort_key(&j), (0, "z".to_owned()));
+        assert_eq!(member_sort_key(&h), (1, "off".to_owned()));
         // Discovered with no peer_id falls back to the pubkey fingerprint.
-        assert_eq!(member_sort_key(&d), (2, "fpd".to_string()));
+        assert_eq!(member_sort_key(&d), (2, "fpd".to_owned()));
     }
 
     // ── classify_snapshot — additional branches ──────────────────────────────
@@ -5324,7 +5324,7 @@ mod handler_dispatch_tests {
             system: None,
             pubkey_fp: None,
         }));
-        assert_eq!(member_sort_key(&j), (0, "peer-j".to_string()));
+        assert_eq!(member_sort_key(&j), (0, "peer-j".to_owned()));
 
         let h = MeshMember::Handshaking(MeshPendingOfferDto {
             offer_id: "off-h".into(),
@@ -5339,7 +5339,7 @@ mod handler_dispatch_tests {
             ttl_secs: 0,
             created_at: 0,
         });
-        assert_eq!(member_sort_key(&h), (1, "off-h".to_string()));
+        assert_eq!(member_sort_key(&h), (1, "off-h".to_owned()));
     }
 
     #[test]
@@ -5355,7 +5355,7 @@ mod handler_dispatch_tests {
             first_seen_at: 0,
             last_seen_at: 0,
         });
-        assert_eq!(member_sort_key(&with_id), (2, "disc-id".to_string()));
+        assert_eq!(member_sort_key(&with_id), (2, "disc-id".to_owned()));
 
         let no_id = MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp-y".into(),
@@ -5369,7 +5369,7 @@ mod handler_dispatch_tests {
             last_seen_at: 0,
         });
         // No peer_id → the pubkey_fp is used as the stable sort discriminator.
-        assert_eq!(member_sort_key(&no_id), (2, "fp-y".to_string()));
+        assert_eq!(member_sort_key(&no_id), (2, "fp-y".to_owned()));
     }
 
     // ── mesh_create: per-action required-argument guards (pre-I/O) ─────────────
@@ -5967,7 +5967,7 @@ mod handler_dispatch_tests {
             let pem =
                 std::fs::read_to_string(utils::pki::mesh_client_cert_path(pki.path())).unwrap();
             let cn = utils::pki::cert_summary(&pem).unwrap().cn;
-            assert_eq!(cn, crate::host_identity::machine_id().to_string());
+            assert_eq!(cn, crate::host_identity::machine_id().to_owned());
         })
         .await;
     }
@@ -6253,7 +6253,7 @@ mod rc14_roster_compat_tests {
         let joined = super::with_trust_wire(vec![joined], legacy).remove(0);
         let discovered = |id: Option<&str>| MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
-            peer_id: id.map(str::to_string),
+            peer_id: id.map(str::to_owned),
             hostname: "freyr".into(),
             addr: "10.0.0.15".into(),
             port: 7777,
@@ -6298,7 +6298,7 @@ mod rc14_roster_compat_tests {
             .collect();
         assert_eq!(
             ids,
-            vec![Some(JOINED.to_string()), Some(DISCOVERED.to_string()), None]
+            vec![Some(JOINED.to_owned()), Some(DISCOVERED.to_owned()), None]
         );
     }
 

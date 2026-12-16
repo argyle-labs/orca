@@ -371,7 +371,7 @@ fn resolve_bases(bases: &[String], home: Option<&Path>) -> (Vec<PathBuf>, Vec<Re
         };
         refused.push(RefusedRoot {
             path: b.clone(),
-            reason: reason.to_string(),
+            reason: reason.to_owned(),
         });
     }
     (ok, refused)
@@ -494,7 +494,7 @@ fn resolve_roots(
                 }
                 Err(reason) => refused.push(RefusedRoot {
                     path: found.display().to_string(),
-                    reason: reason.to_string(),
+                    reason: reason.to_owned(),
                 }),
             }
         }
@@ -1112,7 +1112,7 @@ mod fd_remove {
     }
 
     fn refuse(why: &str) -> (EvictionOutcome, String) {
-        (EvictionOutcome::SkippedUnsafe, why.to_string())
+        (EvictionOutcome::SkippedUnsafe, why.to_owned())
     }
 
     fn io(e: Errno) -> (EvictionOutcome, String) {
@@ -1173,7 +1173,7 @@ mod fd_remove {
                 LockProbe::Held => {
                     return Err((
                         EvictionOutcome::SkippedLocked,
-                        "a cargo/CI lock is held".to_string(),
+                        "a cargo/CI lock is held".to_owned(),
                     ));
                 }
             }
@@ -1400,7 +1400,7 @@ fn remove_unit(
         {
             Err((
                 EvictionOutcome::SkippedUnsafe,
-                "item was used since the scan".to_string(),
+                "item was used since the scan".to_owned(),
                 0,
             ))
         }
@@ -1411,7 +1411,7 @@ fn remove_unit(
         }
         _ => Err((
             EvictionOutcome::SkippedUnsafe,
-            "item identity unknown".to_string(),
+            "item identity unknown".to_owned(),
             0,
         )),
     }
@@ -1722,14 +1722,14 @@ fn layers_for(
     }
     if let Some((dir, cap_gb)) = runner_cache {
         push(
-            LEGACY_RUNNER_CACHE_DIR_KEY.to_string(),
+            LEGACY_RUNNER_CACHE_DIR_KEY.to_owned(),
             Ok(legacy_runner_cache_layer(dir, cap_gb)),
         );
     }
-    let member = Scope::Member(local.to_string()).token();
+    let member = Scope::Member(local.to_owned()).token();
     match (stored.get(&member), legacy) {
         (Some(raw), _) => push(member.clone(), parse_stored(&member, raw, local)),
-        (None, Some(raw)) => push(CONFIG_KEY.to_string(), parse_stored(CONFIG_KEY, raw, local)),
+        (None, Some(raw)) => push(CONFIG_KEY.to_owned(), parse_stored(CONFIG_KEY, raw, local)),
         (None, None) => {}
     }
     (layers, unparseable)
@@ -1772,7 +1772,7 @@ struct Loaded {
 }
 
 fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
-    let local = crate::host_identity::machine_id().to_string();
+    let local = crate::host_identity::machine_id().to_owned();
     let classes = member_classes(files::ops::orca_home().as_deref());
     let (stored, ignored, legacy, runner_dir, runner_cap) =
         db::pool::with_pooled_or_open(|conn| {
@@ -1794,7 +1794,7 @@ fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
     }
     let legacy = legacy.filter(|s| !s.trim().is_empty());
     let runner_dir = runner_dir
-        .map(|d| d.trim().to_string())
+        .map(|d| d.trim().to_owned())
         .filter(|d| !d.is_empty());
     let runner_cap = runner_cap
         .and_then(|c| c.trim().parse().ok())
@@ -2089,7 +2089,7 @@ async fn prune_build_caches(
     let mut out = Vec::new();
     for a in adapters.iter().filter(|a| a.supports_build_cache_prune()) {
         let mut p = BuildCachePrune {
-            runtime: Some(a.kind().as_str().to_string()),
+            runtime: Some(a.kind().as_str().to_owned()),
             keep_bytes,
             items: Vec::new(),
             reclaimed_bytes: 0,
@@ -2113,7 +2113,7 @@ async fn prune_build_caches(
             items: Vec::new(),
             reclaimed_bytes: 0,
             pruned: false,
-            error: Some(NO_BUILD_CACHE_RUNTIME.to_string()),
+            error: Some(NO_BUILD_CACHE_RUNTIME.to_owned()),
         });
     }
     out
@@ -2147,7 +2147,7 @@ async fn prune_dangling_images(
         .filter(|a| a.supports_dangling_image_prune())
     {
         let mut p = DanglingImagePrune {
-            runtime: Some(a.kind().as_str().to_string()),
+            runtime: Some(a.kind().as_str().to_owned()),
             items: Vec::new(),
             reclaimed_bytes: 0,
             pruned: false,
@@ -2169,7 +2169,7 @@ async fn prune_dangling_images(
             items: Vec::new(),
             reclaimed_bytes: 0,
             pruned: false,
-            error: Some(NO_DANGLING_IMAGE_RUNTIME.to_string()),
+            error: Some(NO_DANGLING_IMAGE_RUNTIME.to_owned()),
         });
     }
     out
@@ -2411,7 +2411,7 @@ async fn record(out: &StorageQuotaEnforceOutput) {
     {
         return;
     }
-    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_string());
+    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_owned());
     let severity = if short > 0 {
         Severity::Critical
     } else if failed > 0 || partial > 0 || refused > 0 || cache_failed > 0 || image_failed > 0 {
@@ -2588,7 +2588,7 @@ async fn storage_quota_config_upsert(
     args: StorageQuotaConfigUpsertArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaConfigUpsertOutput> {
-    let local = crate::host_identity::machine_id().to_string();
+    let local = crate::host_identity::machine_id().to_owned();
     let scope = match args.scope.as_deref() {
         Some(s) => Scope::parse(s)?,
         None => Scope::Member(local.clone()),
@@ -2600,7 +2600,7 @@ async fn storage_quota_config_upsert(
     let token = scope.token();
     let updated_by = ctx
         .verified_caller()
-        .map_or(LOCAL_WRITER.to_string(), |c| c.user_id.clone());
+        .map_or(LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
     db::pool::with_pooled_or_open(|conn| {
         db::config_store::set(
             conn,
@@ -2715,7 +2715,7 @@ fn planned_items(out: &StorageQuotaEnforceOutput) -> Vec<String> {
 }
 
 async fn propose(out: &StorageQuotaEnforceOutput, items: &[String]) {
-    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_string());
+    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_owned());
     let reclaimable = out.freed_bytes
         + out
             .build_cache
@@ -2789,7 +2789,7 @@ mod tests {
             avail: 1 << 40,
         };
         super::scan(cfg, home, locks, &mut |_| {
-            Some(("test-volume".to_string(), roomy))
+            Some(("test-volume".to_owned(), roomy))
         })
     }
 
@@ -2978,7 +2978,7 @@ mod tests {
             }],
             units,
             volumes: HashMap::from([(
-                "/v".to_string(),
+                "/v".to_owned(),
                 Volume {
                     total: 10_000,
                     avail,
@@ -3167,7 +3167,7 @@ mod tests {
         let c = QuotaConfig::default();
         let r = report(&c, Vec::new(), Vec::new(), &s);
         assert_eq!(r.classes[0].used_bytes, 100);
-        assert_eq!(r.classes[0].crossing, vec!["/b/r/mnt".to_string()]);
+        assert_eq!(r.classes[0].crossing, vec!["/b/r/mnt".to_owned()]);
     }
 
     #[test]
@@ -3249,7 +3249,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.join("t"), base.join("escape")).unwrap();
         let bases = vec![base.clone()];
         let patterns = vec![
-            "/".to_string(),
+            "/".to_owned(),
             home.display().to_string(),
             base.display().to_string(),
             outside.join("t").display().to_string(),
@@ -3272,9 +3272,9 @@ mod tests {
             bases: vec![
                 home.display().to_string(),
                 base.display().to_string(),
-                "/".to_string(),
-                "/etc".to_string(),
-                "/usr".to_string(),
+                "/".to_owned(),
+                "/etc".to_owned(),
+                "/usr".to_owned(),
             ],
             floor_pct: Some(0),
             budgets: vec![ClassBudget {
@@ -3324,7 +3324,7 @@ mod tests {
     fn fleet_bases_are_checked_structurally_at_write() {
         let home = Path::new("/home/ann");
         let with = |base: &str| QuotaConfig {
-            bases: vec![base.to_string()],
+            bases: vec![base.to_owned()],
             ..QuotaConfig::default()
         };
         for bad in ["relative/dir", "/srv/../etc", "/", "/home", "/etc", "/usr"] {
@@ -3499,8 +3499,8 @@ mod tests {
             ..QuotaConfig::default()
         };
         let layers = vec![
-            ("class:x".to_string(), class),
-            ("member:m".to_string(), member),
+            ("class:x".to_owned(), class),
+            ("member:m".to_owned(), member),
         ];
         assert!(!merge_layers(&layers).unwrap().auto_apply());
     }
@@ -3532,7 +3532,7 @@ mod tests {
     async fn refused_base_is_reported_by_enforce() {
         let (_d, base) = tmp_base();
         let mut c = cfg(&base, PathClass::Tmp, 0, vec![]);
-        c.bases.push("/etc".to_string());
+        c.bases.push("/etc".to_owned());
         let out = enforce_with(c, None, true).await.unwrap();
         assert_eq!(out.refused_bases.len(), 1);
         assert_eq!(out.refused_bases[0].path, "/etc");
@@ -3555,7 +3555,7 @@ mod tests {
             out.refused_roots,
             vec![RefusedRoot {
                 path: root.display().to_string(),
-                reason: "missing the class marker file".to_string(),
+                reason: "missing the class marker file".to_owned(),
             }]
         );
     }
@@ -4456,7 +4456,7 @@ mod tests {
         assert_eq!(names, vec!["fleet", "member:m"]);
         let c = merge_layers(&layers).unwrap();
         assert!(c.enabled());
-        assert_eq!(c.bases, vec!["~/b".to_string()]);
+        assert_eq!(c.bases, vec!["~/b".to_owned()]);
         assert_eq!(c.floor_pct, Some(20));
         assert_eq!(c.floor_max_units, Some(5));
         let mut b: Vec<(PathClass, u64)> = c
@@ -4483,16 +4483,16 @@ mod tests {
             ..QuotaConfig::default()
         };
         let st = stored(&[("fleet", &fleet), ("class:x", &class)]);
-        let classes = vec!["x".to_string()];
+        let classes = vec!["x".to_owned()];
         let c = merge_layers(&layers_for(&st, None, None, "m", &classes).0).unwrap();
-        assert_eq!(c.bases, vec!["~/a".to_string(), "~/b".to_string()]);
+        assert_eq!(c.bases, vec!["~/a".to_owned(), "~/b".to_owned()]);
         let st = stored(&[
             ("fleet", &fleet),
             ("class:x", &class),
             ("member:m", &member),
         ]);
         let c = merge_layers(&layers_for(&st, None, None, "m", &classes).0).unwrap();
-        assert_eq!(c.bases, vec!["~/a".to_string()]);
+        assert_eq!(c.bases, vec!["~/a".to_owned()]);
     }
 
     #[test]
@@ -4501,7 +4501,7 @@ mod tests {
             {"class":"tmp","budgetBytes":1,"roots":["~/x/t"],"member":"m"},
             {"class":"sccache","budgetBytes":1,"roots":["~/x/s"],"member":"other"},
             {"class":"cargo-target","budgetBytes":1,"roots":["~/x/c"]}]}"#;
-        let st = HashMap::from([("fleet".to_string(), raw.to_string())]);
+        let st = HashMap::from([("fleet".to_owned(), raw.to_owned())]);
         let c = merge_layers(&layers_for(&st, None, None, "m", &[]).0).unwrap();
         let classes: Vec<PathClass> = c.budgets.iter().map(|b| b.class).collect();
         assert_eq!(classes, vec![PathClass::Tmp, PathClass::CargoTarget]);
@@ -4520,7 +4520,7 @@ mod tests {
 
     #[test]
     fn ci_runner_class_gets_the_default_until_a_class_row_exists() {
-        let classes = vec![CI_RUNNER_CLASS.to_string()];
+        let classes = vec![CI_RUNNER_CLASS.to_owned()];
         let layers = layers_for(&HashMap::new(), None, None, "m", &classes).0;
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].0, "class:ci-runner (default)");
@@ -4549,7 +4549,7 @@ mod tests {
 
     #[test]
     fn ci_runner_default_auto_applies_unless_the_member_opts_out() {
-        let classes = vec![CI_RUNNER_CLASS.to_string()];
+        let classes = vec![CI_RUNNER_CLASS.to_owned()];
         let layers = layers_for(&HashMap::new(), None, None, "m", &classes).0;
         assert!(merge_layers(&layers).unwrap().auto_apply());
 
@@ -4583,8 +4583,8 @@ mod tests {
             .iter()
             .find(|b| b.class == PathClass::Sccache)
             .unwrap();
-        assert_eq!(sccache.roots, vec!["/srv/ci/sccache".to_string()]);
-        assert!(c.bases.contains(&"/srv/ci".to_string()));
+        assert_eq!(sccache.roots, vec!["/srv/ci/sccache".to_owned()]);
+        assert!(c.bases.contains(&"/srv/ci".to_owned()));
         let slot = runner_home.join(crate::ci_runner::MACOS_SLOT_SUBPATH);
         let cargo: Vec<_> = c
             .budgets
@@ -4654,17 +4654,17 @@ mod tests {
             }],
             ..QuotaConfig::default()
         };
-        let token = Scope::Class(CI_RUNNER_CLASS.to_string()).token();
+        let token = Scope::Class(CI_RUNNER_CLASS.to_owned()).token();
         let st = stored(&[(token.as_str(), &class)]);
-        let classes = [CI_RUNNER_CLASS.to_string()];
+        let classes = [CI_RUNNER_CLASS.to_owned()];
         let layers = layers_for(&st, None, Some(("/srv/runner/actcache", 7)), "m", &classes).0;
         let c = merge_layers(&layers).unwrap();
         assert_eq!(
             c.bases,
             vec![
-                "/srv/slots".to_string(),
-                "/srv/ci".to_string(),
-                "/srv/runner".to_string()
+                "/srv/slots".to_owned(),
+                "/srv/ci".to_owned(),
+                "/srv/runner".to_owned()
             ]
         );
         assert!(c.budgets.iter().any(|b| b.class == PathClass::Sccache));
@@ -4678,7 +4678,7 @@ mod tests {
         let layers = layers_for(&st, None, Some(("/srv/runner/actcache", 7)), "m", &classes).0;
         assert_eq!(
             merge_layers(&layers).unwrap().bases,
-            vec!["/srv/only".to_string()]
+            vec!["/srv/only".to_owned()]
         );
     }
 
@@ -4695,12 +4695,12 @@ mod tests {
         assert_eq!(layers[0].0, LEGACY_RUNNER_CACHE_DIR_KEY);
         let c = merge_layers(&layers).unwrap();
         assert!(c.enabled());
-        assert_eq!(c.bases, vec!["/srv/runner".to_string()]);
+        assert_eq!(c.bases, vec!["/srv/runner".to_owned()]);
         assert_eq!(c.budgets.len(), 1);
         let b = &c.budgets[0];
         assert_eq!(b.class, PathClass::CiCache);
         assert_eq!(b.budget_bytes, 7 * GIB);
-        assert_eq!(b.roots, vec!["/srv/runner/actcache/cache".to_string()]);
+        assert_eq!(b.roots, vec!["/srv/runner/actcache/cache".to_owned()]);
         assert_eq!(b.max_age_secs, None);
         assert!(
             layers_for(&HashMap::new(), None, None, "m", &[])
@@ -4719,8 +4719,8 @@ mod tests {
             build_cache: Vec::new(),
             dangling_images: Vec::new(),
             refused_bases: vec![RefusedRoot {
-                path: "/etc".to_string(),
-                reason: "is or contains a system directory".to_string(),
+                path: "/etc".to_owned(),
+                reason: "is or contains a system directory".to_owned(),
             }],
             refused_roots: Vec::new(),
             expired_leases: Vec::new(),
@@ -4744,9 +4744,9 @@ mod tests {
             ..QuotaConfig::default()
         };
         let mut st = stored(&[("member:m", &member)]);
-        st.insert("fleet".to_string(), "{not json".to_string());
+        st.insert("fleet".to_owned(), "{not json".to_owned());
         let (layers, unparseable) = layers_for(&st, None, None, "m", &[]);
-        assert_eq!(unparseable, vec!["fleet: unparseable".to_string()]);
+        assert_eq!(unparseable, vec!["fleet: unparseable".to_owned()]);
         assert_eq!(layers.len(), 1);
         assert_eq!(merge_layers(&layers).unwrap().floor_pct, Some(30));
     }
@@ -4795,7 +4795,7 @@ mod tests {
             |_| true,
         );
         assert_eq!(best["fleet"], "mine");
-        assert_eq!(ignored, vec!["fleet@b".to_string()]);
+        assert_eq!(ignored, vec!["fleet@b".to_owned()]);
     }
 
     #[test]
@@ -4811,7 +4811,7 @@ mod tests {
         assert!(best.is_empty());
         assert_eq!(
             ignored,
-            vec!["member:a@b".to_string(), "member:b@a".to_string()]
+            vec!["member:a@b".to_owned(), "member:b@a".to_owned()]
         );
     }
 
@@ -4946,7 +4946,7 @@ mod tests {
         assert!(lxc.calls.lock().unwrap().is_empty());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].runtime.as_deref(), Some("docker"));
-        assert_eq!(out[0].items, vec!["c1".to_string()]);
+        assert_eq!(out[0].items, vec!["c1".to_owned()]);
         assert_eq!(out[0].reclaimed_bytes, 42);
         assert!(out[0].pruned);
         assert!(out[0].error.is_none());
@@ -4960,7 +4960,7 @@ mod tests {
         let out = block_on(prune_build_caches(&adapters, 9, true));
         assert_eq!(*docker.calls.lock().unwrap(), vec![(9, true)]);
         assert!(!out[0].pruned);
-        assert_eq!(out[0].items, vec!["c1".to_string()]);
+        assert_eq!(out[0].items, vec!["c1".to_owned()]);
     }
 
     #[test]
@@ -4991,7 +4991,7 @@ mod tests {
         assert!(lxc.image_calls.lock().unwrap().is_empty());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].runtime.as_deref(), Some("docker"));
-        assert_eq!(out[0].items, vec!["sha256:d1".to_string()]);
+        assert_eq!(out[0].items, vec!["sha256:d1".to_owned()]);
         assert_eq!(out[0].reclaimed_bytes, 64);
         assert!(out[0].pruned);
         assert!(out[0].error.is_none());
@@ -5005,7 +5005,7 @@ mod tests {
         let out = block_on(prune_dangling_images(&adapters, true));
         assert_eq!(*docker.image_calls.lock().unwrap(), vec![true]);
         assert!(!out[0].pruned);
-        assert_eq!(out[0].items, vec!["sha256:d1".to_string()]);
+        assert_eq!(out[0].items, vec!["sha256:d1".to_owned()]);
     }
 
     #[test]
@@ -5051,7 +5051,7 @@ mod tests {
             let conn = db::open_default().unwrap();
             identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
                 .unwrap();
-            let local = crate::host_identity::machine_id().to_string();
+            let local = crate::host_identity::machine_id().to_owned();
             db::config_store::set(&conn, &local, &local, CONFIG_NOUN, "class:x", "{}", "u-bob")
                 .unwrap();
             let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(Config {
@@ -5089,7 +5089,7 @@ mod tests {
                 .unwrap();
             assert!(out.warning.is_some_and(|w| w.contains("#1249")));
             let (loaded, ignored) = load_config().unwrap();
-            assert!(loaded.unwrap().layers.contains(&"fleet".to_string()));
+            assert!(loaded.unwrap().layers.contains(&"fleet".to_owned()));
             assert_eq!(ignored, vec![format!("class:x@{local}")]);
         });
     }
@@ -5184,7 +5184,7 @@ mod tests {
             classes: Vec::new(),
             volumes: Vec::new(),
         };
-        let key = "list-generation-test".to_string();
+        let key = "list-generation-test".to_owned();
         let stale = LIST_GENERATION.load(Ordering::SeqCst);
         invalidate_list_cache();
         store_list(stale, key.clone(), &out);

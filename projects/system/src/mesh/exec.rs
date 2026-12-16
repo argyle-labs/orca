@@ -47,8 +47,8 @@ pub async fn accept(code: &str) -> Result<MeshAcceptOutput> {
         .context("offer has no mesh CA cert")?;
     utils::pki::install_joined_mesh_ca(&pki_d, ca_pem)?;
 
-    let peer_cn = crate::host_identity::machine_id().to_string();
-    let display_name = crate::host_identity::display_hostname().to_string();
+    let peer_cn = crate::host_identity::machine_id().to_owned();
+    let display_name = crate::host_identity::display_hostname().to_owned();
     let (csr_client_pem, client_key_pem) =
         utils::pki::build_peer_csr(&peer_cn, utils::pki::PeerRole::Client)?;
     let (csr_server_pem, server_key_pem) =
@@ -214,7 +214,7 @@ async fn notify_targets(
     params: serde_json::Value,
 ) -> Result<serde_json::Value> {
     crate::mesh::dialer::try_targets_tracked(Some(peer_id), targets, |t| {
-        let method = method.to_string();
+        let method = method.to_owned();
         let params = params.clone();
         async move { crate::mesh::cli::call_mesh_method_pub(&t, port, &method, params).await }
     })
@@ -351,7 +351,7 @@ pub async fn offer(
             tracing::info!(addr = %d.addr, replaced, "replaced stale outbound offer(s)");
         }
 
-        let mesh_id = pdb::get_mesh_id(conn)?.unwrap_or_else(|| "default".to_string());
+        let mesh_id = pdb::get_mesh_id(conn)?.unwrap_or_else(|| "default".to_owned());
         let code = mint_pairing_code();
         let code_hash = pdb::hash_code(&code);
         let offer_id = utils::id::new();
@@ -471,7 +471,7 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
     )
     .await
     {
-        Ok(_) => "notified".to_string(),
+        Ok(_) => "notified".to_owned(),
         Err(e) => format!("warn: {e:#}"),
     };
 
@@ -487,7 +487,7 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
     })?;
 
     Ok(MeshLeaveOutput {
-        peer_id: peer_id.to_string(),
+        peer_id: peer_id.to_owned(),
         notify_result,
         rows_removed,
     })
@@ -525,7 +525,7 @@ pub async fn exec_with(
     // behind an exit-node / subnet-route quirk) still connects instead of
     // failing on the single legacy `peer_addr`.
     let (targets, peer_id): (Vec<String>, Option<String>) = if is_local {
-        (vec!["127.0.0.1".to_string()], None)
+        (vec!["127.0.0.1".to_owned()], None)
     } else {
         db::pool::with_pooled_or_open(|conn| {
             let peers = pdb::list_peers(conn)?;
@@ -543,7 +543,7 @@ pub async fn exec_with(
     // Track per-address health against the resolved peer_id so the winning
     // address sorts first next time and a dead one sinks (loopback is untracked).
     let r = crate::mesh::dialer::try_targets_tracked(peer_id.as_deref(), &targets, |addr| {
-        let tool = tool.to_string();
+        let tool = tool.to_owned();
         let args = args.clone();
         let origin = origin.clone();
         let correlation_id = correlation_id.clone();
@@ -554,7 +554,7 @@ pub async fn exec_with(
     })
     .await?;
     Ok(MeshExecDispatch {
-        peer: peer.to_string(),
+        peer: peer.to_owned(),
         tool: r.tool,
         result: r.result,
     })
@@ -570,7 +570,7 @@ pub async fn exec_with(
 pub fn recover(peer_id: &str) -> Result<crate::mesh::MeshRecoverOutput> {
     let cleared = db::pool::with_pooled_or_open(|conn| pdb::unmark_peer_departed(conn, peer_id))?;
     Ok(crate::mesh::MeshRecoverOutput {
-        peer_id: peer_id.to_string(),
+        peer_id: peer_id.to_owned(),
         cleared,
     })
 }
@@ -578,7 +578,7 @@ pub fn recover(peer_id: &str) -> Result<crate::mesh::MeshRecoverOutput> {
 pub fn unpin(peer_id: &str) -> Result<crate::mesh::MeshUnpinOutput> {
     let cleared = db::pool::with_pooled_or_open(|conn| pdb::unpin_peer_identity(conn, peer_id))?;
     Ok(crate::mesh::MeshUnpinOutput {
-        id: peer_id.to_string(),
+        id: peer_id.to_owned(),
         cleared,
     })
 }
@@ -612,7 +612,7 @@ pub async fn forget(peer_id: &str) -> Result<crate::mesh::MeshForgetOutput> {
         )
         .await
         {
-            Ok(_) => "notified".to_string(),
+            Ok(_) => "notified".to_owned(),
             Err(e) => format!("warn: {e:#}"),
         };
         notified.push(crate::mesh::MeshForgetNotice {
@@ -625,7 +625,7 @@ pub async fn forget(peer_id: &str) -> Result<crate::mesh::MeshForgetOutput> {
     crate::mesh::peer_info::remove(peer_id);
 
     Ok(crate::mesh::MeshForgetOutput {
-        peer_id: peer_id.to_string(),
+        peer_id: peer_id.to_owned(),
         rows_removed,
         notified,
     })
@@ -1089,11 +1089,11 @@ pub(crate) fn verify_promotion_grant<'a>(
 async fn local_peer_row() -> MeshPeerDto {
     let frontend = "embedded";
     let mode = utils::state::read().ok().flatten().map(|s| match s.mode {
-        utils::state::DaemonMode::Daemon => "daemon".to_string(),
-        utils::state::DaemonMode::Parked => "parked".to_string(),
-        utils::state::DaemonMode::Dev => "dev".to_string(),
+        utils::state::DaemonMode::Daemon => "daemon".to_owned(),
+        utils::state::DaemonMode::Parked => "parked".to_owned(),
+        utils::state::DaemonMode::Dev => "dev".to_owned(),
     });
-    let channel = read_channel_marker().map(|c| c.as_marker().to_string());
+    let channel = read_channel_marker().map(|c| c.as_marker().to_owned());
     // Pin removed: hosts always track channel-latest. Always None.
     let pinned_to: Option<String> = None;
     // The local row must surface this host's REAL network identity, never
@@ -1122,8 +1122,8 @@ async fn local_peer_row() -> MeshPeerDto {
     MeshPeerDto {
         // The local row carries this host's real machine identity; `local: true`
         // (below) is what marks it as local — never mask the id to "local".
-        peer_id: crate::host_identity::machine_id().to_string(),
-        hostname: crate::host_identity::display_hostname().to_string(),
+        peer_id: crate::host_identity::machine_id().to_owned(),
+        hostname: crate::host_identity::display_hostname().to_owned(),
         addr,
         port: db::ports::mesh_port(),
         last_seen_at: utils::time::now().unix_seconds(),
@@ -1165,7 +1165,7 @@ async fn local_peer_row() -> MeshPeerDto {
 /// DB row matching this id is unambiguously a self-reference (e.g. mDNS
 /// discovered us at our own LAN IP and stub'd us in via `ensure_peer_stub`).
 pub fn local_peer_id() -> String {
-    crate::host_identity::machine_id().to_string()
+    crate::host_identity::machine_id().to_owned()
 }
 
 /// Raw mesh membership from `mesh_peers` with the local flag set — NO on-demand
@@ -1311,7 +1311,7 @@ async fn refresh_liveness_once() -> Result<()> {
                 Err(_) => crate::mesh::peer_info::PeerLiveness {
                     reachable: false,
                     version: None,
-                    probe_error: Some("probe timeout".to_string()),
+                    probe_error: Some("probe timeout".to_owned()),
                 },
             };
             let reachable = live.reachable;
@@ -2027,8 +2027,8 @@ mod tests {
             assert_eq!(
                 out,
                 vec![
-                    (false, "fp-b".to_string(), "host-b".to_string()),
-                    (true, "fp-a".to_string(), "host-a".to_string()),
+                    (false, "fp-b".to_owned(), "host-b".to_owned()),
+                    (true, "fp-a".to_owned(), "host-a".to_owned()),
                 ]
             );
         })

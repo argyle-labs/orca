@@ -32,7 +32,7 @@ pub async fn collect_all() -> anyhow::Result<Vec<TopologyClaim>> {
     let mut scanned_nodes = false;
     if let Ok(nodes) = std::fs::read_dir("/etc/pve/nodes") {
         for node in nodes.flatten() {
-            let Some(node_name) = node.file_name().to_str().map(str::to_string) else {
+            let Some(node_name) = node.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
             let base = node.path();
@@ -90,7 +90,7 @@ fn scan_dir(dir: &str, kind: &str, runs_on: Option<&str>) -> Vec<TopologyClaim> 
             }
         };
         if let Some(mut claim) = parse_conf(id, kind, &content) {
-            claim.runs_on = runs_on.map(str::to_string);
+            claim.runs_on = runs_on.map(str::to_owned);
             out.push(claim);
         }
     }
@@ -126,12 +126,12 @@ fn parse_conf(id: &str, kind: &str, content: &str) -> Option<TopologyClaim> {
         name = format!("{kind}-{id}");
     }
     Some(TopologyClaim {
-        kind: kind.to_string(),
-        id: id.to_string(),
+        kind: kind.to_owned(),
+        id: id.to_owned(),
         name,
         macs,
-        provider: "proxmox".to_string(),
-        provider_instance: "local".to_string(),
+        provider: "proxmox".to_owned(),
+        provider_instance: "local".to_owned(),
         // Set by `scan_dir` from the pmxcfs `nodes/<node>/` path when
         // available; left None on the standalone-symlink fallback.
         runs_on: None,
@@ -155,7 +155,7 @@ fn extract_mac(line: &str) -> Option<String> {
             if start > 0 && lower.as_bytes()[start - 1].is_ascii_hexdigit() {
                 continue;
             }
-            return Some(win.to_string());
+            return Some(win.to_owned());
         }
     }
     None
@@ -268,7 +268,7 @@ mod tests {
     fn extract_mac_from_virtio() {
         assert_eq!(
             extract_mac("net0: virtio=02:00:00:00:00:01,bridge=vmbr0"),
-            Some("02:00:00:00:00:01".to_string())
+            Some("02:00:00:00:00:01".to_owned())
         );
     }
 
@@ -276,7 +276,7 @@ mod tests {
     fn extract_mac_lowercases() {
         assert_eq!(
             extract_mac("net0: virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0"),
-            Some("aa:bb:cc:dd:ee:ff".to_string())
+            Some("aa:bb:cc:dd:ee:ff".to_owned())
         );
     }
 

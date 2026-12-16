@@ -205,7 +205,7 @@ mod tests {
             target: format!("/mnt/{name}"),
             fstype: "fuse".into(),
             options: None,
-            credential: credential.map(str::to_string),
+            credential: credential.map(str::to_owned),
             remount_policy: None,
             routes: Default::default(),
             enabled: true,
@@ -246,9 +246,9 @@ mod tests {
         }
         async fn mount(&self, id: &str, target: &str) -> Result<MountOutcome, StorageError> {
             self.mount_calls.fetch_add(1, Ordering::SeqCst);
-            *self.last_id.lock().unwrap() = Some(id.to_string());
+            *self.last_id.lock().unwrap() = Some(id.to_owned());
             Ok(MountOutcome {
-                target: target.to_string(),
+                target: target.to_owned(),
                 mounted: true,
                 recovered: false,
                 detail: None,
@@ -257,7 +257,7 @@ mod tests {
         async fn unmount(&self, target: &str) -> Result<MountOutcome, StorageError> {
             self.unmount_calls.fetch_add(1, Ordering::SeqCst);
             Ok(MountOutcome {
-                target: target.to_string(),
+                target: target.to_owned(),
                 mounted: false,
                 recovered: false,
                 detail: None,
@@ -265,7 +265,7 @@ mod tests {
         }
         async fn usage(&self, id: &str) -> Result<Usage, StorageError> {
             Ok(Usage {
-                id: id.to_string(),
+                id: id.to_owned(),
                 total_bytes: 0,
                 used_bytes: 0,
                 available_bytes: 0,
@@ -310,7 +310,7 @@ mod tests {
         async fn mount(&self, _id: &str, target: &str) -> Result<MountOutcome, StorageError> {
             self.mount_calls.fetch_add(1, Ordering::SeqCst);
             Ok(MountOutcome {
-                target: target.to_string(),
+                target: target.to_owned(),
                 mounted: true,
                 recovered: false,
                 detail: None,
@@ -332,7 +332,7 @@ mod tests {
 
         let out = reconcile(&[m]).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1, "mount() must be called");
-        assert_eq!(out.mounted, vec!["/mnt/d1".to_string()]);
+        assert_eq!(out.mounted, vec!["/mnt/d1".to_owned()]);
         assert!(out.errors.is_empty(), "errors: {:?}", out.errors);
     }
 
@@ -370,7 +370,7 @@ mod tests {
         let out = reconcile(&[m]).await;
         assert_eq!(mounts.load(Ordering::SeqCst), 0, "disabled must not mount");
         assert_eq!(unmounts.load(Ordering::SeqCst), 1, "disabled must unmount");
-        assert_eq!(out.unmounted, vec!["/mnt/t1".to_string()]);
+        assert_eq!(out.unmounted, vec!["/mnt/t1".to_owned()]);
     }
 
     #[tokio::test]

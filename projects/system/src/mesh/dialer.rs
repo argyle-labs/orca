@@ -111,7 +111,7 @@ fn first_value<'a>(rows: &'a [Channel], kind: &str) -> Option<&'a str> {
 
 fn push_unique(out: &mut Vec<String>, v: &str) {
     if !out.iter().any(|x| x == v) {
-        out.push(v.to_string());
+        out.push(v.to_owned());
     }
 }
 
@@ -172,7 +172,7 @@ where
     for t in targets {
         let attempt = f(t.clone());
         let outcome = match peer_id {
-            Some(pid) => crate::mesh::DIAL_PEER.scope(pid.to_string(), attempt).await,
+            Some(pid) => crate::mesh::DIAL_PEER.scope(pid.to_owned(), attempt).await,
             None => attempt.await,
         };
         match outcome {
@@ -187,7 +187,7 @@ where
                 if let Some(pid) = peer_id {
                     crate::mesh::route_health::record_success(pid, t);
                     if let Some(answered) = e.downcast_mut::<crate::mesh::PeerAnswered>() {
-                        answered.peer_id = Some(pid.to_string());
+                        answered.peer_id = Some(pid.to_owned());
                     }
                 }
                 return Err(e);
@@ -326,7 +326,7 @@ mod tests {
 
     #[tokio::test]
     async fn try_targets_returns_first_success() {
-        let targets = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let targets = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
         let mut tried: Vec<String> = Vec::new();
         let out = try_targets(&targets, |t| {
             tried.push(t.clone());
@@ -347,7 +347,7 @@ mod tests {
 
     #[tokio::test]
     async fn try_targets_returns_last_error_on_all_fail() {
-        let targets = vec!["a".to_string(), "b".to_string()];
+        let targets = vec!["a".to_owned(), "b".to_owned()];
         let err = try_targets(&targets, |t| async move {
             Err::<(), _>(anyhow::anyhow!("fail: {t}"))
         })
@@ -358,7 +358,7 @@ mod tests {
 
     #[tokio::test]
     async fn try_targets_stops_at_an_error_the_peer_answered() {
-        let targets = vec!["a".to_string(), "b".to_string()];
+        let targets = vec!["a".to_owned(), "b".to_owned()];
         let mut tried: Vec<String> = Vec::new();
         let err = try_targets(&targets, |t| {
             tried.push(t);
@@ -380,7 +380,7 @@ mod tests {
 
     #[tokio::test]
     async fn try_targets_stops_at_a_plain_json_rpc_error_and_names_the_peer() {
-        let targets = vec!["a".to_string(), "b".to_string()];
+        let targets = vec!["a".to_owned(), "b".to_owned()];
         let mut tried: Vec<String> = Vec::new();
         let err = try_targets_tracked(Some("peer-under-test"), &targets, |t| {
             tried.push(t.clone());
@@ -403,7 +403,7 @@ mod tests {
 
     #[tokio::test]
     async fn try_targets_retries_a_classified_error_raised_locally() {
-        let targets = vec!["a".to_string(), "b".to_string()];
+        let targets = vec!["a".to_owned(), "b".to_owned()];
         let mut tried: Vec<String> = Vec::new();
         try_targets(&targets, |t| {
             tried.push(t);
@@ -437,7 +437,7 @@ mod tests {
         let peer = uuid::Uuid::now_v7().to_string();
         utils::reachability::mark_asleep(&peer, std::time::Instant::now());
         let dialed = std::sync::atomic::AtomicBool::new(false);
-        let targets = ["10.0.0.5".to_string()];
+        let targets = ["10.0.0.5".to_owned()];
         let dial = try_targets_tracked(Some(&peer), &targets, |_| async {
             dialed.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())

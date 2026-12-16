@@ -61,9 +61,9 @@ pub fn release_api_base() -> String {
     if let Ok(Some(v)) = from_db
         && !v.trim().is_empty()
     {
-        return v.trim().trim_end_matches('/').to_string();
+        return v.trim().trim_end_matches('/').to_owned();
     }
-    APP_REPO_API_URL.to_string()
+    APP_REPO_API_URL.to_owned()
 }
 
 /// The release-source **host** API root — [`release_api_base`] with a trailing
@@ -82,8 +82,8 @@ pub fn release_host_api_base() -> String {
 /// `/repos/<owner>/<repo>` from a repo API base to get the host API root.
 fn host_root_of(base: &str) -> String {
     match base.split_once("/repos/") {
-        Some((host, _)) => host.trim_end_matches('/').to_string(),
-        None => base.to_string(),
+        Some((host, _)) => host.trim_end_matches('/').to_owned(),
+        None => base.to_owned(),
     }
 }
 
@@ -117,11 +117,11 @@ fn localize_asset_url(browser: &str) -> String {
 /// Pure core of [`localize_asset_url`] (globals lifted to args for testing).
 fn localize_against(browser: &str, source_is_github: bool, release_host_api_base: &str) -> String {
     if source_is_github {
-        return browser.to_string();
+        return browser.to_owned();
     }
     match (split_origin(release_host_api_base), split_origin(browser)) {
         (Some((src_origin, _)), Some((_, path))) => format!("{src_origin}{path}"),
-        _ => browser.to_string(),
+        _ => browser.to_owned(),
     }
 }
 
@@ -299,7 +299,7 @@ pub async fn check_for_update(channel: &Channel, token: &str) -> Result<Option<U
         })?;
 
     Ok(Some(UpdateInfo {
-        version: latest.to_string(),
+        version: latest.to_owned(),
         asset_url,
         checksum_url,
     }))
@@ -451,7 +451,7 @@ pub async fn apply_update(info: &UpdateInfo, token: &str) -> Result<()> {
     let expected = cs_str
         .split_whitespace()
         .next()
-        .map(|s| s.to_string())
+        .map(|s| s.to_owned())
         .with_context(|| format!("checksum file empty at {checksum_url}"))?;
 
     println!("[orca] downloading v{}...", info.version);
@@ -908,7 +908,7 @@ pub fn read_pending_restart() -> Option<(String, u64)> {
     let home = files::ops::orca_home()?;
     let raw = std::fs::read_to_string(home.join("pending_restart")).ok()?;
     let mut lines = raw.lines();
-    let target = lines.next()?.trim().to_string();
+    let target = lines.next()?.trim().to_owned();
     let ts: u64 = lines.next()?.trim().parse().ok()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -955,7 +955,7 @@ pub async fn fetch_named_release_asset(
 ) -> Result<(Vec<u8>, String, String)> {
     // Public repo: works unauthenticated; token optional (raises rate limit).
     let v_tag = if v_tag.starts_with('v') {
-        v_tag.to_string()
+        v_tag.to_owned()
     } else {
         format!("v{v_tag}")
     };
@@ -981,7 +981,7 @@ pub async fn fetch_named_release_asset(
         .await
         .with_context(|| format!("fetch release {v_tag}"))?;
     let release: Release = resp.json().context("parse release json")?;
-    let stripped = release.tag_name.trim_start_matches('v').to_string();
+    let stripped = release.tag_name.trim_start_matches('v').to_owned();
     let (asset_name, asset_url) = select_asset(&release.assets, binary, &stripped, target)
         .with_context(|| {
             format!(
@@ -998,7 +998,7 @@ pub async fn fetch_named_release_asset(
     let expected = cs_str
         .split_whitespace()
         .next()
-        .map(|s| s.to_string())
+        .map(|s| s.to_owned())
         .with_context(|| format!("checksum file empty at {checksum_url}"))?;
     let bytes = download_asset(client, &asset_url, token).await?;
     verify_sha256(&bytes, &expected)?;
@@ -1265,7 +1265,7 @@ mod tests {
     fn codesign_args_ad_hoc_when_identity_empty() {
         let args = super::codesign_args(Some(""));
         assert_eq!(args[2], "-");
-        assert!(!args.contains(&"runtime".to_string()));
+        assert!(!args.contains(&"runtime".to_owned()));
     }
 
     #[test]
@@ -1463,8 +1463,8 @@ mod tests {
 
     fn asset(name: &str, url: &str) -> Asset {
         Asset {
-            name: name.to_string(),
-            url: url.to_string(),
+            name: name.to_owned(),
+            url: url.to_owned(),
         }
     }
 
@@ -1504,7 +1504,7 @@ mod tests {
 
     fn release(tag: &str, assets: Vec<Asset>) -> Release {
         Release {
-            tag_name: tag.to_string(),
+            tag_name: tag.to_owned(),
             assets,
         }
     }
@@ -1570,7 +1570,7 @@ mod tests {
         ];
         assert_eq!(
             select_checksum_url(&assets, "orca-0.0.4-x86_64-unknown-linux-gnu.sha256"),
-            Some("cs-url".to_string())
+            Some("cs-url".to_owned())
         );
     }
 
@@ -2434,7 +2434,7 @@ mod tests {
         ];
         assert_eq!(
             select_checksum_url(&assets, "orca-0.0.4-aarch64-apple-darwin.sha256"),
-            Some("right".to_string())
+            Some("right".to_owned())
         );
     }
 

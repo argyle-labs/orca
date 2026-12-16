@@ -105,7 +105,7 @@ impl BackupProvider for HostBackupProvider {
     /// inserted as a grouping class; with no label the layout is `hosts/<hostname>`.
     /// Core assigns NO placement label itself ([[orca-core-generic-plugins-expose-functionality]]).
     fn layout(&self, _instance: &str) -> Vec<String> {
-        let mut segs = vec!["hosts".to_string()];
+        let mut segs = vec!["hosts".to_owned()];
         if let Some(class) = super::target::placement().labels.into_iter().next() {
             segs.push(class);
         }
@@ -364,10 +364,10 @@ mod tests {
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        assert!(names.contains(&"orca.toml".to_string()));
-        assert!(names.contains(&"pki".to_string()));
-        assert!(!names.contains(&"profiles".to_string()));
-        assert!(!names.contains(&"memory".to_string()));
+        assert!(names.contains(&"orca.toml".to_owned()));
+        assert!(names.contains(&"pki".to_owned()));
+        assert!(!names.contains(&"profiles".to_owned()));
+        assert!(!names.contains(&"memory".to_owned()));
     }
 
     #[test]
@@ -418,6 +418,6 @@ mod tests {
         )
         .unwrap();
         // camelCase not enforced here (serde default snake); accept snake in row.
-        assert_eq!(cfg.include, vec!["/a".to_string()]);
+        assert_eq!(cfg.include, vec!["/a".to_owned()]);
     }
 }

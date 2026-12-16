@@ -367,11 +367,11 @@ fn db_size_pass() -> DbSizePass {
                 Event::new(
                     EventClass::Alert,
                     Severity::Warn,
-                    "orca.db WAL not flushing".to_string(),
+                    "orca.db WAL not flushing".to_owned(),
                     "system.maintenance.db_size",
                 )
                 .with_body(
-                    "A WAL checkpoint was blocked by an active reader/writer; the -wal file may grow unbounded. Investigate long-lived transactions.".to_string(),
+                    "A WAL checkpoint was blocked by an active reader/writer; the -wal file may grow unbounded. Investigate long-lived transactions.".to_owned(),
                 ),
             );
         }
@@ -498,7 +498,7 @@ async fn disk_tick() -> anyhow::Result<()> {
 /// that must be emitted this pass (level increased, or recovered to Ok). Never
 /// errors — a probe hiccup must not kill the loop; problems are logged.
 fn disk_pass() -> Vec<DiskAlert> {
-    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_string());
+    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_owned());
     let (warn, crit) = db::pool::with_pooled_or_open(|conn| {
         Ok((
             threshold(conn, "disk.alert.warn_pct", DEFAULT_DISK_WARN_PCT),
@@ -608,7 +608,7 @@ fn parse_df_root(stdout: &str) -> Option<DiskUsage> {
     let avail_kib: u64 = cols[3].parse().ok()?;
     let used_pct: i64 = cols[4].trim_end_matches('%').parse().ok()?;
     Some(DiskUsage {
-        mount: cols[5].to_string(),
+        mount: cols[5].to_owned(),
         used_pct,
         avail_gb: avail_kib / 1024 / 1024,
         total_gb: total_kib / 1024 / 1024,
@@ -855,9 +855,9 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
             .map(|v| is_truthy(&v))
             .unwrap_or(false);
         let prefix = db::settings::get(conn, "ci.runner.wedge.container_prefix")?
-            .map(|s| s.trim().to_string())
+            .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_WEDGE_PREFIX.to_string());
+            .unwrap_or_else(|| DEFAULT_WEDGE_PREFIX.to_owned());
         let max_age_min = threshold(
             conn,
             "ci.runner.wedge.max_age_min",
@@ -883,7 +883,7 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
     })
     .unwrap_or(WedgeConfig {
         enabled: false,
-        prefix: DEFAULT_WEDGE_PREFIX.to_string(),
+        prefix: DEFAULT_WEDGE_PREFIX.to_owned(),
         max_age_secs: DEFAULT_WEDGE_MAX_AGE_MIN * 60,
         stall_ticks: DEFAULT_WEDGE_STALL_TICKS as u32,
         min_cpu_pct: DEFAULT_WEDGE_MIN_CPU_PCT as f64,
@@ -1021,9 +1021,9 @@ async fn observe_wedge_candidates(cfg: &WedgeConfig) -> Vec<WedgeObserved> {
         };
         if matches_runner_prefix(name, &cfg.prefix) {
             candidates.push((
-                id.to_string(),
-                name.to_string(),
-                created.unwrap_or("").to_string(),
+                id.to_owned(),
+                name.to_owned(),
+                created.unwrap_or("").to_owned(),
             ));
         }
     }
@@ -1044,7 +1044,7 @@ async fn observe_wedge_candidates(cfg: &WedgeConfig) -> Vec<WedgeObserved> {
         .lines()
         .filter_map(|l| {
             let mut c = l.split('\t');
-            let token = c.next()?.trim().to_string();
+            let token = c.next()?.trim().to_owned();
             let pct = parse_cpu_pct(c.next()?)?;
             Some((token, pct))
         })
@@ -1136,7 +1136,7 @@ async fn docker_kill(id: &str) -> bool {
 
 /// Emit the wedge evidence event (best-effort fan-out).
 async fn emit_wedge_event(action: &WedgeAction, killed: bool) {
-    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_string());
+    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_owned());
     let verb = if killed { "killed" } else { "flagged" };
     let title = format!("wedged gitea runner container {verb} on {host}");
     let body = format!(

@@ -114,7 +114,7 @@ async fn serve(
                 .get_ref()
                 .1
                 .server_name()
-                .map(str::to_string)
+                .map(str::to_owned)
                 .unwrap_or_default();
 
             // Bootstrap SNI: pre-pair channel, no client cert.

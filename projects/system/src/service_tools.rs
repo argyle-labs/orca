@@ -176,15 +176,15 @@ fn split_host_port(authority: &str) -> anyhow::Result<(String, Option<u16>)> {
             ),
             None => None,
         };
-        return Ok((host.to_string(), port));
+        return Ok((host.to_owned(), port));
     }
     match authority.rsplit_once(':') {
         Some((h, p)) => match p.parse::<u16>() {
-            Ok(port) => Ok((h.to_string(), Some(port))),
+            Ok(port) => Ok((h.to_owned(), Some(port))),
             // Not a port (e.g. a bare, unbracketed thing) — keep whole as host.
-            Err(_) => Ok((authority.to_string(), None)),
+            Err(_) => Ok((authority.to_owned(), None)),
         },
-        None => Ok((authority.to_string(), None)),
+        None => Ok((authority.to_owned(), None)),
     }
 }
 
@@ -279,7 +279,7 @@ fn resolve_member(host: &str, members: &[MemberNames]) -> anyhow::Result<Option<
         let name = deploy_target::normalize_host(name);
         match name.parse::<std::net::IpAddr>() {
             Ok(_) => name,
-            Err(_) => name.split('.').next().unwrap_or_default().to_string(),
+            Err(_) => name.split('.').next().unwrap_or_default().to_owned(),
         }
     };
     let loose = |m: &MemberNames| {
@@ -591,7 +591,7 @@ async fn service_update(
                 let artifact = BackupArtifact {
                     service: args.endpoint.service.clone(),
                     instance: args.endpoint.instance.clone(),
-                    path: from.to_string(),
+                    path: from.to_owned(),
                     ..Default::default()
                 };
                 backend
@@ -787,7 +787,7 @@ async fn service_health(
         }
         return Ok(ServiceHealthOutput {
             services: vec![ServiceHealthRow {
-                provider: name.to_string(),
+                provider: name.to_owned(),
                 instance: (!args.instance.is_empty()).then(|| args.instance.clone()),
                 health,
                 detail,
@@ -813,7 +813,7 @@ async fn service_health(
     let mut services: Vec<ServiceHealthRow> = Vec::new();
 
     for backend in service::backends() {
-        let provider = backend.provider().to_string();
+        let provider = backend.provider().to_owned();
         let registered = match crate::service_instance::instances_of(&provider) {
             Ok(rows) => rows,
             Err(e) => {
@@ -835,7 +835,7 @@ async fn service_health(
         }
         for row in registered {
             let instance = crate::service_instance::split_key(&row.name)
-                .map(|(_, i)| i.to_string())
+                .map(|(_, i)| i.to_owned())
                 .unwrap_or_else(|| row.name.clone());
             let backend = std::sync::Arc::clone(&backend);
             let provider = provider.clone();
@@ -899,7 +899,7 @@ mod tests {
             self.caps.clone()
         }
         fn endpoint(&self) -> String {
-            self.endpoint.to_string()
+            self.endpoint.to_owned()
         }
     }
 
@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn unknown_or_malformed_target_id_is_rejected() {
-        let unknown = "0b6f2c1e-3d4a-4f5b-8c9d-0e1f2a3b4c5d".to_string();
+        let unknown = "0b6f2c1e-3d4a-4f5b-8c9d-0e1f2a3b4c5d".to_owned();
         assert!(
             select_deploy_target(
                 two_docker_targets(),
@@ -1314,7 +1314,7 @@ mod tests {
         });
         tokio::runtime::Runtime::new().unwrap().block_on(probe(
             backend,
-            "main".to_string(),
+            "main".to_owned(),
             Routes::new(),
             std::time::Duration::from_millis(200),
         ))
@@ -1556,7 +1556,7 @@ mod tests {
             _runtime: Option<plugin_toolkit::deploy_target::Runtime>,
             _method: Option<&'a str>,
         ) -> service::BoxFuture<'a, Result<BackupArtifact, service::ServiceError>> {
-            let instance = instance.to_string();
+            let instance = instance.to_owned();
             let provider = self.name.clone();
             Box::pin(async move {
                 Ok(BackupArtifact {
@@ -1583,7 +1583,7 @@ mod tests {
             config: &'a str,
         ) -> service::BoxFuture<'a, Result<(), service::ServiceError>> {
             let slot = self.got_config.clone();
-            let config = config.to_string();
+            let config = config.to_owned();
             Box::pin(async move {
                 *slot.lock().unwrap() = Some(config);
                 Ok(())
@@ -1618,18 +1618,18 @@ mod tests {
     fn register_lifecycle(name: &str) -> Registered {
         let config = std::sync::Arc::new(std::sync::Mutex::new(None));
         service::register_backend(std::sync::Arc::new(LifecycleBackend {
-            name: name.to_string(),
+            name: name.to_owned(),
             got_config: config.clone(),
         }));
         Registered {
-            name: name.to_string(),
+            name: name.to_owned(),
             config,
         }
     }
 
     fn args_for(service: &str) -> EndpointArgs {
         let mut a = sample_args();
-        a.service = service.to_string();
+        a.service = service.to_owned();
         a
     }
 

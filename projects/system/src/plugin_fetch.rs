@@ -210,7 +210,7 @@ fn asset_name(name: &str, version: &str, triple: &str) -> String {
 /// `v` (`0.1.1` → `v0.1.1`, `v0.1.1` → `v0.1.1`).
 fn version_to_tag(v: &str) -> String {
     if v.starts_with('v') {
-        v.to_string()
+        v.to_owned()
     } else {
         format!("v{v}")
     }
@@ -224,7 +224,7 @@ fn checksum_token(contents: &[u8]) -> String {
         .split_whitespace()
         .next()
         .unwrap_or_default()
-        .to_string()
+        .to_owned()
 }
 
 /// Split an absolute URL into `(origin, path_and_rest)` at the first `/` after
@@ -255,11 +255,11 @@ fn localize_asset_url(browser: &str) -> String {
 /// Pure core of [`localize_asset_url`] (globals lifted to args for testing).
 fn localize_against(browser: &str, source_is_github: bool, release_host_api_base: &str) -> String {
     if source_is_github {
-        return browser.to_string();
+        return browser.to_owned();
     }
     match (split_origin(release_host_api_base), split_origin(browser)) {
         (Some((src_origin, _)), Some((_, path))) => format!("{src_origin}{path}"),
-        _ => browser.to_string(),
+        _ => browser.to_owned(),
     }
 }
 
@@ -269,7 +269,7 @@ fn localize_against(browser: &str, source_is_github: bool, release_host_api_base
 async fn download_public(client: &utils::http::Client, url: &str) -> Result<Vec<u8>> {
     const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
     let resp = client
-        .get(url.to_string())
+        .get(url.to_owned())
         .header("Accept", "application/octet-stream")
         .header(
             "User-Agent",
@@ -301,7 +301,7 @@ pub async fn resolve_version(
     let client = utils::http::shared();
     let release =
         resolve_release(name, repo_url, version, allow_prerelease, client, &token).await?;
-    Ok(release.tag_name.trim_start_matches('v').to_string())
+    Ok(release.tag_name.trim_start_matches('v').to_owned())
 }
 
 /// Resolve the release JSON: explicit tag, or newest (stable-only unless
@@ -453,7 +453,7 @@ pub async fn fetch_for_target(
     let client = utils::http::shared();
     let release =
         resolve_release(name, repo_url, version, allow_prerelease, client, &token).await?;
-    let resolved = release.tag_name.trim_start_matches('v').to_string();
+    let resolved = release.tag_name.trim_start_matches('v').to_owned();
 
     // Resolve the asset via orca core's single-source-of-truth candidate order
     // (see `release_targets`): on linux, prefer the musl-static asset (runs on
@@ -662,7 +662,7 @@ async fn fetch_file_from(
     let content = String::from_utf8(bytes).with_context(|| format!("{path} is not valid UTF-8"))?;
     Ok(FetchedFile {
         content,
-        ref_requested: ref_.map(str::to_string),
+        ref_requested: ref_.map(str::to_owned),
         blob_sha: (!file.sha.is_empty()).then_some(file.sha),
     })
 }
@@ -673,7 +673,7 @@ mod tests {
 
     fn release(tag: &str, prerelease: bool, draft: bool) -> Release {
         Release {
-            tag_name: tag.to_string(),
+            tag_name: tag.to_owned(),
             prerelease,
             draft,
             assets: Vec::new(),
@@ -906,7 +906,7 @@ mod tests {
         // Reproduces the `assets.iter().find(name == want)` selection in `fetch`.
         let want = asset_name("proxmox", "0.1.1", "x86_64-unknown-linux-gnu");
         let names = [
-            "proxmox-v0.1.1-aarch64-unknown-linux-gnu".to_string(),
+            "proxmox-v0.1.1-aarch64-unknown-linux-gnu".to_owned(),
             want.clone(),
             format!("{want}.sha256"),
         ];
@@ -1224,7 +1224,7 @@ mod tests {
             .await
             .expect("mocked contents response should decode");
             assert_eq!(got.content, "compose: ok");
-            assert_eq!(got.blob_sha, Some("deadbeef".to_string()));
+            assert_eq!(got.blob_sha, Some("deadbeef".to_owned()));
             assert_eq!(got.ref_requested, None);
         }
 
@@ -1254,8 +1254,8 @@ mod tests {
             .await
             .expect("mocked Gitea-shaped contents response should decode");
             assert_eq!(got.content, "compose: ok");
-            assert_eq!(got.blob_sha, Some("cafef00d".to_string()));
-            assert_eq!(got.ref_requested, Some("v1.2.3".to_string()));
+            assert_eq!(got.blob_sha, Some("cafef00d".to_owned()));
+            assert_eq!(got.ref_requested, Some("v1.2.3".to_owned()));
         }
 
         #[tokio::test]

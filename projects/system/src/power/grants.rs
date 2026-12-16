@@ -237,9 +237,9 @@ mod tests {
     #[test]
     fn a_workstation_is_declared_by_root_and_has_a_graphical_seat() {
         let graphical = "IS_SEAT0=1\nCAN_GRAPHICAL=1\n";
-        let declared = vec!["ci-runner".to_string(), "workstation".to_string()];
+        let declared = vec!["ci-runner".to_owned(), "workstation".to_owned()];
         assert!(qualifies(&declared, graphical));
-        assert!(!qualifies(&["ci-runner".to_string()], graphical));
+        assert!(!qualifies(&["ci-runner".to_owned()], graphical));
         assert!(!qualifies(&[], graphical));
         assert!(!qualifies(&declared, "IS_SEAT0=1\nCAN_GRAPHICAL=0\n"));
         assert!(!qualifies(&declared, ""));

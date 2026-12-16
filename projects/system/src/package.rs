@@ -104,7 +104,7 @@ fn default_out_dir() -> PathBuf {
     PathBuf::from(".")
 }
 fn default_maintainer() -> String {
-    "Orca <noreply@orca.local>".to_string()
+    "Orca <noreply@orca.local>".to_owned()
 }
 
 #[derive::snake_aliases]
@@ -132,7 +132,7 @@ async fn system_build(args: PackageBuildArgs, _ctx: &ToolCtx) -> Result<PackageB
     let format = args.format.map(Ok).unwrap_or_else(detect_format)?;
     let arch = args
         .arch
-        .unwrap_or_else(|| std::env::consts::ARCH.to_string());
+        .unwrap_or_else(|| std::env::consts::ARCH.to_owned());
     std::fs::create_dir_all(&args.out_dir)?;
 
     match &format {
@@ -179,7 +179,7 @@ async fn system_build(args: PackageBuildArgs, _ctx: &ToolCtx) -> Result<PackageB
 
     Ok(PackageBuildOutput {
         format,
-        version: utils::build_info::version().to_string(),
+        version: utils::build_info::version().to_owned(),
         arch,
         out_dir: args.out_dir,
     })
@@ -235,7 +235,7 @@ pub fn package_version(format: &PackageFormat, version: &str) -> String {
     };
     match format {
         PackageFormat::Deb => {
-            let mut v = base.to_string();
+            let mut v = base.to_owned();
             if let Some(pre) = pre {
                 v.push_str(&format!("~{pre}"));
             }
@@ -247,7 +247,7 @@ pub fn package_version(format: &PackageFormat, version: &str) -> String {
         PackageFormat::Rpm => {
             let mut release = match pre {
                 Some(pre) => format!("0.{}", pre.replace('-', ".")),
-                None => "1".to_string(),
+                None => "1".to_owned(),
             };
             if let Some(sha) = sha {
                 release.push_str(&format!(".g{sha}"));
@@ -260,10 +260,10 @@ pub fn package_version(format: &PackageFormat, version: &str) -> String {
                     pre.chars().partition(|c| c.is_ascii_alphabetic());
                 format!("{base}_{tag}{num}", num = num.trim_matches('.'))
             }
-            None => base.to_string(),
+            None => base.to_owned(),
         },
         PackageFormat::Pkgbuild => {
-            let mut v = base.to_string();
+            let mut v = base.to_owned();
             if let Some(pre) = pre {
                 v.push_str(&pre.replace(['-', '.'], ""));
             }
@@ -272,7 +272,7 @@ pub fn package_version(format: &PackageFormat, version: &str) -> String {
             }
             v
         }
-        PackageFormat::Pkg | PackageFormat::Homebrew | PackageFormat::Plg => version.to_string(),
+        PackageFormat::Pkg | PackageFormat::Homebrew | PackageFormat::Plg => version.to_owned(),
     }
 }
 
@@ -803,10 +803,10 @@ fn build_plg(
     out_dir: &Path,
 ) -> Result<()> {
     let triple = linux_triple(arch);
-    let plg_url = plg_url.map(str::to_string).unwrap_or_else(|| {
+    let plg_url = plg_url.map(str::to_owned).unwrap_or_else(|| {
         format!("https://github.com/argyle-labs/orca/releases/download/v{version}/orca.plg")
     });
-    let binary_url = plg_binary_url.map(str::to_string).unwrap_or_else(|| {
+    let binary_url = plg_binary_url.map(str::to_owned).unwrap_or_else(|| {
         // Point at the LEGACY unversioned asset name (`orca-<triple>`) — the
         // only raw-binary name release-lib.sh actually uploads (stage_target_asset
         // publishes `orca-<triple>`, NOT `orca-<version>-<triple>`). The versioned
@@ -1765,7 +1765,7 @@ mod tests {
             format: Some(format),
             out_dir: dir.to_path_buf(),
             binary: Some(bin.to_path_buf()),
-            arch: Some("x86_64".to_string()),
+            arch: Some("x86_64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
@@ -1922,8 +1922,8 @@ mod tests {
     fn package_build_output_serializes_all_fields() {
         let out = PackageBuildOutput {
             format: PackageFormat::Deb,
-            version: "9.9.9".to_string(),
-            arch: "x86_64".to_string(),
+            version: "9.9.9".to_owned(),
+            arch: "x86_64".to_owned(),
             out_dir: PathBuf::from("/tmp/out"),
         };
         let s = serde_json::to_string(&out).unwrap();
@@ -2438,7 +2438,7 @@ mod tests {
             format: Some(PackageFormat::Homebrew),
             out_dir: out.clone(),
             binary: Some(bin),
-            arch: Some("x86_64".to_string()),
+            arch: Some("x86_64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
@@ -2483,7 +2483,7 @@ mod tests {
             format: Some(PackageFormat::Homebrew),
             out_dir: dir.path().to_path_buf(),
             binary: Some(dir.path().join("does-not-exist")),
-            arch: Some("x86_64".to_string()),
+            arch: Some("x86_64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
@@ -2503,7 +2503,7 @@ mod tests {
             format: Some(PackageFormat::Plg),
             out_dir: out.clone(),
             binary: Some(bin),
-            arch: Some("aarch64".to_string()),
+            arch: Some("aarch64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
@@ -2531,7 +2531,7 @@ mod tests {
             format: Some(PackageFormat::Deb),
             out_dir: out.clone(),
             binary: Some(bin),
-            arch: Some("x86_64".to_string()),
+            arch: Some("x86_64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
@@ -2568,7 +2568,7 @@ mod tests {
             format: Some(PackageFormat::Rpm),
             out_dir: out.clone(),
             binary: Some(bin),
-            arch: Some("x86_64".to_string()),
+            arch: Some("x86_64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
@@ -2592,7 +2592,7 @@ mod tests {
             format: Some(PackageFormat::Apk),
             out_dir: out.clone(),
             binary: Some(bin),
-            arch: Some("aarch64".to_string()),
+            arch: Some("aarch64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
@@ -2615,7 +2615,7 @@ mod tests {
             format: Some(PackageFormat::Pkg),
             out_dir: out.clone(),
             binary: Some(bin),
-            arch: Some("x86_64".to_string()),
+            arch: Some("x86_64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
@@ -2835,7 +2835,7 @@ mod tests {
             format: Some(PackageFormat::Homebrew),
             out_dir: out.clone(),
             binary: None,
-            arch: Some("x86_64".to_string()),
+            arch: Some("x86_64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
@@ -2866,7 +2866,7 @@ mod tests {
             format: None,
             out_dir: out.clone(),
             binary: Some(bin),
-            arch: Some("x86_64".to_string()),
+            arch: Some("x86_64".to_owned()),
             maintainer: default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,

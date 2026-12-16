@@ -111,7 +111,7 @@ fn known_systems() -> Vec<KnownSystem> {
 fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
     let mut known = Vec::new();
     if let Some(id) = crate::host_identity::try_machine_id() {
-        let mut labels = vec![(HOSTNAME, crate::host_identity::hostname().to_string())];
+        let mut labels = vec![(HOSTNAME, crate::host_identity::hostname().to_owned())];
         if let Some(c) = conn
             && let Ok(rows) = db::host_addressing::list_host_addressing(c)
         {
@@ -122,7 +122,7 @@ fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
             );
         }
         known.push(KnownSystem {
-            id: id.to_string(),
+            id: id.to_owned(),
             labels,
             last_seen_at: None,
         });
@@ -244,7 +244,7 @@ impl std::str::FromStr for SystemId {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         s.parse::<Id>().map(Self).map_err(|_| InvalidSystemId {
-            input: s.to_string(),
+            input: s.to_owned(),
         })
     }
 }

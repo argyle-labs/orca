@@ -89,13 +89,13 @@ impl From<store::Notification> for NotificationView {
             key: n.key,
             source: n.source,
             source_ref: n.source_ref,
-            severity: n.severity.as_str().to_string(),
+            severity: n.severity.as_str().to_owned(),
             actionable: n.actionable,
             fix: n.fix.map(Into::into),
             title: n.title,
             body: n.body,
-            audience: n.audience.as_str().to_string(),
-            state: n.state.as_str().to_string(),
+            audience: n.audience.as_str().to_owned(),
+            state: n.state.as_str().to_owned(),
             user_id: n.user_id,
             created_at: n.created_at,
             updated_at: n.updated_at,
@@ -1005,7 +1005,7 @@ mod tests {
         notifications::register_from_def(
             "test-sink".into(),
             Arc::new(|_op: &str, _args: String, _call| {
-                Ok("{\"backend\":\"test-sink\",\"id\":\"m1\"}".to_string())
+                Ok("{\"backend\":\"test-sink\",\"id\":\"m1\"}".to_owned())
             }),
         )
         .expect("register backend");

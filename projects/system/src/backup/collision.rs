@@ -170,12 +170,12 @@ mod tests {
 
     fn dest(owner: &str, kind: &str, inst: &str, backing: &str, subpath: &str) -> OwnedDestination {
         OwnedDestination {
-            owner: owner.to_string(),
+            owner: owner.to_owned(),
             dest: Destination {
-                kind: kind.to_string(),
-                instance: inst.to_string(),
-                backing_key: backing.to_string(),
-                subpath: subpath.to_string(),
+                kind: kind.to_owned(),
+                instance: inst.to_owned(),
+                backing_key: backing.to_owned(),
+                subpath: subpath.to_owned(),
                 target: format!("{kind}/default"),
                 shared: false,
             },

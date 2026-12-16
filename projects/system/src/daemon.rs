@@ -208,7 +208,7 @@ fn resolve_binary() -> Result<String> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(s) = exe.to_str()
     {
-        return Ok(s.to_string());
+        return Ok(s.to_owned());
     }
     if let Some(s) = utils::state::read()?
         && !s.binary.is_empty()
@@ -1435,8 +1435,8 @@ mod tests {
             active_pid: pid,
             port: 12002,
             mode,
-            binary: "/usr/local/bin/orca".to_string(),
-            version: "0.0.0-test".to_string(),
+            binary: "/usr/local/bin/orca".to_owned(),
+            version: "0.0.0-test".to_owned(),
             started_at: utils::time::Timestamp::now(),
         })
         .expect("write daemon state");

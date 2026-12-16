@@ -36,9 +36,9 @@ use testprov::EndpointRow;
 
 fn mk(name: &str, url: &str, token: &str, insecure: bool) -> EndpointRow {
     EndpointRow {
-        name: name.to_string(),
-        base_url: url.to_string(),
-        token_id: token.to_string(),
+        name: name.to_owned(),
+        base_url: url.to_owned(),
+        token_id: token.to_owned(),
         insecure,
         routes: Default::default(),
         enabled: true,
@@ -60,8 +60,8 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
 
         // A DIFFERENT provider with the SAME name coexists as a distinct row.
         otherprov::endpoint_db::insert(&otherprov::EndpointRow {
-            name: "frigg".to_string(),
-            base_url: "https://elsewhere".to_string(),
+            name: "frigg".to_owned(),
+            base_url: "https://elsewhere".to_owned(),
             routes: Default::default(),
             enabled: true,
         })
@@ -164,11 +164,11 @@ mod secretprov {
 
         fn create_args(name: &str, password: Option<&str>) -> SecretprovCreateArgs {
             SecretprovCreateArgs {
-                name: name.to_string(),
-                url: "http://10.0.0.5:8080".to_string(),
-                username: "admin".to_string(),
+                name: name.to_owned(),
+                url: "http://10.0.0.5:8080".to_owned(),
+                username: "admin".to_owned(),
                 port: Some(8080),
-                password: password.map(str::to_string),
+                password: password.map(str::to_owned),
                 routes: Vec::new(),
             }
         }
@@ -217,14 +217,14 @@ mod secretprov {
                 let upd = rt
                     .block_on(secretprov_update(
                         SecretprovUpdateArgs {
-                            name: "qb1".to_string(),
-                            password: Some("s3cret-two".to_string()),
+                            name: "qb1".to_owned(),
+                            password: Some("s3cret-two".to_owned()),
                             ..Default::default()
                         },
                         &ctx,
                     ))
                     .expect("update");
-                assert_eq!(upd.applied, vec!["password".to_string()]);
+                assert_eq!(upd.applied, vec!["password".to_owned()]);
                 assert!(
                     !serde_json::to_string(&upd)
                         .expect("json")
@@ -247,7 +247,7 @@ mod secretprov {
 
                 rt.block_on(secretprov_delete(
                     SecretprovDeleteArgs {
-                        name: "qb1".to_string(),
+                        name: "qb1".to_owned(),
                     },
                     &ctx,
                 ))
@@ -264,7 +264,7 @@ mod secretprov {
                 assert!(endpoint_db::list().expect("list").is_empty());
 
                 let legacy = EndpointRow {
-                    name: "a.b".to_string(),
+                    name: "a.b".to_owned(),
                     url: String::new(),
                     username: String::new(),
                     port: None,
@@ -276,8 +276,8 @@ mod secretprov {
                 assert!(
                     rt.block_on(secretprov_update(
                         SecretprovUpdateArgs {
-                            name: "a.b".to_string(),
-                            password: Some("x".to_string()),
+                            name: "a.b".to_owned(),
+                            password: Some("x".to_owned()),
                             ..Default::default()
                         },
                         &ctx,
