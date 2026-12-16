@@ -644,7 +644,7 @@ fn summary_fetch(
     }
 }
 
-pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
+pub(crate) async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
     let cached = LOCAL_SUMMARY.refresh("", summary_fetch(ctx)).await;
     if cached.value.is_some() {
         Ok(())

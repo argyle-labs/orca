@@ -1975,7 +1975,7 @@ mod tests {
                 vec![],
             )],
         ));
-        run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(a.started_ids(), vec!["id-c1"]);
         assert!(crate::LOCAL_LISTING.peek("start-test").is_none());
     }

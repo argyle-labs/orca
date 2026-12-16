@@ -913,8 +913,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_container_change_forgets_only_container_listings() {
         static LISTING: LazyLock<Swr<u32>> =
-            LazyLock::new(|| Swr::new(Duration::from_secs(60)).listing_containers());
-        static OTHER: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(60)));
+            LazyLock::new(|| Swr::new(Duration::from_mins(1)).listing_containers());
+        static OTHER: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
         LISTING.refresh("k", || async { Ok(1) }).await;
         OTHER.refresh("k", || async { Ok(1) }).await;
         forget_container_listings();
@@ -925,8 +925,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_container_change_expires_a_fleet_listing_but_keeps_its_rows() {
         static FLEET: LazyLock<Swr<u32>> =
-            LazyLock::new(|| Swr::per_system(Duration::from_secs(60)).listing_containers());
-        tokio::time::advance(Duration::from_secs(120)).await;
+            LazyLock::new(|| Swr::per_system(Duration::from_mins(1)).listing_containers());
+        tokio::time::advance(Duration::from_mins(2)).await;
         FLEET.refresh("node-1", || async { Ok(1) }).await;
         forget_container_listings();
         let expired = FLEET.peek("node-1").unwrap();
