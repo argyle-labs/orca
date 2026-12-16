@@ -256,9 +256,9 @@ mod tests {
         })
     }
 
-    fn mint_and_willow() -> Arc<Roster> {
+    fn node_and_nas() -> Arc<Roster> {
         Arc::new(Roster {
-            peers: vec![peer("", "mint", true), peer("id-w", "willow", false)],
+            peers: vec![peer("", "node-1", true), peer("id-w", "nas-1", false)],
             dialed: Mutex::new(Vec::new()),
             fail: None,
         })
@@ -273,12 +273,12 @@ mod tests {
     #[tokio::test]
     async fn the_local_system_is_never_listed_as_remote() {
         let r = Arc::new(Roster {
-            peers: vec![peer("id-m", "mint", true), peer("id-w", "willow", false)],
+            peers: vec![peer("id-m", "node-1", true), peer("id-w", "nas-1", false)],
             dialed: Mutex::new(Vec::new()),
             fail: None,
         });
         let got = remote_systems(&ctx_with(r), &mut Vec::new()).await;
-        assert_eq!(got, vec![("id-w".to_string(), "willow".to_string())]);
+        assert_eq!(got, vec![("id-w".to_string(), "nas-1".to_string())]);
     }
 
     #[tokio::test]
@@ -294,7 +294,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_local_system_is_never_dialed() {
-        let r = mint_and_willow();
+        let r = node_and_nas();
         let ctx = ctx_with(Arc::clone(&r));
         let out = gather(&ctx, vec!["local"], |id, ctx| async move {
             let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
@@ -313,9 +313,9 @@ mod tests {
     async fn one_unreachable_system_does_not_hide_the_others() {
         let r = Arc::new(Roster {
             peers: vec![
-                peer("", "mint", true),
-                peer("id-w", "willow", false),
-                peer("id-f", "freyr", false),
+                peer("", "node-1", true),
+                peer("id-w", "nas-1", false),
+                peer("id-f", "node-2", false),
             ],
             dialed: Mutex::new(Vec::new()),
             fail: Some("id-f".into()),
@@ -331,7 +331,7 @@ mod tests {
         assert!(out.rows.contains(&"row-from-id-w".to_string()));
         assert_eq!(out.system_errors.len(), 1);
         assert!(
-            out.system_errors[0].starts_with("freyr:"),
+            out.system_errors[0].starts_with("node-2:"),
             "the error must name the system: {:?}",
             out.system_errors
         );
@@ -403,7 +403,7 @@ mod tests {
         static CACHE: std::sync::LazyLock<crate::swr::Swr<Vec<&'static str>>> =
             std::sync::LazyLock::new(|| crate::swr::Swr::per_system(std::time::Duration::ZERO));
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let r = mint_and_willow();
+        let r = node_and_nas();
         let ctx = ctx_with(r);
         let slow_after_first = |_: String, _: ToolCtx| async {
             if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
@@ -415,7 +415,7 @@ mod tests {
         let cold = gather_cached(&ctx, &CACHE, "", vec!["local"], slow_after_first).await;
         assert_eq!(started.elapsed(), std::time::Duration::ZERO);
         assert_eq!(cold.rows, vec!["local"]);
-        assert_eq!(cold.system_errors, vec!["willow: warming".to_owned()]);
+        assert_eq!(cold.system_errors, vec!["nas-1: warming".to_owned()]);
         CACHE.until_settled(1).await;
         let warm = gather_cached(&ctx, &CACHE, "", vec!["local"], slow_after_first).await;
         assert_eq!(started.elapsed(), std::time::Duration::ZERO);
@@ -460,7 +460,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_system_that_never_answers_is_cut_off_at_the_deadline() {
-        let r = mint_and_willow();
+        let r = node_and_nas();
         let ctx = ctx_with(r);
         let out = gather(&ctx, vec![1], |_, _| async {
             std::future::pending::<()>().await;
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(out.rows, vec![1]);
         assert_eq!(out.system_errors.len(), 1);
         assert!(
-            out.system_errors[0].starts_with("willow:"),
+            out.system_errors[0].starts_with("nas-1:"),
             "{:?}",
             out.system_errors
         );
@@ -482,7 +482,7 @@ mod tests {
             std::sync::LazyLock::new(|| {
                 crate::swr::Swr::per_system(std::time::Duration::from_mins(1))
             });
-        let r = mint_and_willow();
+        let r = node_and_nas();
         let as_role = |role: &str| {
             ctx_with(Arc::clone(&r)).with_auth(CallerIdentity {
                 user_id: format!("u-{role}"),
@@ -520,7 +520,7 @@ mod tests {
                 crate::swr::Swr::per_system(std::time::Duration::from_mins(1))
             });
         let ctx = ctx_with(Arc::new(Roster {
-            peers: vec![peer("id-w", "willow", false)],
+            peers: vec![peer("id-w", "nas-1", false)],
             dialed: Mutex::new(Vec::new()),
             fail: None,
         }));
@@ -546,7 +546,7 @@ mod tests {
             std::sync::LazyLock::new(|| {
                 crate::swr::Swr::per_system(std::time::Duration::from_mins(1))
             });
-        let r = mint_and_willow();
+        let r = node_and_nas();
         let mut ctx = ctx_with(r);
         ctx.set_correlation_id(Some("first-request".into()));
         ctx.set_dry_run(true);
