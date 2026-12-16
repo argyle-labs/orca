@@ -37,8 +37,8 @@ fn sign(signer: &Signer, fields: &[String]) -> Result<String> {
 fn record(conn: &Connection, signer: &Signer, member_id: &str, state: &str) -> Result<()> {
     let mut entry = pdb::SecureRegistryEntry {
         id: utils::id::new(),
-        member_id: member_id.to_string(),
-        state: state.to_string(),
+        member_id: member_id.to_owned(),
+        state: state.to_owned(),
         ca_fp: signer.fp.clone(),
         updated_at: utils::time::now().to_rfc3339(),
         signature: String::new(),
@@ -185,8 +185,8 @@ pub(crate) fn require_bound(conn: &Connection, pki: &Path) -> bool {
 fn record_require_bound(conn: &Connection, signer: &Signer) -> Result<()> {
     let mut entry = pdb::MeshPolicyEntry {
         id: utils::id::new(),
-        key: pdb::POLICY_REQUIRE_BOUND.to_string(),
-        value: "true".to_string(),
+        key: pdb::POLICY_REQUIRE_BOUND.to_owned(),
+        value: "true".to_owned(),
         ca_fp: signer.fp.clone(),
         updated_at: utils::time::now().to_rfc3339(),
         signature: String::new(),
@@ -281,7 +281,7 @@ mod tests {
         db::replicate::merge_bundle(
             conn,
             [(
-                "mesh_secure_registry".to_string(),
+                "mesh_secure_registry".to_owned(),
                 serde_json::to_value(rows).unwrap(),
             )]
             .into(),

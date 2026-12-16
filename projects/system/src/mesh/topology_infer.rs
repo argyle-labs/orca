@@ -49,7 +49,7 @@ pub fn infer(peers: &mut [MeshPeerDto]) {
                     && let Some(idx) = peers.iter().position(|p| &p.peer_id == child_id)
                 {
                     let kind = parent_kind_for(&claim.kind);
-                    assignments.push((idx, emitter.peer_id.clone(), kind.to_string()));
+                    assignments.push((idx, emitter.peer_id.clone(), kind.to_owned()));
                 }
             }
         }
@@ -82,7 +82,7 @@ mod tests {
 
     fn peer(id: &str, mac: Option<&str>, claims: Vec<TopologyClaim>) -> MeshPeerDto {
         let sys = TopologyFacts {
-            macs: mac.map(|m| m.to_string()).into_iter().collect(),
+            macs: mac.map(|m| m.to_owned()).into_iter().collect(),
             claims: Some(claims),
             ..Default::default()
         };

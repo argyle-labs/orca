@@ -144,7 +144,7 @@ impl LeaseTable {
             params.lease.len() <= MAX_LEASE_ID_LEN,
             "a keep-awake lease id is at most {MAX_LEASE_ID_LEN} bytes"
         );
-        let key = (peer_id.to_string(), params.lease.clone());
+        let key = (peer_id.to_owned(), params.lease.clone());
         let mut table = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if params.release {
             table.held.remove(&key);
@@ -160,7 +160,7 @@ impl LeaseTable {
         table
             .stretches
             .retain(|_, s| now.duration_since(s.capped.unwrap_or(s.last_held)) < LEASE_COOLDOWN);
-        let budget = (peer_id.to_string(), params.what.clone());
+        let budget = (peer_id.to_owned(), params.what.clone());
         let stretch = table.stretches.entry(budget).or_insert(Stretch {
             began: now,
             last_held: now,

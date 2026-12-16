@@ -58,12 +58,12 @@ fn fix_from_repair(provider: &str, repair: &RepairSpec) -> Fix {
             // the deep link resolves it through the unit registry).
             unit: Some(format!("{}/{}/{}", d.unit.manager, d.unit.kind, d.unit.id)),
             action: Some(d.action.clone()),
-            provider: Some(provider.to_string()),
+            provider: Some(provider.to_owned()),
             repair_id: Some(repair.id.clone()),
             url: None,
         },
         None => Fix {
-            provider: Some(provider.to_string()),
+            provider: Some(provider.to_owned()),
             repair_id: Some(repair.id.clone()),
             ..Default::default()
         },

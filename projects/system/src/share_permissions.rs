@@ -33,12 +33,12 @@ impl PermissionsProvider for PosixPermissions {
     }
 
     fn read(&self, path: &str) -> BoxFuture<'_, Option<PermInfo>> {
-        let path = path.to_string();
+        let path = path.to_owned();
         Box::pin(async move { stat_perm(&path) })
     }
 
     fn reference_peers(&self, path: &str) -> BoxFuture<'_, Vec<(String, PermInfo)>> {
-        let path = path.to_string();
+        let path = path.to_owned();
         Box::pin(async move { sibling_perms(&path) })
     }
 }

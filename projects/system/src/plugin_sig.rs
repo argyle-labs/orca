@@ -67,7 +67,7 @@ pub fn verify(
         "plugin '{expected_name}' signature attests sha256 {sha256}, which does not match the binary"
     );
     Ok(SignedPlugin {
-        version: version.to_string(),
+        version: version.to_owned(),
         sha256,
     })
 }
@@ -80,7 +80,7 @@ mod tests {
     const SIG: &str = include_str!("../tests/fixtures/plugin_sig/demo.minisig");
 
     fn key(file: &str) -> String {
-        fixture(file).lines().nth(1).unwrap().to_string()
+        fixture(file).lines().nth(1).unwrap().to_owned()
     }
 
     fn fixture(file: &str) -> String {

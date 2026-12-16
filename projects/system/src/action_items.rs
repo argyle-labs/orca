@@ -256,8 +256,8 @@ fn parse_values(values: &[String]) -> anyhow::Result<Map<String, Value>> {
         .map(|kv| {
             let (k, v) = kv
                 .split_once('=')
-                .ok_or_else(|| OrcaError::invalid("a value is not name=value".to_string()))?;
-            Ok((k.to_string(), Value::String(v.to_string())))
+                .ok_or_else(|| OrcaError::invalid("a value is not name=value".to_owned()))?;
+            Ok((k.to_owned(), Value::String(v.to_owned())))
         })
         .collect()
 }
@@ -371,7 +371,7 @@ fn rfc3986(v: &str) -> String {
 /// `text` with every match of `needle` replaced by `***`, ASCII case ignored.
 fn replace_ci(text: &str, needle: &str) -> String {
     if needle.is_empty() {
-        return text.to_string();
+        return text.to_owned();
     }
     let (hay, pat) = (text.to_ascii_lowercase(), needle.to_ascii_lowercase());
     let mut out = String::with_capacity(text.len());
@@ -391,8 +391,8 @@ fn written_forms(v: &str) -> Vec<(String, bool)> {
     let json = serde_json::to_string(v).unwrap_or_default();
     let form: String = url::form_urlencoded::byte_serialize(v.as_bytes()).collect();
     vec![
-        (v.to_string(), false),
-        (json.trim_matches('"').to_string(), false),
+        (v.to_owned(), false),
+        (json.trim_matches('"').to_owned(), false),
         (rfc3986(v), true),
         (form.replace('+', "%20"), true),
         (form, true),
@@ -411,7 +411,7 @@ pub fn redact(text: &str, plain: &Map<String, Value>, secret: &Map<String, Value
         .chain(secrets)
         .filter(|v| !v.is_empty())
         .flat_map(written_forms)
-        .fold(text.to_string(), |t, (form, encoded)| {
+        .fold(text.to_owned(), |t, (form, encoded)| {
             if encoded {
                 replace_ci(&t, &form)
             } else {
@@ -817,7 +817,7 @@ mod tests {
     fn a_check_must_only_read() {
         let gated = "proxmox.post_vm_stop_nodes_node_lxc_vmid_status_stop";
         dispatch::tool_roles::install_plugin_tools([(
-            gated.to_string(),
+            gated.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
                 true,

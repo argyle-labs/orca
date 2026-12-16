@@ -367,9 +367,9 @@ mod tests {
         assert_eq!(
             found,
             vec![
-                ("jellyfin/main".to_string(), "127.0.0.1".to_string()),
-                ("plex/main".to_string(), "localhost".to_string()),
-                ("plex/main".to_string(), "::1".to_string()),
+                ("jellyfin/main".to_owned(), "127.0.0.1".to_owned()),
+                ("plex/main".to_owned(), "localhost".to_owned()),
+                ("plex/main".to_owned(), "::1".to_owned()),
             ]
         );
     }

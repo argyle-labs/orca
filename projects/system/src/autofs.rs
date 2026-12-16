@@ -302,13 +302,13 @@ fn render_backend_options(backend: &str, _fstype: &str, options: Option<&str>) -
             // `OptionSet` renders `Raw` verbatim — byte-identical to core's prior
             // behavior; a migrated backend applies its own grammar.
             let normalized = NormalizedSpec {
-                backend: backend.to_string(),
+                backend: backend.to_owned(),
                 target: String::new(),
-                fstype: _fstype.to_string(),
+                fstype: _fstype.to_owned(),
                 source: String::new(),
                 failover_sources: Vec::new(),
                 options: OptionSet::Raw {
-                    options: options.map(str::to_string),
+                    options: options.map(str::to_owned),
                 },
                 credential: None::<SecretRef>,
                 secret_file: None,
@@ -318,7 +318,7 @@ fn render_backend_options(backend: &str, _fstype: &str, options: Option<&str>) -
             b.render_options(&normalized)
         }
         None => options
-            .map(str::to_string)
+            .map(str::to_owned)
             .map(|o| render_option_set(&OptionSet::Raw { options: Some(o) }))
             .unwrap_or_default(),
     }
@@ -335,7 +335,7 @@ fn strip_fstab_only(fstype: &str, rendered: &str) -> String {
             .split(',')
             .map(str::trim)
             .filter(|o| !o.is_empty() && !is_fstab_only(o))
-            .map(str::to_string),
+            .map(str::to_owned),
     );
     format!("-{}", parts.join(","))
 }
@@ -547,7 +547,7 @@ async fn plan_with_map(mounts: &[ManagedMount], map: String) -> PrivilegedOp {
         let on_disk = tokio::fs::read_to_string(path).await.unwrap_or_default();
         if on_disk != contents {
             writes.push(FileWrite {
-                path: path.to_string(),
+                path: path.to_owned(),
                 contents,
                 mode: None,
             });
@@ -620,7 +620,7 @@ pub async fn retire_direct_map() -> ApplyOutcome {
     }
     apply_op(PrivilegedOp::Apply {
         writes: vec![FileWrite {
-            path: master_path.to_string(),
+            path: master_path.to_owned(),
             contents: retired,
             mode: None,
         }],
@@ -1084,7 +1084,7 @@ pub struct RecoverOutcome {
 /// Time-bounded liveness probe of one mountpoint, offloaded to the blocking pool
 /// so a hung `stat` never stalls the async runtime for the whole timeout.
 pub async fn probe(target: &str, health_timeout: Duration) -> MountHealth {
-    let target = target.to_string();
+    let target = target.to_owned();
     tokio::task::spawn_blocking(move || probe_health(&target, health_timeout))
         .await
         .unwrap_or(MountHealth::Error)
@@ -1134,7 +1134,7 @@ fn target_absent_from_table(table: &[MountEntry], target: &str) -> bool {
 /// the native-mount convergence loop, which must catch the same bare-dir
 /// false-positive `probe_health` misses.
 pub async fn target_has_no_mount(target: &str) -> bool {
-    let target = target.to_string();
+    let target = target.to_owned();
     tokio::task::spawn_blocking(move || {
         target_absent_from_table(&mount_table().unwrap_or_default(), &target)
     })
@@ -1150,7 +1150,7 @@ pub async fn target_has_no_mount(target: &str) -> bool {
 /// anything is mounted through it). `None` means nothing network-shaped is
 /// mounted there right now. Runtime-agnostic; offloaded to the blocking pool.
 pub async fn current_source_for_target(target: &str) -> Option<String> {
-    let target = target.to_string();
+    let target = target.to_owned();
     let fstypes = net_fstypes();
     tokio::task::spawn_blocking(move || {
         let fstype_refs: Vec<&str> = fstypes.iter().map(String::as_str).collect();
@@ -1254,11 +1254,11 @@ pub async fn reconcile_source(
 async fn remount_to_elected(target: &str, _probe_timeout: Duration) -> Vec<String> {
     let mut errors = Vec::new();
     let r = run_privileged(&PrivilegedOp::Unmount {
-        targets: vec![target.to_string()],
+        targets: vec![target.to_owned()],
     })
     .await;
     errors.extend(r.errors);
-    errors.extend(trigger(std::slice::from_ref(&target.to_string())).await);
+    errors.extend(trigger(std::slice::from_ref(&target.to_owned())).await);
     errors
 }
 
@@ -1315,7 +1315,7 @@ pub async fn force_and_retrigger(
     health_timeout: Duration,
 ) -> (bool, Vec<String>) {
     let mut errors = Vec::new();
-    let one = |t: &str| vec![t.to_string()];
+    let one = |t: &str| vec![t.to_owned()];
 
     // Rung 1: autofs isn't providing the mount — reload, then trigger. Fires when
     // the path probes `Missing` OR when the mount table has no entry at all for the
@@ -1409,7 +1409,7 @@ async fn force_unmount(target: &str) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
     }
 }
 
@@ -1522,7 +1522,7 @@ mod tests {
             backend: "nfs".into(),
             kind: "network_share".into(),
             source: source.into(),
-            failover_sources: failover.map(str::to_string),
+            failover_sources: failover.map(str::to_owned),
             target: format!("/mnt/{name}"),
             fstype: "nfs4".into(),
             options: Some("_netdev,nofail,x-systemd.automount,vers=4.2,hard,nconnect=4".into()),
@@ -1712,7 +1712,7 @@ mod tests {
 /net\t-hosts
 /mnt/pool  /etc/autofs/auto.pool  --timeout=60 --ghost
 ";
-        let out = merge_master(existing, &["/mnt/pool/data".to_string()]);
+        let out = merge_master(existing, &["/mnt/pool/data".to_owned()]);
         assert!(out.contains("/misc\t/etc/autofs/auto.misc"));
         assert!(out.contains("/net\t-hosts"));
         assert!(
@@ -1726,7 +1726,7 @@ mod tests {
 
     #[test]
     fn merge_master_is_idempotent() {
-        let targets = vec!["/mnt/pool/data".to_string()];
+        let targets = vec!["/mnt/pool/data".to_owned()];
         let once = merge_master("/net\t-hosts\n", &targets);
         let twice = merge_master(&once, &targets);
         assert_eq!(once, twice);
@@ -1734,7 +1734,7 @@ mod tests {
 
     #[test]
     fn merge_master_replaces_old_block_not_duplicates() {
-        let targets = vec!["/mnt/data".to_string()];
+        let targets = vec!["/mnt/data".to_owned()];
         let first = merge_master("", &targets);
         let again = merge_master(&first, &targets);
         assert_eq!(first, again);
@@ -1743,7 +1743,7 @@ mod tests {
 
     #[test]
     fn retire_master_strips_orca_block_and_preserves_foreign() {
-        let targets = vec!["/mnt/data".to_string()];
+        let targets = vec!["/mnt/data".to_owned()];
         // A master orca took over (foreign /net line + orca block/direct map).
         let owned = merge_master("/net\t-hosts\n", &targets);
         assert!(owned.contains(MAP_FILE) && owned.contains(BLOCK_BEGIN));
@@ -1770,7 +1770,7 @@ mod tests {
     #[test]
     fn retire_master_then_merge_round_trips() {
         // Retiring what merge_master produced, then leaving it retired, is stable.
-        let targets = vec!["/mnt/data".to_string()];
+        let targets = vec!["/mnt/data".to_owned()];
         let owned = merge_master("", &targets);
         let retired = retire_master(&owned);
         assert_eq!(retire_master(&retired), retired, "retire is idempotent");
@@ -2008,7 +2008,7 @@ mod tests {
         // that would shadow it (`/mnt`), but keeps a more-specific descendant
         // (`/mnt/pool/data`) and unrelated foreign entries.
         let existing = "/mnt  /etc/auto.mnt\n/mnt/pool  /etc/auto.pool\n/mnt/pool/data  /etc/auto.data\n/keep  -hosts\n";
-        let out = merge_master(existing, &["/mnt/pool".to_string()]);
+        let out = merge_master(existing, &["/mnt/pool".to_owned()]);
         assert!(!out.contains("/etc/auto.mnt"));
         assert!(!out.contains("/etc/auto.pool"));
         assert!(out.contains("/etc/auto.data"));
@@ -2063,7 +2063,7 @@ mod tests {
     async fn write_atomic_creates_parent_and_leaves_no_tmp() {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("deep/nested/auto.orca");
-        let path = target.to_str().unwrap().to_string();
+        let path = target.to_str().unwrap().to_owned();
         write_atomic(&path, "body\n", None).await.unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "body\n");
         assert!(!std::path::Path::new(&format!("{path}.orca.tmp")).exists());
@@ -2146,7 +2146,7 @@ mod tests {
         // secret-file (deleted mount), and a foreign file must be, respectively,
         // kept, removed, and left alone.
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().to_str().unwrap().to_string();
+        let dir = tmp.path().to_str().unwrap().to_owned();
         let kept = tmp.path().join("mnt_keep.secret");
         let orphan = tmp.path().join("mnt_gone.secret");
         let foreign = tmp.path().join("README.txt");
@@ -2154,7 +2154,7 @@ mod tests {
         std::fs::write(&orphan, "username=x\npassword=y\n").unwrap();
         std::fs::write(&foreign, "not ours").unwrap();
 
-        let keep = [kept.to_str().unwrap().to_string()];
+        let keep = [kept.to_str().unwrap().to_owned()];
         let mut res = PrivilegedResult::default();
         reap_orphan_secret_files_in(&dir, &keep, &mut res).await;
 
@@ -2558,7 +2558,7 @@ mod tests {
         // `stat` exists on the runner; an existing path stats clean, so trigger
         // returns no errors (it only collects spawn failures).
         let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().to_str().unwrap().to_string();
+        let target = tmp.path().to_str().unwrap().to_owned();
         let errors = trigger(std::slice::from_ref(&target)).await;
         assert!(
             errors.is_empty(),
@@ -2619,7 +2619,7 @@ mod tests {
     #[tokio::test]
     async fn reap_removes_orphan_secret_file_keeps_foreign_and_kept() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().to_str().unwrap().to_string();
+        let dir = tmp.path().to_str().unwrap().to_owned();
 
         // A valid secret-file name that is NOT in keep → reaped.
         let orphan = tmp.path().join("mnt_data.secret");
@@ -2631,7 +2631,7 @@ mod tests {
         let foreign = tmp.path().join("notes.txt");
         std::fs::write(&foreign, b"hello").unwrap();
 
-        let keep = vec![kept.to_str().unwrap().to_string()];
+        let keep = vec![kept.to_str().unwrap().to_owned()];
         let mut res = PrivilegedResult::default();
         reap_orphan_secret_files_in(&dir, &keep, &mut res).await;
 
@@ -2658,7 +2658,7 @@ mod tests {
     #[tokio::test]
     async fn execute_privileged_mount_records_secret_file_refusal() {
         let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("media").to_str().unwrap().to_string();
+        let target = tmp.path().join("media").to_str().unwrap().to_owned();
         let op = PrivilegedOp::Mount {
             mounts: vec![crate::mount_exec::MountReq {
                 source: "//host/share".into(),
@@ -2711,8 +2711,8 @@ mod tests {
     #[tokio::test]
     async fn probe_stale_flags_all_unmounted_targets() {
         let targets = vec![
-            "/orca/not/mounted/a".to_string(),
-            "/orca/not/mounted/b".to_string(),
+            "/orca/not/mounted/a".to_owned(),
+            "/orca/not/mounted/b".to_owned(),
         ];
         let stale = probe_stale(&targets, Duration::from_millis(150)).await;
         assert_eq!(stale, targets, "both unmounted targets need recovery");
@@ -2746,7 +2746,7 @@ mod tests {
         // so `recover` must route it to `healthy` and take NO recovery action
         // (no reload, no unmount). Deterministic: no network, no privilege.
         let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().to_str().unwrap().to_string();
+        let target = tmp.path().to_str().unwrap().to_owned();
         let out = recover(std::slice::from_ref(&target), Duration::from_millis(500)).await;
         assert_eq!(out.healthy, vec![target], "existing dir is healthy");
         assert!(
@@ -2907,7 +2907,7 @@ mod tests {
         // A bogus unmounted path probes as Missing (see `probe_stale_flags_...`),
         // so `recover` routes it through `force_and_retrigger`, which can never
         // bring it up → it is reported still-stale, never healthy or recovered.
-        let target = "/orca/not/mounted/xyz".to_string();
+        let target = "/orca/not/mounted/xyz".to_owned();
         let out = recover(std::slice::from_ref(&target), Duration::from_millis(150)).await;
         assert!(out.healthy.is_empty(), "a missing target is not healthy");
         assert!(

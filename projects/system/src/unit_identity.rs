@@ -43,7 +43,7 @@ pub fn resolve_or_mint(natural_key: &str) -> Result<Uuid> {
     }
     let minted = Uuid::now_v7();
     let row = EndpointRow {
-        name: natural_key.to_string(),
+        name: natural_key.to_owned(),
         uuid: minted.to_string(),
         routes: Default::default(),
         enabled: true,

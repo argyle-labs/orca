@@ -182,7 +182,7 @@ pub fn desired_guest_mounts_for_host(
             continue;
         }
         let spec = plugin_toolkit::storage::GuestMountSpec {
-            guest: guest.to_string(),
+            guest: guest.to_owned(),
             target: m.target,
             backend: share.backend.clone(),
             fstype: share.fstype.clone(),
@@ -315,7 +315,7 @@ async fn replication_health_by_target(desired: &[DesiredMount]) -> HashMap<Strin
                     None
                 }
             };
-            resolved.insert(rep_id.to_string(), h);
+            resolved.insert(rep_id.to_owned(), h);
             h
         };
         out.insert(d.target.clone(), healthy);
@@ -438,7 +438,7 @@ fn options_drifted(desired: &str, live: &[String]) -> bool {
     let keyed = |toks: &[&str], key: &str| -> Option<String> {
         let prefix = format!("{key}=");
         toks.iter()
-            .find_map(|t| t.strip_prefix(&prefix).map(str::to_string))
+            .find_map(|t| t.strip_prefix(&prefix).map(str::to_owned))
     };
     let live_str: Vec<&str> = live.iter().map(String::as_str).collect();
     for key in ["vers", "timeo", "retrans", "nconnect"] {
@@ -479,7 +479,7 @@ fn norm_source(s: &str) -> String {
         // NFS `host:/export`
         format!("{}:{}", host.to_ascii_lowercase(), trim(path))
     } else {
-        trim(&s.to_ascii_lowercase()).to_string()
+        trim(&s.to_ascii_lowercase()).to_owned()
     }
 }
 
@@ -644,7 +644,7 @@ fn mount_execution(elected: &str, desired: &[String], active: Option<&str>) -> M
             MountExec::Adopt
         }
         // Occupied by something outside the desired set — refuse to stack.
-        Some(a) => MountExec::Foreign(a.to_string()),
+        Some(a) => MountExec::Foreign(a.to_owned()),
     }
 }
 
@@ -662,9 +662,9 @@ type Ledger = BTreeMap<String, String>;
 fn norm_target(t: &str) -> String {
     let trimmed = t.trim_end_matches('/');
     if trimmed.is_empty() && t.starts_with('/') {
-        "/".to_string()
+        "/".to_owned()
     } else {
-        trimmed.to_string()
+        trimmed.to_owned()
     }
 }
 
@@ -744,7 +744,7 @@ fn adopt_desired_owned(
                 &d.sources,
             )
         {
-            ledger.insert(nt, active.to_string());
+            ledger.insert(nt, active.to_owned());
         }
     }
 }
@@ -819,7 +819,7 @@ fn orphan_action(recorded_source: &str, active: Option<&str>) -> OrphanAction {
     match active {
         None => OrphanAction::Forget,
         Some(a) if same_source(a, recorded_source) => OrphanAction::Unmount,
-        Some(a) => OrphanAction::ForgetForeign(a.to_string()),
+        Some(a) => OrphanAction::ForgetForeign(a.to_owned()),
     }
 }
 
@@ -845,7 +845,7 @@ pub fn mount_req(
     secret_file: Option<crate::mount_exec::SecretFile>,
 ) -> MountReq {
     MountReq {
-        source: source.to_string(),
+        source: source.to_owned(),
         target: d.target.clone(),
         fstype: d.fstype.clone(),
         options: d.options.clone(),
@@ -1006,10 +1006,10 @@ fn host_of_source(source: &str) -> Option<String> {
     if let Some(rest) = source.strip_prefix("//") {
         let authority = rest.split('/').next().unwrap_or("");
         let host = authority.rsplit('@').next().unwrap_or("").trim();
-        (!host.is_empty()).then(|| host.to_string())
+        (!host.is_empty()).then(|| host.to_owned())
     } else if let Some((host, _)) = source.split_once(':') {
         let host = host.trim();
-        (!host.is_empty()).then(|| host.to_string())
+        (!host.is_empty()).then(|| host.to_owned())
     } else {
         None
     }
@@ -1021,7 +1021,7 @@ fn host_of_source(source: &str) -> Option<String> {
 /// else gets the bare TCP connect. Sync probes run on the blocking pool.
 async fn probe_live(source: &str, fstype: &str, probe: SourceProbe, timeout: Duration) -> bool {
     let resolved = probe.resolve(fstype);
-    let (src, fst) = (source.to_string(), fstype.to_string());
+    let (src, fst) = (source.to_owned(), fstype.to_owned());
     tokio::task::spawn_blocking(move || match resolved {
         SourceProbe::Nfs => match host_of_source(&src) {
             Some(host) => probe_source_nfs(&host, timeout),
@@ -1530,7 +1530,7 @@ async fn tick(counters: &Mutex<HashMap<String, u32>>) -> anyhow::Result<()> {
                                             &d.sources,
                                         )
                                     {
-                                        ledger.insert(nt, active.to_string());
+                                        ledger.insert(nt, active.to_owned());
                                     }
                                     info!(
                                         "[converge] {target} already mounted from a desired \
@@ -1678,10 +1678,10 @@ async fn tick(counters: &Mutex<HashMap<String, u32>>) -> anyhow::Result<()> {
         }
         if policy.notifies() && !merged.recovered.is_empty() {
             raise_notification(
-                "remediation:converge:backend-recovered".to_string(),
+                "remediation:converge:backend-recovered".to_owned(),
                 Severity::Info,
                 false,
-                "Backend recovered stale consumer mounts".to_string(),
+                "Backend recovered stale consumer mounts".to_owned(),
                 format!("Recovered consumer-stale mounts: {:?}", merged.recovered),
                 None,
             );
@@ -1831,7 +1831,7 @@ async fn reconcile_guest_mounts_at(this_host: &str, ledger_path: Option<&Path>) 
                     ledger.push(GuestLedgerEntry {
                         guest: spec.guest.clone(),
                         target: spec.target.clone(),
-                        applier: applier.name().to_string(),
+                        applier: applier.name().to_owned(),
                         source: source.clone(),
                     });
                 }
@@ -1908,7 +1908,7 @@ fn warn_unregistered_once(applier: &str) -> bool {
     SEEN.lock()
         .unwrap_or_else(|p| p.into_inner())
         .get_or_insert_with(HashSet::new)
-        .insert(applier.to_string())
+        .insert(applier.to_owned())
 }
 
 /// Write each of this host's mount rows' last-known `health`, `active_route`
@@ -2006,7 +2006,7 @@ fn raise_notification(
 ) {
     let input = RaiseInput {
         key,
-        source: NOTIFY_SOURCE.to_string(),
+        source: NOTIFY_SOURCE.to_owned(),
         source_ref: None,
         severity,
         actionable,
@@ -2042,26 +2042,26 @@ mod tests {
         d_with(target, RemountPolicy::default())
     }
     fn d_with(target: &str, remount_policy: RemountPolicy) -> DesiredMount {
-        let sources = vec!["10.0.0.1:/e".to_string(), "10.0.0.2:/e".to_string()];
+        let sources = vec!["10.0.0.1:/e".to_owned(), "10.0.0.2:/e".to_owned()];
         let routes: Vec<Route> = sources
             .iter()
             .map(|s| {
                 let (host, path) = s.split_once(':').unwrap();
                 Route {
-                    path: Some(path.to_string()),
+                    path: Some(path.to_owned()),
                     ..Route::new("lan_v4", "nfs", host, Some(2049))
                 }
             })
             .collect();
         DesiredMount {
-            target: target.to_string(),
-            backend: "nfs".to_string(),
-            fstype: "nfs4".to_string(),
+            target: target.to_owned(),
+            backend: "nfs".to_owned(),
+            fstype: "nfs4".to_owned(),
             sources,
             routes,
             remount_policy,
             replication: None,
-            options: "vers=4.2,soft".to_string(),
+            options: "vers=4.2,soft".to_owned(),
             credential: None,
         }
     }
@@ -2069,7 +2069,7 @@ mod tests {
     /// exercising the failover-safety gate.
     fn d_repl(target: &str, remount_policy: RemountPolicy) -> DesiredMount {
         DesiredMount {
-            replication: Some("rep-0000".to_string()),
+            replication: Some("rep-0000".to_owned()),
             ..d_with(target, remount_policy)
         }
     }
@@ -2095,7 +2095,7 @@ mod tests {
     }
     fn elected(source: &str, index: usize) -> Election {
         Election::Elected {
-            source: source.to_string(),
+            source: source.to_owned(),
             index,
         }
     }
@@ -2204,10 +2204,10 @@ mod tests {
     ) -> HashMap<String, FailoverSignal> {
         let mut m = HashMap::new();
         m.insert(
-            "/mnt/data".to_string(),
+            "/mnt/data".to_owned(),
             FailoverSignal {
                 elected,
-                active: Some(active.to_string()),
+                active: Some(active.to_owned()),
                 busy,
                 replication_healthy,
             },
@@ -2411,7 +2411,7 @@ mod tests {
         // the failover streak now survives the prune and accrues to confirm.
         use std::collections::HashMap;
         let desired = vec![d("/mnt/data")];
-        let key = "failover:/mnt/data".to_string();
+        let key = "failover:/mnt/data".to_owned();
         let confirm_ticks = 2u32;
         let mut counters: HashMap<String, u32> = HashMap::new();
         let mut confirmed_on_tick = None;
@@ -2503,7 +2503,7 @@ mod tests {
 
     #[test]
     fn mount_execution_proceeds_on_empty_target() {
-        let desired = vec!["10.0.0.1:/e".to_string(), "10.0.0.2:/e".to_string()];
+        let desired = vec!["10.0.0.1:/e".to_owned(), "10.0.0.2:/e".to_owned()];
         assert_eq!(
             mount_execution("10.0.0.1:/e", &desired, None),
             MountExec::Proceed
@@ -2512,7 +2512,7 @@ mod tests {
 
     #[test]
     fn mount_execution_adopts_when_desired_source_already_mounted() {
-        let desired = vec!["10.0.0.1:/e".to_string(), "10.0.0.2:/e".to_string()];
+        let desired = vec!["10.0.0.1:/e".to_owned(), "10.0.0.2:/e".to_owned()];
         // Already on the elected source → adopt.
         assert_eq!(
             mount_execution("10.0.0.1:/e", &desired, Some("10.0.0.1:/e")),
@@ -2554,7 +2554,7 @@ mod tests {
             MountExec::Adopt
         );
         assert!(adopt_owns(active, "nfs4", &desired.sources));
-        ledger.insert(norm_target("/mnt/data/"), active.to_string());
+        ledger.insert(norm_target("/mnt/data/"), active.to_owned());
         // Tick 2: now owned, the stale remount goes through.
         assert_eq!(
             retain_owned_unmounts(stale_plan(), &ledger),
@@ -2573,9 +2573,8 @@ mod tests {
     fn healthy_unowned_desired_mount_is_owned_then_removed_once() {
         let desired = vec![d("/mnt/data")];
         let mut ledger = Ledger::new();
-        let active: HashMap<String, &str> = [("/mnt/data".to_string(), "10.0.0.1:/e")].into();
-        let fstype: HashMap<String, String> =
-            [("/mnt/data".to_string(), "nfs4".to_string())].into();
+        let active: HashMap<String, &str> = [("/mnt/data".to_owned(), "10.0.0.1:/e")].into();
+        let fstype: HashMap<String, String> = [("/mnt/data".to_owned(), "nfs4".to_owned())].into();
         // Healthy: plan emits nothing, so only the end-of-tick pass can own it.
         assert!(
             plan(
@@ -2594,7 +2593,7 @@ mod tests {
         );
         // Placement removed: one unmount, then the ledger forgets it.
         let orphans = orphan_targets(&ledger, &HashSet::new());
-        assert_eq!(orphans, vec!["/mnt/data".to_string()]);
+        assert_eq!(orphans, vec!["/mnt/data".to_owned()]);
         assert_eq!(
             orphan_action(&ledger["/mnt/data"], Some("10.0.0.1:/e")),
             OrphanAction::Unmount
@@ -2608,9 +2607,8 @@ mod tests {
     fn bind_at_desired_target_stays_unowned_through_ownership_pass() {
         let desired = d("/mnt/data");
         let mut ledger = Ledger::new();
-        let active: HashMap<String, &str> = [("/mnt/data".to_string(), "10.0.0.1:/e")].into();
-        let fstype: HashMap<String, String> =
-            [("/mnt/data".to_string(), "none".to_string())].into();
+        let active: HashMap<String, &str> = [("/mnt/data".to_owned(), "10.0.0.1:/e")].into();
+        let fstype: HashMap<String, String> = [("/mnt/data".to_owned(), "none".to_owned())].into();
         adopt_desired_owned(&mut ledger, &[desired], &active, &fstype);
         assert!(ledger.is_empty());
     }
@@ -2620,8 +2618,8 @@ mod tests {
         let desired = vec![d("/mnt/a"), d("/mnt/b"), d("/mnt/c")];
         let ledger = led(&["/mnt/a"]);
         let health: HashMap<String, MountHealth> = [
-            ("/mnt/b".to_string(), MountHealth::Ok),
-            ("/mnt/c".to_string(), MountHealth::Stale),
+            ("/mnt/b".to_owned(), MountHealth::Ok),
+            ("/mnt/c".to_owned(), MountHealth::Stale),
         ]
         .into();
         assert_eq!(
@@ -2632,11 +2630,11 @@ mod tests {
 
     #[test]
     fn bind_at_desired_target_is_never_owned() {
-        let desired = vec!["10.0.0.1:/e".to_string()];
+        let desired = vec!["10.0.0.1:/e".to_owned()];
         assert!(!adopt_owns("10.0.0.1:/e", "none", &desired));
         assert!(!adopt_owns("/dev/sda1", "ext4", &desired));
         assert!(!adopt_owns("10.0.0.9:/e", "nfs", &desired));
-        assert!(adopt_owns("//NAS/e", "cifs", &["//nas/e".to_string()]));
+        assert!(adopt_owns("//NAS/e", "cifs", &["//nas/e".to_owned()]));
     }
 
     #[test]
@@ -2654,16 +2652,16 @@ mod tests {
             &mut ledger,
             &mounted_sources(&reqs),
             &[
-                "/mnt/a".to_string(),
-                "/mnt/b/".to_string(),
-                "/mnt/x".to_string(),
+                "/mnt/a".to_owned(),
+                "/mnt/b/".to_owned(),
+                "/mnt/x".to_owned(),
             ],
         );
         assert_eq!(
             ledger,
             Ledger::from([
-                ("/mnt/a".to_string(), "nas:/a".to_string()),
-                ("/mnt/b".to_string(), "nas:/b".to_string()),
+                ("/mnt/a".to_owned(), "nas:/a".to_owned()),
+                ("/mnt/b".to_owned(), "nas:/b".to_owned()),
             ])
         );
     }
@@ -2679,10 +2677,10 @@ mod tests {
     fn mount_execution_refuses_to_stack_on_foreign_source() {
         // maple stacked under willow, live: the target already carries a source
         // outside the desired set → never stack, surface it as Foreign.
-        let desired = vec!["willow:/e".to_string()];
+        let desired = vec!["willow:/e".to_owned()];
         assert_eq!(
             mount_execution("willow:/e", &desired, Some("maple:/e")),
-            MountExec::Foreign("maple:/e".to_string())
+            MountExec::Foreign("maple:/e".to_owned())
         );
     }
 
@@ -2692,10 +2690,7 @@ mod tests {
         let desired = set(&["/mnt/data"]);
         let mut orphans = orphan_targets(&ledger, &desired);
         orphans.sort();
-        assert_eq!(
-            orphans,
-            vec!["/mnt/gone".to_string(), "/mnt/old".to_string()]
-        );
+        assert_eq!(orphans, vec!["/mnt/gone".to_owned(), "/mnt/old".to_owned()]);
     }
 
     #[test]
@@ -2718,7 +2713,7 @@ mod tests {
         std::fs::write(&path, br#"{"/mnt/x/":"nas:/x"}"#).expect("write ledger");
         assert_eq!(
             load_ledger_at(&path),
-            Ledger::from([("/mnt/x".to_string(), "nas:/x".to_string())])
+            Ledger::from([("/mnt/x".to_owned(), "nas:/x".to_owned())])
         );
         std::fs::remove_file(&path).ok();
     }
@@ -2740,7 +2735,7 @@ mod tests {
     fn orphan_occupied_by_another_source_is_never_unmounted() {
         assert_eq!(
             orphan_action("nas:/data", Some("/dev/sdb1")),
-            OrphanAction::ForgetForeign("/dev/sdb1".to_string())
+            OrphanAction::ForgetForeign("/dev/sdb1".to_owned())
         );
     }
 
@@ -2787,7 +2782,7 @@ mod tests {
     fn owned_mount_no_longer_desired_is_unmounted_once() {
         let ledger = led(&["/mnt/old/"]);
         let orphans = orphan_targets(&ledger, &HashSet::new());
-        assert_eq!(orphans, vec!["/mnt/old".to_string()]);
+        assert_eq!(orphans, vec!["/mnt/old".to_owned()]);
         assert_eq!(
             orphan_action(&ledger["/mnt/old"], Some("nas:/mnt/old")),
             OrphanAction::Unmount
@@ -2822,7 +2817,7 @@ mod tests {
     /// Split a real `/proc/mounts` option field into the live token vec the
     /// comparator consumes.
     fn live(opts: &str) -> Vec<String> {
-        opts.split(',').map(str::to_string).collect()
+        opts.split(',').map(str::to_owned).collect()
     }
 
     #[test]
@@ -3101,8 +3096,8 @@ mod tests {
     #[test]
     fn mount_req_carries_secret_file_when_present() {
         let sf = crate::mount_exec::SecretFile {
-            path: "/run/orca/secret".to_string(),
-            contents: "user=alice".to_string(),
+            path: "/run/orca/secret".to_owned(),
+            contents: "user=alice".to_owned(),
         };
         let req = mount_req(&d("/mnt/data"), "10.0.0.1:/e", Some(sf));
         let got = req.secret_file.expect("secret file present");
@@ -3232,7 +3227,7 @@ mod tests {
         let dm = d("/mnt/data");
         let unchanged = FailoverSignal {
             elected: elected("10.0.0.1:/e", 0),
-            active: Some("10.0.0.1:/e".to_string()),
+            active: Some("10.0.0.1:/e".to_owned()),
             busy: false,
             replication_healthy: None,
         };
@@ -3240,7 +3235,7 @@ mod tests {
         // Empty election (every source down) → nothing to swap onto.
         let empty = FailoverSignal {
             elected: Election::Empty,
-            active: Some("10.0.0.1:/e".to_string()),
+            active: Some("10.0.0.1:/e".to_owned()),
             busy: false,
             replication_healthy: None,
         };
@@ -3273,7 +3268,7 @@ mod tests {
         let dm = d("/mnt/data");
         let sig = FailoverSignal {
             elected: elected("10.0.0.1:/e", 0),
-            active: Some("held:/e".to_string()),
+            active: Some("held:/e".to_owned()),
             busy: false,
             replication_healthy: None,
         };
@@ -3289,7 +3284,7 @@ mod tests {
         let dm = d_repl("/mnt/data", RemountPolicy::default());
         let sig = FailoverSignal {
             elected: elected("10.0.0.1:/e", 0),
-            active: Some("10.0.0.2:/e".to_string()),
+            active: Some("10.0.0.2:/e".to_owned()),
             busy: true,
             replication_healthy: Some(true),
         };
@@ -3301,7 +3296,7 @@ mod tests {
         let dm = d_repl("/mnt/data", RemountPolicy::default());
         let sig = FailoverSignal {
             elected: elected("10.0.0.1:/e", 0),
-            active: Some("10.0.0.2:/e".to_string()),
+            active: Some("10.0.0.2:/e".to_owned()),
             busy: false,
             replication_healthy: Some(true),
         };
@@ -3322,7 +3317,7 @@ mod tests {
         let dm = d_with("/mnt/data", pol);
         let sig = FailoverSignal {
             elected: elected("10.0.0.1:/e", 0),
-            active: Some("10.0.0.2:/e".to_string()),
+            active: Some("10.0.0.2:/e".to_owned()),
             busy: false,
             replication_healthy: Some(true),
         };
@@ -3357,7 +3352,7 @@ mod tests {
     fn mount_execution_adopts_when_active_equals_elected_outside_desired() {
         // The elected source is matched by the first `a == elected` arm even when
         // it is not among the ordered `desired` sources.
-        let desired = vec!["10.0.0.9:/e".to_string()];
+        let desired = vec!["10.0.0.9:/e".to_owned()];
         assert_eq!(
             mount_execution("10.0.0.1:/e", &desired, Some("10.0.0.1:/e")),
             MountExec::Adopt
@@ -3370,7 +3365,7 @@ mod tests {
         // occupant is foreign and must never be stacked upon.
         assert_eq!(
             mount_execution("10.0.0.1:/e", &[], Some("maple:/e")),
-            MountExec::Foreign("maple:/e".to_string())
+            MountExec::Foreign("maple:/e".to_owned())
         );
     }
 
@@ -3604,19 +3599,19 @@ mod tests {
 
     fn insert_share(id: &str, enabled: bool, route_enabled: bool) {
         let route = Route {
-            path: Some("/export".to_string()),
+            path: Some("/export".to_owned()),
             enabled: route_enabled,
             ..Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))
         };
         let row = shares::EndpointRow {
-            id: id.to_string(),
+            id: id.to_owned(),
             name: format!("share-{id}"),
             backend: "nfs".into(),
             fstype: "nfs4".into(),
             options: "vers=4.2".into(),
             credential: None,
             replication: None,
-            sync_targets: "[]".to_string(),
+            sync_targets: "[]".to_owned(),
             fleet_export: false,
             routes: plugin_toolkit::route::Routes::from(vec![route]),
             enabled,
@@ -3627,11 +3622,11 @@ mod tests {
     fn insert_mount(id: &str, share_id: &str, host: &str, target: &str, enabled: bool) {
         let row = mounts::EndpointRow {
             guest: None,
-            id: id.to_string(),
+            id: id.to_owned(),
             name: format!("m-{id}"),
-            share_id: share_id.to_string(),
-            host: host.to_string(),
-            target: target.to_string(),
+            share_id: share_id.to_owned(),
+            host: host.to_owned(),
+            target: target.to_owned(),
             remount_policy: None,
             health: plugin_toolkit::storage::MountHealth::Ok,
             active_route: None,
@@ -3655,7 +3650,7 @@ mod tests {
             assert_eq!(dm.fstype, "nfs4");
             assert_eq!(dm.backend, "nfs");
             // The enabled route folds to an `host:/export` source.
-            assert_eq!(dm.sources, vec!["10.0.0.1:/export".to_string()]);
+            assert_eq!(dm.sources, vec!["10.0.0.1:/export".to_owned()]);
             assert_eq!(dm.options, "vers=4.2");
         });
     }
@@ -3675,12 +3670,12 @@ mod tests {
 
     fn insert_guest_mount(id: &str, share_id: &str, host: &str, target: &str, guest: &str) {
         let row = mounts::EndpointRow {
-            guest: Some(guest.to_string()),
-            id: id.to_string(),
+            guest: Some(guest.to_owned()),
+            id: id.to_owned(),
             name: format!("m-{id}"),
-            share_id: share_id.to_string(),
-            host: host.to_string(),
-            target: target.to_string(),
+            share_id: share_id.to_owned(),
+            host: host.to_owned(),
+            target: target.to_owned(),
             remount_policy: None,
             health: plugin_toolkit::storage::MountHealth::Ok,
             active_route: None,
@@ -3713,7 +3708,7 @@ mod tests {
             assert_eq!(guest[0].target, "/mnt/data");
             assert_eq!(guest[0].backend, "nfs");
             assert_eq!(guest[0].fstype, "nfs4");
-            assert_eq!(guest[0].sources, vec!["10.0.0.1:/export".to_string()]);
+            assert_eq!(guest[0].sources, vec!["10.0.0.1:/export".to_owned()]);
 
             // A guest placement for a different host is not this host's concern.
             insert_guest_mount("m-other", "sh-1", "other", "/mnt/data", "200");
@@ -3765,7 +3760,7 @@ mod tests {
 
     fn map1<V>(target: &str, v: V) -> HashMap<String, V> {
         let mut m = HashMap::new();
-        m.insert(target.to_string(), v);
+        m.insert(target.to_owned(), v);
         m
     }
 
@@ -3777,8 +3772,8 @@ mod tests {
             persist_mount_state(
                 "h1",
                 &map1("/mnt/data", MountHealth::Stale),
-                &map1("/mnt/data", "10.0.0.1:/e".to_string()),
-                &map1("/mnt/data", "soft,vers=4.2".to_string()),
+                &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
+                &map1("/mnt/data", "soft,vers=4.2".to_owned()),
                 &map1("/mnt/data", true),
                 &map1("/mnt/data", 2usize), // stacked → multi_mounted
             );
@@ -3822,8 +3817,8 @@ mod tests {
             persist_mount_state(
                 "other-host",
                 &map1("/mnt/data", MountHealth::Stale),
-                &map1("/mnt/data", "10.0.0.1:/e".to_string()),
-                &map1("/mnt/data", "soft".to_string()),
+                &map1("/mnt/data", "10.0.0.1:/e".to_owned()),
+                &map1("/mnt/data", "soft".to_owned()),
                 &map1("/mnt/data", true),
                 &map1("/mnt/data", 2usize),
             );
@@ -3841,11 +3836,11 @@ mod tests {
     fn raise_notification_persists_a_row_readable_by_key() {
         with_db("raise_notify.db", || {
             raise_notification(
-                "remediation:converge:test-key".to_string(),
+                "remediation:converge:test-key".to_owned(),
                 Severity::Info,
                 false,
-                "Test title".to_string(),
-                "Test body".to_string(),
+                "Test title".to_owned(),
+                "Test body".to_owned(),
                 None,
             );
             let got = notifications::dismissable::get("remediation:converge:test-key")
@@ -3862,11 +3857,11 @@ mod tests {
         with_db("raise_notify_idem.db", || {
             for _ in 0..3 {
                 raise_notification(
-                    "remediation:converge:dup".to_string(),
+                    "remediation:converge:dup".to_owned(),
                     Severity::Warn,
                     true,
-                    "Dup".to_string(),
-                    "again".to_string(),
+                    "Dup".to_owned(),
+                    "again".to_owned(),
                     None,
                 );
             }
@@ -3907,8 +3902,8 @@ mod tests {
         // test process → fail closed with None (the mount will not proceed with a
         // missing secret-file), exercising the `backend()` None arm.
         let dm = DesiredMount {
-            backend: "definitely-not-a-registered-backend".to_string(),
-            credential: Some("cred-ref".to_string()),
+            backend: "definitely-not-a-registered-backend".to_owned(),
+            credential: Some("cred-ref".to_owned()),
             ..d("/mnt/data")
         };
         assert!(resolve_secret_file(&dm).await.is_none());
@@ -4009,9 +4004,9 @@ mod tests {
             source: Option<&str>,
         ) -> Result<(), plugin_toolkit::storage::StorageError> {
             self.removed.lock().expect("removed log poisoned").push((
-                guest.to_string(),
-                target.to_string(),
-                source.map(str::to_string),
+                guest.to_owned(),
+                target.to_owned(),
+                source.map(str::to_owned),
             ));
             if self.fail_remove.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(plugin_toolkit::storage::StorageError::Other(
@@ -4039,7 +4034,7 @@ mod tests {
         let fail_remove = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let applier = crate::test_storage::RegisteredGuestApplier::new(std::sync::Arc::new(
             RemovingGuestApplier {
-                name: name.to_string(),
+                name: name.to_owned(),
                 removed: removed.clone(),
                 fail_remove: fail_remove.clone(),
             },
@@ -4056,7 +4051,7 @@ mod tests {
         assert_eq!(load_guest_ledger_at(&ledger).len(), 1);
         assert!(removed.lock().unwrap().is_empty());
         GuestRemoveHarness {
-            name: name.to_string(),
+            name: name.to_owned(),
             removed,
             fail_remove,
             _applier: applier,
@@ -4072,7 +4067,7 @@ mod tests {
     }
 
     fn removed_backups() -> (String, String, Option<String>) {
-        ("110".to_string(), "/mnt/backups".to_string(), None)
+        ("110".to_owned(), "/mnt/backups".to_owned(), None)
     }
 
     fn guest_row() -> mounts::EndpointRow {
@@ -4086,14 +4081,14 @@ mod tests {
     /// A share whose single route is a bare absolute host path (a bind source).
     fn insert_bind_share(id: &str, path: &str) {
         let row = shares::EndpointRow {
-            id: id.to_string(),
+            id: id.to_owned(),
             name: format!("share-{id}"),
             backend: "bind".into(),
             fstype: "none".into(),
             options: String::new(),
             credential: None,
             replication: None,
-            sync_targets: "[]".to_string(),
+            sync_targets: "[]".to_owned(),
             fleet_export: false,
             routes: plugin_toolkit::route::Routes::from(vec![Route::new(
                 "local", "bind", path, None,
@@ -4126,7 +4121,7 @@ mod tests {
         let other_log: RemoveLog = Default::default();
         let _bystander = crate::test_storage::RegisteredGuestApplier::new(std::sync::Arc::new(
             RemovingGuestApplier {
-                name: "guest-remove-bystander".to_string(),
+                name: "guest-remove-bystander".to_owned(),
                 removed: other_log.clone(),
                 fail_remove: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             },
@@ -4296,7 +4291,7 @@ mod tests {
         let name = "proxmox-guest-fake";
         let _applier = crate::test_storage::RegisteredGuestApplier::new(std::sync::Arc::new(
             RecordingGuestApplier {
-                name: name.to_string(),
+                name: name.to_owned(),
                 applied: applied.clone(),
             },
         ));
@@ -4320,7 +4315,7 @@ mod tests {
         db::set_thread_db_path(None);
 
         let log = applied.lock().expect("applied log poisoned").clone();
-        assert_eq!(log, vec![("110".to_string(), "/mnt/backups".to_string())]);
+        assert_eq!(log, vec![("110".to_owned(), "/mnt/backups".to_owned())]);
     }
 
     #[tokio::test]
@@ -4328,15 +4323,15 @@ mod tests {
     async fn resolve_secret_file_threads_rendered_secret_from_backend() {
         let name = "smb-secret-fake";
         let _reg = crate::test_storage::Registered::new(std::sync::Arc::new(SecretFileBackend {
-            name: name.to_string(),
+            name: name.to_owned(),
             render_secret: Some((
-                "/run/orca/secret-files/mnt-data".to_string(),
-                "username=alice\npassword=hunter2".to_string(),
+                "/run/orca/secret-files/mnt-data".to_owned(),
+                "username=alice\npassword=hunter2".to_owned(),
             )),
         }));
         let dm = DesiredMount {
-            backend: name.to_string(),
-            credential: Some("secret.cred-ref".to_string()),
+            backend: name.to_owned(),
+            credential: Some("secret.cred-ref".to_owned()),
             ..d("/mnt/data")
         };
         let got = resolve_secret_file(&dm).await;
@@ -4350,12 +4345,12 @@ mod tests {
     async fn resolve_secret_file_none_when_backend_validate_errs_fails_closed() {
         let name = "smb-erroring-fake";
         let _reg = crate::test_storage::Registered::new(std::sync::Arc::new(SecretFileBackend {
-            name: name.to_string(),
+            name: name.to_owned(),
             render_secret: None, // validate_spec returns Err → fail closed
         }));
         let dm = DesiredMount {
-            backend: name.to_string(),
-            credential: Some("secret.cred-ref".to_string()),
+            backend: name.to_owned(),
+            credential: Some("secret.cred-ref".to_owned()),
             ..d("/mnt/data")
         };
         let got = resolve_secret_file(&dm).await;
@@ -4402,24 +4397,21 @@ mod tests {
     #[test]
     fn file_form_credential_writes_nothing_but_reaps_a_dropped_file() {
         assert!(secret_file_sync(&[], &[], &HashMap::new()).is_none());
-        let written: HashMap<String, String> = [(
-            "/run/orca/secret-files/mnt-data".to_string(),
-            "h".to_string(),
-        )]
-        .into();
+        let written: HashMap<String, String> =
+            [("/run/orca/secret-files/mnt-data".to_owned(), "h".to_owned())].into();
         assert_eq!(secret_file_sync(&[], &[], &written), Some(vec![]));
     }
 
     #[test]
     fn unresolved_credentialed_mount_keeps_its_secret_file() {
         let dm = DesiredMount {
-            credential: Some("secret.cred-ref".to_string()),
+            credential: Some("secret.cred-ref".to_owned()),
             ..d("/mnt/data")
         };
         let keep = secret_file_keep(&[dm, d("/mnt/public")], &HashMap::new());
         let path = plugin_toolkit::storage::secret_file_path("/mnt/data");
         assert_eq!(keep, vec![path.clone()]);
-        let written: HashMap<String, String> = [(path, "h".to_string())].into();
+        let written: HashMap<String, String> = [(path, "h".to_owned())].into();
         assert!(secret_file_sync(&[], &keep, &written).is_none());
     }
 
@@ -4533,10 +4525,10 @@ mod tests {
         // shares sharing one relationship id both resolve (the per-id cache).
         with_db("repl_present.db", || {
             let rel = replication::EndpointRow {
-                id: "rep-0000".to_string(),
-                name: "media-replica".to_string(),
-                provider: "syncthing".to_string(),
-                folder: "folder-1".to_string(),
+                id: "rep-0000".to_owned(),
+                name: "media-replica".to_owned(),
+                provider: "syncthing".to_owned(),
+                folder: "folder-1".to_owned(),
                 routes: plugin_toolkit::route::Routes::from(vec![Route::new(
                     "lan_v4",
                     "nfs",
@@ -4612,7 +4604,7 @@ mod tests {
         // Two ordered sources that the NFS probe can never aim (no parseable host)
         // → each `probe_live` returns false, the loop exhausts, and the election is
         // Empty. Drives the `elect` loop body (index/enumerate) with no network.
-        let sources = vec!["noscheme".to_string(), "alsonoscheme".to_string()];
+        let sources = vec!["noscheme".to_owned(), "alsonoscheme".to_owned()];
         let out = elect(
             &sources,
             &HashSet::new(),
@@ -4656,24 +4648,24 @@ mod tests {
             // A share carrying a credential + replication ref, whose route set mixes
             // one enabled and one held route.
             let enabled_route = Route {
-                path: Some("/export".to_string()),
+                path: Some("/export".to_owned()),
                 enabled: true,
                 ..Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))
             };
             let held_route = Route {
-                path: Some("/export".to_string()),
+                path: Some("/export".to_owned()),
                 enabled: false,
                 ..Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049))
             };
             let share = shares::EndpointRow {
-                id: "sh-1".to_string(),
-                name: "media".to_string(),
+                id: "sh-1".to_owned(),
+                name: "media".to_owned(),
                 backend: "nfs".into(),
                 fstype: "nfs4".into(),
                 options: "vers=4.2,soft".into(),
-                credential: Some("secret.cred-ref".to_string()),
-                replication: Some("rep-abc".to_string()),
-                sync_targets: "[]".to_string(),
+                credential: Some("secret.cred-ref".to_owned()),
+                replication: Some("rep-abc".to_owned()),
+                sync_targets: "[]".to_owned(),
                 fleet_export: false,
                 routes: plugin_toolkit::route::Routes::from(vec![enabled_route, held_route]),
                 enabled: true,
@@ -4685,7 +4677,7 @@ mod tests {
             assert_eq!(out.len(), 1);
             let dm = &out[0];
             // Only the ENABLED route becomes an ordered source...
-            assert_eq!(dm.sources, vec!["10.0.0.1:/export".to_string()]);
+            assert_eq!(dm.sources, vec!["10.0.0.1:/export".to_owned()]);
             // ...but the full route set (held included) is retained for policy.
             assert_eq!(dm.routes.len(), 2);
             assert_eq!(dm.replication.as_deref(), Some("rep-abc"));
@@ -4706,11 +4698,11 @@ mod tests {
             };
             let row = mounts::EndpointRow {
                 guest: None,
-                id: "m-1".to_string(),
-                name: "m-1".to_string(),
-                share_id: "sh-1".to_string(),
-                host: "h1".to_string(),
-                target: "/mnt/data".to_string(),
+                id: "m-1".to_owned(),
+                name: "m-1".to_owned(),
+                share_id: "sh-1".to_owned(),
+                host: "h1".to_owned(),
+                target: "/mnt/data".to_owned(),
                 remount_policy: Some(pol.clone()),
                 health: plugin_toolkit::storage::MountHealth::Ok,
                 active_route: None,
@@ -4825,7 +4817,7 @@ mod tests {
     async fn elect_tcp_hostless_sources_yield_empty() {
         // The `elect` loop over ordered sources with the Tcp probe: each hostless
         // source probes down, the loop exhausts, and the election is Empty.
-        let sources = vec!["noscheme".to_string(), "stillnone".to_string()];
+        let sources = vec!["noscheme".to_owned(), "stillnone".to_owned()];
         let out = elect(
             &sources,
             &HashSet::new(),

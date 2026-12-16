@@ -42,7 +42,7 @@ fn resolve_build_target() -> String {
                  CARGO_CFG_TARGET_* all unset); baking unknown-target — self-update and \
                  plugin-asset resolution by triple will NOT work for this binary"
             );
-            "unknown-target".to_string()
+            "unknown-target".to_owned()
         }
     }
 }
@@ -63,7 +63,7 @@ fn reconstruct_target_triple() -> Option<String> {
         .filter(|s| !s.is_empty())?;
     // The triple spells Apple's OS `darwin`, but the cfg reports `macos`.
     let os = if os == "macos" {
-        "darwin".to_string()
+        "darwin".to_owned()
     } else {
         os
     };

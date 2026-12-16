@@ -72,7 +72,7 @@ fn finding_for(source: &str, f: &ParseFailure) -> Finding {
         .path
         .as_deref()
         .map(|p| format!("`{p}`"))
-        .unwrap_or_else(|| "an unnamed config file".to_string());
+        .unwrap_or_else(|| "an unnamed config file".to_owned());
     let fmt = f
         .format
         .map(|x| format!(" ({} parse failure)", x.as_str()))
@@ -82,9 +82,9 @@ fn finding_for(source: &str, f: &ParseFailure) -> Finding {
         // overwrites the other in any id-keyed view.
         id: match &f.path {
             Some(p) => format!("{}:{}", f.signature, p),
-            None => f.signature.to_string(),
+            None => f.signature.to_owned(),
         },
-        provider: PROVIDER_NAME.to_string(),
+        provider: PROVIDER_NAME.to_owned(),
         severity: Severity::Crit,
         title: format!("Config not parseable: {where_}{fmt}"),
         detail: format!(
@@ -130,7 +130,7 @@ impl DiagnosticsProvider for ConfigParseDiagnostics {
                     .file_name()
                     .and_then(|x| x.to_str())
                     .unwrap_or("log")
-                    .to_string();
+                    .to_owned();
                 for f in config_parse_log::distinct(&config_parse_log::scan(&text)) {
                     out.push(finding_for(&name, &f));
                 }
@@ -166,8 +166,8 @@ mod tests {
         let f = ParseFailure {
             signature: "dotnet-config-load",
             format: Some(utils::config_format::ConfigFormat::Xml),
-            path: Some("/etc/jellyfin/network.xml".to_string()),
-            line: "Error loading configuration file: /etc/jellyfin/network.xml".to_string(),
+            path: Some("/etc/jellyfin/network.xml".to_owned()),
+            line: "Error loading configuration file: /etc/jellyfin/network.xml".to_owned(),
         };
         let got = finding_for("daemon.log", &f);
         assert_eq!(got.severity, Severity::Crit, "silent fallback is critical");
@@ -184,7 +184,7 @@ mod tests {
         let mk = |p: &str| ParseFailure {
             signature: "dotnet-config-load",
             format: None,
-            path: Some(p.to_string()),
+            path: Some(p.to_owned()),
             line: format!("Error loading configuration file: {p}"),
         };
         let a = finding_for("daemon.log", &mk("/etc/a.xml"));
@@ -198,7 +198,7 @@ mod tests {
             signature: "dotnet-xml",
             format: None,
             path: None,
-            line: "There is an error in XML document (3, 42)".to_string(),
+            line: "There is an error in XML document (3, 42)".to_owned(),
         };
         let got = finding_for("daemon.log", &f);
         assert_eq!(got.id, "dotnet-xml");
@@ -224,8 +224,8 @@ mod tests {
         let p = ConfigParseDiagnostics;
         let r = p
             .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_string(),
-                repair_id: "dotnet-config-load:/etc/a.xml".to_string(),
+                provider: PROVIDER_NAME.to_owned(),
+                repair_id: "dotnet-config-load:/etc/a.xml".to_owned(),
                 confirm: true,
             })
             .await;

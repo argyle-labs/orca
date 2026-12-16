@@ -32,7 +32,7 @@ impl MeshTransport {
 #[async_trait]
 impl ReplicationTransport for MeshTransport {
     async fn list_peers(&self) -> Result<Vec<TransportPeer>> {
-        let own_peer_id = crate::host_identity::machine_id().to_string();
+        let own_peer_id = crate::host_identity::machine_id().to_owned();
         let rows = db::pool::with_pooled_or_open(pdb::list_peers)?;
         Ok(rows
             .into_iter()
@@ -133,7 +133,7 @@ pub fn sign_bundle(
     receiver: &str,
     nonce: &str,
 ) -> Result<utils::pki::SignedEnvelope> {
-    let sender = crate::host_identity::machine_id().to_string();
+    let sender = crate::host_identity::machine_id().to_owned();
     let now = utils::time::now().unix_seconds();
     let body = ReplicateBundle {
         peer_id: sender.clone(),

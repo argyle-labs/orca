@@ -127,7 +127,7 @@ pub async fn handle_mesh_connection(
     // one request → ack → streamed events until close. The normal one-shot
     // request/response path below is bypassed.
     if request.method == crate::mesh::subscribe_wire::METHOD {
-        let own_peer_id = crate::host_identity::machine_id().to_string();
+        let own_peer_id = crate::host_identity::machine_id().to_owned();
         return crate::mesh::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id)
             .await;
     }
@@ -184,9 +184,9 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
     match method.as_str() {
         MESH_PING_METHOD => {
             let result = MeshPingResult {
-                peer_id: peer_cn.to_string(),
-                version: utils::build_info::version().to_string(),
-                hostname: crate::host_identity::hostname().to_string(),
+                peer_id: peer_cn.to_owned(),
+                version: utils::build_info::version().to_owned(),
+                hostname: crate::host_identity::hostname().to_owned(),
                 camel_wire: true,
                 bound_envelopes: true,
                 addressing: build_addressing_snapshot(),
@@ -745,7 +745,7 @@ fn authorize_role_gated(
     if env.binding.is_some() {
         pdb::mark_bound_envelopes(conn, peer_cn)?;
     }
-    let role = role.to_string();
+    let role = role.to_owned();
     Ok(contract::CallerIdentity {
         user_id: user.id,
         username: user.username,
@@ -812,7 +812,7 @@ fn relayed_tool_error(tool: &str, e: anyhow::Error) -> anyhow::Error {
         "[mesh] {MESH_EXEC_METHOD} relayed tool '{tool}' failed: {e:#}"
     );
     anyhow::Error::new(RelayedToolFailed {
-        tool: tool.to_string(),
+        tool: tool.to_owned(),
         reference,
     })
 }
@@ -1795,7 +1795,7 @@ mod tests {
         });
         dispatch::tool_roles::install_plugin_tools([
             (
-                PLUGIN_ADMIN_TOOL.to_string(),
+                PLUGIN_ADMIN_TOOL.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Admin,
                     false,
@@ -1803,7 +1803,7 @@ mod tests {
                 ),
             ),
             (
-                PLUGIN_ANY_TOOL.to_string(),
+                PLUGIN_ANY_TOOL.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Any,
                     false,
@@ -1811,7 +1811,7 @@ mod tests {
                 ),
             ),
             (
-                PLUGIN_LOCAL_TOOL.to_string(),
+                PLUGIN_LOCAL_TOOL.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Any,
                     false,
@@ -2023,7 +2023,7 @@ mod tests {
             .split(" (ref ")
             .next()
             .unwrap_or_default()
-            .to_string()
+            .to_owned()
     }
 
     #[serial_test::serial(env)]
@@ -2187,7 +2187,7 @@ mod tests {
     fn an_unmarked_plugin_tool_with_a_user_role_is_refused_without_a_ca_proof() {
         const TOOL: &str = "listener_test_plugin.user_tool";
         dispatch::tool_roles::install_plugin_tools([(
-            TOOL.to_string(),
+            TOOL.to_owned(),
             dispatch::tool_roles::PluginToolPolicy {
                 role: "user",
                 ..dispatch::tool_roles::PluginToolPolicy::from_manifest(
@@ -2206,7 +2206,7 @@ mod tests {
     fn a_plugin_marked_remote_admin_runs_without_a_ca_proof() {
         const TOOL: &str = "listener_test_plugin.safe_tool";
         dispatch::tool_roles::install_plugin_tools([(
-            TOOL.to_string(),
+            TOOL.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
                 false,
@@ -2921,7 +2921,7 @@ mod tests {
             current_cert_pem: f.new_cert.clone(),
             current_key_pem: f.new_key.clone(),
             previous_cert_pem: Some(f.old_cert.clone()),
-            previous_key_pem: Some(prev_key.to_string()),
+            previous_key_pem: Some(prev_key.to_owned()),
             previous_expires_at: expires_at,
         }
     }
@@ -2985,7 +2985,7 @@ mod tests {
         let f = ca_fixture();
         let p = rotation(&f, &f.old_key, Some(NOW + 7 * 86_400));
         let retired = vec![
-            "00:11".to_string(),
+            "00:11".to_owned(),
             utils::pki::cert_fingerprint(&f.new_cert).unwrap(),
         ];
         let err = check_ca_rotation(&p, &f.old_cert, None, &retired, NOW).unwrap_err();
@@ -3121,9 +3121,9 @@ mod tests {
 
     fn key_payload(cert: &str, key: &str) -> CaKeyPayload {
         CaKeyPayload {
-            cert_pem: cert.to_string(),
-            key_pem: key.to_string(),
-            grant_nonce: KEY_GRANT_NONCE.to_string(),
+            cert_pem: cert.to_owned(),
+            key_pem: key.to_owned(),
+            grant_nonce: KEY_GRANT_NONCE.to_owned(),
         }
     }
 
@@ -3376,7 +3376,7 @@ mod tests {
         entities: std::collections::BTreeMap<String, Value>,
     ) -> utils::pki::SignedEnvelope {
         let body = super::super::ReplicateBundle {
-            peer_id: sender.to_string(),
+            peer_id: sender.to_owned(),
             issued_at: now,
             entities,
         };
@@ -3472,7 +3472,7 @@ mod tests {
                 &cn,
                 me,
                 utils::time::now().unix_seconds(),
-                [("mesh_secure_registry".to_string(), rows)].into(),
+                [("mesh_secure_registry".to_owned(), rows)].into(),
             );
             assert_eq!(push_bundle(&cn, &env), "accepted");
             assert!(!utils::pki::has_mesh_ca_key(&pki));
@@ -3537,7 +3537,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            let me = crate::host_identity::machine_id().to_string();
+            let me = crate::host_identity::machine_id().to_owned();
             let fp = utils::pki::bootstrap_pubkey_fingerprint(
                 &utils::pki::load_or_init_bootstrap_key(&pki_dir())
                     .unwrap()
@@ -3978,7 +3978,7 @@ mod tests {
         install_fake_plugin();
         let tool = "listener_test_plugin.any_apply";
         dispatch::tool_roles::install_plugin_tools([(
-            tool.to_string(),
+            tool.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Any,
                 true,
@@ -3996,7 +3996,7 @@ mod tests {
     fn a_dry_run_aware_plugin_tool_counts_as_mutating() {
         let tool = "listener_test_plugin.aware_status";
         dispatch::tool_roles::install_plugin_tools([(
-            tool.to_string(),
+            tool.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Any,
                 false,
@@ -4014,7 +4014,7 @@ mod tests {
         let confirmed = "listener_test_plugin.detail";
         dispatch::tool_roles::install_plugin_tools([
             (
-                unconfirmed.to_string(),
+                unconfirmed.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Any,
                     false,
@@ -4022,7 +4022,7 @@ mod tests {
                 ),
             ),
             (
-                confirmed.to_string(),
+                confirmed.to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Any,
                     false,
@@ -4056,7 +4056,7 @@ mod tests {
             false,
             false,
         );
-        dispatch::tool_roles::install_plugin_tools([(tool.to_string(), policy)]);
+        dispatch::tool_roles::install_plugin_tools([(tool.to_owned(), policy)]);
         assert!(!is_mutating_tool(tool));
         assert_eq!(
             remote_role_gate(

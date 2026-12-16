@@ -12,7 +12,7 @@ pub(crate) struct Registered(String);
 
 impl Registered {
     pub(crate) fn new(backend: Arc<dyn StorageBackend>) -> Self {
-        let name = backend.name().to_string();
+        let name = backend.name().to_owned();
         register_backend(backend);
         Registered(name)
     }
@@ -28,7 +28,7 @@ pub(crate) struct RegisteredGuestApplier(String);
 
 impl RegisteredGuestApplier {
     pub(crate) fn new(applier: Arc<dyn GuestMountApplier>) -> Self {
-        let name = applier.name().to_string();
+        let name = applier.name().to_owned();
         register_guest_applier(applier);
         RegisteredGuestApplier(name)
     }

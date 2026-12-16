@@ -123,7 +123,7 @@ fn parse_sudoers_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
         }
     }
     let (left, right) = line.split_once('=')?;
-    let principal = left.split_whitespace().next()?.to_string();
+    let principal = left.split_whitespace().next()?.to_owned();
     if principal.is_empty() {
         return None;
     }
@@ -160,7 +160,7 @@ fn parse_sudoers_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
     }
     let commands: Vec<String> = rest
         .split(',')
-        .map(|c| c.trim().to_string())
+        .map(|c| c.trim().to_owned())
         .filter(|c| !c.is_empty())
         .collect();
     if commands.is_empty() {
@@ -192,16 +192,16 @@ fn parse_doas_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
                 it.next();
             }
             "cmd" => {
-                command = it.next().map(str::to_string);
+                command = it.next().map(str::to_owned);
                 break;
             }
-            other if principal.is_none() => principal = Some(other.to_string()),
+            other if principal.is_none() => principal = Some(other.to_owned()),
             _ => {}
         }
     }
     let principal = principal?;
     let is_group = principal.starts_with(':');
-    let commands = vec![command.unwrap_or_else(|| "ALL".to_string())];
+    let commands = vec![command.unwrap_or_else(|| "ALL".to_owned())];
     Some((principal, is_group, nopasswd, commands))
 }
 
@@ -278,7 +278,7 @@ fn sudoers_finding(check: crate::sysadmin::SudoersCheck) -> PrivilegeFinding {
         SudoersCheck::Unreadable { reason } => (
             "sudoers_unreadable",
             "medium",
-            "-".to_string(),
+            "-".to_owned(),
             format!("the orca drop-in could not be audited: {reason}"),
         ),
     };
@@ -320,12 +320,12 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
                 rules.push(PrivilegeRule {
                     source: path.display().to_string(),
                     line: idx + 1,
-                    system: if is_doas { "doas" } else { "sudoers" }.to_string(),
+                    system: if is_doas { "doas" } else { "sudoers" }.to_owned(),
                     principal,
                     is_group,
                     nopasswd,
                     commands,
-                    raw: raw.trim().to_string(),
+                    raw: raw.trim().to_owned(),
                 });
             }
         }
@@ -380,7 +380,7 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
             findings.push(PrivilegeFinding {
                 kind: "sole_grant".into(),
                 severity: "medium".into(),
-                principal: (*principal).to_string(),
+                principal: (*principal).to_owned(),
                 source: Some(r.source.clone()),
                 line: Some(r.line),
                 detail: format!(
@@ -445,8 +445,8 @@ async fn identity_privilege_audit(
         .root
         .filter(|_| ctx.service::<crate::mesh::RelayingPeer>().is_err());
     let live = root.is_none();
-    let root = PathBuf::from(root.unwrap_or_else(|| "/".to_string()));
-    let mut audit = audit_root(&root, crate::host_identity::hostname().to_string());
+    let root = PathBuf::from(root.unwrap_or_else(|| "/".to_owned()));
+    let mut audit = audit_root(&root, crate::host_identity::hostname().to_owned());
     if live {
         for check in crate::sysadmin::sudoers_drift() {
             audit.findings.push(sudoers_finding(check));

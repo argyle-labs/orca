@@ -52,7 +52,7 @@ fn ingest_key(source: &str, source_ref: &str) -> String {
 fn raise_input_for(source: &str, ing: Ingested) -> RaiseInput {
     RaiseInput {
         key: ingest_key(source, &ing.source_ref),
-        source: source.to_string(),
+        source: source.to_owned(),
         source_ref: Some(ing.source_ref),
         severity: map_severity(ing.severity),
         actionable: ing.actionable,
@@ -100,7 +100,7 @@ pub async fn ingest_all() -> Result<IngestReport> {
 /// without the process-global registry.
 async fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<SourceIngestReport> {
     let mut out = SourceIngestReport {
-        source: source.to_string(),
+        source: source.to_owned(),
         ..Default::default()
     };
 

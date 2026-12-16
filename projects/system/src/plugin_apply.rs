@@ -1188,7 +1188,7 @@ esac
         if let Some(sig) = sig {
             std::fs::write(dir.join("demo.minisig"), sig_fixture(sig)).unwrap();
         }
-        let key = sig_fixture("test.pub").lines().nth(1).unwrap().to_string();
+        let key = sig_fixture("test.pub").lines().nth(1).unwrap().to_owned();
         (home, key)
     }
 
@@ -1228,7 +1228,7 @@ esac
             assert!(!store.record_path("demo").exists(), "{sig:?} left a record");
         }
         let (home, _) = signed_home(Some("demo.minisig"));
-        let other = sig_fixture("other.pub").lines().nth(1).unwrap().to_string();
+        let other = sig_fixture("other.pub").lines().nth(1).unwrap().to_owned();
         let store = store_in(home.path());
         let err = trust(
             home.path(),

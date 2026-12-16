@@ -51,7 +51,7 @@ pub async fn ask_owner<T: contract::OrcaToolDef>(
             T::NAME,
             args,
             ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_string),
+            ctx.correlation_id().map(str::to_owned),
         ),
     )
     .await
@@ -122,7 +122,7 @@ pub async fn tell_owner<T: contract::OrcaToolDef>(
             T::NAME,
             args,
             ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_string),
+            ctx.correlation_id().map(str::to_owned),
         ),
     )
     .await;
@@ -186,7 +186,7 @@ mod tests {
     fn another_systems_resource_is_answered_by_that_system() {
         assert_eq!(
             answers_for("mint", "thor"),
-            Answers::Owner("mint".to_string())
+            Answers::Owner("mint".to_owned())
         );
     }
 

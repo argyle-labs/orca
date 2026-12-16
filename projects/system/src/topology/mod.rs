@@ -154,12 +154,12 @@ mod tests {
 
     fn proxmox_claim(id: &str, provider_instance: &str) -> TopologyClaim {
         TopologyClaim {
-            kind: "vm".to_string(),
-            id: id.to_string(),
+            kind: "vm".to_owned(),
+            id: id.to_owned(),
             name: format!("guest-{id}"),
-            macs: vec!["02:00:00:00:00:01".to_string()],
-            provider: "proxmox".to_string(),
-            provider_instance: provider_instance.to_string(),
+            macs: vec!["02:00:00:00:00:01".to_owned()],
+            provider: "proxmox".to_owned(),
+            provider_instance: provider_instance.to_owned(),
             ..Default::default()
         }
     }

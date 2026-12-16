@@ -102,22 +102,22 @@ pub async fn ensure_awake(
         power_state::wake_target(peer_id)?.filter(|t| t.wake_for.iter().any(|a| a == action))
     else {
         return Err(PeerAsleep {
-            peer_id: peer_id.to_string(),
+            peer_id: peer_id.to_owned(),
         }
         .into());
     };
     let (waiter, wake) = {
         let mut map = in_flight().lock().unwrap_or_else(|e| e.into_inner());
-        let entry = map.entry(peer_id.to_string()).or_insert_with(|| InFlight {
+        let entry = map.entry(peer_id.to_owned()).or_insert_with(|| InFlight {
             id: NEXT_WAKE.fetch_add(1, Ordering::Relaxed),
-            wake: wake_once(link, peer_id.to_string(), target, wait)
+            wake: wake_once(link, peer_id.to_owned(), target, wait)
                 .boxed()
                 .shared(),
             waiters: 0,
         });
         entry.waiters += 1;
         let waiter = Waiter {
-            peer_id: peer_id.to_string(),
+            peer_id: peer_id.to_owned(),
             id: entry.id,
         };
         (waiter, entry.wake.clone())
@@ -166,13 +166,13 @@ impl RemoteKeepAwake {
     pub async fn take(link: Arc<dyn MemberLink>, peer_id: &str, what: &str) -> Self {
         let params = LeaseParams {
             lease: uuid::Uuid::now_v7().to_string(),
-            what: what.to_string(),
+            what: what.to_owned(),
             release: false,
         };
         send_lease(link.as_ref(), peer_id, params.clone()).await;
         let renew = tokio::spawn({
             let link = link.clone();
-            let peer_id = peer_id.to_string();
+            let peer_id = peer_id.to_owned();
             let params = params.clone();
             async move {
                 loop {
@@ -183,7 +183,7 @@ impl RemoteKeepAwake {
         });
         Self {
             link,
-            peer_id: peer_id.to_string(),
+            peer_id: peer_id.to_owned(),
             lease: params.lease,
             renew,
         }
@@ -249,7 +249,7 @@ fn base_url(host: &str, port: u16, path: &str) -> String {
     let host = if host.contains(':') {
         format!("[{host}]")
     } else {
-        host.to_string()
+        host.to_owned()
     };
     match path.trim_matches('/') {
         "" => format!("http://{host}:{port}"),
@@ -394,7 +394,7 @@ mod tests {
             &peer,
             &WakeTarget {
                 macs: vec!["aa:bb:cc:dd:ee:01".into()],
-                wake_for: wake_for.iter().map(|a| (*a).to_string()).collect(),
+                wake_for: wake_for.iter().map(|a| (*a).to_owned()).collect(),
                 ..WakeTarget::default()
             },
         )
@@ -403,7 +403,7 @@ mod tests {
     }
 
     fn wakes_after(peer: &str, after: Duration) {
-        let peer = peer.to_string();
+        let peer = peer.to_owned();
         tokio::spawn(async move {
             tokio::time::sleep(after).await;
             utils::reachability::mark_awake(&peer, Instant::now());
@@ -424,7 +424,7 @@ mod tests {
 
     fn open_model(link: &Arc<FakeLink>, peer: &str) -> BoxFuture<'static, Result<MemberWork>> {
         let link: Arc<dyn MemberLink> = link.clone();
-        let peer = peer.to_string();
+        let peer = peer.to_owned();
         async move { open(link, &peer, 11434, "/", "model", WAIT).await }.boxed()
     }
 
@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn only_a_private_address_is_used() {
-        let t = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let t = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             private_address(None, t(&["bragi.example.com", "198.51.100.7", "10.0.0.9"])),
             Some("10.0.0.9".into())
@@ -611,7 +611,7 @@ mod tests {
 
     #[test]
     fn the_address_the_mesh_reached_wins_over_claimed_ones() {
-        let t = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let t = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             private_address(Some("10.0.0.7".into()), t(&["10.0.0.9"])),
             Some("10.0.0.7".into())

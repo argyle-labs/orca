@@ -70,13 +70,13 @@ pub struct ManagedMount {
 /// `failover_sources` yields a single-element list, preserving today's
 /// single-source behavior exactly.
 pub fn ordered_sources(source: &str, failover_sources: Option<&str>) -> Vec<String> {
-    let mut sources = vec![source.to_string()];
+    let mut sources = vec![source.to_owned()];
     if let Some(raw) = failover_sources {
         sources.extend(
             raw.lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
-                .map(str::to_string),
+                .map(str::to_owned),
         );
     }
     sources

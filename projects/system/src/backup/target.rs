@@ -153,7 +153,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupTargetProvider>>>> =
 /// Register (or replace, by kind name) a backup target provider.
 pub fn register_target(target: Arc<dyn BackupTargetProvider>) {
     let mut g = GLOBAL.write().expect("backup target registry poisoned");
-    let kind = target.kind().to_string();
+    let kind = target.kind().to_owned();
     if let Some(slot) = g.iter_mut().find(|t| t.kind() == kind) {
         *slot = target;
     } else {
@@ -251,7 +251,7 @@ mod tests {
             required_label: Some("some-platform".into()),
         };
         assert!(!label_gated.fits(&Placement::bare()));
-        assert!(label_gated.fits(&Placement::with_labels(["some-platform".to_string()])));
+        assert!(label_gated.fits(&Placement::with_labels(["some-platform".to_owned()])));
 
         let anywhere = FakeTarget {
             kind: "anywhere".into(),

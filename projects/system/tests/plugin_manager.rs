@@ -158,7 +158,7 @@ async fn plugin_install_surface_end_to_end() {
     let (loaded, failed) = system::plugin_manager::scan_and_load();
     eprintln!("startup scan: loaded={loaded:?} failed={failed:?}");
     assert!(
-        loaded.contains(&"jellyfin".to_string()),
+        loaded.contains(&"jellyfin".to_owned()),
         "startup scan must reload the installed plugin"
     );
     assert!(plugin_loader::is_loaded("jellyfin"));

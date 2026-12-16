@@ -221,7 +221,7 @@ fn db_sweep(args: DbUpdateArgs) -> anyhow::Result<DbSweepReport> {
         other => anyhow::bail!("unknown sweep table '{other}' (supported: session_events)"),
     };
     Ok(DbSweepReport {
-        table: table.to_string(),
+        table: table.to_owned(),
         days: args.days,
         rows_removed,
     })
@@ -236,10 +236,10 @@ fn db_compact(args: DbUpdateArgs) -> anyhow::Result<DbCompactReport> {
     )?;
     let mode = if args.incremental {
         db::maintenance::incremental_vacuum(&conn, args.pages)?;
-        "incremental".to_string()
+        "incremental".to_owned()
     } else {
         db::maintenance::vacuum(&conn)?;
-        "full".to_string()
+        "full".to_owned()
     };
     let bytes_after: i64 = conn.query_row(
         "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",

@@ -131,8 +131,8 @@ pub async fn cmd_mesh_accept(code: &str) -> Result<()> {
     // `joiner_hostname`; `display_name` is the human label that lands in
     // `mesh_peers.peer_hostname` on the inviter side via the new
     // `joiner_display_name` wire field.
-    let peer_cn = crate::host_identity::machine_id().to_string();
-    let display_name = crate::host_identity::display_hostname().to_string();
+    let peer_cn = crate::host_identity::machine_id().to_owned();
+    let display_name = crate::host_identity::display_hostname().to_owned();
     let (csr_client_pem, client_key_pem) = utils::pki::build_peer_csr(&peer_cn, PeerRole::Client)?;
     let (csr_server_pem, server_key_pem) = utils::pki::build_peer_csr(&peer_cn, PeerRole::Server)?;
 
@@ -312,9 +312,9 @@ pub async fn mesh_join_core(
     let pki_d = pki_dir();
     let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
     let joiner_fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
-    let joiner_peer_id = crate::host_identity::machine_id().to_string();
-    let joiner_hostname = crate::host_identity::machine_id().to_string();
-    let joiner_display_name = crate::host_identity::display_hostname().to_string();
+    let joiner_peer_id = crate::host_identity::machine_id().to_owned();
+    let joiner_hostname = crate::host_identity::machine_id().to_owned();
+    let joiner_display_name = crate::host_identity::display_hostname().to_owned();
 
     let attest_env = utils::pki::sign_envelope(&signing, &serde_json::json!({}))?;
     let inviter_fp = attested_inviter_fp(&host, port, attest_env, ca_pin).await?;
@@ -411,7 +411,7 @@ pub async fn mesh_join_core(
     {
         let a = a.trim();
         if !a.is_empty() && !candidate_addrs.iter().any(|c| c == a) {
-            candidate_addrs.push(a.to_string());
+            candidate_addrs.push(a.to_owned());
         }
     }
     pdb::insert_pending_offer(
@@ -535,7 +535,7 @@ pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String
         }
     };
 
-    let mesh_id = pdb::get_mesh_id(&conn)?.unwrap_or_else(|| "default".to_string());
+    let mesh_id = pdb::get_mesh_id(&conn)?.unwrap_or_else(|| "default".to_owned());
     if pdb::has_open_outbound_offer(&conn, &target.pubkey_fp)? {
         bail!(
             "an outbound offer to {} is already pending — wait for it to expire (~10 min) or \
@@ -728,7 +728,7 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
     let payload = crate::mesh::listener::CaKeyPayload {
         cert_pem,
         key_pem,
-        grant_nonce: grant_nonce.to_string(),
+        grant_nonce: grant_nonce.to_owned(),
     };
     crate::mesh::clock_skew::with_clock_retry(&peer.peer_id, |now| {
         let params = crate::mesh::exec::ca_push_auth(
@@ -854,7 +854,7 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
     // Reissue our own peer certs immediately under the new CA so we present
     // current-CA-signed material to peers as soon as possible.
     // CN is the stable machine_id (see mesh accept).
-    let host = crate::host_identity::machine_id().to_string();
+    let host = crate::host_identity::machine_id().to_owned();
     utils::pki::reissue_mesh_server_cert(&pki_d, &host)?;
     utils::pki::reissue_mesh_client_cert(&pki_d, &host)?;
 
@@ -1041,7 +1041,7 @@ async fn call_peer(
 ) -> Result<serde_json::Value> {
     crate::mesh::DIAL_PEER
         .scope(
-            peer_id.to_string(),
+            peer_id.to_owned(),
             call_mesh_method(host, port, method, params),
         )
         .await
@@ -1130,10 +1130,10 @@ fn resolve_join_token_from(
                 .context("read join token from stdin")?;
             line
         }
-        Some(t) => t.to_string(),
+        Some(t) => t.to_owned(),
         None => env.unwrap_or_default(),
     };
-    let token = token.trim().to_string();
+    let token = token.trim().to_owned();
     if token.is_empty() {
         bail!(
             "joining requires a join token — run `orca mesh token` on an admin host of the mesh, then pass `--token <token>`, `--token -` (stdin), or set ORCA_JOIN_TOKEN"
@@ -1171,7 +1171,7 @@ async fn attested_inviter_fp(
 ) -> Result<String> {
     let captured: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
     let verifier =
-        utils::pki::ca_pinned_capturing_bootstrap_verifier(captured.clone(), ca_pin.to_string());
+        utils::pki::ca_pinned_capturing_bootstrap_verifier(captured.clone(), ca_pin.to_owned());
     let value = dial_bootstrap_with(
         host,
         port,
@@ -1206,7 +1206,7 @@ async fn dial_bootstrap(
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let verifier = utils::pki::pinned_bootstrap_verifier(pinned_fp.to_string());
+    let verifier = utils::pki::pinned_bootstrap_verifier(pinned_fp.to_owned());
     dial_bootstrap_with(host, port, verifier, method, params).await
 }
 
@@ -2354,7 +2354,7 @@ mod tests {
                 let _tls = acceptor.accept(tcp).await;
                 tokio::time::sleep(Duration::from_secs(5)).await;
             });
-            let targets = vec!["127.0.0.1".to_string()];
+            let targets = vec!["127.0.0.1".to_owned()];
             let err = crate::mesh::dialer::try_targets_tracked(
                 Some("system-x"),
                 &targets,

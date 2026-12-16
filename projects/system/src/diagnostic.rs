@@ -140,7 +140,7 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
             &mut entries,
             "services",
             "ok",
-            "no crashed or failed services reported".to_string(),
+            "no crashed or failed services reported".to_owned(),
         ),
         Ok(broken) => {
             for svc in broken {
@@ -176,7 +176,7 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
             Ok(None) => {}
             Ok(Some(h)) => {
                 let labels = if h.registration.labels.is_empty() {
-                    "no labels".to_string()
+                    "no labels".to_owned()
                 } else {
                     h.registration.labels.join(", ")
                 };
@@ -188,10 +188,10 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
                 );
                 let (status, msg) = match h.cache {
                     crate::ci_runner::CacheHealth::Ok => {
-                        ("ok", "cache directory is present and writable".to_string())
+                        ("ok", "cache directory is present and writable".to_owned())
                     }
                     crate::ci_runner::CacheHealth::Disabled => {
-                        ("ok", "cache is disabled".to_string())
+                        ("ok", "cache is disabled".to_owned())
                     }
                     crate::ci_runner::CacheHealth::Missing => (
                         "error",

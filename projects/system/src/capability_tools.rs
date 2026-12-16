@@ -37,7 +37,7 @@ impl From<HostCapability> for CapabilityRow {
     fn from(r: HostCapability) -> Self {
         CapabilityRow {
             provider: r.provider,
-            state: r.state.as_str().to_string(),
+            state: r.state.as_str().to_owned(),
             last_probed: r.last_probed,
             reason: r.reason,
             detail: r.detail,

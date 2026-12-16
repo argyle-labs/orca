@@ -220,7 +220,7 @@ fn scan_backwards(
     let text = String::from_utf8_lossy(&buf);
     // Trim a single leading partial line unless we reached BOF (then the
     // first line is genuinely complete).
-    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_owned()).collect();
     if !hit_bof && !lines.is_empty() {
         lines.remove(0);
     }
@@ -315,7 +315,7 @@ async fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<
             true
         })
         .map(|line| LogLine {
-            level: parse_level(&line).map(|l| l.as_str().to_string()),
+            level: parse_level(&line).map(|l| l.as_str().to_owned()),
             message: line,
         })
         .collect();

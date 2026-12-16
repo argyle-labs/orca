@@ -36,9 +36,9 @@ pub(crate) fn os_hostname() -> String {
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
+        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 /// Hook the server registers at startup so `system.update --refresh-host`
@@ -63,9 +63,9 @@ mod tests {
     #[test]
     fn host_channel_from_row_copies_fields() {
         let row = db::host_addressing::HostAddressingRow {
-            kind: "lan_v4".to_string(),
-            value: "10.0.0.1".to_string(),
-            source: "manual".to_string(),
+            kind: "lan_v4".to_owned(),
+            value: "10.0.0.1".to_owned(),
+            source: "manual".to_owned(),
             last_seen_at: 42,
         };
         let ch: HostChannel = row.into();

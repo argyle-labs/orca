@@ -73,7 +73,7 @@ impl BackupTargetProvider for LocalTarget {
                 .to_string_lossy()
                 .into_owned();
             Ok(vec![TargetLocation {
-                id: "default".to_string(),
+                id: "default".to_owned(),
                 label: format!("Local filesystem ({base})"),
                 base_path: Some(base),
                 backing_key: local_backing_key(),

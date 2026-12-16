@@ -94,7 +94,7 @@ fn fetch_title(invoke: &BackendInvoke, kind: &str) -> String {
     invoke(OP_TITLE, serde_json::json!({}), None)
         .ok()
         .and_then(|s| serde_json::from_value::<String>(s).ok())
-        .unwrap_or_else(|| kind.to_string())
+        .unwrap_or_else(|| kind.to_owned())
 }
 
 // ── KIND proxy ────────────────────────────────────────────────────────────────
@@ -227,14 +227,14 @@ impl BackupProvider for BackupKindProxy {
 
     fn layout(&self, instance: &str) -> Vec<String> {
         let args = serde_json::to_value(&InstanceArgs {
-            instance: instance.to_string(),
+            instance: instance.to_owned(),
         })
         .unwrap_or_default();
         match self.call_sync::<Vec<String>>(OP_LAYOUT, args) {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!("{e}; falling back to flat [kind, instance] layout");
-                vec![self.kind.clone(), instance.to_string()]
+                vec![self.kind.clone(), instance.to_owned()]
             }
         }
     }
@@ -247,7 +247,7 @@ impl BackupProvider for BackupKindProxy {
     ) -> BoxFuture<'a, Result<BackupOutcome>> {
         let args = serde_json::to_value(&PayloadArgs {
             payload_dir: payload_dir.to_string_lossy().into_owned(),
-            instance: instance.to_string(),
+            instance: instance.to_owned(),
         })
         .unwrap_or_default();
         self.call_async(OP_BACKUP, args)
@@ -261,7 +261,7 @@ impl BackupProvider for BackupKindProxy {
     ) -> BoxFuture<'a, Result<()>> {
         let args = serde_json::to_value(&PayloadArgs {
             payload_dir: payload_dir.to_string_lossy().into_owned(),
-            instance: instance.to_string(),
+            instance: instance.to_owned(),
         })
         .unwrap_or_default();
         self.call_async_unit(OP_RESTORE, args)
@@ -379,7 +379,7 @@ impl BackupTargetProvider for BackupTargetProxy {
 
     fn open<'a>(&'a self, name: &'a str, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<BackupStore>> {
         let args = serde_json::to_value(&NameArgs {
-            name: name.to_string(),
+            name: name.to_owned(),
         })
         .unwrap_or_default();
         Box::pin(async move {
@@ -390,7 +390,7 @@ impl BackupTargetProvider for BackupTargetProxy {
 
     fn sync<'a>(&'a self, name: &'a str, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<()>> {
         let args = serde_json::to_value(&NameArgs {
-            name: name.to_string(),
+            name: name.to_owned(),
         })
         .unwrap_or_default();
         self.call_async_unit(OP_SYNC, args)
@@ -398,7 +398,7 @@ impl BackupTargetProvider for BackupTargetProxy {
 
     fn refresh<'a>(&'a self, name: &'a str, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<()>> {
         let args = serde_json::to_value(&NameArgs {
-            name: name.to_string(),
+            name: name.to_owned(),
         })
         .unwrap_or_default();
         self.call_async_unit(OP_REFRESH, args)
@@ -421,7 +421,7 @@ impl BackupTargetProvider for BackupTargetProxy {
 
     fn default_retention(&self, name: &str) -> Option<Retention> {
         let args = serde_json::to_value(&NameArgs {
-            name: name.to_string(),
+            name: name.to_owned(),
         })
         .unwrap_or_default();
         self.call_sync::<Option<Retention>>(OP_DEFAULT_RETENTION, args)
@@ -433,7 +433,7 @@ impl BackupTargetProvider for BackupTargetProxy {
 
     fn default_schedule(&self, name: &str) -> Option<BackupSchedule> {
         let args = serde_json::to_value(&NameArgs {
-            name: name.to_string(),
+            name: name.to_owned(),
         })
         .unwrap_or_default();
         self.call_sync::<Option<BackupSchedule>>(OP_DEFAULT_SCHEDULE, args)
@@ -453,7 +453,7 @@ impl BackupTargetProvider for BackupTargetProxy {
         _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<String>> {
         let args = serde_json::to_value(&NameArgs {
-            name: name.to_string(),
+            name: name.to_owned(),
         })
         .unwrap_or_default();
         self.call_async(OP_BACKING_KEY, args)
@@ -510,13 +510,10 @@ mod tests {
             invoke: thunk(r, seen),
         };
         assert_eq!(p.kind(), "vm");
-        assert_eq!(
-            p.instances().unwrap(),
-            vec!["a".to_string(), "b".to_string()]
-        );
+        assert_eq!(p.instances().unwrap(), vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(
             p.layout("100"),
-            vec!["vm".to_string(), "100".to_string()],
+            vec!["vm".to_owned(), "100".to_owned()],
             "missing layout op falls back to flat layout"
         );
     }
@@ -569,7 +566,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let invoke = thunk(std::collections::HashMap::new(), seen);
         let def = BackendDef {
-            domain: DOMAIN_KIND.to_string(),
+            domain: DOMAIN_KIND.to_owned(),
             ..Default::default()
         };
         assert!(register_kind_from_def(&def, invoke).is_err());
@@ -581,9 +578,9 @@ mod tests {
         // divergent def would orphan the provider on unload, so it is rejected.
         let seen = Arc::new(Mutex::new(Vec::new()));
         let def = BackendDef {
-            domain: DOMAIN_KIND.to_string(),
-            name: "proxmox".to_string(),
-            kind: "vm".to_string(),
+            domain: DOMAIN_KIND.to_owned(),
+            name: "proxmox".to_owned(),
+            kind: "vm".to_owned(),
             ..Default::default()
         };
         let err = register_kind_from_def(&def, thunk(Default::default(), seen))
@@ -595,9 +592,9 @@ mod tests {
     fn register_target_rejects_name_kind_mismatch() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let def = BackendDef {
-            domain: DOMAIN_TARGET.to_string(),
-            name: "my-nas".to_string(),
-            kind: "nfs".to_string(),
+            domain: DOMAIN_TARGET.to_owned(),
+            name: "my-nas".to_owned(),
+            kind: "nfs".to_owned(),
             ..Default::default()
         };
         let err = register_target_from_def(&def, thunk(Default::default(), seen))
@@ -609,10 +606,10 @@ mod tests {
     fn register_kind_accepts_name_equals_kind() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let def = BackendDef {
-            domain: DOMAIN_KIND.to_string(),
-            name: "acc-kind".to_string(),
-            kind: "acc-kind".to_string(),
-            invoke_prefix: "acc.plugin".to_string(),
+            domain: DOMAIN_KIND.to_owned(),
+            name: "acc-kind".to_owned(),
+            kind: "acc-kind".to_owned(),
+            invoke_prefix: "acc.plugin".to_owned(),
             ..Default::default()
         };
         register_kind_from_def(&def, thunk(Default::default(), seen))
@@ -629,7 +626,7 @@ mod tests {
         deregister_kind("sync-plain-kind");
 
         let mut opted = kind_def("sync-opted-kind", "sync.opted");
-        opted.capabilities.push(CAP_SYNCABLE.to_string());
+        opted.capabilities.push(CAP_SYNCABLE.to_owned());
         register_kind_from_def(&opted, thunk(Default::default(), Default::default())).unwrap();
         assert!(provider::provider("sync-opted-kind").unwrap().syncable());
         deregister_kind("sync-opted-kind");
@@ -637,10 +634,10 @@ mod tests {
 
     fn kind_def(kind: &str, owner: &str) -> BackendDef {
         BackendDef {
-            domain: DOMAIN_KIND.to_string(),
-            name: kind.to_string(),
-            kind: kind.to_string(),
-            invoke_prefix: owner.to_string(),
+            domain: DOMAIN_KIND.to_owned(),
+            name: kind.to_owned(),
+            kind: kind.to_owned(),
+            invoke_prefix: owner.to_owned(),
             ..Default::default()
         }
     }
@@ -734,7 +731,7 @@ mod tests {
         };
         assert_eq!(
             p.layout("100"),
-            vec!["node1".to_string(), "vm".to_string(), "100".to_string()]
+            vec!["node1".to_owned(), "vm".to_owned(), "100".to_owned()]
         );
         assert!(
             seen.lock().unwrap().iter().any(|s| s.contains("\"100\"")),
@@ -1039,7 +1036,7 @@ mod tests {
     #[test]
     fn register_target_rejects_empty_kind() {
         let def = BackendDef {
-            domain: DOMAIN_TARGET.to_string(),
+            domain: DOMAIN_TARGET.to_owned(),
             ..Default::default()
         };
         let err = register_target_from_def(
@@ -1052,10 +1049,10 @@ mod tests {
 
     fn target_def(kind: &str, owner: &str) -> BackendDef {
         BackendDef {
-            domain: DOMAIN_TARGET.to_string(),
-            name: kind.to_string(),
-            kind: kind.to_string(),
-            invoke_prefix: owner.to_string(),
+            domain: DOMAIN_TARGET.to_owned(),
+            name: kind.to_owned(),
+            kind: kind.to_owned(),
+            invoke_prefix: owner.to_owned(),
             ..Default::default()
         }
     }

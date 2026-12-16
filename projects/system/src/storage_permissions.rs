@@ -97,12 +97,12 @@ fn resolve_server_path(
     share: Option<&shares::EndpointRow>,
 ) -> (String, Option<String>) {
     let Some(share) = share else {
-        return ("unknown".to_string(), None);
+        return ("unknown".to_owned(), None);
     };
     let route = pick_route(&share.fstype, ep.active_route.as_deref(), &share.routes);
     match route {
         Some(r) => (r.value.clone(), r.path.clone()),
-        None => ("unknown".to_string(), None),
+        None => ("unknown".to_owned(), None),
     }
 }
 
@@ -161,7 +161,7 @@ fn build_finding(
     };
     Finding {
         id: repair_id(target),
-        provider: PROVIDER.to_string(),
+        provider: PROVIDER.to_owned(),
         // Degraded, not broken: the share still serves reads.
         severity: Severity::Warn,
         title: format!("Share write-denied (permission drift): {target}"),
@@ -183,7 +183,7 @@ fn repair_id(target: &str) -> String {
 fn plan_only(args: &RepairArgs) -> RepairOutcome {
     RepairOutcome {
         id: args.repair_id.clone(),
-        provider: PROVIDER.to_string(),
+        provider: PROVIDER.to_owned(),
         ok: false,
         message: "Run `storage.share.repair-permissions --peer <serving-host> --path \
                   <server-path>` to detect the mode sibling shares use, then re-run with \
@@ -191,7 +191,7 @@ fn plan_only(args: &RepairArgs) -> RepairOutcome {
                   detail carries the exact commands. (Execution is that admin tool, not \
                   diagnostics.repair, because the fix runs on the serving host over the \
                   mesh.)"
-            .to_string(),
+            .to_owned(),
     }
 }
 
@@ -201,11 +201,11 @@ mod tests {
 
     fn route(value: &str, path: Option<&str>, enabled: bool) -> Route {
         Route {
-            kind: "lan_v4".to_string(),
+            kind: "lan_v4".to_owned(),
             scheme: None,
-            value: value.to_string(),
+            value: value.to_owned(),
             port: None,
-            path: path.map(str::to_string),
+            path: path.map(str::to_owned),
             enabled,
             register: false,
             source: None,
@@ -268,8 +268,8 @@ mod tests {
     #[test]
     fn plan_only_reports_not_yet_automated_without_acting() {
         let out = plan_only(&RepairArgs {
-            provider: PROVIDER.to_string(),
-            repair_id: "write-denied:/mnt/data/photos".to_string(),
+            provider: PROVIDER.to_owned(),
+            repair_id: "write-denied:/mnt/data/photos".to_owned(),
             confirm: true,
         });
         assert!(!out.ok, "the provider itself performs no privileged action");

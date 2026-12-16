@@ -17,15 +17,15 @@ impl Scope {
             return Ok(Self::Fleet);
         }
         match s.split_once(':') {
-            Some(("class", c)) if !c.trim().is_empty() => Ok(Self::Class(c.trim().to_string())),
-            Some(("member", m)) if !m.trim().is_empty() => Ok(Self::Member(m.trim().to_string())),
+            Some(("class", c)) if !c.trim().is_empty() => Ok(Self::Class(c.trim().to_owned())),
+            Some(("member", m)) if !m.trim().is_empty() => Ok(Self::Member(m.trim().to_owned())),
             _ => anyhow::bail!("scope `{s}` must be `fleet`, `class:<name>` or `member:<id>`"),
         }
     }
 
     pub(crate) fn token(&self) -> String {
         match self {
-            Self::Fleet => "fleet".to_string(),
+            Self::Fleet => "fleet".to_owned(),
             Self::Class(c) => format!("class:{c}"),
             Self::Member(m) => format!("member:{m}"),
         }
@@ -79,10 +79,10 @@ pub(crate) fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> 
 pub(crate) fn member_classes(orca_home: Option<&Path>) -> Vec<String> {
     let mut classes = Vec::new();
     if crate::ci_runner::is_installed(orca_home) {
-        classes.push(crate::storage_quota::CI_RUNNER_CLASS.to_string());
+        classes.push(crate::storage_quota::CI_RUNNER_CLASS.to_owned());
     }
     if crate::power::grants::this_is_a_workstation() {
-        classes.push(crate::power::grants::WORKSTATION_CLASS.to_string());
+        classes.push(crate::power::grants::WORKSTATION_CLASS.to_owned());
     }
     classes
 }

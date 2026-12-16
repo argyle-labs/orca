@@ -52,7 +52,7 @@ impl BackupProvider for ServiceKindProvider {
     fn instances(&self) -> Result<Vec<String>> {
         Ok(service::backends()
             .iter()
-            .map(|b| b.provider().to_string())
+            .map(|b| b.provider().to_owned())
             .collect())
     }
 
@@ -64,7 +64,7 @@ impl BackupProvider for ServiceKindProvider {
     /// registers its own richer backup KIND, IT declares the specific layout
     /// (e.g. `containers/docker/<name>`).
     fn layout(&self, instance: &str) -> Vec<String> {
-        vec!["services".to_string(), instance.to_string()]
+        vec!["services".to_owned(), instance.to_owned()]
     }
 
     fn backup<'a>(
@@ -131,7 +131,7 @@ fn backup_inputs(
     Option<plugin_toolkit::deploy_target::Runtime>,
     Option<String>,
 ) {
-    let Some(provider) = service::backend(instance).map(|b| b.provider().to_string()) else {
+    let Some(provider) = service::backend(instance).map(|b| b.provider().to_owned()) else {
         return (None, None);
     };
     let Ok(rows) = crate::service_instance::instances_of(&provider) else {

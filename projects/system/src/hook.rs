@@ -58,7 +58,7 @@ fn get_command(input: &Value) -> String {
         .pointer("/tool_input/command")
         .and_then(Value::as_str)
         .unwrap_or("")
-        .to_string()
+        .to_owned()
 }
 
 fn log_dir() -> PathBuf {
@@ -198,7 +198,7 @@ fn session_start() -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("unknown")
-        .to_string();
+        .to_owned();
     let prompt_trimmed = &prompt[..prompt.len().min(800)];
 
     let record = json!({
@@ -238,7 +238,7 @@ fn session_stop() -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("unknown")
-        .to_string();
+        .to_owned();
 
     let content = extract_last_assistant_text(transcript_path);
     if content.is_empty() {
@@ -282,13 +282,13 @@ fn extract_last_assistant_text(transcript_path: &str) -> String {
             .unwrap_or(&vec![])
             .iter()
             .filter(|b| b["type"].as_str() == Some("text"))
-            .filter_map(|b| b["text"].as_str().map(str::to_string))
+            .filter_map(|b| b["text"].as_str().map(str::to_owned))
             .collect();
         if !texts.is_empty() {
             last_texts = texts;
         }
     }
-    last_texts.join(" ").trim().to_string()
+    last_texts.join(" ").trim().to_owned()
 }
 
 // ── PII scanner ───────────────────────────────────────────────────────────────

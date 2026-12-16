@@ -35,7 +35,7 @@ pub(crate) fn kill_stale() -> SystemKillOutput {
         match status {
             Ok(s) if s.success() => {
                 println!("→ killed processes matching '{pat}'");
-                killed.push((*pat).to_string());
+                killed.push((*pat).to_owned());
             }
             Ok(_) => {}
             Err(e) => eprintln!("warn: pkill '{pat}' failed: {e}"),
@@ -459,7 +459,7 @@ fn sudoers_user(drop_in: &str) -> Option<String> {
     drop_in
         .lines()
         .find_map(sudoers_grant)
-        .map(|(u, _)| u.to_string())
+        .map(|(u, _)| u.to_owned())
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -467,7 +467,7 @@ fn sudoers_granted_binary(drop_in: &str) -> Option<String> {
     drop_in
         .lines()
         .find_map(sudoers_grant)
-        .map(|(_, b)| b.to_string())
+        .map(|(_, b)| b.to_owned())
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -494,8 +494,8 @@ fn plan_sudoers(
     privileged_copy_current: bool,
 ) -> SudoersRepairPlan {
     SudoersRepairPlan {
-        user: user.to_string(),
-        path: SUDOERS_DROP_IN.to_string(),
+        user: user.to_owned(),
+        path: SUDOERS_DROP_IN.to_owned(),
         diff: sudoers_diff(current.as_deref().unwrap_or(""), &rendered),
         up_to_date: current.as_deref() == Some(rendered.as_str()),
         unraid,
@@ -1191,10 +1191,10 @@ mod sudoers_tests {
         assert!(plan.needs_repair());
         assert!(
             plan.diff
-                .contains(&"-orca ALL=(root) NOPASSWD: /old/orca admin plugin-apply".to_string())
+                .contains(&"-orca ALL=(root) NOPASSWD: /old/orca admin plugin-apply".to_owned())
         );
         assert!(plan.diff.contains(
-            &"+orca ALL=(root) NOPASSWD: /usr/local/bin/orca admin plugin-apply".to_string()
+            &"+orca ALL=(root) NOPASSWD: /usr/local/bin/orca admin plugin-apply".to_owned()
         ));
         assert!(plan.diff.iter().all(|l| !l.contains("Managed by orca")));
     }

@@ -54,7 +54,7 @@ pub fn desired_entry(daemon_url: &str, token: Option<&str>) -> Value {
 pub fn existing_token(entry: &Value) -> Option<String> {
     let auth = entry.get("headers")?.get("Authorization")?.as_str()?;
     let token = auth.strip_prefix("Bearer ")?.trim();
-    (!token.is_empty()).then(|| token.to_string())
+    (!token.is_empty()).then(|| token.to_owned())
 }
 
 /// Reconcile `root` (a parsed `~/.claude.json`) to hold exactly one definition
@@ -86,7 +86,7 @@ pub fn reconcile(root: &mut Value, name: &str, legacy: &str, desired: Value) -> 
             out.pruned_global += 1;
         }
         if map.get(name) != Some(&desired) {
-            map.insert(name.to_string(), desired);
+            map.insert(name.to_owned(), desired);
             out.entry_written = true;
         }
     }

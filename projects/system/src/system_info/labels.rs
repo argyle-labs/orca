@@ -20,9 +20,9 @@ pub fn system_type_label(t: &str) -> String {
         "alpine" => "Alpine",
         "nixos" => "NixOS",
         "linux" => "Linux",
-        other => return other.to_string(),
+        other => return other.to_owned(),
     }
-    .to_string()
+    .to_owned()
 }
 
 /// Human label for one of the `detected_capabilities` tags.
@@ -35,9 +35,9 @@ pub fn capability_label(c: &str) -> String {
         "gpu-nvidia" => "NVIDIA GPU",
         "gpu-amd" => "AMD GPU",
         "gpu-intel" => "Intel GPU",
-        other => return other.to_string(),
+        other => return other.to_owned(),
     }
-    .to_string()
+    .to_owned()
 }
 
 /// Human label for a `MeshPeerAddress.kind` / `AddressChannel.kind` tag.
@@ -48,9 +48,9 @@ pub fn addr_kind_label(kind: &str) -> String {
         "tailscale_v4" => "Tailscale IPv4",
         "tailscale_v6" => "Tailscale IPv6",
         "fqdn" => "FQDN",
-        other => return other.to_string(),
+        other => return other.to_owned(),
     }
-    .to_string()
+    .to_owned()
 }
 
 #[cfg(test)]

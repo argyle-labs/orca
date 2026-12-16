@@ -148,7 +148,7 @@ pub fn parse_allowlist(text: &str) -> Vec<String> {
     text.lines()
         .map(|l| l.split('#').next().unwrap_or_default().trim())
         .filter(|l| !l.is_empty())
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -257,7 +257,7 @@ pub(crate) fn load_root_owned_list(list: &str) -> Result<Vec<String>, String> {
 
 fn stderr_snippet(stderr: &[u8]) -> String {
     let cut = &stderr[..stderr.len().min(STDERR_SNIPPET_BYTES)];
-    let mut out = String::from_utf8_lossy(cut).trim().to_string();
+    let mut out = String::from_utf8_lossy(cut).trim().to_owned();
     if stderr.len() > STDERR_SNIPPET_BYTES {
         out.push_str(" [truncated]");
     }
@@ -353,7 +353,7 @@ async fn run_privileged_cron(op: &CronOp) -> CronOpResult {
 
 /// Root side of `orca admin cron-apply`. Re-validates everything the daemon sent.
 pub async fn execute_privileged_cron(op: CronOp) -> CronOpResult {
-    let user = op.user().to_string();
+    let user = op.user().to_owned();
     if let Err(e) = validate_user(&user) {
         return CronOpResult::refused(e);
     }
@@ -528,7 +528,7 @@ async fn crontab_install(
 
 async fn read_crontab(user: &str) -> anyhow::Result<String> {
     let r = run_cron(&CronOp::Read {
-        user: user.to_string(),
+        user: user.to_owned(),
     })
     .await;
     if !r.success {
@@ -584,7 +584,7 @@ fn parse_job(body: &str) -> Option<(String, String)> {
         if !SCHEDULE_KEYWORDS.contains(&kw) || cmd.trim().is_empty() {
             return None;
         }
-        return Some((kw.to_string(), cmd.trim_end().to_string()));
+        return Some((kw.to_owned(), cmd.trim_end().to_owned()));
     }
     let (fields, cmd) = split_fields(body, 5)?;
     let fields_ok = fields
@@ -594,7 +594,7 @@ fn parse_job(body: &str) -> Option<(String, String)> {
     if !fields_ok || cmd.trim().is_empty() {
         return None;
     }
-    Some((fields.join(" "), cmd.trim_end().to_string()))
+    Some((fields.join(" "), cmd.trim_end().to_owned()))
 }
 
 fn is_env_line(line: &str) -> bool {
@@ -622,7 +622,7 @@ pub fn parse_entries(text: &str) -> Vec<CronEntry> {
                 schedule,
                 command,
                 enabled,
-                raw: raw.to_string(),
+                raw: raw.to_owned(),
             })
         })
         .collect()
@@ -717,12 +717,12 @@ fn select(entries: &[CronEntry], sel: &Selector) -> anyhow::Result<CronEntry> {
 /// (enabling an enabled job, adding an existing one) returns `current` as-is.
 pub fn apply_edit(current: &str, edit: &CronEdit) -> anyhow::Result<String> {
     let entries = parse_entries(current);
-    let mut lines: Vec<String> = current.lines().map(str::to_string).collect();
+    let mut lines: Vec<String> = current.lines().map(str::to_owned).collect();
     match edit {
         CronEdit::Enable(sel) => {
             let e = select(&entries, sel)?;
             if e.enabled {
-                return Ok(current.to_string());
+                return Ok(current.to_owned());
             }
             let body = e.raw.trim_start().trim_start_matches('#').trim_start();
             lines[e.line_no - 1] = body.to_string();
@@ -736,7 +736,7 @@ pub fn apply_edit(current: &str, edit: &CronEdit) -> anyhow::Result<String> {
                     lines.insert(e.line_no - 1, format!("# {}", m.trim()));
                 }
             } else {
-                return Ok(current.to_string());
+                return Ok(current.to_owned());
             }
         }
         CronEdit::Add { schedule, command } => {
@@ -754,7 +754,7 @@ pub fn apply_edit(current: &str, edit: &CronEdit) -> anyhow::Result<String> {
                 .iter()
                 .any(|e| e.enabled && e.schedule == s && e.command == c)
             {
-                return Ok(current.to_string());
+                return Ok(current.to_owned());
             }
             lines.push(line);
         }
@@ -894,7 +894,7 @@ impl CronEditArgs {
         let selector = || -> anyhow::Result<Selector> {
             match (self.line, self.command.as_deref()) {
                 (Some(n), None) => Ok(Selector::Line(n)),
-                (None, Some(c)) if !c.is_empty() => Ok(Selector::Command(c.to_string())),
+                (None, Some(c)) if !c.is_empty() => Ok(Selector::Command(c.to_owned())),
                 _ => anyhow::bail!("select the job with exactly one of `line` or `command`"),
             }
         };
@@ -940,7 +940,7 @@ pub struct CronChangeOutput {
 fn plan(user: &str, before: String, edit: &CronEdit) -> anyhow::Result<CronChangeOutput> {
     let after = apply_edit(&before, edit)?;
     Ok(CronChangeOutput {
-        user: user.to_string(),
+        user: user.to_owned(),
         changed: after != before,
         applied: false,
         diff: line_diff(&before, &after),
@@ -1020,7 +1020,7 @@ async fn system_cron_update(
     let w = run_cron(&CronOp::Write {
         user: args.user.clone(),
         text: out.after.clone(),
-        expected_sha: expected.to_string(),
+        expected_sha: expected.to_owned(),
     })
     .await;
     if !w.success {
@@ -1149,8 +1149,8 @@ MAILTO=\"\"
         assert_eq!(
             line_diff(SAMPLE, &after),
             vec![
-                "-#0 3 * * 1 /usr/local/bin/weekly".to_string(),
-                "+0 3 * * 1 /usr/local/bin/weekly".to_string()
+                "-#0 3 * * 1 /usr/local/bin/weekly".to_owned(),
+                "+0 3 * * 1 /usr/local/bin/weekly".to_owned()
             ]
         );
     }
@@ -1159,7 +1159,7 @@ MAILTO=\"\"
     fn plan_reports_hash_of_before_and_writes_nothing() {
         let out = plan(
             "orca",
-            SAMPLE.to_string(),
+            SAMPLE.to_owned(),
             &CronEdit::Remove(Selector::Line(5)),
         )
         .unwrap();
@@ -1239,13 +1239,13 @@ MAILTO=\"\"
             .unwrap_err()
             .to_string();
         assert!(err.contains("changed since it was planned"), "{err}");
-        assert!(plan_against("orca", SAMPLE.to_string(), &edit, &planned).is_ok());
+        assert!(plan_against("orca", SAMPLE.to_owned(), &edit, &planned).is_ok());
     }
 
     #[test]
     fn allowlist_parses_logins_and_ignores_comments() {
         let a = parse_allowlist("# managed\nbackup\n\n  media  # arr stack\n");
-        assert_eq!(a, vec!["backup".to_string(), "media".to_string()]);
+        assert_eq!(a, vec!["backup".to_owned(), "media".to_owned()]);
     }
 
     #[test]
@@ -1318,7 +1318,7 @@ MAILTO=\"\"
 
     #[test]
     fn root_is_refused_even_when_listed_and_unlisted_users_are_refused() {
-        let list = vec!["root".to_string(), "backup".to_string(), "www".to_string()];
+        let list = vec!["root".to_owned(), "backup".to_owned(), "www".to_owned()];
         assert!(authorize_target("root", 0, &list).is_err());
         assert!(authorize_target("toor", 0, &list).is_err());
         assert!(authorize_target("backup", 34, &list).is_ok());
@@ -1360,7 +1360,7 @@ MAILTO=\"\"
                 command: base.command.clone(),
                 ..Default::default()
             };
-            let bad = Some("x\0y".to_string());
+            let bad = Some("x\0y".to_owned());
             match field {
                 "command" => a.command = bad,
                 "schedule" => a.schedule = bad,

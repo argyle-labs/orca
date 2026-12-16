@@ -177,7 +177,7 @@ pub fn refuse_if_asleep(peer_id: &str) -> Result<()> {
     }
     if utils::reachability::is_asleep(peer_id) {
         return Err(PeerAsleep {
-            peer_id: peer_id.to_string(),
+            peer_id: peer_id.to_owned(),
         }
         .into());
     }
@@ -233,7 +233,7 @@ pub fn sanitize_wake(asserted: &WakeTarget, known_lan_v4: &[String]) -> WakeTarg
     let wake_for = crate::power::policy::WAKE_ACTIONS
         .iter()
         .filter(|a| asserted.wake_for.iter().any(|w| w == *a))
-        .map(|a| (*a).to_string())
+        .map(|a| (*a).to_owned())
         .collect();
     WakeTarget {
         macs,
@@ -353,7 +353,7 @@ fn expire_rows(
             continue;
         }
         match release(peer_id) {
-            Ok(()) => released.push(peer_id.to_string()),
+            Ok(()) => released.push(peer_id.to_owned()),
             Err(e) => tracing::warn!("[mesh] lift expired asleep fence for {peer_id}: {e:#}"),
         }
     }
@@ -471,7 +471,7 @@ async fn send_announcement(state: PowerState, wake: WakeTarget) -> Result<Vec<An
             let error = match tokio::time::timeout(ANNOUNCE_TIMEOUT, send).await {
                 Ok(Ok(_)) => None,
                 Ok(Err(e)) => Some(format!("{e:#}")),
-                Err(_) => Some("timed out".to_string()),
+                Err(_) => Some("timed out".to_owned()),
             };
             AnnounceResult { id: peer_id, error }
         }
@@ -594,7 +594,7 @@ mod tests {
                 .build()
                 .unwrap();
             let peer = id();
-            let targets = vec!["10.0.0.5".to_string()];
+            let targets = vec!["10.0.0.5".to_owned()];
             let dialed = std::sync::atomic::AtomicU32::new(0);
             let dial = || {
                 crate::mesh::dialer::try_targets_tracked(Some(&peer), &targets, |_| async {
@@ -649,9 +649,9 @@ mod tests {
             ..WakeTarget::default()
         };
         let known = vec![
-            "203.0.113.7".to_string(),
-            "10.0.0.9".to_string(),
-            "not an ip".to_string(),
+            "203.0.113.7".to_owned(),
+            "10.0.0.9".to_owned(),
+            "not an ip".to_owned(),
         ];
         let wake = sanitize_wake(&asserted, &known);
         assert_eq!(wake.macs, ["aa:bb:cc:dd:ee:01"]);

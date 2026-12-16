@@ -143,12 +143,12 @@ pub fn compose(extra: &[(&str, &[&str])], relax: &Relaxations) -> String {
         let entry = match out.iter_mut().position(|(d, _)| d == directive) {
             Some(i) => &mut out[i].1,
             None => {
-                out.push((directive.to_string(), vec!["'self'".to_string()]));
+                out.push((directive.to_owned(), vec!["'self'".to_owned()]));
                 &mut out.last_mut().expect("just pushed").1
             }
         };
         if !entry.iter().any(|s| s == source) {
-            entry.push(source.to_string());
+            entry.push(source.to_owned());
         }
     };
     for (directive, sources) in extra {
@@ -173,7 +173,7 @@ pub fn strict() -> String {
 
 pub fn set_enforced(policy: &str) {
     if let Ok(mut g) = ENFORCED.write() {
-        *g = Some(policy.to_string());
+        *g = Some(policy.to_owned());
     }
 }
 

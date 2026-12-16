@@ -398,7 +398,7 @@ async fn system_power_status(
     }
     let wol_unreadable_reason = unreadable_reason(&wol);
     Ok(PowerStatusOutput {
-        id: crate::host_identity::machine_id().to_string(),
+        id: crate::host_identity::machine_id().to_owned(),
         supported: provider.is_some(),
         wol_unreadable_reason,
         wol,
@@ -453,9 +453,9 @@ pub(crate) mod fake {
         }
         async fn inhibit(&self, why: &str, _mode: InhibitMode) -> anyhow::Result<Inhibitor> {
             anyhow::ensure!(!self.refuse_inhibit, "logind refused the inhibitor");
-            self.inhibitors.lock().unwrap().push(why.to_string());
+            self.inhibitors.lock().unwrap().push(why.to_owned());
             Ok(Inhibitor::new(Release(
-                why.to_string(),
+                why.to_owned(),
                 self.inhibitors.clone(),
             )))
         }

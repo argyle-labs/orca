@@ -314,7 +314,7 @@ fn handle_offer(env: &SignedEnvelope, peer: std::net::SocketAddr) -> Result<Offe
     {
         let a = a.trim();
         if !a.is_empty() && !candidate_addrs.iter().any(|c| c == a) {
-            candidate_addrs.push(a.to_string());
+            candidate_addrs.push(a.to_owned());
         }
     }
     pdb::insert_pending_offer(
@@ -406,11 +406,11 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
     let inviter_peer_id = offer
         .inviter_peer_id
         .clone()
-        .unwrap_or_else(|| crate::host_identity::machine_id().to_string());
+        .unwrap_or_else(|| crate::host_identity::machine_id().to_owned());
     let mesh_id = offer
         .mesh_id
         .clone()
-        .unwrap_or_else(|| "default".to_string());
+        .unwrap_or_else(|| "default".to_owned());
 
     Ok(JoinConfirmResult {
         client_cert_pem,
@@ -623,7 +623,7 @@ fn handle_request_offer(
             joiner_label
         );
     }
-    let mesh_id = pdb::get_mesh_id(&conn)?.unwrap_or_else(|| "default".to_string());
+    let mesh_id = pdb::get_mesh_id(&conn)?.unwrap_or_else(|| "default".to_owned());
 
     // Record the joiner in discovery (idempotent — same fp = same row).
     // The port peers will DIAL. Never `peer.port()` — see `joiner_mesh_port`.
@@ -647,7 +647,7 @@ fn handle_request_offer(
     // `mesh/join-confirm` step can echo it back to the joiner. Without this
     // the joiner records the inviter as `"unknown"` and roster-sync skips
     // every row that references it.
-    let inviter_peer_id = crate::host_identity::machine_id().to_string();
+    let inviter_peer_id = crate::host_identity::machine_id().to_owned();
     pdb::insert_pending_offer(
         &conn,
         &offer_id,
@@ -672,8 +672,8 @@ fn handle_request_offer(
 
     let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
     let inviter_fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
-    let inviter_hostname = crate::host_identity::hostname().to_string();
-    let inviter_display_name = crate::host_identity::display_hostname().to_string();
+    let inviter_hostname = crate::host_identity::hostname().to_owned();
+    let inviter_display_name = crate::host_identity::display_hostname().to_owned();
 
     Ok(RequestOfferResult {
         inviter_pubkey_fp: inviter_fp,

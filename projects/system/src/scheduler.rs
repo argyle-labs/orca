@@ -81,7 +81,7 @@ pub fn record_owner(
     db::schedule_owners::set(
         conn,
         &db::schedule_owners::ScheduleOwner {
-            name: name.to_string(),
+            name: name.to_owned(),
             user_id: caller.user_id.clone(),
             role: caller.role.clone(),
             row_sha256: db::schedule_owners::digest(host_owner, name, json),

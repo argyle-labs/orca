@@ -87,14 +87,14 @@ pub fn detect<F: HostFs>(fs: &F) -> String {
     // Unraid — distinctive ident file + OS-name string. Check before the
     // generic linux distros since unraid IS a linux derivative.
     if fs.exists(Path::new("/etc/unraid-version")) || fs.os_name().as_deref() == Some("Unraid OS") {
-        return tag::UNRAID.to_string();
+        return tag::UNRAID.to_owned();
     }
 
     // PBS — proxy config file is the canonical marker. Check before
     // proxmox-ve so a PBS host running alongside pve tools doesn't
     // misidentify.
     if fs.exists(Path::new("/etc/proxmox-backup/proxy.cfg")) {
-        return tag::PROXMOX_BACKUP_SERVER.to_string();
+        return tag::PROXMOX_BACKUP_SERVER.to_owned();
     }
 
     // Proxmox VE — pmxcfs cert OR pveversion binary. Check before debian
@@ -103,39 +103,39 @@ pub fn detect<F: HostFs>(fs: &F) -> String {
         || fs.exists(Path::new("/etc/pve"))
         || fs.which("pveversion")
     {
-        return tag::PROXMOX_VE.to_string();
+        return tag::PROXMOX_VE.to_owned();
     }
 
     // macOS — sysinfo reports `"Darwin"`.
     if fs.os_name().as_deref() == Some("Darwin") {
-        return tag::MACOS.to_string();
+        return tag::MACOS.to_owned();
     }
 
     // TrueNAS — long version starts with `TrueNAS-SCALE-` or `TrueNAS-CORE-`.
     if let Some(long) = fs.os_long() {
         if long.starts_with("TrueNAS-SCALE") {
-            return tag::TRUENAS_SCALE.to_string();
+            return tag::TRUENAS_SCALE.to_owned();
         }
         if long.starts_with("TrueNAS-CORE") {
-            return tag::TRUENAS_CORE.to_string();
+            return tag::TRUENAS_CORE.to_owned();
         }
     }
 
     // NixOS — distinctive marker file. Check before debian since nixos.os_name
     // can be `"Linux"` and the long version varies.
     if fs.exists(Path::new("/etc/NIXOS")) {
-        return tag::NIXOS.to_string();
+        return tag::NIXOS.to_owned();
     }
 
     // Debian / Alpine via sysinfo OS-name. These come last so a
     // proxmox-on-debian host doesn't get demoted to plain debian.
     match fs.os_name().as_deref() {
-        Some("Debian GNU/Linux") | Some("Debian") => return tag::DEBIAN.to_string(),
-        Some("Alpine Linux") | Some("Alpine") => return tag::ALPINE.to_string(),
+        Some("Debian GNU/Linux") | Some("Debian") => return tag::DEBIAN.to_owned(),
+        Some("Alpine Linux") | Some("Alpine") => return tag::ALPINE.to_owned(),
         _ => {}
     }
 
-    tag::LINUX.to_string()
+    tag::LINUX.to_owned()
 }
 
 /// Expected capability profile for a system type. Used by the UI to compute
@@ -169,43 +169,43 @@ pub fn detect_capabilities<F: HostFs>(fs: &F) -> Vec<String> {
     let mut caps = Vec::new();
 
     if fs.which("docker") {
-        caps.push(cap::DOCKER.to_string());
+        caps.push(cap::DOCKER.to_owned());
     }
     // Proxmox VE → vm-host + lxc-host. Detect via the same markers as the
     // type detector so the two stay aligned.
     if fs.exists(Path::new("/etc/pve")) || fs.which("pveversion") {
-        caps.push(cap::VM_HOST.to_string());
-        caps.push(cap::LXC_HOST.to_string());
+        caps.push(cap::VM_HOST.to_owned());
+        caps.push(cap::LXC_HOST.to_owned());
     } else {
         // Non-PVE vm-host signal: libvirt or qemu present.
         if fs.which("virsh") || fs.which("qemu-system-x86_64") {
-            caps.push(cap::VM_HOST.to_string());
+            caps.push(cap::VM_HOST.to_owned());
         }
         if fs.which("lxc") {
-            caps.push(cap::LXC_HOST.to_string());
+            caps.push(cap::LXC_HOST.to_owned());
         }
     }
     if fs.which("smbd") {
-        caps.push(cap::SMB_HOST.to_string());
+        caps.push(cap::SMB_HOST.to_owned());
     }
     if fs.which("nfsd") || fs.exists(Path::new("/etc/exports")) {
-        caps.push(cap::NFS_HOST.to_string());
+        caps.push(cap::NFS_HOST.to_owned());
     }
     if fs.exists(Path::new("/etc/proxmox-backup/proxy.cfg")) {
-        caps.push(cap::BACKUP_TARGET.to_string());
+        caps.push(cap::BACKUP_TARGET.to_owned());
     }
     // Unraid → array-storage + smb-host (unraid runs samba by default).
     if fs.exists(Path::new("/etc/unraid-version")) {
         if !caps.iter().any(|c| c == cap::ARRAY_STORAGE) {
-            caps.push(cap::ARRAY_STORAGE.to_string());
+            caps.push(cap::ARRAY_STORAGE.to_owned());
         }
         if !caps.iter().any(|c| c == cap::SMB_HOST) {
-            caps.push(cap::SMB_HOST.to_string());
+            caps.push(cap::SMB_HOST.to_owned());
         }
     }
     // macOS — launchd is always there.
     if fs.os_name().as_deref() == Some("Darwin") {
-        caps.push(cap::LAUNCHD_SERVICES.to_string());
+        caps.push(cap::LAUNCHD_SERVICES.to_owned());
     }
 
     caps
@@ -231,15 +231,15 @@ mod tests {
             self
         }
         fn with_os_name(mut self, n: &str) -> Self {
-            self.os_name = Some(n.to_string());
+            self.os_name = Some(n.to_owned());
             self
         }
         fn with_os_long(mut self, n: &str) -> Self {
-            self.os_long = Some(n.to_string());
+            self.os_long = Some(n.to_owned());
             self
         }
         fn with_bin(mut self, b: &str) -> Self {
-            self.on_path.insert(b.to_string());
+            self.on_path.insert(b.to_owned());
             self
         }
     }
@@ -434,24 +434,24 @@ mod tests {
     #[test]
     fn detect_caps_docker_when_binary_on_path() {
         let fs = FakeHostFs::default().with_bin("docker");
-        assert!(detect_capabilities(&fs).contains(&cap::DOCKER.to_string()));
+        assert!(detect_capabilities(&fs).contains(&cap::DOCKER.to_owned()));
     }
 
     #[test]
     fn detect_caps_pve_implies_vm_and_lxc_host() {
         let fs = FakeHostFs::default().with_file("/etc/pve");
         let caps = detect_capabilities(&fs);
-        assert!(caps.contains(&cap::VM_HOST.to_string()));
-        assert!(caps.contains(&cap::LXC_HOST.to_string()));
+        assert!(caps.contains(&cap::VM_HOST.to_owned()));
+        assert!(caps.contains(&cap::LXC_HOST.to_owned()));
     }
 
     #[test]
     fn detect_caps_libvirt_without_pve_gives_vm_host() {
         let fs = FakeHostFs::default().with_bin("virsh");
         let caps = detect_capabilities(&fs);
-        assert!(caps.contains(&cap::VM_HOST.to_string()));
+        assert!(caps.contains(&cap::VM_HOST.to_owned()));
         assert!(
-            !caps.contains(&cap::LXC_HOST.to_string()),
+            !caps.contains(&cap::LXC_HOST.to_owned()),
             "libvirt alone shouldn't imply lxc-host"
         );
     }
@@ -459,45 +459,45 @@ mod tests {
     #[test]
     fn detect_caps_qemu_gives_vm_host() {
         let fs = FakeHostFs::default().with_bin("qemu-system-x86_64");
-        assert!(detect_capabilities(&fs).contains(&cap::VM_HOST.to_string()));
+        assert!(detect_capabilities(&fs).contains(&cap::VM_HOST.to_owned()));
     }
 
     #[test]
     fn detect_caps_lxc_alone_gives_lxc_host() {
         let fs = FakeHostFs::default().with_bin("lxc");
-        assert!(detect_capabilities(&fs).contains(&cap::LXC_HOST.to_string()));
+        assert!(detect_capabilities(&fs).contains(&cap::LXC_HOST.to_owned()));
     }
 
     #[test]
     fn detect_caps_smbd_gives_smb_host() {
         let fs = FakeHostFs::default().with_bin("smbd");
-        assert!(detect_capabilities(&fs).contains(&cap::SMB_HOST.to_string()));
+        assert!(detect_capabilities(&fs).contains(&cap::SMB_HOST.to_owned()));
     }
 
     #[test]
     fn detect_caps_nfsd_gives_nfs_host() {
         let fs = FakeHostFs::default().with_bin("nfsd");
-        assert!(detect_capabilities(&fs).contains(&cap::NFS_HOST.to_string()));
+        assert!(detect_capabilities(&fs).contains(&cap::NFS_HOST.to_owned()));
     }
 
     #[test]
     fn detect_caps_exports_file_gives_nfs_host() {
         let fs = FakeHostFs::default().with_file("/etc/exports");
-        assert!(detect_capabilities(&fs).contains(&cap::NFS_HOST.to_string()));
+        assert!(detect_capabilities(&fs).contains(&cap::NFS_HOST.to_owned()));
     }
 
     #[test]
     fn detect_caps_pbs_proxy_gives_backup_target() {
         let fs = FakeHostFs::default().with_file("/etc/proxmox-backup/proxy.cfg");
-        assert!(detect_capabilities(&fs).contains(&cap::BACKUP_TARGET.to_string()));
+        assert!(detect_capabilities(&fs).contains(&cap::BACKUP_TARGET.to_owned()));
     }
 
     #[test]
     fn detect_caps_unraid_gives_array_and_smb() {
         let fs = FakeHostFs::default().with_file("/etc/unraid-version");
         let caps = detect_capabilities(&fs);
-        assert!(caps.contains(&cap::ARRAY_STORAGE.to_string()));
-        assert!(caps.contains(&cap::SMB_HOST.to_string()));
+        assert!(caps.contains(&cap::ARRAY_STORAGE.to_owned()));
+        assert!(caps.contains(&cap::SMB_HOST.to_owned()));
     }
 
     #[test]
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn detect_caps_darwin_gives_launchd() {
         let fs = FakeHostFs::default().with_os_name("Darwin");
-        assert!(detect_capabilities(&fs).contains(&cap::LAUNCHD_SERVICES.to_string()));
+        assert!(detect_capabilities(&fs).contains(&cap::LAUNCHD_SERVICES.to_owned()));
     }
 
     #[test]

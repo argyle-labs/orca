@@ -108,10 +108,10 @@ fn rows_to_dtos(
         .map(|r| {
             let system = serde_json::from_str::<SystemInfoReport>(&r.payload_json).ok();
             TelemetrySnapshotRow {
-                system_id: system_id.to_string(),
+                system_id: system_id.to_owned(),
                 snapshot_at_unix: r.snapshot_at_unix,
                 received_at_unix: r.received_at_unix,
-                source: "local".to_string(),
+                source: "local".to_owned(),
                 system,
             }
         })
@@ -173,7 +173,7 @@ mod tests {
             received_at_unix: 2,
             payload_json: r#"{"os_name":"Debian","os_version":"12","kernel_version":"6.1",
                 "dmi_vendor":"Dell","mem_total_mb":4096,"cpu_model":"Xeon"}"#
-                .to_string(),
+                .to_owned(),
         }];
         let dto = rows_to_dtos(rows, "p").pop().unwrap();
         let sys = dto.system.expect("snake row decodes");
@@ -297,9 +297,9 @@ mod tests {
             _correlation_id: Option<String>,
         ) -> anyhow::Result<serde_json::Value> {
             self.calls.lock().unwrap().push((
-                peer.to_string(),
-                tool.to_string(),
-                args.get("id").and_then(|v| v.as_str()).map(str::to_string),
+                peer.to_owned(),
+                tool.to_owned(),
+                args.get("id").and_then(|v| v.as_str()).map(str::to_owned),
                 args.get("limit").and_then(|v| v.as_u64()),
             ));
             let Some(stamp) = self.stamp else {

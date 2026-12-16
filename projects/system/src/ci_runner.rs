@@ -74,7 +74,7 @@ pub fn parse_registration(raw: &str) -> Result<Registration> {
         labels: f
             .labels
             .iter()
-            .map(|l| l.split(':').next().unwrap_or(l).to_string())
+            .map(|l| l.split(':').next().unwrap_or(l).to_owned())
             .collect(),
         address: f.address,
     })
@@ -180,7 +180,7 @@ pub fn job_env(config_yaml: &str, config_dir: &Path) -> HashMap<String, String> 
                 continue;
             }
             if let Some((k, v)) = line.split_once('=') {
-                env.insert(k.trim().to_string(), v.trim().trim_matches('"').to_string());
+                env.insert(k.trim().to_owned(), v.trim().trim_matches('"').to_owned());
             }
         }
     }
@@ -331,7 +331,7 @@ pub fn local_runner(config_dir: &Path, runner_home: Option<&Path>) -> Result<Opt
         (None, _) if is_cache_disabled(&raw) => CacheHealth::Disabled,
         (None, _) => CacheHealth::Unknown(
             "cannot determine which user runs act_runner, so its default cache path is unknown"
-                .to_string(),
+                .to_owned(),
         ),
     };
     Ok(Some(RunnerHealth {
@@ -537,7 +537,7 @@ mod tests {
             Some(PathBuf::from("/from/file"))
         );
 
-        let rel = HashMap::from([("SCCACHE_LOCAL_DIR".to_string(), "rel".to_string())]);
+        let rel = HashMap::from([("SCCACHE_LOCAL_DIR".to_owned(), "rel".to_owned())]);
         let want = if cfg!(target_os = "macos") {
             home.join("Library/Caches/Mozilla.sccache")
         } else {

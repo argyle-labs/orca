@@ -70,10 +70,10 @@ async fn instances_of(p: &Arc<dyn BackupProvider>) -> anyhow::Result<Vec<String>
 
 /// A provider's layout for `instance`, computed off the async workers.
 async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
-    let (p2, i) = (p.clone(), instance.to_string());
+    let (p2, i) = (p.clone(), instance.to_owned());
     blocking(move || p2.layout(&i)).await.unwrap_or_else(|e| {
         tracing::warn!("[backup] {}: layout: {e:#}; using flat layout", p.kind());
-        vec![p.kind().to_string(), instance.to_string()]
+        vec![p.kind().to_owned(), instance.to_owned()]
     })
 }
 
@@ -212,8 +212,8 @@ async fn backup_providers_live() -> ProvidersOutput {
             Vec::new()
         });
         providers.push(ProviderInfo {
-            kind: p.kind().to_string(),
-            title: p.title().to_string(),
+            kind: p.kind().to_owned(),
+            title: p.title().to_owned(),
             instances,
             // Local rows carry an empty system — answered in process.
             system: String::new(),
@@ -353,8 +353,8 @@ async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
             blocking(move || t.fits(&placement)).await?
         };
         registered.push(TargetInfo {
-            kind: t.kind().to_string(),
-            title: t.title().to_string(),
+            kind: t.kind().to_owned(),
+            title: t.title().to_owned(),
             fits_here,
             builtin: t.kind() == "local",
             locations,
@@ -750,7 +750,7 @@ async fn run_here(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRu
         if bound.is_empty() {
             continue;
         }
-        placed.extend(bound.iter().map(|p| p.kind().to_string()));
+        placed.extend(bound.iter().map(|p| p.kind().to_owned()));
         // Resolve THIS target's retention once (its declared default, else the
         // built-in) and apply it when pruning each committed backup below.
         let retention = target_retention(&r).await;
@@ -815,10 +815,10 @@ async fn run_here(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRu
         if args.kind.is_some() {
             out.errors.push(BackupError {
                 system: String::new(),
-                kind: p.kind().to_string(),
+                kind: p.kind().to_owned(),
                 instance: String::new(),
                 target: None,
-                error: "no configured target receives this kind".to_string(),
+                error: "no configured target receives this kind".to_owned(),
             });
         }
     }
@@ -1030,7 +1030,7 @@ async fn resolve_backup_holder(
     let listing = backup_list(
         BackupListArgs {
             kind: Some(args.kind.clone()),
-            instance: Some(instance.to_string()),
+            instance: Some(instance.to_owned()),
             limit: None,
             cursor: None,
             local_only: false,
@@ -1136,7 +1136,7 @@ pub struct BackupSyncOutput {
 )]
 async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<BackupSyncOutput> {
     let p = sync_provider(&args.kind)?;
-    let kind = p.kind().to_string();
+    let kind = p.kind().to_owned();
     let refs = configured_target_refs();
     let bound: Vec<BackupTargetRef> = refs
         .iter()
@@ -1241,7 +1241,7 @@ async fn sync_instance(
 ) -> SyncInstanceOutcome {
     let kind = p.kind();
     let mut io = SyncInstanceOutcome {
-        instance: instance.to_string(),
+        instance: instance.to_owned(),
         ..Default::default()
     };
 
@@ -1346,7 +1346,7 @@ fn resolve_run_providers(
         (None, false) => {
             let kinds = provider::providers()
                 .iter()
-                .map(|p| p.kind().to_string())
+                .map(|p| p.kind().to_owned())
                 .collect::<Vec<_>>()
                 .join(", ");
             Err(anyhow::anyhow!(
@@ -1391,7 +1391,7 @@ async fn run_backups(
     let mut out = BackupRunOutput::default();
     for p in providers {
         let instances: Vec<String> = match instance_filter {
-            Some(i) => vec![i.to_string()],
+            Some(i) => vec![i.to_owned()],
             None => match instances_of(p).await {
                 Ok(v) => v,
                 // A failed enumeration is a hard error, not "back up nothing":
@@ -1404,7 +1404,7 @@ async fn run_backups(
                     );
                     out.errors.push(BackupError {
                         system: String::new(),
-                        kind: p.kind().to_string(),
+                        kind: p.kind().to_owned(),
                         instance: String::new(),
                         target: None,
                         error: format!("enumerate instances: {e:#}"),
@@ -1439,8 +1439,8 @@ async fn run_one(
             tracing::warn!("[backup] {kind}/{instance}: cannot allocate slot: {e:#}");
             out.errors.push(BackupError {
                 system: String::new(),
-                kind: kind.to_string(),
-                instance: instance.to_string(),
+                kind: kind.to_owned(),
+                instance: instance.to_owned(),
                 target: None,
                 error: format!("{e:#}"),
             });
@@ -1455,8 +1455,8 @@ async fn run_one(
                 tracing::warn!("[backup] {kind}/{instance}: slot cleanup failed: {e:#}");
             }
             out.unchanged.push(UnchangedBackup {
-                kind: kind.to_string(),
-                instance: instance.to_string(),
+                kind: kind.to_owned(),
+                instance: instance.to_owned(),
                 system: String::new(),
                 target: None,
             });
@@ -1468,8 +1468,8 @@ async fn run_one(
                 tracing::warn!("[backup] {kind}/{instance}: commit failed: {e:#}");
                 out.errors.push(BackupError {
                     system: String::new(),
-                    kind: kind.to_string(),
-                    instance: instance.to_string(),
+                    kind: kind.to_owned(),
+                    instance: instance.to_owned(),
                     target: None,
                     error: format!("{e:#}"),
                 });
@@ -1482,8 +1482,8 @@ async fn run_one(
             }
             out.errors.push(BackupError {
                 system: String::new(),
-                kind: kind.to_string(),
-                instance: instance.to_string(),
+                kind: kind.to_owned(),
+                instance: instance.to_owned(),
                 target: None,
                 error: format!("{e:#}"),
             });
@@ -1511,8 +1511,8 @@ async fn run_one(
             );
             out.errors.push(BackupError {
                 system: String::new(),
-                kind: kind.to_string(),
-                instance: instance.to_string(),
+                kind: kind.to_owned(),
+                instance: instance.to_owned(),
                 target: None,
                 error: format!("prune incomplete ({}): {detail}", report.summary()),
             });
@@ -1521,8 +1521,8 @@ async fn run_one(
             tracing::error!("[backup] {kind}/{instance}: prune failed: {e:#}");
             out.errors.push(BackupError {
                 system: String::new(),
-                kind: kind.to_string(),
-                instance: instance.to_string(),
+                kind: kind.to_owned(),
+                instance: instance.to_owned(),
                 target: None,
                 error: format!("prune failed: {e:#}"),
             });
@@ -1604,7 +1604,7 @@ async fn restore_from(
 ) -> anyhow::Result<BackupRecord> {
     let kind = p.kind();
     let _lock = store.lock_async().await?;
-    let record = store.resolve(kind, instance, &BackupSelector::Id(id.to_string()))?;
+    let record = store.resolve(kind, instance, &BackupSelector::Id(id.to_owned()))?;
     let payload = PathBuf::from(&record.path);
     p.restore(&payload, instance, ctx)
         .await
@@ -1758,7 +1758,7 @@ async fn resolve_local_destinations(ctx: &ToolCtx) -> Vec<Destination> {
             };
             for instance in instances {
                 out.push(Destination {
-                    kind: p.kind().to_string(),
+                    kind: p.kind().to_owned(),
                     subpath: layout_of(&p, &instance).await.join("/"),
                     instance,
                     backing_key: backing_key.clone(),
@@ -1815,12 +1815,12 @@ fn reconcile_collision_notifications(collisions: &[collision::Collision]) -> any
     for c in collisions {
         notify::raise(notify::RaiseInput {
             key: c.key(),
-            source: "backup-collision".to_string(),
+            source: "backup-collision".to_owned(),
             source_ref: Some(c.backing_key.clone()),
             severity: notify::Severity::Warn,
             actionable: true,
             fix: None,
-            title: "Backup destination collision".to_string(),
+            title: "Backup destination collision".to_owned(),
             body: Some(c.describe()),
             user_id: None,
         })?;
@@ -2215,7 +2215,7 @@ mod tests {
         // backup does not exist when its host was simply never asked.
         let out = finish_list(
             vec![rec("20260101-000000", "")],
-            vec!["willow: unreachable".to_string()],
+            vec!["willow: unreachable".to_owned()],
             &BackupListArgs::default(),
         );
         assert_eq!(out.system_errors, vec!["willow: unreachable"]);
@@ -2478,7 +2478,7 @@ mod tests {
             .iter()
             .find(|p| p.kind == good)
             .expect("good provider listed");
-        assert_eq!(g.instances, vec!["default".to_string()]);
+        assert_eq!(g.instances, vec!["default".to_owned()]);
 
         // A provider whose enumeration fails shows NO instances rather than
         // failing the whole surface (log-and-continue tolerance).
@@ -3435,7 +3435,7 @@ mod tests {
                     payload_dir.join("data.txt").exists(),
                     "payload is the real slot"
                 );
-                self.restored.lock().unwrap().push(instance.to_string());
+                self.restored.lock().unwrap().push(instance.to_owned());
                 Ok(())
             })
         }
@@ -3660,7 +3660,7 @@ mod tests {
                 "nothing to pull for a local-only game"
             );
             assert_eq!(local.produced.len(), 1);
-            assert_eq!(*restored.lock().unwrap(), vec!["their-game".to_string()]);
+            assert_eq!(*restored.lock().unwrap(), vec!["their-game".to_owned()]);
 
             // Our own backup is now the newest: a second sync must not restore it.
             let again = rt()
@@ -3697,7 +3697,7 @@ mod tests {
         assert_eq!(backup_holders(&[&a, &b]), vec![String::new()], "local wins");
         let mut c = rec("20260101-000000-bragi", "willow");
         c.writer = w("bragi");
-        assert_eq!(backup_holders(&[&a, &c]), vec!["hemlock".to_string()]);
+        assert_eq!(backup_holders(&[&a, &c]), vec!["hemlock".to_owned()]);
 
         // Different writers, or no writer, stay ambiguous.
         let mut d = rec("20260101-000000", "willow");

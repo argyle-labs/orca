@@ -227,7 +227,7 @@ fn check_subscribe(request: &Request, own_peer_id: &str) -> Result<String> {
         Some(v) => serde_json::from_value(v.clone()).context("parse SubscribeParams")?,
         None => refuse!("mesh/subscribe requires params"),
     };
-    let peer_id = parse_host_status_topic(&params.topic)?.to_string();
+    let peer_id = parse_host_status_topic(&params.topic)?.to_owned();
     // Peer ids are canonical uuidv7s, so the topic id must match ours exactly.
     anyhow::ensure!(
         peer_id == own_peer_id,
@@ -449,11 +449,11 @@ mod tests {
         let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
         let (tx, mut rx) = mpsc::channel::<HostStatusEvent>(8);
 
-        let own_for_server = own.to_string();
+        let own_for_server = own.to_owned();
         let server = tokio::spawn(async move {
             _ = serve_session(server_io, &own_for_server).await;
         });
-        let own_for_client = own.to_string();
+        let own_for_client = own.to_owned();
         let client = tokio::spawn(async move {
             _ = run_client(client_io, &own_for_client, tx).await;
         });
@@ -497,7 +497,7 @@ mod tests {
         let (mut client_io, mut server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
-        let own_for_server = own.to_string();
+        let own_for_server = own.to_owned();
         let server = tokio::spawn(async move {
             _ = serve_session(server_io, &own_for_server).await;
         });

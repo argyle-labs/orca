@@ -45,7 +45,7 @@ fn expected_nameserver() -> Option<String> {
 /// deployment can override it without a rebuild.
 fn expected_search_domain() -> String {
     std::env::var("ORCA_DNS_EXPECTED_SEARCH_DOMAIN")
-        .unwrap_or_else(|_| DEFAULT_SEARCH_DOMAIN.to_string())
+        .unwrap_or_else(|_| DEFAULT_SEARCH_DOMAIN.to_owned())
 }
 
 /// What's wrong with a host's resolver configuration, or nothing.
@@ -75,13 +75,13 @@ fn parse(text: &str, expected_nameserver: Option<&str>, expected_search_domain: 
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("nameserver") {
             if let Some(ns) = rest.split_whitespace().next() {
-                nameservers.push(ns.to_string());
+                nameservers.push(ns.to_owned());
             }
         } else if let Some(rest) = line
             .strip_prefix("search")
             .or_else(|| line.strip_prefix("domain"))
         {
-            search_domains = rest.split_whitespace().map(str::to_string).collect();
+            search_domains = rest.split_whitespace().map(str::to_owned).collect();
         }
     }
     let has_internal_nameserver = match expected_nameserver {
@@ -108,7 +108,7 @@ fn finding_for(
         return None;
     }
     let seen = if drift.nameservers.is_empty() {
-        "no nameservers at all".to_string()
+        "no nameservers at all".to_owned()
     } else {
         format!("nameserver(s) {}", drift.nameservers.join(", "))
     };
@@ -139,7 +139,7 @@ fn finding_for(
     };
     Some(Finding {
         id: format!("dns-resolver-drift::{hostname}"),
-        provider: PROVIDER_NAME.to_string(),
+        provider: PROVIDER_NAME.to_owned(),
         severity: Severity::Warn,
         title,
         detail,
@@ -332,8 +332,8 @@ domain example.com
     async fn repair_is_an_honest_error_not_a_fake_success() {
         let r = DnsDiagnostics
             .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_string(),
-                repair_id: "dns-resolver-drift::loki".to_string(),
+                provider: PROVIDER_NAME.to_owned(),
+                repair_id: "dns-resolver-drift::loki".to_owned(),
                 confirm: true,
             })
             .await;
