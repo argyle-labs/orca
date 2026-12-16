@@ -2329,9 +2329,9 @@ mod tests {
     fn a_bootstrap_key_written_by_dalek_2_still_loads_and_signs() {
         use ed25519_dalek::{Signer, Verifier};
         let unhex = |s: &str| -> Vec<u8> {
-            (0..s.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            s.as_bytes()
+                .chunks(2)
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
                 .collect()
         };
         let dir = tempfile::tempdir().unwrap();

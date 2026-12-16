@@ -255,7 +255,7 @@ mod tests {
         }
     }
 
-    async fn listing_is_stale_after(op: impl std::future::Future<Output = ()>) -> bool {
+    async fn listing_is_stale_after(op: impl Future<Output = ()>) -> bool {
         crate::LOCAL_LISTING
             .refresh("proxy-test", || async {
                 Ok((Vec::new(), Vec::new(), Vec::new()))

@@ -3635,7 +3635,8 @@ mod loader_tests {
     }
 
     #[tokio::test]
-    async fn a_deploy_mutation_expires_container_listings_and_a_status_read_does_not() {
+    async fn a_deploy_mutation_expires_container_listings_and_a_status_read_does_not() -> Result<()>
+    {
         use plugin_toolkit::deploy_target::{self, Runtime, TargetId, TargetKind};
         static LISTING: std::sync::LazyLock<contract::swr::Swr<u32>> =
             std::sync::LazyLock::new(|| {
@@ -3646,26 +3647,27 @@ mod loader_tests {
             Ok(sj::json!({ "workload": "w", "exists": false, "state": "absent" }))
         });
         let def = BackendDef {
-            domain: "deploy_target".to_string(),
-            name: host.to_string(),
-            runtime: "docker".to_string(),
-            kind: "cli".to_string(),
-            invoke_prefix: host.to_string(),
+            domain: "deploy_target".to_owned(),
+            name: host.to_owned(),
+            runtime: "docker".to_owned(),
+            kind: "cli".to_owned(),
+            invoke_prefix: host.to_owned(),
             ..Default::default()
         };
-        register_deploy_target_backend(&def, invoke).expect("deploy-target register");
+        register_deploy_target_backend(&def, invoke)?;
         let target = deploy_target::target_by_triple(&TargetId {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime: Runtime::Docker,
             kind: TargetKind::Cli,
         })
-        .expect("target is registered");
+        .ok_or_else(|| anyhow!("target is registered"))?;
         LISTING.refresh("k", || async { Ok(1) }).await;
-        target.status("w").await.unwrap();
+        target.status("w").await?;
         assert!(LISTING.peek("k").is_some_and(|c| !c.stale));
-        target.stop("w").await.unwrap();
+        target.stop("w").await?;
         assert!(LISTING.peek("k").is_some_and(|c| c.stale));
         domain_deregister("deploy_target", host);
+        Ok(())
     }
 
     /// The error arm of the deploy-target bridge thunk: an error `Value` from
