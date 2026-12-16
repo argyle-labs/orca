@@ -241,7 +241,7 @@ fn own_cluster(
     }
     let reported = reported?;
     let roster_knows = roster.iter().any(|c| c.name.as_deref() == Some(reported));
-    (!roster_knows).then(|| reported.to_string())
+    (!roster_knows).then(|| reported.to_owned())
 }
 
 /// Synchronously collect a fresh snapshot (no prior `System` state — CPU
@@ -363,7 +363,7 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
     let host_fs = system_type::RealHostFs;
     let sys_type = system_type::detect(&host_fs);
     report.system_type_label = Some(labels::system_type_label(&sys_type));
-    report.system_family = Some(system_type::family(&sys_type).to_string());
+    report.system_family = Some(system_type::family(&sys_type).to_owned());
     report.system_type = Some(sys_type);
     let caps = system_type::detect_capabilities(&host_fs);
     report.capability_labels = caps.iter().map(|c| labels::capability_label(c)).collect();
@@ -1165,6 +1165,8 @@ mod tests {
         }
     }
 
+    use super::{SystemInfoReport, own_cluster};
+
     fn roster() -> Vec<contract::ClusterEntry> {
         vec![contract::ClusterEntry {
             endpoint: "p1".into(),
@@ -1178,8 +1180,8 @@ mod tests {
         }]
     }
 
-    fn snap(hostname: &str, ip: &str) -> super::SystemInfoReport {
-        super::SystemInfoReport {
+    fn snap(hostname: &str, ip: &str) -> SystemInfoReport {
+        SystemInfoReport {
             hostname: Some(hostname.into()),
             primary_ipv4: Some(ip.into()),
             ..Default::default()
@@ -1188,19 +1190,19 @@ mod tests {
 
     #[test]
     fn own_cluster_tags_a_roster_node() {
-        let got = super::own_cluster(&roster(), &snap("node-1", "192.0.2.11"), None);
+        let got = own_cluster(&roster(), &snap("node-1", "192.0.2.11"), None);
         assert_eq!(got.as_deref(), Some("cluster-1"));
     }
 
     #[test]
     fn own_cluster_rejects_a_connection_holder_that_is_not_a_node() {
-        let got = super::own_cluster(&roster(), &snap("laptop", "192.0.2.50"), Some("cluster-1"));
+        let got = own_cluster(&roster(), &snap("laptop", "192.0.2.50"), Some("cluster-1"));
         assert_eq!(got, None);
     }
 
     #[test]
     fn own_cluster_keeps_a_reported_cluster_the_roster_does_not_know() {
-        let got = super::own_cluster(&[], &snap("node-1", "192.0.2.11"), Some("cluster-1"));
+        let got = own_cluster(&[], &snap("node-1", "192.0.2.11"), Some("cluster-1"));
         assert_eq!(got.as_deref(), Some("cluster-1"));
     }
 }

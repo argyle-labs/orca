@@ -25,7 +25,7 @@ pub fn system_type_label(t: &str) -> String {
         "fedora" => "Fedora",
         other => return other.to_string(),
     }
-    .to_string()
+    .to_owned()
 }
 
 /// Human label for one of the `detected_capabilities` tags.

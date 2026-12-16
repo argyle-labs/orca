@@ -344,7 +344,7 @@ pub enum MeshListResult {
 // in-repo frontend, since extracted to the peacock plugin (argyle-labs/peacock).
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct MeshCandidate {
     pub pubkey_fp: String,
     #[schemars(
@@ -360,7 +360,7 @@ pub struct MeshCandidate {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct MeshStaleRow {
     pub id: String,
     pub peer_id: String,
@@ -375,7 +375,7 @@ pub struct MeshStaleRow {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct MeshInboundOffer {
     pub offer_id: String,
     pub peer_hostname: String,
@@ -535,7 +535,7 @@ fn classify_snapshot(
 ) {
     let own = members.iter().find_map(|m| match m {
         MeshMember::Joined(p) if p.local => Some(p.as_ref()),
-        _ => None,
+        MeshMember::Joined(_) | MeshMember::Handshaking(_) | MeshMember::Discovered(_) => None,
     });
     let own_id = own.map(|p| p.peer_id.clone());
     let own_fp = own.and_then(|p| p.pubkey_fp.clone());
@@ -707,10 +707,12 @@ pub fn cache_cluster_roster(clusters: Vec<contract::ClusterEntry>) {
     }
 }
 
+#[must_use]
 pub fn cached_cluster_roster() -> Vec<contract::ClusterEntry> {
     CLUSTER_ROSTER.read().map(|g| g.clone()).unwrap_or_default()
 }
 
+#[must_use]
 pub fn cluster_of_host(
     clusters: &[contract::ClusterEntry],
     hostname: Option<&str>,
@@ -727,13 +729,13 @@ pub fn cluster_of_host(
             .iter()
             .any(|n| n.ip.as_deref().is_some_and(|ip| ips.contains(&ip)))
         {
-            return Some(name.to_string());
+            return Some(name.to_owned());
         }
     }
     let host = hostname?.to_lowercase();
     named()
         .find(|(_, entry)| entry.nodes.iter().any(|n| n.name.to_lowercase() == host))
-        .map(|(name, _)| name.to_string())
+        .map(|(name, _)| name.to_owned())
 }
 
 fn apply_cluster_membership(instances: &mut [MeshInstance], clusters: &[contract::ClusterEntry]) {
@@ -824,7 +826,7 @@ fn match_clusters(
 // utilities and the ~60-line bucketing block in `peers.svelte.ts`.
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct MeshInstanceAddress {
     pub kind: String,
     pub kind_label: String,
@@ -832,7 +834,7 @@ pub struct MeshInstanceAddress {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[schemars(
     description = "Fully-shaped instance row the frontend systems UI renders directly, in the same camelCase wire form as the rest of the surface so the typed SDK from regen flows through unchanged."
 )]
@@ -898,7 +900,7 @@ pub struct MeshInstance {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct MeshInstancesOutput {
     pub members: Vec<MeshInstance>,
     #[serde(default)]
@@ -912,7 +914,7 @@ pub struct MeshInstancesOutput {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[schemars(description = "One hypervisor guest as a topology node.")]
 pub struct MeshGuest {
     #[schemars(
@@ -2045,10 +2047,10 @@ pub async fn collect_mesh_instances() -> anyhow::Result<MeshInstancesOutput> {
         .into_iter()
         .filter_map(|m| match m {
             MeshMember::Joined(p) if p.local || p.status == "active" => Some(*p),
-            _ => None,
+            MeshMember::Joined(_) | MeshMember::Handshaking(_) | MeshMember::Discovered(_) => None,
         })
         .collect();
-    let guests = crate::mesh::topology_infer::guests(&joined);
+    let guests = topology_infer::guests(&joined);
 
     Ok(MeshInstancesOutput {
         members: instances,

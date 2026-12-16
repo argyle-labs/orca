@@ -142,9 +142,10 @@ pub fn detect<F: HostFs>(fs: &F) -> String {
     fs.distro_id()
         .map(|id| id.to_ascii_lowercase())
         .filter(|id| id != tag::LINUX && id != tag::MACOS)
-        .unwrap_or_else(|| tag::LINUX.to_string())
+        .unwrap_or_else(|| tag::LINUX.to_owned())
 }
 
+#[must_use]
 pub fn family(system_type: &str) -> &'static str {
     match system_type {
         tag::MACOS => "macos",
@@ -259,7 +260,7 @@ mod tests {
             self
         }
         fn with_distro_id(mut self, id: &str) -> Self {
-            self.distro_id = Some(id.to_string());
+            self.distro_id = Some(id.to_owned());
             self
         }
     }
