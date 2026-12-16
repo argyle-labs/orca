@@ -83,6 +83,14 @@ jobs:
             export CARGO_TARGET_DIR="$target/llvm-cov-target"
           fi
           ./scripts/clippy-replay.sh clippy.json "${pkgs[@]}"
+      - name: Upload build timings
+        if: ${{ !cancelled() && hashFiles('crate-selection.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-timings
+          path: target/**/cargo-timings/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: actionlint
         if: ${{ !cancelled() }}
@@ -473,7 +481,7 @@ jobs:
           actions: job-lint-deny
           paths: >-
             *Cargo.toml Cargo.lock .config/lint/deny.toml lint/rules/deny.toml lint/deny-*.ts
-            scripts/install-lint-tools.sh
+            scripts/install-lint-tools.sh scripts/cargo-machete.sh
       - name: Pass cache
         id: pass
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
@@ -488,6 +496,14 @@ jobs:
       - name: cargo-deny
         if: ${{ steps.pass.outputs.hit != 'true' }}
         uses: argyle-labs/.github/.github/actions/job-lint-deny@main
+      - name: Unused dependencies (cargo-machete)
+        if: ${{ steps.pass.outputs.hit != 'true' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/install-lint-tools.sh --dest "$HOME/.local/bin" cargo-machete
+          PATH="$HOME/.local/bin:$PATH" scripts/cargo-machete.sh
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main

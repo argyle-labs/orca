@@ -14,6 +14,10 @@ cd "$ROOT"
 
 BASE="${1:-origin/main}"
 
+if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
+  export RUSTC_WRAPPER=sccache
+fi
+
 # Files that touch the Rust build graph: any .rs source + Cargo.toml manifests
 changed_files=$(
   git diff --name-only "$BASE"...HEAD -- '*.rs' Cargo.toml '**/Cargo.toml' 2>/dev/null || true
@@ -74,9 +78,15 @@ for c in $expanded; do
   r_args+=(--crate "$c")
 done
 echo "==> lint ratchet"
-cargo run --locked -q -p orca-lint-ratchet -- check --root . --baseline .config/lint-baseline.json "${r_args[@]}"
+clippy_json="$(mktemp)"
+trap 'rm -f "$clippy_json"' EXIT
+RUSTC_WORKSPACE_WRAPPER="$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)"
+export RUSTC_WORKSPACE_WRAPPER
+./scripts/clippy-replay.sh "$clippy_json" "${p_args[@]}"
+cargo run --locked -q -p orca-lint-ratchet -- check --root . --from-json "$clippy_json" \
+  --baseline .config/lint-baseline.json "${r_args[@]}"
 
 echo "==> cargo test"
-cargo test "${p_args[@]}" --lib --bins --tests
+cargo test "${p_args[@]}" --all-features --lib --bins --tests
 
 echo "==> fast check passed"

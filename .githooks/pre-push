@@ -105,6 +105,9 @@ for aside in "$LOCK".stale.*; do
 done
 GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
 export CARGO_TARGET_DIR="$GATE_DIR/target"
+if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
+  export RUSTC_WRAPPER=sccache
+fi
 # Tests that open the db must never touch the operator's live ~/.orca.
 export ORCA_HOME="$GATE_TMP/orca-home"
 
@@ -233,7 +236,7 @@ gate() {
     --baseline .config/lint-baseline.json "${ratchet[@]}"
 
   echo "==> tests (nextest)"
-  run_bounded 600 cargo nextest run --locked "${scope[@]}" --no-fail-fast
+  run_bounded 600 cargo nextest run --locked --all-features "${scope[@]}" --no-fail-fast
 }
 
 gated=" "
