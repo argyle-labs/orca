@@ -362,7 +362,8 @@ pub fn open_encrypted(path: &Path) -> Result<Connection> {
         std::fs::create_dir_all(parent)?;
     }
 
-    let conn = Connection::open(path).context("failed to open database")?;
+    let mut conn = Connection::open(path).context("failed to open database")?;
+    mesh::watch_roster_writes(&mut conn);
 
     // Set the busy timeout FIRST, before any statement that can take a lock.
     // Both the key-verification read (`PRAGMA user_version`, below) and
@@ -615,7 +616,8 @@ pub fn open_unencrypted(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let conn = Connection::open(path).context("failed to open unencrypted database")?;
+    let mut conn = Connection::open(path).context("failed to open unencrypted database")?;
+    mesh::watch_roster_writes(&mut conn);
     // Match open(): busy timeout before any lock-taking pragma. See open().
     conn.busy_timeout(BUSY_TIMEOUT)
         .context("failed to set busy_timeout")?;

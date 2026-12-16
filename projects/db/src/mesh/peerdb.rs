@@ -1261,6 +1261,24 @@ mod tests {
     }
 
     #[test]
+    fn every_roster_write_advances_the_roster_generation() {
+        let (_d, c) = test_conn();
+        let before = crate::mesh::roster_generation();
+        upsert_peer(&c, MAPLE, "node-1", "192.0.2.10", 12002, None, "").unwrap();
+        let joined = crate::mesh::roster_generation();
+        assert!(joined > before);
+        c.execute(
+            "UPDATE mesh_peers SET peer_hostname = 'nas-1' WHERE peer_id = ?1",
+            params![MAPLE],
+        )
+        .unwrap();
+        let renamed = crate::mesh::roster_generation();
+        assert!(renamed > joined);
+        forget_peer(&c, MAPLE).unwrap();
+        assert!(crate::mesh::roster_generation() > renamed);
+    }
+
+    #[test]
     fn forget_writes_durable_replicated_tombstone() {
         let (_d, c) = test_conn();
         forget_peer(&c, MAPLE).unwrap();

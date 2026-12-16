@@ -1638,23 +1638,29 @@ impl contract::RemoteExec for RelayedMeshRemoteExec {
     }
 }
 
-static ROSTER: std::sync::RwLock<Option<Vec<contract::PeerRef>>> = std::sync::RwLock::new(None);
+type RosterSnapshot = (u64, Vec<contract::PeerRef>);
+
+static ROSTER: std::sync::RwLock<Option<RosterSnapshot>> = std::sync::RwLock::new(None);
 
 fn roster_snapshot() -> Option<Vec<contract::PeerRef>> {
+    let written = db::mesh::roster_generation();
     ROSTER
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+        .as_ref()
+        .filter(|(read, _)| *read == written)
+        .map(|(_, roster)| roster.clone())
 }
 
 pub(crate) fn refresh_roster() -> Result<Vec<contract::PeerRef>> {
     let local_id = crate::host_identity::try_machine_id().ok_or_else(|| {
         anyhow::anyhow!("this system has no id: host identity was not initialized")
     })?;
+    let read = db::mesh::roster_generation();
     let roster = peer_refs(fleet_update::fleet_targets()?, local_id);
     *ROSTER
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(roster.clone());
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((read, roster.clone()));
     Ok(roster)
 }
 

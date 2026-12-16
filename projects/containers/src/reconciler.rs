@@ -1081,7 +1081,14 @@ async fn run_start_pipeline(
 
     // Execute the start (unless dry).
     let mut start_failed = false;
-    if !dry_run && let Err(e) = adapter.start(&container.id).await {
+    let started = if dry_run {
+        Ok(())
+    } else {
+        let started = adapter.start(&container.id).await;
+        contract::swr::forget_container_listings();
+        started
+    };
+    if let Err(e) = started {
         start_failed = true;
         start_errors.push(StartFailure {
             host: container.host.clone(),
@@ -1948,6 +1955,29 @@ mod tests {
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
         assert_eq!(one_row(&out).reason, ReconcileReason::StartedClean);
         assert_eq!(a.started_ids(), vec!["id-c1"]);
+    }
+
+    #[tokio::test]
+    async fn a_start_forgets_the_local_container_listing() {
+        crate::LOCAL_LISTING
+            .refresh("start-test", || async {
+                Ok((Vec::new(), Vec::new(), Vec::new()))
+            })
+            .await;
+        let a = Arc::new(FakeAdapter::new(
+            RuntimeKind::Docker,
+            vec![mk(
+                "c1",
+                RestartPolicy::Always,
+                ContainerState::Dead,
+                None,
+                vec![],
+                vec![],
+            )],
+        ));
+        run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        assert_eq!(a.started_ids(), vec!["id-c1"]);
+        assert!(crate::LOCAL_LISTING.peek("start-test").is_none());
     }
 
     #[tokio::test]

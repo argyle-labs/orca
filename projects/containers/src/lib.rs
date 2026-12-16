@@ -507,13 +507,15 @@ const SYSTEM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
 type SystemAnswer = (owner::SystemContainers, Vec<std::net::IpAddr>);
 
-static FLEET: LazyLock<contract::swr::Swr<SystemAnswer>> =
-    LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
+static FLEET: LazyLock<contract::swr::Swr<SystemAnswer>> = LazyLock::new(|| {
+    contract::swr::Swr::per_system(std::time::Duration::from_secs(30)).listing_containers()
+});
 
 type LocalListing = (Vec<String>, Vec<Container>, Vec<AdapterListError>);
 
-static LOCAL_LISTING: LazyLock<contract::swr::Swr<LocalListing>> =
-    LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(5)));
+static LOCAL_LISTING: LazyLock<contract::swr::Swr<LocalListing>> = LazyLock::new(|| {
+    contract::swr::Swr::new(std::time::Duration::from_secs(5)).listing_containers()
+});
 
 /// This system's containers (filtered by `args.runtime` / `args.all`) merged
 /// with every other system's, each system read to its last page.
@@ -1140,7 +1142,9 @@ async fn container_create(
         );
     }
     let adapter = adapter_for(args.runtime.as_deref())?;
-    Ok(adapter.exec(&args.id, &args.cmd, args.stdin).await?)
+    let ran = adapter.exec(&args.id, &args.cmd, args.stdin).await;
+    contract::swr::forget_container_listings();
+    Ok(ran?)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

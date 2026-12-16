@@ -15,6 +15,23 @@ pub mod registry;
 pub use peerdb::*;
 pub use registry::*;
 
+static ROSTER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn roster_generation() -> u64 {
+    ROSTER_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn watch_roster_writes(conn: &mut Connection) {
+    let watched = conn.update_hook(Some(|_, _: &str, table: &str, _| {
+        if table == "mesh_peers" {
+            ROSTER_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }));
+    if let Err(e) = watched {
+        tracing::warn!("mesh roster write watch not installed: {e}");
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PeerSummary {
     pub peer_id: String,

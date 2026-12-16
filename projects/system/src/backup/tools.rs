@@ -942,6 +942,15 @@ async fn backup_restore(
     args: BackupRestoreArgs,
     ctx: &ToolCtx,
 ) -> anyhow::Result<BackupRestoreOutput> {
+    let restored = restore_where_held(args, ctx).await;
+    forget_listed_backups();
+    restored
+}
+
+async fn restore_where_held(
+    args: BackupRestoreArgs,
+    ctx: &ToolCtx,
+) -> anyhow::Result<BackupRestoreOutput> {
     let instance = args.instance.as_deref().unwrap_or(DEFAULT_INSTANCE);
     if args.local_only {
         return restore_one(
@@ -2683,6 +2692,26 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("no backup provider"));
+    }
+
+    #[tokio::test]
+    async fn a_restore_forgets_the_listed_backups() {
+        LOCAL_BACKUPS
+            .refresh("restore-test", || async { Ok(Vec::new()) })
+            .await;
+        let restored = backup_restore(
+            BackupRestoreArgs {
+                kind: "no-such-restore-kind".into(),
+                instance: None,
+                id: Some("latest".into()),
+                approve_all: false,
+                local_only: true,
+            },
+            &ctx(),
+        )
+        .await;
+        assert!(restored.is_err());
+        assert!(LOCAL_BACKUPS.peek("restore-test").is_none());
     }
 
     #[tokio::test]

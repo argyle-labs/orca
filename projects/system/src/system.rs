@@ -633,14 +633,28 @@ fn probe_orca_disk(dir: &std::path::Path) -> Option<DiskHealth> {
     })
 }
 
-async fn cached_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
+fn summary_fetch(
+    ctx: &contract::ToolCtx,
+) -> impl Fn() -> contract::BoxFuture<'static, anyhow::Result<SystemStatusReport>> + Send + Sync + 'static
+{
     let shared = ctx.for_shared_fetch();
-    let cached = LOCAL_SUMMARY
-        .read_filling("", move || {
-            let shared = shared.clone();
-            async move { tokio::task::spawn_blocking(move || system_summary(&shared)).await? }
-        })
-        .await;
+    move || {
+        let shared = shared.clone();
+        Box::pin(async move { tokio::task::spawn_blocking(move || system_summary(&shared)).await? })
+    }
+}
+
+pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
+    let cached = LOCAL_SUMMARY.refresh("", summary_fetch(ctx)).await;
+    if cached.value.is_some() {
+        Ok(())
+    } else {
+        Err(cached.missing("system.detail"))
+    }
+}
+
+async fn cached_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
+    let cached = LOCAL_SUMMARY.read_filling("", summary_fetch(ctx)).await;
     cached
         .value
         .as_deref()
@@ -1044,6 +1058,18 @@ mod tests {
             }
             _ => panic!("default view must be summary"),
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(env)]
+    async fn warming_leaves_a_fresh_summary_for_the_next_read() {
+        let _env = crate::test_env::snapshot();
+        let ctx = empty_ctx();
+        let warmed = db::with_db_path(ctx.config.db_path.clone(), warm_local_summary(&ctx)).await;
+        assert!(warmed.is_ok(), "warm failed: {:?}", warmed.err());
+        let cached = LOCAL_SUMMARY.peek("").expect("warmed summary is cached");
+        assert!(cached.value.is_some());
+        assert!(!cached.stale);
     }
 
     /// A bare `system health` sweeps the mesh, and the LOCAL system is always
