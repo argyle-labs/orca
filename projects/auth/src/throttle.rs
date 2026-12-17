@@ -57,8 +57,9 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut guard = STATE.lock().expect("auth_throttle mutex poisoned");
-    let s = guard.get_or_insert_with(State::default);
-    f(s)
+    let out = f(guard.get_or_insert_with(State::default));
+    drop(guard);
+    out
 }
 
 /// Outcome of a pre-check. `Allowed` means the caller may attempt signin;

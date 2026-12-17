@@ -66,12 +66,14 @@ fn now_ms() -> u64 {
 /// Record a successful dial to `addr` for `peer_id`. Clears the failing streak
 /// and any pending stale-route notification flag.
 pub fn record_success(peer_id: &str, addr: &str) {
+    let now = now_ms();
     let mut g = cache().lock().expect("route_health poisoned");
     let r = g.entry((peer_id.to_owned(), addr.to_owned())).or_default();
-    r.last_success_ms = Some(now_ms());
+    r.last_success_ms = Some(now);
     r.consecutive_failures = 0;
     r.first_fail_ms = None;
     r.notified = false;
+    drop(g);
 }
 
 /// Record a failed dial to `addr` for `peer_id`. Starts (or extends) the
@@ -82,6 +84,7 @@ pub fn record_failure(peer_id: &str, addr: &str) {
     let r = g.entry((peer_id.to_owned(), addr.to_owned())).or_default();
     r.consecutive_failures = r.consecutive_failures.saturating_add(1);
     r.first_fail_ms.get_or_insert(now);
+    drop(g);
 }
 
 /// Rank an address for `peer_id` — lower sorts earlier:
@@ -164,6 +167,7 @@ pub fn take_stale_routes(peer_id: &str) -> Vec<StaleRoute> {
             });
         }
     }
+    drop(g);
     out
 }
 
@@ -240,6 +244,7 @@ pub fn known_down(peer_id: &str, current_addresses: &[String]) -> Option<KnownDo
             }
         }
     }
+    drop(g);
     down_since_ms.map(|down_since_ms| KnownDown {
         down_since_ms,
         consecutive_failures,
@@ -370,14 +375,15 @@ mod tests {
     #[test]
     fn retain_peers_drops_absent_peers() {
         let keep = "peer-retain-keep";
-        let drop = "peer-retain-drop";
+        let gone = "peer-retain-drop";
         record_failure(keep, "a");
-        record_failure(drop, "b");
+        record_failure(gone, "b");
         let active: HashSet<String> = [keep.to_owned()].into_iter().collect();
         retain_peers(&active);
         let g = cache().lock().unwrap();
         assert!(g.contains_key(&(keep.to_owned(), "a".to_owned())));
-        assert!(!g.contains_key(&(drop.to_owned(), "b".to_owned())));
+        assert!(!g.contains_key(&(gone.to_owned(), "b".to_owned())));
+        drop(g);
     }
 
     #[test]
@@ -525,5 +531,6 @@ mod tests {
         forget_peer(p);
         let g = cache().lock().unwrap();
         assert!(!g.keys().any(|(pid, _)| pid == p));
+        drop(g);
     }
 }

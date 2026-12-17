@@ -1705,7 +1705,9 @@ pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
     if current {
         evict_surfaces(software);
     }
-    current && !detach_plugins(&mut reg, software).is_empty()
+    let detached = current && !detach_plugins(&mut reg, software).is_empty();
+    drop(reg);
+    detached
 }
 
 /// Remove every plugin loaded as `software` from the registry, reversing its
@@ -1799,17 +1801,21 @@ fn backing_for(name: &str) -> Option<(Backing, String)> {
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let idx = *reg.by_tool.get(name)?;
     let plugin = &reg.plugins[idx];
-    Some((plugin.backing.clone(), plugin.software.clone()))
+    let owned = (plugin.backing.clone(), plugin.software.clone());
+    drop(reg);
+    Some(owned)
 }
 
 fn surface_owner(name: &str) -> Option<String> {
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let plugin = &reg.plugins[*reg.by_tool.get(name)?];
-    plugin
+    let owner = plugin
         .surface_tools
         .iter()
         .any(|t| t.name == name)
-        .then(|| plugin.software.clone())
+        .then(|| plugin.software.clone());
+    drop(reg);
+    owner
 }
 
 fn tool_reaches(name: &str) -> Vec<String> {
@@ -4046,6 +4052,7 @@ mod loader_tests {
                     surface_tools: Vec::new(),
                 },
             );
+            drop(reg);
         }
 
         let err = spawn_plugin(&exe, "loaderfakeplugin").expect_err("reload collides");

@@ -686,6 +686,32 @@ struct Stdio {
     stdout: BufReader<ChildStdout>,
 }
 
+impl Stdio {
+    async fn send_line(&mut self, line: &str) -> std::io::Result<()> {
+        self.stdin.write_all(line.as_bytes()).await?;
+        self.stdin.write_all(b"\n").await?;
+        self.stdin.flush().await
+    }
+
+    async fn exchange(&mut self, payload: &str, id: u64) -> Result<String> {
+        self.send_line(payload).await?;
+        loop {
+            let mut buf = String::new();
+            let n = self.stdout.read_line(&mut buf).await?;
+            if n == 0 {
+                bail!("child closed stdout before responding to request id {id}");
+            }
+            let resp: serde_json::Value = match serde_json::from_str(buf.trim_end()) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if resp.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
+                return Ok(buf.trim_end().to_owned());
+            }
+        }
+    }
+}
+
 /// A running long-lived subprocess with line-oriented stdin/stdout, spawned via
 /// [`Command::spawn`]. Owns the child and its pipe handles; killed on drop so a
 /// dropped `Child` never leaks the process.
@@ -731,25 +757,9 @@ impl Child {
 
         let fut = async {
             let mut stdio = self.stdio.lock().await;
-            stdio.stdin.write_all(payload.as_bytes()).await?;
-            stdio.stdin.write_all(b"\n").await?;
-            stdio.stdin.flush().await?;
-
-            loop {
-                let mut buf = String::new();
-                let n = stdio.stdout.read_line(&mut buf).await?;
-                if n == 0 {
-                    bail!("child closed stdout before responding to request id {id}");
-                }
-                let resp: serde_json::Value = match serde_json::from_str(buf.trim_end()) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                if resp.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
-                    return Ok(buf.trim_end().to_owned());
-                }
-                // Not ours — a notification or an unrelated line; keep reading.
-            }
+            let reply = stdio.exchange(&payload, id).await;
+            drop(stdio);
+            reply
         };
 
         match tokio::time::timeout(timeout, fut).await {
@@ -763,10 +773,9 @@ impl Child {
     /// concurrent [`request`](Child::request) or [`notify`](Child::notify).
     pub async fn notify(&self, line: &str) -> Result<()> {
         let mut stdio = self.stdio.lock().await;
-        stdio.stdin.write_all(line.as_bytes()).await?;
-        stdio.stdin.write_all(b"\n").await?;
-        stdio.stdin.flush().await?;
-        Ok(())
+        let sent = stdio.send_line(line).await;
+        drop(stdio);
+        Ok(sent?)
     }
 
     /// Write `line` to the child's stdin followed by a newline, then flush. Use
@@ -775,9 +784,9 @@ impl Child {
     #[cfg(test)]
     pub async fn write_line(&self, line: &str) -> std::io::Result<()> {
         let mut stdio = self.stdio.lock().await;
-        stdio.stdin.write_all(line.as_bytes()).await?;
-        stdio.stdin.write_all(b"\n").await?;
-        stdio.stdin.flush().await
+        let sent = stdio.send_line(line).await;
+        drop(stdio);
+        sent
     }
 
     /// Read one newline-terminated line from the child's stdout, appending into

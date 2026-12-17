@@ -1920,9 +1920,12 @@ fn report(
 }
 
 fn cached_list(key: &str) -> Option<StorageQuotaListOutput> {
-    let guard = LIST_CACHE.lock().ok()?;
-    let (at, k, out) = guard.as_ref()?;
-    (k == key && at.elapsed() < LIST_TTL).then(|| out.clone())
+    LIST_CACHE
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|(at, k, _)| k == key && at.elapsed() < LIST_TTL)
+        .map(|(_, _, out)| out.clone())
 }
 
 fn invalidate_list_cache() {
@@ -2684,14 +2687,12 @@ where
     let out = enforce(cfg, true).await?;
     let plan = planned_items(&out);
     let mut last = last_proposed.lock().unwrap_or_else(|p| p.into_inner());
-    if plan.is_empty() {
-        *last = None;
+    let unchanged = last.as_ref() == Some(&plan);
+    *last = (!plan.is_empty()).then(|| plan.clone());
+    drop(last);
+    if plan.is_empty() || unchanged {
         return Ok(None);
     }
-    if last.as_ref() == Some(&plan) {
-        return Ok(None);
-    }
-    *last = Some(plan.clone());
     Ok(Some((out, plan)))
 }
 

@@ -113,12 +113,13 @@ static GLOBAL: LazyLock<RwLock<Vec<Registered>>> = LazyLock::new(|| RwLock::new(
 /// unique: a second registration under a held name is refused, so a reload
 /// must deregister first.
 pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
-    let mut g = GLOBAL.write().expect("secrets_backend registry poisoned");
     let name = provider.name().to_string();
+    let mut g = GLOBAL.write().expect("secrets_backend registry poisoned");
     if g.iter().any(|(p, _)| p.name() == name) {
         anyhow::bail!("secrets backend '{name}' is already registered");
     }
     g.push((provider, utils::id::new()));
+    drop(g);
     Ok(())
 }
 
@@ -404,12 +405,14 @@ mod tests {
             let mut v = self.value.lock().unwrap();
             let prev = std::mem::replace(&mut v.0, value.to_string());
             v.1 = Some(prev);
+            drop(v);
             Ok(())
         }
         async fn restore_previous(&self, _ref_path: &str) -> Result<()> {
             let mut v = self.value.lock().unwrap();
             let prev = v.1.take().ok_or_else(|| anyhow::anyhow!("no previous"))?;
             v.0 = prev;
+            drop(v);
             Ok(())
         }
     }

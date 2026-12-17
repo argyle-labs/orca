@@ -340,6 +340,7 @@ pub fn register_provider(
         }
         None => g.push(provider),
     }
+    drop(g);
     Ok(())
 }
 

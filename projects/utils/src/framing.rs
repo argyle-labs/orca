@@ -17,6 +17,19 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -> Resul
     Ok(())
 }
 
+pub async fn write_flush_locked<W: AsyncWrite + Unpin>(
+    w: &tokio::sync::Mutex<W>,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let mut guard = w.lock().await;
+    let written = match guard.write_all(bytes).await {
+        Ok(()) => guard.flush().await,
+        Err(e) => Err(e),
+    };
+    drop(guard);
+    written
+}
+
 /// Read one framed message: consume 4-byte length header, then that many bytes.
 pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>> {
     let mut hdr = [0u8; 4];

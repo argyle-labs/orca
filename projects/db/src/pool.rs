@@ -264,6 +264,7 @@ impl Pooled {
         let tx = guard.transaction()?;
         let r = f(&tx)?;
         tx.commit()?;
+        drop(guard);
         Ok(r)
     }
 }

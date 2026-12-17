@@ -54,7 +54,7 @@ pub struct Route {
     #[serde(default = "default_true")]
     #[schemars(description = "When `false`, resolvers skip this entry without probing.")]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(
         description = "Desired-state intent: when `true`, orca should *realize* this route in the world via the route-realization capability — fanning it out to every registered realizer that handles its kind (an `fqdn` to Caddy + AdGuard + Tailscale DNS; an ip/address to an OPNsense static route). A descriptive route (a learned peer/topology address) leaves this `false` and is never registered; only a route a consumer explicitly asks to register sets it."
     )]
@@ -74,14 +74,6 @@ pub struct Route {
 
 fn default_true() -> bool {
     true
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde `skip_serializing_if` passes by reference"
-)]
-fn is_false(b: &bool) -> bool {
-    !*b
 }
 
 impl Route {

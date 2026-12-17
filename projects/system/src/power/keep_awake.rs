@@ -214,12 +214,14 @@ async fn sweep_lapsed_leases(leases: LeaseTable) {
             let mut table = leases.0.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             table.held.retain(|_, l| l.lapses > now);
-            match table.held.values().map(|l| l.lapses).min() {
+            let next = table.held.values().map(|l| l.lapses).min();
+            if next.is_none() {
+                table.sweeper = None;
+            }
+            drop(table);
+            match next {
                 Some(next) => next,
-                None => {
-                    table.sweeper = None;
-                    return;
-                }
+                None => return,
             }
         };
         tokio::time::sleep_until(next).await;

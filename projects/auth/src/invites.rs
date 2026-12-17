@@ -1126,20 +1126,15 @@ mod tests {
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         drop(conn);
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
-        #[expect(
-            clippy::needless_collect,
-            reason = "all threads must spawn before any join or the barrier deadlocks"
-        )]
-        let handles: Vec<_> = (0..8)
-            .map(|i| {
-                let (path, token, barrier) = (path.clone(), token.clone(), barrier.clone());
-                std::thread::spawn(move || {
-                    let mut conn = db::open_unencrypted(&path).unwrap();
-                    barrier.wait();
-                    redeem(&mut conn, &token, &format!("racer{i}"), now())
-                })
-            })
-            .collect();
+        let mut handles = Vec::with_capacity(8);
+        for i in 0..8 {
+            let (path, token, barrier) = (path.clone(), token.clone(), barrier.clone());
+            handles.push(std::thread::spawn(move || {
+                let mut conn = db::open_unencrypted(&path).unwrap();
+                barrier.wait();
+                redeem(&mut conn, &token, &format!("racer{i}"), now())
+            }));
+        }
         let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         let won = results.iter().filter(|r| r.is_ok()).count();
         assert_eq!(won, 1, "{results:?}");

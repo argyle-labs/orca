@@ -216,6 +216,7 @@ mod tests {
                 .iter()
                 .all(|(p, to)| p.len() == 102 && to.port() == 9)
         );
+        drop(recorded);
     }
 
     #[test]

@@ -358,6 +358,7 @@ mod tests {
         // The target reports on itself: the id is not forwarded, the filters are.
         assert_eq!(calls[0].2, None);
         assert_eq!(calls[0].3, Some(5));
+        drop(calls);
     }
 
     #[tokio::test]

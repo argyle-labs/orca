@@ -1852,6 +1852,7 @@ mod tests {
             calls[3],
             serde_json::json!({ "apply": false, "dryRun": true })
         );
+        drop(calls);
     }
 
     #[tokio::test]

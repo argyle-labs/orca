@@ -120,7 +120,9 @@ pub async fn ensure_awake(
             peer_id: peer_id.to_owned(),
             id: entry.id,
         };
-        (waiter, entry.wake.clone())
+        let wake = entry.wake.clone();
+        drop(map);
+        (waiter, wake)
     };
     let outcome = wake.await;
     drop(waiter);

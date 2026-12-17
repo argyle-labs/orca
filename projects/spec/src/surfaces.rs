@@ -282,6 +282,7 @@ pub fn register(plugin: &str, surface: ApiSurface) -> Result<()> {
         }
     }
     owned.insert(surface.surface.clone(), Arc::new(surface));
+    drop(reg);
     Ok(())
 }
 

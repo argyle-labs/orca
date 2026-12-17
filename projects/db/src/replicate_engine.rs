@@ -136,6 +136,7 @@ fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
         .saturating_mul(1u32 << entry.streak.min(5))
         .min(STUCK_BACKOFF_MAX);
     entry.until = now + delay;
+    drop(map);
     (delay, first)
 }
 
@@ -596,7 +597,9 @@ mod tests {
         ) -> Result<usize> {
             let mut g = self.0.lock().unwrap();
             g.push_log.push(peer.hostname.clone());
-            if g.push_err {
+            let push_err = g.push_err;
+            drop(g);
+            if push_err {
                 anyhow::bail!("push failed");
             }
             Ok(0)

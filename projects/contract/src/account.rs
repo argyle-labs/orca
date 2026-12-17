@@ -1656,6 +1656,7 @@ mod tests {
         );
         assert_eq!(calls[6].1["secret"], VALUE);
         assert_eq!(calls[10].1["holding"]["consumer_unit_id"], CONSUMER);
+        drop(calls);
     }
 
     #[tokio::test]

@@ -98,6 +98,45 @@ impl PeerReach {
             last_change: now,
         }
     }
+
+    fn record_probe(&mut self, ok: bool, now: Instant) -> ProbeOutcome {
+        if self.state == ReachState::Asleep {
+            return ProbeOutcome::default();
+        }
+
+        if ok {
+            let became_reachable = !matches!(self.state, ReachState::Reachable);
+            self.state = ReachState::Reachable;
+            self.consecutive_failures = 0;
+            self.last_ok = Some(now);
+            if became_reachable {
+                self.last_change = now;
+            }
+            return ProbeOutcome {
+                became_reachable,
+                became_dormant: false,
+            };
+        }
+
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        let was_dormant = matches!(self.state, ReachState::Dormant);
+        if self.consecutive_failures >= DORMANT_STREAK {
+            self.state = ReachState::Dormant;
+        } else {
+            self.state = ReachState::Backoff {
+                until: now + backoff_delay(self.consecutive_failures),
+                streak: self.consecutive_failures,
+            };
+        }
+        let became_dormant = !was_dormant && matches!(self.state, ReachState::Dormant);
+        if became_dormant {
+            self.last_change = now;
+        }
+        ProbeOutcome {
+            became_reachable: false,
+            became_dormant,
+        }
+    }
 }
 
 fn table() -> &'static RwLock<HashMap<String, PeerReach>> {
@@ -185,49 +224,15 @@ pub struct ProbeOutcome {
 /// straight toward Dormant without being treated as a fault (Phase 3 reads the
 /// class for health).
 pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ProbeOutcome {
-    let mut g = match table().write() {
-        Ok(g) => g,
-        Err(_) => return ProbeOutcome::default(),
-    };
-    let p = g
-        .entry(peer_id.to_string())
-        .or_insert_with(|| PeerReach::new(now));
-    if p.state == ReachState::Asleep {
+    let Ok(mut g) = table().write() else {
         return ProbeOutcome::default();
-    }
-
-    if ok {
-        let became_reachable = !matches!(p.state, ReachState::Reachable);
-        p.state = ReachState::Reachable;
-        p.consecutive_failures = 0;
-        p.last_ok = Some(now);
-        if became_reachable {
-            p.last_change = now;
-        }
-        return ProbeOutcome {
-            became_reachable,
-            became_dormant: false,
-        };
-    }
-
-    p.consecutive_failures = p.consecutive_failures.saturating_add(1);
-    let was_dormant = matches!(p.state, ReachState::Dormant);
-    if p.consecutive_failures >= DORMANT_STREAK {
-        p.state = ReachState::Dormant;
-    } else {
-        p.state = ReachState::Backoff {
-            until: now + backoff_delay(p.consecutive_failures),
-            streak: p.consecutive_failures,
-        };
-    }
-    let became_dormant = !was_dormant && matches!(p.state, ReachState::Dormant);
-    if became_dormant {
-        p.last_change = now;
-    }
-    ProbeOutcome {
-        became_reachable: false,
-        became_dormant,
-    }
+    };
+    let outcome = g
+        .entry(peer_id.to_string())
+        .or_insert_with(|| PeerReach::new(now))
+        .record_probe(ok, now);
+    drop(g);
+    outcome
 }
 
 /// Mark a peer as waking (Phase 3 WoL path). No-op record is created if absent.

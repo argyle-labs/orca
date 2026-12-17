@@ -875,6 +875,7 @@ mod tests {
         let log = seen.lock().unwrap();
         assert!(log.iter().any(|s| s.starts_with("sync:")));
         assert!(log.iter().any(|s| s.starts_with("refresh:")));
+        drop(log);
     }
 
     #[tokio::test]

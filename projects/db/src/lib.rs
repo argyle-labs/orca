@@ -113,12 +113,13 @@ fn ensure_schema_once(conn: &Connection, path: &Path) -> Result<()> {
     let _init = SCHEMA_INIT_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if SCHEMA_INITIALIZED
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashSet::new)
+        .contains(&canonical)
     {
-        let mut guard = SCHEMA_INITIALIZED.lock().unwrap();
-        let set = guard.get_or_insert_with(HashSet::new);
-        if set.contains(&canonical) {
-            return Ok(());
-        }
+        return Ok(());
     }
     apply_schema(conn)?;
     run_pending_migrations(conn)?;

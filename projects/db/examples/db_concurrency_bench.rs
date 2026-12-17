@@ -65,28 +65,23 @@ enum Route {
 /// Returns (wall_ms, p50_ms, p95_ms, max_ms) over all per-call latencies.
 fn run(db: &Db, threads: usize, route: Route) -> (f64, f64, f64, f64) {
     let start = Instant::now();
-    #[expect(
-        clippy::needless_collect,
-        reason = "threads must all spawn before joining to run concurrently"
-    )]
-    let handles: Vec<_> = (0..threads)
-        .map(|_| {
-            let db = db.clone();
-            std::thread::spawn(move || {
-                let mut lat = Vec::with_capacity(READS_PER_THREAD);
-                for _ in 0..READS_PER_THREAD {
-                    let t = Instant::now();
-                    let n = match route {
-                        Route::Writer => db.write(|c| Ok(one_read(c))).unwrap(),
-                        Route::Readers => db.read(|c| Ok(one_read(c))).unwrap(),
-                    };
-                    std::hint::black_box(n);
-                    lat.push(t.elapsed().as_secs_f64() * 1000.0);
-                }
-                lat
-            })
-        })
-        .collect();
+    let mut handles = Vec::with_capacity(threads);
+    for _ in 0..threads {
+        let db = db.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut lat = Vec::with_capacity(READS_PER_THREAD);
+            for _ in 0..READS_PER_THREAD {
+                let t = Instant::now();
+                let n = match route {
+                    Route::Writer => db.write(|c| Ok(one_read(c))).unwrap(),
+                    Route::Readers => db.read(|c| Ok(one_read(c))).unwrap(),
+                };
+                std::hint::black_box(n);
+                lat.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            lat
+        }));
+    }
     let mut all: Vec<f64> = handles
         .into_iter()
         .flat_map(|h| h.join().unwrap())

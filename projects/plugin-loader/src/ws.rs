@@ -248,7 +248,9 @@ pub(crate) fn open(mut req: WsOpen, principal: &str) -> Result<WsChunk> {
         if owned.sessions.len() >= MAX_SESSIONS {
             return Err(session_limit(principal));
         }
-        Arc::clone(&owned.budget)
+        let budget = Arc::clone(&owned.budget);
+        drop(table);
+        budget
     };
     let need = 2 * max_message;
     if !fits(&budget, PLUGIN_BUDGET, need) || !fits(&DAEMON_USED, DAEMON_BUDGET, need) {
@@ -473,6 +475,7 @@ pub(crate) fn insert_idle_session(principal: &str) -> IdleSession {
             insecure_url: None,
         },
     );
+    drop(table);
     IdleSession(cmd_rx)
 }
 

@@ -256,16 +256,7 @@ async fn system_serve_release(
         .filter(|s| !s.is_empty())
     {
         Some(v) => v.to_owned(),
-        None => {
-            let ch_name = args.channel.as_deref().unwrap_or("stable");
-            let channel = crate::update_state::Channel::parse(ch_name);
-            let info = crate::update::check_for_update(&channel, &token)
-                .await?
-                .with_context(|| {
-                    format!("channel `{ch_name}` has no release newer than this peer to serve")
-                })?;
-            info.version
-        }
+        None => channel_latest_version(args.channel.as_deref(), &token).await?,
     };
     let (bytes, sha256, version) = fetch_release_asset(&v_tag, &args.target, &token).await?;
     Ok(FetchReleaseAssetOutput {
@@ -273,6 +264,17 @@ async fn system_serve_release(
         sha256,
         version,
     })
+}
+
+async fn channel_latest_version(channel: Option<&str>, token: &str) -> Result<String> {
+    let ch_name = channel.unwrap_or("stable");
+    let channel = crate::update_state::Channel::parse(ch_name);
+    let info = crate::update::check_for_update(channel, token)
+        .await?
+        .with_context(|| {
+            format!("channel `{ch_name}` has no release newer than this peer to serve")
+        })?;
+    Ok(info.version)
 }
 
 // ── system.update — the one tool ───────────────────────────────────────────
@@ -1120,7 +1122,7 @@ async fn run_system_update(
             }
         } else {
             // No version arg → update to channel latest.
-            match check_for_update(&ch_marker, &token).await {
+            match check_for_update(ch_marker, &token).await {
                 Ok(Some(info)) => match apply_update(&info, &token).await {
                     Ok(()) => {
                         applied = Some(info.version.clone());
@@ -1181,7 +1183,7 @@ async fn run_system_update(
     let full_versions = if args.list_channels {
         Vec::new()
     } else {
-        match list_versions(&ch_marker, &token).await {
+        match list_versions(ch_marker, &token).await {
             Ok(v) => v,
             Err(e) => {
                 errors.push(format!("list versions failed: {e}"));
@@ -1707,7 +1709,7 @@ pub async fn startup_update_check() {
     // Token optional — public-repo checks run unauthenticated.
     let token = resolve_github_token();
     let channel = read_channel_marker().unwrap_or(Channel::Stable);
-    if let Ok(Some(info)) = check_for_update(&channel, &token).await {
+    if let Ok(Some(info)) = check_for_update(channel, &token).await {
         println!(
             "[orca] update available: v{} on '{}' — run `orca system update` to upgrade",
             info.version,

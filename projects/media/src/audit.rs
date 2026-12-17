@@ -292,7 +292,7 @@ mod tests {
     use super::*;
     use crate::sequence::{GapStart, SparsePolicy};
 
-    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[derive(Debug, Clone, PartialEq)]
     enum Mylar {
         Downloaded,
         Archived,
@@ -303,10 +303,6 @@ mod tests {
         Ignored,
     }
 
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "must match the `fn(&S)` mapper signature"
-    )]
     fn mylar(s: &Mylar) -> RequestState {
         match s {
             Mylar::Downloaded | Mylar::Archived => RequestState::Imported,

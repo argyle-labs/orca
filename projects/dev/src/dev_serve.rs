@@ -56,8 +56,7 @@ impl Srv {
         let bytes = std::fs::read(&*self.binary_path)
             .with_context(|| format!("read {}", self.binary_path.display()))?;
         let sha256 = utils::hash::sha256_hex(&bytes);
-        let mut cached = self.cache.write().await;
-        *cached = BinaryCache {
+        *self.cache.write().await = BinaryCache {
             mtime: current_mtime,
             sha256,
             bytes,
@@ -115,15 +114,14 @@ pub async fn cmd_dev_serve(binary: Option<&Path>, port: u16) -> Result<()> {
 
     // Warm the cache immediately so the first request doesn't race a build.
     srv.ensure_fresh().await?;
-    {
+    let (len, sha_prefix) = {
         let c = srv.cache.read().await;
-        println!(
-            "[orca dev serve] serving {} ({} bytes, sha256={}...)",
-            binary_path.display(),
-            c.bytes.len(),
-            &c.sha256[..12]
-        );
-    }
+        (c.bytes.len(), c.sha256[..12].to_owned())
+    };
+    println!(
+        "[orca dev serve] serving {} ({len} bytes, sha256={sha_prefix}...)",
+        binary_path.display(),
+    );
     println!("[orca dev serve] listening on http://0.0.0.0:{port}");
     println!("[orca dev serve]   GET /version.json  — sha256 of current build");
     println!("[orca dev serve]   GET /binary         — binary bytes");

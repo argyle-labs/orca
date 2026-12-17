@@ -543,6 +543,7 @@ impl Drop for BuildGuard {
         if let Some(built) = self.built.take() {
             self.tx.send_replace(Some(built));
         }
+        drop(building);
         #[cfg(test)]
         if let Some(done) = &self.inner.config.build_done {
             done.notify_one();
@@ -567,14 +568,11 @@ impl Inner {
             Tls::Verify => Arc::clone(&self.secure),
             Tls::Insecure => Arc::clone(&self.insecure),
             Tls::Pinned(fp) => {
-                let mut pinned = self
+                let mut guard = self
                     .pinned
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !pinned.contains_key(scope) {
-                    pinned.insert(scope.to_string(), Default::default());
-                }
-                let pinned = pinned.get_mut(scope).expect("inserted above");
+                let pinned = guard.entry(scope.to_string()).or_default();
                 let hit = pinned
                     .iter()
                     .position(|(k, _)| *k == fp)
@@ -585,6 +583,7 @@ impl Inner {
                 if pinned.len() > MAX_PINNED_POOLS_PER_SCOPE {
                     pinned.pop_front();
                 }
+                drop(guard);
                 pool
             }
         }
@@ -1556,6 +1555,7 @@ mod tests {
         let delays = client.inner.retry_delays.as_ref().unwrap().lock().unwrap();
         assert_eq!(delays.len(), 1);
         assert!(delays[0] >= Duration::from_secs(1));
+        drop(delays);
     }
 
     #[tokio::test]
@@ -2322,6 +2322,7 @@ mod tests {
                 "{hops:?}"
             );
         }
+        drop(hops);
     }
 
     #[tokio::test]

@@ -578,6 +578,7 @@ fn ledger_lock_handle(path: &Path) -> std::io::Result<&'static LedgerLock> {
         held: std::sync::atomic::AtomicBool::new(false),
     }));
     handles.insert(path.to_path_buf(), h);
+    drop(handles);
     Ok(h)
 }
 
@@ -1268,8 +1269,9 @@ mod tests {
             _timeout: Duration,
         ) -> Result<ConsumerProbe, RecoverError> {
             let mut p = self.probes.lock().unwrap();
-            let seq = p.get_mut(path).expect("probe seq for path");
-            Ok(seq.remove(0))
+            let probe = p.get_mut(path).expect("probe seq for path").remove(0);
+            drop(p);
+            Ok(probe)
         }
         async fn restart(&self, id: &str) -> Result<(), RecoverError> {
             self.restarted.lock().unwrap().push(id.to_owned());
@@ -1412,6 +1414,7 @@ mod tests {
             let mut fail = self.fail_start.lock().unwrap();
             if let Some(i) = fail.iter().position(|f| f == id) {
                 fail.remove(i);
+                drop(fail);
                 self.set(id, stopped("t1"));
                 return Err(RecoverError::Io(std::io::Error::other(
                     "bind source missing",

@@ -791,6 +791,7 @@ mod tests {
         let map = semaphores().lock().unwrap();
         assert!(!map.contains_key(&("idle".to_string(), Some("u-z".to_string()))));
         assert!(!map.contains_key(&("deadline".to_string(), Some("u-a".to_string()))));
+        drop(map);
     }
 
     #[test]

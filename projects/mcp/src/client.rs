@@ -89,7 +89,7 @@ fn resolve_command(command: &str) -> String {
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
@@ -341,11 +341,7 @@ impl McpClient {
         match &self.transport {
             Transport::Stdio { stdin, stdout, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
-                {
-                    let mut stdin = stdin.lock().await;
-                    stdin.write_all(line.as_bytes()).await?;
-                    stdin.flush().await?;
-                }
+                utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
                 match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
                     loop {
                         let mut buf = String::new();
@@ -449,9 +445,7 @@ impl McpClient {
         match &self.transport {
             Transport::Stdio { stdin, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
-                let mut stdin = stdin.lock().await;
-                stdin.write_all(line.as_bytes()).await?;
-                stdin.flush().await?;
+                utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
             }
             Transport::Sse { base_url, http } => {
                 // Notifications via SSE: open a session, POST the notification.
@@ -707,6 +701,7 @@ impl McpPool {
             .ok_or_else(|| anyhow::anyhow!("unknown MCP server: {server_name}"))?;
         let client = Arc::new(McpClient::connect(cfg).await?);
         clients.insert(server_name.to_string(), client.clone());
+        drop(clients);
         Ok(client)
     }
 
