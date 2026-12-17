@@ -52,6 +52,7 @@ jobs:
           driver=$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)
           echo "RUSTC_WORKSPACE_WRAPPER=$driver" >> "$GITHUB_ENV"
       - name: Build
+        id: build
         uses: argyle-labs/.github/.github/actions/job-rust-build@main
         with:
           extra-paths: |
@@ -101,7 +102,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/plugin-deps-policy@main
       - name: Set up Rust (toolchain, sccache)
-        if: ${{ hashFiles('nextest-archive.tar.zst') == '' }}
+        if: ${{ steps.build.outputs.compiled != 'true' }}
         uses: argyle-labs/.github/.github/actions/rust-setup@main
         with:
           drop-cargo-config: 'false'
