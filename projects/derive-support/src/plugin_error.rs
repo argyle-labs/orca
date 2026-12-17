@@ -1,27 +1,3 @@
-//! `#[plugin_error]` attribute macro.
-//!
-//! The orca-native error abstraction: a plugin declares an error enum without
-//! ever naming `thiserror`. Each variant carries a `#[plugin(display = "…")]`
-//! message (same `{field}` / `{0}` capture grammar as `format!`), and an
-//! optional `#[plugin(from)]` flag on a single-field variant generates the
-//! matching `From<Inner>` conversion. The macro emits `Display` +
-//! `std::error::Error` (+ `From`) impls directly — no dependency on any
-//! external error crate leaks into the plugin.
-//!
-//! ```text
-//! #[plugin_error]
-//! pub enum SmbError {
-//!     #[plugin(display = "required tool not found on PATH: {0}")]
-//!     MissingTool(&'static str),
-//!     #[plugin(display = "smb tool failed: {tool} (exit {code:?}): {stderr}")]
-//!     ToolFailed { tool: &'static str, code: Option<i32>, stderr: String },
-//!     #[plugin(display = "io: {0}", from)]
-//!     Io(std::io::Error),
-//!     #[plugin(display = "unsupported on this platform")]
-//!     Unsupported,
-//! }
-//! ```
-
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{
@@ -29,10 +5,8 @@ use syn::{
     punctuated::Punctuated,
 };
 
-pub(crate) fn expand(item: DeriveInput) -> TokenStream2 {
-    // Fire a loud build-time warning for the deprecated `#[plugin(...)]` variant
-    // attribute (detected before `expand_inner` strips it), steering authors to
-    // `#[orca(...)]`.
+#[must_use]
+pub fn expand(item: DeriveInput) -> TokenStream2 {
     let plugin_attr_shim = crate::plugin_struct::deprecated_plugin_attr_span(&item).map(|span| {
         crate::deprecation_shim(
             span,
@@ -50,9 +24,6 @@ struct VariantPlugin {
     from: bool,
 }
 
-/// Pull `#[plugin(display = "...", from)]` off a variant, returning the parsed
-/// config and stripping the `#[plugin(...)]` attribute from `attrs` so the
-/// emitted enum is clean.
 fn take_variant_plugin(
     attrs: &mut Vec<Attribute>,
     span: &syn::Ident,
@@ -109,9 +80,6 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
 
     let mut display_arms: Vec<TokenStream2> = Vec::new();
     let mut from_impls: Vec<TokenStream2> = Vec::new();
-    // `from` variants double as the error's `source()` (matching thiserror's
-    // `#[from]`), so the std error chain is preserved without the plugin
-    // naming any error crate.
     let mut source_arms: Vec<TokenStream2> = Vec::new();
     let enum_ident = item.ident.clone();
 
@@ -120,7 +88,6 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
         let cfg = take_variant_plugin(&mut variant.attrs, &vident)?;
         let display = &cfg.display;
 
-        // Build the Display match arm + (optional) From impl per field shape.
         match &variant.fields {
             Fields::Unit => {
                 display_arms.push(quote! {
@@ -198,9 +165,6 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
 
     let (impl_g, ty_g, where_g) = item.generics.split_for_impl();
 
-    // Only emit `source()` when at least one variant carries a source (a
-    // `from` field); otherwise the default (returns `None`) is correct and a
-    // match with only `_ => None` would be a dead-code wildcard.
     let source_fn = if source_arms.is_empty() {
         quote! {}
     } else {
@@ -252,8 +216,6 @@ fn from_impl(
     }
 }
 
-/// Inject `#[derive(Debug)]` unless the enum already derives it — `Error`
-/// requires `Debug`, and the plugin author shouldn't have to remember it.
 fn ensure_debug_derive(attrs: &mut Vec<Attribute>) {
     let has_debug = attrs.iter().any(|a| {
         a.path().is_ident("derive")

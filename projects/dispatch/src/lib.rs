@@ -48,8 +48,6 @@ pub(crate) static UNIT_REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mute
 pub mod action_sink;
 pub mod cli;
 pub mod diagnostics_surface;
-mod erased;
-mod inventory_slice;
 pub mod openapi;
 mod registry;
 pub mod remote_ok;
@@ -60,8 +58,18 @@ pub mod ups_surface;
 pub mod vpn_surface;
 
 pub use action_sink::{ActionSink, set_action_sink};
-pub use erased::{ErasedTool, ToolWrapper, dry_run_marked, require_dry_run_marked, value_to_text};
-pub use inventory_slice::ToolRegistration;
+pub use tool_registry::{
+    ErasedTool, ToolRegistration, ToolWrapper, dry_run_marked, require_dry_run_marked,
+    value_to_text, with_id,
+};
+
+pub static DISPATCHER: tool_registry::ToolDispatcher = tool_registry::ToolDispatcher {
+    init: registry::init_dispatcher,
+    dispatch: registry::dispatch_boxed,
+    post_local_daemon: cli::post_local_daemon,
+    tool_manifest_json,
+};
+
 #[cfg(feature = "in-process")]
 pub use registry::init;
 #[cfg(feature = "core")]
@@ -74,7 +82,7 @@ pub use registry::{
     dynamic_owns, dynamic_tool_defs, execute_gated_names, local_only_names, mcp_definitions, names,
     plugin_idle_timeout, plugin_max_invoke, plugin_permit_wait, remote_ok_names, required_role,
     role_table, second_factor_names, set_dynamic_dispatch, take_ambient, tool_exists,
-    tool_manifest_json, validate_tool_ids, with_id,
+    tool_manifest_json, validate_tool_ids,
 };
 #[cfg(feature = "server")]
 pub use registry::{PEER_HEADER, UnboundCaller, axum_router};

@@ -34,7 +34,9 @@ replication = ["dep:rusqlite", "dep:tracing"]
 # Workspace crates the macros emit paths into.
 contract = { workspace = true }
 derive = { workspace = true }
-dispatch = { workspace = true }
+derive-resource = { workspace = true }
+derive-tool = { workspace = true }
+tool-registry = { workspace = true }
 # Light utils seam — only the tree-shaken core (no contract/tokio/glob) — so
 # generated replication code can stamp the canonical unix-millis lww clock
 # (`now_millis_since_epoch`) instead of hand-rolling `SystemTime`.

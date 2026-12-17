@@ -12,7 +12,7 @@ use contract::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, CallerIdentity, ManualSteps, OrcaError,
     Remediation, SaveTarget,
 };
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use plugin_loader::upstream_remediation::{ROUTING_KEYS, set_path};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

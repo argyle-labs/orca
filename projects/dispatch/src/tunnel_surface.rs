@@ -97,7 +97,7 @@ pub async fn tunnel_dispatch(name: &str, args: &Value) -> Option<Result<Value>> 
 }
 
 fn args_without_dry_run(args: &Value) -> Result<(Value, bool)> {
-    let dry_run = crate::erased::dry_run_requested(args)?;
+    let dry_run = tool_registry::dry_run_requested(args)?;
     let mut args = args.clone();
     if let Some(obj) = args.as_object_mut() {
         obj.remove(contract::plan::DRY_RUN_FIELD);
@@ -113,14 +113,14 @@ async fn run_list(args: &Value) -> Result<Value> {
     let q: TunnelQuery = if args.is_null() {
         TunnelQuery::default()
     } else {
-        crate::erased::parse_named_args(LIST_TOOL, args.clone())?
+        tool_registry::parse_named_args(LIST_TOOL, args.clone())?
     };
     encode(&tunnel::list(q).await, "list")
 }
 
 async fn run_apply(args: &Value) -> Result<Value> {
     let (args, dry_run) = args_without_dry_run(args)?;
-    let a: TunnelApply = crate::erased::parse_named_args(APPLY_TOOL, args)?;
+    let a: TunnelApply = tool_registry::parse_named_args(APPLY_TOOL, args)?;
     if dry_run {
         let owner = tunnel::provider_named(&a.provider)?;
         return Ok(json!({
@@ -141,7 +141,7 @@ async fn run_apply(args: &Value) -> Result<Value> {
 
 async fn run_port_alias_set(args: &Value) -> Result<Value> {
     let (args, dry_run) = args_without_dry_run(args)?;
-    let a: PortAliasSetArgs = crate::erased::parse_named_args(PORT_ALIAS_SET_TOOL, args)?;
+    let a: PortAliasSetArgs = tool_registry::parse_named_args(PORT_ALIAS_SET_TOOL, args)?;
     if dry_run {
         let owner = tunnel::provider_named(&a.provider)?;
         return Ok(json!({
@@ -246,7 +246,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err();
-        crate::erased::assert_invalid(&err, "tunnel_id");
+        assert!(
+            tool_registry::invalid_message(&err).is_some_and(|m| m.contains("tunnel_id")),
+            "{err}"
+        );
     }
 
     #[test]

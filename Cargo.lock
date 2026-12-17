@@ -3893,6 +3893,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-namespace",
  "orca-plugin-toolkit",
  "orca-workspace-hack",
@@ -3915,6 +3916,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-files",
  "orca-identities",
  "orca-model",
@@ -3945,6 +3947,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-dispatch",
  "orca-plugin-toolkit",
  "orca-workspace-hack",
@@ -3976,6 +3979,7 @@ dependencies = [
  "orca-container-runtime",
  "orca-contract",
  "orca-derive",
+ "orca-derive-tool",
  "orca-macro-runtime",
  "orca-notifications",
  "orca-utils",
@@ -4018,6 +4022,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-model",
  "orca-namespace",
  "orca-plugin-toolkit",
@@ -4048,6 +4053,7 @@ dependencies = [
  "mysql_async",
  "orca-contract",
  "orca-derive",
+ "orca-derive-resource",
  "orca-macro-runtime",
  "orca-plugin-abi",
  "orca-utils",
@@ -4087,6 +4093,36 @@ dependencies = [
 name = "orca-derive"
 version = "0.2.1-rc.21"
 dependencies = [
+ "orca-derive-support",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "orca-derive-resource"
+version = "0.2.1-rc.21"
+dependencies = [
+ "orca-derive-support",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "orca-derive-support"
+version = "0.2.1-rc.21"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "orca-derive-tool"
+version = "0.2.1-rc.21"
+dependencies = [
+ "orca-derive-support",
  "orca-verb-shape",
  "proc-macro2",
  "quote",
@@ -4128,11 +4164,11 @@ dependencies = [
  "orca-contract",
  "orca-dispatch",
  "orca-plugin-abi",
+ "orca-tool-registry",
  "orca-utils",
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "serde_path_to_error",
  "tokio",
  "tower",
  "tracing",
@@ -4150,6 +4186,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-plugin-toolkit",
  "orca-utils",
  "orca-workspace-hack",
@@ -4205,7 +4242,7 @@ dependencies = [
  "anyhow",
  "orca-contract",
  "orca-db",
- "orca-derive",
+ "orca-derive-resource",
  "orca-macro-runtime",
  "orca-utils",
  "orca-workspace-hack",
@@ -4221,6 +4258,7 @@ dependencies = [
  "clap",
  "orca-contract",
  "orca-derive",
+ "orca-derive-tool",
  "orca-dispatch",
  "orca-plugin-toolkit",
  "orca-system",
@@ -4286,7 +4324,9 @@ dependencies = [
  "inventory",
  "orca-contract",
  "orca-derive",
- "orca-dispatch",
+ "orca-derive-resource",
+ "orca-derive-tool",
+ "orca-tool-registry",
  "orca-utils",
  "rusqlite",
  "schemars 1.2.3",
@@ -4340,6 +4380,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-files",
  "orca-plugin-toolkit",
  "orca-utils",
@@ -4363,6 +4404,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-plugin-toolkit",
  "orca-utils",
  "orca-workspace-hack",
@@ -4468,6 +4510,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-plugin-runtime"
+version = "0.2.1-rc.21"
+dependencies = [
+ "orca-plugin-toolkit",
+ "orca-tool-registry",
+]
+
+[[package]]
 name = "orca-plugin-toolkit"
 version = "0.2.1-rc.21"
 dependencies = [
@@ -4489,7 +4539,8 @@ dependencies = [
  "orca-db",
  "orca-deploy-target",
  "orca-derive",
- "orca-dispatch",
+ "orca-derive-resource",
+ "orca-derive-tool",
  "orca-graphql",
  "orca-macro-runtime",
  "orca-media",
@@ -4500,6 +4551,7 @@ dependencies = [
  "orca-secrets",
  "orca-service",
  "orca-storage",
+ "orca-tool-registry",
  "orca-utils",
  "progenitor-client",
  "regress 0.10.5",
@@ -4557,6 +4609,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-files",
  "orca-plugin-toolkit",
  "orca-workspace-hack",
@@ -4612,6 +4665,7 @@ dependencies = [
  "orca-conversation",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-dev",
  "orca-dispatch",
  "orca-files",
@@ -4675,6 +4729,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-dispatch",
  "orca-graphql",
  "orca-mcp",
@@ -4731,6 +4786,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
+ "orca-derive-tool",
  "orca-dev",
  "orca-dispatch",
  "orca-files",
@@ -4773,7 +4829,27 @@ dependencies = [
 name = "orca-thin-plugin-fixture"
 version = "0.2.1-rc.21"
 dependencies = [
+ "orca-plugin-runtime",
  "orca-plugin-toolkit",
+]
+
+[[package]]
+name = "orca-tool-registry"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "futures",
+ "inventory",
+ "orca-contract",
+ "orca-utils",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

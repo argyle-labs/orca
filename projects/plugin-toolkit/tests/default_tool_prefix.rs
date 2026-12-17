@@ -28,7 +28,12 @@ async fn ping(_args: PingArgs, _ctx: &ToolCtx) -> Result<PingOut> {
 
 fn hello_from(plugin: fn() -> Plugin) -> Frame {
     let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
-    let served = thread::spawn(move || serve_on(plugin_end, plugin().into_spec()));
+    let served = thread::spawn(move || {
+        serve_on(
+            plugin_end,
+            plugin().into_spec(&tool_registry::INVENTORY_DISPATCHER),
+        )
+    });
     let hello = read_frame(&mut orca_end).unwrap().unwrap();
     write_frame(
         &mut orca_end,
@@ -78,7 +83,11 @@ fn explicit_prefix_overrides_the_default() {
 #[test]
 fn uncovered_linked_tool_refuses_to_serve() {
     let (plugin_end, _orca_end) = UnixStream::pair().unwrap();
-    let err = serve_on(plugin_end, Plugin::named("other").into_spec()).unwrap_err();
+    let err = serve_on(
+        plugin_end,
+        Plugin::named("other").into_spec(&tool_registry::INVENTORY_DISPATCHER),
+    )
+    .unwrap_err();
     let uncovered = err.downcast_ref::<UncoveredTools>().expect("typed error");
     assert_eq!(uncovered.tools, ["dflt.ping"]);
 }

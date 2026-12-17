@@ -1,32 +1,3 @@
-//! `#[endpoint_tool]` — orca's sugar for the overwhelmingly common tool shape:
-//! "resolve a registered endpoint's client, call it, return the result."
-//!
-//! An API plugin's tools nearly all repeat the same scaffolding: an args struct
-//! with the full derive set, an `endpoint: String` field, an 8-line `make_client`
-//! resolve-and-enable-check, and an `#[orca_tool]` wrapper. `#[endpoint_tool]`
-//! collapses all of it — the author writes only the endpoint call:
-//!
-//! ```text
-//! #[endpoint_tool(domain = "home-assistant", verb = "entities")]
-//! /// List entities (optionally domain-filtered).
-//! async fn ha_entities(client: Client, #[arg(long)] domain: Option<String>) -> Result<JsonAny> {
-//!     Ok(client.entity_list(domain.as_deref()).await?.into())
-//! }
-//! ```
-//!
-//! The first parameter is the resolved client (by convention produced by an
-//! in-scope `make_client(&str) -> Result<Client>`, overridable with
-//! `resolve = <path>`). Every other parameter — carrying its own `#[arg(...)]` /
-//! `#[serde(...)]` attributes — becomes a field on a generated `<Name>Args`
-//! struct alongside the always-present `endpoint`. The macro emits that struct
-//! (via `#[orca_struct]`) plus an `#[orca_tool]` wrapper that resolves the
-//! client, binds the args, and runs the body. Any attribute args other than
-//! `resolve` (e.g. `domain`, `verb`, `role`) pass straight through to
-//! `#[orca_tool]`.
-//!
-//! Tools that need `&ToolCtx`, multiple clients, or no endpoint stay plain
-//! `#[orca_tool]` — this is the sugar for the common case, not a replacement.
-
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::Parser;
@@ -43,8 +14,6 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
         Err(e) => return e.to_compile_error(),
     };
 
-    // Split `resolve = <path>` (the client resolver, default `make_client`) out
-    // of the attribute; everything else forwards verbatim to `#[orca_tool]`.
     let mut resolve: Path = parse_quote!(make_client);
     let mut tool_metas: Vec<Meta> = Vec::new();
     for m in metas {
@@ -60,7 +29,11 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
         tool_metas.push(m);
     }
 
-    if let Some(doc) = func.attrs.iter().find(|a| crate::is_doc_comment(a)) {
+    if let Some(doc) = func
+        .attrs
+        .iter()
+        .find(|a| derive_support::is_doc_comment(a))
+    {
         return syn::Error::new_spanned(
             doc,
             "doc comments are not descriptions; use `#[endpoint_tool(..., description = \"...\")]`",
@@ -68,7 +41,6 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
         .to_compile_error();
     }
 
-    // First param = the resolved client; the rest become args-struct fields.
     let mut inputs = func.sig.inputs.iter();
     let client_arg = match inputs.next() {
         Some(FnArg::Typed(pt)) => pt,
@@ -89,7 +61,7 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
             return syn::Error::new_spanned(arg, "#[endpoint_tool] does not take a receiver")
                 .to_compile_error();
         };
-        let attrs = &pt.attrs; // forwarded #[arg(...)]/#[serde(...)] on the param
+        let attrs = &pt.attrs;
         let pat = &pt.pat;
         let ty = &pt.ty;
         fields.push(quote! { #(#attrs)* pub #pat: #ty });
@@ -118,7 +90,6 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     }
 }
 
-/// `ha_entities` → `HaEntities`. Mirrors the tool-name casing used elsewhere.
 fn to_pascal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut cap = true;

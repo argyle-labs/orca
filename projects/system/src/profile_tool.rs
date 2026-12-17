@@ -13,7 +13,7 @@
 //! follow-up wires the supervisor respawn + dump-path collection.
 
 use contract::plugin_instrument;
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

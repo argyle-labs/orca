@@ -2,7 +2,7 @@ pub mod store;
 
 use contract::paging::{Page, PageParams};
 use contract::security::Severity;
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::id::Id;

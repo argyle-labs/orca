@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use plugin_toolkit::endpoint_resource;
 use rusqlite::Connection;
 use schemars::JsonSchema;

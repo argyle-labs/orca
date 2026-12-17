@@ -45,6 +45,27 @@ test("rust ignores strings, attributes and lifetimes", () => {
   assert.deepEqual(commentLines("rust", src), []);
 });
 
+test("rust ignores only doc tokens inside quote bodies", () => {
+  const src = [
+    "let t = quote! {",
+    "    /// doc token",
+    "    fn f() {}",
+    "};",
+    "let p: ItemFn = parse_quote!(/// doc\nfn g() {});",
+    "let q = quote_spanned! {span=> // plain",
+    "    /** doc */ /* plain */",
+    "};",
+    "// real",
+    "",
+  ].join("\n");
+  assert.deepEqual(commentLines("rust", src), [7, 8, 10]);
+});
+
+test("rust counts comments after a quote body closes", () => {
+  const src = "let t = quote! { a { b } };\n// after\nfn quote() {}\n// also\n";
+  assert.deepEqual(commentLines("rust", src), [2, 4]);
+});
+
 test("rust nested block comment spans lines", () => {
   assert.deepEqual(commentLines("rust", "/* a /* b */\nc */ let x = 1;\nlet y = 2;\n"), [1, 2]);
 });

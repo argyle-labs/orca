@@ -18,7 +18,7 @@
 //! defaults to [`RemediationPolicy::Notify`] when unset — the conservative
 //! stance: orca never auto-acts until the operator opts in.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

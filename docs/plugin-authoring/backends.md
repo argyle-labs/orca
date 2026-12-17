@@ -17,10 +17,11 @@ plugin_toolkit::instrument::bootstrap!();
 use plugin_toolkit::plugin::Plugin;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
-    Plugin::named("onepassword")
-        .version(env!("CARGO_PKG_VERSION"))
-        .secrets(onepassword::OnePasswordBackend::new("onepassword"))
-        .serve()
+    plugin_runtime::serve(
+        Plugin::named("onepassword")
+            .version(env!("CARGO_PKG_VERSION"))
+            .secrets(onepassword::OnePasswordBackend::new("onepassword"))
+    )
 }
 ```
 
@@ -55,15 +56,17 @@ that implements the matching `contract` trait (see
 [`../../projects/plugin-toolkit/src/plugin.rs`](../../projects/plugin-toolkit/src/plugin.rs)):
 
 ```rust
-Plugin::named("audiobookshelf")
-    .version(env!("CARGO_PKG_VERSION"))
-    .service(AudiobookshelfBackend::new("audiobookshelf"))
-    .serve()
+plugin_runtime::serve(
+    Plugin::named("audiobookshelf")
+        .version(env!("CARGO_PKG_VERSION"))
+        .service(AudiobookshelfBackend::new("audiobookshelf"))
+)
 
-Plugin::named("smb")
-    .version(env!("CARGO_PKG_VERSION"))
-    .storage(SmbBackend::new("smb"))
-    .serve()
+plugin_runtime::serve(
+    Plugin::named("smb")
+        .version(env!("CARGO_PKG_VERSION"))
+        .storage(SmbBackend::new("smb"))
+)
 ```
 
 Backup-kind / backup-target backends have **no dedicated facet method yet** —

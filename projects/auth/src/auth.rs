@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use anyhow::bail;
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use rand::Rng;
 use utils::hash;
 
@@ -548,28 +548,24 @@ async fn auth_login(args: LoginArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
 ///   came in over loopback, so a successful sign-in flips us to authed
 ///   without a second round trip.
 const _: () = {
+    use __cp::clap::ArgMatches;
+    use __cp::contract::ToolCtx;
     use __cp::contract::{OrcaTool, OrcaToolDef};
-    use __cp::dispatch::cli::{CliBuildFn, CliOp, CliRunFn};
+    use __cp::tool_registry::ToolDispatcher;
+    use __cp::tool_registry::cli::{CliBuildFn, CliOp, CliRunFn, CliRunFuture};
     use ::plugin_toolkit as __cp;
+    use ::std::sync::Arc;
 
     fn build() -> __cp::clap::Command {
         let cmd = __cp::clap::Command::new("login").about(<AuthLogin as OrcaToolDef>::DESCRIPTION);
         <<AuthLogin as OrcaToolDef>::Args as __cp::clap::Args>::augment_args(cmd)
     }
 
-    fn run(
-        m: &__cp::clap::ArgMatches,
-        ctx: ::std::sync::Arc<__cp::contract::ToolCtx>,
-    ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = __cp::anyhow::Result<()>> + Send>>
-    {
+    fn run(m: &ArgMatches, ctx: Arc<ToolCtx>, dispatcher: &'static ToolDispatcher) -> CliRunFuture {
         let m = m.clone();
         Box::pin(async move {
-            let peer = ctx.peer().map(|s| s.to_string());
-            let mut args =
-                <<AuthLogin as OrcaToolDef>::Args as __cp::clap::FromArgMatches>::from_arg_matches(
-                    &m,
-                )
-                .map_err(|e| __cp::anyhow::anyhow!("{e}"))?;
+            let peer = ctx.peer().map(str::to_owned);
+            let mut args = __cp::tool_registry::cli::parse_op_args::<AuthLogin>(&m)?;
 
             if peer.is_none() && args.username.is_none() && args.password.is_none() {
                 use ::std::io::IsTerminal;
@@ -590,13 +586,14 @@ const _: () = {
             }
 
             let out: LoginOutput = if let Some(peer) = peer {
-                __cp::dispatch::cli::exec_remote::<AuthLogin>(&peer, args, &ctx).await?
+                __cp::tool_registry::cli::exec_remote::<AuthLogin>(&peer, args, &ctx).await?
             } else if <AuthLogin as OrcaToolDef>::LOCAL_ONLY
-                || !__cp::dispatch::cli::local_daemon_reachable()
+                || !__cp::tool_registry::cli::local_daemon_reachable()
             {
                 <AuthLogin as OrcaTool>::run(args, &ctx).await?
             } else {
-                __cp::dispatch::cli::exec_local_daemon::<AuthLogin>(args, &ctx).await?
+                __cp::tool_registry::cli::exec_local_daemon::<AuthLogin>(dispatcher, args, &ctx)
+                    .await?
             };
             let s = __cp::serde_json::to_string_pretty(&out)
                 .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
@@ -642,9 +639,9 @@ fn prompt_login_credentials() -> anyhow::Result<(String, String)> {
 }
 
 async fn browser_login_flow() -> anyhow::Result<()> {
-    use plugin_toolkit::dispatch::cli::local_daemon_url;
+    use plugin_toolkit::tool_registry::cli::local_daemon_url;
 
-    if !plugin_toolkit::dispatch::cli::local_daemon_reachable() {
+    if !plugin_toolkit::tool_registry::cli::local_daemon_reachable() {
         anyhow::bail!(
             "local daemon not reachable at {} — start it with `orca daemon start`",
             local_daemon_url()

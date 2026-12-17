@@ -221,6 +221,9 @@ conversation = { path = "projects/conversation", version = "=0.2.1-rc.21", regis
 db = { path = "projects/db", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-db", default-features = false }
 deploy-target = { path = "projects/deploy-target", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-deploy-target", default-features = false }
 derive = { path = "projects/derive", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-derive" }
+derive-resource = { path = "projects/derive-resource", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-derive-resource" }
+derive-support = { path = "projects/derive-support", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-derive-support" }
+derive-tool = { path = "projects/derive-tool", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-derive-tool" }
 dev = { path = "projects/dev", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-dev" }
 dispatch = { path = "projects/dispatch", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-dispatch", default-features = false }
 files = { path = "projects/files", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-files" }
@@ -239,6 +242,7 @@ orca-inventory = { path = "projects/orca-inventory", version = "=0.2.1-rc.21", r
 plugin-abi = { path = "projects/plugin-abi", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-abi" }
 plugin-loader = { path = "projects/plugin-loader", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-loader" }
 plugin-proto = { path = "projects/plugin-proto", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-proto" }
+plugin-runtime = { path = "projects/plugin-runtime", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-runtime" }
 plugin-toolkit = { path = "projects/plugin-toolkit", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-toolkit", default-features = false }
 plugin-toolkit-build = { path = "projects/plugin-toolkit-build", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-toolkit-build" }
 plugins = { path = "projects/runtime", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugins" }
@@ -247,6 +251,7 @@ secrets = { path = "projects/secrets", version = "=0.2.1-rc.21", registry = "git
 orca = { path = "projects/server", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-server" }
 service = { path = "projects/service", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-service", default-features = false }
 spec = { path = "projects/spec", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-spec" }
+tool-registry = { path = "projects/tool-registry", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-tool-registry" }
 storage = { path = "projects/storage", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-storage", default-features = false }
 system = { path = "projects/system", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system" }
 verb-shape = { path = "projects/verb-shape", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-verb-shape" }
@@ -260,10 +265,15 @@ members = [
     "projects/contract",
     "projects/dispatch",
     "projects/derive",
+    "projects/derive-resource",
+    "projects/derive-support",
+    "projects/derive-tool",
+    "projects/tool-registry",
     "projects/macro-runtime",
     "projects/plugin-abi",
     "projects/plugin-proto",
     "projects/plugin-loader",
+    "projects/plugin-runtime",
     # Domain crates — one per cohesive surface. HARD RULE: package names are
     # `orca-*`; directories and import names stay flat. Each crate's
     # `#[orca_tool]` fns and their service trait live in the same module file.

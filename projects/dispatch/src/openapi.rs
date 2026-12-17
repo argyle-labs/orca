@@ -10,20 +10,7 @@
 
 use serde_json::{Map, Value, json};
 
-/// One entry per `#[orca_tool]`. The macro fills `args_schema` / `output_schema`
-/// with thunks that call `schemars::schema_for!(T)` lazily so we don't pay the
-/// cost unless someone actually emits the spec.
-pub struct OpenApiToolRegistration {
-    pub name: &'static str,
-    /// Short human-friendly title from `#[orca_tool(..., title = "...")]`.
-    pub title: Option<&'static str>,
-    pub description: &'static str,
-    pub domain: &'static str,
-    pub args_schema: fn() -> Value,
-    pub output_schema: fn() -> Value,
-}
-
-inventory::collect!(OpenApiToolRegistration);
+pub use tool_registry::OpenApiToolRegistration;
 
 /// Walk every inventory entry and inject a `POST /api/v1/<name>` path into
 /// the given spec value. Mutates `spec` in place.

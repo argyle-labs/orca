@@ -20,7 +20,7 @@
 //! Dispatched through the single daemon handler so CLI / REST / MCP / UI share
 //! one path ([[feedback-cli-api-mcp-one-path]]).
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use plugin_toolkit::deploy_target::{
     self, DeployCapability, DeployOutcome, DeployTarget, Runtime, TargetKind,
 };

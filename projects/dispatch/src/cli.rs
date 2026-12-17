@@ -11,88 +11,26 @@
 //! Args/Output flow end-to-end across MCP/REST/WASM/CLI from one source.
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use anyhow::Result;
 use clap::{ArgMatches, Command};
 
 use contract::ToolCtx;
 
-/// Transport for the CLI/embedder → local-daemon HTTP round-trip. The concrete
-/// client (reqwest + session-cookie / loopback-token auth) lives in the `server`
-/// crate and is installed once at startup via [`set_daemon_client`].
-///
-/// Keeping the HTTP stack OUT of `dispatch` is what lets a **plugin** stay thin:
-/// a plugin links `dispatch` only for the `register_op!` / `OrcaTool` surface,
-/// and the macro-emitted CLI `run` closure references only this trait — never a
-/// linked reqwest/rustls. A plugin never installs a client (its tools are
-/// invoked by the daemon over the UDS capability channel, not through this
-/// CLI→daemon path), so the transport is dead code there and adds no deps.
-pub trait DaemonClient: Send + Sync {
-    /// POST typed args (already serialized to JSON) to the local daemon's
-    /// `/api/v1/<name>` and return the JSON output — the same route + auth the
-    /// web UI and MCP use, so CLI = REST = MCP.
-    #[allow(clippy::disallowed_types)]
-    fn post_tool<'a>(
-        &'a self,
-        name: &'a str,
-        args: serde_json::Value,
-        correlation_id: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>>;
+pub use tool_registry::cli::{
+    CliBuildFn, CliOp, CliRunFn, DRY_RUN_FLAG, DaemonClient, daemon_client, exec_gated,
+    exec_local_daemon, exec_remote, local_daemon_reachable, local_daemon_url, local_http_port,
+    set_daemon_client,
+};
 
-    /// GET a JSON document from the local daemon (e.g. `/api/catalog`).
-    #[allow(clippy::disallowed_types)]
-    fn get_json<'a>(
-        &'a self,
-        path: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>>;
-}
-
-static DAEMON_CLIENT: OnceLock<Box<dyn DaemonClient>> = OnceLock::new();
-
-/// Install the local-daemon HTTP client. Called once by the orca binary at
-/// startup — the CLI and the daemon are the only builds that own an HTTP stack.
-/// Idempotent: a second call is ignored (the `OnceLock` keeps the first).
-pub fn set_daemon_client(client: Box<dyn DaemonClient>) {
-    if DAEMON_CLIENT.set(client).is_err() {
-        tracing::warn!("daemon client already installed; ignoring second install");
-    }
-}
-
-/// The installed daemon client, or `None` in a build that never installs one
-/// (e.g. a plugin subprocess, which reaches the daemon over the UDS instead).
-fn daemon_client() -> Option<&'static dyn DaemonClient> {
-    DAEMON_CLIENT.get().map(|b| b.as_ref())
-}
+use contract::RemoteExec;
 
 /// Top-level `--peer <hostname>` flag exposed on every CLI invocation. When
 /// present, the dispatcher populates `ToolCtx::peer_target` before invoking
 /// the matched tool. Tools marked `local_only` will reject the peer routing
 /// and surface a clear error.
 const PEER_FLAG: &str = "__orca_peer";
-
-/// Erased CLI dispatch closure: parses matches into the op's Args struct,
-/// invokes `OrcaTool::run`, formats Output to stdout.
-pub type CliRunFn =
-    fn(&ArgMatches, Arc<ToolCtx>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
-
-/// Erased clap-subcommand builder for a single op.
-pub type CliBuildFn = fn() -> Command;
-
-/// One entry per `register_op!`. The orca binary collects these via the
-/// `inventory` crate (linker-time) and groups by `domain` to assemble the
-/// `orca <domain>` subcommand tree.
-pub struct CliOp {
-    pub domain: &'static str,
-    pub verb: &'static str,
-    pub summary: &'static str,
-    pub build: CliBuildFn,
-    pub run: CliRunFn,
-}
-
-inventory::collect!(CliOp);
 
 /// Iterate over every registered CLI op. Stable order is **not** guaranteed
 /// (`inventory` is linker-order); callers that need stable order should sort
@@ -223,240 +161,27 @@ fn extract_peer_flag(matches: &ArgMatches) -> Result<Option<String>> {
     }
 }
 
-use contract::RemoteExec;
-
-/// Run an OrcaTool on a paired peer with end-to-end typed Args/Output. The
-/// JSON serialization happens internally — the call site, the trait API, and
-/// the rendered output all stay typed. JsonAny / Value never appear.
-///
-/// Peer dispatch goes through whatever `RemoteExec` the host registered on
-/// the `ToolCtx`. The remote allowlist (`REMOTE_OK = true` on the tool) is
-/// enforced on the peer side; calls to non-remote-ok tools surface here as
-/// an error.
-pub async fn exec_remote<T: contract::OrcaToolDef>(
-    peer: &str,
-    mut args: T::Args,
-    ctx: &ToolCtx,
-) -> Result<T::Output> {
-    // A dry run must stay one across the hop; only tools that honour `dryRun`
-    // get it, since any other tool refuses the field. The neutralized args
-    // keep a peer that ignores `dryRun` probing.
-    let dry_run = ctx.dry_run() && (T::EXECUTE_GATED || T::DRY_RUN_AWARE);
-    if dry_run {
-        T::neutralize_for_dry_run(&mut args);
-    }
-    // Wire-only serialization: Value lives entirely behind the
-    // RemoteExec trait boundary, never on a public type.
-    #[allow(clippy::disallowed_types)]
-    let mut args_value =
-        serde_json::to_value(&args).map_err(|e| anyhow::anyhow!("serialize args: {e}"))?;
-    if let Some(obj) = args_value.as_object_mut() {
-        if dry_run {
-            obj.insert(
-                contract::plan::DRY_RUN_FIELD.into(),
-                serde_json::Value::Bool(true),
-            );
-        } else if T::EXECUTE_GATED {
-            // An older peer's gate plans unless told to execute.
-            obj.insert(
-                contract::plan::EXECUTE_FIELD.into(),
-                serde_json::Value::Bool(true),
-            );
-        }
-    }
-    let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
-    // Local CLI/REST entrypoints reach this path after passing their own auth
-    // gate (CLI has local DB/key access; REST has session middleware). The
-    // ambient operator identity on ToolCtx is set at build_tool_ctx; the
-    // transport mints a signed caller token from it so the recipient can verify
-    // origin and derive the role from its replicated users table.
-    let outgoing = ctx.outgoing();
-    let result = svc
-        .exec(
-            peer,
-            T::NAME,
-            args_value,
-            outgoing.caller,
-            outgoing.correlation_id,
-        )
-        .await?;
-    #[allow(clippy::disallowed_types)]
-    let out: T::Output = serde_json::from_value(result)
-        .map_err(|e| anyhow::anyhow!("decode {} output from peer {peer}: {e}", T::NAME))?;
-    Ok(out)
-}
-
-/// CLI spelling of [`contract::plan::DRY_RUN_FIELD`] on gated verbs.
-pub const DRY_RUN_FLAG: &str = "dry-run";
-
-/// Invoke an execute-gated verb, carrying the CLI's `--dry-run` at the JSON
-/// layer.
-///
-/// Gated verbs answer with one of TWO shapes — an `ExecutionPlan` under
-/// `dryRun`, the verb's own `Output` otherwise — so this returns raw JSON and
-/// lets the caller decide which to decode.
-///
-/// `dryRun` is injected here rather than living on `T::Args`, because the gate
-/// reads it off the raw args and a gated verb must never declare the field
-/// itself.
-// The gate's two-shape answer (plan OR output) is the wire itself; the caller
-// decides which to decode. Same sanctioned seam as `RemoteExec::exec`.
-#[allow(clippy::disallowed_types)]
-pub async fn exec_gated<T: contract::OrcaToolDef>(
-    mut args: T::Args,
-    dry_run: bool,
-    peer: Option<&str>,
-    ctx: &ToolCtx,
-) -> Result<serde_json::Value> {
-    if dry_run && peer.is_some() {
-        T::neutralize_for_dry_run(&mut args);
-    }
-    #[allow(clippy::disallowed_types)]
-    let mut body =
-        serde_json::to_value(&args).map_err(|e| anyhow::anyhow!("serialize args: {e}"))?;
-    if dry_run && let Some(obj) = body.as_object_mut() {
-        #[allow(clippy::disallowed_types)]
-        obj.insert(
-            contract::plan::DRY_RUN_FIELD.to_string(),
-            serde_json::Value::Bool(true),
-        );
-    }
-    if let Some(peer) = peer {
-        // An older peer's gate plans unless told to execute.
-        if !dry_run
-            && T::EXECUTE_GATED
-            && let Some(obj) = body.as_object_mut()
-        {
-            #[allow(clippy::disallowed_types)]
-            obj.insert(
-                contract::plan::EXECUTE_FIELD.to_string(),
-                serde_json::Value::Bool(true),
-            );
-        }
-        let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
-        return svc
-            .exec(
-                peer,
-                T::NAME,
-                body,
-                ctx.relay_caller(),
-                ctx.correlation_id().map(str::to_string),
-            )
-            .await;
-    }
-    // No daemon to round-trip through: go through `dispatch`, NOT
-    // `OrcaTool::run`. The gate lives in `run_json`, so calling the body
-    // directly would ignore `--dry-run` and apply the change.
-    if T::LOCAL_ONLY || !local_daemon_reachable() {
-        return crate::dispatch(T::NAME, body, ctx).await;
-    }
-    let client = daemon_client().ok_or_else(|| {
-        anyhow::anyhow!(
-            "no daemon client installed for local dispatch of {}",
-            T::NAME
-        )
-    })?;
-    client
-        .post_tool(T::NAME, body, ctx.correlation_id().map(str::to_string))
-        .await
-}
-
-/// HTTP base URL of the local daemon's REST surface. Each orca instance sets
-/// its own HTTP port independently; the CLI must dial whatever port THIS
-/// instance bound. Precedence (highest to lowest):
-///   1. `ORCA_DAEMON_URL` — full URL override (non-default host/port).
-///   2. `ORCA_HTTP_PORT` — process-scoped port override (matches the daemon).
-///   3. `$ORCA_HOME/http.port` — the port the running daemon published at bind
-///      time. This is how a DB-configured per-instance port reaches the CLI,
-///      which can't depend on `db`/`files` (dependency cycle) to resolve it.
-///   4. `APP_REST_HTTP_PORT` (12000) — compile-time default.
-pub fn local_daemon_url() -> String {
-    if let Ok(url) = std::env::var("ORCA_DAEMON_URL") {
-        let trimmed = url.trim_end_matches('/').to_string();
-        if !trimmed.is_empty() {
-            return trimmed;
-        }
-    }
-    format!("http://127.0.0.1:{}", local_http_port())
-}
-
-/// Resolve the local daemon's HTTP port: `ORCA_HTTP_PORT` env > the port the
-/// daemon published to `$ORCA_HOME/http.port` at bind time > the compile-time
-/// const. Mirrors the daemon's own `db::ports::http_port()` precedence for the
-/// two inputs the CLI can see without a `db` dependency.
-fn local_http_port() -> u16 {
-    if let Ok(raw) = std::env::var("ORCA_HTTP_PORT")
-        && let Ok(p) = raw.trim().parse::<u16>()
-    {
-        return p;
-    }
-    if let Some(dir) = contract::config::orca_home()
-        && let Ok(raw) = std::fs::read_to_string(dir.join("http.port"))
-        && let Ok(p) = raw.trim().parse::<u16>()
-    {
-        return p;
-    }
-    contract::config::APP_REST_HTTP_PORT
-}
-
-/// Quick TCP probe of the local daemon. Returns true if a connection succeeds
-/// within ~200ms — fast enough to keep CLI startup snappy on hosts where the
-/// daemon isn't running (`orca install`, `orca --version`, etc.).
-pub fn local_daemon_reachable() -> bool {
-    use std::net::ToSocketAddrs;
-    use std::time::Duration;
-    let url = local_daemon_url();
-    let host_port = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .unwrap_or(&url);
-    let addr = match host_port
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut it| it.next())
-    {
-        Some(a) => a,
-        None => return false,
-    };
-    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
-}
-
-/// Proxy a tool call through the local daemon's `POST /api/v1/<name>`. Same
-/// HTTP route the UI hits, same session-cookie auth, same handler — so
-/// CLI = REST = MCP = daemon. Tools that need to bring up the daemon (e.g.
-/// `system install`, `daemon`) set `LOCAL_ONLY = true` and bypass this path.
-pub async fn exec_local_daemon<T: contract::OrcaToolDef>(
-    args: T::Args,
-    ctx: &ToolCtx,
-) -> Result<T::Output> {
-    #[allow(clippy::disallowed_types)]
-    let body = serde_json::to_value(&args).map_err(|e| anyhow::anyhow!("serialize args: {e}"))?;
-    let client = daemon_client().ok_or_else(|| {
-        anyhow::anyhow!(
-            "no daemon client installed for local dispatch of {}",
-            T::NAME
-        )
-    })?;
-    let cid = ctx.correlation_id().map(str::to_string);
-    let started = std::time::SystemTime::now();
-    // Narrate the roll while it runs (#608). Aborted the moment the call
-    // returns, so it can never outlive the request or interleave with the
-    // result printed to stdout.
-    let _tail = spawn_progress_tail(T::NAME, started);
-    let out_value = match client.post_tool(T::NAME, body, cid).await {
-        Ok(v) => v,
-        // A severing verb's own last act kills the daemon answering us, so the
-        // transport error IS the success path. Recover the outcome it wrote
-        // before it went (#625).
-        Err(e) => match recover_severed_output(T::NAME, &e, started) {
-            Some(v) => v,
-            None => return Err(e),
-        },
-    };
-    #[allow(clippy::disallowed_types)]
-    let out: T::Output = serde_json::from_value(out_value)
-        .map_err(|e| anyhow::anyhow!("decode {} output: {e}", T::NAME))?;
-    Ok(out)
+pub(crate) fn post_local_daemon<'a>(
+    name: &'a str,
+    body: contract::JsonAny,
+    ctx: &'a ToolCtx,
+) -> futures::future::BoxFuture<'a, Result<contract::JsonAny>> {
+    Box::pin(async move {
+        let client = daemon_client().ok_or_else(|| {
+            anyhow::anyhow!("no daemon client installed for local dispatch of {name}")
+        })?;
+        let cid = ctx.correlation_id().map(str::to_string);
+        let started = std::time::SystemTime::now();
+        let _tail = spawn_progress_tail(name, started);
+        let out_value = match client.post_tool(name, body.0, cid).await {
+            Ok(v) => v,
+            Err(e) => match recover_severed_output(name, &e, started) {
+                Some(v) => v,
+                None => return Err(e),
+            },
+        };
+        Ok(contract::JsonAny(out_value))
+    })
 }
 
 /// Verbs whose LAST act restarts the local daemon, mapped to the filename
@@ -683,7 +408,7 @@ pub async fn try_dispatch(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Res
         Ok(ctx) => ctx,
         Err(e) => return Some(Err(e)),
     };
-    Some((op.run)(op_matches, ctx).await)
+    Some((op.run)(op_matches, ctx, &crate::DISPATCHER).await)
 }
 
 /// Lift the per-invocation `--peer` onto a fresh ctx clone so the shared base
@@ -1300,229 +1025,11 @@ async fn post_daemon_raw(
     client.post_tool(name, body.clone(), cid).await
 }
 
-/// Register one op with the unified CLI surface.
-///
-/// ```
-/// # extern crate self as plugin_toolkit;
-/// # pub extern crate dispatch;
-/// # pub use ::{anyhow, clap, contract, inventory, serde_json};
-/// # use contract::{OrcaTool, OrcaToolDef, ToolCtx};
-/// # use dispatch::register_op;
-/// # use schemars::JsonSchema;
-/// # use serde::{Deserialize, Serialize};
-/// # #[derive(Serialize, Deserialize, JsonSchema)]
-/// # pub struct Engine { name: String, url: String }
-/// # #[derive(Serialize, Deserialize, JsonSchema)]
-/// # pub struct Engines(Vec<Engine>);
-/// # #[derive(Serialize, Deserialize, JsonSchema, clap::Args)]
-/// # pub struct NoArgs {}
-/// # pub struct EngineList;
-/// # impl OrcaToolDef for EngineList {
-/// #     const NAME: &'static str = "engine_list";
-/// #     const DESCRIPTION: &'static str = "List engines.";
-/// #     type Args = NoArgs;
-/// #     type Output = Engines;
-/// # }
-/// # #[async_trait::async_trait]
-/// # impl OrcaTool for EngineList {
-/// #     async fn run(_: NoArgs, _: &ToolCtx) -> anyhow::Result<Engines> { Ok(Engines(vec![])) }
-/// # }
-/// register_op! {
-///     tool: EngineList,
-///     domain: "engine",
-///     verb: "list",
-///     summary: "List registered LLM backends",
-///     render: |out| {
-///         for p in out.0 { println!("{} {}", p.name, p.url); }
-///     }
-/// }
-/// # fn main() {}
-/// ```
-///
-/// Requires `Tool::Args: clap::Args` so the macro can auto-derive the
-/// subcommand's flags from the same struct that MCP/REST already serialize.
-#[macro_export]
-macro_rules! register_op {
-    // Default form: pretty-print the output as JSON. Use this during the
-    // mechanical sweep and override per-tool when human-friendly output
-    // matters (e.g. `engine list` colored table).
-    (
-        tool: $tool:path,
-        domain: $domain:expr,
-        verb: $verb:expr,
-        summary: $summary:expr $(,)?
-    ) => {
-        $crate::register_op! {
-            crate_path: ::plugin_toolkit,
-            tool: $tool,
-            domain: $domain,
-            verb: $verb,
-            summary: $summary,
-        }
-    };
-    (
-        crate_path: $cp:path,
-        tool: $tool:path,
-        domain: $domain:expr,
-        verb: $verb:expr,
-        summary: $summary:expr $(,)?
-    ) => {
-        $crate::register_op! {
-            crate_path: $cp,
-            tool: $tool,
-            domain: $domain,
-            verb: $verb,
-            summary: $summary,
-            render: |out| {
-                let s = __cp::serde_json::to_string_pretty(&out)
-                    .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
-                println!("{s}");
-            }
-        }
-    };
-    (
-        tool: $tool:path,
-        domain: $domain:expr,
-        verb: $verb:expr,
-        summary: $summary:expr,
-        render: |$out:ident| $render:block $(,)?
-    ) => {
-        $crate::register_op! {
-            crate_path: ::plugin_toolkit,
-            tool: $tool,
-            domain: $domain,
-            verb: $verb,
-            summary: $summary,
-            render: |$out| $render
-        }
-    };
-    (
-        crate_path: $cp:path,
-        tool: $tool:path,
-        domain: $domain:expr,
-        verb: $verb:expr,
-        summary: $summary:expr,
-        render: |$out:ident| $render:block $(,)?
-    ) => {
-        const _: () = {
-            use $cp as __cp;
-            use __cp::dispatch::cli::{CliOp, CliBuildFn, CliRunFn};
-            use __cp::contract::{OrcaTool, OrcaToolDef};
-
-            fn build() -> __cp::clap::Command {
-                let summary: &'static str = $summary;
-                let mut cmd = __cp::clap::Command::new($verb)
-                    .about(summary.split("\n\n").next().unwrap_or(summary))
-                    .long_about(summary);
-                // Added here rather than on `T::Args` because the gate reads
-                // `dryRun` off the raw args, and a gated verb must never
-                // declare the field itself.
-                if <$tool as OrcaToolDef>::EXECUTE_GATED || <$tool as OrcaToolDef>::DRY_RUN_AWARE {
-                    cmd = cmd.arg(
-                        __cp::clap::Arg::new(__cp::contract::plan::DRY_RUN_FIELD)
-                            .long(__cp::dispatch::cli::DRY_RUN_FLAG)
-                            .action(__cp::clap::ArgAction::SetTrue)
-                            .help(
-                                "Report what WOULD change and change nothing. Omitted, the \
-                                 change is applied.",
-                            ),
-                    );
-                }
-                if <$tool as OrcaToolDef>::EXECUTE_GATED {
-                    cmd = cmd
-                        .arg(
-                            __cp::clap::Arg::new(__cp::contract::plan::EXECUTE_FIELD)
-                                .long(__cp::contract::plan::EXECUTE_FIELD)
-                                .action(__cp::clap::ArgAction::SetTrue)
-                                .hide(true),
-                        );
-                }
-                // Cross-cutting `--peer <PEER>` is registered as a global flag
-                // on the root command (see `build_root`) and propagates to
-                // every subcommand automatically. Don't redeclare it here —
-                // clap rejects duplicate `long` names on globals.
-                <<$tool as OrcaToolDef>::Args as __cp::clap::Args>::augment_args(cmd)
-            }
-
-            fn run(
-                m: &__cp::clap::ArgMatches,
-                ctx: ::std::sync::Arc<__cp::contract::ToolCtx>,
-            ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = __cp::anyhow::Result<()>> + Send>> {
-                let m = m.clone();
-                Box::pin(async move {
-                    // `try_dispatch` already lifted the global `--peer` value
-                    // onto the ctx clone before invoking us; read it there.
-                    let peer = ctx.peer().map(|s| s.to_string());
-                    let args = <<$tool as OrcaToolDef>::Args as __cp::clap::FromArgMatches>::from_arg_matches(&m)
-                        .map_err(|e| __cp::anyhow::anyhow!("{e}"))?;
-                    // A gated verb returns a plan under `--dry-run` and its
-                    // `Output` otherwise; decode only the shape asked for.
-                    let dry_run = (<$tool as OrcaToolDef>::EXECUTE_GATED
-                        || <$tool as OrcaToolDef>::DRY_RUN_AWARE)
-                        && m.get_flag(__cp::contract::plan::DRY_RUN_FIELD);
-                    if <$tool as OrcaToolDef>::EXECUTE_GATED || dry_run {
-                        let value = __cp::dispatch::cli::exec_gated::<$tool>(
-                            args,
-                            dry_run,
-                            peer.as_deref(),
-                            &ctx,
-                        )
-                        .await?;
-                        if dry_run && <$tool as OrcaToolDef>::EXECUTE_GATED {
-                            // The plan IS the answer here — print it as-is.
-                            println!(
-                                "{}",
-                                __cp::serde_json::to_string_pretty(&value)
-                                    .unwrap_or_else(|_| value.to_string())
-                            );
-                            return Ok(());
-                        }
-                        let $out: <$tool as OrcaToolDef>::Output =
-                            __cp::serde_json::from_value(value).map_err(|e| {
-                                __cp::anyhow::anyhow!(
-                                    "decode {} output: {e}",
-                                    <$tool as OrcaToolDef>::NAME
-                                )
-                            })?;
-                        { $render }
-                        return Ok(());
-                    }
-                    let $out: <$tool as OrcaToolDef>::Output = if let Some(peer) = peer {
-                        __cp::dispatch::cli::exec_remote::<$tool>(&peer, args, &ctx).await?
-                    } else if <$tool as OrcaToolDef>::LOCAL_ONLY
-                        || !__cp::dispatch::cli::local_daemon_reachable()
-                    {
-                        // Pre-daemon ops (install, daemon start, --version) and
-                        // every CLI invocation on a host that isn't running orca
-                        // execute in-process. Once the daemon is up, every other
-                        // tool round-trips through its HTTP surface so CLI = REST
-                        // = MCP — see [[feedback-cli-api-mcp-one-path]].
-                        <$tool as OrcaTool>::run(args, &ctx).await?
-                    } else {
-                        __cp::dispatch::cli::exec_local_daemon::<$tool>(args, &ctx).await?
-                    };
-                    { $render }
-                    Ok(())
-                })
-            }
-
-            __cp::inventory::submit! {
-                CliOp {
-                    domain: $domain,
-                    verb: $verb,
-                    summary: $summary,
-                    build: build as CliBuildFn,
-                    run: run as CliRunFn,
-                }
-            }
-        };
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Command;
+    use std::pin::Pin;
 
     fn flat_root() -> Command {
         Command::new("orca").subcommand(
@@ -1816,13 +1323,13 @@ mod tests {
         let cfg = Arc::new(contract::config::Config::load().unwrap());
         let mut ctx = contract::ToolCtx::new(cfg);
         let spy = Arc::new(Spy(Mutex::new(Vec::new())));
-        let svc: Arc<dyn RemoteExec> = spy.clone();
-        ctx.register_service(svc);
+        ctx.register_service::<Arc<dyn RemoteExec>>(spy.clone());
 
-        exec_gated::<Gated>(Args { apply: true }, false, Some("host-x"), &ctx)
+        let d = &crate::DISPATCHER;
+        exec_gated::<Gated>(d, Args { apply: true }, false, Some("host-x"), &ctx)
             .await
             .unwrap();
-        exec_gated::<Gated>(Args { apply: true }, true, Some("host-x"), &ctx)
+        exec_gated::<Gated>(d, Args { apply: true }, true, Some("host-x"), &ctx)
             .await
             .unwrap();
         let calls = spy.0.lock().unwrap().clone();
@@ -2383,7 +1890,7 @@ mod tests {
         }
 
         set_daemon_client(Box::new(MockDaemon));
-        let out = exec_local_daemon::<EchoTool>(Args { x: 21 }, &test_ctx())
+        let out = exec_local_daemon::<EchoTool>(&crate::DISPATCHER, Args { x: 21 }, &test_ctx())
             .await
             .expect("mock round-trip must succeed");
         assert_eq!(out, Out { y: 42 });
@@ -2413,7 +1920,7 @@ mod tests {
         }
 
         set_daemon_client(Box::new(MockDaemon));
-        let err = exec_local_daemon::<OtherTool>(Args { x: 1 }, &test_ctx())
+        let err = exec_local_daemon::<OtherTool>(&crate::DISPATCHER, Args { x: 1 }, &test_ctx())
             .await
             .expect_err("undecodable output must error");
         assert!(

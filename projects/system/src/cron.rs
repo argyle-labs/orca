@@ -27,7 +27,7 @@
 //! hash it planned against; `system.cron.update` applies it (`dryRun` plans
 //! instead). All three verbs are admin-only: crontabs routinely carry secrets.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

@@ -148,8 +148,8 @@ class Scanner {
   }
 }
 
-function rustNestedBlock(s: Scanner): void {
-  s.found.add(s.line);
+function rustNestedBlock(s: Scanner, mark = true): void {
+  if (mark) s.found.add(s.line);
   s.advance(2);
   let depth = 1;
   while (!s.done() && depth > 0) {
@@ -161,9 +161,29 @@ function rustNestedBlock(s: Scanner): void {
       s.advance(2);
     } else {
       s.advance();
-      if (s.at(-1) === "\n") s.found.add(s.line);
+      if (mark && s.at(-1) === "\n") s.found.add(s.line);
     }
   }
+}
+
+const RUST_QUOTE_MACROS = new Set(["quote", "quote_spanned", "parse_quote", "parse_quote_spanned"]);
+
+function rustDocLineToken(s: Scanner): boolean {
+  return s.startsWith("//!") || (s.startsWith("///") && s.at(3) !== "/");
+}
+
+function rustDocBlockToken(s: Scanner): boolean {
+  return s.startsWith("/*!") || (s.startsWith("/**") && s.at(3) !== "*" && s.at(3) !== "/");
+}
+
+function rustQuoteOpener(s: Scanner): number | undefined {
+  let k = 0;
+  while (isSpace(s.at(k))) k++;
+  if (s.at(k) !== "!") return undefined;
+  k++;
+  while (isSpace(s.at(k))) k++;
+  const open = s.at(k);
+  return open === "(" || open === "{" || open === "[" ? k + 1 : undefined;
 }
 
 function rustRaw(s: Scanner, hashes: number): void {
@@ -204,20 +224,32 @@ function blank(code: string[], from: number, to: number): void {
 function rustScan(src: string): { found: Set<number>; code: string } {
   const s = new Scanner(src);
   const code = [...s.chars];
+  let quoteDepth = 0;
   while (!s.done()) {
     const c = s.at();
     const start = s.i;
-    if (s.startsWith("//")) s.lineComment();
-    else if (s.startsWith("/*")) rustNestedBlock(s);
+    if (quoteDepth > 0 && rustDocLineToken(s)) {
+      while (!s.done() && s.at() !== "\n") s.i++;
+    } else if (s.startsWith("//")) s.lineComment();
+    else if (s.startsWith("/*")) rustNestedBlock(s, quoteDepth === 0 || !rustDocBlockToken(s));
     else if (c === '"') s.quoted('"', true);
     else if (c === "'") rustCharOrLifetime(s);
     else if (isIdent(c)) {
       while (isIdent(s.at())) s.advance();
+      const word = s.chars.slice(start, s.i).join("");
+      const opener = quoteDepth === 0 && RUST_QUOTE_MACROS.has(word) ? rustQuoteOpener(s) : undefined;
+      if (opener !== undefined) {
+        s.advance(opener);
+        quoteDepth = 1;
+        continue;
+      }
       const literal = s.i;
-      rustPrefixed(s, s.chars.slice(start, s.i).join(""));
+      rustPrefixed(s, word);
       blank(code, literal, s.i);
       continue;
     } else {
+      if (quoteDepth > 0 && (c === "(" || c === "{" || c === "[")) quoteDepth++;
+      if (quoteDepth > 0 && (c === ")" || c === "}" || c === "]")) quoteDepth--;
       s.advance();
       continue;
     }

@@ -81,7 +81,7 @@ a clean reference already sitting in proxmox `tools.rs`.
 
 These exist today; several punchlist items are just "adopt the existing thing."
 
-- **`#[endpoint_resource]`** (`projects/derive/src/endpoint_resource.rs`) — generates the endpoint row
+- **`#[endpoint_resource]`** (`projects/derive-resource/src/endpoint_resource.rs`) — generates the endpoint row
   struct, `EndpointEntry` (secret-filtered), `endpoint_db::{list,get,require,insert,update,upsert,remove}`,
   the 5 CRUD `#[orca_tool]`s, SQL schema, **and a built-in `routes: Vec<Route>` column + `enabled`**
   (the column/type is `addresses`/`Address` in current code; WS2 renames it to `routes`/`Route` — see N3).

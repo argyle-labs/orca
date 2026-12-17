@@ -230,38 +230,7 @@ pub fn is_custody(tool: &str) -> bool {
 
 pub use contract::roles::{effective_role, role_rank, satisfies};
 
-pub fn second_factor_ok(requires_second_factor: bool, second_factor: bool) -> bool {
-    !requires_second_factor || second_factor
-}
-
-/// Authorization decision for an authenticated surface caller, combining the
-/// role hierarchy with the `can_mutate` opt-in.
-///
-/// A caller passes when their role satisfies the tool's requirement outright,
-/// OR — the opt-in escape hatch — when all of the following hold: the tool is a
-/// **data mutation**, its requirement is `"admin"`, the caller holds the
-/// `can_mutate` capability, and the caller is an authenticated identity
-/// (non-empty role). These keep the opt-in from reaching control-plane admin
-/// tools (which are never `data_mutation`) or from elevating an
-/// unauthenticated/`"any"` caller. `admin` callers always pass via the first
-/// branch. The identity floor is role-vocabulary-agnostic on purpose — token
-/// roles are `admin`/`read`, user roles are `admin`/`member`; any real one
-/// qualifies, only the empty/absent role does not.
-pub fn authorize(
-    caller_role: &str,
-    can_mutate: bool,
-    required: &str,
-    is_data_mutation: bool,
-) -> bool {
-    if satisfies(caller_role, required) {
-        return true;
-    }
-    can_mutate
-        && is_data_mutation
-        && required == "admin"
-        && !caller_role.is_empty()
-        && caller_role != "any"
-}
+pub use tool_registry::{authorize, second_factor_ok};
 
 #[cfg(test)]
 mod tests {

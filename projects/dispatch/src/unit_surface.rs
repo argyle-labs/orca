@@ -663,7 +663,7 @@ async fn run(
         }
         Verb::Delete => {
             let target = target_id(&spec, args).await?;
-            if crate::erased::dry_run_requested(args)? {
+            if tool_registry::dry_run_requested(args)? {
                 return delete_plan(&spec.kind, target).await;
             }
             let id = target.id;
@@ -898,7 +898,7 @@ fn parse_id(tool: &str, args: &Value) -> Result<UnitId> {
     struct IdArg {
         id: UnitId,
     }
-    crate::erased::parse_named_args::<IdArg>(tool, args.clone()).map(|a| a.id)
+    tool_registry::parse_named_args::<IdArg>(tool, args.clone()).map(|a| a.id)
 }
 
 #[cfg(test)]
@@ -915,9 +915,15 @@ pub(crate) mod tests {
     fn a_missing_or_malformed_unit_id_is_invalid() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
         let err = parse_id("test.unit", &serde_json::json!({})).unwrap_err();
-        crate::erased::assert_invalid(&err, "missing field `id`");
+        assert!(
+            tool_registry::invalid_message(&err).is_some_and(|m| m.contains("missing field `id`")),
+            "{err}"
+        );
         let err = parse_id("test.unit", &serde_json::json!({ "id": "" })).unwrap_err();
-        crate::erased::assert_invalid(&err, "test.unit: id: ");
+        assert!(
+            tool_registry::invalid_message(&err).is_some_and(|m| m.contains("test.unit: id: ")),
+            "{err}"
+        );
     }
 
     // Each test uses a UNIQUE (provider name, kind) pair so the process-global

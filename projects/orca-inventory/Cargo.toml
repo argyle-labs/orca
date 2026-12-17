@@ -22,6 +22,7 @@ path = "src/lib.rs"
 plugin-toolkit = { workspace = true, features = ["tools"] }
 contract = { workspace = true }
 derive = { workspace = true }
+derive-tool = { workspace = true }
 
 system = { workspace = true }
 

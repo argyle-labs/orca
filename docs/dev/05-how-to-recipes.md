@@ -13,7 +13,7 @@ A tool is a single annotated function. The dispatch runtime projects every surfa
 Put the tool with the domain it belongs to (e.g. a files tool goes in [`projects/files/src/tools.rs`](../../projects/files/src/tools.rs); an agent tool in [`projects/conversation/src/run.rs`](../../projects/conversation/src/run.rs)). Annotate an `async fn` that takes a typed args struct and a `&ToolCtx` and returns a typed `Result`:
 
 ```rust
-use derive::orca_tool;
+use derive_tool::orca_tool;
 
 #[orca_tool(
     domain = "example",

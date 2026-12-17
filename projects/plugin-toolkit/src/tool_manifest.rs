@@ -41,13 +41,16 @@ pub fn minimal_ctx() -> ToolCtx {
 /// `prefix` (trailing dot included) and return the manifest JSON. The
 /// single-prefix case; see [`manifest_for_prefixes`] for a plugin (like `arr`)
 /// that hosts several app namespaces.
-pub fn manifest_for(prefix: &str) -> Result<String> {
-    manifest_for_prefixes(&[prefix])
+pub fn manifest_for(dispatcher: &tool_registry::ToolDispatcher, prefix: &str) -> Result<String> {
+    manifest_for_prefixes(dispatcher, &[prefix])
 }
 
-pub fn manifest_for_prefixes(prefixes: &[&str]) -> Result<String> {
+pub fn manifest_for_prefixes(
+    dispatcher: &tool_registry::ToolDispatcher,
+    prefixes: &[&str],
+) -> Result<String> {
     let all: Vec<sj::Value> =
-        sj::from_str(&dispatch::tool_manifest_json()).context("parse linked tool manifest")?;
+        sj::from_str(&(dispatcher.tool_manifest_json)()).context("parse linked tool manifest")?;
     let mine: Vec<ToolDef> = all
         .into_iter()
         .filter(|d| {

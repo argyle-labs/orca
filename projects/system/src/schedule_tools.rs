@@ -12,7 +12,7 @@
 //! `crate::config_store` / `crate::scheduler_runs` directly without going
 //! through any service trait.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

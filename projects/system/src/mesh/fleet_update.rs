@@ -26,7 +26,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use derive::orca_tool;
+use derive_tool::orca_tool;
 
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 // Fleet result types live in `system` so the hook signature is expressible

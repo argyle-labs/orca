@@ -41,9 +41,12 @@ projects/
   containers/      runtime-agnostic container model + adapter trait
   db/              encrypted SQLite: config rows, migrations, registries, manifest parser
   deploy-target/   generic deploy-target domain (one model, one adapter trait, one registry)
-  derive/          #[orca_tool] proc-macro
+  derive/          stable proc-macros (orca_struct/orca_error/orca_async, aliases)
+  derive-resource/ #[endpoint_resource] + #[derive(Replicated)] proc-macros
+  derive-support/  expansion helpers shared by the derive crates
+  derive-tool/     #[orca_tool] + #[endpoint_tool] proc-macros
   dev/             developer-only tooling (cargo-watch supervisor, dist helpers)
-  dispatch/        runtime side of the derive/dispatch pair (routing + manifest emit)
+  dispatch/        tool dispatcher (routing + manifest emit); exports DISPATCHER
   files/           generic fs primitives (list/read/search/tree/stat) + vault
   graphql/         generic stateless GraphQL client
   inventory-tests/ test-only crate linking every domain (inventory population)
@@ -57,7 +60,8 @@ projects/
   plugin-abi/      plain-serde plugin capability contract (re-exported as plugin_toolkit::abi)
   plugin-proto/    out-of-process plugin wire protocol (Unix socket, JSON frames)
   plugin-loader/   spawns + supervises subprocess plugins; capability delegation
-  plugin-toolkit/  the single dependency a native plugin author needs
+  plugin-toolkit/  the plugin authoring surface (no core crates)
+  plugin-runtime/  plugin binary entry point: serve(plugin) on tool-registry's INVENTORY_DISPATCHER
   plugin-toolkit-build/  build.rs codegen for typed OpenAPI/GraphQL clients
   system/mesh/     mesh: mTLS, mDNS discovery, pairing, dispatch, cert rotation
   runtime/         plugin host (package name `plugins`): registry + KV + install
@@ -66,6 +70,7 @@ projects/
   spec/            OpenAPI/GraphQL spec registry tools
   storage/         generic storage adapter trait + registry
   system/          install/update/scheduler/daemon/host/topology — lifecycle core
+  tool-registry/   what #[orca_tool] expands into: registrations, ErasedTool, CliOp, register_op!
   utils/           shared helpers (config, hashing, path, http, pki, jsonrpc)
 ```
 

@@ -11,7 +11,9 @@ pub const SECURE_GRANTED: &str = "granted";
 pub const SECURE_REVOKED: &str = "revoked";
 pub const POLICY_REQUIRE_BOUND: &str = "require_bound_envelopes";
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, derive::Replicated)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, derive_resource::Replicated,
+)]
 #[replicate(
     crate = ::macro_runtime,
     table = "mesh_secure_registry",
@@ -41,7 +43,9 @@ impl SecureRegistryEntry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, derive::Replicated)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, derive_resource::Replicated,
+)]
 #[replicate(
     crate = ::macro_runtime,
     table = "mesh_policy",

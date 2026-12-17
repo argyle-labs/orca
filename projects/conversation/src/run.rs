@@ -6,7 +6,7 @@ use crate::sessions::context::ProjectContext;
 use crate::sessions::session::Session;
 use anyhow::Result;
 use contract::ToolCtx;
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use model::buffer_sink;
 use model::resolve::{self, Resolution};
 use schemars::JsonSchema;

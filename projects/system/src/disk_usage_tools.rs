@@ -2,7 +2,7 @@
 //! needs SSH/`guest_exec`. Companion to [`crate::capacity_diagnostics`],
 //! which judges *whether* a filesystem is filling, not *what's* filling it.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

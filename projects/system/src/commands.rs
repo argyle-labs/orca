@@ -23,7 +23,7 @@ use crate::update::{
 };
 use crate::update_state::{Channel, read_channel_marker, write_channel_marker};
 use contract::RemoteExec;
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use std::sync::Arc;
 
 // ── create{action=install} / delete{action=remove|kill} ────────────────────

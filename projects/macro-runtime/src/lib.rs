@@ -21,7 +21,9 @@ pub use ::utils::id::new as mint_uuidv7;
 pub use ::utils::time::now_millis_since_epoch;
 pub use contract;
 pub use derive;
-pub use dispatch;
+pub use derive_resource;
+pub use derive_tool;
+pub use tool_registry;
 
 // Ecosystem re-exports.
 pub use anyhow;

@@ -1974,7 +1974,9 @@ pub mod testing {
 /// `name_lower` is a natural UNIQUE key distinct from the `id` primary key, which
 /// is what lets the tests exercise the divergent-id / same-natural-key merge path.
 #[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, derive::Replicated)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, derive_resource::Replicated,
+)]
 #[replicate(crate = ::macro_runtime, table = "replica_fixture", lww = "updated_at", unique = "name_lower", peer_writable = "name,name_lower,payload")]
 pub(crate) struct ReplicaFixture {
     pub id: String,

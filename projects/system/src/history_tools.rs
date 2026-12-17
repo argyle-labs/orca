@@ -9,7 +9,7 @@
 
 use crate::system_info::history::SERIES;
 use crate::system_info_types::SystemHistoryPoint;
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

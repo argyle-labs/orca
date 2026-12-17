@@ -29,6 +29,7 @@ plugin-abi = { workspace = true }
 utils = { workspace = true, features = ["rt", "pki"] }
 contract = { workspace = true, default-features = true }
 derive = { workspace = true }
+derive-resource = { workspace = true }
 
 anyhow = { workspace = true }
 tracing = { workspace = true }
