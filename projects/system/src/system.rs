@@ -1053,8 +1053,14 @@ mod tests {
         // No RemoteExec is registered on this ctx, so a dispatch attempt would
         // error — reaching a report proves it resolved to self.
         let out = db::with_db_path(ctx.config.db_path.clone(), system_detail(args, &ctx)).await;
+        let answered_here = match &out {
+            Ok(_) => true,
+            Err(e) => e
+                .downcast_ref::<contract::OrcaError>()
+                .is_some_and(|oe| oe.code.as_deref() == Some(contract::swr::WARMING_CODE)),
+        };
         assert!(
-            out.is_ok(),
+            answered_here,
             "id `{id}` must answer locally: {:?}",
             out.err()
         );
@@ -1065,8 +1071,8 @@ mod tests {
     async fn system_detail_returns_report() {
         let _env = crate::test_env::snapshot();
         let ctx = empty_ctx();
-        // The fn calls real filesystem/env helpers — it must succeed even in
-        // hermetic test environments (HOME is set in CI/dev shells).
+        let warmed = db::with_db_path(ctx.config.db_path.clone(), warm_local_summary(&ctx)).await;
+        assert!(warmed.is_ok(), "warm failed: {:?}", warmed.err());
         let out = db::with_db_path(
             ctx.config.db_path.clone(),
             system_detail(SystemDetailArgs::default(), &ctx),
