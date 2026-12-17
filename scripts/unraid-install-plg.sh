@@ -41,6 +41,7 @@ esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
+CARGO_TARGET="$(scripts/target-dir.sh)"
 
 VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
 [ -n "$VERSION" ] || { echo "could not read workspace version from Cargo.toml" >&2; exit 1; }
@@ -70,7 +71,7 @@ cargo build --release --target "$HOST_TRIPLE" -p orca-server
 if [ -n "$PREBUILT_BIN" ]; then
   BIN_SRC="$PREBUILT_BIN"
 else
-  BIN_SRC="$REPO_ROOT/target/$TRIPLE/release/orca"
+  BIN_SRC="$CARGO_TARGET/$TRIPLE/release/orca"
 fi
 [ -x "$BIN_SRC" ] || { echo "binary missing: $BIN_SRC" >&2; exit 1; }
 cp "$BIN_SRC" "$OUT/orca"
@@ -83,7 +84,7 @@ cp "$BIN_SRC" "$OUT/orca"
 # the .plg generator only needs to hash + template-write, so any host binary
 # works.
 LOCAL_BIN_PATH="/boot/config/plugins/orca/bin/orca"
-HOST_ORCA="$REPO_ROOT/target/$HOST_TRIPLE/release/orca"
+HOST_ORCA="$CARGO_TARGET/$HOST_TRIPLE/release/orca"
 [ -x "$HOST_ORCA" ] || { echo "host orca build output missing: $HOST_ORCA" >&2; exit 1; }
 echo "→ generating .plg with file:// binary URL (using $HOST_ORCA)"
 "$HOST_ORCA" system build --execute \

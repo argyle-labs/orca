@@ -143,9 +143,10 @@ echo ""
 # backend dead until the next save. Loop exits when the script's trap kills
 # the whole process group.
 DEV_LINUX_TARGET=x86_64-unknown-linux-gnu
-DEV_BINARY=target/${DEV_LINUX_TARGET}/release/orca
+CARGO_TARGET="$(scripts/target-dir.sh)" || exit 1
+DEV_BINARY=${CARGO_TARGET}/${DEV_LINUX_TARGET}/release/orca
 export ORCA_LOG=${ORCA_LOG:-info,orca=debug,hyper=warn,mio=warn,h2=warn,reqwest=warn,rustls=warn,tower_http=warn,tungstenite=warn,mdns_sd=warn,mdns=warn}
-DEV_SERVER_CMD='while true; do ./target/debug/orca serve --dev; echo "  [server exited — respawning in 1s]"; sleep 1; done'
+DEV_SERVER_CMD='while true; do "'"$CARGO_TARGET"'"/debug/orca serve --dev; echo "  [server exited — respawning in 1s]"; sleep 1; done'
 
 if [[ $SERVE_BINARY -eq 1 ]]; then
   # Linux release build runs as a background -s step after the debug build so
@@ -180,8 +181,8 @@ if [[ $SERVE_BINARY -eq 1 ]]; then
   # Retry loop: the first run may use a stale debug binary that predates dev-serve.
   # Cargo watch will rebuild and the loop retries until it works.
   (while true; do
-     until [[ -f target/debug/orca ]]; do sleep 1; done
-     target/debug/orca dev-serve --binary "$DEV_BINARY" --port 12009 2>&1 | sed 's/^/[serve]    /'
+     until [[ -f "$CARGO_TARGET/debug/orca" ]]; do sleep 1; done
+     "$CARGO_TARGET/debug/orca" dev-serve --binary "$DEV_BINARY" --port 12009 2>&1 | sed 's/^/[serve]    /'
      echo "  [serve exited — retrying in 3s]"
      sleep 3
    done) &

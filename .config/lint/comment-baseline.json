@@ -1,5 +1,5 @@
 {
-  ".cargo/config.toml": 56,
+  ".cargo/config.toml": 49,
   ".config/nextest.toml": 3,
   ".githooks/pre-commit": 3,
   ".githooks/pre-push": 30,
@@ -8,7 +8,7 @@
   ".github/actions/isolate-rust-home/action.yml": 4,
   ".github/workflows/release.yml": 2,
   ".github/workflows/sccache-prewarm.yml": 3,
-  "Cargo.toml": 130,
+  "Cargo.toml": 123,
   "Makefile": 143,
   "clippy.toml": 7,
   "hooks/bash-destructive-guard.sh": 3,
