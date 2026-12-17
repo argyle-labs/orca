@@ -2662,10 +2662,6 @@
       "clippy::ignored_unit_patterns": {
         "projects/db/src/replicate_engine.rs#af64124c8602484e": 8
       },
-      "clippy::implicit_clone": {
-        "projects/db/src/config_store.rs#aac4f43ed968aeba": 3,
-        "projects/db/src/replication_ops.rs#aac4f43ed968aeba": 2
-      },
       "clippy::indexing_slicing": {
         "projects/db/examples/db_bench.rs#3eaef2867e9cac8f": 1,
         "projects/db/examples/db_concurrency_bench.rs#35d4932ba6476411": 1,
@@ -9388,9 +9384,6 @@
       "clippy::ignored_unit_patterns": {
         "projects/server/src/serve/mod.rs#af64124c8602484e": 2
       },
-      "clippy::implicit_clone": {
-        "projects/server/src/main.rs#539c2a6b3a08b950": 1
-      },
       "clippy::implicit_hasher": {
         "projects/server/src/mcp/mod.rs#5e95809d503e9559": 1
       },
@@ -9886,9 +9879,6 @@
         "projects/service/src/lib.rs#7f5e520f11eb8298": 1,
         "projects/service/src/lib.rs#bdccf2831951ab86": 1,
         "projects/service/src/lib.rs#ebaaea251ef417de": 1
-      },
-      "clippy::implicit_clone": {
-        "projects/service/src/lib.rs#78f4c00949e3f517": 1
       },
       "clippy::indexing_slicing": {
         "projects/service/tests/docker_restore_roundtrip.rs#3cd3d7fd2583516f": 1,
@@ -11115,9 +11105,6 @@
         "projects/system/src/mesh/mesh_listener.rs#af64124c8602484e": 1,
         "projects/system/src/periodic.rs#af64124c8602484e": 4,
         "projects/system/src/system_info.rs#af64124c8602484e": 2
-      },
-      "clippy::implicit_clone": {
-        "projects/system/src/storage_quota.rs#aac4f43ed968aeba": 1
       },
       "clippy::implicit_hasher": {
         "projects/system/src/autofs.rs#64f1085512286685": 2,
@@ -12586,7 +12573,7 @@
         "projects/system/src/action_items.rs#3c8c9560d51cb1a0": 1,
         "projects/system/src/certs_tools.rs#3674662ee96969a2": 1,
         "projects/system/src/commands.rs#4ad4b0afbe5cdadc": 1,
-        "projects/system/src/commands.rs#c5791ff1558d6eac": 1,
+        "projects/system/src/commands.rs#b4e507248402f7b0": 1,
         "projects/system/src/config_tools.rs#62ece941b7d6f619": 1,
         "projects/system/src/config_tools.rs#82c9940fbdea5da0": 1,
         "projects/system/src/config_tools.rs#8eae637db2a7cce5": 1,
@@ -12611,7 +12598,7 @@
         "projects/system/src/power/policy.rs#c79ea3d133c6d099": 1,
         "projects/system/src/privilege_tools.rs#bc7a8b23fb013b69": 1,
         "projects/system/src/privilege_tools.rs#dd4c34b81787dca4": 1,
-        "projects/system/src/profile_tool.rs#8277b4e79a6441c3": 1,
+        "projects/system/src/profile_tool.rs#7369dc72255f5f4f": 1,
         "projects/system/src/refusal_tools.rs#4dc6a8ebd01af3be": 1,
         "projects/system/src/remediation.rs#40c57db5dd1acb2d": 1,
         "projects/system/src/remediation.rs#971b1b0f99926aad": 1,
