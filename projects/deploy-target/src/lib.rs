@@ -1811,7 +1811,6 @@ mod tests {
             host: "host-uuid".into(),
             ..pve_lxc_id()
         };
-        assert_eq!(id.uuid(), id.uuid());
         assert_eq!(
             id.uuid(),
             Uuid::parse_str("fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac").unwrap()

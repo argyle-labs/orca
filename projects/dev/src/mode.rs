@@ -1570,17 +1570,13 @@ mod tests {
         // `port_is_free` re-opens the very window the allocator just closed, so
         // the assertion could fail without the allocator being wrong. Holding
         // the listeners is the actual guarantee callers depend on.
-        #[expect(
-            clippy::needless_collect,
-            reason = "all three listeners must be bound at once"
-        )]
-        let held: Vec<_> = [http, https, mesh]
-            .into_iter()
-            .map(|p| {
+        let mut held = Vec::with_capacity(3);
+        for p in [http, https, mesh] {
+            held.push(
                 std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, p))
-                    .unwrap_or_else(|e| panic!("allocator returned unbindable port {p}: {e}"))
-            })
-            .collect();
+                    .unwrap_or_else(|e| panic!("allocator returned unbindable port {p}: {e}")),
+            );
+        }
         assert_eq!(held.len(), 3);
     }
 

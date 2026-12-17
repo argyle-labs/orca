@@ -204,7 +204,7 @@ pub(crate) struct Asset {
 /// Beta: also accepts prerelease tags (`-rc.N`, and a future `-beta.N`).
 /// Caller supplies the GitHub bearer token (resolved via the secrets service
 /// or env fallback).
-pub async fn check_for_update(channel: &Channel, token: &str) -> Result<Option<UpdateInfo>> {
+pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<UpdateInfo>> {
     // A token is NOT required: orca's release repo is public, so the GitHub
     // REST API and asset downloads answer unauthenticated (rate-limited to
     // 60 req/hr per IP — ample for update checks). When a token IS present we
@@ -226,7 +226,7 @@ pub async fn check_for_update(channel: &Channel, token: &str) -> Result<Option<U
     //     stable would silently miss a newer stable upgrade — stable falls
     //     outside the per_page window. `Channel::Beta::accepts` allows stable,
     //     so the candidate just needs to be IN the response set.
-    let releases: Vec<Release> = if *channel == Channel::Stable {
+    let releases: Vec<Release> = if channel == Channel::Stable {
         let url = format!("{api}/releases/latest");
         match github_get(client, url, token, &user_agent).await {
             Ok(resp) => vec![resp.json().context("failed to parse release JSON")?],
@@ -266,7 +266,7 @@ pub async fn check_for_update(channel: &Channel, token: &str) -> Result<Option<U
     // Find the best matching release for this channel. Use full semver
     // ordering (handles -rc/-beta/-alpha suffixes) so an rc.15 tag doesn't
     // get out-ranked by a stale stable v0.0.2.
-    let release = pick_best_release(releases, *channel);
+    let release = pick_best_release(releases, channel);
 
     let release = match release {
         Some(r) => r,
@@ -388,8 +388,8 @@ fn write_cached_versions(channel: Channel, entries: &[VersionEntry]) {
 /// `channel` is the caller-supplied visibility filter: `stable` returns only
 /// non-prerelease tags; `beta` returns stable + prerelease. The result is an
 /// ordered array (most-recent-first); callers paginate the slice they need.
-pub async fn list_versions(channel: &Channel, token: &str) -> Result<Vec<VersionEntry>> {
-    if let Some(cached) = read_cached_versions(*channel) {
+pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionEntry>> {
+    if let Some(cached) = read_cached_versions(channel) {
         return Ok(cached);
     }
 
@@ -423,7 +423,7 @@ pub async fn list_versions(channel: &Channel, token: &str) -> Result<Vec<Version
             std::cmp::Ordering::Equal
         }
     });
-    write_cached_versions(*channel, &entries);
+    write_cached_versions(channel, &entries);
     Ok(entries)
 }
 

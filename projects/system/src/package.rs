@@ -2394,7 +2394,7 @@ mod tests {
     // ── PackageFormat clones + equality ───────────────────────────────
 
     #[test]
-    fn package_format_roundtrips_through_debug_and_clone() {
+    fn package_format_compares_and_debugs() {
         let f = PackageFormat::Plg;
         assert_eq!(f, PackageFormat::Plg);
         assert_ne!(PackageFormat::Deb, PackageFormat::Rpm);
