@@ -14,12 +14,12 @@ pub fn allowed_refs_setting(backend: &str) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum SecretRef {
+enum InjectRef {
     Name(String),
     Uri { scheme: String, path: String },
 }
 
-impl SecretRef {
+impl InjectRef {
     fn label(&self) -> &str {
         match self {
             Self::Name(name) => name,
@@ -31,7 +31,7 @@ impl SecretRef {
 #[derive(Debug, PartialEq, Eq)]
 enum Piece<'a> {
     Text(&'a str),
-    Ref(SecretRef),
+    Ref(InjectRef),
 }
 
 const ESCAPED_OPEN: &str = "{{{{";
@@ -103,7 +103,7 @@ fn line_and_column(text: &str, byte: usize) -> (usize, usize) {
     (line, before.split_at(line_start).1.chars().count() + 1)
 }
 
-fn placeholder_at(s: &str) -> Result<Option<(SecretRef, usize)>, ()> {
+fn placeholder_at(s: &str) -> Result<Option<(InjectRef, usize)>, ()> {
     let Some(after) = s.strip_prefix("{{") else {
         return Ok(None);
     };
@@ -120,7 +120,7 @@ fn placeholder_at(s: &str) -> Result<Option<(SecretRef, usize)>, ()> {
         return Err(());
     }
     Ok(Some((
-        SecretRef::Name(name.to_owned()),
+        InjectRef::Name(name.to_owned()),
         s.len() - tail.len(),
     )))
 }
@@ -137,7 +137,7 @@ const fn is_ref_terminator(c: char) -> bool {
         )
 }
 
-fn scheme_ref_at(s: &str, prev: Option<char>, schemes: &[String]) -> Option<(SecretRef, usize)> {
+fn scheme_ref_at(s: &str, prev: Option<char>, schemes: &[String]) -> Option<(InjectRef, usize)> {
     if prev.is_some_and(is_scheme_char) {
         return None;
     }
@@ -149,7 +149,7 @@ fn scheme_ref_at(s: &str, prev: Option<char>, schemes: &[String]) -> Option<(Sec
         let len = s.find(is_ref_terminator).unwrap_or(s.len());
         (len > prefix_len).then(|| {
             (
-                SecretRef::Uri {
+                InjectRef::Uri {
                     scheme: scheme.clone(),
                     path: s.split_at(len).0.to_owned(),
                 },
@@ -159,7 +159,7 @@ fn scheme_ref_at(s: &str, prev: Option<char>, schemes: &[String]) -> Option<(Sec
     })
 }
 
-fn braced_scheme_ref_at(s: &str, schemes: &[String]) -> Result<Option<(SecretRef, usize)>, ()> {
+fn braced_scheme_ref_at(s: &str, schemes: &[String]) -> Result<Option<(InjectRef, usize)>, ()> {
     let Some(after) = s.strip_prefix("{{") else {
         return Ok(None);
     };
@@ -260,7 +260,7 @@ fn authorize(
 #[derive(Default)]
 struct Renderer {
     allowlists: HashMap<String, Vec<String>>,
-    resolved: HashMap<SecretRef, Secret<String>>,
+    resolved: HashMap<InjectRef, Secret<String>>,
 }
 
 impl Renderer {
@@ -275,9 +275,9 @@ impl Renderer {
         Ok(())
     }
 
-    async fn resolve(&mut self, secret_ref: &SecretRef) -> anyhow::Result<Secret<String>> {
+    async fn resolve(&mut self, secret_ref: &InjectRef) -> anyhow::Result<Secret<String>> {
         match secret_ref {
-            SecretRef::Name(name) => {
+            InjectRef::Name(name) => {
                 let row = db::pool::Db::process()
                     .read(|c| secrets::get(c, name))?
                     .ok_or_else(|| {
@@ -290,7 +290,7 @@ impl Renderer {
                 }
                 Ok(crate::secrets::get_secret(name).await?.1)
             }
-            SecretRef::Uri { scheme, path } => {
+            InjectRef::Uri { scheme, path } => {
                 let backend = contract::secrets_backend::find_by_scheme(scheme).await?;
                 let name = backend.name().to_owned();
                 self.authorize(&name, path).await?;
@@ -1004,8 +1004,8 @@ mod tests {
         fake
     }
 
-    fn uri(path: &str) -> SecretRef {
-        SecretRef::Uri {
+    fn uri(path: &str) -> InjectRef {
+        InjectRef::Uri {
             scheme: SCHEME.into(),
             path: path.into(),
         }
@@ -1022,11 +1022,11 @@ mod tests {
             pieces,
             vec![
                 Piece::Text("a="),
-                Piece::Ref(SecretRef::Name("alpha".into())),
+                Piece::Ref(InjectRef::Name("alpha".into())),
                 Piece::Text("\nb=\""),
                 Piece::Ref(uri("fv://Vault-1/item-1/field")),
                 Piece::Text("\" c="),
-                Piece::Ref(SecretRef::Name("x".into())),
+                Piece::Ref(InjectRef::Name("x".into())),
                 Piece::Text("{{ nope }} xfv://no d="),
                 Piece::Ref(uri("fv://v/i/g")),
             ]
@@ -1050,7 +1050,7 @@ mod tests {
             ("{{fv://v/i/f}}", "fv://v/i/f"),
         ] {
             let pieces = parse_template(text, &schemes()).unwrap();
-            let refs: Vec<&SecretRef> = pieces
+            let refs: Vec<&InjectRef> = pieces
                 .iter()
                 .filter_map(|p| match p {
                     Piece::Ref(r) => Some(r),
