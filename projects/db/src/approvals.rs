@@ -237,7 +237,7 @@ mod tests {
     fn insert_rejects_anything_but_a_fresh_pending_request() {
         let conn = test_conn();
         let base = open(&conn, 10);
-        let mut forged = vec![base.clone(); 4];
+        let mut forged = vec![base; 4];
         forged[0].state = ApprovalState::Approved;
         forged[1].state = ApprovalState::Executed;
         forged[2].decided_by = Some(utils::id::new());
@@ -261,7 +261,7 @@ mod tests {
             .into_iter()
             .map(|r| r.id)
             .collect();
-        assert_eq!(all, [b.id.clone(), a.id.clone()]);
+        assert_eq!(all, [b.id.clone(), a.id]);
         let pending = list(&conn, Some(ApprovalState::Pending)).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, b.id);

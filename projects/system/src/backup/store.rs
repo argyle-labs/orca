@@ -1086,7 +1086,7 @@ mod tests {
         // Fix the manifest's id to match its new location.
         let mut rec: BackupRecord =
             serde_json::from_str(&fs::read_to_string(newdir.join(MANIFEST)).unwrap()).unwrap();
-        rec.id = r2.id.clone();
+        rec.id = r2.id;
         fs::write(newdir.join(MANIFEST), serde_json::to_string(&rec).unwrap()).unwrap();
 
         // An incomplete slot (no manifest) must be invisible.

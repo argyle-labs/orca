@@ -1225,7 +1225,7 @@ mod sudoers_tests {
         let missing = plan_sudoers(
             "orca",
             Some(c.clone()),
-            c.clone(),
+            c,
             true,
             None,
             Some("#!/bin/bash\n"),

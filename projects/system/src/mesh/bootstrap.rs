@@ -407,10 +407,7 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
         .inviter_peer_id
         .clone()
         .unwrap_or_else(|| crate::host_identity::machine_id().to_owned());
-    let mesh_id = offer
-        .mesh_id
-        .clone()
-        .unwrap_or_else(|| "default".to_owned());
+    let mesh_id = offer.mesh_id.unwrap_or_else(|| "default".to_owned());
 
     Ok(JoinConfirmResult {
         client_cert_pem,

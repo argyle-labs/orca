@@ -71,8 +71,11 @@ fn test_glob_files_matches_pattern() {
     // glob_files with full pattern (no base)
     let pattern = format!("{}/*.rs", dir.path().display());
     let result = search::glob_files(&pattern, None).unwrap();
-    let lines: Vec<&str> = result.lines().collect();
-    assert_eq!(lines.len(), 2, "expected 2 .rs files, got: {result}");
+    assert_eq!(
+        result.lines().count(),
+        2,
+        "expected 2 .rs files, got: {result}"
+    );
 }
 
 #[test]
@@ -82,8 +85,7 @@ fn test_glob_files_with_base() {
     fs::write(dir.path().join("y.md"), "").unwrap();
 
     let result = search::glob_files("*.md", Some(dir.path().to_str().unwrap())).unwrap();
-    let lines: Vec<&str> = result.lines().collect();
-    assert_eq!(lines.len(), 2);
+    assert_eq!(result.lines().count(), 2);
 }
 
 #[test]

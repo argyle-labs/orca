@@ -1794,7 +1794,7 @@ for line in sys.stdin:
             )
             .unwrap();
         }
-        let configs = McpPool::new_with_db(db_path.clone()).read_configs();
+        let configs = McpPool::new_with_db(db_path).read_configs();
         drop(guard);
 
         drop(std::fs::remove_dir_all(&home));

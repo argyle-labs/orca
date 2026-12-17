@@ -101,7 +101,7 @@ async fn system_create(args: SystemInstallArgs, _ctx: &contract::ToolCtx) -> Res
         }
     }
     let port = args.port.unwrap_or(crate::daemon::DEFAULT_HTTP_PORT);
-    match crate::daemon::install(port, args.service_user.clone()) {
+    match crate::daemon::install(port, args.service_user) {
         Ok(()) => report
             .done
             .push(format!("daemon supervisor installed on port {port}")),

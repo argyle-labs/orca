@@ -33,7 +33,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     let mut h = Sha256::new();
     let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut r = BufReader::new(f);
-    let mut buf = [0u8; READ_BUF];
+    let mut buf = vec![0u8; READ_BUF];
     loop {
         let n = r.read(&mut buf)?;
         if n == 0 {

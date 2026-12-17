@@ -541,11 +541,11 @@ no parens line
     fn fstype_filter_restricts() {
         let raw = "a:/x /mnt/x nfs4 rw 0 0\n//b/y /mnt/y cifs rw 0 0\n/dev/z / ext4 rw 0 0\n";
         let all = parse_linux_proc_mounts(raw);
-        let net: Vec<_> = all
+        let net = all
             .into_iter()
             .filter(|m| ["nfs4", "cifs"].contains(&m.fstype.as_str()))
-            .collect();
-        assert_eq!(net.len(), 2);
+            .count();
+        assert_eq!(net, 2);
     }
 
     #[test]

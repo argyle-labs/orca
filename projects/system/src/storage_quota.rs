@@ -3035,7 +3035,7 @@ mod tests {
         );
         let s = scan_with_no_leases(&c, None, true);
         let one = s.units[0].bytes;
-        let mut c2 = c.clone();
+        let mut c2 = c;
         c2.budgets[0].budget_bytes = one * 2;
         let s2 = scan_with_no_leases(&c2, None, true);
         let ev = apply(
@@ -3295,7 +3295,7 @@ mod tests {
         assert!(s.units.is_empty());
         assert!(validate(&c, Some(&home), true).is_err());
         assert!(validate(&c, Some(&home), false).is_err());
-        let mut ok = c.clone();
+        let mut ok = c;
         ok.bases = vec![
             home.join("Documents")
                 .parent()
@@ -3655,7 +3655,7 @@ mod tests {
         write(&target.join("debug/x"), 10);
         let tmp = base.join("scratch");
         write(&tmp.join("old"), 10);
-        let bases = vec![base.clone()];
+        let bases = vec![base];
         let (roots, refused) = resolve_roots(
             PathClass::CargoTarget,
             &[target.display().to_string()],
@@ -4759,7 +4759,7 @@ mod tests {
         json: &str,
     ) -> db::config_store::ConfigRow {
         db::config_store::ConfigRow {
-            id: utils::id::new().to_string(),
+            id: utils::id::new(),
             host_owner: owner.into(),
             noun: CONFIG_NOUN.into(),
             name: name.into(),

@@ -3446,7 +3446,7 @@ mod tests {
         .unwrap();
         let actual_fp = spki_fingerprint_der(chain[0].as_ref()).unwrap();
 
-        let v = pinned_bootstrap_verifier(actual_fp.clone());
+        let v = pinned_bootstrap_verifier(actual_fp);
         let sn = rustls::pki_types::ServerName::try_from("mesh-bootstrap.orca.local").unwrap();
         let now = rustls::pki_types::UnixTime::now();
         assert!(v.verify_server_cert(&chain[0], &[], &sn, &[], now).is_ok());

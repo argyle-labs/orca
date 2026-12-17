@@ -935,7 +935,7 @@ mod tests {
                 .with_memory(sysinfo::MemoryRefreshKind::everything())
                 .with_cpu(sysinfo::CpuRefreshKind::everything()),
         );
-        let snap = snapshot_from_sys(&sys, vec![gpu.clone()]);
+        let snap = snapshot_from_sys(&sys, vec![gpu]);
         assert_eq!(snap.gpus.len(), 1);
         assert_eq!(snap.gpus[0].name, "Test GPU");
         assert_eq!(snap.gpus[0].vram_total_mb, Some(8192));

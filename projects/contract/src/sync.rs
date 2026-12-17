@@ -100,7 +100,7 @@ pub fn deregister_provider(name: &str) -> bool {
 pub async fn reconcile(args: SyncReconcileArgs) -> SyncReconcileOutcome {
     let all = providers();
     let mut out = SyncReconcileOutcome::default();
-    for method in all.iter().map(|p| p.name().to_string()).collect::<Vec<_>>() {
+    for method in all.iter().map(|p| p.name().to_string()) {
         let targets: Vec<SyncTargetSpec> = args
             .targets
             .iter()

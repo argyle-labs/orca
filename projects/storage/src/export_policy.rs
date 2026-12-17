@@ -72,7 +72,7 @@ impl ExportPolicy {
         Ok(())
     }
 
-    fn validate_client(&self, client: &str) -> Result<(), StorageError> {
+    fn validate_client(self, client: &str) -> Result<(), StorageError> {
         check_token(client)?;
         let (addr, prefix) = match client.split_once('/') {
             Some((a, p)) => (a, Some(p)),
@@ -114,7 +114,7 @@ impl ExportPolicy {
         self.check_width(client, p, MIN_V4_PREFIX)
     }
 
-    fn check_v6(&self, client: &str, v6: Ipv6Addr, p: u8) -> Result<(), StorageError> {
+    fn check_v6(self, client: &str, v6: Ipv6Addr, p: u8) -> Result<(), StorageError> {
         let v4_compatible = v6.octets()[..12].iter().all(|b| *b == 0) && !v6.is_loopback();
         if p > 128 || v6.is_unspecified() || v6.is_multicast() || v4_compatible {
             return Err(invalid(format!(
@@ -127,7 +127,7 @@ impl ExportPolicy {
         self.check_width(client, p, MIN_V6_PREFIX)
     }
 
-    fn check_width(&self, client: &str, p: u8, min: u8) -> Result<(), StorageError> {
+    fn check_width(self, client: &str, p: u8, min: u8) -> Result<(), StorageError> {
         if p < min && !self.allow_unsafe {
             return Err(invalid(format!(
                 "client `{client}` is wider than /{min} and requires allowUnsafe"
@@ -136,7 +136,7 @@ impl ExportPolicy {
         Ok(())
     }
 
-    fn validate_option(&self, opt: &str) -> Result<(), StorageError> {
+    fn validate_option(self, opt: &str) -> Result<(), StorageError> {
         check_token(opt)?;
         if SAFE_OPTIONS.contains(&opt) {
             return Ok(());

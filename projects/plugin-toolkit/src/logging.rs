@@ -619,7 +619,7 @@ mod tests {
     fn generations_are_capped_at_keep() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("d.jsonl");
-        let mut f = RotatingFile::open(path.clone(), 32, 2)?;
+        let mut f = RotatingFile::open(path, 32, 2)?;
         for i in 0..60 {
             writeln!(f, "a fairly long line number {i} to force many rotations")?;
         }
@@ -656,7 +656,7 @@ mod tests {
         // Escape hatch for a caller managing the file itself (logrotate, etc).
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("d.jsonl");
-        let mut f = RotatingFile::open(path.clone(), 0, 3)?;
+        let mut f = RotatingFile::open(path, 0, 3)?;
         for _ in 0..200 {
             writeln!(f, "never rotated")?;
         }

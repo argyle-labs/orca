@@ -267,7 +267,7 @@ pub async fn check_for_update(channel: &Channel, token: &str) -> Result<Option<U
     // Find the best matching release for this channel. Use full semver
     // ordering (handles -rc/-beta/-alpha suffixes) so an rc.15 tag doesn't
     // get out-ranked by a stale stable v0.0.2.
-    let release = pick_best_release(releases, channel);
+    let release = pick_best_release(releases, *channel);
 
     let release = match release {
         Some(r) => r,
@@ -332,7 +332,7 @@ struct ReleaseMeta {
 /// the list) collapses to a single GitHub round-trip instead of one per call.
 const VERSIONS_CACHE_TTL_SECS: u64 = 300;
 
-fn versions_cache_path(channel: &Channel) -> Option<PathBuf> {
+fn versions_cache_path(channel: Channel) -> Option<PathBuf> {
     Some(
         files::ops::orca_home()?
             .join("cache")
@@ -344,7 +344,7 @@ fn versions_cache_path(channel: &Channel) -> Option<PathBuf> {
 /// Return the cached version list for `channel` when it exists and is within
 /// TTL. Best-effort — any read/parse/stat error yields `None` (cache miss),
 /// never an error, so a corrupt cache just triggers a fresh fetch.
-fn read_cached_versions(channel: &Channel) -> Option<Vec<VersionEntry>> {
+fn read_cached_versions(channel: Channel) -> Option<Vec<VersionEntry>> {
     let path = versions_cache_path(channel)?;
     let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
     if !within_ttl(
@@ -370,7 +370,7 @@ fn within_ttl(modified: std::time::SystemTime, now: std::time::SystemTime, ttl_s
 
 /// Persist the version list for `channel`. Best-effort — write failures are
 /// swallowed (the caller still returns the freshly fetched list).
-fn write_cached_versions(channel: &Channel, entries: &[VersionEntry]) {
+fn write_cached_versions(channel: Channel, entries: &[VersionEntry]) {
     let Some(path) = versions_cache_path(channel) else {
         return;
     };
@@ -390,7 +390,7 @@ fn write_cached_versions(channel: &Channel, entries: &[VersionEntry]) {
 /// non-prerelease tags; `beta` returns stable + prerelease. The result is an
 /// ordered array (most-recent-first); callers paginate the slice they need.
 pub async fn list_versions(channel: &Channel, token: &str) -> Result<Vec<VersionEntry>> {
-    if let Some(cached) = read_cached_versions(channel) {
+    if let Some(cached) = read_cached_versions(*channel) {
         return Ok(cached);
     }
 
@@ -424,7 +424,7 @@ pub async fn list_versions(channel: &Channel, token: &str) -> Result<Vec<Version
             std::cmp::Ordering::Equal
         }
     });
-    write_cached_versions(channel, &entries);
+    write_cached_versions(*channel, &entries);
     Ok(entries)
 }
 
@@ -1057,7 +1057,7 @@ fn legacy_asset_name(target: &str) -> String {
 /// Pick the newest release accepted by `channel` using full semver ordering
 /// (handles `-rc` suffixes) so an rc.15 tag doesn't get out-ranked by a stale
 /// stable v0.0.2. Returns None when no release passes the channel filter.
-fn pick_best_release(releases: Vec<Release>, channel: &Channel) -> Option<Release> {
+fn pick_best_release(releases: Vec<Release>, channel: Channel) -> Option<Release> {
     releases
         .into_iter()
         .filter(|r| channel.accepts(&r.tag_name))
@@ -1591,34 +1591,34 @@ mod tests {
             release("v0.0.4-rc.15", vec![]),
             release("v0.0.4-rc.3", vec![]),
         ];
-        let best = pick_best_release(releases, &Channel::Beta).expect("some release");
+        let best = pick_best_release(releases, Channel::Beta).expect("some release");
         assert_eq!(best.tag_name, "v0.0.4-rc.15");
     }
 
     #[test]
     fn pick_best_release_stable_channel_skips_rc_tags() {
         let releases = vec![release("v0.0.4-rc.15", vec![]), release("v0.0.3", vec![])];
-        let best = pick_best_release(releases, &Channel::Stable).expect("some release");
+        let best = pick_best_release(releases, Channel::Stable).expect("some release");
         assert_eq!(best.tag_name, "v0.0.3");
     }
 
     #[test]
     fn pick_best_release_none_when_all_filtered() {
         let releases = vec![release("v0.0.4-rc.1", vec![])];
-        assert!(pick_best_release(releases, &Channel::Stable).is_none());
+        assert!(pick_best_release(releases, Channel::Stable).is_none());
     }
 
     #[test]
     fn pick_best_release_stable_outranks_matching_rc() {
         // Full semver: stable core beats rc of same core.
         let releases = vec![release("v0.0.4-rc.9", vec![]), release("v0.0.4", vec![])];
-        let best = pick_best_release(releases, &Channel::Beta).expect("some release");
+        let best = pick_best_release(releases, Channel::Beta).expect("some release");
         assert_eq!(best.tag_name, "v0.0.4");
     }
 
     #[test]
     fn pick_best_release_empty_input() {
-        assert!(pick_best_release(vec![], &Channel::Beta).is_none());
+        assert!(pick_best_release(vec![], Channel::Beta).is_none());
     }
 
     // ── Release / ReleaseMeta JSON parsing ────────────────────────────────────
@@ -1715,7 +1715,7 @@ mod tests {
         }
 
         // Cold: nothing cached yet.
-        assert!(read_cached_versions(&Channel::Beta).is_none());
+        assert!(read_cached_versions(Channel::Beta).is_none());
 
         let entries = vec![
             VersionEntry {
@@ -1728,15 +1728,15 @@ mod tests {
                 ..Default::default()
             },
         ];
-        write_cached_versions(&Channel::Beta, &entries);
+        write_cached_versions(Channel::Beta, &entries);
 
-        let back = read_cached_versions(&Channel::Beta).expect("cache hit within TTL");
+        let back = read_cached_versions(Channel::Beta).expect("cache hit within TTL");
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].tag, "v0.0.5-rc.1");
         assert!(back[0].prerelease);
 
         // Per-channel isolation: the stable cache is a separate file, untouched.
-        assert!(read_cached_versions(&Channel::Stable).is_none());
+        assert!(read_cached_versions(Channel::Stable).is_none());
 
         unsafe {
             std::env::remove_var("ORCA_HOME");
@@ -1923,7 +1923,7 @@ mod tests {
     #[test]
     fn pick_best_release_single_accepted_release() {
         let releases = vec![release("v0.0.4", vec![])];
-        let best = pick_best_release(releases, &Channel::Stable).expect("some");
+        let best = pick_best_release(releases, Channel::Stable).expect("some");
         assert_eq!(best.tag_name, "v0.0.4");
     }
 
@@ -1934,7 +1934,7 @@ mod tests {
             release("0.0.4-rc.1", vec![]),
             release("v0.0.4-rc.2", vec![]),
         ];
-        let best = pick_best_release(releases, &Channel::Beta).expect("some");
+        let best = pick_best_release(releases, Channel::Beta).expect("some");
         assert_eq!(best.tag_name, "v0.0.4-rc.2");
     }
 
@@ -2419,7 +2419,7 @@ mod tests {
     #[test]
     fn pick_best_release_beta_accepts_lone_stable() {
         let releases = vec![release("v0.0.9", vec![])];
-        let best = pick_best_release(releases, &Channel::Beta).expect("stable accepted on beta");
+        let best = pick_best_release(releases, Channel::Beta).expect("stable accepted on beta");
         assert_eq!(best.tag_name, "v0.0.9");
     }
 

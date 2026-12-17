@@ -43,13 +43,13 @@ pub struct LocalNet {
 }
 
 impl LocalNet {
-    fn contains(&self, addr: Ipv4Addr) -> bool {
+    fn contains(self, addr: Ipv4Addr) -> bool {
         let mask = u32::from(self.netmask);
         u32::from(self.ip) & mask == u32::from(addr) & mask
     }
 
     /// `None` for /31 and /32 links, which have no broadcast address.
-    fn broadcast(&self) -> Option<Ipv4Addr> {
+    fn broadcast(self) -> Option<Ipv4Addr> {
         let mask = u32::from(self.netmask);
         (mask.count_ones() <= 30).then(|| Ipv4Addr::from(u32::from(self.ip) | !mask))
     }

@@ -2461,7 +2461,7 @@ mod tests {
                 let a: BackupArgs = serde_json::from_str(&args_json).unwrap();
                 let art = BackupArtifact {
                     service: "proxied".into(),
-                    instance: a.instance.to_string(),
+                    instance: a.instance,
                     path: "/backups/x.tar.gz".into(),
                     timestamp: "20250101-000000".into(),
                     ..Default::default()

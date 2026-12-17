@@ -376,6 +376,15 @@ all = { level = "deny", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
+perf = { level = "deny", priority = -1 }
+redundant_clone = "deny"
+large_futures = "deny"
+large_types_passed_by_value = "deny"
+large_stack_arrays = "deny"
+needless_collect = "deny"
+inefficient_to_string = "deny"
+unnecessary_to_owned = "deny"
+trivially_copy_pass_by_ref = "deny"
 let_underscore_must_use = "deny"
 too_many_arguments = "warn"
 type_complexity = "warn"

@@ -198,14 +198,14 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
                         format!(
                             "cache directory {} is MISSING — every cache request will fail \
                              and cancel the build, while the runner reports healthy",
-                            h.cache_dir.clone().unwrap_or_default()
+                            h.cache_dir.unwrap_or_default()
                         ),
                     ),
                     crate::ci_runner::CacheHealth::NotWritable => (
                         "error",
                         format!(
                             "cache directory {} is not writable",
-                            h.cache_dir.clone().unwrap_or_default()
+                            h.cache_dir.unwrap_or_default()
                         ),
                     ),
                     // Not a finding: orca could not look, which is not the same

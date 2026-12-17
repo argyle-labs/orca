@@ -303,6 +303,10 @@ mod tests {
         Ignored,
     }
 
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "must match the `fn(&S)` mapper signature"
+    )]
     fn mylar(s: &Mylar) -> RequestState {
         match s {
             Mylar::Downloaded | Mylar::Archived => RequestState::Imported,

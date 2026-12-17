@@ -2396,7 +2396,7 @@ mod tests {
     #[test]
     fn package_format_roundtrips_through_debug_and_clone() {
         let f = PackageFormat::Plg;
-        assert_eq!(f.clone(), PackageFormat::Plg);
+        assert_eq!(f, PackageFormat::Plg);
         assert_ne!(PackageFormat::Deb, PackageFormat::Rpm);
         // Debug is derived; used in error/log surfaces.
         assert_eq!(format!("{:?}", PackageFormat::Homebrew), "Homebrew");

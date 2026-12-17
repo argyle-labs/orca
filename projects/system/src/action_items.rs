@@ -892,7 +892,7 @@ mod tests {
         assert!(authorize_retry(&a, Some(&who("admin"))).is_ok());
         assert!(authorize_retry(&a, Some(&who("read"))).is_err());
         assert!(authorize_retry(&a, None).is_err());
-        let mut orphan = a.clone();
+        let mut orphan = a;
         orphan.role = None;
         assert!(authorize_retry(&orphan, Some(&who("admin"))).is_err());
     }

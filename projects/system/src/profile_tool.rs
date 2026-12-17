@@ -81,7 +81,7 @@ async fn system_profile(
     };
 
     Ok(ProfileOutput {
-        plugin: args.plugin.clone(),
+        plugin: args.plugin,
         enabled: on,
         prof_dir,
         // Auto-respawn is stubbed; the operator restarts the plugin. TODO: wire
