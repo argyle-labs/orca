@@ -567,6 +567,10 @@ pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
         return dispatch_inner(name, args, ctx).await;
     }
     let result = dispatch_inner(name, args, ctx).await;
+    #[cfg(feature = "in-process")]
+    if crate::tool_roles::is_data_mutation(name) {
+        contract::swr::forget_container_listings();
+    }
     match crate::action_sink::sink() {
         Some(sink) => {
             let caller = ctx.relay_caller();
@@ -1526,6 +1530,22 @@ mod tests {
         let echo_erased: &dyn ErasedTool = &echo;
         assert!(echo_erased.input_schema().is_object());
         assert!(echo_erased.output_schema().is_object());
+    }
+
+    #[tokio::test]
+    async fn a_data_mutation_expires_container_listings() {
+        use contract::swr::Swr;
+        use std::sync::LazyLock;
+        static LISTING: LazyLock<Swr<u32>> =
+            LazyLock::new(|| Swr::new(Duration::from_mins(1)).listing_containers());
+        crate::tool_roles::install_mutations(["swr.registry.mutation"]);
+        LISTING
+            .refresh("registry-mutation", || async { Ok(1) })
+            .await;
+        dispatch("swr.registry.mutation", serde_json::json!({}), &make_ctx())
+            .await
+            .ok();
+        assert!(LISTING.peek("registry-mutation").is_some_and(|c| c.stale));
     }
 
     #[tokio::test]

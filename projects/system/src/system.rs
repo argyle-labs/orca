@@ -189,6 +189,14 @@ pub struct SystemStatusReport {
         description = "True when the system answering is the one the caller is connected to; false when the report was fetched from another system over the mesh."
     )]
     pub is_local: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "True when this report was served from cache past its freshness window; a refresh is already running."
+    )]
+    pub stale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Milliseconds since this report was collected.")]
+    pub age_ms: Option<u64>,
 }
 
 impl std::fmt::Debug for SystemStatusReport {
@@ -308,9 +316,6 @@ async fn system_detail(
     args: SystemDetailArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SystemDetailOutput> {
-    // Named, and it is not us: resolve the id to a route and ask that system
-    // about ITSELF. It answers locally by the arm below, so this recurses
-    // exactly one hop (#647).
     if let Some(id) = args.id.as_deref()
         && !names_this_system(id, ctx)?
     {
@@ -330,6 +335,8 @@ async fn system_detail(
             .clone();
         if let SystemDetailOutput::Summary(report) = &mut out {
             report.is_local = false;
+            report.stale |= cached.stale;
+            report.age_ms = report.age_ms.max(age_ms(&cached));
         }
         return Ok(out);
     }
@@ -647,7 +654,7 @@ fn summary_fetch(
 }
 
 pub(crate) async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
-    let cached = LOCAL_SUMMARY.refresh("", summary_fetch(ctx)).await;
+    let cached = LOCAL_SUMMARY.warm("", summary_fetch(ctx)).await;
     if cached.value.is_some() {
         Ok(())
     } else {
@@ -656,12 +663,23 @@ pub(crate) async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Resul
 }
 
 async fn cached_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
-    let cached = LOCAL_SUMMARY.read_filling("", summary_fetch(ctx)).await;
-    cached
+    let cached = LOCAL_SUMMARY
+        .read_waiting("", contract::fanout::SYSTEM_DEADLINE, summary_fetch(ctx))
+        .await;
+    let mut report = cached
         .value
         .as_deref()
         .cloned()
-        .ok_or_else(|| cached.missing("system.detail"))
+        .ok_or_else(|| cached.missing("system.detail"))?;
+    report.stale = cached.stale;
+    report.age_ms = age_ms(&cached);
+    Ok(report)
+}
+
+fn age_ms<T>(cached: &contract::swr::Cached<T>) -> Option<u64> {
+    cached
+        .age
+        .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The `view=summary` body — the lean install/state/config snapshot.
@@ -741,6 +759,8 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
         channels,
         daemon,
         is_local: true,
+        stale: false,
+        age_ms: None,
     })
 }
 
@@ -1072,6 +1092,21 @@ mod tests {
         let cached = LOCAL_SUMMARY.peek("").expect("warmed summary is cached");
         assert!(cached.value.is_some());
         assert!(!cached.stale);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(env)]
+    async fn a_stale_summary_reports_its_staleness_and_age() {
+        let _env = crate::test_env::snapshot();
+        let ctx = empty_ctx();
+        let warmed = db::with_db_path(ctx.config.db_path.clone(), warm_local_summary(&ctx)).await;
+        assert!(warmed.is_ok(), "warm failed: {:?}", warmed.err());
+        LOCAL_SUMMARY.expire();
+        let report = db::with_db_path(ctx.config.db_path.clone(), cached_summary(&ctx))
+            .await
+            .expect("a warmed summary answers");
+        assert!(report.stale);
+        assert!(report.age_ms.is_some());
     }
 
     /// A bare `system health` sweeps the mesh, and the LOCAL system is always

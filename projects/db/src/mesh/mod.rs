@@ -17,8 +17,6 @@ pub use registry::*;
 
 static ROSTER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-static ROSTER_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub fn roster_generation() -> u64 {
     ROSTER_GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
@@ -27,20 +25,27 @@ pub fn roster_written() {
     ROSTER_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
-pub fn roster_dirty() -> bool {
-    ROSTER_DIRTY.load(std::sync::atomic::Ordering::Acquire)
-}
-
-pub fn take_roster_dirty() -> bool {
-    ROSTER_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel)
-}
-
 pub(crate) fn watch_roster_writes(conn: &mut Connection) {
-    let watched = conn.update_hook(Some(|_, _: &str, table: &str, _| {
-        if table == "mesh_peers" {
-            ROSTER_DIRTY.store(true, std::sync::atomic::Ordering::Release);
-        }
-    }));
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let touched = Arc::new(AtomicBool::new(false));
+    let on_write = Arc::clone(&touched);
+    let on_commit = Arc::clone(&touched);
+    let watched = conn
+        .update_hook(Some(move |_, _: &str, table: &str, _| {
+            if table == "mesh_peers" {
+                on_write.store(true, Ordering::Release);
+            }
+        }))
+        .and_then(|()| {
+            conn.commit_hook(Some(move || {
+                if on_commit.swap(false, Ordering::AcqRel) {
+                    roster_written();
+                }
+                false
+            }))
+        })
+        .and_then(|()| conn.rollback_hook(Some(move || touched.store(false, Ordering::Release))));
     if let Err(e) = watched {
         tracing::warn!("mesh roster write watch not installed: {e}");
     }
@@ -123,19 +128,4 @@ pub fn list_peer_summaries(conn: &Connection) -> Result<Vec<PeerSummary>> {
             .unwrap_or_default();
     }
     Ok(rows)
-}
-
-/// Refresh `mesh_peers.peer_hostname` for a peer when we learn its real OS
-/// hostname (e.g. from a `mesh/ping` reply or a `host_status` snapshot).
-/// No-op when `hostname` is empty so callers don't have to guard.
-pub fn update_hostname(conn: &Connection, peer_id: &str, hostname: &str) -> Result<()> {
-    if hostname.is_empty() {
-        return Ok(());
-    }
-    conn.execute(
-        "UPDATE mesh_peers SET peer_hostname = ?1 WHERE peer_id = ?2 AND peer_hostname <> ?1",
-        rusqlite::params![hostname, peer_id],
-    )?;
-    roster_written();
-    Ok(())
 }

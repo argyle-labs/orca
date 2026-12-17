@@ -58,12 +58,23 @@ async fn tick() -> Result<()> {
 }
 
 async fn warm_local_summary() {
-    let warmed = match db::startup::shared_config() {
-        Ok(config) => crate::system::warm_local_summary(&contract::ToolCtx::new(config)).await,
-        Err(e) => Err(e),
-    };
-    if let Err(e) = warmed {
+    retry_with_backoff(|| async {
+        let config = db::startup::shared_config()?;
+        crate::system::warm_local_summary(&contract::ToolCtx::new(config)).await
+    })
+    .await;
+}
+
+async fn retry_with_backoff<F, Fut>(mut attempt: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    let mut wait = Duration::from_secs(1);
+    while let Err(e) = attempt().await {
         tracing::warn!("mesh.scheduler system.detail warm failed: {e:#}");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(TICK_INTERVAL);
     }
 }
 
@@ -196,6 +207,22 @@ use utils::time::now_secs_since_epoch as now_secs;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_warm_up_retries_with_backoff_until_it_succeeds() {
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let started = tokio::time::Instant::now();
+        retry_with_backoff(|| async {
+            let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n < 3 {
+                anyhow::bail!("not yet")
+            }
+            Ok(())
+        })
+        .await;
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(started.elapsed(), Duration::from_secs(1 + 2 + 4));
+    }
 
     const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTVWXYZ23456789";
 

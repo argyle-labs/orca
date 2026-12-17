@@ -186,7 +186,7 @@ fn register_entry(name: Option<String>, adapter: Arc<dyn RuntimeAdapter>) {
         reg.push(AdapterEntry { name, adapter });
     }
     drop(reg);
-    LOCAL_LISTING.clear();
+    LOCAL_LISTING.expire();
 }
 
 /// Snapshot of currently-registered adapters. Cheap clone of an `Arc` per
@@ -211,7 +211,7 @@ pub fn deregister_adapter(name: &str) -> bool {
     reg.retain(|e| e.name.as_deref() != Some(name));
     let removed = before != reg.len();
     drop(reg);
-    LOCAL_LISTING.clear();
+    LOCAL_LISTING.expire();
     removed
 }
 
@@ -237,7 +237,7 @@ pub fn reset_registry() {
         .write()
         .expect("containers adapter registry poisoned")
         .clear();
-    LOCAL_LISTING.clear();
+    LOCAL_LISTING.expire();
 }
 
 /// Build the default adapter set for `detected`. One trait object per
@@ -826,7 +826,7 @@ async fn collect_locally(args: &ContainersListArgs) -> anyhow::Result<LocalListi
     let all = args.all;
     let key = format!("{runtime:?}|{all:?}");
     let cached = LOCAL_LISTING
-        .read_filling(&key, move || {
+        .read(&key, move || {
             let args = ContainersListArgs {
                 runtime: runtime.clone(),
                 all,
@@ -1142,7 +1142,9 @@ async fn container_create(
         );
     }
     let adapter = adapter_for(args.runtime.as_deref())?;
-    Ok(adapter.exec(&args.id, &args.cmd, args.stdin).await?)
+    let ran = adapter.exec(&args.id, &args.cmd, args.stdin).await;
+    contract::swr::forget_container_listings();
+    Ok(ran?)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

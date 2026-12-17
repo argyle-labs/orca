@@ -478,9 +478,6 @@ pub fn upsert_peer(
     pubkey_fp: Option<&str>,
     ca_cert_pem: &str,
 ) -> Result<()> {
-    // HARD RULE: every peer identity is a canonical uuidv7. Reject anything else
-    // at the write boundary so no prefixed / truncated / legacy id is ever
-    // persisted (the `peer.<id>`/`unclaimed.` machinery is retired).
     if !utils::id::is_uuidv7(peer_id) {
         anyhow::bail!(
             "refusing to persist peer identity {peer_id:?}: not a canonical uuidv7 (all ids must be uuidv7)"
@@ -508,11 +505,6 @@ pub fn upsert_peer(
             now
         ],
     )?;
-    // Seed the primary address as a `mesh_peer_addresses` route so a freshly
-    // paired peer is dialable immediately (routes are the source of truth for
-    // reachability now that `mesh_peers.peer_addr` is gone). Ping later augments
-    // it with the peer's full multi-channel set. No-op when empty or already
-    // present (the (peer_id, kind, value) PK dedups).
     if !peer_addr.is_empty() {
         crate::host_addressing::upsert_peer_address(
             conn,
@@ -546,15 +538,15 @@ pub(crate) fn addr_route_kind(addr: &str) -> &'static str {
 ///
 /// Best-effort: no error if nothing matched.
 pub fn cleanup_unknown_stub_at(conn: &Connection, peer_addr: &str) -> Result<()> {
-    // The "unknown" stub is matched by its reachability route (peer_addr is now
-    // a `mesh_peer_addresses` value, not a `mesh_peers` column).
     let matches_addr =
         "EXISTS (SELECT 1 FROM mesh_peer_addresses a WHERE a.peer_id = 'unknown' AND a.value = ?)";
-    conn.execute(
+    let removed = conn.execute(
         &format!("DELETE FROM mesh_peers WHERE peer_id = 'unknown' AND {matches_addr}"),
         params![peer_addr],
     )?;
-    crate::mesh::roster_written();
+    if removed > 0 {
+        crate::mesh::roster_written();
+    }
     Ok(())
 }
 
@@ -841,11 +833,13 @@ pub fn list_peers(conn: &Connection) -> Result<Vec<PeerRow>> {
 /// audit; re-pairing clears departed_at.
 pub fn mark_peer_departed(conn: &Connection, peer_id: &str) -> Result<()> {
     let now = now_secs();
-    conn.execute(
+    let updated = conn.execute(
         "UPDATE mesh_peers SET departed_at = ?, last_seen_at = ? WHERE peer_id = ?",
         params![now, now, peer_id],
     )?;
-    crate::mesh::roster_written();
+    if updated > 0 {
+        crate::mesh::roster_written();
+    }
     Ok(())
 }
 
@@ -858,7 +852,9 @@ pub fn unmark_peer_departed(conn: &Connection, peer_id: &str) -> Result<bool> {
         "UPDATE mesh_peers SET departed_at = NULL, last_seen_at = ? WHERE peer_id = ? AND departed_at IS NOT NULL",
         params![now, peer_id],
     )?;
-    crate::mesh::roster_written();
+    if updated > 0 {
+        crate::mesh::roster_written();
+    }
     Ok(updated > 0)
 }
 
@@ -871,8 +867,8 @@ pub fn unmark_peer_departed(conn: &Connection, peer_id: &str) -> Result<bool> {
 /// rows removed across all three tables.
 pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
     let tx = conn.unchecked_transaction()?;
-    let mut removed = 0u32;
-    removed += tx.execute("DELETE FROM mesh_peers WHERE peer_id = ?", params![peer_id])? as u32;
+    let peer_rows = tx.execute("DELETE FROM mesh_peers WHERE peer_id = ?", params![peer_id])?;
+    let mut removed = peer_rows as u32;
     removed += tx.execute(
         "DELETE FROM mesh_discovery WHERE peer_id = ?",
         params![peer_id],
@@ -881,17 +877,11 @@ pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
         "DELETE FROM mesh_pending_offers WHERE inviter_peer_id = ?",
         params![peer_id],
     )? as u32;
-    // Durable, replicated forget-tombstone. Without this a hard DELETE is silent:
-    // an OFFLINE straggler that missed the `mesh/peer-forget` fan-out still holds a
-    // live peer row and re-gossips it on the next roster tick, resurrecting the
-    // forgotten peer fleet-wide (issue #232). The tombstone rides the same
-    // command-log transport as config deletes (see replication_ops), so a
-    // reconnecting straggler learns of the forget and suppresses the resurrection.
-    // A peer_id is uuidv7 and never reused — a genuine rejoin uses a NEW identity
-    // (see retire_superseded_identities) — so tombstoning the old id is correct.
     write_forget_tombstone(&tx, peer_id)?;
     tx.commit()?;
-    crate::mesh::roster_written();
+    if peer_rows > 0 {
+        crate::mesh::roster_written();
+    }
     Ok(removed)
 }
 
@@ -1274,27 +1264,55 @@ mod tests {
         upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
         let joined = crate::mesh::roster_generation();
         assert!(joined > before);
-        crate::mesh::update_hostname(&c, NAS_1, "nas-1").unwrap();
-        let renamed = crate::mesh::roster_generation();
-        assert!(renamed > joined);
+        mark_peer_departed(&c, NAS_1).unwrap();
+        let departed = crate::mesh::roster_generation();
+        assert!(departed > joined);
         forget_peer(&c, NAS_1).unwrap();
         let forgotten = crate::mesh::roster_generation();
-        assert!(forgotten > renamed);
+        assert!(forgotten > departed);
         wipe_mesh_membership(&c).unwrap();
         assert!(crate::mesh::roster_generation() > forgotten);
     }
 
     #[test]
-    fn a_write_outside_the_seam_marks_the_roster_dirty() {
+    fn a_committed_write_outside_the_seam_advances_the_generation() {
         let (_d, c) = test_conn();
         upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
-        crate::mesh::take_roster_dirty();
-        c.execute(
+        let before = crate::mesh::roster_generation();
+        let tx = c.unchecked_transaction().unwrap();
+        tx.execute(
             "UPDATE mesh_peers SET peer_hostname = 'nas-1' WHERE peer_id = ?1",
             params![NAS_1],
         )
         .unwrap();
-        assert!(crate::mesh::take_roster_dirty());
+        assert_eq!(crate::mesh::roster_generation(), before);
+        tx.commit().unwrap();
+        assert!(crate::mesh::roster_generation() > before);
+    }
+
+    #[test]
+    fn a_recover_that_changes_nothing_leaves_the_generation_alone() {
+        let (_d, c) = test_conn();
+        upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
+        let before = crate::mesh::roster_generation();
+        assert!(!unmark_peer_departed(&c, NAS_1).unwrap());
+        assert_eq!(crate::mesh::roster_generation(), before);
+        mark_peer_departed(&c, NAS_1).unwrap();
+        let departed = crate::mesh::roster_generation();
+        assert!(unmark_peer_departed(&c, NAS_1).unwrap());
+        assert!(crate::mesh::roster_generation() > departed);
+    }
+
+    #[test]
+    fn a_rolled_back_write_leaves_the_generation_alone() {
+        let (_d, c) = test_conn();
+        upsert_peer(&c, NAS_1, "node-1", "192.0.2.10", 12002, None, "").unwrap();
+        let before = crate::mesh::roster_generation();
+        let tx = c.unchecked_transaction().unwrap();
+        tx.execute("DELETE FROM mesh_peers WHERE peer_id = ?1", params![NAS_1])
+            .unwrap();
+        tx.rollback().unwrap();
+        assert_eq!(crate::mesh::roster_generation(), before);
     }
 
     #[test]

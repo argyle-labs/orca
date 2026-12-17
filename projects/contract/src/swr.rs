@@ -91,6 +91,13 @@ where
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    Read,
+    Refresh,
+    Warm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OnContainerChange {
     Ignore,
     Expire,
@@ -154,11 +161,12 @@ struct Slot<T> {
     value_at: Option<Instant>,
     error: Option<String>,
     attempted_at: Option<Instant>,
-    read_at: Instant,
+    read_at: Option<Instant>,
     fetch: Option<Fetch<T>>,
     tickets_before_creation: u64,
     newest_applied_ticket: u64,
     fresh_after_ticket: u64,
+    marked_stale: bool,
     refreshes_in_flight: usize,
     filled: tokio::sync::watch::Sender<u64>,
 }
@@ -170,11 +178,12 @@ impl<T> Slot<T> {
             value_at: None,
             error: None,
             attempted_at: None,
-            read_at: Instant::now(),
+            read_at: None,
             fetch: None,
             tickets_before_creation,
             newest_applied_ticket: tickets_before_creation,
             fresh_after_ticket: tickets_before_creation,
+            marked_stale: false,
             refreshes_in_flight: 0,
             filled: tokio::sync::watch::Sender::new(0),
         }
@@ -322,17 +331,30 @@ impl<T: Send + Sync + 'static> Swr<T> {
         self.read_within(key, None, boxed(fetch)).await
     }
 
+    pub async fn read_waiting<F, Fut>(
+        &'static self,
+        key: &str,
+        budget: Duration,
+        fetch: F,
+    ) -> Cached<T>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+    {
+        self.read_within(key, Some(budget), boxed(fetch)).await
+    }
+
     async fn read_within(
         &'static self,
         key: &str,
         first_fill: Option<Duration>,
         fetch: Fetch<T>,
     ) -> Cached<T> {
-        let (mut filled, refresh) = self.claim(key, false, &fetch);
+        let (mut filled, refresh) = self.claim(key, Claim::Read, &fetch);
         if let Some(refresh) = refresh {
             refresh.start(fetch);
         }
-        if self.never_attempted(key) {
+        if self.never_attempted(key) || self.kept_too_long(key) {
             match first_fill {
                 None => {
                     filled.changed().await.ok();
@@ -352,7 +374,20 @@ impl<T: Send + Sync + 'static> Swr<T> {
         Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
     {
         let fetch = boxed(fetch);
-        let (_, refresh) = self.claim(key, true, &fetch);
+        let (_, refresh) = self.claim(key, Claim::Refresh, &fetch);
+        if let Some(refresh) = refresh {
+            refresh.start(fetch).await.ok();
+        }
+        self.peek(key).unwrap_or_else(Cached::empty)
+    }
+
+    pub async fn warm<F, Fut>(&'static self, key: &str, fetch: F) -> Cached<T>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+    {
+        let fetch = boxed(fetch);
+        let (_, refresh) = self.claim(key, Claim::Warm, &fetch);
         if let Some(refresh) = refresh {
             refresh.start(fetch).await.ok();
         }
@@ -365,7 +400,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
         Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
     {
         let fetch = boxed(fetch);
-        let (mut filled, refresh) = self.claim(key, false, &fetch);
+        let (mut filled, refresh) = self.claim(key, Claim::Read, &fetch);
         match refresh {
             Some(refresh) => {
                 refresh.start(fetch).await.ok();
@@ -399,14 +434,11 @@ impl<T: Send + Sync + 'static> Swr<T> {
     }
 
     pub fn expire(&self) {
-        let expired = Instant::now().checked_sub(self.ttl);
         let mut slots = self.lock();
         let issued = slots.last_ticket;
         for slot in slots.by_key.values_mut() {
             slot.fresh_after_ticket = issued;
-            if slot.attempted_at.is_some() {
-                slot.attempted_at = expired;
-            }
+            slot.marked_stale = true;
         }
     }
 
@@ -425,6 +457,15 @@ impl<T: Send + Sync + 'static> Swr<T> {
             .is_none_or(|slot| slot.attempted_at.is_none())
     }
 
+    fn kept_too_long(&self, key: &str) -> bool {
+        let idle_after = self.idle_after();
+        self.lock()
+            .by_key
+            .get(key)
+            .and_then(|slot| slot.value_at)
+            .is_some_and(|t| t.elapsed() >= idle_after)
+    }
+
     fn register(&'static self) {
         if !self.registered.swap(true, Ordering::AcqRel) {
             CACHES
@@ -437,7 +478,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
     fn claim(
         &'static self,
         key: &str,
-        force: bool,
+        claim: Claim,
         fetch: &Fetch<T>,
     ) -> (tokio::sync::watch::Receiver<u64>, Option<Refreshing<T>>) {
         self.register();
@@ -450,10 +491,12 @@ impl<T: Send + Sync + 'static> Swr<T> {
             .by_key
             .entry(key.to_owned())
             .or_insert_with(|| Slot::new(tickets_so_far));
-        slot.read_at = Instant::now();
+        if claim != Claim::Warm {
+            slot.read_at = Some(Instant::now());
+        }
         slot.fetch = Some(Arc::clone(fetch));
         let filled = slot.filled.subscribe();
-        let start = force || (slot.refreshes_in_flight == 0 && !self.is_fresh(slot));
+        let start = claim != Claim::Read || (slot.refreshes_in_flight == 0 && !self.is_fresh(slot));
         if !start {
             return (filled, None);
         }
@@ -479,7 +522,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
             .by_key
             .iter()
             .filter(|(_, slot)| slot.refreshes_in_flight == 0 && !self.is_fresh(slot))
-            .filter(|(_, slot)| slot.read_at.elapsed() < idle_after)
+            .filter(|(_, slot)| slot.read_at.is_some_and(|t| t.elapsed() < idle_after))
             .filter_map(|(key, slot)| slot.fetch.clone().map(|f| (key.clone(), f)))
             .collect();
         let mut due = Vec::with_capacity(stale.len());
@@ -501,7 +544,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
     }
 
     fn is_fresh(&self, slot: &Slot<T>) -> bool {
-        slot.attempted_at.is_some_and(|t| t.elapsed() < self.ttl)
+        !slot.marked_stale && slot.attempted_at.is_some_and(|t| t.elapsed() < self.ttl)
     }
 
     fn store(&self, key: &str, ticket: u64, outcome: anyhow::Result<T>) {
@@ -520,11 +563,10 @@ impl<T: Send + Sync + 'static> Swr<T> {
                     }
                     Err(e) => slot.error = Some(format!("{e:#}")),
                 }
-                slot.attempted_at = if ticket > slot.fresh_after_ticket {
-                    Some(now)
-                } else {
-                    now.checked_sub(self.ttl)
-                };
+                slot.attempted_at = Some(now);
+                if ticket > slot.fresh_after_ticket {
+                    slot.marked_stale = false;
+                }
                 slot.newest_applied_ticket = ticket;
                 slot.filled.send_modify(|g| *g += 1);
             }
@@ -582,7 +624,7 @@ impl<T: Send + Sync + 'static> Maintained for Swr<T> {
         self.lock().by_key.retain(|key, slot| {
             let in_use = self.when_idle == WhenIdle::Keep
                 || slot.refreshes_in_flight > 0
-                || slot.read_at.elapsed() < idle_after;
+                || slot.read_at.is_some_and(|t| t.elapsed() < idle_after);
             let listed = !self.keyed_by_system || in_roster.is_none_or(|f| f(system_of(key)));
             in_use && listed
         });
@@ -989,6 +1031,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_value_kept_past_its_idle_bound_is_refilled_before_it_is_served() {
+        static CACHE: LazyLock<Swr<u32>> =
+            LazyLock::new(|| Swr::new(Duration::from_secs(10)).kept_while_idle());
+        CACHE.refresh("k", || async { Ok(1) }).await;
+        tokio::time::advance(Duration::from_secs(39)).await;
+        let recent = CACHE
+            .read_waiting("k", Duration::from_secs(5), || async { Ok(2) })
+            .await;
+        assert_eq!(recent.value.as_deref(), Some(&1));
+        CACHE.until_settled(2).await;
+        tokio::time::advance(Duration::from_secs(41)).await;
+        let refilled = CACHE
+            .read_waiting("k", Duration::from_secs(5), || async { Ok(3) })
+            .await;
+        assert_eq!(refilled.value.as_deref(), Some(&3));
+        assert!(!refilled.stale);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_idle_kept_key_is_neither_evicted_nor_recomputed() {
         static CACHE: LazyLock<Swr<usize>> =
             LazyLock::new(|| Swr::new(Duration::from_secs(10)).kept_while_idle());
@@ -1003,5 +1064,30 @@ mod tests {
         let idle = CACHE.peek("k").unwrap();
         assert_eq!(idle.value.as_deref(), Some(&0));
         assert!(idle.stale);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_slot_still_counts_as_attempted() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        CACHE.refresh("k", || async { Ok(1) }).await;
+        CACHE.expire();
+        assert!(!CACHE.never_attempted("k"));
+        let got = CACHE.read("k", || async { Ok(2) }).await;
+        assert_eq!(got.value.as_deref(), Some(&1));
+        assert!(got.stale);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_warm_is_not_a_read() {
+        static CACHE: LazyLock<Swr<usize>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        CACHE
+            .warm("k", || async { Ok(CALLS.fetch_add(1, Ordering::SeqCst)) })
+            .await;
+        tokio::time::advance(Duration::from_secs(11)).await;
+        CACHE.maintain(None);
+        tokio::task::yield_now().await;
+        assert!(CACHE.peek("k").is_none());
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     }
 }

@@ -97,8 +97,6 @@ pub fn merge_bundle(conn: &Connection, bundle: BTreeMap<String, Value>) -> Resul
     }
     let mut total = 0;
 
-    // Phase 1: merge the op-log first, so the delete/upsert transitions it
-    // carries are authoritative before we touch domain tables.
     if let Some(rows) = bundle.get(crate::replication_ops::ENTITY) {
         for reg in registrations() {
             if reg.name == crate::replication_ops::ENTITY {
@@ -110,22 +108,23 @@ pub fn merge_bundle(conn: &Connection, bundle: BTreeMap<String, Value>) -> Resul
         }
     }
 
-    // Phase 2: merge every domain entity (LWW upsert). This may re-import a row
-    // a peer still holds but we have since deleted — phase 3 cleans that up.
     for reg in registrations() {
         if reg.name == crate::replication_ops::ENTITY {
             continue;
         }
         if let Some(rows) = bundle.get(reg.name) {
             match (reg.merge)(conn, rows.clone()) {
-                Ok(n) => total += n,
+                Ok(n) => {
+                    total += n;
+                    if n > 0 && reg.name == "mesh_peers" {
+                        crate::mesh::roster_written();
+                    }
+                }
                 Err(e) => tracing::warn!("[replicate] merge of '{}' failed: {e:#}", reg.name),
             }
         }
     }
 
-    // Phase 3: enforce deletions — physically remove any domain row the merged
-    // op-log marks deleted (including anything phase 2 just resurrected).
     let deleted = match crate::replication_ops::apply_pending_deletes(conn) {
         Ok(n) if n > 0 => {
             tracing::debug!("[replicate] applied {n} pending delete(s)");
@@ -138,10 +137,6 @@ pub fn merge_bundle(conn: &Connection, bundle: BTreeMap<String, Value>) -> Resul
         }
     };
 
-    // A merge that changed local rows makes our cached content-roots stale.
-    // Clear the whole cache — merges are the cold path (divergence only), so a
-    // full recompute on the next `roots()` call is cheap relative to the churn
-    // avoided on every in-sync tick.
     if total > 0 || deleted > 0 {
         invalidate_all_roots();
         for hook in inventory::iter::<MergeHook> {
