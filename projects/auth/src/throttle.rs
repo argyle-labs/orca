@@ -55,6 +55,10 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "`s` borrows the guard for the whole callback"
+)]
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut guard = STATE.lock().expect("auth_throttle mutex poisoned");
     let s = guard.get_or_insert_with(State::default);

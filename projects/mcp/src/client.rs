@@ -327,6 +327,10 @@ impl McpClient {
         self.request_timeout(method, params, 30).await
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "`request_lock` serializes the whole request/response exchange"
+    )]
     async fn request_timeout(
         &self,
         method: &str,
@@ -443,6 +447,10 @@ impl McpClient {
         }
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the write and flush must not interleave with another sender"
+    )]
     async fn notify(&self, method: &str, params: Value) -> Result<()> {
         let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params });
 
@@ -696,6 +704,10 @@ impl McpPool {
             .collect()
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "held across connect so concurrent callers never open duplicate sessions"
+    )]
     pub async fn get_or_connect(&self, server_name: &str) -> Result<Arc<McpClient>> {
         let mut clients = self.clients.lock().await;
         if let Some(c) = clients.get(server_name) {

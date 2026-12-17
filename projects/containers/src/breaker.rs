@@ -320,6 +320,10 @@ impl FileStore {
         Some(home.join("containers"))
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "`loaded` stays locked until the file is merged so loads never interleave"
+    )]
     fn ensure_loaded(
         &self,
         guard: &mut MutexGuard<'_, HashMap<RecordKey, BreakerRecord>>,
@@ -368,26 +372,31 @@ impl BreakerStore for FileStore {
         runtime: RuntimeKind,
         container_id: &str,
     ) -> Result<Option<BreakerRecord>, BreakerError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|e| BreakerError::Io(format!("inner mutex poisoned: {e}")))?;
-        self.ensure_loaded(&mut guard)?;
         let key = RecordKey {
             host: host.to_string(),
             runtime,
             container_id: container_id.to_string(),
         };
-        Ok(guard.get(&key).cloned())
-    }
-
-    fn save(&self, record: &BreakerRecord) -> Result<(), BreakerError> {
         let mut guard = self
             .inner
             .lock()
             .map_err(|e| BreakerError::Io(format!("inner mutex poisoned: {e}")))?;
         self.ensure_loaded(&mut guard)?;
-        guard.insert(RecordKey::from_record(record), record.clone());
+        Ok(guard.get(&key).cloned())
+    }
+
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the update and its flush must be atomic so the file never lags a concurrent write"
+    )]
+    fn save(&self, record: &BreakerRecord) -> Result<(), BreakerError> {
+        let key = RecordKey::from_record(record);
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|e| BreakerError::Io(format!("inner mutex poisoned: {e}")))?;
+        self.ensure_loaded(&mut guard)?;
+        guard.insert(key, record.clone());
         self.flush(&guard)
     }
 
@@ -400,6 +409,10 @@ impl BreakerStore for FileStore {
         Ok(guard.values().cloned().collect())
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the update and its flush must be atomic so the file never lags a concurrent write"
+    )]
     fn retain_active(
         &self,
         live_keys: &std::collections::HashSet<(String, RuntimeKind, String)>,
@@ -451,48 +464,50 @@ impl BreakerStore for MemoryStore {
         runtime: RuntimeKind,
         container_id: &str,
     ) -> Result<Option<BreakerRecord>, BreakerError> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|e| BreakerError::Io(format!("memory mutex poisoned: {e}")))?;
         let key = RecordKey {
             host: host.to_string(),
             runtime,
             container_id: container_id.to_string(),
         };
-        Ok(guard.get(&key).cloned())
+        Ok(self
+            .inner
+            .lock()
+            .map_err(|e| BreakerError::Io(format!("memory mutex poisoned: {e}")))?
+            .get(&key)
+            .cloned())
     }
 
     fn save(&self, record: &BreakerRecord) -> Result<(), BreakerError> {
-        let mut guard = self
-            .inner
+        let key = RecordKey::from_record(record);
+        self.inner
             .lock()
-            .map_err(|e| BreakerError::Io(format!("memory mutex poisoned: {e}")))?;
-        guard.insert(RecordKey::from_record(record), record.clone());
+            .map_err(|e| BreakerError::Io(format!("memory mutex poisoned: {e}")))?
+            .insert(key, record.clone());
         Ok(())
     }
 
     fn list(&self) -> Result<Vec<BreakerRecord>, BreakerError> {
-        let guard = self
+        Ok(self
             .inner
             .lock()
-            .map_err(|e| BreakerError::Io(format!("memory mutex poisoned: {e}")))?;
-        Ok(guard.values().cloned().collect())
+            .map_err(|e| BreakerError::Io(format!("memory mutex poisoned: {e}")))?
+            .values()
+            .cloned()
+            .collect())
     }
 
     fn retain_active(
         &self,
         live_keys: &std::collections::HashSet<(String, RuntimeKind, String)>,
     ) -> Result<(), BreakerError> {
-        let mut guard = self
-            .inner
+        self.inner
             .lock()
-            .map_err(|e| BreakerError::Io(format!("memory mutex poisoned: {e}")))?;
-        guard.retain(|key, record| {
-            let live =
-                live_keys.contains(&(key.host.clone(), key.runtime, key.container_id.clone()));
-            live || breaker_record_is_actionable(record)
-        });
+            .map_err(|e| BreakerError::Io(format!("memory mutex poisoned: {e}")))?
+            .retain(|key, record| {
+                let live =
+                    live_keys.contains(&(key.host.clone(), key.runtime, key.container_id.clone()));
+                live || breaker_record_is_actionable(record)
+            });
         Ok(())
     }
 }

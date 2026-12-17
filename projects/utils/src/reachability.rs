@@ -184,6 +184,10 @@ pub struct ProbeOutcome {
 /// transitions to `Dormant`. A `Wakeable` peer's own down transition goes
 /// straight toward Dormant without being treated as a fault (Phase 3 reads the
 /// class for health).
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "`p` borrows the guard until the outcome is computed"
+)]
 pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ProbeOutcome {
     let mut g = match table().write() {
         Ok(g) => g,

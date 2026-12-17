@@ -253,6 +253,10 @@ impl Pooled {
         f(&guard)
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the transaction borrows the writer guard until commit"
+    )]
     fn with_writer_tx<F, R>(&self, f: F) -> Result<R>
     where
         F: FnOnce(&Transaction) -> Result<R>,

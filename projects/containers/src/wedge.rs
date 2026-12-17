@@ -267,6 +267,10 @@ impl FileStore {
         Some(home.join("containers"))
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "`loaded` stays locked until the file is merged so loads never interleave"
+    )]
     fn ensure_loaded(
         &self,
         guard: &mut MutexGuard<'_, HashMap<RecordKey, WedgeRecord>>,
@@ -325,31 +329,38 @@ impl WedgeStore for FileStore {
             .cloned())
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the update and its flush must be atomic so the file never lags a concurrent write"
+    )]
     fn save(&self, record: &WedgeRecord) -> Result<(), WedgeError> {
+        let key = RecordKey::from_record(record);
         let mut guard = self
             .inner
             .lock()
             .map_err(|e| WedgeError::Io(format!("inner mutex poisoned: {e}")))?;
         self.ensure_loaded(&mut guard)?;
-        guard.insert(RecordKey::from_record(record), record.clone());
+        guard.insert(key, record.clone());
         self.flush(&guard)
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the update and its flush must be atomic so the file never lags a concurrent write"
+    )]
     fn delete(
         &self,
         host: &str,
         runtime: RuntimeKind,
         container_id: &str,
     ) -> Result<(), WedgeError> {
+        let key = RecordKey::make(host, runtime, container_id);
         let mut guard = self
             .inner
             .lock()
             .map_err(|e| WedgeError::Io(format!("inner mutex poisoned: {e}")))?;
         self.ensure_loaded(&mut guard)?;
-        if guard
-            .remove(&RecordKey::make(host, runtime, container_id))
-            .is_some()
-        {
+        if guard.remove(&key).is_some() {
             self.flush(&guard)?;
         }
         Ok(())
@@ -364,6 +375,10 @@ impl WedgeStore for FileStore {
         Ok(guard.values().cloned().collect())
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the update and its flush must be atomic so the file never lags a concurrent write"
+    )]
     fn retain_active(
         &self,
         live_keys: &std::collections::HashSet<(String, RuntimeKind, String)>,
@@ -425,11 +440,11 @@ impl WedgeStore for MemoryStore {
     }
 
     fn save(&self, record: &WedgeRecord) -> Result<(), WedgeError> {
-        let mut guard = self
-            .inner
+        let key = RecordKey::from_record(record);
+        self.inner
             .lock()
-            .map_err(|e| WedgeError::Io(format!("memory mutex poisoned: {e}")))?;
-        guard.insert(RecordKey::from_record(record), record.clone());
+            .map_err(|e| WedgeError::Io(format!("memory mutex poisoned: {e}")))?
+            .insert(key, record.clone());
         Ok(())
     }
 
@@ -439,11 +454,11 @@ impl WedgeStore for MemoryStore {
         runtime: RuntimeKind,
         container_id: &str,
     ) -> Result<(), WedgeError> {
-        let mut guard = self
-            .inner
+        let key = RecordKey::make(host, runtime, container_id);
+        self.inner
             .lock()
-            .map_err(|e| WedgeError::Io(format!("memory mutex poisoned: {e}")))?;
-        guard.remove(&RecordKey::make(host, runtime, container_id));
+            .map_err(|e| WedgeError::Io(format!("memory mutex poisoned: {e}")))?
+            .remove(&key);
         Ok(())
     }
 
@@ -459,15 +474,14 @@ impl WedgeStore for MemoryStore {
         &self,
         live_keys: &std::collections::HashSet<(String, RuntimeKind, String)>,
     ) -> Result<(), WedgeError> {
-        let mut guard = self
-            .inner
+        self.inner
             .lock()
-            .map_err(|e| WedgeError::Io(format!("memory mutex poisoned: {e}")))?;
-        guard.retain(|key, record| {
-            let live =
-                live_keys.contains(&(key.host.clone(), key.runtime, key.container_id.clone()));
-            live || wedge_record_is_actionable(record)
-        });
+            .map_err(|e| WedgeError::Io(format!("memory mutex poisoned: {e}")))?
+            .retain(|key, record| {
+                let live =
+                    live_keys.contains(&(key.host.clone(), key.runtime, key.container_id.clone()));
+                live || wedge_record_is_actionable(record)
+            });
         Ok(())
     }
 }

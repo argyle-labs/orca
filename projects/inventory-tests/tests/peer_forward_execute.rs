@@ -3,6 +3,11 @@
 //! peer, whose gate still plans by default, applies too. A dry run of a
 //! dry-run-aware verb forwards `dryRun` with its apply opt-ins cleared.
 
+#![expect(
+    clippy::significant_drop_tightening,
+    reason = "test guards and spy locks are held to the end of the test on purpose"
+)]
+
 use std::sync::{Arc, Mutex};
 
 use contract::{CallerIdentity, RemoteExec};

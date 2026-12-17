@@ -1920,9 +1920,12 @@ fn report(
 }
 
 fn cached_list(key: &str) -> Option<StorageQuotaListOutput> {
-    let guard = LIST_CACHE.lock().ok()?;
-    let (at, k, out) = guard.as_ref()?;
-    (k == key && at.elapsed() < LIST_TTL).then(|| out.clone())
+    LIST_CACHE
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|(at, k, _)| k == key && at.elapsed() < LIST_TTL)
+        .map(|(_, _, out)| out.clone())
 }
 
 fn invalidate_list_cache() {
@@ -2667,6 +2670,10 @@ static LAST_PROPOSED_PLAN: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 /// Returns a dry-run output and its planned items only when they differ from
 /// the last proposal, so a standing plan notifies grant holders once.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the compare and replace must be atomic"
+)]
 async fn janitor_pass<F, Fut>(
     cfg: QuotaConfig,
     enforce: F,

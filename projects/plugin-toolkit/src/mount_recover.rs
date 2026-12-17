@@ -555,6 +555,10 @@ impl Drop for LedgerGuard {
     }
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "held until the new handle is cached so one path never gets two handles"
+)]
 fn ledger_lock_handle(path: &Path) -> std::io::Result<&'static LedgerLock> {
     static HANDLES: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<PathBuf, &'static LedgerLock>>,
@@ -1154,6 +1158,10 @@ fn parse_pct_config_binds(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "test guards and spy locks are held to the end of the test on purpose"
+)]
 mod tests {
     use super::*;
 

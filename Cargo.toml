@@ -377,6 +377,7 @@ pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 perf = { level = "deny", priority = -1 }
+significant_drop_tightening = "deny"
 redundant_clone = "deny"
 large_futures = "deny"
 large_types_passed_by_value = "deny"

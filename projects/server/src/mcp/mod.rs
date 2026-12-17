@@ -137,6 +137,10 @@ pub fn build_local_tool_ctx(config: Arc<Config>) -> ToolCtx {
 /// - orca-local: orca itself — proxying would spawn a recursive child
 const FEDERATION_SKIP: &[&str] = &["orca-local"];
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the write and flush must not interleave with another writer"
+)]
 pub async fn serve(config: &Config) -> Result<()> {
     // Reqwest is built with `rustls-no-provider`; without this the first HTTPS
     // client construction (e.g. on tools/list federation calls) panics with

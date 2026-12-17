@@ -1,3 +1,7 @@
+#![expect(
+    clippy::significant_drop_tightening,
+    reason = "test guards and spy locks are held to the end of the test on purpose"
+)]
 // Free-form JSON assertions against real HTTP responses — `serde_json::Value`
 // is intentional here (see common/mod.rs).
 #![allow(clippy::disallowed_types)]

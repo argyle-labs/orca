@@ -719,6 +719,10 @@ impl Child {
     /// lock, concurrent `request` calls are serialized and can never receive each
     /// other's response. Returns the raw matching response line (no trailing
     /// newline).
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the write and the matching read form one exchange under the stdio lock"
+    )]
     pub async fn request(&self, line: &str, timeout: Duration) -> Result<String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut msg: serde_json::Value =
@@ -761,6 +765,10 @@ impl Child {
     /// Send a JSON-RPC notification — a message with no `id` and no response to
     /// await. Written under the stdio lock so it never interleaves with a
     /// concurrent [`request`](Child::request) or [`notify`](Child::notify).
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the write and flush must not interleave with another writer"
+    )]
     pub async fn notify(&self, line: &str) -> Result<()> {
         let mut stdio = self.stdio.lock().await;
         stdio.stdin.write_all(line.as_bytes()).await?;

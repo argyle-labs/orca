@@ -1520,6 +1520,10 @@ macro_rules! register_op {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "test guards and spy locks are held to the end of the test on purpose"
+)]
 mod tests {
     use super::*;
     use clap::Command;

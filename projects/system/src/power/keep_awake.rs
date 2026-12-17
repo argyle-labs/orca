@@ -208,6 +208,10 @@ impl LeaseTable {
 
 /// One task per member drops leases past their deadline and exits once none
 /// are held.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "clearing `sweeper` must be atomic with seeing the table empty"
+)]
 async fn sweep_lapsed_leases(leases: LeaseTable) {
     loop {
         let next = {

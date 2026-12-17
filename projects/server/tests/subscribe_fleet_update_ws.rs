@@ -6,6 +6,10 @@
 //! binds a real loopback listener and drives it with a real `tokio-tungstenite`
 //! client, proving the wire format end to end rather than in-process.
 
+#![expect(
+    clippy::significant_drop_tightening,
+    reason = "test guards and spy locks are held to the end of the test on purpose"
+)]
 mod common;
 
 use common::{

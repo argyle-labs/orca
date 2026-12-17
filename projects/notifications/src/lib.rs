@@ -567,7 +567,7 @@ pub fn registered_backend_names() -> Vec<String> {
 /// dispatched backend — never short-circuits on a single backend failure.
 /// When no backends are registered, returns an empty vec.
 pub async fn emit(event: &Event) -> Vec<EmitOutcome> {
-    let (selected, _) = {
+    let selected = {
         let g = GLOBAL.read().expect("notifications global poisoned");
         let chosen: Vec<Arc<dyn Backend>> = match &g.routing {
             None => g.backends.clone(),
@@ -579,7 +579,8 @@ pub async fn emit(event: &Event) -> Vec<EmitOutcome> {
                     .collect()
             }
         };
-        (chosen, ())
+        drop(g);
+        chosen
     };
     let mut out = Vec::with_capacity(selected.len());
     for b in selected {

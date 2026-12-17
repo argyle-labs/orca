@@ -530,6 +530,10 @@ struct BuildGuard {
 }
 
 impl Drop for BuildGuard {
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "held across the publish so waiters never see the slot cleared before the result"
+    )]
     fn drop(&mut self) {
         let pool = &self.pool;
         let mut building = pool
@@ -562,6 +566,10 @@ impl Inner {
         now
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "`pinned` reborrows the guard through the LRU update"
+    )]
     fn pool(&self, tls: Tls, scope: &str) -> Arc<Pool> {
         match tls {
             Tls::Verify => Arc::clone(&self.secure),
@@ -1387,6 +1395,10 @@ pub(crate) fn gated_client(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "test guards and spy locks are held to the end of the test on purpose"
+)]
 mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path, query_param};
