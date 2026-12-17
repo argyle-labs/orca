@@ -451,7 +451,7 @@ async fn secret_detail(
 /// The `secrets.upsert` write path. Validates the backend + required fields,
 /// then upserts the metadata row and (for `inline`) the encrypted value.
 /// Idempotent create-or-replace (HTTP PUT semantics).
-async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<SecretMutationReport> {
+pub(crate) async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<SecretMutationReport> {
     // Field-based, backend-agnostic validation: `inline` stores a value locally;
     // every other backend is resolved by a registered `secrets_backend` plugin
     // from its `ref_path`, so we don't gate on a known-backends list here.
