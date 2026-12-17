@@ -23,7 +23,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
-    description = "Observed sync health of one replication relationship, measured host-local and on-demand (never a poll-cache). The failover-safety gate consults `healthy`; `last_sync_ms` / `detail` are for surfacing (\"willow↔maple 100%, synced 2m ago\")."
+    description = "Observed sync health of one replication relationship, measured host-local and on-demand (never a poll-cache). The failover-safety gate consults `healthy`; `last_sync_ms` / `detail` are for surfacing (\"nas-11↔nas-12 100%, synced 2m ago\")."
 )]
 pub struct ReplicationStatus {
     #[schemars(description = "Backend that produced this reading (`syncthing`).")]

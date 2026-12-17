@@ -7,7 +7,6 @@
 //!    straight into the host's filesystem. When that host path lives on the
 //!    hypervisor's own root volume, one long transcode does not fill a
 //!    container, it fills the hypervisor and takes down *every guest on the
-//!    node*. frigg CT113 has exactly this shape: `/srv/jellyfin-transcode` ->
 //!    `/transcode`, no cap, backed by `pve-root`. It measures 0 bytes at rest,
 //!    which is precisely why nothing has ever flagged it.
 //! 2. **Unused provisioned mount.** A mount that is declared, mounted, and
@@ -166,9 +165,8 @@ mod tests {
         }
     }
 
-    /// The live frigg defect, in its exact shape. 0 bytes at rest, on pve-root.
     #[test]
-    fn the_frigg_jellyfin_transcode_shape_is_the_top_risk() {
+    fn the_node_13_jellyfin_transcode_shape_is_the_top_risk() {
         let m = MountSpec {
             on_host_root_fs: true,
             ..bind("113:mp2", "/srv/jellyfin-transcode", "/transcode")
@@ -222,7 +220,7 @@ mod tests {
         for kind in [MountKind::Volume, MountKind::Network] {
             let m = MountSpec {
                 kind,
-                ..bind("x:mp0", "//willow/data", "/mnt/data")
+                ..bind("x:mp0", "//nas-11/data", "/mnt/data")
             };
             assert_eq!(classify(&m), None, "{kind:?} must not be flagged");
         }
@@ -233,7 +231,7 @@ mod tests {
         let m = MountSpec {
             kind: MountKind::Network,
             consumed: Some(false),
-            ..bind("109:mp0", "//willow/old-backups", "/mnt/backups")
+            ..bind("109:mp0", "//nas-11/old-backups", "/mnt/backups")
         };
         let f = classify(&m).expect("reported");
         assert_eq!(f.risk, Risk::UnusedProvisioned);
@@ -250,7 +248,7 @@ mod tests {
         let m = MountSpec {
             kind: MountKind::Network,
             consumed: None,
-            ..bind("109:mp0", "//willow/data", "/mnt/backups")
+            ..bind("109:mp0", "//nas-11/data", "/mnt/backups")
         };
         assert_eq!(classify(&m), None, "None must not become a finding");
     }
@@ -260,7 +258,7 @@ mod tests {
         let m = MountSpec {
             kind: MountKind::Network,
             consumed: Some(true),
-            ..bind("109:mp0", "//willow/data", "/mnt/backups")
+            ..bind("109:mp0", "//nas-11/data", "/mnt/backups")
         };
         assert_eq!(classify(&m), None);
     }
@@ -284,7 +282,7 @@ mod tests {
             MountSpec {
                 kind: MountKind::Network,
                 consumed: Some(false),
-                ..bind("a", "//willow/x", "/x")
+                ..bind("a", "//nas-11/x", "/x")
             },
             bind("b", "/srv/scratch", "/scratch"),
             MountSpec {
@@ -305,7 +303,7 @@ mod tests {
             MountSpec {
                 kind: MountKind::Network,
                 consumed: Some(true),
-                ..bind("a", "//willow/data", "/mnt/data")
+                ..bind("a", "//nas-11/data", "/mnt/data")
             },
             MountSpec {
                 read_only: true,

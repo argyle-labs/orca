@@ -431,7 +431,6 @@ mod tests {
 
     // #583: the tests above raise a REAL notification — `notify_pass` writes to
     // whatever store the process resolves. One of them put fixture data
-    // ("sonarr on charlie") into the live store on mint, where it sat active and
     // actionable for two weeks as the only notification on the fleet.
     //
     // The fix is that a test binary cannot resolve live state at all, so assert

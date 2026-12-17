@@ -868,21 +868,21 @@ pub fn unmark_peer_departed(conn: &Connection, peer_id: &str) -> Result<bool> {
 pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
     let tx = conn.unchecked_transaction()?;
     let peer_rows = tx.execute("DELETE FROM mesh_peers WHERE peer_id = ?", params![peer_id])?;
-    let mut removed = peer_rows as u32;
-    removed += tx.execute(
-        "DELETE FROM mesh_discovery WHERE peer_id = ?",
-        params![peer_id],
-    )? as u32;
-    removed += tx.execute(
-        "DELETE FROM mesh_pending_offers WHERE inviter_peer_id = ?",
-        params![peer_id],
-    )? as u32;
+    let removed = peer_rows
+        + tx.execute(
+            "DELETE FROM mesh_discovery WHERE peer_id = ?",
+            params![peer_id],
+        )?
+        + tx.execute(
+            "DELETE FROM mesh_pending_offers WHERE inviter_peer_id = ?",
+            params![peer_id],
+        )?;
     write_forget_tombstone(&tx, peer_id)?;
     tx.commit()?;
     if peer_rows > 0 {
         crate::mesh::roster_written();
     }
-    Ok(removed)
+    Ok(u32::try_from(removed).unwrap_or(u32::MAX))
 }
 
 /// Replicated entity/key-column under which a forgotten `peer_id` is tombstoned
@@ -1409,7 +1409,7 @@ mod tests {
             "fp1",
             Some("host-g"),
             "host-g",
-            "10.0.0.6",
+            "192.0.2.6",
             12002,
             "mesh:abc",
             true,
@@ -1417,7 +1417,7 @@ mod tests {
         .unwrap();
         let rows = list_discovery(&c).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].addr, "10.0.0.6");
+        assert_eq!(rows[0].addr, "192.0.2.6");
         assert_eq!(rows[0].state, "mesh:abc");
         assert!(rows[0].can_invite);
     }
@@ -1440,7 +1440,7 @@ mod tests {
             &c,
             node_2,
             "node-2",
-            "10.0.0.6",
+            "192.0.2.6",
             12002,
             Some("fp-node-2"),
             "ca",
@@ -1450,14 +1450,14 @@ mod tests {
             &c,
             nas_2,
             "nas-2",
-            "10.0.0.6",
+            "192.0.2.6",
             12002,
             Some("fp-nas-2"),
             "ca",
         )
         .unwrap();
         assert_eq!(
-            converge_peer_identity(&c, nas_2, "10.0.0.6").unwrap(),
+            converge_peer_identity(&c, nas_2, "192.0.2.6").unwrap(),
             0,
             "distinct keys at the same address must never fuse"
         );
@@ -1473,14 +1473,14 @@ mod tests {
             &c,
             dup,
             "node-2",
-            "10.0.0.6",
+            "192.0.2.6",
             12002,
             Some("fp-node-2"),
             "ca",
         )
         .unwrap();
         assert!(
-            converge_peer_identity(&c, dup, "10.0.0.6").unwrap() >= 1,
+            converge_peer_identity(&c, dup, "192.0.2.6").unwrap() >= 1,
             "same address + same key folds"
         );
     }
@@ -1488,7 +1488,6 @@ mod tests {
     #[test]
     fn dedup_same_identity_collapses_only_same_addr_and_fp() {
         let (_d, c) = test_conn();
-        // freyr: two rows, SAME addr + SAME fp → collapse (keep the freshest).
         upsert_peer(&c, NODE_1, "node-1", "192.0.2.15", 12002, Some("fpF"), "ca").unwrap();
         upsert_peer(
             &c,
@@ -1501,7 +1500,6 @@ mod tests {
         )
         .unwrap();
         bump_last_seen(&c, NODE_1_DUP);
-        // maple: two rows, SAME addr but DIFFERENT fp (re-keyed) → left for the
         // handshake path.
         upsert_peer(&c, NAS_1, "nas-1", "192.0.2.11", 12002, Some("fpA"), "ca").unwrap();
         upsert_peer(

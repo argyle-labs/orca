@@ -1504,7 +1504,7 @@ mod tests {
                 .unwrap()
                 .contains("unknown account op: explode")
         );
-        let err = dispatch_op(&owner(), LIST_OP, serde_json::json!({"unit_id": "loki"}))
+        let err = dispatch_op(&owner(), LIST_OP, serde_json::json!({"unit_id": "node-16"}))
             .await
             .unwrap_err();
         assert!(err.as_str().unwrap().starts_with("decode list args:"));

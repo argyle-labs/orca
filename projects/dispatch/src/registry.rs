@@ -1582,16 +1582,16 @@ mod tests {
         let mut ctx = make_ctx();
         let spy: Arc<dyn RemoteExec> = Arc::new(SpyExec);
         ctx.register_service(spy);
-        ctx.set_peer(Some("thor".into()));
+        ctx.set_peer(Some("node-14".into()));
 
         let out = dispatch(
             "proxmox.cluster_list",
-            serde_json::json!({"peer": "thor"}),
+            serde_json::json!({"peer": "node-14"}),
             &ctx,
         )
         .await
         .unwrap();
-        assert_eq!(out["peer"], "thor");
+        assert_eq!(out["peer"], "node-14");
         assert_eq!(out["tool"], "proxmox.cluster_list");
         // Ambient peer key stripped so the recipient runs it locally (no bounce).
         assert!(
@@ -1742,7 +1742,7 @@ mod tests {
         let spy = Arc::new(CountingExec(AtomicUsize::new(0)));
         let svc: Arc<dyn RemoteExec> = spy.clone();
         ctx.register_service(svc);
-        ctx.set_peer(Some("thor".into()));
+        ctx.set_peer(Some("node-14".into()));
 
         // A plugin tool loaded here is refused even with a peer named: this
         // host knows it does not honour `dryRun`.
@@ -3296,7 +3296,7 @@ mod tests {
                 .method("POST")
                 .uri("/proxmox.cluster_list")
                 .header("content-type", "application/json")
-                .header(PEER_HEADER, "thor")
+                .header(PEER_HEADER, "node-14")
                 .body(Body::from("{}"))
                 .unwrap();
             if unbound {

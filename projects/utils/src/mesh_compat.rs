@@ -19,7 +19,6 @@
 //! A clean break was tried and it is what broke the fleet. #651 flipped the
 //! dialer to the new SNI while leaving listeners answering both. That is not
 //! compatibility — it is a one-directional bridge: an old host could reach a
-//! new one, a new host could never reach an old one. Measured against thor on
 //! 2026-09-27 with `openssl s_client`: the legacy name completed the
 //! handshake, the current name returned `tlsv1 alert access denied`. The fleet
 //! split in half and the roll that was supposed to converge it had to travel
@@ -34,8 +33,6 @@
 //!
 //! Delete this module, its call sites, and the legacy SANs in
 //! [`crate::pki::mesh_server_sans`] once every system in the mesh runs
-//! `0.2.1-rc.7` or newer. As of 2026-09-27 that is 8 of 10 hosts; bragi and
-//! hemlock are powered-off gaming boxes still on rc.6, and they are the reason
 //! this exists. Verify with `orca system health` before deleting — a host that
 //! is merely unreachable is not a host that has been upgraded.
 
@@ -159,7 +156,6 @@ mod tests {
     fn only_a_name_refusal_earns_a_second_dial() {
         assert!(is_sni_refusal("received fatal alert: AccessDenied"));
         assert!(is_sni_refusal("tlsv1 alert access denied"));
-        // The measured fleet-wide failure, verbatim from mint on 2026-09-27:
         // every host upgraded, every server cert still pre-rename.
         assert!(is_sni_refusal(
             "TLS handshake (is the peer's mesh CA the same as ours?): invalid peer \

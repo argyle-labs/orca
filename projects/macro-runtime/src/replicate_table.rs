@@ -898,19 +898,17 @@ mod tests {
     #[test]
     fn natural_merge_replaces_row_with_different_id_no_unique_violation() {
         let c = setup_natural();
-        // Local row: (baldur, data) with this host's own minted id.
-        insert_m(&c, "id-local", "baldur", "data", 100);
+        insert_m(&c, "id-local", "node-11", "data", 100);
         // Peer sent the SAME (host, name) with a DIFFERENT id and a newer clock.
         let bundle = ::serde_json::json!([
-            {"id":"id-peer","host":"baldur","name":"data","updated_at":200},
+            {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
         let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
             .unwrap();
         assert_eq!(n, 1, "newer peer row applied");
-        // Exactly one row for (baldur, data), and its id converged to the peer's.
         let (id, cnt): (String, i64) = c
             .query_row(
-                "SELECT id, (SELECT COUNT(*) FROM m WHERE host='baldur' AND name='data') FROM m WHERE host='baldur' AND name='data'",
+                "SELECT id, (SELECT COUNT(*) FROM m WHERE host='node-11' AND name='data') FROM m WHERE host='node-11' AND name='data'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -922,17 +920,17 @@ mod tests {
     #[test]
     fn natural_merge_lww_protects_fresher_local_row() {
         let c = setup_natural();
-        insert_m(&c, "id-local", "baldur", "data", 300);
+        insert_m(&c, "id-local", "node-11", "data", 300);
         // Older incoming (different id) must be skipped — local is fresher.
         let bundle = ::serde_json::json!([
-            {"id":"id-peer","host":"baldur","name":"data","updated_at":200},
+            {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
         let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
             .unwrap();
         assert_eq!(n, 0, "stale incoming skipped");
         let id: String = c
             .query_row(
-                "SELECT id FROM m WHERE host='baldur' AND name='data'",
+                "SELECT id FROM m WHERE host='node-11' AND name='data'",
                 [],
                 |r| r.get(0),
             )
@@ -943,16 +941,16 @@ mod tests {
     #[test]
     fn natural_merge_is_idempotent_on_equal_lww() {
         let c = setup_natural();
-        insert_m(&c, "id-local", "baldur", "data", 200);
+        insert_m(&c, "id-local", "node-11", "data", 200);
         let bundle = ::serde_json::json!([
-            {"id":"id-peer","host":"baldur","name":"data","updated_at":200},
+            {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
         let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
             .unwrap();
         assert_eq!(n, 0, "equal lww is not newer — skipped");
         let id: String = c
             .query_row(
-                "SELECT id FROM m WHERE host='baldur' AND name='data'",
+                "SELECT id FROM m WHERE host='node-11' AND name='data'",
                 [],
                 |r| r.get(0),
             )
@@ -976,7 +974,7 @@ mod tests {
         .unwrap();
         c.execute(
             "INSERT INTO m (id, host, name, remount_policy, routes, enabled, health, active_route, updated_at) \
-             VALUES ('id-local','baldur','data','{\"old\":1}','[]',1,'ok','10.0.0.1:/e',100)",
+             VALUES ('id-local','node-11','data','{\"old\":1}','[]',1,'ok','10.0.0.1:/e',100)",
             [],
         )
         .unwrap();
@@ -996,7 +994,7 @@ mod tests {
         // The peer's export never carries health/active_route (exporter omits them),
         // and it advances config with a newer clock.
         let bundle = ::serde_json::json!([
-            {"id":"id-peer","host":"baldur","name":"data","remount_policy":"{\"new\":2}",
+            {"id":"id-peer","host":"node-11","name":"data","remount_policy":"{\"new\":2}",
              "routes":"[{\"kind\":\"lan_v4\"}]","enabled":0,"updated_at":200},
         ]);
         let n = merge_table_natural(
@@ -1016,7 +1014,7 @@ mod tests {
         let (rp, routes, enabled, health, active): (String, String, i64, String, Option<String>) =
             c.query_row(
                 "SELECT remount_policy, routes, enabled, health, active_route FROM m \
-                 WHERE host='baldur' AND name='data'",
+                 WHERE host='node-11' AND name='data'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -1085,10 +1083,10 @@ mod tests {
     #[test]
     fn natural_merge_rejects_future_lww() {
         let c = setup_natural();
-        insert_m(&c, "id-local", "baldur", "data", 100);
+        insert_m(&c, "id-local", "node-11", "data", 100);
         let future = ::utils::time::now_millis_since_epoch() + MAX_LWW_SKEW_MILLIS + 60_000;
         let bundle = ::serde_json::json!([
-            {"id":"id-peer","host":"baldur","name":"data","updated_at":future},
+            {"id":"id-peer","host":"node-11","name":"data","updated_at":future},
         ]);
         let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
             .unwrap();
@@ -1198,10 +1196,10 @@ mod tests {
     #[test]
     fn natural_merge_skips_pk_and_key_matching_different_rows() {
         let c = setup_natural();
-        insert_m(&c, "id-1", "baldur", "data", 100);
-        insert_m(&c, "id-2", "baldur", "other", 100);
+        insert_m(&c, "id-1", "node-11", "data", 100);
+        insert_m(&c, "id-2", "node-11", "other", 100);
         let bundle = ::serde_json::json!([
-            {"id":"id-2","host":"baldur","name":"data","updated_at":200},
+            {"id":"id-2","host":"node-11","name":"data","updated_at":200},
         ]);
         let n = merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], MCOLS, bundle)
             .unwrap();
@@ -1217,13 +1215,13 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE m (id TEXT PRIMARY KEY, host TEXT, name TEXT, target TEXT, note TEXT, updated_at INTEGER, UNIQUE(host, name));
-             INSERT INTO m VALUES ('id-1','baldur','data','/mnt/data','a',100);",
+             INSERT INTO m VALUES ('id-1','node-11','data','/mnt/data','a',100);",
         )
         .unwrap();
         const C: &[&str] = &["id", "host", "name", "target", "note", "updated_at"];
         let bundle = ::serde_json::json!([
-            {"id":"id-1","host":"baldur","name":"data","target":"/etc","note":"b","updated_at":200},
-            {"id":"id-9","host":"baldur","name":"new","target":"/","note":"b","updated_at":200},
+            {"id":"id-1","host":"node-11","name":"data","target":"/etc","note":"b","updated_at":200},
+            {"id":"id-9","host":"node-11","name":"new","target":"/","note":"b","updated_at":200},
         ]);
         let n = merge_table_natural(&c, "m", C, "id", NK, "updated_at", &[], &["note"], bundle)
             .unwrap();
@@ -1277,9 +1275,9 @@ mod tests {
     #[test]
     fn natural_merge_protects_id_by_default() {
         let c = setup_natural();
-        insert_m(&c, "id-local", "baldur", "data", 100);
+        insert_m(&c, "id-local", "node-11", "data", 100);
         let bundle = ::serde_json::json!([
-            {"id":"id-peer","host":"baldur","name":"data","updated_at":200},
+            {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
         let n =
             merge_table_natural(&c, "m", MCOLS, "id", NK, "updated_at", &[], &[], bundle).unwrap();

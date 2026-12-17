@@ -157,9 +157,9 @@ mod tests {
                 path: "v1".into()
             }
         );
-        assert!(MemberEndpoint::parse("http://willow.lan:11434").is_none());
+        assert!(MemberEndpoint::parse("http://nas-11.lan:11434").is_none());
         assert!(
-            MemberEndpoint::parse("member://bragi:11434")
+            MemberEndpoint::parse("member://node-15:11434")
                 .unwrap()
                 .is_err()
         );

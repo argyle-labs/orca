@@ -1728,7 +1728,6 @@ mod tests {
 
     #[test]
     fn an_atomic_host_is_never_treated_as_a_package_host() {
-        // Bazzite (bragi) carries rpm tooling alongside rpm-ostree. Picking a
         // package manager there would try to mutate an immutable image.
         let bazzite = OsPackageManager::detect(host_with(&["rpm-ostree", "rpm", "brew"]));
         assert_eq!(bazzite, Some(OsPackageManager::RpmOstree));
@@ -1740,7 +1739,6 @@ mod tests {
 
     #[test]
     fn a_rolling_release_upgrade_is_never_partial() {
-        // CachyOS (hemlock). `pacman -Sy <pkg>` without a full -Syu produces a
         // broken system, so no targeted path may exist at all.
         let cachyos = OsPackageManager::detect(host_with(&["pacman"]));
         assert_eq!(cachyos, Some(OsPackageManager::Pacman));
@@ -2395,11 +2393,11 @@ mod tests {
     #[test]
     fn update_args_parses_identity_and_addressing() {
         let args: SystemUpdateArgs = serde_json::from_str(
-            r#"{"hostname":"maple","fqdn":"maple.lan","lanV4":"10.0.0.5","lanV6":"fe80::1","tailscaleV4":"100.64.0.1","tailscaleV6":"fd00::1"}"#,
+            r#"{"hostname":"nas-12","fqdn":"nas-12.lan","lanV4":"10.0.0.5","lanV6":"fe80::1","tailscaleV4":"100.64.0.1","tailscaleV6":"fd00::1"}"#,
         )
         .unwrap();
-        assert_eq!(args.hostname.as_deref(), Some("maple"));
-        assert_eq!(args.fqdn.as_deref(), Some("maple.lan"));
+        assert_eq!(args.hostname.as_deref(), Some("nas-12"));
+        assert_eq!(args.fqdn.as_deref(), Some("nas-12.lan"));
         assert_eq!(args.lan_v4.as_deref(), Some("10.0.0.5"));
         assert_eq!(args.lan_v6.as_deref(), Some("fe80::1"));
         assert_eq!(args.tailscale_v4.as_deref(), Some("100.64.0.1"));
@@ -3104,7 +3102,7 @@ mod tests {
         for (args, want) in [
             (
                 SystemUpdateArgs {
-                    hostname: Some("thor".into()),
+                    hostname: Some("node-14".into()),
                     ..Default::default()
                 },
                 Some("hostname"),
@@ -3132,7 +3130,7 @@ mod tests {
             ),
             (
                 SystemUpdateArgs {
-                    fqdn: Some("thor.lan".into()),
+                    fqdn: Some("node-14.lan".into()),
                     ..Default::default()
                 },
                 Some("fqdn"),

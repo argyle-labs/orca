@@ -246,7 +246,6 @@ pub struct LogInit<'a> {
     /// Rotate the tee once it passes this many bytes. `None` = the default
     /// [`DEFAULT_TEE_MAX_BYTES`].
     ///
-    /// Unrotated, this file grew to 36 MB on mint and its launchd-captured
     /// twin to 123 MB, neither ever pruned (#563). A daemon that fills a disk
     /// with its own logs is an outage it caused itself.
     pub tee_max_bytes: Option<u64>,
@@ -319,7 +318,6 @@ fn rotate(path: &std::path::Path, keep: u8) -> io::Result<std::fs::File> {
 ///
 /// No, when the process is supervised: the supervisor captures stderr to a
 /// file, so every line would be stored twice — 123 MB + 36 MB of identical
-/// content on mint (#563), and orca cannot rotate the supervisor's copy
 /// because the supervisor holds that fd.
 ///
 /// Yes, when stderr is a terminal: someone is running `orca daemon` in a shell

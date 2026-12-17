@@ -4556,12 +4556,12 @@ mod tests {
             peers: vec![
                 contract::PeerRef {
                     id: String::new(),
-                    name: "thor".into(),
+                    name: "node-14".into(),
                     is_local: true,
                 },
                 contract::PeerRef {
-                    id: "mid-freyr".into(),
-                    name: "freyr".into(),
+                    id: "mid-node-12".into(),
+                    name: "node-12".into(),
                     is_local: false,
                 },
             ],
@@ -4572,7 +4572,7 @@ mod tests {
             ContainerUpdateArgs {
                 action: Some(ContainerUpdateAction::Unwedge),
                 runtime: Some("docker".into()),
-                host: Some("freyr".into()),
+                host: Some("node-12".into()),
                 container_id: Some("id1".into()),
             },
             &ctx,
@@ -4583,7 +4583,7 @@ mod tests {
 
         assert_eq!(
             *calls.lock().expect("mutex"),
-            vec!["mid-freyr:container.update".to_string()],
+            vec!["mid-node-12:container.update".to_owned()],
             "unwedge must be dispatched to the owning system"
         );
         // A failed mutation must never read as "nothing happened" — a lost

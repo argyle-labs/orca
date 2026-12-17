@@ -106,7 +106,6 @@ fn split_origin(url: &str) -> Option<(&str, &str)> {
 /// Point a release asset's absolute `browser_download_url` at the **reachable**
 /// release source, mirroring `plugin_fetch::localize_asset_url` (#422). Gitea
 /// stamps the URL from its configured `ROOT_URL` (the public vanity), so a host
-/// that FRONTS that ingress can't hairpin to its own FQDN to fetch (loki, #452).
 /// Rewriting the origin to the active `release_source` host keeps the download
 /// on a host this daemon can actually reach. No-op for GitHub (its browser host
 /// deliberately differs from the api host) and when origins already match.
@@ -649,7 +648,6 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
         // and canonicalize keeps those two mount views distinct — so the old
         // path comparison missed the self-copy and `std::fs::copy` opened the
         // running binary with O_TRUNC → ETXTBSY (or, pre-rename, a 0-byte
-        // brick; hit alpha + echo twice, 2026-06-02/03; willow 2026-08-19).
         if same_file(&current, &persist_bin) {
             println!("[orca] running from appdata already — skipping persist mirror");
         } else {
@@ -837,7 +835,6 @@ fn restart_command(my_pid: u32) -> (&'static str, String) {
         // reaps sibling `orca` processes in the same GUI login session,
         // including the Claude-spawned `orca mcp-serve` stdio bridge. That is
         // why the orca-local MCP connection dropped on EVERY self-update on
-        // mint: the bridge got killed out from under Claude Code, which then
         // saw its stdio server die and marked it disconnected until a manual
         // reconnect. Verified empirically: `kickstart -k` kills a standalone
         // mcp-serve; `launchctl kill TERM <service>` does not.

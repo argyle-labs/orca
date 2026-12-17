@@ -40,7 +40,6 @@ use crate::service_endpoint::Endpoint;
     skip = "list, detail, delete"
 )]
 pub struct ServiceInstanceRow {
-    /// `<backend>/<instance>` — e.g. `syncthing/willow`.
     pub name: String,
     /// Deploy-target host the instance runs on. Empty when already-running.
     pub host: String,

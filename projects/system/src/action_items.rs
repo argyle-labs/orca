@@ -654,7 +654,7 @@ mod tests {
                 }),
                 retry: Some(FollowUpCall {
                     tool: retry_tool.into(),
-                    args: json!({ "endpoint": "thor", "node": "thor", "execute": true, "body": { "vmid": 9 } }).into(),
+                    args: json!({ "endpoint": "node-14", "node": "node-14", "execute": true, "body": { "vmid": 9 } }).into(),
                 }),
             })
     }
@@ -703,7 +703,7 @@ mod tests {
             });
         assert!(!admissible(CREATE, &saving));
         saving.completion.as_mut().unwrap().inputs[0].save_to = Some(SaveTarget::Setting {
-            key: "proxmox.thor.note".into(),
+            key: "proxmox.node-14.note".into(),
         });
         assert!(admissible(CREATE, &saving));
         assert!(!admissible(
@@ -717,7 +717,7 @@ mod tests {
         let values = map(&[("body.password", "pw")]);
         let args = retry_args(&steps(), &values).unwrap();
         assert_eq!(args["body"]["password"], "pw");
-        assert_eq!(args["node"], "thor");
+        assert_eq!(args["node"], "node-14");
         for arg in ["node", "endpoint", "body.vmid", "execute", "body.node"] {
             let s = steps_with(vec![input("v", false, Some(arg))], CREATE, None);
             let e = retry_args(&s, &map(&[("v", "x")])).unwrap_err();

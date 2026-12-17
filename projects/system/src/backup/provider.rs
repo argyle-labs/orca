@@ -55,7 +55,6 @@ pub trait BackupProvider: Send + Sync {
     /// The labeled layout segments this instance's backups are filed under,
     /// beneath a target's root — the `<category>/<class>/<name>` taxonomy that
     /// makes backups self-organizing and navigable on any backing (a host on
-    /// Proxmox → `["hosts","proxmox","thor"]`; a docker service →
     /// `["containers","docker","sonarr"]`). The store treats the result as an
     /// opaque relative path; the manifest still carries the true `kind`/`instance`
     /// identity, so listing/selection are unaffected by the layout.

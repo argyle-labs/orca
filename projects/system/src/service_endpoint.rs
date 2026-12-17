@@ -828,7 +828,7 @@ mod tests {
     #[test]
     fn an_endpoint_round_trips_by_instance_name_or_id() {
         with_db(|conn| {
-            endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
+            endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
             let inst = resolve_instance("ollama/main").unwrap();
             assert!(utils::id::is_uuidv7(&inst.id));
             assert_eq!(resolve_instance(&inst.id).unwrap(), inst);
@@ -1116,15 +1116,23 @@ mod tests {
     #[test]
     fn llm_providers_are_llm_tagged_or_openai_compatible_on_live_instances() {
         with_db(|conn| {
-            let freyr = utils::id::new();
-            db::mesh::peerdb::upsert_peer(conn, &freyr, "freyr", "freyr.example", 8099, None, "")
-                .unwrap();
-            endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
-            endpoint_db::insert(&instance("vllm/off", "baldur", false)).unwrap();
+            let node_12 = utils::id::new();
+            db::mesh::peerdb::upsert_peer(
+                conn,
+                &node_12,
+                "node-12",
+                "node-12.example",
+                8099,
+                None,
+                "",
+            )
+            .unwrap();
+            endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
+            endpoint_db::insert(&instance("vllm/off", "node-11", false)).unwrap();
             endpoint_db::insert(&instance("unknown/main", "no-such-host", true)).unwrap();
             assert_eq!(
-                crate::system_id::resolve(conn, &freyr),
-                Some(freyr.parse().unwrap())
+                crate::system_id::resolve(conn, &node_12),
+                Some(node_12.parse().unwrap())
             );
             assert_eq!(crate::system_id::resolve(conn, &utils::id::new()), None);
             endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
@@ -1192,7 +1200,7 @@ mod tests {
                     LlmProvider {
                         provider_id: tagged.id,
                         instance_id: ollama.id,
-                        system_id: Some(freyr.parse().unwrap()),
+                        system_id: Some(node_12.parse().unwrap()),
                         base_url: "http://127.0.0.1:11434".into(),
                         protocol: "ollama".into(),
                     },
@@ -1239,7 +1247,7 @@ mod tests {
     #[test]
     fn a_corrupt_instance_row_does_not_hide_its_siblings() {
         with_db(|conn| {
-            endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
+            endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
             endpoint_db::insert(&instance("vllm/broken", "", true)).unwrap();
             endpoint_db::insert(&instance("lmstudio/old", "", true)).unwrap();
             conn.execute(
@@ -1334,7 +1342,7 @@ mod tests {
         db::with_thread_db_path(&dir.path().join("t.db"), || {
             let conn = db::open_default().unwrap();
             stamp_local_system(&conn);
-            endpoint_db::insert(&instance("ollama/main", "freyr", true)).unwrap();
+            endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
             endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
             let ep = create(
                 &conn,

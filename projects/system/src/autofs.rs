@@ -1100,7 +1100,6 @@ pub async fn probe_stale(targets: &[String], health_timeout: Duration) -> Vec<St
     // with NOTHING mounted through it (no autofs trigger, no real fs). `stat`
     // succeeds on the empty dir, so `probe_health` returns `MountHealth::Ok` and the
     // mount looks healthy — but autofs never loaded the direct-map entry (the
-    // freyr / frigg "map written but not reloaded" case). The only reliable
     // signal is the mount table itself. See [[project-orca-nfs-automaster-defect]].
     let table = mount_table().unwrap_or_default();
     let mut stale = Vec::new();
@@ -1295,13 +1294,11 @@ pub async fn force_reload() -> Vec<String> {
 /// autofs restart is global, so restarting it while a share's server is genuinely
 /// down would churn and briefly disrupt every *other* healthy mount. Callers pass
 /// `true` only when the elected source is reachable (server up, autofs just isn't
-/// serving it — the freyr case) and `false` when the source is down (nothing a
 /// reload can fix; just release the wedged handle).
 ///
 /// 1. **`Missing`** + `allow_reload` (autofs isn't serving this direct map at all):
 ///    a `umount`/`stat` can't help — there's no trigger to fire. Force an autofs
 ///    **reload** so it parses `/etc/auto.orca`, then retrigger. This is the
-///    freyr/thor/loki/baldur case after an NFS-server reboot: the map + master
 ///    include were correct, but autofs had never (re)loaded them, and the
 ///    idempotent file-diff apply refused to restart.
 /// 2. **`Stale`/`Timeout`** (mounted but unresponsive): force-release the wedged
@@ -1321,7 +1318,6 @@ pub async fn force_and_retrigger(
     // the path probes `Missing` OR when the mount table has no entry at all for the
     // target (bare-dir false positive: the direct-map trigger never loaded, so
     // `stat` succeeds and `probe` reports `Ok` even though nothing is mounted — the
-    // frigg `/mnt/data` case). Gated on source reachability so a down server never
     // churns the global autofs restart. Success requires a REAL mount to appear
     // (mount-table entry), not merely a clean `stat` on the same bare dir.
     let missing_or_no_entry = matches!(probe(target, health_timeout).await, MountHealth::Missing)
@@ -1544,7 +1540,6 @@ mod tests {
 
     #[test]
     fn target_absent_when_no_mount_table_entry() {
-        // The frigg /mnt/data regression: the mountpoint is a bare dir (stat OK,
         // probe_health => Ok) but nothing is mounted there — no autofs trigger and
         // no nfs. It must be classified absent so self-heal reloads the map.
         let table = vec![

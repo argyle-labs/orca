@@ -55,12 +55,12 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
         drop(conn);
 
         // (a) shared-mode insert lands with provider tag + minted id.
-        testprov::endpoint_db::insert(&mk("frigg", "https://10.0.0.7:8006", "root@pam!orca", true))
+        testprov::endpoint_db::insert(&mk("dunmo", "https://10.0.0.7:8006", "root@pam!orca", true))
             .expect("insert");
 
         // A DIFFERENT provider with the SAME name coexists as a distinct row.
         otherprov::endpoint_db::insert(&otherprov::EndpointRow {
-            name: "frigg".to_owned(),
+            name: "dunmo".to_owned(),
             base_url: "https://elsewhere".to_owned(),
             routes: Default::default(),
             enabled: true,
@@ -70,7 +70,7 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
         // (b) list is provider-scoped: each provider sees only its own row.
         let ours = testprov::endpoint_db::list().expect("list");
         assert_eq!(ours.len(), 1, "testprov sees only its own row");
-        assert_eq!(ours[0].name, "frigg");
+        assert_eq!(ours[0].name, "dunmo");
         // auth_principal round-trips back into the token_id field.
         assert_eq!(ours[0].token_id, "root@pam!orca");
         assert!(ours[0].insecure);
@@ -84,7 +84,7 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
         assert_eq!(theirs[0].base_url, "https://elsewhere");
 
         // (c) get matches provider+name.
-        assert!(testprov::endpoint_db::get("frigg").expect("get").is_some());
+        assert!(testprov::endpoint_db::get("dunmo").expect("get").is_some());
         assert!(
             testprov::endpoint_db::get("nope")
                 .expect("get missing")
@@ -93,13 +93,13 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
         );
 
         // (d) update matches provider+name and keys by id.
-        let mut row = testprov::endpoint_db::get("frigg")
+        let mut row = testprov::endpoint_db::get("dunmo")
             .expect("get")
             .expect("some");
         row.insecure = false;
         assert!(testprov::endpoint_db::update(&row).expect("update"));
         assert!(
-            !testprov::endpoint_db::get("frigg")
+            !testprov::endpoint_db::get("dunmo")
                 .expect("get")
                 .expect("some")
                 .insecure
@@ -108,8 +108,8 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
         assert_eq!(otherprov::endpoint_db::list().expect("other list").len(), 1);
 
         // (e) remove matches provider+name, keys by id, and is scoped.
-        assert!(testprov::endpoint_db::remove("frigg").expect("remove"));
-        assert!(testprov::endpoint_db::get("frigg").expect("get").is_none());
+        assert!(testprov::endpoint_db::remove("dunmo").expect("remove"));
+        assert!(testprov::endpoint_db::get("dunmo").expect("get").is_none());
         assert_eq!(
             otherprov::endpoint_db::list().expect("other list").len(),
             1,

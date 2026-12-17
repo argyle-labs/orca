@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(dn[0].value, "host-i-2");
 
         // A dual-homed host stores every LAN IPv4 as an equal row.
-        upsert_host_addressing(&conn, "lan_v4", "10.0.0.6", "autodetect").unwrap();
+        upsert_host_addressing(&conn, "lan_v4", "192.0.2.6", "autodetect").unwrap();
         let rows = list_host_addressing(&conn).unwrap();
         assert_eq!(rows.iter().filter(|r| r.kind == "lan_v4").count(), 2);
 
@@ -246,10 +246,10 @@ mod tests {
             [],
         )
         .unwrap();
-        upsert_peer_address(&conn, "p1", "lan_v4", "10.0.0.6", "autodetect").unwrap();
+        upsert_peer_address(&conn, "p1", "lan_v4", "192.0.2.6", "autodetect").unwrap();
         upsert_peer_address(&conn, "p1", "tailscale_v4", "100.64.0.1", "autodetect").unwrap();
         // Idempotent on same (peer,kind,value) — refresh source/last_seen_at.
-        upsert_peer_address(&conn, "p1", "lan_v4", "10.0.0.6", "manual").unwrap();
+        upsert_peer_address(&conn, "p1", "lan_v4", "192.0.2.6", "manual").unwrap();
 
         let rows = list_peer_addresses(&conn, "p1").unwrap();
         assert_eq!(rows.len(), 2);
@@ -269,7 +269,7 @@ mod tests {
         .unwrap();
 
         // Seed: 2 autodetect rows + 1 manual row.
-        upsert_peer_address(&conn, "p1", "lan_v4", "10.0.0.6", "autodetect").unwrap();
+        upsert_peer_address(&conn, "p1", "lan_v4", "192.0.2.6", "autodetect").unwrap();
         upsert_peer_address(&conn, "p1", "lan_v4", "10.0.0.7", "autodetect").unwrap();
         upsert_peer_address(&conn, "p1", "fqdn", "host-g.lan", "manual").unwrap();
 
@@ -289,11 +289,10 @@ mod tests {
             rows.iter()
                 .any(|r| r.kind == "fqdn" && r.source.as_deref() == Some("manual"))
         );
-        // Old autodetect row gone (10.0.0.6 and 10.0.0.7 both removed)
         assert!(
             !rows
                 .iter()
-                .any(|r| r.source.as_deref() == Some("autodetect") && r.value == "10.0.0.6")
+                .any(|r| r.source.as_deref() == Some("autodetect") && r.value == "192.0.2.6")
         );
         // New autodetect rows present
         assert!(rows.iter().any(|r| r.value == "10.0.0.8"));

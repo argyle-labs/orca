@@ -933,7 +933,6 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     system::mount_diagnostics::register();
     // Core-owned DNS-resolver provider: reports hosts whose resolv.conf has
     // drifted from the internal nameserver/search-domain convention, which
-    // breaks internal-only *.scottkey.me lookups (the loki incident). No
     // capability gate: it only reads /etc/resolv.conf.
     system::dns_diagnostics::register();
     // Default POSIX permissions provider so the share-permission introspection
@@ -1113,7 +1112,6 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
     // Always spawn — the BOOTSTRAP SNI path
     // (`utils::pki::MESH_BOOTSTRAP_SAN`) is how unpaired hosts receive
     // incoming offers and accept pairing. Gating on `mesh_server_cert`
-    // makes non-members un-inviteable (mint can't dial 12002 →
     // pairing can never start). `build_acceptor` materializes the
     // bootstrap cert eagerly, and `HotReloadResolver` returns `None` for
     // `MESH_SERVER_SAN` until the mesh server cert lands on disk — so

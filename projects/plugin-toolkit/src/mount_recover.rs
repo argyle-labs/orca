@@ -59,7 +59,6 @@ pub enum RecoverError {
 ///
 /// - **NFS** fast-fails only with ESTALE — `"Stale file handle"`.
 /// - **CIFS/SMB** drops the session with a wider errno set: `EBADF`
-///   (`"Bad file descriptor"` — the exact willow-flap signature that wedged
 ///   sabnzbd), `EHOSTDOWN` (`"Host is down"`), `ENOTCONN`
 ///   (`"Transport endpoint is not connected"` / `"Not connected"`), `EIO`
 ///   (`"Input/output error"`), and a hung `EAGAIN`
@@ -1218,7 +1217,7 @@ mod tests {
     #[test]
     fn parse_pct_list_handles_optional_lock_column() {
         let raw = "VMID       Status     Lock         Name\n\
-                   110        running                 mimir\n\
+                   110        running                 node-17\n\
                    113        stopped                 jellyfin\n\
                    200        running    backup       db\n\
                    notanid    running                 skip\n";
@@ -1226,7 +1225,7 @@ mod tests {
         assert_eq!(guests.len(), 3);
         assert_eq!(guests[0].vmid, "110");
         assert_eq!(guests[0].status, "running");
-        assert_eq!(guests[0].name, "mimir");
+        assert_eq!(guests[0].name, "node-17");
         // Lock column present must not shift the name.
         assert_eq!(guests[2].vmid, "200");
         assert_eq!(guests[2].name, "db");

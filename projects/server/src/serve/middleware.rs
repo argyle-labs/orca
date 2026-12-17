@@ -33,7 +33,6 @@ fn skip_log(path: &str) -> bool {
 /// Per-request logging, in two tiers.
 ///
 /// **DEBUG** — a bare `→ request` / `← response` pair (method, path, status).
-/// These were INFO, which made them 67% of the daemon log on mint: 28,016 of
 /// 41,963 lines in an 8 MB window, drowning everything an operator opens the
 /// log to find. They are routine traffic, not events.
 ///

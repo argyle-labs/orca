@@ -1,18 +1,3 @@
-//! Core diagnostics provider: DNS resolver configuration drift.
-//!
-//! orca's internal convention is a `nameserver` pointing at the internal
-//! gateway/resolver, with the internal domain in `search`, so every host can
-//! resolve internal-only hostnames. A host whose `/etc/resolv.conf` points at
-//! a public resolver instead (DHCP override, manual edit, cloud-init default,
-//! …) can reach the internet fine and still fail every call that names an
-//! internal host — which is exactly what happened on `loki`: every
-//! plugin-update check failed with DNS resolution errors because its resolver
-//! couldn't see the internal Gitea host.
-//!
-//! Like [`crate::capacity_diagnostics`] and [`crate::mount_diagnostics`], this
-//! provider only inspects the host it runs on; a controller gets the whole
-//! fleet's verdict by fanning `diagnostics.diagnose` over the mesh.
-
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
@@ -118,7 +103,7 @@ fn finding_for(
              domain, instead of 'nameserver {ns}' + 'search \
              {expected_search_domain}'. This host cannot resolve internal-only \
              *.{expected_search_domain} hostnames (e.g. gitea.{expected_search_domain}) — \
-             the same drift that failed every plugin-update check on loki.",
+             the same drift that failed every plugin-update check on falko.",
             if drift.has_internal_search {
                 "has"
             } else {
@@ -130,7 +115,7 @@ fn finding_for(
              'search {expected_search_domain}' or 'domain {expected_search_domain}' line). \
              This host cannot resolve internal-only *.{expected_search_domain} hostnames \
              (e.g. gitea.{expected_search_domain}) — the same drift that failed every \
-             plugin-update check on loki."
+             plugin-update check on falko."
         ),
     };
     let title = match expected_nameserver {
@@ -239,14 +224,14 @@ domain example.com
         let drift = parse(GOOD, Some(NS), DOMAIN);
         assert!(drift.has_internal_nameserver);
         assert!(drift.has_internal_search);
-        assert!(finding_for(&drift, "loki", Some(NS), DOMAIN).is_none());
+        assert!(finding_for(&drift, "falko", Some(NS), DOMAIN).is_none());
     }
 
     #[test]
     fn public_resolvers_are_flagged() {
         let drift = parse(PUBLIC_RESOLVERS, Some(NS), DOMAIN);
-        let f = finding_for(&drift, "loki", Some(NS), DOMAIN).expect("must report");
-        assert_eq!(f.id, "dns-resolver-drift::loki");
+        let f = finding_for(&drift, "falko", Some(NS), DOMAIN).expect("must report");
+        assert_eq!(f.id, "dns-resolver-drift::falko");
         assert_eq!(f.severity, Severity::Warn);
         assert!(f.detail.contains("1.1.1.1"));
         assert!(f.repair.is_none());
@@ -259,7 +244,7 @@ domain example.com
         let drift = parse(INTERNAL_NAMESERVER_NO_SEARCH, Some(NS), DOMAIN);
         assert!(drift.has_internal_nameserver);
         assert!(!drift.has_internal_search);
-        assert!(finding_for(&drift, "loki", Some(NS), DOMAIN).is_some());
+        assert!(finding_for(&drift, "falko", Some(NS), DOMAIN).is_some());
     }
 
     #[test]
@@ -267,13 +252,13 @@ domain example.com
         let drift = parse(INTERNAL_SEARCH_PUBLIC_NAMESERVER, Some(NS), DOMAIN);
         assert!(!drift.has_internal_nameserver);
         assert!(drift.has_internal_search);
-        assert!(finding_for(&drift, "loki", Some(NS), DOMAIN).is_some());
+        assert!(finding_for(&drift, "falko", Some(NS), DOMAIN).is_some());
     }
 
     #[test]
     fn an_empty_file_is_flagged_as_no_nameservers() {
         let drift = parse("", Some(NS), DOMAIN);
-        let f = finding_for(&drift, "loki", Some(NS), DOMAIN).expect("must report");
+        let f = finding_for(&drift, "falko", Some(NS), DOMAIN).expect("must report");
         assert!(f.detail.contains("no nameservers at all"));
     }
 
@@ -287,7 +272,7 @@ domain example.com
             "vacuously true with no expectation set"
         );
         assert!(drift.has_internal_search);
-        assert!(finding_for(&drift, "loki", None, DOMAIN).is_none());
+        assert!(finding_for(&drift, "falko", None, DOMAIN).is_none());
     }
 
     #[test]
@@ -295,7 +280,7 @@ domain example.com
         let drift = parse(PUBLIC_RESOLVERS, None, DOMAIN);
         assert!(drift.has_internal_nameserver);
         assert!(!drift.has_internal_search);
-        let f = finding_for(&drift, "loki", None, DOMAIN).expect("must report");
+        let f = finding_for(&drift, "falko", None, DOMAIN).expect("must report");
         assert!(f.detail.contains(DOMAIN));
     }
 
@@ -333,7 +318,7 @@ domain example.com
         let r = DnsDiagnostics
             .repair(RepairArgs {
                 provider: PROVIDER_NAME.to_owned(),
-                repair_id: "dns-resolver-drift::loki".to_owned(),
+                repair_id: "dns-resolver-drift::falko".to_owned(),
                 confirm: true,
             })
             .await;

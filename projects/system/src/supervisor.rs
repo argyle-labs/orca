@@ -1,8 +1,6 @@
 //! What this host's init system says is BROKEN — reported, not guessed at.
 //!
 //! A service that crashed and was never restarted is invisible: the init system
-//! records it and nothing asks. That is how `act_runner` sat dead on freyr for
-//! three days while CI quietly queued, and how baldur's `dnsmasq` and loki's
 //! `orca-smb-mounts.service` were found only because someone went looking by
 //! hand (2026-09-27).
 //!
@@ -288,7 +286,6 @@ mod tests {
 
     #[test]
     fn openrc_crashed_lists_bare_service_names() {
-        // Real output shape from baldur, 2026-09-27.
         let got = parse_openrc_crashed("dnsmasq\nact_runner\n");
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].name, "dnsmasq");
@@ -311,7 +308,6 @@ mod tests {
 
     #[test]
     fn systemd_failed_strips_the_bullet_and_keeps_the_unit() {
-        // Real output shape from loki, 2026-09-27.
         let got = parse_systemd_failed(
             "● orca-smb-mounts.service not-found failed failed orca-smb-mounts.service\n",
         );
@@ -329,7 +325,6 @@ mod tests {
 
     #[test]
     fn launchd_reports_only_vouched_labels() {
-        // Real shape from mint: Apple's own agents exit non-zero routinely and
         // are not this host's problem.
         let out = "PID\tStatus\tLabel\n-\t-9\tcom.apple.knowledgeconstructiond\n-\t1\tcom.argyle.gitea-act-runner\n";
         let got = parse_launchd_failed(out, &["com.argyle.", "actions.runner."]);

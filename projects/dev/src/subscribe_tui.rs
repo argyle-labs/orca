@@ -268,9 +268,9 @@ mod tests {
         let mut app = fresh_app();
         apply_payload(
             &mut app,
-            r#"{"host":"thor","status":"updated","applied":"0.2.1"}"#,
+            r#"{"host":"node-14","status":"updated","applied":"0.2.1"}"#,
         );
-        let row = app.rows.get("thor").expect("row present");
+        let row = app.rows.get("node-14").expect("row present");
         assert_eq!(row.status, "updated");
         assert_eq!(row.version, "0.2.1");
     }
@@ -280,14 +280,14 @@ mod tests {
         let mut app = fresh_app();
         apply_payload(
             &mut app,
-            r#"{"host":"thor","status":"update_available","current":"0.2.0"}"#,
+            r#"{"host":"node-14","status":"update_available","current":"0.2.0"}"#,
         );
         apply_payload(
             &mut app,
-            r#"{"host":"thor","status":"updated","applied":"0.2.1"}"#,
+            r#"{"host":"node-14","status":"updated","applied":"0.2.1"}"#,
         );
         assert_eq!(app.rows.len(), 1);
-        assert_eq!(app.rows["thor"].status, "updated");
+        assert_eq!(app.rows["node-14"].status, "updated");
     }
 
     #[test]
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn a_plain_note_string_updates_the_status_line_not_the_table() {
         let mut app = fresh_app();
-        apply_payload(&mut app, r#""thor: applied 0.2.1, health-gating…""#);
+        apply_payload(&mut app, r#""node-14: applied 0.2.1, health-gating…""#);
         assert!(app.rows.is_empty());
         assert!(app.last_note.is_some());
     }

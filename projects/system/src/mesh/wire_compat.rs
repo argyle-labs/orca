@@ -139,9 +139,10 @@ mod tests {
     #[test]
     fn renamed_args_to_a_pre_cutover_peer_are_refused() {
         let args = json!({ "name": "ci", "expiresInDays": 30 });
-        let why = incompatibility("thor", "auth.token.create", &args, Ok(false)).expect("refused");
+        let why =
+            incompatibility("node-14", "auth.token.create", &args, Ok(false)).expect("refused");
         assert!(
-            why.contains("thor") && why.contains("expiresInDays"),
+            why.contains("node-14") && why.contains("expiresInDays"),
             "{why}"
         );
         assert!(why.contains("Update that host first"), "{why}");

@@ -2200,17 +2200,17 @@ mod tests {
     fn the_local_peer_ref_carries_this_systems_id() {
         use crate::mesh::fleet_update::Target;
         let me = "019f9f7b-1111-7e40-9e30-4987d8d12dcb";
-        let thor = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
+        let kolvo = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
         let refs = super::peer_refs(
             vec![
                 Target {
-                    host: "thor".into(),
-                    peer_id: thor.into(),
-                    peer_ref: thor.into(),
+                    host: "kolvo".into(),
+                    peer_id: kolvo.into(),
+                    peer_ref: kolvo.into(),
                     is_local: false,
                 },
                 Target {
-                    host: "mint".into(),
+                    host: "harlo".into(),
                     peer_id: String::new(),
                     peer_ref: "local".into(),
                     is_local: true,
@@ -2218,7 +2218,7 @@ mod tests {
             ],
             me,
         );
-        assert_eq!(refs[0].id, thor);
+        assert_eq!(refs[0].id, kolvo);
         assert!(!refs[0].is_local);
         assert_eq!(refs[1].id, me);
         assert!(refs[1].is_local);
@@ -2282,7 +2282,7 @@ mod tests {
         db::mesh::upsert_peer(
             conn,
             "019e7105-0000-7000-8000-0000000abc01",
-            "willow",
+            "mossa",
             "peer.local",
             12002,
             Some("fp-abc"),
@@ -2358,13 +2358,6 @@ mod tests {
         assert_eq!(outcome, LeafReconcileOutcome::NotEnrolled);
     }
 
-    /// The mint-controller incident (2026-08): a host that WAS enrolled (mesh
-    /// membership + secure in the DB) whose entire `pki/mesh/` subtree is
-    /// gone — CA and leaves both absent, e.g. a reinstall displaced it into
-    /// `.orca-trash`. This must NOT be misread as `NotEnrolled` (which left the
-    /// daemon "paired but identity-less", failing every handshake with
-    /// `no server certificate chain resolved`). It must reset stale membership
-    /// and report `ResetUnpaired` so the host comes up ready to re-pair.
     #[test]
     fn enrolled_host_with_lost_mesh_material_resets_not_noop() {
         let dir = tempfile::tempdir().unwrap();
@@ -6242,7 +6235,7 @@ mod rc14_roster_compat_tests {
     fn roster_with(legacy: bool) -> MeshListOutput {
         let joined: MeshPeerDto = serde_json::from_value(serde_json::json!({
             "id": JOINED,
-            "hostname": "mint",
+            "hostname": "harlo",
             "port": 7777,
             "last_seen_at": 1,
             "local_secure": true,
@@ -6254,7 +6247,7 @@ mod rc14_roster_compat_tests {
         let discovered = |id: Option<&str>| MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
             peer_id: id.map(str::to_owned),
-            hostname: "freyr".into(),
+            hostname: "corvo".into(),
             addr: "10.0.0.15".into(),
             port: 7777,
             discovery_state: "unclaimed".into(),
@@ -6338,7 +6331,7 @@ mod rc14_roster_compat_tests {
                 "state": "discovered",
                 key: DISCOVERED,
                 "pubkey_fp": "fp",
-                "hostname": "freyr",
+                "hostname": "corvo",
                 "addr": "10.0.0.15",
                 "port": 7777,
                 "discovery_state": "unclaimed",
@@ -6384,7 +6377,7 @@ mod rc14_roster_compat_tests {
             "members": [{
                 "state": "joined",
                 "peer_id": JOINED,
-                "hostname": "mint",
+                "hostname": "harlo",
                 "port": 7777,
                 "last_seen_at": 1,
                 "local_secure": true,

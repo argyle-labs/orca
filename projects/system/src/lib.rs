@@ -122,7 +122,6 @@ pub mod mount_diagnostics;
 pub mod dns_diagnostics;
 
 /// Plans guest timezone convergence (orca#570's durable half). Guest TZ does not
-/// inherit from the host and nothing owned it, so thor ran 3h off while healthy.
 pub mod timezone_converge;
 
 pub mod certs_tools;

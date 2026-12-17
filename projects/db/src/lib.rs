@@ -370,7 +370,6 @@ pub fn open_encrypted(path: &Path) -> Result<Connection> {
     // `PRAGMA journal_mode = DELETE` (in apply_tuning_pragmas) acquire a
     // database lock; without an active busy timeout they fail *instantly* with
     // SQLITE_BUSY the moment another connection holds a write lock. On a
-    // write-busy host (observed on frigg: proxmox plugin + replication ticks)
     // that surfaced as a storm of "failed to read database after applying key:
     // database is locked" and "failed to apply tuning pragmas: database is
     // locked". busy_timeout is a connection-local setting that takes no lock to
@@ -2674,7 +2673,6 @@ mod registry_tests {
     fn migrate_down_refuses_a_version_this_binary_cannot_revert() {
         // A version applied by a NEWER orca. Clearing its tracking row would leave
         // the tables as that binary shaped them while `db.detail` reports the older
-        // version — which is how mint ended up with uuidv7 config-row ids under a
         // ledger claiming they were still derived (2026-09-26).
         let conn = test_conn();
         let now = utils::time::now().unix_seconds();
@@ -2736,8 +2734,8 @@ mod registry_tests {
              CREATE TABLE schema_migrations (
                  version INTEGER PRIMARY KEY, slug TEXT NOT NULL, applied_at INTEGER NOT NULL
              );
-             INSERT INTO pod_peers (peer_id, peer_hostname) VALUES ('id-thor', 'thor');
-             INSERT INTO pod_peers (peer_id, peer_hostname) VALUES ('id-loki', 'loki');
+             INSERT INTO pod_peers (peer_id, peer_hostname) VALUES ('id-node-14', 'node-14');
+             INSERT INTO pod_peers (peer_id, peer_hostname) VALUES ('id-node-16', 'node-16');
              INSERT INTO pod_self (id, pod_id) VALUES (1, 'mesh-1');",
         )
         .expect("legacy schema");
@@ -2787,7 +2785,7 @@ mod registry_tests {
             let r = st.query_map([], |r| r.get::<_, String>(0)).unwrap();
             r.filter_map(|x| x.ok()).collect()
         };
-        assert_eq!(hosts, vec!["loki".to_string(), "thor".to_string()]);
+        assert_eq!(hosts, vec!["node-14".to_owned(), "node-16".to_owned()]);
 
         let mesh_id: String = conn
             .query_row("SELECT mesh_id FROM mesh_self", [], |r| r.get(0))

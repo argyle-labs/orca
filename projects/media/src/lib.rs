@@ -202,7 +202,7 @@ pub struct MediaProvider {
     pub roles: Vec<MediaRole>,
     #[schemars(description = "Verbs advertised.")]
     pub capabilities: Vec<MediaCapability>,
-    #[schemars(description = "Non-secret base endpoint for display (`http://10.0.0.6:13378`).")]
+    #[schemars(description = "Non-secret base endpoint for display (`http://192.0.2.6:13378`).")]
     pub endpoint: String,
 }
 

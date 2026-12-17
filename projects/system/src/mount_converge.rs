@@ -2675,12 +2675,10 @@ mod tests {
 
     #[test]
     fn mount_execution_refuses_to_stack_on_foreign_source() {
-        // maple stacked under willow, live: the target already carries a source
-        // outside the desired set → never stack, surface it as Foreign.
-        let desired = vec!["willow:/e".to_owned()];
+        let desired = vec!["mossa:/e".to_owned()];
         assert_eq!(
-            mount_execution("willow:/e", &desired, Some("maple:/e")),
-            MountExec::Foreign("maple:/e".to_owned())
+            mount_execution("mossa:/e", &desired, Some("gryth:/e")),
+            MountExec::Foreign("gryth:/e".to_owned())
         );
     }
 
@@ -2822,14 +2820,10 @@ mod tests {
 
     #[test]
     fn options_drifted_hard_live_vs_soft_desired_is_drift() {
-        // THE primary case: an operator flips the share to `soft` but the live
-        // mount is still `hard`. The live string is a verbatim njord/willow NFSv4
-        // `/proc/mounts` line — reordered, kernel-injected, and with `actimeo`
-        // already expanded to `acregmin/acregmax/acdirmax`.
         let live = live(
             "rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,acregmin=30,\
              acregmax=30,acdirmax=30,hard,proto=tcp,nconnect=4,timeo=150,retrans=3,sec=sys,\
-             clientaddr=10.0.0.6,local_lock=none,addr=10.0.0.10",
+             clientaddr=192.0.2.6,local_lock=none,addr=10.0.0.10",
         );
         let desired = "vers=4.2,soft,softreval,timeo=150,retrans=3,nconnect=4,actimeo=30";
         assert!(options_drifted(desired, &live), "hard live vs soft desired");
@@ -2844,7 +2838,7 @@ mod tests {
         let live = live(
             "rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,acregmin=30,\
              acregmax=30,acdirmax=30,soft,softreval,proto=tcp,nconnect=4,timeo=150,retrans=3,\
-             sec=sys,clientaddr=10.0.0.6,local_lock=none,addr=10.0.0.10",
+             sec=sys,clientaddr=192.0.2.6,local_lock=none,addr=10.0.0.10",
         );
         let desired = "vers=4.2,soft,softreval,timeo=150,retrans=3,nconnect=4,actimeo=30";
         assert!(
@@ -2916,26 +2910,17 @@ mod tests {
     fn same_source_tolerates_trailing_slash_and_host_case() {
         // The cosmetic differences a legacy autofs mount / kernel table echoes:
         // a trailing slash on the export and host case — same server+export.
-        assert!(same_source(
-            "willow:/mnt/user/data",
-            "willow:/mnt/user/data/"
-        ));
-        assert!(same_source(
-            "WILLOW:/mnt/user/data",
-            "willow:/mnt/user/data"
-        ));
+        assert!(same_source("mossa:/mnt/user/data", "mossa:/mnt/user/data/"));
+        assert!(same_source("MOSSA:/mnt/user/data", "mossa:/mnt/user/data"));
         assert!(same_source("//server/media", "//SERVER/media/"));
         // Genuine differences must NOT collapse: a different host (IP vs name is a
         // real source election decision) and a case-sensitive export path.
         assert!(!same_source(
             "10.0.0.10:/mnt/user/data",
-            "willow:/mnt/user/data"
+            "mossa:/mnt/user/data"
         ));
-        assert!(!same_source(
-            "willow:/mnt/user/Data",
-            "willow:/mnt/user/data"
-        ));
-        assert!(!same_source("willow:/mnt/user/a", "willow:/mnt/user/b"));
+        assert!(!same_source("mossa:/mnt/user/Data", "mossa:/mnt/user/data"));
+        assert!(!same_source("mossa:/mnt/user/a", "mossa:/mnt/user/b"));
     }
 
     #[test]
@@ -2946,8 +2931,8 @@ mod tests {
         // Force (idle ⇒ no Safe defer).
         assert_eq!(
             drift_action(
-                Some("willow:/mnt/user/data"),
-                Some("willow:/mnt/user/data/"),
+                Some("mossa:/mnt/user/data"),
+                Some("mossa:/mnt/user/data/"),
                 RemountAggression::Safe,
                 false,
             ),
@@ -2955,8 +2940,8 @@ mod tests {
         );
         assert_eq!(
             drift_action(
-                Some("willow:/mnt/user/data"),
-                Some("willow:/mnt/user/data"),
+                Some("mossa:/mnt/user/data"),
+                Some("mossa:/mnt/user/data"),
                 RemountAggression::Force,
                 false,
             ),
@@ -2970,8 +2955,8 @@ mod tests {
         // remounts this tick. Under Force the same busy mount remounts.
         assert_eq!(
             drift_action(
-                Some("willow:/e"),
-                Some("willow:/e"),
+                Some("mossa:/e"),
+                Some("mossa:/e"),
                 RemountAggression::Safe,
                 true,
             ),
@@ -2979,8 +2964,8 @@ mod tests {
         );
         assert_eq!(
             drift_action(
-                Some("willow:/e"),
-                Some("willow:/e"),
+                Some("mossa:/e"),
+                Some("mossa:/e"),
                 RemountAggression::Force,
                 true,
             ),
@@ -2993,8 +2978,8 @@ mod tests {
         // On a genuinely different source → leave it to the failover/pin path.
         assert_eq!(
             drift_action(
-                Some("willow:/e"),
-                Some("maple:/e"),
+                Some("mossa:/e"),
+                Some("gryth:/e"),
                 RemountAggression::Force,
                 false,
             ),
@@ -3002,12 +2987,12 @@ mod tests {
         );
         // No live elected source → nothing to remount onto.
         assert_eq!(
-            drift_action(None, Some("willow:/e"), RemountAggression::Force, false),
+            drift_action(None, Some("mossa:/e"), RemountAggression::Force, false),
             DriftDecision::NoElection,
         );
         // Nothing mounted at all → not on the elected source.
         assert_eq!(
-            drift_action(Some("willow:/e"), None, RemountAggression::Force, false),
+            drift_action(Some("mossa:/e"), None, RemountAggression::Force, false),
             DriftDecision::NotOnElected,
         );
     }
@@ -3041,8 +3026,8 @@ mod tests {
     fn host_of_source_parses_nfs_and_smb_shapes() {
         // NFS `host:/export` → host.
         assert_eq!(
-            host_of_source("willow:/mnt/user/data").as_deref(),
-            Some("willow")
+            host_of_source("mossa:/mnt/user/data").as_deref(),
+            Some("mossa")
         );
         assert_eq!(host_of_source("10.0.0.10:/e").as_deref(), Some("10.0.0.10"));
         // SMB `//server/share` → server, ignoring the share path.
@@ -3071,7 +3056,7 @@ mod tests {
     #[test]
     fn norm_source_normalizes_each_shape() {
         // NFS: host lowercased, trailing slash trimmed, path case preserved.
-        assert_eq!(norm_source("WILLOW:/mnt/User/"), "willow:/mnt/User");
+        assert_eq!(norm_source("MOSSA:/mnt/User/"), "mossa:/mnt/User");
         // SMB with a share path: host lowercased, trailing slash trimmed.
         assert_eq!(norm_source("//SERVER/Media/"), "//server/Media");
         // SMB with no share path (no inner slash) → authority-only branch.
@@ -3364,8 +3349,8 @@ mod tests {
         // No desired sources and an occupant that is not the elected source → the
         // occupant is foreign and must never be stacked upon.
         assert_eq!(
-            mount_execution("10.0.0.1:/e", &[], Some("maple:/e")),
-            MountExec::Foreign("maple:/e".to_owned())
+            mount_execution("10.0.0.1:/e", &[], Some("gryth:/e")),
+            MountExec::Foreign("gryth:/e".to_owned())
         );
     }
 
@@ -3380,8 +3365,8 @@ mod tests {
     #[test]
     fn host_of_source_nfs_trims_whitespace_host() {
         assert_eq!(
-            host_of_source("  willow  :/export").as_deref(),
-            Some("willow")
+            host_of_source("  mossa  :/export").as_deref(),
+            Some("mossa")
         );
         // Whitespace-only NFS host → None.
         assert_eq!(host_of_source("   :/export"), None);

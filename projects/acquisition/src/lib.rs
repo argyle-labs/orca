@@ -296,7 +296,7 @@ mod tests {
             id: Uuid::now_v7(),
             name: "idx".into(),
             protocol,
-            url: "https://10.0.0.6/api".into(),
+            url: "https://192.0.2.6/api".into(),
             api_key: api_key.then(|| SecretRef::parse("onepassword://k").unwrap()),
             categories: vec![7030],
             provider: "some-plugin".into(),

@@ -447,11 +447,6 @@ pub fn issue_join_token() -> Result<MeshJoinTokenOutput> {
     })
 }
 
-/// Kick a peer: drop its rows locally and send a one-way "you've been removed"
-/// notice. The recipient logs the removal but does NOT mark the caller as
-/// departed (that's what `mesh/peer-leaving` is for — the voluntary-exit path
-/// from `leave_self`). Reusing `mesh/peer-leaving` here was the 2026-05-28
-/// bug that departed mint on alpha/echo.
 pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
     let (peer, targets) = db::pool::with_pooled_or_open(|conn| {
         let peer = pdb::list_peers(conn)?
@@ -1648,25 +1643,23 @@ mod tests {
 
     #[test]
     fn same_host_prefixed_and_bare_id_one_address_is_not_ambiguous() {
-        // Real freyr shape: legacy `peer.`-prefixed secure row + bare insecure
         // row, same hostname, same dial address → collapse, don't bail.
         let peers = vec![
-            peer_seen("019e7105-991", "freyr", "192.0.2.15", 100),
-            peer_seen("019e7105-991", "freyr", "192.0.2.15", 90),
+            peer_seen("019e7105-991", "node-12", "192.0.2.15", 100),
+            peer_seen("019e7105-991", "node-12", "192.0.2.15", 90),
         ];
-        assert_eq!(resolve_peer_addr(&peers, "freyr").unwrap(), "192.0.2.15");
+        assert_eq!(resolve_peer_addr(&peers, "node-12").unwrap(), "192.0.2.15");
     }
 
     #[test]
     fn multiple_stale_identities_one_address_collapse() {
-        // Real maple shape: three rows (two secure re-keyed ids + one bare
         // insecure), all one address → resolves.
         let peers = vec![
-            peer_seen("019e7105-683", "maple", "192.0.2.11", 100),
-            peer_seen("dd7a73cda622", "maple", "192.0.2.11", 100),
-            peer_seen("dd7a73cda622", "maple", "192.0.2.11", 100),
+            peer_seen("019e7105-683", "nas-12", "192.0.2.11", 100),
+            peer_seen("dd7a73cda622", "nas-12", "192.0.2.11", 100),
+            peer_seen("dd7a73cda622", "nas-12", "192.0.2.11", 100),
         ];
-        assert_eq!(resolve_peer_addr(&peers, "maple").unwrap(), "192.0.2.11");
+        assert_eq!(resolve_peer_addr(&peers, "nas-12").unwrap(), "192.0.2.11");
     }
 
     #[test]
@@ -1696,11 +1689,11 @@ mod tests {
     fn resolve_peer_row_collapse_prefers_the_most_recent() {
         // Same identity, same address, three rows: the most-recently-seen wins.
         let peers = vec![
-            peer_seen("019e7105-991", "freyr", "192.0.2.15", 200),
-            peer_seen("019e7105-991", "freyr", "192.0.2.15", 90),
-            peer_seen("019e7105-991", "freyr", "192.0.2.15", 150),
+            peer_seen("019e7105-991", "node-12", "192.0.2.15", 200),
+            peer_seen("019e7105-991", "node-12", "192.0.2.15", 90),
+            peer_seen("019e7105-991", "node-12", "192.0.2.15", 150),
         ];
-        let row = resolve_peer_row(&peers, "freyr").unwrap();
+        let row = resolve_peer_row(&peers, "node-12").unwrap();
         assert_eq!(row.last_seen_at, 200);
     }
 

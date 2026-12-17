@@ -198,7 +198,7 @@ mod tests {
                 Ok(vec![SyncTargetHealth {
                     target: SyncTargetSpec {
                         source: "docs".into(),
-                        target: "maple".into(),
+                        target: "nas-12".into(),
                         method: name,
                     },
                     healthy: true,
@@ -249,12 +249,12 @@ mod tests {
             targets: vec![
                 SyncTargetSpec {
                     source: "docs".into(),
-                    target: "maple".into(),
+                    target: "nas-12".into(),
                     method: "method-a".into(),
                 },
                 SyncTargetSpec {
                     source: "media".into(),
-                    target: "willow".into(),
+                    target: "nas-11".into(),
                     method: "method-b".into(),
                 },
             ],
@@ -275,7 +275,7 @@ mod tests {
         let out = reconcile(SyncReconcileArgs {
             targets: vec![SyncTargetSpec {
                 source: "docs".into(),
-                target: "maple".into(),
+                target: "nas-12".into(),
                 method: "no-such-provider".into(),
             }],
         })

@@ -334,12 +334,12 @@ mod tests {
 
     #[test]
     fn rerun_strips_or_replaces_allowed_keys_only() -> Result<()> {
-        let args = json!({ "endpoint": "thor", "node": "thor", "body": { "vmid": 9, "features": "nesting=1,keyctl=1" } });
+        let args = json!({ "endpoint": "node-14", "node": "node-14", "body": { "vmid": 9, "features": "nesting=1,keyctl=1" } });
         let strip = parse_reply(&reply(json!({ "stripArgs": ["body.features"] })))
             .context("strip reply parses")?;
         assert_eq!(
             rerun_args(&args, &strip),
-            Some(json!({ "endpoint": "thor", "node": "thor", "body": { "vmid": 9 } }))
+            Some(json!({ "endpoint": "node-14", "node": "node-14", "body": { "vmid": 9 } }))
         );
         let replace = parse_reply(&reply(
             json!({ "replaceArgs": { "body.features": "nesting=1" } }),
@@ -371,10 +371,10 @@ mod tests {
     fn core_retry_wins_and_nested_secrets_become_inputs() {
         let a = parse_reply(&reply(json!({}))).unwrap();
         let args = json!({
-            "endpoint": "thor",
+            "endpoint": "node-14",
             "execute": true,
             "password": "top",
-            "body": { "node": "thor", "cipassword": "hunter2", "nested": { "api_token": "t" } }
+            "body": { "node": "node-14", "cipassword": "hunter2", "nested": { "api_token": "t" } }
         });
         let e = blocked(a, "proxmox.post_create_vm_nodes_node_lxc", &args);
         let oe = e.downcast_ref::<OrcaError>().unwrap();
@@ -417,8 +417,8 @@ mod tests {
     #[test]
     fn only_core_built_follow_ups_are_marked() {
         let a = parse_reply(&reply(json!({}))).unwrap();
-        let v = follow_up("p.create", json!("UPID:thor:1"), a.steps).unwrap();
-        assert_eq!(v.get("result"), Some(&json!("UPID:thor:1")));
+        let v = follow_up("p.create", json!("UPID:node-14:1"), a.steps).unwrap();
+        assert_eq!(v.get("result"), Some(&json!("UPID:node-14:1")));
         let Remediation::Manual(steps) =
             serde_json::from_value(v.get(ACTION_REQUIRED_FIELD).cloned().unwrap_or_default())
                 .unwrap()

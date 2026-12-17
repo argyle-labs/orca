@@ -596,7 +596,10 @@ mod tests {
     fn only_a_private_address_is_used() {
         let t = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
-            private_address(None, t(&["bragi.example.com", "198.51.100.7", "10.0.0.9"])),
+            private_address(
+                None,
+                t(&["node-15.example.com", "198.51.100.7", "10.0.0.9"])
+            ),
             Some("10.0.0.9".into())
         );
         assert_eq!(
@@ -626,8 +629,8 @@ mod tests {
     fn base_urls_bracket_v6_and_keep_a_path() {
         assert_eq!(base_url("fd00::9", 1234, ""), "http://[fd00::9]:1234");
         assert_eq!(
-            base_url("bragi.lan", 80, "/ollama/"),
-            "http://bragi.lan:80/ollama"
+            base_url("node-15.lan", 80, "/ollama/"),
+            "http://node-15.lan:80/ollama"
         );
     }
 }

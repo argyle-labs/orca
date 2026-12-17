@@ -304,8 +304,8 @@ mod tests {
                 ("lan_v6", "fe80::1"),
                 ("tailscale_v4", "100.64.0.9"),
                 ("tailscale_v6", "fd00::2"),
-                ("display_name", "willow"),
-                ("fqdn", "willow.orca.local"),
+                ("display_name", "nas-11"),
+                ("fqdn", "nas-11.orca.local"),
             ],
             || {
                 let mut addrs = self_advertised_addrs();
@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn self_advertised_addrs_empty_when_no_dialable_rows() {
         with_seeded_db(
-            &[("display_name", "maple"), ("fqdn", "maple.orca.local")],
+            &[("display_name", "nas-12"), ("fqdn", "nas-12.orca.local")],
             || {
                 assert!(self_advertised_addrs().is_empty());
             },

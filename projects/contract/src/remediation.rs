@@ -491,7 +491,7 @@ mod tests {
                 check: None,
                 retry: Some(FollowUpCall {
                     tool: "proxmox.post_create_vm_nodes_node_lxc".into(),
-                    args: serde_json::json!({"node": "thor"}).into(),
+                    args: serde_json::json!({"node": "node-14"}).into(),
                 }),
             });
         let v = serde_json::to_value(Remediation::from(m.clone())).unwrap();

@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn id_rejects_names_and_addresses() {
-        for bad in ["mint", "10.0.0.5", "", "  ", "peer.c56ccc7c2039"] {
+        for bad in ["dev-12", "192.0.2.5", "", "  ", "peer.c56ccc7c2039"] {
             let err = bad.parse::<Id>().unwrap_err();
             assert_eq!(err, InvalidId(bad.to_string()));
         }
@@ -262,8 +262,8 @@ mod tests {
         let quoted = format!("\"{minted}\"");
         let id: Id = serde_json::from_str(&quoted).unwrap();
         assert_eq!(serde_json::to_string(&id).unwrap(), quoted);
-        let err = serde_json::from_str::<Id>("\"mint\"").unwrap_err();
-        assert!(err.to_string().contains("`mint`"), "{err}");
+        let err = serde_json::from_str::<Id>("\"harlo\"").unwrap_err();
+        assert!(err.to_string().contains("`harlo`"), "{err}");
     }
 
     #[test]

@@ -10,7 +10,6 @@
 //! **`routes` IS the membership.** A relationship's member hosts are exactly the
 //! built-in `routes` set every endpoint carries — the SAME generic primitive a
 //! share uses for its ordered failover candidates ([[always-hunt-abstractions-reuse-seams]]).
-//! There is deliberately no bespoke `members: [host]` list: willow and maple are
 //! two `Route`s, index order is preference, and a route with `enabled = false` is
 //! a held/drained member. Reusing `routes` means the resolver, dedup, and
 //! self-annotation machinery a share already has apply to a relationship for free.

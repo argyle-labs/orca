@@ -2,7 +2,6 @@
 //!
 //! Two backups CONFLICT when they are written to the same folder on the same
 //! underlying storage — even from DIFFERENT machines. Example: two hosts both
-//! pointed at the same NFS export and both writing `…/hosts/proxmox/thor`
 //! interleave their payloads and corrupt each other's retention.
 //!
 //! Detection is over the FLEET, not one host: each node self-reports its resolved
@@ -30,9 +29,7 @@ pub struct Destination {
     pub kind: String,
     /// Instance within the kind.
     pub instance: String,
-    /// Globally stable backing identity (`local://thor`, `nfs://nas/export`).
     pub backing_key: String,
-    /// Sub-path beneath the backing root (the layout, e.g. `hosts/proxmox/thor`).
     pub subpath: String,
     /// The target ref this resolved from (`<kind>/<name>`), for messaging.
     pub target: String,
@@ -190,14 +187,14 @@ mod tests {
     #[test]
     fn same_kind_on_a_shared_pool_is_intentional() {
         let a = dest(
-            "bragi",
+            "node-15",
             "game-saves",
             "elden",
             "smb://nas/saves",
             "games/elden",
         );
         let b = dest(
-            "hemlock",
+            "dev-11",
             "game-saves",
             "elden",
             "smb://nas/saves",
@@ -208,9 +205,15 @@ mod tests {
         assert_eq!(detect_collisions(&[shared(a.clone()), b.clone()]).len(), 1);
         assert_eq!(detect_collisions(&[a, b]).len(), 1);
         // A different kind on the same pool path still collides.
-        let host = dest("bragi", "host", "bragi", "smb://nas/saves", "games/elden");
+        let host = dest(
+            "node-15",
+            "host",
+            "node-15",
+            "smb://nas/saves",
+            "games/elden",
+        );
         let saves = dest(
-            "hemlock",
+            "dev-11",
             "game-saves",
             "elden",
             "smb://nas/saves",
@@ -223,18 +226,18 @@ mod tests {
     fn different_hosts_same_nfs_folder_collide() {
         let d = vec![
             dest(
-                "thor",
+                "node-14",
                 "host",
-                "thor",
+                "node-14",
                 "nfs://nas/backups",
-                "hosts/proxmox/thor",
+                "hosts/proxmox/node-14",
             ),
             dest(
-                "mimir",
+                "node-17",
                 "host",
-                "mimir",
+                "node-17",
                 "nfs://nas/backups",
-                "hosts/proxmox/thor",
+                "hosts/proxmox/node-14",
             ),
         ];
         let c = detect_collisions(&d);
@@ -247,8 +250,20 @@ mod tests {
     fn same_local_path_on_different_hosts_does_not_collide() {
         // Per-host local backing keys differ, so identical paths are independent.
         let d = vec![
-            dest("thor", "host", "thor", "local://thor", "hosts/bare/thor"),
-            dest("mimir", "host", "mimir", "local://mimir", "hosts/bare/thor"),
+            dest(
+                "node-14",
+                "host",
+                "node-14",
+                "local://node-14",
+                "hosts/bare/node-14",
+            ),
+            dest(
+                "node-17",
+                "host",
+                "node-17",
+                "local://node-17",
+                "hosts/bare/node-14",
+            ),
         ];
         assert!(detect_collisions(&d).is_empty());
     }
@@ -257,7 +272,7 @@ mod tests {
     fn nested_paths_on_same_backing_collide() {
         let d = vec![
             dest("a", "host", "x", "nfs://nas/b", "hosts"),
-            dest("b", "service", "y", "nfs://nas/b", "hosts/proxmox/thor"),
+            dest("b", "service", "y", "nfs://nas/b", "hosts/proxmox/node-14"),
         ];
         let c = detect_collisions(&d);
         assert_eq!(c.len(), 1);
@@ -267,8 +282,20 @@ mod tests {
     #[test]
     fn disjoint_paths_same_backing_do_not_collide() {
         let d = vec![
-            dest("a", "host", "thor", "nfs://nas/b", "hosts/proxmox/thor"),
-            dest("b", "host", "mimir", "nfs://nas/b", "hosts/proxmox/mimir"),
+            dest(
+                "a",
+                "host",
+                "node-14",
+                "nfs://nas/b",
+                "hosts/proxmox/node-14",
+            ),
+            dest(
+                "b",
+                "host",
+                "node-17",
+                "nfs://nas/b",
+                "hosts/proxmox/node-17",
+            ),
         ];
         assert!(detect_collisions(&d).is_empty());
     }
@@ -276,16 +303,28 @@ mod tests {
     #[test]
     fn echoed_identical_row_is_not_a_collision() {
         let d = vec![
-            dest("thor", "host", "thor", "nfs://nas/b", "hosts/proxmox/thor"),
-            dest("thor", "host", "thor", "nfs://nas/b", "hosts/proxmox/thor"),
+            dest(
+                "node-14",
+                "host",
+                "node-14",
+                "nfs://nas/b",
+                "hosts/proxmox/node-14",
+            ),
+            dest(
+                "node-14",
+                "host",
+                "node-14",
+                "nfs://nas/b",
+                "hosts/proxmox/node-14",
+            ),
         ];
         assert!(detect_collisions(&d).is_empty());
     }
 
     #[test]
     fn collision_key_is_order_independent() {
-        let a = dest("thor", "host", "thor", "nfs://nas/b", "p");
-        let b = dest("mimir", "host", "mimir", "nfs://nas/b", "p");
+        let a = dest("node-14", "host", "node-14", "nfs://nas/b", "p");
+        let b = dest("node-17", "host", "node-17", "nfs://nas/b", "p");
         let c1 = detect_collisions(&[a.clone(), b.clone()]);
         let c2 = detect_collisions(&[b, a]);
         assert_eq!(c1[0].key(), c2[0].key());

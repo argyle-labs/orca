@@ -1122,7 +1122,7 @@ mod exec_db_op_tests {
             &DbOp::Insert {
                 namespace: String::new(),
                 table: "endpoints".into(),
-                row: endpoints_row("id-prox-1", "proxmox", "frigg"),
+                row: endpoints_row("id-prox-1", "proxmox", "node-13"),
             },
         )
         .unwrap();
@@ -1155,7 +1155,7 @@ mod exec_db_op_tests {
             &DbOp::Insert {
                 namespace: String::new(),
                 table: "endpoints".into(),
-                row: endpoints_row("id-a", "proxmox", "frigg"),
+                row: endpoints_row("id-a", "proxmox", "node-13"),
             },
         )
         .unwrap();
@@ -1164,7 +1164,7 @@ mod exec_db_op_tests {
             &DbOp::Insert {
                 namespace: String::new(),
                 table: "endpoints".into(),
-                row: endpoints_row("id-b", "docker", "frigg"),
+                row: endpoints_row("id-b", "docker", "node-13"),
             },
         )
         .unwrap();
@@ -1189,12 +1189,12 @@ mod exec_db_op_tests {
             &DbOp::Insert {
                 namespace: String::new(),
                 table: "endpoints".into(),
-                row: endpoints_row("id-x", "proxmox", "thor"),
+                row: endpoints_row("id-x", "proxmox", "node-14"),
             },
         )
         .unwrap();
 
-        let mut upd = endpoints_row("id-x", "proxmox", "thor");
+        let mut upd = endpoints_row("id-x", "proxmox", "node-14");
         upd.insert("enabled".into(), DbValue::Bool(false));
         let u = exec_db_op(
             &conn,
@@ -1247,7 +1247,7 @@ mod exec_db_op_tests {
             &DbOp::Insert {
                 namespace: "proxmox".into(),
                 table: table.clone(),
-                row: row("frigg", "https://10.0.0.7:8006", true),
+                row: row("node-13", "https://10.0.0.7:8006", true),
             },
         )
         .unwrap();
@@ -1260,7 +1260,7 @@ mod exec_db_op_tests {
             &DbOp::Upsert {
                 namespace: "proxmox".into(),
                 table: table.clone(),
-                row: row("frigg", "https://10.0.0.7:8006", false),
+                row: row("node-13", "https://10.0.0.7:8006", false),
             },
         )
         .unwrap();
@@ -1276,7 +1276,7 @@ mod exec_db_op_tests {
         assert_eq!(l.rows[0].get("insecure"), Some(&DbValue::Int(0)));
 
         // A later write carrying a new column additively evolves the table.
-        let mut evolved = row("thor", "https://10.0.0.8:8006", true);
+        let mut evolved = row("node-14", "https://10.0.0.8:8006", true);
         evolved.insert("token_id".into(), DbValue::Text("root@pam!orca".into()));
         exec_db_op(
             &conn,
@@ -1293,7 +1293,7 @@ mod exec_db_op_tests {
                 namespace: "proxmox".into(),
                 table,
                 key_col: "name".into(),
-                key: "thor".into(),
+                key: "node-14".into(),
             },
         )
         .unwrap();
@@ -1313,11 +1313,11 @@ mod exec_db_op_tests {
             &DbOp::Insert {
                 namespace: String::new(),
                 table: "not_migrated".into(),
-                row: row("frigg", "https://x", true),
+                row: row("node-13", "https://x", true),
             },
         );
         assert!(missing.is_err());
-        let mut extra = row("frigg", "https://x", true);
+        let mut extra = row("node-13", "https://x", true);
         extra.insert("token_id".into(), DbValue::Text("t".into()));
         let err = exec_db_op(
             &conn,
@@ -1364,7 +1364,7 @@ mod exec_db_op_tests {
                 namespace: String::new(),
                 table,
                 key_col: "name".into(),
-                key: "frigg".into(),
+                key: "node-13".into(),
             },
         )
         .expect("Get on a missing table must not error");
@@ -1526,7 +1526,7 @@ mod exec_db_op_tests {
             &DbOp::Insert {
                 namespace: String::new(),
                 table: "proxmox_endpoints".into(),
-                row: row("frigg", "https://x", true),
+                row: row("node-13", "https://x", true),
             },
         )
         .unwrap();

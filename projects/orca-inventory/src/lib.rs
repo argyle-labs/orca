@@ -733,7 +733,6 @@ fn norm_container_name(s: &str) -> String {
 /// the SAME physical/logical thing seen by different providers/instances and
 /// MUST collapse to one node — NOT stay separate because their
 /// `provider_instance` differs (that produced the fleet's double-counted guests:
-/// the pmxcfs `local` conf-reader and the proxmox-plugin `yggdrasil` API reader
 /// each emitted every running guest, minting distinct uuids). Identity is the
 /// entity, never the reporter.
 ///
@@ -1237,7 +1236,7 @@ mod tests {
     #[test]
     fn claim_labels_with_secret_names_or_values_are_redacted() {
         let mut host = with_claim_endpoint(
-            inst("host", "local", "freyr"),
+            inst("host", "local", "node-12"),
             "container",
             "abc123",
             "app",
@@ -1281,13 +1280,13 @@ mod tests {
     #[test]
     fn registration_correlates_to_claim_by_host_and_port() {
         let host = with_claim_endpoint(
-            inst("host", "local", "freyr"),
+            inst("host", "local", "node-12"),
             "container",
             "abc123",
             "sonarr",
             8989,
         );
-        let regs = vec![reg("sonarr", "freyr", 8989)];
+        let regs = vec![reg("sonarr", "node-12", 8989)];
         let (roots, kids, claims) = build_forest(&[host], &regs);
         let out = bucket_empty(roots, &kids, &claims);
         let child = &out[0].roots[0].children[0];
@@ -1299,13 +1298,13 @@ mod tests {
     #[test]
     fn registration_with_wrong_port_does_not_correlate() {
         let host = with_claim_endpoint(
-            inst("host", "local", "freyr"),
+            inst("host", "local", "node-12"),
             "container",
             "abc123",
             "sonarr",
             8989,
         );
-        let regs = vec![reg("sonarr", "freyr", 9999)];
+        let regs = vec![reg("sonarr", "node-12", 9999)];
         let (roots, kids, claims) = build_forest(&[host], &regs);
         let out = bucket_empty(roots, &kids, &claims);
         let c = out[0].roots[0].children[0].claim().unwrap();
@@ -1316,7 +1315,7 @@ mod tests {
     #[test]
     fn detail_traversal_yields_ancestors_and_descendants() {
         let host = with_claim_endpoint(
-            inst("host", "local", "freyr"),
+            inst("host", "local", "node-12"),
             "container",
             "abc123",
             "sonarr",
@@ -1593,17 +1592,16 @@ mod tests {
     fn proxmox_guest_reported_by_two_readers_dedups_to_one() {
         // The fleet double-count: the built-in pmxcfs conf-reader (instance
         // "local", NO runtime state) and the proxmox plugin API (instance
-        // "yggdrasil", state=running) both emit the SAME guest (vmid 101).
         // They must collapse to ONE node keyed on the entity (vmid), carrying
         // BOTH control pathways, with run-state resolved to `running`.
         let host = with_claim(
-            inst("thor", "local", "thor"),
+            inst("node-14", "local", "node-14"),
             "lxc",
             "101",
             "adguard",
             "proxmox",
             "local",
-            Some("thor"),
+            Some("node-14"),
         );
         let host = with_claim(
             host,
@@ -1611,12 +1609,12 @@ mod tests {
             "101",
             "adguard",
             "proxmox",
-            "yggdrasil",
-            Some("thor"),
+            "cluster-11",
+            Some("node-14"),
         );
-        let host = with_claim_state(host, "running"); // on the yggdrasil claim
+        let host = with_claim_state(host, "running");
         let claims = synthesize_claim_nodes(std::slice::from_ref(&host), &[]);
-        let nodes = claims.get("thor").expect("claims under thor");
+        let nodes = claims.get("node-14").expect("claims under node-14");
         assert_eq!(nodes.len(), 1, "two proxmox readers collapse to one guest");
         assert_eq!(
             nodes[0].state.as_deref(),
@@ -1629,20 +1627,20 @@ mod tests {
             .map(|c| c.provider_instance.as_str())
             .collect();
         insts.sort_unstable();
-        assert_eq!(insts, vec!["local", "yggdrasil"]);
+        assert_eq!(insts, vec!["cluster-11", "local"]);
     }
 
     #[test]
     fn distinct_guests_on_same_host_stay_separate() {
         // Different vmids are different guests — must NOT merge.
         let host = with_claim(
-            inst("thor", "local", "thor"),
+            inst("node-14", "local", "node-14"),
             "lxc",
             "101",
             "adguard",
             "proxmox",
-            "yggdrasil",
-            Some("thor"),
+            "cluster-11",
+            Some("node-14"),
         );
         let host = with_claim(
             host,
@@ -1650,11 +1648,11 @@ mod tests {
             "105",
             "haos",
             "proxmox",
-            "yggdrasil",
-            Some("thor"),
+            "cluster-11",
+            Some("node-14"),
         );
         let claims = synthesize_claim_nodes(std::slice::from_ref(&host), &[]);
-        assert_eq!(claims.get("thor").expect("claims").len(), 2);
+        assert_eq!(claims.get("node-14").expect("claims").len(), 2);
     }
 
     #[test]
@@ -1772,48 +1770,48 @@ mod tests {
 
     #[test]
     fn virtualized_appliance_nests_under_its_hypervisor() {
-        // A virtualized Unraid (e.g. maple = VM 111 on frigg) reports
-        // system_type "unraid" yet genuinely runs as frigg's guest: frigg's
-        // conf claims the VM's MAC, which equals maple's NIC MAC. It MUST nest
-        // under frigg — system_type does not imply bare metal.
-        let frigg = with_claim_mac(
-            with_system_type(inst("frigg", "system", "frigg"), "proxmox-ve"),
+        let node_13 = with_claim_mac(
+            with_system_type(inst("node-13", "system", "node-13"), "proxmox-ve"),
             "bc:24:11:f8:0f:ac",
         );
-        let maple = with_iface_mac(
-            with_system_type(inst("maple", "system", "maple"), "unraid"),
+        let nas_12 = with_iface_mac(
+            with_system_type(inst("nas-12", "system", "nas-12"), "unraid"),
             "BC:24:11:F8:0F:AC",
         );
-        let (roots, kids, claims) = build_forest(&[frigg, maple], &[]);
+        let (roots, kids, claims) = build_forest(&[node_13, nas_12], &[]);
         let out = bucket_empty(roots, &kids, &claims);
-        let frigg_root = out[0].roots.iter().find(|n| n.id() == "frigg").unwrap();
-        assert_eq!(frigg_root.children.len(), 1, "the virtualized unraid nests");
-        assert_eq!(frigg_root.children[0].id(), "maple");
+        let node_13_root = out[0].roots.iter().find(|n| n.id() == "node-13").unwrap();
+        assert_eq!(
+            node_13_root.children.len(),
+            1,
+            "the virtualized unraid nests"
+        );
+        assert_eq!(node_13_root.children[0].id(), "nas-12");
     }
 
     #[test]
     fn real_vm_still_nests_under_hypervisor() {
         // The guard must not over-root: a real VM (kvm, no appliance
         // system_type) with a matching MAC still nests.
-        let frigg = with_claim_mac(
-            with_system_type(inst("frigg", "system", "frigg"), "proxmox-ve"),
+        let node_13 = with_claim_mac(
+            with_system_type(inst("node-13", "system", "node-13"), "proxmox-ve"),
             "aa:bb:cc:dd:ee:02",
         );
-        let mut baldur = with_iface_mac(inst("baldur", "system", "baldur"), "aa:bb:cc:dd:ee:02");
-        baldur.system.as_mut().unwrap().virtualization = Some("kvm".into());
-        let (roots, kids, claims) = build_forest(&[frigg, baldur], &[]);
+        let mut node_11 = with_iface_mac(inst("node-11", "system", "node-11"), "aa:bb:cc:dd:ee:02");
+        node_11.system.as_mut().unwrap().virtualization = Some("kvm".into());
+        let (roots, kids, claims) = build_forest(&[node_13, node_11], &[]);
         let out = bucket_empty(roots, &kids, &claims);
-        let frigg_root = out[0].roots.iter().find(|n| n.id() == "frigg").unwrap();
-        assert_eq!(frigg_root.children.len(), 1, "the vm nests");
-        assert_eq!(frigg_root.children[0].id(), "baldur");
+        let node_13_root = out[0].roots.iter().find(|n| n.id() == "node-13").unwrap();
+        assert_eq!(node_13_root.children.len(), 1, "the vm nests");
+        assert_eq!(node_13_root.children[0].id(), "node-11");
     }
 
     #[test]
     fn peer_prefix_stripped_and_twins_collapse() {
         // One peer registered twice — secure `peer.<uuid>` + bare `<uuid>` —
         // must collapse to a single node keyed by the canonical bare uuid.
-        let secure = inst("019e7105-abc", "system", "frigg");
-        let bare = inst("019e7105-abc", "system", "frigg");
+        let secure = inst("019e7105-abc", "system", "node-13");
+        let bare = inst("019e7105-abc", "system", "node-13");
         let (roots, kids, claims) = build_forest(&[secure, bare], &[]);
         let out = bucket_empty(roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 1, "secure/insecure twins collapse");

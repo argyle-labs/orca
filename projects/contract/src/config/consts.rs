@@ -20,7 +20,6 @@ pub const APP_DAEMON_JSONL_FILE: &str = "daemon.jsonl";
 ///
 /// Deliberately NOT the structured log. Both pointed at `daemon.log` and the
 /// subscriber also wrote its JSON to stderr, so every line was stored twice —
-/// measured at 123 MB + 36 MB of identical content on mint, unrotated (#563).
 /// orca cannot rotate this file: the supervisor holds the fd, so a rename
 /// leaves it writing to the moved inode. So the subscriber keeps stderr clean
 /// instead, and this file holds only what the tee cannot: output from before

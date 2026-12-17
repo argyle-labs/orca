@@ -2,7 +2,6 @@
 //! tell "this text parses as its declared format" from "this text does not".
 //!
 //! Exists because a service will happily keep running on a config file it could
-//! not parse: `/etc/jellyfin/network.xml` on frigg had every attribute quote
 //! stripped by an over-eager `sed` on 2026-03-15, Jellyfin logged
 //! `Error loading configuration file`, fell back to defaults, and silently
 //! discarded six months of real config (`KnownProxies`, `LocalNetworkSubnets`).
@@ -118,7 +117,6 @@ pub fn write_validated(path: &Path, contents: &[u8]) -> Result<()> {
 /// It lived in one call site before, so the write paths that did not happen to
 /// pass through it got no guard at all.
 ///
-/// `/etc/jellyfin/network.xml` on frigg sat unparseable from 2026-03-15 to
 /// 2026-09-24. Jellyfin logged the parse failure on every startup, fell back
 /// to defaults, and silently discarded six months of real config — the reverse
 /// proxy's `KnownProxies` among it — while reporting healthy the entire time.
@@ -214,7 +212,6 @@ mod tests {
 </NetworkConfiguration>
 "#;
 
-    /// The exact corruption found on frigg CT113: every attribute quote stripped.
     const NETWORK_XML_QUOTES_STRIPPED: &str = r#"<?xml version=1.0 encoding=utf-8?>
 <NetworkConfiguration xmlns:xsd=http://www.w3.org/2001/XMLSchema>
   <EnableHttps>false</EnableHttps>

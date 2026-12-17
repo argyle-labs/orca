@@ -1023,11 +1023,11 @@ mod tests {
 
     #[test]
     fn an_unaddressable_row_names_its_repair() {
-        let row = unaddressable_row("thor", "peer.c56ccc7c2039");
+        let row = unaddressable_row("kolvo", "peer.c56ccc7c2039");
         assert!(row.health.is_none());
         let err = row.error.expect("an error");
         assert!(err.contains("`peer.c56ccc7c2039` is not a UUID"), "{err}");
-        assert!(err.contains("re-join `thor`"), "{err}");
+        assert!(err.contains("re-join `kolvo`"), "{err}");
     }
 
     // Serialized against the ORCA_DB_PATH-setting tests (update.rs etc): this
@@ -1297,8 +1297,8 @@ mod tests {
     fn topology_facts_from_report_projects_and_filters_macs() {
         use crate::system_info_types::{NetIfaceDto, SystemInfoReport};
         let mut r = SystemInfoReport {
-            hostname: Some("willow".into()),
-            fqdn: Some("willow.lan".into()),
+            hostname: Some("mossa".into()),
+            fqdn: Some("mossa.lan".into()),
             system_type: Some("unraid".into()),
             system_type_label: Some("Unraid".into()),
             cluster: Some("home".into()),
@@ -1333,7 +1333,7 @@ mod tests {
             },
         ];
         let facts = TopologyFacts::from(&r);
-        assert_eq!(facts.hostname.as_deref(), Some("willow"));
+        assert_eq!(facts.hostname.as_deref(), Some("mossa"));
         assert_eq!(facts.macs, vec!["aa:bb:cc:00:11:22".to_owned()]);
         assert!(facts.claims.is_some_and(|c| c.is_empty()));
     }
