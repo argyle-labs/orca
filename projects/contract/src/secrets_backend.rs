@@ -16,6 +16,7 @@
 // that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
 #![allow(clippy::disallowed_types)]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use anyhow::Result;
@@ -48,6 +49,24 @@ pub trait SecretsBackend: Send + Sync {
     async fn restore_previous(&self, _ref_path: &str) -> Result<()> {
         anyhow::bail!("secrets backend '{}' does not support restore", self.name())
     }
+
+    async fn item(&self, _ref_path: &str) -> Result<BTreeMap<String, String>> {
+        anyhow::bail!(
+            "secrets backend '{}' does not support item reads",
+            self.name()
+        )
+    }
+
+    async fn schemes(&self) -> Vec<String> {
+        self.capabilities().await.schemes
+    }
+
+    async fn ref_scope(&self, _ref_path: &str) -> Result<Vec<String>> {
+        anyhow::bail!(
+            "secrets backend '{}' does not declare reference scopes",
+            self.name()
+        )
+    }
 }
 
 #[derive(
@@ -74,22 +93,26 @@ pub struct BackendCapabilities {
     pub resolve: Capability,
     pub put: Capability,
     pub restore: Capability,
+    #[serde(default)]
+    pub schemes: Vec<String>,
 }
 
 impl BackendCapabilities {
-    pub fn read_only() -> Self {
+    pub const fn read_only() -> Self {
         Self {
             resolve: Capability::Available,
             put: Capability::Unsupported,
             restore: Capability::Unsupported,
+            schemes: Vec::new(),
         }
     }
 
-    pub fn writable() -> Self {
+    pub const fn writable() -> Self {
         Self {
             resolve: Capability::Available,
             put: Capability::Available,
             restore: Capability::Available,
+            schemes: Vec::new(),
         }
     }
 
@@ -101,6 +124,7 @@ impl BackendCapabilities {
                 reason: reason.clone(),
             },
             restore: Capability::Unavailable { reason },
+            schemes: Vec::new(),
         }
     }
 }
@@ -168,6 +192,64 @@ fn find(backend_kind: &str) -> Result<Arc<dyn SecretsBackend>> {
         })
 }
 
+pub async fn item(backend_kind: &str, ref_path: &str) -> Result<BTreeMap<String, String>> {
+    find(backend_kind)?.item(ref_path).await
+}
+
+pub async fn ref_scope(backend_kind: &str, ref_path: &str) -> Result<Vec<String>> {
+    find(backend_kind)?.ref_scope(ref_path).await
+}
+
+pub const RESERVED_SCHEMES: &[&str] = &[
+    "http",
+    "https",
+    "ftp",
+    "file",
+    "ws",
+    "wss",
+    "postgres",
+    "postgresql",
+    "mysql",
+    "redis",
+    "mongodb",
+    "s3",
+    "ssh",
+    "git",
+];
+
+fn validate_scheme(scheme: &str) -> Result<()> {
+    if RESERVED_SCHEMES
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(scheme))
+    {
+        anyhow::bail!("'{scheme}' is a well-known URL scheme and cannot name a secrets backend");
+    }
+    Ok(())
+}
+
+pub async fn registered_schemes() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for provider in providers() {
+        for scheme in provider.schemes().await {
+            match validate_scheme(&scheme) {
+                Ok(()) => out.push((scheme, provider.name().to_owned())),
+                Err(e) => tracing::warn!(backend = %provider.name(), "{e:#}"),
+            }
+        }
+    }
+    out
+}
+
+pub async fn find_by_scheme(scheme: &str) -> Result<Arc<dyn SecretsBackend>> {
+    validate_scheme(scheme)?;
+    for provider in providers() {
+        if provider.schemes().await.iter().any(|s| s == scheme) {
+            return Ok(provider);
+        }
+    }
+    anyhow::bail!("no secrets backend for scheme '{scheme}' is registered on this host")
+}
+
 pub async fn capabilities(backend_kind: &str) -> Result<BackendCapabilities> {
     Ok(find(backend_kind)?.capabilities().await)
 }
@@ -229,6 +311,10 @@ pub const PUT_OP: &str = "put";
 
 pub const RESTORE_OP: &str = "restore";
 
+pub const ITEM_OP: &str = "item";
+
+pub const REF_SCOPE_OP: &str = "ref_scope";
+
 /// Plugin-side dispatch: answer the proxied `resolve` op by calling the typed
 /// [`SecretsBackend`]. Args are `{"ref_path": <string>}`; the resolved secret is
 /// returned JSON-string-encoded (the host decodes `from_value::<String>`).
@@ -253,7 +339,11 @@ pub async fn dispatch_op(
             serde_json::to_value(value).map_err(|e| err(e.to_string()))
         }
         CAPABILITIES_OP => {
-            serde_json::to_value(backend.capabilities().await).map_err(|e| err(e.to_string()))
+            let mut caps = backend.capabilities().await;
+            if caps.schemes.is_empty() {
+                caps.schemes = backend.schemes().await;
+            }
+            serde_json::to_value(caps).map_err(|e| err(e.to_string()))
         }
         PUT_OP => {
             let ref_path = str_arg(&args, "ref_path")
@@ -274,6 +364,24 @@ pub async fn dispatch_op(
                 .await
                 .map(|()| serde_json::Value::Null)
                 .map_err(|e| err(format!("{e:#}")))
+        }
+        ITEM_OP => {
+            let ref_path = str_arg(&args, "ref_path")
+                .ok_or_else(|| err("item args missing string field 'ref_path'"))?;
+            let fields = backend
+                .item(ref_path)
+                .await
+                .map_err(|e| err(format!("{e:#}")))?;
+            serde_json::to_value(fields).map_err(|e| err(e.to_string()))
+        }
+        REF_SCOPE_OP => {
+            let ref_path = str_arg(&args, "ref_path")
+                .ok_or_else(|| err("ref_scope args missing string field 'ref_path'"))?;
+            let scope = backend
+                .ref_scope(ref_path)
+                .await
+                .map_err(|e| err(format!("{e:#}")))?;
+            serde_json::to_value(scope).map_err(|e| err(e.to_string()))
         }
         other => Err(err(format!("secrets backend has no operation '{other}'"))),
     }
@@ -347,6 +455,30 @@ impl SecretsBackend for SecretsBackendProxy {
             .await
             .map(drop)
             .map_err(|e| anyhow::anyhow!(utils::scrub::redact_values(&format!("{e:#}"), &[])))
+    }
+
+    async fn item(&self, ref_path: &str) -> Result<BTreeMap<String, String>> {
+        let out = self
+            .call(ITEM_OP, serde_json::json!({ "ref_path": ref_path }))
+            .await?;
+        serde_json::from_value(out).map_err(|e| {
+            anyhow::anyhow!(
+                "secrets_backend '{}' returned an invalid item: {e}",
+                self.name
+            )
+        })
+    }
+
+    async fn ref_scope(&self, ref_path: &str) -> Result<Vec<String>> {
+        let out = self
+            .call(REF_SCOPE_OP, serde_json::json!({ "ref_path": ref_path }))
+            .await?;
+        serde_json::from_value(out).map_err(|e| {
+            anyhow::anyhow!(
+                "secrets_backend '{}' returned an invalid ref scope: {e}",
+                self.name
+            )
+        })
     }
 }
 
@@ -497,6 +629,132 @@ mod tests {
         let err = put("contract-test-readonly", "r", "x").await.unwrap_err();
         assert!(err.to_string().contains("does not support put"), "{err}");
         assert!(deregister_provider("contract-test-readonly"));
+    }
+
+    struct ItemBackend;
+
+    #[async_trait::async_trait]
+    impl SecretsBackend for ItemBackend {
+        fn name(&self) -> &'static str {
+            "contract-test-item"
+        }
+        async fn resolve(&self, _ref_path: &str) -> Result<String> {
+            Ok("v".into())
+        }
+        async fn item(&self, ref_path: &str) -> Result<BTreeMap<String, String>> {
+            Ok(BTreeMap::from([("path".to_owned(), ref_path.to_owned())]))
+        }
+        async fn schemes(&self) -> Vec<String> {
+            vec!["contract-test-item".into()]
+        }
+        async fn ref_scope(&self, ref_path: &str) -> Result<Vec<String>> {
+            Ok(ref_path.split('/').map(str::to_owned).collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn schemes_and_ref_scope_cross_the_dispatch_seam() {
+        let caps = dispatch_op(&ItemBackend, CAPABILITIES_OP, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(caps["schemes"], serde_json::json!(["contract-test-item"]));
+        let decoded: BackendCapabilities = serde_json::from_value(caps).unwrap();
+        assert_eq!(decoded.schemes, vec!["contract-test-item"]);
+        let scope = dispatch_op(
+            &ItemBackend,
+            REF_SCOPE_OP,
+            serde_json::json!({ "ref_path": "v/i" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scope, serde_json::json!(["v", "i"]));
+        assert!(
+            dispatch_op(
+                &ReadOnly,
+                REF_SCOPE_OP,
+                serde_json::json!({ "ref_path": "v/i" })
+            )
+            .await
+            .is_err()
+        );
+        let legacy: BackendCapabilities = serde_json::from_value(serde_json::json!({
+            "resolve": { "state": "available" },
+            "put": { "state": "unsupported" },
+            "restore": { "state": "unsupported" }
+        }))
+        .unwrap();
+        assert!(legacy.schemes.is_empty());
+    }
+
+    struct HttpsBackend;
+
+    #[async_trait::async_trait]
+    impl SecretsBackend for HttpsBackend {
+        fn name(&self) -> &'static str {
+            "contract-test-https"
+        }
+        async fn resolve(&self, _ref_path: &str) -> Result<String> {
+            Ok("v".into())
+        }
+        async fn schemes(&self) -> Vec<String> {
+            vec!["https".into(), "contract-test-https-ok".into()]
+        }
+    }
+
+    #[tokio::test]
+    async fn well_known_url_schemes_never_register() {
+        for scheme in RESERVED_SCHEMES {
+            assert!(validate_scheme(scheme).is_err(), "{scheme}");
+        }
+        assert!(validate_scheme("HTTPS").is_err());
+        assert!(validate_scheme("op").is_ok());
+        register_provider(Arc::new(HttpsBackend)).unwrap();
+        let schemes = registered_schemes().await;
+        let https_refused = find_by_scheme("https").await.is_err();
+        assert!(deregister_provider("contract-test-https"));
+        assert!(!schemes.iter().any(|(s, _)| s == "https"));
+        assert!(schemes.iter().any(|(s, _)| s == "contract-test-https-ok"));
+        assert!(https_refused);
+    }
+
+    #[tokio::test]
+    async fn find_by_scheme_locates_the_declaring_backend() {
+        register_provider(Arc::new(ItemBackend)).unwrap();
+        let found = find_by_scheme("contract-test-item")
+            .await
+            .map(|p| p.name().to_owned());
+        let missing = find_by_scheme("contract-test-none").await.is_err();
+        let listed = registered_schemes().await;
+        assert!(deregister_provider("contract-test-item"));
+        assert_eq!(found.unwrap(), "contract-test-item");
+        assert!(missing);
+        assert!(listed.contains(&(
+            "contract-test-item".to_owned(),
+            "contract-test-item".to_owned()
+        )));
+    }
+
+    #[tokio::test]
+    async fn dispatch_op_serves_item_reads() {
+        let out = dispatch_op(
+            &ItemBackend,
+            ITEM_OP,
+            serde_json::json!({ "ref_path": "op://v/i" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out, serde_json::json!({ "path": "op://v/i" }));
+        let err = dispatch_op(
+            &ReadOnly,
+            ITEM_OP,
+            serde_json::json!({ "ref_path": "op://v/i" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("does not support item reads"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

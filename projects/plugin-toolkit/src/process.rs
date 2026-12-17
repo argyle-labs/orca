@@ -200,6 +200,19 @@ impl Command {
         self
     }
 
+    #[must_use]
+    pub fn env_remove(mut self, key: impl AsRef<OsStr>) -> Self {
+        self.inner.env_remove(key);
+        self
+    }
+
+    #[cfg(unix)]
+    #[must_use]
+    pub fn exec(mut self) -> std::io::Error {
+        use std::os::unix::process::CommandExt as _;
+        self.inner.as_std_mut().exec()
+    }
+
     pub fn envs<I, K, V>(mut self, vars: I) -> Self
     where
         I: IntoIterator<Item = (K, V)>,
