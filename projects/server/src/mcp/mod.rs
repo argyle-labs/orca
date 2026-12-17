@@ -15,7 +15,7 @@ use contract::config::Config;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     let mut ctx = ToolCtx::new(config);
@@ -137,10 +137,6 @@ pub fn build_local_tool_ctx(config: Arc<Config>) -> ToolCtx {
 /// - orca-local: orca itself — proxying would spawn a recursive child
 const FEDERATION_SKIP: &[&str] = &["orca-local"];
 
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "the write and flush must not interleave with another writer"
-)]
 pub async fn serve(config: &Config) -> Result<()> {
     // Reqwest is built with `rustls-no-provider`; without this the first HTTPS
     // client construction (e.g. on tools/list federation calls) panics with
@@ -191,11 +187,11 @@ pub async fn serve(config: &Config) -> Result<()> {
                         json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
                             .to_string();
                     note.push('\n');
-                    let mut o = watch_out.lock().await;
                     // Best-effort: if the client pipe is gone the next response
                     // write will surface it; a dropped notification is harmless.
-                    o.write_all(note.as_bytes()).await.ok();
-                    o.flush().await.ok();
+                    utils::framing::write_flush_locked(&watch_out, note.as_bytes())
+                        .await
+                        .ok();
                 }
             }
         });
@@ -272,11 +268,7 @@ pub async fn serve(config: &Config) -> Result<()> {
 
         let mut payload = serde_json::to_string(&response)?;
         payload.push('\n');
-        {
-            let mut o = out.lock().await;
-            o.write_all(payload.as_bytes()).await?;
-            o.flush().await?;
-        }
+        utils::framing::write_flush_locked(&out, payload.as_bytes()).await?;
     }
 
     Ok(())

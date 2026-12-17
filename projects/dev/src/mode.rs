@@ -878,10 +878,6 @@ fn checkout_target_dir(cargo_bin: &Path, checkout: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod tests {
     use super::*;
     use crate::env_lock;
@@ -955,6 +951,7 @@ mod tests {
         let repo = dev_repo_path().expect("repo path with ORCA_HOME set");
         assert_eq!(repo, home.path().join("dev").join("orca"));
         assert!(repo.ends_with("dev/orca"));
+        drop(env);
     }
 
     #[test]
@@ -972,6 +969,7 @@ mod tests {
         );
         let repo = dev_repo_path().expect("repo path with HOME set");
         assert_eq!(repo, files::ops::orca_home().unwrap().join(DEV_REPO_SUBDIR));
+        drop(env);
     }
 
     #[test]
@@ -982,6 +980,7 @@ mod tests {
 
         let pid = dev_pid_path().expect("pid path with ORCA_HOME set");
         assert_eq!(pid, home.path().join("dev.pid"));
+        drop(env);
     }
 
     #[test]
@@ -1003,6 +1002,7 @@ mod tests {
         let raw = std::fs::read_to_string(home.path().join("dev.pid")).unwrap();
         assert_eq!(raw, "4242\n");
         assert_eq!(read_dev_pid(), Some(4242));
+        drop(env);
     }
 
     #[test]
@@ -1016,6 +1016,7 @@ mod tests {
         write_dev_pid(7).unwrap();
         assert!(nested.join("dev.pid").is_file());
         assert_eq!(read_dev_pid(), Some(7));
+        drop(env);
     }
 
     #[test]
@@ -1031,6 +1032,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         env.set("ORCA_HOME", home.path());
         assert_eq!(read_dev_pid(), None);
+        drop(env);
     }
 
     #[test]
@@ -1040,6 +1042,7 @@ mod tests {
         env.set("ORCA_HOME", home.path());
         std::fs::write(home.path().join("dev.pid"), "not-a-pid\n").unwrap();
         assert_eq!(read_dev_pid(), None);
+        drop(env);
     }
 
     #[test]
@@ -1049,6 +1052,7 @@ mod tests {
         env.set("ORCA_HOME", home.path());
         std::fs::write(home.path().join("dev.pid"), "  915  \n").unwrap();
         assert_eq!(read_dev_pid(), Some(915));
+        drop(env);
     }
 
     #[test]
@@ -1065,6 +1069,7 @@ mod tests {
         // Second call on an already-absent file must not panic or error.
         clear_dev_pid();
         assert!(!pid_file.exists());
+        drop(env);
     }
 
     #[test]
@@ -1077,6 +1082,7 @@ mod tests {
         env.set("CARGO", &fake_cargo);
 
         assert_eq!(resolve_cargo_bin(), Some(fake_cargo));
+        drop(env);
     }
 
     #[test]
@@ -1094,6 +1100,7 @@ mod tests {
         env.set("CARGO_HOME", cargo_home.path());
 
         assert_eq!(resolve_cargo_bin(), Some(cargo));
+        drop(env);
     }
 
     #[test]
@@ -1105,6 +1112,7 @@ mod tests {
         env.set("PATH", dir.path());
 
         assert_eq!(resolve_cargo_bin(), Some(cargo));
+        drop(env);
     }
 
     #[test]
@@ -1138,6 +1146,7 @@ mod tests {
             err.to_string().contains("dev repo not found"),
             "unexpected error: {err}"
         );
+        drop(env);
     }
 
     /// Snapshot + clear the `GIT_*` vars git subprocesses inherit, restoring on
@@ -1227,6 +1236,7 @@ mod tests {
             "detail should note up-to-date, got {:?}",
             r.detail
         );
+        drop(env);
     }
 
     #[test]
@@ -1250,6 +1260,7 @@ mod tests {
             "detail should reflect a fast-forward, got {:?}",
             r.detail
         );
+        drop(env);
     }
 
     #[test]
@@ -1276,6 +1287,7 @@ mod tests {
         let r = cmd_dev_disable().expect("disable with nothing running is Ok");
         assert!(!r.dev_process_stopped, "no pid file → nothing to stop");
         assert!(!r.daemon_reclaimed, "no daemon state → nothing to reclaim");
+        drop(env);
     }
 
     #[test]
@@ -1292,6 +1304,7 @@ mod tests {
             !home.path().join("dev.pid").exists(),
             "stale pid file must be cleared"
         );
+        drop(env);
     }
 
     #[test]
@@ -1306,6 +1319,7 @@ mod tests {
         env.set("HOME", home.path());
 
         assert_eq!(resolve_cargo_bin(), Some(cargo));
+        drop(env);
     }
 
     #[test]
@@ -1318,6 +1332,7 @@ mod tests {
         // HOME points at an empty dir with no .cargo/bin/cargo.
         env.set("HOME", home.path());
         assert_eq!(resolve_cargo_bin(), None);
+        drop(env);
     }
 
     /// Build a DaemonState with the given mode and pids for exercising the
@@ -1353,6 +1368,7 @@ mod tests {
             "repo_path should point at the dev repo, got {}",
             r.repo_path
         );
+        drop(env);
     }
 
     #[test]
@@ -1371,6 +1387,7 @@ mod tests {
         let r = cmd_dev_enable("").expect("enable Ok on live dev pid");
         assert!(!r.cloned);
         assert!(r.daemon_parked, "parked state → daemon_parked true");
+        drop(env);
     }
 
     #[test]
@@ -1387,6 +1404,7 @@ mod tests {
         let r = cmd_dev_enable("").expect("enable Ok");
         assert!(!r.cloned);
         assert!(!r.daemon_parked, "plain daemon → not parked");
+        drop(env);
     }
 
     #[test]
@@ -1429,6 +1447,7 @@ mod tests {
             overlay_path().unwrap(),
             home.path().join("dev-overlay.json")
         );
+        drop(env);
     }
 
     #[test]
@@ -1440,6 +1459,7 @@ mod tests {
             default_dev_home().unwrap(),
             home.path().join("dev-instance")
         );
+        drop(env);
     }
 
     #[test]
@@ -1467,6 +1487,7 @@ mod tests {
         assert_eq!(read.mesh_port, 13002);
         assert_eq!(read.pid, 4242);
         assert_eq!(read.pgid, 4242, "process-group id must round-trip");
+        drop(env);
     }
 
     #[test]
@@ -1480,6 +1501,7 @@ mod tests {
         // Must not error — treated as no overlay and the bad file removed.
         assert!(read_overlay().unwrap().is_none());
         assert!(!path.exists(), "corrupt overlay should be cleared");
+        drop(env);
     }
 
     #[test]
@@ -1503,6 +1525,7 @@ mod tests {
         assert!(home.path().join("dev-overlay.json").exists());
         assert!(!home.path().join("dev-overlay.json.tmp").exists());
         assert!(read_overlay().unwrap().is_some());
+        drop(env);
     }
 
     #[test]
@@ -1522,6 +1545,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         env.set("ORCA_HOME", home.path());
         assert!(read_overlay().unwrap().is_none());
+        drop(env);
     }
 
     #[test]
@@ -1534,6 +1558,7 @@ mod tests {
         clear_overlay();
         assert!(!path.exists());
         clear_overlay(); // second call must not panic
+        drop(env);
     }
 
     #[test]
@@ -1546,6 +1571,7 @@ mod tests {
         // With a published port → that wins.
         std::fs::write(home.path().join("http.port"), "12345\n").unwrap();
         assert_eq!(prod_http_base(), 12345);
+        drop(env);
     }
 
     // These two allocate REAL ports, and nextest runs each test in its own
@@ -1648,6 +1674,7 @@ mod tests {
         assert!(!r.stopped);
         assert!(!r.purged);
         assert!(r.dev_home.is_none());
+        drop(env);
     }
 
     #[test]
@@ -1659,6 +1686,7 @@ mod tests {
         assert!(!s.running);
         assert!(s.pid.is_none());
         assert!(s.checkout.is_none());
+        drop(env);
     }
 
     #[test]
@@ -1668,6 +1696,7 @@ mod tests {
         env.set("ORCA_HOME", home.path());
         let err = dev_overlay_exec_env().unwrap_err();
         assert!(err.to_string().contains("no dev overlay running"));
+        drop(env);
     }
 
     fn overlay_with_bin(bin_dir: &Path) -> DevOverlay {

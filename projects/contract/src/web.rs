@@ -322,10 +322,6 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn WebProvider>>>> =
 ///   dev rebuild / reload never duplicates it).
 /// - A different-named provider claiming an owned path is refused with
 ///   [`WebRegistryError::PathTaken`].
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "the path check and the insert must be atomic"
-)]
 pub fn register_provider(
     provider: Arc<dyn WebProvider>,
 ) -> std::result::Result<(), WebRegistryError> {
@@ -344,6 +340,7 @@ pub fn register_provider(
         }
         None => g.push(provider),
     }
+    drop(g);
     Ok(())
 }
 

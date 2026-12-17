@@ -1,7 +1,3 @@
-#![expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 // Free-form JSON assertions against real HTTP responses — `serde_json::Value`
 // is intentional here (see common/mod.rs).
 #![allow(clippy::disallowed_types)]
@@ -22,6 +18,7 @@ async fn health_reports_ok_true() {
     let (status, body) = oneshot_json(env.router(), "GET", "/api/health", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ok"], serde_json::json!(true));
+    drop(env);
 }
 
 #[tokio::test]
@@ -50,6 +47,7 @@ async fn mcp_catalog_has_version_and_tools() {
         tools.iter().all(|t| t.get("name").is_some()),
         "each tool entry must have a name"
     );
+    drop(env);
 }
 
 #[tokio::test]
@@ -59,6 +57,7 @@ async fn bootstrap_status_available_on_loopback_with_no_tokens() {
     let (status, body) = oneshot_json(env.router(), "GET", "/api/auth/bootstrap", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["available"], serde_json::json!(true));
+    drop(env);
 }
 
 #[tokio::test]
@@ -69,6 +68,7 @@ async fn bootstrap_status_unavailable_once_a_token_exists() {
     assert_eq!(status, StatusCode::OK);
     // A token now exists → bootstrap closes.
     assert_eq!(body["available"], serde_json::json!(false));
+    drop(env);
 }
 
 #[tokio::test]
@@ -77,6 +77,7 @@ async fn docs_json_requires_auth() {
     let _tok = common::mint_admin_token(&env);
     let (status, _) = oneshot_raw(env.router(), "GET", "/docs.json", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    drop(env);
 }
 
 #[tokio::test]
@@ -93,6 +94,7 @@ async fn docs_json_served_to_read_role() {
         body.get("paths").is_some(),
         "spec must carry a paths object"
     );
+    drop(env);
 }
 
 fn prod_router(env: &common::IsolatedEnv) -> axum::Router {
@@ -118,6 +120,7 @@ async fn old_spec_routes_are_gone() {
             );
         }
     }
+    drop(env);
 }
 
 #[tokio::test]
@@ -151,6 +154,7 @@ async fn prefix_confusion_paths_are_not_public() {
     )
     .await;
     assert_ne!(status, StatusCode::OK);
+    drop(env);
 }
 
 #[tokio::test]
@@ -166,6 +170,7 @@ async fn catalog_returns_json_document() {
         body.is_object() || body.is_array(),
         "catalog should be a JSON object or array, got: {body}"
     );
+    drop(env);
 }
 
 #[tokio::test]
@@ -179,6 +184,7 @@ async fn docs_serves_html_reference_unauthenticated() {
     assert!(html.contains(r#"data-url="/docs.json""#));
     assert!(html.contains(r#"id="orca-signin""#));
     assert!(!html.contains("\"paths\""), "shell must not embed the spec");
+    drop(env);
 }
 
 #[tokio::test]
@@ -187,6 +193,7 @@ async fn docs_auth_script_is_served() {
     let (status, bytes) = oneshot_raw(env.router(), "GET", "/docs/auth.js", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(String::from_utf8_lossy(&bytes).contains("/api/auth/web/signin"));
+    drop(env);
 }
 
 #[tokio::test]
@@ -237,6 +244,7 @@ async fn strict_csp_on_api_web_shell_and_docs() {
     assert!(csp.contains(
         "script-src 'self' https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.75.0/dist/browser/standalone.js"
     ));
+    drop(env);
 }
 
 fn router_with_csp_config(env: &common::IsolatedEnv, json: &str) -> axum::Router {
@@ -256,6 +264,7 @@ async fn csp_config_relaxation_is_applied() {
         h["content-security-policy"],
         format!("{STRICT_CSP}; connect-src 'self' https://api.example").as_str()
     );
+    drop(env);
 }
 
 #[tokio::test]
@@ -264,6 +273,7 @@ async fn invalid_csp_config_falls_back_to_strict() {
     let router = router_with_csp_config(&env, r#"{"script-src":["* ; frame-ancestors *"]}"#);
     let h = headers_for(router, "/api/health").await;
     assert_eq!(h["content-security-policy"], STRICT_CSP);
+    drop(env);
 }
 
 #[tokio::test]
@@ -283,4 +293,5 @@ async fn cors_preflight_gets_security_headers() {
     let resp = prod_router(&env).oneshot(req).await.unwrap();
     assert_eq!(resp.headers()["content-security-policy"], STRICT_CSP);
     assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
+    drop(env);
 }

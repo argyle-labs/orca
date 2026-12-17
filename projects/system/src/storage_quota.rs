@@ -2670,10 +2670,6 @@ static LAST_PROPOSED_PLAN: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 /// Returns a dry-run output and its planned items only when they differ from
 /// the last proposal, so a standing plan notifies grant holders once.
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "the compare and replace must be atomic"
-)]
 async fn janitor_pass<F, Fut>(
     cfg: QuotaConfig,
     enforce: F,
@@ -2691,14 +2687,12 @@ where
     let out = enforce(cfg, true).await?;
     let plan = planned_items(&out);
     let mut last = last_proposed.lock().unwrap_or_else(|p| p.into_inner());
-    if plan.is_empty() {
-        *last = None;
+    let unchanged = last.as_ref() == Some(&plan);
+    *last = (!plan.is_empty()).then(|| plan.clone());
+    drop(last);
+    if plan.is_empty() || unchanged {
         return Ok(None);
     }
-    if last.as_ref() == Some(&plan) {
-        return Ok(None);
-    }
-    *last = Some(plan.clone());
     Ok(Some((out, plan)))
 }
 

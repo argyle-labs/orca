@@ -334,10 +334,6 @@ impl TemplateKindProvider for TemplateKindProxy {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod tests {
     use super::*;
 
@@ -753,5 +749,6 @@ mod tests {
         );
         assert_eq!(calls[3].1, serde_json::to_value(status_req()).unwrap());
         assert_eq!(calls[4].1, serde_json::to_value(destroy_req()).unwrap());
+        drop(calls);
     }
 }

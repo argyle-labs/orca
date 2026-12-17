@@ -112,10 +112,6 @@ static GLOBAL: LazyLock<RwLock<Vec<Registered>>> = LazyLock::new(|| RwLock::new(
 /// Register a secrets backend with the process-global registry. Names are
 /// unique: a second registration under a held name is refused, so a reload
 /// must deregister first.
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "the name check and the insert must be atomic"
-)]
 pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
     let name = provider.name().to_string();
     let mut g = GLOBAL.write().expect("secrets_backend registry poisoned");
@@ -123,6 +119,7 @@ pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
         anyhow::bail!("secrets backend '{name}' is already registered");
     }
     g.push((provider, utils::id::new()));
+    drop(g);
     Ok(())
 }
 
@@ -373,10 +370,6 @@ impl SecretsBackendProxy {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
@@ -412,12 +405,14 @@ mod tests {
             let mut v = self.value.lock().unwrap();
             let prev = std::mem::replace(&mut v.0, value.to_string());
             v.1 = Some(prev);
+            drop(v);
             Ok(())
         }
         async fn restore_previous(&self, _ref_path: &str) -> Result<()> {
             let mut v = self.value.lock().unwrap();
             let prev = v.1.take().ok_or_else(|| anyhow::anyhow!("no previous"))?;
             v.0 = prev;
+            drop(v);
             Ok(())
         }
     }

@@ -89,10 +89,6 @@ impl Drop for Waiter {
 
 /// Return once `peer_id` is awake. A sleeping member that did not opt in to
 /// `action` is refused with [`PeerAsleep`], exactly as any dial to it is.
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "`entry` borrows the guard; join-or-start must be atomic"
-)]
 pub async fn ensure_awake(
     link: Arc<dyn MemberLink>,
     peer_id: &str,
@@ -124,7 +120,9 @@ pub async fn ensure_awake(
             peer_id: peer_id.to_owned(),
             id: entry.id,
         };
-        (waiter, entry.wake.clone())
+        let wake = entry.wake.clone();
+        drop(map);
+        (waiter, wake)
     };
     let outcome = wake.await;
     drop(waiter);

@@ -285,10 +285,6 @@ fn owner(tool: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod tests {
     use super::*;
     use plugin_toolkit::serde_json::json;
@@ -795,6 +791,7 @@ mod tests {
         let map = semaphores().lock().unwrap();
         assert!(!map.contains_key(&("idle".to_string(), Some("u-z".to_string()))));
         assert!(!map.contains_key(&("deadline".to_string(), Some("u-a".to_string()))));
+        drop(map);
     }
 
     #[test]

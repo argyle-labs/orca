@@ -530,10 +530,6 @@ struct BuildGuard {
 }
 
 impl Drop for BuildGuard {
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "held across the publish so waiters never see the slot cleared before the result"
-    )]
     fn drop(&mut self) {
         let pool = &self.pool;
         let mut building = pool
@@ -547,6 +543,7 @@ impl Drop for BuildGuard {
         if let Some(built) = self.built.take() {
             self.tx.send_replace(Some(built));
         }
+        drop(building);
         #[cfg(test)]
         if let Some(done) = &self.inner.config.build_done {
             done.notify_one();
@@ -566,23 +563,16 @@ impl Inner {
         now
     }
 
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "`pinned` reborrows the guard through the LRU update"
-    )]
     fn pool(&self, tls: Tls, scope: &str) -> Arc<Pool> {
         match tls {
             Tls::Verify => Arc::clone(&self.secure),
             Tls::Insecure => Arc::clone(&self.insecure),
             Tls::Pinned(fp) => {
-                let mut pinned = self
+                let mut guard = self
                     .pinned
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !pinned.contains_key(scope) {
-                    pinned.insert(scope.to_string(), Default::default());
-                }
-                let pinned = pinned.get_mut(scope).expect("inserted above");
+                let pinned = guard.entry(scope.to_string()).or_default();
                 let hit = pinned
                     .iter()
                     .position(|(k, _)| *k == fp)
@@ -593,6 +583,7 @@ impl Inner {
                 if pinned.len() > MAX_PINNED_POOLS_PER_SCOPE {
                     pinned.pop_front();
                 }
+                drop(guard);
                 pool
             }
         }
@@ -1395,10 +1386,6 @@ pub(crate) fn gated_client(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path, query_param};
@@ -1568,6 +1555,7 @@ mod tests {
         let delays = client.inner.retry_delays.as_ref().unwrap().lock().unwrap();
         assert_eq!(delays.len(), 1);
         assert!(delays[0] >= Duration::from_secs(1));
+        drop(delays);
     }
 
     #[tokio::test]
@@ -2334,6 +2322,7 @@ mod tests {
                 "{hops:?}"
             );
         }
+        drop(hops);
     }
 
     #[tokio::test]

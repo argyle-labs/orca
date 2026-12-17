@@ -256,16 +256,7 @@ async fn system_serve_release(
         .filter(|s| !s.is_empty())
     {
         Some(v) => v.to_owned(),
-        None => {
-            let ch_name = args.channel.as_deref().unwrap_or("stable");
-            let channel = crate::update_state::Channel::parse(ch_name);
-            let info = crate::update::check_for_update(channel, &token)
-                .await?
-                .with_context(|| {
-                    format!("channel `{ch_name}` has no release newer than this peer to serve")
-                })?;
-            info.version
-        }
+        None => channel_latest_version(args.channel.as_deref(), &token).await?,
     };
     let (bytes, sha256, version) = fetch_release_asset(&v_tag, &args.target, &token).await?;
     Ok(FetchReleaseAssetOutput {
@@ -273,6 +264,17 @@ async fn system_serve_release(
         sha256,
         version,
     })
+}
+
+async fn channel_latest_version(channel: Option<&str>, token: &str) -> Result<String> {
+    let ch_name = channel.unwrap_or("stable");
+    let channel = crate::update_state::Channel::parse(ch_name);
+    let info = crate::update::check_for_update(channel, token)
+        .await?
+        .with_context(|| {
+            format!("channel `{ch_name}` has no release newer than this peer to serve")
+        })?;
+    Ok(info.version)
 }
 
 // ── system.update — the one tool ───────────────────────────────────────────

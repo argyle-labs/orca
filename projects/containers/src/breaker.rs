@@ -320,10 +320,6 @@ impl FileStore {
         Some(home.join("containers"))
     }
 
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "`loaded` stays locked until the file is merged so loads never interleave"
-    )]
     fn ensure_loaded(
         &self,
         guard: &mut MutexGuard<'_, HashMap<RecordKey, BreakerRecord>>,
@@ -347,6 +343,7 @@ impl FileStore {
             }
         }
         *loaded_g = true;
+        drop(loaded_g);
         Ok(())
     }
 
@@ -385,10 +382,6 @@ impl BreakerStore for FileStore {
         Ok(guard.get(&key).cloned())
     }
 
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the update and its flush must be atomic so the file never lags a concurrent write"
-    )]
     fn save(&self, record: &BreakerRecord) -> Result<(), BreakerError> {
         let key = RecordKey::from_record(record);
         let mut guard = self
@@ -397,7 +390,9 @@ impl BreakerStore for FileStore {
             .map_err(|e| BreakerError::Io(format!("inner mutex poisoned: {e}")))?;
         self.ensure_loaded(&mut guard)?;
         guard.insert(key, record.clone());
-        self.flush(&guard)
+        let flushed = self.flush(&guard);
+        drop(guard);
+        flushed
     }
 
     fn list(&self) -> Result<Vec<BreakerRecord>, BreakerError> {
@@ -409,10 +404,6 @@ impl BreakerStore for FileStore {
         Ok(guard.values().cloned().collect())
     }
 
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the update and its flush must be atomic so the file never lags a concurrent write"
-    )]
     fn retain_active(
         &self,
         live_keys: &std::collections::HashSet<(String, RuntimeKind, String)>,
@@ -428,10 +419,13 @@ impl BreakerStore for FileStore {
                 live_keys.contains(&(key.host.clone(), key.runtime, key.container_id.clone()));
             live || breaker_record_is_actionable(record)
         });
-        if guard.len() != before {
-            self.flush(&guard)?;
-        }
-        Ok(())
+        let flushed = if guard.len() == before {
+            Ok(())
+        } else {
+            self.flush(&guard)
+        };
+        drop(guard);
+        flushed
     }
 }
 

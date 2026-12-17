@@ -208,22 +208,20 @@ impl LeaseTable {
 
 /// One task per member drops leases past their deadline and exits once none
 /// are held.
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "clearing `sweeper` must be atomic with seeing the table empty"
-)]
 async fn sweep_lapsed_leases(leases: LeaseTable) {
     loop {
         let next = {
             let mut table = leases.0.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             table.held.retain(|_, l| l.lapses > now);
-            match table.held.values().map(|l| l.lapses).min() {
+            let next = table.held.values().map(|l| l.lapses).min();
+            if next.is_none() {
+                table.sweeper = None;
+            }
+            drop(table);
+            match next {
                 Some(next) => next,
-                None => {
-                    table.sweeper = None;
-                    return;
-                }
+                None => return,
             }
         };
         tokio::time::sleep_until(next).await;

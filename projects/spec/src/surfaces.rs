@@ -249,10 +249,6 @@ impl Invocation {
     }
 }
 
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "`owned` borrows the guard; the conflict check and insert must be atomic"
-)]
 pub fn register(plugin: &str, surface: ApiSurface) -> Result<()> {
     db::plugin_tables::validate_principal(plugin)?;
     let prefix = format!("{plugin}.");
@@ -286,6 +282,7 @@ pub fn register(plugin: &str, surface: ApiSurface) -> Result<()> {
         }
     }
     owned.insert(surface.surface.clone(), Arc::new(surface));
+    drop(reg);
     Ok(())
 }
 

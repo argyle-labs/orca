@@ -6,10 +6,6 @@
 //! binds a real loopback listener and drives it with a real `tokio-tungstenite`
 //! client, proving the wire format end to end rather than in-process.
 
-#![expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod common;
 
 use common::{
@@ -42,6 +38,7 @@ async fn fleet_update_ws_requires_auth() {
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    drop(env);
 }
 
 /// An authenticated but under-privileged (`member`) caller must be refused
@@ -72,6 +69,7 @@ async fn fleet_update_ws_requires_admin_role() {
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    drop(env);
 }
 
 /// A published `FleetUpdateEvent` round-trips to a real WS client connecting
@@ -117,4 +115,5 @@ async fn fleet_update_ws_round_trips_a_published_event() {
     );
 
     _ = ws.close(None).await;
+    drop(env);
 }

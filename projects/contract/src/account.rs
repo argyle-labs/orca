@@ -1059,10 +1059,6 @@ impl AccountProvider for AccountProxy {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod tests {
     use super::*;
 
@@ -1660,6 +1656,7 @@ mod tests {
         );
         assert_eq!(calls[6].1["secret"], VALUE);
         assert_eq!(calls[10].1["holding"]["consumer_unit_id"], CONSUMER);
+        drop(calls);
     }
 
     #[tokio::test]

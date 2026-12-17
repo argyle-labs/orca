@@ -461,10 +461,6 @@ impl BackupTargetProvider for BackupTargetProxy {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod tests {
     use super::*;
     use contract::config::{Config, Model};
@@ -879,6 +875,7 @@ mod tests {
         let log = seen.lock().unwrap();
         assert!(log.iter().any(|s| s.starts_with("sync:")));
         assert!(log.iter().any(|s| s.starts_with("refresh:")));
+        drop(log);
     }
 
     #[tokio::test]

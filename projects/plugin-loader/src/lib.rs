@@ -1694,10 +1694,6 @@ pub fn unload_plugin(software: &str) -> usize {
 /// Unload `software` only if it is still served by the process at `proc_addr`,
 /// so a stale process never unloads the plugin that replaced it.
 #[cfg(unix)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "eviction and detach must be atomic with the ownership check"
-)]
 pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
     let mut reg = registry().write().unwrap_or_else(|e| e.into_inner());
     let current = reg.plugins.iter().any(|p| {
@@ -1709,7 +1705,9 @@ pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
     if current {
         evict_surfaces(software);
     }
-    current && !detach_plugins(&mut reg, software).is_empty()
+    let detached = current && !detach_plugins(&mut reg, software).is_empty();
+    drop(reg);
+    detached
 }
 
 /// Remove every plugin loaded as `software` from the registry, reversing its
@@ -1799,29 +1797,25 @@ fn restore_plugin(reg: &mut Registry, mut plugin: LoadedPlugin) {
 /// plugin owns it. Clones the (cheap) [`Backing`] and releases the registry lock
 /// before returning, so a slow plugin invoke — a subprocess socket round-trip —
 /// never holds the lock or blocks other dispatch.
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "`plugin` borrows the guard"
-)]
 fn backing_for(name: &str) -> Option<(Backing, String)> {
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let idx = *reg.by_tool.get(name)?;
     let plugin = &reg.plugins[idx];
-    Some((plugin.backing.clone(), plugin.software.clone()))
+    let owned = (plugin.backing.clone(), plugin.software.clone());
+    drop(reg);
+    Some(owned)
 }
 
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "`plugin` borrows the guard"
-)]
 fn surface_owner(name: &str) -> Option<String> {
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let plugin = &reg.plugins[*reg.by_tool.get(name)?];
-    plugin
+    let owner = plugin
         .surface_tools
         .iter()
         .any(|t| t.name == name)
-        .then(|| plugin.software.clone())
+        .then(|| plugin.software.clone());
+    drop(reg);
+    owner
 }
 
 fn tool_reaches(name: &str) -> Vec<String> {
@@ -4026,10 +4020,6 @@ mod loader_tests {
     }
 
     #[cfg(unix)]
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the test holds the registry while it plants a conflicting owner"
-    )]
     fn failed_reload_restores_the_previous_plugin_inner() {
         let _g = FAKE_PLUGIN_LOCK.blocking_lock();
         unload_plugin("loaderfakeplugin");
@@ -4062,6 +4052,7 @@ mod loader_tests {
                     surface_tools: Vec::new(),
                 },
             );
+            drop(reg);
         }
 
         let err = spawn_plugin(&exe, "loaderfakeplugin").expect_err("reload collides");

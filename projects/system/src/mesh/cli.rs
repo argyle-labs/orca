@@ -1261,10 +1261,6 @@ fn parse_resp(raw: &[u8]) -> Result<serde_json::Value> {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod tests {
     use super::*;
 
@@ -2248,6 +2244,7 @@ mod tests {
         assert_eq!(frames[0].0, crate::mesh::bootstrap::MESH_CA_ATTEST_METHOD);
         assert_eq!(frames[1].0, "mesh/request-offer");
         assert_eq!(frames[1].1["join_token"], "secret-2");
+        drop(frames);
     }
 
     #[tokio::test]
@@ -2402,6 +2399,7 @@ mod tests {
         let frames = frames.lock().unwrap();
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].0, crate::mesh::bootstrap::MESH_CA_ATTEST_METHOD);
+        drop(frames);
     }
 
     #[tokio::test]

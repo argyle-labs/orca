@@ -89,7 +89,7 @@ fn resolve_command(command: &str) -> String {
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
@@ -327,10 +327,6 @@ impl McpClient {
         self.request_timeout(method, params, 30).await
     }
 
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "`request_lock` serializes the whole request/response exchange"
-    )]
     async fn request_timeout(
         &self,
         method: &str,
@@ -345,11 +341,7 @@ impl McpClient {
         match &self.transport {
             Transport::Stdio { stdin, stdout, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
-                {
-                    let mut stdin = stdin.lock().await;
-                    stdin.write_all(line.as_bytes()).await?;
-                    stdin.flush().await?;
-                }
+                utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
                 match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
                     loop {
                         let mut buf = String::new();
@@ -447,19 +439,13 @@ impl McpClient {
         }
     }
 
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the write and flush must not interleave with another sender"
-    )]
     async fn notify(&self, method: &str, params: Value) -> Result<()> {
         let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params });
 
         match &self.transport {
             Transport::Stdio { stdin, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
-                let mut stdin = stdin.lock().await;
-                stdin.write_all(line.as_bytes()).await?;
-                stdin.flush().await?;
+                utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
             }
             Transport::Sse { base_url, http } => {
                 // Notifications via SSE: open a session, POST the notification.
@@ -704,10 +690,6 @@ impl McpPool {
             .collect()
     }
 
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "held across connect so concurrent callers never open duplicate sessions"
-    )]
     pub async fn get_or_connect(&self, server_name: &str) -> Result<Arc<McpClient>> {
         let mut clients = self.clients.lock().await;
         if let Some(c) = clients.get(server_name) {
@@ -719,6 +701,7 @@ impl McpPool {
             .ok_or_else(|| anyhow::anyhow!("unknown MCP server: {server_name}"))?;
         let client = Arc::new(McpClient::connect(cfg).await?);
         clients.insert(server_name.to_string(), client.clone());
+        drop(clients);
         Ok(client)
     }
 

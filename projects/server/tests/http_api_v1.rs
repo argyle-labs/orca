@@ -1,7 +1,3 @@
-#![expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 // Free-form JSON assertions against real HTTP responses — `serde_json::Value`
 // is intentional here (see common/mod.rs).
 #![allow(clippy::disallowed_types)]
@@ -61,6 +57,7 @@ async fn system_health_sweeps_every_system_with_admin_token() {
         health.get("machineId").is_some(),
         "machineId must be present: {body}"
     );
+    drop(env);
 }
 
 /// Naming ONE system by id answers with that system's bare `HealthReport` —
@@ -129,6 +126,7 @@ async fn system_health_by_id_returns_one_bare_report() {
         body.to_string().contains("expected a system id (UUID)"),
         "body: {body}"
     );
+    drop(env);
 }
 
 /// A blank id is an invalid id, never "absent": on a read it would widen to a
@@ -165,6 +163,7 @@ async fn blank_id_is_rejected_naming_the_argument() {
             "{tool} {args}: {body}"
         );
     }
+    drop(env);
 }
 
 #[tokio::test]
@@ -185,6 +184,7 @@ async fn system_detail_capabilities_view_lists_capabilities() {
         body["capabilities"].is_array(),
         "capabilities view must return a capabilities array: {body}"
     );
+    drop(env);
 }
 
 #[tokio::test]
@@ -209,6 +209,7 @@ async fn auth_token_list_round_trips_minted_token() {
         !body.to_string().contains(&token),
         "token plaintext must not appear in the list body"
     );
+    drop(env);
 }
 
 // ── auth failure paths ──────────────────────────────────────────────────────
@@ -233,6 +234,7 @@ async fn missing_token_is_unauthorized() {
         text.contains("auth required"),
         "401 body should explain the failure: {text}"
     );
+    drop(env);
 }
 
 #[tokio::test]
@@ -250,6 +252,7 @@ async fn bad_token_is_unauthorized() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("auth required"), "got: {text}");
+    drop(env);
 }
 
 #[tokio::test]
@@ -281,6 +284,7 @@ async fn read_role_token_forbidden_on_admin_tool() {
             && !text.contains("admin"),
         "403 body names the tool, never the required role: {text}"
     );
+    drop(env);
 }
 
 #[tokio::test]
@@ -303,6 +307,7 @@ async fn read_role_token_allowed_on_any_role_tool() {
         "read role should pass on any-tool: {body}"
     );
     assert!(body["capabilities"].is_array(), "body: {body}");
+    drop(env);
 }
 
 /// A blank `peer` selector is refused, never read as "run on this system".
@@ -327,6 +332,7 @@ async fn blank_peer_selector_is_rejected() {
             "{peer:?}: {body}"
         );
     }
+    drop(env);
 }
 
 /// The body `peer` is validated even when the `X-Orca-Peer` header is given.
@@ -343,6 +349,7 @@ async fn blank_body_peer_is_rejected_beside_a_header() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("peer: a blank"), "{body}");
+    drop(env);
 }
 
 #[tokio::test]
@@ -358,6 +365,7 @@ async fn blank_peer_header_is_rejected() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("peer: a blank"), "{body}");
+    drop(env);
 }
 
 /// A header and body `peer` naming different systems is ambiguous, so neither wins.
@@ -374,6 +382,7 @@ async fn conflicting_header_and_body_peer_is_rejected() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("peer: "), "{body}");
+    drop(env);
 }
 
 #[tokio::test]
@@ -389,6 +398,7 @@ async fn non_utf8_peer_header_is_rejected_as_such() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("not valid UTF-8"), "{body}");
+    drop(env);
 }
 
 async fn oneshot_with_peer_header(
@@ -437,6 +447,7 @@ async fn read_token_forbidden_on_a_percent_encoded_admin_tool() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {text}");
         assert!(text.contains("auth.token.create"), "{path}: {text}");
     }
+    drop(env);
 }
 
 #[tokio::test]
@@ -461,6 +472,7 @@ async fn double_encoded_or_mixed_case_tool_names_are_unknown() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {text}");
         assert!(text.contains("tool.unknown"), "{path}: {text}");
     }
+    drop(env);
 }
 
 #[tokio::test]
@@ -477,6 +489,7 @@ async fn admin_token_still_reaches_admin_tools() {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert!(body["token"].is_string(), "body: {body}");
+    drop(env);
 }
 
 const PLUGIN_ANY_TOOL: &str = "http_api_v1_plugin.ping";
@@ -543,6 +556,7 @@ async fn read_token_routes_to_an_any_role_plugin_tool_but_not_an_admin_one() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    drop(env);
 }
 
 #[tokio::test]
@@ -560,6 +574,7 @@ async fn admin_token_routes_to_an_admin_plugin_tool() {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["ran"], PLUGIN_ADMIN_TOOL, "body: {body}");
+    drop(env);
 }
 
 /// The fixed diagnostics/UPS reads are `any` and route through the REST
@@ -581,6 +596,7 @@ async fn read_token_reaches_fixed_surface_reads() {
         assert_ne!(status, StatusCode::NOT_FOUND, "{tool}: {text}");
         assert_ne!(status, StatusCode::FORBIDDEN, "{tool}: {text}");
     }
+    drop(env);
 }
 
 /// A body `peer` forwards an unknown name like the `X-Orca-Peer` header does.
@@ -611,6 +627,7 @@ async fn body_peer_forwards_a_locally_unknown_tool() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}: {text}");
         assert!(text.contains("tool.unknown"), "{body}: {text}");
     }
+    drop(env);
 }
 
 #[tokio::test]
@@ -633,6 +650,7 @@ async fn read_role_token_forbidden_on_secrets_detail() {
             && !text.contains("admin"),
         "403 body names the tool, never the required role: {text}"
     );
+    drop(env);
 }
 
 /// Below admin, an unknown tool and a forbidden one answer identically.
@@ -661,6 +679,7 @@ async fn read_role_cannot_tell_unknown_from_forbidden() {
     }
     assert_eq!(seen[0].0, StatusCode::FORBIDDEN);
     assert_eq!(seen[0], seen[1]);
+    drop(env);
 }
 
 #[tokio::test]
@@ -677,6 +696,7 @@ async fn can_mutate_read_token_forbidden_on_secrets_upsert() {
     .await;
     let text = String::from_utf8_lossy(&bytes);
     assert_eq!(status, StatusCode::FORBIDDEN, "body: {text}");
+    drop(env);
 }
 
 #[tokio::test]
@@ -696,6 +716,7 @@ async fn mcp_tools_call_secrets_detail_refuses_read_token() {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["error"]["code"], -32000, "body: {body}");
+    drop(env);
 }
 
 #[tokio::test]
@@ -715,6 +736,7 @@ async fn mcp_tools_call_secrets_put_refuses_admin_token() {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["error"]["code"], -32000, "body: {body}");
+    drop(env);
 }
 
 #[tokio::test]
@@ -746,6 +768,7 @@ async fn admin_token_cannot_write_secrets() {
         let text = String::from_utf8_lossy(&bytes);
         assert_eq!(status, StatusCode::FORBIDDEN, "{tool}: {text}");
     }
+    drop(env);
 }
 
 #[tokio::test]
@@ -770,6 +793,7 @@ async fn admin_token_reads_secret_value() {
     .await;
     assert_eq!(status, StatusCode::OK, "detail: {body}");
     assert_eq!(body["value"], "v", "body: {body}");
+    drop(env);
 }
 
 #[tokio::test]
@@ -786,6 +810,7 @@ async fn unknown_tool_is_not_found() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
+    drop(env);
 }
 
 // ── HTTP JSON-RPC MCP endpoint (#538 P2 Phase 1) ────────────────────────────
@@ -805,6 +830,7 @@ async fn mcp_endpoint_initialize_returns_server_info() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["result"]["serverInfo"]["name"], "orca");
     assert_eq!(body["id"], 1);
+    drop(env);
 }
 
 #[tokio::test]
@@ -821,6 +847,7 @@ async fn mcp_endpoint_requires_auth() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    drop(env);
 }
 
 #[tokio::test]
@@ -845,6 +872,7 @@ async fn mcp_endpoint_tools_call_enforces_role() {
         body["error"]["code"], -32000,
         "insufficient role must return an authz error: {body}"
     );
+    drop(env);
 }
 
 // ── ?dryRun= query opt-in ───────────────────────────────────────────────────
@@ -864,6 +892,7 @@ async fn dry_run_query_plans_a_gated_tool() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["dryRun"], serde_json::json!(true), "body: {body}");
     assert_eq!(body["tool"], serde_json::json!("system.profile"));
+    drop(env);
 }
 
 #[tokio::test]
@@ -882,6 +911,7 @@ async fn dry_run_query_runs_an_aware_tool_in_plan_mode() {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["applied"], serde_json::json!(false), "body: {body}");
+    drop(env);
 }
 
 #[tokio::test]
@@ -902,6 +932,7 @@ async fn dry_run_query_is_refused_by_an_unaware_tool() {
         serde_json::json!("args.invalid"),
         "body: {body}"
     );
+    drop(env);
 }
 
 #[tokio::test]
@@ -924,6 +955,7 @@ async fn dry_run_query_rejects_non_boolean_values() {
             "{q}: {body}"
         );
     }
+    drop(env);
 }
 
 #[tokio::test]
@@ -944,4 +976,5 @@ async fn dry_run_query_and_body_must_agree() {
         serde_json::json!("args.invalid"),
         "body: {body}"
     );
+    drop(env);
 }

@@ -3,11 +3,6 @@
 //! peer, whose gate still plans by default, applies too. A dry run of a
 //! dry-run-aware verb forwards `dryRun` with its apply opt-ins cleared.
 
-#![expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
-
 use std::sync::{Arc, Mutex};
 
 use contract::{CallerIdentity, RemoteExec};
@@ -173,6 +168,7 @@ async fn an_ungated_verb_forwards_without_execute() {
         "ungated verb grew an execute field: {}",
         calls[0].1
     );
+    drop(calls);
 }
 
 /// `plugin.create action=invoke` is the mesh seam for peer-loaded plugin verbs.
@@ -199,6 +195,7 @@ async fn plugin_create_invoke_runs_a_read_verb_without_execute() {
     let calls = spy.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].1["action"], serde_json::json!("invoke"));
+    drop(calls);
 }
 
 /// A mutating plugin verb's own opt-in rides inside `args` untouched, so the
@@ -224,6 +221,7 @@ async fn plugin_create_invoke_forwards_the_inner_args_verbatim() {
         calls[0].1["args"],
         serde_json::json!({ "stack": "s", "execute": true })
     );
+    drop(calls);
 }
 
 /// `install` still applies only on an explicit opt-in: without it the peer is
@@ -251,6 +249,7 @@ async fn plugin_create_install_without_execute_asks_the_peer_for_a_plan() {
         "{}",
         calls[0].1
     );
+    drop(calls);
 }
 
 /// Without a peer, `install` with no opt-in plans locally and touches nothing.
@@ -294,6 +293,7 @@ async fn plugin_create_install_with_execute_forwards_the_opt_in() {
         "{}",
         calls[0].1
     );
+    drop(calls);
 }
 
 /// A dry run of a dry-run-aware verb forwards `dryRun: true` for a current
@@ -333,6 +333,7 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
             fwd.get("version").is_none_or(|v| v.is_null()),
             "{tool}: {fwd}"
         );
+        drop(calls);
     }
 }
 

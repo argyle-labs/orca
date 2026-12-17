@@ -124,10 +124,6 @@ fn clear_backoff(peer_id: &str) {
 /// is_first_failure)`. The `is_first_failure` flag lets the caller log the state
 /// transition once (warn) and stay quiet (debug) for the repeats, instead of one
 /// warn per tick.
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "`entry` borrows the guard until the last write"
-)]
 fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
     let mut map = peer_backoff().lock().unwrap();
     let entry = map.entry(peer_id.to_string()).or_insert(BackoffState {
@@ -140,6 +136,7 @@ fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
         .saturating_mul(1u32 << entry.streak.min(5))
         .min(STUCK_BACKOFF_MAX);
     entry.until = now + delay;
+    drop(map);
     (delay, first)
 }
 
@@ -554,10 +551,6 @@ pub fn merge_into_local(peer: &str, bundle: BTreeMap<String, Value>) -> Result<u
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "test guards and spy locks are held to the end of the test on purpose"
-)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
@@ -604,7 +597,9 @@ mod tests {
         ) -> Result<usize> {
             let mut g = self.0.lock().unwrap();
             g.push_log.push(peer.hostname.clone());
-            if g.push_err {
+            let push_err = g.push_err;
+            drop(g);
+            if push_err {
                 anyhow::bail!("push failed");
             }
             Ok(0)

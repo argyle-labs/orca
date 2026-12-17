@@ -513,10 +513,6 @@ impl Scrubber {
         matchers
     }
 
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "`learned` borrows the guard through the update"
-    )]
     pub fn learn(&self, value: impl Into<String>) {
         let value = value.into();
         if !is_scrubbable(&value) {
@@ -536,6 +532,7 @@ impl Scrubber {
             learned.matchers.finish();
             learned.values.push_back(value);
         }
+        drop(guard);
     }
 
     /// Has no input cap; callers scrubbing untrusted bodies should use [`excerpt`].
