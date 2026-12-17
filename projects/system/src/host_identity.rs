@@ -541,7 +541,6 @@ mod tests {
 
     #[test]
     fn migrates_short_hex_machine_id_to_uuidv7() {
-        // hemlock-style 12-hex id: not even a parseable UUID. Must also re-mint.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(machine_id_path(dir.path()), "c56ccc7c2039\n").unwrap();
         let migrated = load_or_generate_machine_id(dir.path()).unwrap();

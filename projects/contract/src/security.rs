@@ -307,7 +307,7 @@ mod tests {
         let r: ScanReport = serde_json::from_value(out).unwrap();
         assert_eq!(r.findings[0].id, format!("CVE-{unit}"));
         assert!(
-            dispatch_op(&Fake, SCAN_OP, serde_json::json!({ "unitId": "mimir" }))
+            dispatch_op(&Fake, SCAN_OP, serde_json::json!({ "unitId": "node-17" }))
                 .await
                 .is_err()
         );

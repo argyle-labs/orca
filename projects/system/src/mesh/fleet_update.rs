@@ -1204,8 +1204,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rec.json");
         let mut out = FleetUpdateOutput::default();
-        out.notes.push("frigg: healthy on 0.2.1-rc.5".into());
-        out.errors.push("bragi: unreachable".into());
+        out.notes.push("dunmo: healthy on 0.2.1-rc.5".into());
+        out.errors.push("brisk: unreachable".into());
         persist(&out, Some(&path));
 
         let back: FleetUpdateOutput =
@@ -1313,11 +1313,11 @@ mod tests {
     #[test]
     fn lock_refusal_names_the_holder_and_when_it_started() {
         let msg = lock_refusal(&LockRecord {
-            host: "mint".into(),
+            host: "harlo".into(),
             pid: Some(4242),
             started_at: "2026-09-26T04:05:54Z".into(),
         });
-        assert!(msg.contains("mint"), "{msg}");
+        assert!(msg.contains("harlo"), "{msg}");
         assert!(msg.contains("4242"), "{msg}");
         assert!(msg.contains("2026-09-26T04:05:54Z"), "{msg}");
         assert!(msg.contains("--break-lock"), "{msg}");
@@ -1343,7 +1343,7 @@ mod tests {
         let peer_id = uuid::Uuid::now_v7().to_string();
         utils::reachability::mark_asleep(&peer_id, std::time::Instant::now());
         let target = Target {
-            host: "bragi".into(),
+            host: "brisk".into(),
             peer_ref: peer_id.clone(),
             peer_id: peer_id.clone(),
             is_local: false,
@@ -1363,21 +1363,21 @@ mod tests {
     #[test]
     fn order_targets_puts_local_last() {
         let remote = vec![
-            ("thor".to_owned(), "id-thor".to_owned()),
-            ("loki".to_owned(), "id-loki".to_owned()),
+            ("kolvo".to_owned(), "id-kolvo".to_owned()),
+            ("falko".to_owned(), "id-falko".to_owned()),
         ];
-        let targets = order_targets(remote, "mint".to_owned(), "id-mint".to_owned());
+        let targets = order_targets(remote, "harlo".to_owned(), "id-harlo".to_owned());
         // Every remote peer precedes the single local entry.
         assert_eq!(targets.len(), 3);
         assert!(targets[..targets.len() - 1].iter().all(|t| !t.is_local));
         let last = targets.last().unwrap();
         assert!(last.is_local);
-        assert_eq!(last.host, "mint");
+        assert_eq!(last.host, "harlo");
         assert_eq!(last.peer_ref, LOCAL_PEER);
-        assert_eq!(last.peer_id, "id-mint");
+        assert_eq!(last.peer_id, "id-harlo");
         assert!(targets.iter().all(|t| !t.peer_id.is_empty()));
         // Remote entries dispatch by peer_id.
-        assert_eq!(targets[0].peer_ref, "id-thor");
+        assert_eq!(targets[0].peer_ref, "id-kolvo");
         assert!(!targets[0].is_local);
     }
 
@@ -1823,8 +1823,8 @@ mod tests {
     #[test]
     fn rows_serialize_one_status_and_reason() {
         let row = FleetSystemResult {
-            host: "thor".into(),
-            id: "id-thor".into(),
+            host: "kolvo".into(),
+            id: "id-kolvo".into(),
             current: Some("0.2.0".into()),
             target: Some("0.2.1".into()),
             status: UpdateRowStatus::UpdateAvailable,
@@ -1846,10 +1846,10 @@ mod tests {
     fn a_record_written_before_row_status_still_parses() {
         let raw = r#"{
             "dryRun": false,
-            "systems": [{"host": "thor", "id": "id-thor", "current": "0.2.0",
+            "systems": [{"host": "kolvo", "id": "id-kolvo", "current": "0.2.0",
                 "target": "0.2.1", "updateAvailable": true, "applied": "0.2.1",
                 "error": null, "blocked": false, "blockedReason": null}],
-            "plugins": [{"host": "thor", "name": "peacock", "installed": "0.1.0",
+            "plugins": [{"host": "kolvo", "name": "peacock", "installed": "0.1.0",
                 "target": "0.1.1", "updateAvailable": true, "updated": true, "error": null}],
             "notes": [],
             "errors": []
@@ -1934,7 +1934,7 @@ mod tests {
         let path = dir.path().join("fleet-update-2026-09-29T02-53-40Z.json");
         let out = crate::fleet::FleetUpdateOutput {
             dry_run: false,
-            notes: vec!["thor: applied 0.2.1-rc.8".into()],
+            notes: vec!["kolvo: applied 0.2.1-rc.8".into()],
             ..Default::default()
         };
         persist(&out, Some(&path));
@@ -1943,6 +1943,6 @@ mod tests {
         let raw = std::fs::read_to_string(&found).unwrap();
         let back: crate::fleet::FleetUpdateOutput = serde_json::from_str(&raw).unwrap();
         assert!(!back.dry_run);
-        assert_eq!(back.notes, vec!["thor: applied 0.2.1-rc.8".to_owned()]);
+        assert_eq!(back.notes, vec!["kolvo: applied 0.2.1-rc.8".to_owned()]);
     }
 }

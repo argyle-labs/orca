@@ -751,7 +751,7 @@ mod tests {
             ]
         }
         fn endpoint(&self) -> String {
-            "nfs://willow".into()
+            "nfs://nas-11".into()
         }
         fn mount_style(&self) -> MountStyle {
             MountStyle::KernelMount
@@ -770,7 +770,7 @@ mod tests {
         assert_eq!(def.domain, "storage");
         assert_eq!(def.name, "nfs");
         assert_eq!(def.kind, "network_share");
-        assert_eq!(def.endpoint, "nfs://willow");
+        assert_eq!(def.endpoint, "nfs://nas-11");
         assert_eq!(def.mount_style, "kernel_mount");
         assert_eq!(def.capabilities, vec!["list", "mount", "unmount"]);
         assert_eq!(def.net_fstypes, vec!["nfs4".to_owned(), "nfs".to_owned()]);

@@ -1607,10 +1607,10 @@ mod tests {
         // Query addr matches exactly one of several distinct hosts.
         let rows = vec![
             mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
-            mk_disc("10.0.0.6", "host-h", 12002, "fp2"),
+            mk_disc("192.0.2.6", "host-h", 12002, "fp2"),
             mk_disc("10.0.0.7", "host-i", 12002, "fp3"),
         ];
-        let got = resolve_offer_target(&rows, "10.0.0.6", 12002, true);
+        let got = resolve_offer_target(&rows, "192.0.2.6", 12002, true);
         assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp2"));
     }
 

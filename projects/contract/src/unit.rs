@@ -1133,25 +1133,37 @@ impl UnitProvider for FfiUnitProvider {
     fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
         let invoke = self.invoke.clone();
         let name = self.name.clone();
+        let mutates = changes_units(&args);
         let call = InvokeCall { args };
         Box::pin(async move {
             let args = serde_json::to_value(&call)
                 .map_err(|e| anyhow::anyhow!("unit '{name}' encode invoke args: {e}"))?;
             let call = crate::invocation_scope::capture("unit", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(INVOKE_OP, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("unit '{name}' invoke task panicked: {e}"))?
-                .map_err(|e| match crate::invoke_error_kind(&e) {
-                    Some(oe) => anyhow::Error::from(oe),
-                    None => anyhow::anyhow!(
-                        "unit '{name}' invoke failed: {}",
-                        crate::render_invoke_error(&e)
-                    ),
-                })?;
+            let out = tokio::task::spawn_blocking(move || {
+                let out = invoke(INVOKE_OP, args, call);
+                if mutates {
+                    crate::swr::forget_container_listings();
+                }
+                out
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("unit '{name}' invoke task panicked: {e}"))?
+            .map_err(|e| match crate::invoke_error_kind(&e) {
+                Some(oe) => anyhow::Error::from(oe),
+                None => anyhow::anyhow!(
+                    "unit '{name}' invoke failed: {}",
+                    crate::render_invoke_error(&e)
+                ),
+            })?;
             serde_json::from_value(out)
                 .map_err(|e| anyhow::anyhow!("unit '{name}' returned invalid outcome JSON: {e}"))
         })
     }
+}
+
+#[cfg(feature = "in-process")]
+fn changes_units(args: &VerbArgs) -> bool {
+    !matches!(Verb::of(args), Verb::List | Verb::Detail)
 }
 
 // ── Plugin-side dispatch ──────────────────────────────────────────────────────
@@ -1189,6 +1201,56 @@ pub async fn dispatch_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "in-process")]
+    #[tokio::test]
+    async fn a_unit_mutation_expires_container_listings() {
+        use crate::swr::Swr;
+        use std::sync::LazyLock;
+        use std::time::Duration;
+        static LISTING: LazyLock<Swr<u32>> =
+            LazyLock::new(|| Swr::new(Duration::from_mins(1)).listing_containers());
+        let provider = FfiUnitProvider {
+            name: "swr-unit".to_owned(),
+            invoke: Arc::new(|_, _, _| Err(serde_json::Value::Null)),
+            declarations: Vec::new(),
+        };
+        LISTING.refresh("unit-delete", || async { Ok(1) }).await;
+        provider
+            .invoke(VerbArgs::Delete(DeleteArgs {
+                id: unit_id(),
+                caller: None,
+            }))
+            .await
+            .ok();
+        assert!(LISTING.peek("unit-delete").is_some_and(|c| c.stale));
+    }
+
+    #[cfg(feature = "in-process")]
+    #[test]
+    fn only_unit_writes_change_containers() {
+        let detail = VerbArgs::Detail(DetailArgs {
+            id: unit_id(),
+            query: QueryArgs::default(),
+        });
+        let delete = VerbArgs::Delete(DeleteArgs {
+            id: unit_id(),
+            caller: None,
+        });
+        assert!(!changes_units(&VerbArgs::List(ListArgs::default())));
+        assert!(!changes_units(&detail));
+        assert!(changes_units(&delete));
+    }
+
+    #[cfg(feature = "in-process")]
+    fn unit_id() -> UnitId {
+        UnitId {
+            manager: "local".to_owned(),
+            kind: "container".to_owned(),
+            id: "c1".to_owned(),
+            name: "c1".to_owned(),
+        }
+    }
 
     #[test]
     fn kind_declaration_builder_and_backup_spec_serde() {

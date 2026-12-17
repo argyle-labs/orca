@@ -304,7 +304,6 @@ pub fn unresolved(id: &str, found: &Found) -> anyhow::Error {
 /// is refused rather than guessed — `orca system list` has been observed
 /// returning the same display name twice, so the ambiguity is real.
 ///
-/// This is naming the system as a RESOURCE ("containers belonging to baldur"),
 /// not selecting a host to execute on. The distinction is the whole of #647:
 /// the same call still runs wherever orca decides, and a system that is not in
 /// the mesh is an error rather than a silent local answer.
@@ -433,23 +432,22 @@ mod tests {
     fn nothing_found_with_a_system_unsearched_carries_the_gap() {
         // The distinction this whole module exists for: "not there" and
         // "I could not look" must never render as the same answer.
-        let found = classify(Vec::new(), vec!["freyr: timed out".into()]);
+        let found = classify(Vec::new(), vec!["node-12: timed out".into()]);
         let Found::Missing { unreachable } = &found else {
             panic!("expected Missing, got {found:?}");
         };
-        assert_eq!(unreachable, &["freyr: timed out".to_string()]);
+        assert_eq!(unreachable, &["node-12: timed out".to_owned()]);
         let msg = unresolved("abc", &found).to_string();
         assert!(msg.contains("NOT searched"), "{msg}");
-        assert!(msg.contains("freyr"), "{msg}");
+        assert!(msg.contains("node-12"), "{msg}");
     }
 
     #[test]
     fn a_hit_stands_even_when_another_system_could_not_be_asked() {
-        // Failing to reach freyr cannot make baldur's positive answer
         // less true.
         assert_eq!(
-            classify(vec!["baldur".into()], vec!["freyr: down".into()]),
-            Found::On("baldur".into())
+            classify(vec!["node-11".into()], vec!["node-12: down".into()]),
+            Found::On("node-11".into())
         );
     }
 
@@ -458,11 +456,11 @@ mod tests {
         // Runtime-native ids are unique only within a host: two Proxmox nodes
         // can both hold CT 101. Picking one would be a mutation on a machine
         // the operator did not name.
-        let found = classify(vec!["thor".into(), "frigg".into()], Vec::new());
+        let found = classify(vec!["node-14".into(), "node-13".into()], Vec::new());
         assert_eq!(
             found,
             Found::Ambiguous {
-                systems: vec!["frigg".into(), "thor".into()]
+                systems: vec!["node-13".into(), "node-14".into()]
             }
         );
         let msg = unresolved("101", &found).to_string();
@@ -473,8 +471,8 @@ mod tests {
     #[test]
     fn one_system_reporting_twice_is_one_hit_not_an_ambiguity() {
         assert_eq!(
-            classify(vec!["baldur".into(), "baldur".into()], Vec::new()),
-            Found::On("baldur".into())
+            classify(vec!["node-11".into(), "node-11".into()], Vec::new()),
+            Found::On("node-11".into())
         );
     }
 }

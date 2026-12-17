@@ -424,7 +424,7 @@ mod tests {
         roundtrip(&Frame::Invoke {
             id: 42,
             tool: "proxmox.get_facts".into(),
-            args: json!({"node": "frigg"}),
+            args: json!({"node": "node-13"}),
             caller: None,
             call_chain: Vec::new(),
         });
@@ -443,7 +443,7 @@ mod tests {
         roundtrip(&Frame::Result {
             id: 42,
             ok: true,
-            value: json!({"cluster": "yggdrasil"}),
+            value: json!({"cluster": "cluster-11"}),
             error: None,
             error_kind: None,
         });

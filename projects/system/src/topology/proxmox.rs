@@ -327,10 +327,10 @@ mod tests {
         )
         .unwrap();
 
-        let with_node = scan_dir(&dir.to_string_lossy(), "vm", Some("loki"));
+        let with_node = scan_dir(&dir.to_string_lossy(), "vm", Some("node-16"));
         assert_eq!(with_node.len(), 1);
         assert_eq!(with_node[0].id, "103");
-        assert_eq!(with_node[0].runs_on.as_deref(), Some("loki"));
+        assert_eq!(with_node[0].runs_on.as_deref(), Some("node-16"));
 
         let fallback = scan_dir(&dir.to_string_lossy(), "vm", None);
         assert_eq!(fallback[0].runs_on, None);

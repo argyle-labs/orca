@@ -387,7 +387,6 @@ pub struct GuestWriteFileArgs {
 }
 
 /// Refuse to plant a config a service cannot read. `/etc/jellyfin/network.xml` on
-/// frigg sat unparseable from 2026-03-15 to 2026-09-24 — Jellyfin fell back to
 /// defaults and silently discarded six months of real config while looking
 /// healthy. Unknown extensions pass through untouched; `allow_unparseable` is the
 /// logged opt-out for repairing an already-broken file.
@@ -713,7 +712,6 @@ mod tests {
         );
     }
 
-    // The exact frigg corruption: every attribute quote stripped by an
     // over-eager sed. IPs are 10.0.0.x — never real fleet addresses.
     const BROKEN_NETWORK_XML: &str = r#"<?xml version=1.0 encoding=utf-8?>
 <NetworkConfiguration>
@@ -804,29 +802,29 @@ mod tests {
     #[test]
     fn an_lxc_on_another_node_is_forwarded_to_that_member() {
         assert_eq!(
-            remote_node(PROVIDER_NAME, Some("thor"), "loki"),
-            Some("thor")
+            remote_node(PROVIDER_NAME, Some("node-14"), "node-16"),
+            Some("node-14")
         );
         assert_eq!(
-            remote_node(PROVIDER_NAME, Some("thor"), "loki.example.lan"),
-            Some("thor")
+            remote_node(PROVIDER_NAME, Some("node-14"), "node-16.example.lan"),
+            Some("node-14")
         );
     }
 
     #[test]
     fn an_lxc_on_this_node_runs_locally() {
-        assert_eq!(remote_node(PROVIDER_NAME, Some("thor"), "thor"), None);
+        assert_eq!(remote_node(PROVIDER_NAME, Some("node-14"), "node-14"), None);
         assert_eq!(
-            remote_node(PROVIDER_NAME, Some("Thor"), "thor.example.lan"),
+            remote_node(PROVIDER_NAME, Some("node-14"), "node-14.example.lan"),
             None
         );
-        assert_eq!(remote_node(PROVIDER_NAME, None, "thor"), None);
-        assert_eq!(remote_node(PROVIDER_NAME, Some(""), "thor"), None);
+        assert_eq!(remote_node(PROVIDER_NAME, None, "node-14"), None);
+        assert_eq!(remote_node(PROVIDER_NAME, Some(""), "node-14"), None);
     }
 
     #[test]
     fn the_vm_backend_keeps_node_as_a_pve_locator() {
-        assert_eq!(remote_node("proxmox", Some("thor"), "loki"), None);
+        assert_eq!(remote_node("proxmox", Some("node-14"), "node-16"), None);
     }
 
     fn unit(manager: &str) -> contract::unit::UnitId {

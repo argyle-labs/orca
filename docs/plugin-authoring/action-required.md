@@ -40,13 +40,13 @@ The steps are `contract::ManualSteps` (re-exported by
   "steps": [
     { "title": "Grant the role to the user", "detail": "…",
       "command": "sudo /usr/sbin/pveum acl modify /sdn/zones/localnetwork/vmbr0 --users 'orca@pve' --roles PVESDNUser",
-      "host": "any node of the Proxmox cluster behind endpoint 'thor'", "runAs": "a sudoer on that node" },
+      "host": "any node of the Proxmox cluster behind endpoint 'node-14'", "runAs": "a sudoer on that node" },
     { "title": "Grant the role to the token", "detail": "…",
       "command": "sudo /usr/sbin/pveum acl modify /sdn/zones/localnetwork/vmbr0 --tokens 'orca@pve!orca' --roles PVESDNUser", "…": "…" }
   ],
   "completion": {
     "inputs": [{ "name": "password", "label": "…", "secret": true, "arg": "password" }],
-    "check": { "tool": "proxmox.access_coverage", "args": { "endpoint": "thor" } },
+    "check": { "tool": "proxmox.access_coverage", "args": { "endpoint": "node-14" } },
     "retry": { "tool": "proxmox.post_create_vm_nodes_node_lxc", "args": { "…": "…" } }
   },
   "actionId": "…"

@@ -64,7 +64,6 @@ pub const OP_PROVISION: &str = "provision";
 /// destination is verified healthy.
 pub const OP_DESTROY: &str = "destroy";
 /// Bring an existing, orca-unmanaged instance (a hand-built VM/LXC/container —
-/// e.g. `freyr`, `baldur`) under management without recreating it. Idempotent:
 /// adopting an already-managed instance is a no-op that returns its state.
 pub const OP_ADOPT: &str = "adopt";
 /// Report the instance's current lifecycle state (`exists` + `running`/`stopped`)
@@ -2058,17 +2057,17 @@ mod tests {
         let adopted = futures_block(dispatch_op(
             &t,
             OP_ADOPT,
-            serde_json::json!({"req":{"native_id":"105","name":"freyr"}}),
+            serde_json::json!({"req":{"native_id":"105","name":"node-12"}}),
         ))
         .expect("adopt dispatches");
-        assert_eq!(adopted["workload"], serde_json::json!("freyr"));
+        assert_eq!(adopted["workload"], serde_json::json!("node-12"));
         assert_eq!(adopted["id"], serde_json::json!("105"));
 
         // status decodes WorkloadArg { workload } and returns a TargetStatus.
         let st = futures_block(dispatch_op(
             &t,
             OP_STATUS,
-            serde_json::json!({"workload":"freyr"}),
+            serde_json::json!({"workload":"node-12"}),
         ))
         .expect("status dispatches");
         assert_eq!(st["exists"], serde_json::json!(true));
@@ -2078,7 +2077,7 @@ mod tests {
         let gone = futures_block(dispatch_op(
             &t,
             OP_DESTROY,
-            serde_json::json!({"workload":"freyr"}),
+            serde_json::json!({"workload":"node-12"}),
         ))
         .expect("destroy dispatches");
         assert_eq!(gone["state"], serde_json::json!("destroyed"));

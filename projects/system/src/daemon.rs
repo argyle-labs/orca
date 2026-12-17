@@ -329,7 +329,6 @@ pub(crate) fn uninstall_service() -> Result<()> {
 
 #[cfg(target_os = "macos")]
 /// The pre-split `daemon.log` is no longer written by anything, but a long-
-/// running host can be carrying a very large one (123 MB on mint). Say so on
 /// install rather than silently leaving it on the disk — deleting an
 /// operator's logs unasked is not ours to do, and leaving them unmentioned is
 /// how 123 MB accumulated in the first place.

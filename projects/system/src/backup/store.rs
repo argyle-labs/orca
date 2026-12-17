@@ -1,32 +1,3 @@
-//! Generic, location-agnostic backup store.
-//!
-//! One filesystem tree beneath a target-supplied `root`, laid out as:
-//!
-//! ```text
-//! <root>/<collection…>/<id>/
-//!     manifest.json   — the typed `BackupRecord` (written last, on commit)
-//!     payload/…       — provider-written backup files
-//! ```
-//!
-//! `<collection…>` is the provider-declared labeled layout (e.g.
-//! `hosts/thor`). The store treats it as an opaque relative path, so it
-//! organizes backups identically beneath any target root. `id` is a sortable
-//! compact UTC stamp (`YYYYMMDD-HHMMSS`), suffixed with the writer's hostname on
-//! a shared store (`YYYYMMDD-HHMMSS-<host>`) so hosts sharing one pool never
-//! mint the same id; either form sorts chronologically. A backup's identity
-//! (`kind`+`instance`) lives in its manifest; listing and selection filter on
-//! that manifest identity, so a provider may file backups under any layout. The
-//! store owns dating, listing, selection, and retention pruning
-//! ([[service-backup-restore-location-agnostic]]).
-//!
-//! A slot dir with a `manifest.json` is a complete backup; one without is
-//! in-progress and is skipped by `list`/`resolve`. A manifest's slot and payload
-//! dirs are always derived from where the manifest was found, never from its
-//! contents, and its `id` must equal its slot dir's name: on a shared pool a
-//! manifest may come from another host or be crafted, and prune deletes the
-//! slot. Entries named `.orca-*` belong to the store or the target plugin (lock,
-//! staging, trash) and are never walked.
-
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
@@ -174,9 +145,6 @@ impl BackupStore {
         }
     }
 
-    /// The directory a backup's slots live under: the target root joined with the
-    /// provider-declared `collection` layout segments (e.g. `hosts/thor`).
-    /// Each segment is sanitized so a provider can't escape the root.
     fn collection_dir(&self, collection: &[String]) -> PathBuf {
         let mut dir = self.root.clone();
         for seg in collection {
@@ -185,17 +153,6 @@ impl BackupStore {
         dir
     }
 
-    /// Allocate a fresh, empty slot for a new backup written under `collection`
-    /// (the provider's labeled layout, e.g. `["hosts","thor"]`). `kind`
-    /// and `instance` are recorded in the manifest as the backup's IDENTITY —
-    /// independent of where it physically lands, so listing/selection filter by
-    /// identity, not directory names.
-    ///
-    /// Creates `<root>/<collection…>/<id>/payload/`; the provider writes its files
-    /// under [`BackupSlot::payload_dir`], then calls [`BackupSlot::commit`] (or
-    /// [`BackupSlot::abort`] on failure). The `id` is the current UTC compact
-    /// stamp (plus this host's name on a shared store), disambiguated with a
-    /// `-N` suffix if that slot already exists so ids stay unique and sortable.
     pub fn new_slot(
         &self,
         collection: &[String],
@@ -236,11 +193,6 @@ impl BackupStore {
         })
     }
 
-    /// List backups, newest first. `domain` (kind) / `instance` match against the
-    /// manifest identity, so a backup filed under any layout
-    /// (`hosts/thor`) is found by `list(Some("host"), Some("thor"))`.
-    /// `None` matches any value on that axis. In-progress slots (no manifest) and
-    /// invalid manifests are skipped; a missing tree lists as empty.
     pub fn list(&self, domain: Option<&str>, instance: Option<&str>) -> Result<Vec<BackupRecord>> {
         Ok(self
             .located(domain, instance)?
@@ -788,11 +740,9 @@ mod tests {
 
     #[test]
     fn list_is_layout_agnostic_filtering_by_manifest_identity() {
-        // File a backup under a rich taxonomy layout, but with identity
-        // (kind=host, instance=thor) that differs from the directory names.
         let (_tmp, store) = store();
-        let layout = vec!["hosts".to_owned(), "labeled".to_owned(), "thor".to_owned()];
-        let slot = store.new_slot(&layout, "host", "thor").unwrap();
+        let layout = vec!["hosts".to_owned(), "labeled".to_owned(), "kolvo".to_owned()];
+        let slot = store.new_slot(&layout, "host", "kolvo").unwrap();
         fs::write(slot.payload_dir().join("d.txt"), "x").unwrap();
         let rec = slot.commit(None, None).unwrap();
 
@@ -800,13 +750,13 @@ mod tests {
         assert!(
             store
                 .root()
-                .join("hosts/labeled/thor")
+                .join("hosts/labeled/kolvo")
                 .join(&rec.id)
                 .join(MANIFEST)
                 .exists()
         );
         // …yet found by IDENTITY, not directory names.
-        let by_identity = store.list(Some("host"), Some("thor")).unwrap();
+        let by_identity = store.list(Some("host"), Some("kolvo")).unwrap();
         assert_eq!(by_identity.len(), 1);
         assert_eq!(by_identity[0].id, rec.id);
         // A directory-name segment is not an identity: listing by it finds nothing.
@@ -820,17 +770,17 @@ mod tests {
         // resolve + prune also work off identity/record path.
         assert_eq!(
             store
-                .resolve("host", "thor", &BackupSelector::Latest)
+                .resolve("host", "kolvo", &BackupSelector::Latest)
                 .unwrap()
                 .id,
             rec.id
         );
         let removed = store
-            .prune("host", "thor", &Retention::keep_last(0))
+            .prune("host", "kolvo", &Retention::keep_last(0))
             .unwrap();
         assert_eq!(removed.removed.len(), 1);
         assert!(removed.is_complete(), "every selected backup was removed");
-        assert!(store.list(Some("host"), Some("thor")).unwrap().is_empty());
+        assert!(store.list(Some("host"), Some("kolvo")).unwrap().is_empty());
     }
 
     /// Write a raw manifest file into `<root>/<rel>/manifest.json`.
@@ -985,7 +935,7 @@ mod tests {
             ],
             "the stamp prefix orders writers chronologically"
         );
-        assert_eq!(id_host_segment("Bragi.local"), "bragi-local");
+        assert_eq!(id_host_segment("Brisk.local"), "brisk-local");
         assert_eq!(id_host_segment("///"), "host");
         assert!(validate_id(&rec.id).is_ok());
     }
@@ -1009,7 +959,7 @@ mod tests {
 
     #[test]
     fn sanitize_segment_blocks_traversal_and_separators() {
-        assert_eq!(sanitize_segment("thor"), "thor");
+        assert_eq!(sanitize_segment("kolvo"), "kolvo");
         assert_eq!(sanitize_segment(".."), "_");
         assert_eq!(sanitize_segment("."), "_");
         assert_eq!(sanitize_segment(""), "_");

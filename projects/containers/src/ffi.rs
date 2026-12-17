@@ -76,21 +76,35 @@ impl ContainerRuntimeProxy {
         let invoke = self.invoke.clone();
         let call =
             utils::invocation_scope::capture("container_runtime", &format!("{:?}", self.kind));
-        let out = tokio::task::spawn_blocking(move || invoke(op, args, call)).await;
-        if matches!(op, "start" | "stop" | "restart" | "attempt_unwedge") {
-            contract::swr::forget_container_listings();
-        }
-        let out = out
-            .map_err(|e| AdapterError::Transport(format!("{op} join: {e}")))?
-            .map_err(|e| {
-                // A plugin error is a JSON-encoded `AdapterError` (variant
-                // preserved); anything else falls back to `Transport`.
-                serde_json::from_value::<AdapterError>(e.clone())
-                    .unwrap_or_else(|_| AdapterError::Transport(contract::render_invoke_error(&e)))
-            })?;
+        let out = tokio::task::spawn_blocking(move || {
+            let out = invoke(op, args, call);
+            if changes_containers(op) {
+                contract::swr::forget_container_listings();
+            }
+            out
+        })
+        .await
+        .map_err(|e| AdapterError::Transport(format!("{op} join: {e}")))?
+        .map_err(|e| {
+            serde_json::from_value::<AdapterError>(e.clone())
+                .unwrap_or_else(|_| AdapterError::Transport(contract::render_invoke_error(&e)))
+        })?;
         serde_json::from_value(out)
             .map_err(|e| AdapterError::Malformed(format!("decode {op} result: {e}")))
     }
+}
+
+fn changes_containers(op: &str) -> bool {
+    matches!(
+        op,
+        "start"
+            | "stop"
+            | "restart"
+            | "exec"
+            | "attempt_unwedge"
+            | "prune_build_cache"
+            | "prune_dangling_images"
+    )
 }
 
 #[orca_async]
@@ -255,27 +269,31 @@ mod tests {
         }
     }
 
-    async fn listing_is_stale_after(op: impl Future<Output = ()>) -> bool {
+    #[tokio::test]
+    async fn a_start_through_the_proxy_expires_the_listing() {
         crate::LOCAL_LISTING
-            .refresh("proxy-test", || async {
+            .refresh("proxy-start", || async {
                 Ok((Vec::new(), Vec::new(), Vec::new()))
             })
             .await;
-        op.await;
-        crate::LOCAL_LISTING
-            .peek("proxy-test")
-            .is_some_and(|c| c.stale && c.value.is_some())
+        proxy().start("c1").await.unwrap();
+        assert!(
+            crate::LOCAL_LISTING
+                .peek("proxy-start")
+                .is_some_and(|c| c.stale && c.value.is_some())
+        );
     }
 
-    #[tokio::test]
-    async fn a_start_through_the_proxy_expires_the_listing_and_a_read_does_not() {
-        let adapter = proxy();
-        assert!(listing_is_stale_after(async { adapter.start("c1").await.unwrap() }).await);
-        assert!(
-            !listing_is_stale_after(async {
-                adapter.logs("c1", LogTail(1)).await.unwrap();
-            })
-            .await
-        );
+    #[test]
+    fn only_container_writes_change_containers() {
+        for op in ["start", "stop", "restart", "exec", "attempt_unwedge"] {
+            assert!(changes_containers(op), "{op}");
+        }
+        for op in ["prune_build_cache", "prune_dangling_images"] {
+            assert!(changes_containers(op), "{op}");
+        }
+        for op in ["list", "inspect", "logs", "observe", "probe_liveness"] {
+            assert!(!changes_containers(op), "{op}");
+        }
     }
 }

@@ -4,7 +4,6 @@
 //! root here, via what, and would removing a rule lock the operator out?"*
 //!
 //! Filed as orca#681 after a retired `halvor` footprint was removed from
-//! freyr/baldur/thor/frigg (2026-10-01) and three classes of latent problem
 //! surfaced, none of which were visible from any orca surface:
 //!
 //! - **dangling grants** — `svc` held `NOPASSWD` on three absolute paths, two of
@@ -525,7 +524,6 @@ mod tests {
         assert!(parse_doas_line("deny svc").is_none());
     }
 
-    /// The exact shape found on freyr/baldur/thor/frigg on 2026-10-01: a retired
     /// file holding the operator's ONLY grant plus dangling `svc` rules.
     #[test]
     fn reproduces_the_halvor_finding() {
@@ -540,7 +538,7 @@ mod tests {
              skey ALL=(ALL) NOPASSWD: ALL\n\
              svc ALL=(ALL) NOPASSWD: /usr/sbin/pct\n\
              svc ALL=(ALL) NOPASSWD: /usr/local/bin/nfs-monitor.sh\n\
-             svc ALL=(ALL) NOPASSWD: /usr/local/bin/willow-nfs-release.sh\n",
+             svc ALL=(ALL) NOPASSWD: /usr/local/bin/nas-11-nfs-release.sh\n",
         )
         .unwrap();
 
@@ -584,7 +582,6 @@ mod tests {
 
     /// `root ALL=(ALL:ALL) ALL` in /etc/sudoers must not produce a sole-grant
     /// finding — root cannot be locked out of its own privilege. Caught when the
-    /// first run against thor's real sudoers reported it as noise.
     #[test]
     fn root_is_never_a_sole_grant_finding() {
         let tmp = std::env::temp_dir().join(format!("orca-priv-root-{}", std::process::id()));

@@ -658,14 +658,6 @@ async fn backup_run(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<Backup
     ran
 }
 
-/// Run on every system at once.
-///
-/// A backup runs where its data is — a provider on thor can only be backed up
-/// by thor. So the fleet-wide run is genuinely simultaneous rather than
-/// routed: every system runs what IT advertises, concurrently, and the
-/// results are merged. A system that cannot be asked lands in `system_errors`
-/// and the rest of the fleet still gets backed up, because one unreachable
-/// host must not cancel everyone else's backup.
 async fn backup_run_fleetwide(
     args: BackupRunArgs,
     ctx: &ToolCtx,
@@ -2177,9 +2169,9 @@ mod tests {
         let args = BackupListArgs::default();
         let out = finish_list(
             vec![
-                rec("20260101-000000", "willow"),
+                rec("20260101-000000", "mossa"),
                 rec("20260301-000000", ""),
-                rec("20260201-000000", "freyr"),
+                rec("20260201-000000", "corvo"),
             ],
             Vec::new(),
             &args,
@@ -2199,14 +2191,14 @@ mod tests {
         let args = BackupListArgs::default();
         let out = finish_list(
             vec![
-                rec("20260101-000000", "willow"),
-                rec("20260101-000000", "freyr"),
+                rec("20260101-000000", "mossa"),
+                rec("20260101-000000", "corvo"),
             ],
             Vec::new(),
             &args,
         );
         let systems: Vec<&str> = out.backups.iter().map(|b| b.system.as_str()).collect();
-        assert_eq!(systems, vec!["freyr", "willow"]);
+        assert_eq!(systems, vec!["corvo", "mossa"]);
     }
 
     #[test]
@@ -2215,10 +2207,10 @@ mod tests {
         // backup does not exist when its host was simply never asked.
         let out = finish_list(
             vec![rec("20260101-000000", "")],
-            vec!["willow: unreachable".to_owned()],
+            vec!["mossa: unreachable".to_owned()],
             &BackupListArgs::default(),
         );
-        assert_eq!(out.system_errors, vec!["willow: unreachable"]);
+        assert_eq!(out.system_errors, vec!["mossa: unreachable"]);
         #[allow(clippy::disallowed_types)]
         let json = serde_json::to_string(&out).unwrap();
         assert!(
@@ -2288,13 +2280,13 @@ mod tests {
         let info = ProviderInfo {
             kind: "host".into(),
             title: "Host".into(),
-            instances: vec!["default".into(), "thor".into()],
+            instances: vec!["default".into(), "kolvo".into()],
             system: String::new(),
         };
         let s = serde_json::to_string(&info).unwrap();
         assert_eq!(
             s,
-            r#"{"kind":"host","title":"Host","instances":["default","thor"]}"#
+            r#"{"kind":"host","title":"Host","instances":["default","kolvo"]}"#
         );
     }
 
@@ -2402,7 +2394,7 @@ mod tests {
     fn collision_info_and_check_output_serialize_camel_case() {
         let ci = CollisionInfo {
             backing_key: "nfs://nas/b".into(),
-            party_a: "thor:host/thor".into(),
+            party_a: "kolvo:host/kolvo".into(),
             party_b: "mimir:host/mimir".into(),
             path_a: "hosts/x".into(),
             path_b: "hosts/x".into(),
@@ -2410,7 +2402,7 @@ mod tests {
         };
         let s = serde_json::to_string(&ci).unwrap();
         assert!(s.contains(r#""backingKey":"nfs://nas/b""#));
-        assert!(s.contains(r#""partyA":"thor:host/thor""#));
+        assert!(s.contains(r#""partyA":"kolvo:host/kolvo""#));
         assert!(s.contains(r#""nested":false"#));
 
         let empty = BackupCheckOutput::default();
@@ -2744,11 +2736,11 @@ mod tests {
         let args = BackupRestoreArgs {
             local_only: false,
             kind: "host".into(),
-            instance: Some("thor".into()),
+            instance: Some("kolvo".into()),
             id: Some("20260101-000000".into()),
             approve_all: true,
         };
-        assert_eq!(args.instance.as_deref(), Some("thor"));
+        assert_eq!(args.instance.as_deref(), Some("kolvo"));
         assert_eq!(args.id.as_deref(), Some("20260101-000000"));
         assert!(args.approve_all);
     }
@@ -2885,9 +2877,9 @@ mod tests {
     #[test]
     fn persist_and_gather_destinations_round_trip() {
         with_db("dests.db", || {
-            let owner = "thor";
+            let owner = "kolvo";
             let dests = vec![
-                dest("host", "thor", "nfs://nas/b", "hosts/thor"),
+                dest("host", "kolvo", "nfs://nas/b", "hosts/kolvo"),
                 dest("service", "abs", "nfs://nas/b", "services/abs"),
             ];
             persist_destinations(owner, &dests).expect("persist destinations");
@@ -2898,7 +2890,7 @@ mod tests {
             assert!(
                 gathered
                     .iter()
-                    .any(|g| g.dest.kind == "host" && g.dest.subpath == "hosts/thor")
+                    .any(|g| g.dest.kind == "host" && g.dest.subpath == "hosts/kolvo")
             );
             assert!(
                 gathered
@@ -2914,7 +2906,7 @@ mod tests {
         with_db("collisions.db", || {
             let collision = collision::Collision {
                 backing_key: "nfs://nas/b".into(),
-                party_a: "thor:host/thor".into(),
+                party_a: "kolvo:host/kolvo".into(),
                 party_b: "mimir:host/mimir".into(),
                 path_a: "hosts/x".into(),
                 path_b: "hosts/x".into(),
@@ -3375,12 +3367,12 @@ mod tests {
             db::pool::with_pooled_or_open(|conn| {
                 db::config_store::upsert_mesh_row(
                     conn,
-                    "bragi",
+                    "brisk",
                     "backup",
                     "targets",
                     r#"{"targets":[{"kind":"smb","name":"saves"}]}"#,
                     "2026-01-01T00:00:00Z",
-                    "bragi",
+                    "brisk",
                     true,
                     "",
                 )
@@ -3690,22 +3682,22 @@ mod tests {
                 machine_id: format!("{h}-id"),
             })
         };
-        let mut a = rec("20260101-000000-bragi", "hemlock");
-        a.writer = w("bragi");
-        let mut b = rec("20260101-000000-bragi", "");
-        b.writer = w("bragi");
+        let mut a = rec("20260101-000000-brisk", "eskar");
+        a.writer = w("brisk");
+        let mut b = rec("20260101-000000-brisk", "");
+        b.writer = w("brisk");
         assert_eq!(backup_holders(&[&a, &b]), vec![String::new()], "local wins");
-        let mut c = rec("20260101-000000-bragi", "willow");
-        c.writer = w("bragi");
-        assert_eq!(backup_holders(&[&a, &c]), vec!["hemlock".to_owned()]);
+        let mut c = rec("20260101-000000-brisk", "mossa");
+        c.writer = w("brisk");
+        assert_eq!(backup_holders(&[&a, &c]), vec!["eskar".to_owned()]);
 
         // Different writers, or no writer, stay ambiguous.
-        let mut d = rec("20260101-000000", "willow");
+        let mut d = rec("20260101-000000", "mossa");
         d.writer = w("other");
-        let mut e = rec("20260101-000000", "freyr");
-        e.writer = w("bragi");
+        let mut e = rec("20260101-000000", "corvo");
+        e.writer = w("brisk");
         assert_eq!(backup_holders(&[&d, &e]).len(), 2);
-        let (f, g) = (rec("x", "willow"), rec("x", "freyr"));
+        let (f, g) = (rec("x", "mossa"), rec("x", "corvo"));
         assert_eq!(backup_holders(&[&f, &g]).len(), 2);
     }
 }

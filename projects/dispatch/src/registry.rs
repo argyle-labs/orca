@@ -567,6 +567,10 @@ pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
         return dispatch_inner(name, args, ctx).await;
     }
     let result = dispatch_inner(name, args, ctx).await;
+    #[cfg(feature = "in-process")]
+    if crate::tool_roles::is_data_mutation(name) {
+        contract::swr::forget_container_listings();
+    }
     match crate::action_sink::sink() {
         Some(sink) => {
             let caller = ctx.relay_caller();
@@ -1529,6 +1533,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_data_mutation_expires_container_listings() {
+        use contract::swr::Swr;
+        use std::sync::LazyLock;
+        static LISTING: LazyLock<Swr<u32>> =
+            LazyLock::new(|| Swr::new(Duration::from_mins(1)).listing_containers());
+        crate::tool_roles::install_mutations(["swr.registry.mutation"]);
+        LISTING
+            .refresh("registry-mutation", || async { Ok(1) })
+            .await;
+        dispatch("swr.registry.mutation", serde_json::json!({}), &make_ctx())
+            .await
+            .ok();
+        assert!(LISTING.peek("registry-mutation").is_some_and(|c| c.stale));
+    }
+
+    #[tokio::test]
     async fn dispatch_unknown_tool_returns_error() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let err = dispatch("ghost.tool", serde_json::json!({}), &make_ctx())
@@ -1562,16 +1582,16 @@ mod tests {
         let mut ctx = make_ctx();
         let spy: Arc<dyn RemoteExec> = Arc::new(SpyExec);
         ctx.register_service(spy);
-        ctx.set_peer(Some("thor".into()));
+        ctx.set_peer(Some("node-14".into()));
 
         let out = dispatch(
             "proxmox.cluster_list",
-            serde_json::json!({"peer": "thor"}),
+            serde_json::json!({"peer": "node-14"}),
             &ctx,
         )
         .await
         .unwrap();
-        assert_eq!(out["peer"], "thor");
+        assert_eq!(out["peer"], "node-14");
         assert_eq!(out["tool"], "proxmox.cluster_list");
         // Ambient peer key stripped so the recipient runs it locally (no bounce).
         assert!(
@@ -1722,7 +1742,7 @@ mod tests {
         let spy = Arc::new(CountingExec(AtomicUsize::new(0)));
         let svc: Arc<dyn RemoteExec> = spy.clone();
         ctx.register_service(svc);
-        ctx.set_peer(Some("thor".into()));
+        ctx.set_peer(Some("node-14".into()));
 
         // A plugin tool loaded here is refused even with a peer named: this
         // host knows it does not honour `dryRun`.
@@ -3276,7 +3296,7 @@ mod tests {
                 .method("POST")
                 .uri("/proxmox.cluster_list")
                 .header("content-type", "application/json")
-                .header(PEER_HEADER, "thor")
+                .header(PEER_HEADER, "node-14")
                 .body(Body::from("{}"))
                 .unwrap();
             if unbound {

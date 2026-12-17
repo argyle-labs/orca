@@ -5,7 +5,6 @@
 //! that was missing is gathering the facts it judges, which is why the risk it
 //! describes has stayed invisible.
 //!
-//! The motivating case is frigg CT113: `/srv/jellyfin-transcode` bind-mounted to
 //! `/transcode`, writable, no size cap, and backed by `pve-root`. Jellyfin had
 //! throttling and segment deletion both off, so one stream wrote 514 segments
 //! and 3.7 GB in about two minutes — into the hypervisor's own root filesystem.

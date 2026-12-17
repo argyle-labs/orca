@@ -2,7 +2,6 @@
 //!
 //! [`super::config_format`] is the write-side guard: orca validates before it
 //! writes, so orca can never be the thing that corrupts a managed config. That
-//! only covers files orca wrote. The frigg Jellyfin outage was the other half —
 //! an over-eager `sed` stripped the attribute quotes from
 //! `/etc/jellyfin/network.xml`, and nothing wrote that file through orca, so no
 //! write-side check could ever have fired.
@@ -58,7 +57,6 @@ struct Rule {
 const RULES: &[Rule] = &[
     // ── XML ──────────────────────────────────────────────────────────────────
     // .NET / Jellyfin / Sonarr / Radarr / Prowlarr — the whole *arr stack plus
-    // Emby-derived servers. This is the exact family that produced the frigg
     // outage; `Error loading configuration file` is what Jellyfin actually wrote.
     Rule {
         signature: "dotnet-xml",
@@ -271,7 +269,7 @@ mod tests {
     /// The actual outage, in the shape Jellyfin logs it. If this ever stops
     /// matching, the six-month-silent-failure class is undetectable again.
     #[test]
-    fn detects_the_frigg_jellyfin_xml_failure() {
+    fn detects_the_node_13_jellyfin_xml_failure() {
         let log = "[2026-03-15 04:12:07] [ERR] [1] Emby.Server.Implementations.\
                    AppBase.BaseConfigurationManager: Error loading configuration \
                    file: /etc/jellyfin/network.xml";

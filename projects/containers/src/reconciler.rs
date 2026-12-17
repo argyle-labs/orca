@@ -990,13 +990,6 @@ async fn run_start_pipeline(
     dry_run: bool,
     start_errors: &mut Vec<StartFailure>,
 ) -> ReconcileRow {
-    // Stale-mount gate — runs BEFORE the breaker gate, intentionally:
-    // a container with a stale bind source can never start successfully,
-    // and arming the breaker on every such tick would burn the
-    // sliding-window budget on a failure mode the breaker is not
-    // designed to remediate. The trade-off (the breaker stays dormant
-    // for stale-mount-blocked containers until the mount recovers) is
-    // accepted per [[project-breaker-followup-6-bear-punch-list]] #10.
     let mut blocked_sources: Vec<PathBuf> = Vec::new();
     for m in &container.mounts {
         if let MountProbeResult::Stale = probe.probe(&m.source) {
@@ -1015,45 +1008,8 @@ async fn run_start_pipeline(
         };
     }
 
-    // Breaker gate. The breaker classifies crashloop signals (docker
-    // restart-storm / fast re-exit, lxc flapping / journal failures)
-    // and short-circuits to `containers.held_pending_breaker` when it
-    // trips.
-    //
-    // Whether to arm here is runtime-dispatched:
-    //
-    // * **docker** — only arm on a tentative start (`Exited` with a
-    //   non-zero exit code). Clean exits and live containers don't go
-    //   through this pipeline, and `fold_docker` relies on
-    //   `restart_count` deltas which the start-intent already captures.
-    // * **lxc** — `run_start_pipeline` is entered when classify decided
-    //   to start (state ∈ {Created, Exited, Dead}). Always arm. LXC
-    //   adapters don't surface `exit_code`, so the docker-style "exited
-    //   non-zero" gate would dead-letter every LXC start and leave all
-    //   the observation/journal/transition plumbing dormant. Per-tick
-    //   observation for *running* LXC happens inline in the reconcile
-    //   dispatch loop's `NoOp` branch (search for `arm_on_every_start`
-    //   in [`reconcile`]); this arm is the "we're about to issue a
-    //   start" arm.
-    // * **podman / nspawn** — no classifier yet; skip.
-    //
-    // Dry runs skip the gate entirely — arming would mutate the
-    // persisted record (push `recent_starts`, refresh
-    // `restart_count_snapshot`), and dry mode is contractually
-    // read-only at this layer.
-    //
-    // `adapter.observe(container)` is the per-tick observation hook:
-    // docker returns `HostObservation::default()` (its classifier
-    // works from `Container.restart_count` alone), lxc runs
-    // `journalctl -u pve-container@<vmid>.service` for the journal
-    // tail. Cross-tick `lxc_previous_state` is owned by the breaker
-    // (persisted in `BreakerRecord::last_observed_state`).
     let tentative = matches!(container.state, ContainerState::Exited)
         && !matches!(container.exit_code, None | Some(0));
-    // Per-runtime arming policy lives in `breaker::arm_on_every_start`
-    // (see that function's doc for the full rationale). Runtimes that
-    // don't surface `exit_code` — LXC today — need every-start arming
-    // because the docker-style tentative gate dead-letters them.
     let should_arm = !dry_run && (tentative || breaker::arm_on_every_start(container.runtime));
 
     if should_arm
@@ -1079,9 +1035,15 @@ async fn run_start_pipeline(
         };
     }
 
-    // Execute the start (unless dry).
     let mut start_failed = false;
-    if !dry_run && let Err(e) = adapter.start(&container.id).await {
+    let started = if dry_run {
+        Ok(())
+    } else {
+        let started = adapter.start(&container.id).await;
+        contract::swr::forget_container_listings();
+        started
+    };
+    if let Err(e) = started {
         start_failed = true;
         start_errors.push(StartFailure {
             host: container.host.clone(),
@@ -1092,12 +1054,6 @@ async fn run_start_pipeline(
         });
     }
 
-    // Emit `containers.started` only for actual (non-dry) starts that the
-    // adapter accepted. A failed start is captured in `start_errors`;
-    // telling operators the container "started" when the call errored is a
-    // false positive. Dry runs produce the same plan rows but no
-    // notifications — the dispatcher's job is to tell operators what
-    // *happened*, not what *would* happen.
     if !dry_run && !start_failed {
         emit_started(dispatcher, container, tentative).await;
     }
@@ -1962,6 +1918,23 @@ mod tests {
                 vec![],
             )],
         ))
+    }
+
+    #[tokio::test]
+    async fn a_start_expires_the_local_container_listing() {
+        crate::LOCAL_LISTING
+            .refresh("reconciler-start", || async {
+                Ok((Vec::new(), Vec::new(), Vec::new()))
+            })
+            .await;
+        let a = always_dead_adapter();
+        run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
+        assert_eq!(a.started_ids(), vec!["id-c1"]);
+        assert!(
+            crate::LOCAL_LISTING
+                .peek("reconciler-start")
+                .is_some_and(|c| c.stale && c.value.is_some())
+        );
     }
 
     #[tokio::test]
@@ -4583,12 +4556,12 @@ mod tests {
             peers: vec![
                 contract::PeerRef {
                     id: String::new(),
-                    name: "thor".into(),
+                    name: "node-14".into(),
                     is_local: true,
                 },
                 contract::PeerRef {
-                    id: "mid-freyr".into(),
-                    name: "freyr".into(),
+                    id: "mid-node-12".into(),
+                    name: "node-12".into(),
                     is_local: false,
                 },
             ],
@@ -4599,7 +4572,7 @@ mod tests {
             ContainerUpdateArgs {
                 action: Some(ContainerUpdateAction::Unwedge),
                 runtime: Some("docker".into()),
-                host: Some("freyr".into()),
+                host: Some("node-12".into()),
                 container_id: Some("id1".into()),
             },
             &ctx,
@@ -4610,7 +4583,7 @@ mod tests {
 
         assert_eq!(
             *calls.lock().expect("mutex"),
-            vec!["mid-freyr:container.update".to_string()],
+            vec!["mid-node-12:container.update".to_owned()],
             "unwedge must be dispatched to the owning system"
         );
         // A failed mutation must never read as "nothing happened" — a lost

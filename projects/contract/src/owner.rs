@@ -41,26 +41,26 @@ mod tests {
 
     #[test]
     fn this_systems_own_resource_is_answered_here() {
-        assert_eq!(answers_for("thor", "thor"), Answers::Locally);
+        assert_eq!(answers_for("node-14", "node-14"), Answers::Locally);
         // Host identity is not case-sensitive, and neither is this decision —
         // a case difference must not send a host dialing itself over the mesh.
-        assert_eq!(answers_for("THOR", "thor"), Answers::Locally);
-        assert_eq!(answers_for("  thor  ", "thor"), Answers::Locally);
+        assert_eq!(answers_for("NODE-14", "node-14"), Answers::Locally);
+        assert_eq!(answers_for("  node-14  ", "node-14"), Answers::Locally);
     }
 
     #[test]
     fn an_unrecorded_owner_is_answered_here_not_dialed() {
         // Dialing `""` yields a transport error that tells an operator
         // nothing. A row with no owner is this host's to speak for.
-        assert_eq!(answers_for("", "thor"), Answers::Locally);
-        assert_eq!(answers_for("   ", "thor"), Answers::Locally);
+        assert_eq!(answers_for("", "node-14"), Answers::Locally);
+        assert_eq!(answers_for("   ", "node-14"), Answers::Locally);
     }
 
     #[test]
     fn another_systems_resource_resolves_to_that_system() {
         assert_eq!(
-            answers_for("baldur", "thor"),
-            Answers::Owner("baldur".to_string())
+            answers_for("node-11", "node-14"),
+            Answers::Owner("node-11".to_owned())
         );
     }
 }

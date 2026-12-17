@@ -45,9 +45,9 @@ for the kinds it hosts."
 
 Note the same kind can be hosted by *multiple* surfaces (a container by
 `docker`, `unraid-docker`, or `dockge`), and a host can advertise *several*
-surfaces at once. **Target state: both willow and maple advertise
+surfaces at once. **Target state: both nas-11 and nas-12 advertise
 `unraid` + `docker` + `dockge`** (both are Unraid boxes that also run a plain
-Docker engine and Dockge) — this is the substrate that makes willow↔maple
+Docker engine and Dockge) — this is the substrate that makes nas-11↔nas-12
 replication and storage failover real.
 
 ### Deployable
@@ -137,7 +137,7 @@ mount {
 ```
 
 - Normally exactly one route has `active=true`.
-- `options`/`drift` live on the active route (per-live-mount facts). So "frigg is
+- `options`/`drift` live on the active route (per-live-mount facts). So "node-13 is
   still `timeo=50`" surfaces as the active route with `drift=true`.
 
 ### Multi-mount — block on write, tolerate on reconcile
@@ -171,7 +171,7 @@ Split **config** (what *should* be replicated) from **observed health** (is it
 replication { id, provider:"syncthing", folder, members:[host…] }
 
 // OBSERVED (local, on read/event — not a poll-cache):
-ReplicationStatus { provider, healthy, lastSyncMs?, detail? }   // "willow↔maple 100% (idle)"
+ReplicationStatus { provider, healthy, lastSyncMs?, detail? }   // "nas-11↔nas-12 100% (idle)"
 ```
 
 A **separate `replication` generic** that shares reference (one relationship can
@@ -182,11 +182,11 @@ Owns **provision** and **status**, and — critically — **does not deploy
 containers itself**. It declares a desired Syncthing *container deployable* and
 lets **container-converge** realize it on the surface that owns each member host:
 
-- **Adopt-first.** willow (Unraid) already runs Syncthing → container-converge
+- **Adopt-first.** nas-11 (Unraid) already runs Syncthing → container-converge
   resolves to **adopt** (read its config/API, manage in place, never clobber).
-- **Deploy where missing.** maple gets a Syncthing instance via its owning
+- **Deploy where missing.** nas-12 gets a Syncthing instance via its owning
   surface (`unraid-docker`, `docker`, or `dockge`).
-- **Link the folder** across the member hosts of a share's routes (willow↔maple),
+- **Link the folder** across the member hosts of a share's routes (nas-11↔nas-12),
   forming the `replication` relationship.
 - **Report** folder sync state → feeds `ReplicationStatus.healthy` → the converge
   failover gate consults it.
@@ -222,8 +222,8 @@ One projection joins the domains:
 > **service → its containers (which surface, which host) → its mounts (which
 > routes, which active) → replication (healthy? last sync).**
 
-e.g. *"jellyfin@frigg (dockge) → /mnt/backups ← share `backups` ← willow(primary,
-active, timeo=150) | maple(replica, held) ← syncthing healthy, synced 2m ago."*
+e.g. *"jellyfin@node-13 (dockge) → /mnt/backups ← share `backups` ← nas-11(primary,
+active, timeo=150) | nas-12(replica, held) ← syncthing healthy, synced 2m ago."*
 
 Storage first; the same join extends to container/guest/network as those
 domains land on the shared engine.
@@ -237,8 +237,8 @@ domains land on the shared engine.
    multi-mount block-on-write + tolerate-on-reconcile (+ gated remediation).
 2. **Replication generic + failover-safety gate** — `replication` relationship,
    `ReplicationStatus` on read, converge gate that only fails over when healthy.
-3. **Surface substrate on willow + maple** — both advertise
-   `unraid` + `docker` + `dockge`; adopt existing instances (willow Syncthing
+3. **Surface substrate on nas-11 + nas-12** — both advertise
+   `unraid` + `docker` + `dockge`; adopt existing instances (nas-11 Syncthing
    first).
 4. **syncthing plugin** — adopt-or-deploy Syncthing via container-converge;
    report status feeding the failover gate.

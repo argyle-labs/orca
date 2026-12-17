@@ -8,7 +8,6 @@
 //! ## Scope, stated honestly
 //!
 //! This provider reads the logs orca itself owns (`~/.orca/logs/*.log`). It does
-//! NOT reach inside guests, so on its own it would **not** have caught the frigg
 //! Jellyfin outage — that message was in Jellyfin's log, on another host, and
 //! nothing about it passed through orca. What it does catch is every
 //! config-parse failure orca logged while reading a plugin, service, or its own

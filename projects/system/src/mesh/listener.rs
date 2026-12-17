@@ -268,10 +268,6 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
             Err(e) => Response::err(id, peer_facing_error(&method, &e)),
         },
         MESH_PEER_REMOVED_METHOD => {
-            // Caller (peer_cn) is telling us they've kicked us from their mesh.
-            // Log it; do NOT mark the caller as departed — that's
-            // `mesh/peer-leaving`'s job. Reusing this method for kick was the
-            // 2026-05-28 bug that departed mint on alpha/echo.
             tracing::info!("[mesh] peer {peer_cn} removed us from their mesh");
             Response::ok(id, Value::Null)
         }
@@ -2569,14 +2565,14 @@ mod tests {
     fn build_addressing_snapshot_uses_display_name_and_channels() {
         with_db(async {
             let conn = db::open_default().unwrap();
-            db::host_addressing::upsert_host_addressing(&conn, "display_name", "willow", "test")
+            db::host_addressing::upsert_host_addressing(&conn, "display_name", "nas-11", "test")
                 .unwrap();
             db::host_addressing::upsert_host_addressing(&conn, "lan_v4", "10.0.0.9", "test")
                 .unwrap();
             drop(conn);
 
             let snap = build_addressing_snapshot().expect("snapshot present");
-            assert_eq!(snap.display_name, "willow");
+            assert_eq!(snap.display_name, "nas-11");
             // The display_name row is folded into display_name, not a channel;
             // only the lan_v4 row becomes a channel.
             assert_eq!(snap.channels.len(), 1);

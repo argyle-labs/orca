@@ -35,7 +35,6 @@
 /// `targets` array must equal this set.
 ///
 /// Every plugin release builds all three: x86_64 linux gnu (proxmox/LXC/
-/// unraid/gaming hosts), x86_64 linux musl-static (Alpine hosts like baldur),
 /// and aarch64 darwin (the Mac controller). ARM is built for macOS only.
 /// aarch64-linux and x86_64-darwin are not built; add them here (the workflow
 /// menus already list them) when a host needs one.

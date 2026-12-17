@@ -282,10 +282,8 @@ fn warn_legacy_secret_names(conn: &Connection) -> Result<()> {
 }
 
 /// Rekey a pre-existing `mounts` table from a `name` primary key to a minted
-/// uuidv7 `id` primary key. The original table used `name` (e.g. `baldur-data`)
 /// as the PK; the model now keys by `id`, makes `name` a per-host label
 /// (`UNIQUE(host, name)`), and de-prefixes the legacy `<host>-<role>` names to
-/// the bare role (`baldur-data` → `data`). SQLite cannot alter a PK in place, so
 /// the table is rebuilt. No-op once the table already carries an `id` column
 /// (fresh DBs and already-migrated ones), so it is safe on every db open.
 fn migrate_mounts_to_id_pk(conn: &Connection, create_sql: &str) -> Result<()> {
@@ -341,8 +339,6 @@ fn migrate_mounts_to_id_pk(conn: &Connection, create_sql: &str) -> Result<()> {
 }
 
 /// Strip a legacy `<host>-` prefix off a mount name when the remainder is a
-/// known role (`data` / `backups` / `downloads`), so `baldur-data` → `data` and
-/// `freyr-downloads` → `downloads`. A bare role or an unrecognised name is
 /// returned unchanged. After de-prefixing, `UNIQUE(host, name)` holds because
 /// each host declares at most one placement per role.
 fn deprefix_mount_name(name: &str) -> String {
@@ -444,14 +440,14 @@ mod tests {
 
     #[test]
     fn deprefix_strips_host_prefix_for_known_roles_only() {
-        assert_eq!(deprefix_mount_name("baldur-data"), "data");
-        assert_eq!(deprefix_mount_name("freyr-downloads"), "downloads");
-        assert_eq!(deprefix_mount_name("baldur-backups"), "backups");
+        assert_eq!(deprefix_mount_name("node-11-data"), "data");
+        assert_eq!(deprefix_mount_name("node-12-downloads"), "downloads");
+        assert_eq!(deprefix_mount_name("node-11-backups"), "backups");
         // Already-bare roles are untouched.
         assert_eq!(deprefix_mount_name("data"), "data");
         assert_eq!(deprefix_mount_name("backups"), "backups");
         // Unrecognised remainder → returned verbatim (no accidental collapse).
-        assert_eq!(deprefix_mount_name("baldur-media"), "baldur-media");
+        assert_eq!(deprefix_mount_name("node-11-media"), "node-11-media");
         assert_eq!(deprefix_mount_name("-data"), "-data");
     }
 
@@ -468,7 +464,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO mounts (name, share_id, host, target, enabled) \
-             VALUES ('baldur-data', 's1', 'baldur', '/mnt/data', 1)",
+             VALUES ('node-11-data', 's1', 'node-11', '/mnt/data', 1)",
             [],
         )
         .unwrap();
@@ -516,7 +512,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
-             VALUES ('id-existing','data','s1','baldur','/mnt/data','[]',1,100)",
+             VALUES ('id-existing','data','s1','node-11','/mnt/data','[]',1,100)",
             [],
         )
         .unwrap();
@@ -560,7 +556,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
-             VALUES ('id-1','data','s1','baldur','/mnt/data','[{\"kind\":\"lan_v4\",\"value\":\"10.0.0.1\"}]',1,100)",
+             VALUES ('id-1','data','s1','node-11','/mnt/data','[{\"kind\":\"lan_v4\",\"value\":\"10.0.0.1\"}]',1,100)",
             [],
         )
         .unwrap();
@@ -599,7 +595,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, health, routes, enabled, updated_at) \
-             VALUES ('id-null','data','s1','baldur','/mnt/data',NULL,'[]',1,100)",
+             VALUES ('id-null','data','s1','node-11','/mnt/data',NULL,'[]',1,100)",
             [],
         )
         .unwrap();
@@ -634,13 +630,13 @@ mod tests {
         // A Null-id row and an empty-string-id row — both must be repaired.
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
-             VALUES (NULL,'data','s1','frigg','/mnt/data','[]',1,100)",
+             VALUES (NULL,'data','s1','node-13','/mnt/data','[]',1,100)",
             [],
         )
         .unwrap();
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
-             VALUES ('','backups','s2','loki','/mnt/backups','[]',1,100)",
+             VALUES ('','backups','s2','node-16','/mnt/backups','[]',1,100)",
             [],
         )
         .unwrap();

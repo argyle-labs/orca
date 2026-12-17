@@ -856,10 +856,10 @@ pub struct PluginCreateArgs {
     #[serde(default)]
     #[arg(long, default_value = "{}", value_parser = parse_json_object)]
     #[schemars(
-        description = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"frigg\"}'`)."
+        description = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`)."
     )]
     #[arg(
-        help = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"frigg\"}'`)."
+        help = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`)."
     )]
     pub args: serde_json::Value,
     #[arg(long, default_value_t = false)]
@@ -940,10 +940,10 @@ pub struct PluginInvokeArgs {
     #[serde(default)]
     #[arg(long, default_value = "{}", value_parser = parse_json_object)]
     #[schemars(
-        description = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"frigg\"}'`); defaults to `{}`."
+        description = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`); defaults to `{}`."
     )]
     #[arg(
-        help = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"frigg\"}'`); defaults to `{}`."
+        help = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`); defaults to `{}`."
     )]
     pub args: serde_json::Value,
 }
@@ -2049,7 +2049,6 @@ mod tests {
     //
     // Regression: `plugin.update` renamed the candidate over the installed
     // binary, THEN handshook it, and on failure deleted the destination — so a
-    // rejected upgrade uninstalled a working plugin. willow lost all 21 unraid
     // tools this way to an artifact the handshake correctly refused.
 
     #[test]
@@ -2230,8 +2229,8 @@ mod tests {
     #[test]
     fn parse_json_object_accepts_object_and_rejects_non_object() {
         assert_eq!(
-            parse_json_object(r#"{"node":"frigg"}"#).unwrap(),
-            serde_json::json!({"node": "frigg"})
+            parse_json_object(r#"{"node":"node-13"}"#).unwrap(),
+            serde_json::json!({"node": "node-13"})
         );
         assert_eq!(parse_json_object("{}").unwrap(), serde_json::json!({}));
         assert!(parse_json_object("[1,2]").is_err());

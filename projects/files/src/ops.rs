@@ -158,7 +158,6 @@ mod tests {
     // ── #563: a service must never be left on config it cannot read ───────
 
     /// The shape of the file that broke: every XML attribute quote stripped,
-    /// as an over-eager sed left `/etc/jellyfin/network.xml` on frigg.
     const MANGLED_XML: &str = "<?xml version=1.0 encoding=utf-8?>\n<Net><A>1</A></Net>";
 
     #[test]

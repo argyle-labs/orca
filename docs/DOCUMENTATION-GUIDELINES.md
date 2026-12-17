@@ -72,7 +72,7 @@ work, and what do I need to know to work on it.**
 
 Docs describe **this** repository. They never carry:
 
-- **Personal / homelab specifics** — real hostnames (`loki`, `willow`, …), IP
+- **Personal / homelab specifics** — real hostnames, IP
   addresses, MAC addresses, personal usernames, `~/personal/...` paths. Use
   neutral placeholders (`<host>`, `10.0.0.0/24`-style RFC-1918 examples only
   when a concrete number is unavoidable, `<user>`).

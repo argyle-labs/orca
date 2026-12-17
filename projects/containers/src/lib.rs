@@ -186,7 +186,7 @@ fn register_entry(name: Option<String>, adapter: Arc<dyn RuntimeAdapter>) {
         reg.push(AdapterEntry { name, adapter });
     }
     drop(reg);
-    LOCAL_LISTING.clear();
+    LOCAL_LISTING.expire();
 }
 
 /// Snapshot of currently-registered adapters. Cheap clone of an `Arc` per
@@ -211,7 +211,7 @@ pub fn deregister_adapter(name: &str) -> bool {
     reg.retain(|e| e.name.as_deref() != Some(name));
     let removed = before != reg.len();
     drop(reg);
-    LOCAL_LISTING.clear();
+    LOCAL_LISTING.expire();
     removed
 }
 
@@ -237,7 +237,7 @@ pub fn reset_registry() {
         .write()
         .expect("containers adapter registry poisoned")
         .clear();
-    LOCAL_LISTING.clear();
+    LOCAL_LISTING.expire();
 }
 
 /// Build the default adapter set for `detected`. One trait object per
@@ -280,7 +280,7 @@ pub struct ContainersListArgs {
     pub cursor: Option<String>,
     #[arg(long)]
     #[orca(
-        description = "Report the containers belonging to ONE system, by its id (the stable machine id) or its display name. Omit for this system.\n\nThe system is the RESOURCE this names — \"baldur's containers\" — never a host selector. orca resolves the id to a route internally; the caller never says where to run (#647)."
+        description = "Report the containers belonging to ONE system, by its id (the stable machine id) or its display name. Omit for this system.\n\nThe system is the RESOURCE this names — \"a system's containers\" — never a host selector. orca resolves the id to a route internally; the caller never says where to run (#647)."
     )]
     pub system: Option<String>,
     #[arg(long)]
@@ -826,7 +826,7 @@ async fn collect_locally(args: &ContainersListArgs) -> anyhow::Result<LocalListi
     let all = args.all;
     let key = format!("{runtime:?}|{all:?}");
     let cached = LOCAL_LISTING
-        .read_filling(&key, move || {
+        .read(&key, move || {
             let args = ContainersListArgs {
                 runtime: runtime.clone(),
                 all,
@@ -1142,7 +1142,9 @@ async fn container_create(
         );
     }
     let adapter = adapter_for(args.runtime.as_deref())?;
-    Ok(adapter.exec(&args.id, &args.cmd, args.stdin).await?)
+    let ran = adapter.exec(&args.id, &args.cmd, args.stdin).await;
+    contract::swr::forget_container_listings();
+    Ok(ran?)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -1154,7 +1156,7 @@ mod tests {
             id: "c1".into(),
             name: "ollama".into(),
             runtime: super::RuntimeKind::Docker,
-            host: "baldur".into(),
+            host: "node-11".into(),
             state: super::ContainerState::Running,
             health: contract::health::Health::Unknown,
             restart_policy: super::RestartPolicy::No,
@@ -1838,6 +1840,7 @@ mod tests {
 
     fn tool_ctx() -> contract::ToolCtx {
         use contract::config::{Config, Model};
+        contract::swr::set_first_fill_budget(std::time::Duration::from_mins(2));
         contract::ToolCtx::new(Arc::new(Config {
             anthropic_api_key: None,
             lmstudio_url: String::new(),
@@ -2084,25 +2087,26 @@ mod tests {
         reset_registry();
         register_adapter(Arc::new(RowsAdapter {
             kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "thor", RuntimeKind::Docker)],
+            rows: vec![row("local-only", "node-14", RuntimeKind::Docker)],
             fail: false,
         }));
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let ctx = SpyMesh {
-            peers: vec![peer("", "thor", true), peer("mid-baldur", "baldur", false)],
-            holdings: [(
-                "mid-baldur".to_string(),
-                vec![row("sonarr", "baldur", RuntimeKind::Docker)],
-            )]
-            .into_iter()
-            .collect(),
+            peers: vec![
+                peer("", "node-14", true),
+                peer("mid-node-11", "node-11", false),
+            ],
+            holdings: std::collections::BTreeMap::from([(
+                "mid-node-11".to_owned(),
+                vec![row("sonarr", "node-11", RuntimeKind::Docker)],
+            )]),
             calls: Arc::clone(&calls),
         }
         .ctx();
 
         let out = containers_list(
             ContainersListArgs {
-                system: Some("baldur".into()),
+                system: Some("node-11".into()),
                 all: Some(true),
                 ..Default::default()
             },
@@ -2111,27 +2115,26 @@ mod tests {
         .await
         .expect("routed list");
 
-        // baldur's containers, not thor's — and the id is what got dialed,
         // even though the caller typed the display name.
         assert_eq!(out.containers.len(), 1);
         assert_eq!(out.containers[0].name, "sonarr");
         assert_eq!(
             *calls.lock().unwrap(),
-            vec![("mid-baldur".to_string(), "container.list".to_string())]
+            vec![("mid-node-11".to_owned(), "container.list".to_owned())]
         );
         reset_registry();
     }
 
     #[test]
     fn an_ignored_system_address_is_refused_not_answered_locally() {
-        let thor = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
+        let node_14 = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
         for (key, args) in [
-            ("`id`", serde_json::json!({ "id": thor })),
-            ("`peerId`", serde_json::json!({ "peerId": thor })),
-            ("`peerId`", serde_json::json!({ "peer_id": thor })),
-            ("`peer`", serde_json::json!({ "peer": thor })),
-            ("`systemId`", serde_json::json!({ "systemId": thor })),
-            ("`systemId`", serde_json::json!({ "system_id": thor })),
+            ("`id`", serde_json::json!({ "id": node_14 })),
+            ("`peerId`", serde_json::json!({ "peerId": node_14 })),
+            ("`peerId`", serde_json::json!({ "peer_id": node_14 })),
+            ("`peer`", serde_json::json!({ "peer": node_14 })),
+            ("`systemId`", serde_json::json!({ "systemId": node_14 })),
+            ("`systemId`", serde_json::json!({ "system_id": node_14 })),
         ] {
             let err = serde_json::from_value::<ContainersListArgs>(args)
                 .err()
@@ -2145,7 +2148,7 @@ mod tests {
             ("`systemId`", "systemId"),
         ] {
             let err = serde_json::from_value::<ContainerDetailArgs>(
-                serde_json::json!({ "id": "sonarr", field: thor }),
+                serde_json::json!({ "id": "sonarr", field: node_14 }),
             )
             .err()
             .unwrap_or_else(|| panic!("{key} must be refused on container.detail"));
@@ -2166,30 +2169,28 @@ mod tests {
         reset_registry();
         register_adapter(Arc::new(RowsAdapter {
             kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "mint", RuntimeKind::Docker)],
+            rows: vec![row("local-only", "dev-12", RuntimeKind::Docker)],
             fail: false,
         }));
-        let thor = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
+        let node_14 = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let ctx = SpyMesh {
-            peers: vec![peer("", "mint", true), peer(thor, "thor", false)],
-            holdings: [(
-                thor.to_string(),
-                vec![row("plex", "thor", RuntimeKind::Docker)],
-            )]
-            .into_iter()
-            .collect(),
+            peers: vec![peer("", "dev-12", true), peer(node_14, "node-14", false)],
+            holdings: std::collections::BTreeMap::from([(
+                node_14.to_owned(),
+                vec![row("plex", "node-14", RuntimeKind::Docker)],
+            )]),
             calls: Arc::clone(&calls),
         }
         .ctx();
         let args: ContainersListArgs =
-            serde_json::from_value(serde_json::json!({ "system": thor })).unwrap();
+            serde_json::from_value(serde_json::json!({ "system": node_14 })).unwrap();
         let out = containers_list(args, &ctx).await.expect("routed list");
         assert_eq!(out.containers.len(), 1);
         assert_eq!(out.containers[0].name, "plex");
         assert_eq!(
             *calls.lock().unwrap(),
-            vec![(thor.to_string(), "container.list".to_string())]
+            vec![(node_14.to_owned(), "container.list".to_owned())]
         );
         reset_registry();
     }
@@ -2200,13 +2201,16 @@ mod tests {
         reset_registry();
         register_adapter(Arc::new(RowsAdapter {
             kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "mint", RuntimeKind::Docker)],
+            rows: vec![row("local-only", "dev-12", RuntimeKind::Docker)],
             fail: false,
         }));
         let me = "019f9f7b-1111-7e40-9e30-4987d8d12dcb";
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let ctx = SpyMesh {
-            peers: vec![peer(me, "mint", true), peer("mid-baldur", "baldur", false)],
+            peers: vec![
+                peer(me, "dev-12", true),
+                peer("mid-node-11", "node-11", false),
+            ],
             holdings: Default::default(),
             calls: Arc::clone(&calls),
         }
@@ -2234,12 +2238,15 @@ mod tests {
         reset_registry();
         register_adapter(Arc::new(RowsAdapter {
             kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "thor", RuntimeKind::Docker)],
+            rows: vec![row("local-only", "node-14", RuntimeKind::Docker)],
             fail: false,
         }));
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let ctx = SpyMesh {
-            peers: vec![peer("", "thor", true), peer("mid-baldur", "baldur", false)],
+            peers: vec![
+                peer("", "node-14", true),
+                peer("mid-node-11", "node-11", false),
+            ],
             holdings: Default::default(),
             calls: Arc::clone(&calls),
         }
@@ -2247,7 +2254,7 @@ mod tests {
 
         let out = containers_list(
             ContainersListArgs {
-                system: Some("thor".into()),
+                system: Some("node-14".into()),
                 all: Some(true),
                 ..Default::default()
             },
@@ -2268,11 +2275,11 @@ mod tests {
         reset_registry();
         register_adapter(Arc::new(RowsAdapter {
             kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "thor", RuntimeKind::Docker)],
+            rows: vec![row("local-only", "node-14", RuntimeKind::Docker)],
             fail: false,
         }));
         let ctx = SpyMesh {
-            peers: vec![peer("", "thor", true)],
+            peers: vec![peer("", "node-14", true)],
             ..Default::default()
         }
         .ctx();
@@ -2299,22 +2306,20 @@ mod tests {
         reset_registry();
         register_adapter(Arc::new(RowsAdapter {
             kind: RuntimeKind::Docker,
-            rows: vec![row("here", "thor", RuntimeKind::Docker)],
+            rows: vec![row("here", "node-14", RuntimeKind::Docker)],
             fail: false,
         }));
         let ctx = SpyMesh {
             peers: vec![
-                peer("", "thor", true),
-                peer("mid-baldur", "baldur", false),
+                peer("", "node-14", true),
+                peer("mid-node-11", "node-11", false),
                 // No holdings entry: unreachable.
-                peer("mid-freyr", "freyr", false),
+                peer("mid-node-12", "node-12", false),
             ],
-            holdings: [(
-                "mid-baldur".to_string(),
-                vec![row("sonarr", "baldur", RuntimeKind::Docker)],
-            )]
-            .into_iter()
-            .collect(),
+            holdings: std::collections::BTreeMap::from([(
+                "mid-node-11".to_owned(),
+                vec![row("sonarr", "node-11", RuntimeKind::Docker)],
+            )]),
             ..Default::default()
         }
         .ctx();
@@ -2334,10 +2339,9 @@ mod tests {
         let names: Vec<&str> = out.containers.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["sonarr", "here"], "sorted by (host, name)");
         // ...and the gap is stated, not swallowed. A fleet view that silently
-        // omits a host reads as "freyr has no containers".
         assert_eq!(out.system_errors.len(), 1, "{:?}", out.system_errors);
         assert!(
-            out.system_errors[0].contains("freyr"),
+            out.system_errors[0].contains("node-12"),
             "{:?}",
             out.system_errors
         );
@@ -2350,7 +2354,7 @@ mod tests {
         reset_registry();
         let err = containers_list(
             ContainersListArgs {
-                system: Some("baldur".into()),
+                system: Some("node-11".into()),
                 all_systems: Some(true),
                 ..Default::default()
             },
@@ -2371,13 +2375,14 @@ mod tests {
         }));
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let ctx = SpyMesh {
-            peers: vec![peer("", "thor", true), peer("mid-baldur", "baldur", false)],
-            holdings: [(
-                "mid-baldur".to_string(),
-                vec![row("sonarr", "baldur", RuntimeKind::Docker)],
-            )]
-            .into_iter()
-            .collect(),
+            peers: vec![
+                peer("", "node-14", true),
+                peer("mid-node-11", "node-11", false),
+            ],
+            holdings: std::collections::BTreeMap::from([(
+                "mid-node-11".to_owned(),
+                vec![row("sonarr", "node-11", RuntimeKind::Docker)],
+            )]),
             calls: Arc::clone(&calls),
         }
         .ctx();
@@ -2412,13 +2417,14 @@ mod tests {
         // No adapters at all: every local attempt fails, so the search runs.
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let ctx = SpyMesh {
-            peers: vec![peer("", "thor", true), peer("mid-baldur", "baldur", false)],
-            holdings: [(
-                "mid-baldur".to_string(),
-                vec![row("sonarr", "baldur", RuntimeKind::Docker)],
-            )]
-            .into_iter()
-            .collect(),
+            peers: vec![
+                peer("", "node-14", true),
+                peer("mid-node-11", "node-11", false),
+            ],
+            holdings: std::collections::BTreeMap::from([(
+                "mid-node-11".to_owned(),
+                vec![row("sonarr", "node-11", RuntimeKind::Docker)],
+            )]),
             calls: Arc::clone(&calls),
         }
         .ctx();
@@ -2436,15 +2442,15 @@ mod tests {
         )
         .await
         .expect("routed detail");
-        assert_eq!(out.logs, "logs-from-mid-baldur");
+        assert_eq!(out.logs, "logs-from-mid-node-11");
         // Searched, then fetched — both at the holder, neither named by the
         // caller.
         let seen = calls.lock().unwrap().clone();
         assert_eq!(
             seen,
             vec![
-                ("mid-baldur".to_string(), "container.list".to_string()),
-                ("mid-baldur".to_string(), "container.detail".to_string()),
+                ("mid-node-11".to_owned(), "container.list".to_owned()),
+                ("mid-node-11".to_owned(), "container.detail".to_owned()),
             ]
         );
         reset_registry();
@@ -2456,14 +2462,14 @@ mod tests {
         reset_registry();
         register_adapter(Arc::new(RowsAdapter {
             kind: RuntimeKind::Docker,
-            rows: vec![row("here", "thor", RuntimeKind::Docker)],
+            rows: vec![row("here", "node-14", RuntimeKind::Docker)],
             fail: false,
         }));
         // No transport registered at all — the shape of a non-meshed install.
         // It must keep working, not fail trying to resolve a roster.
         let out = containers_list(
             ContainersListArgs {
-                system: Some("thor".into()),
+                system: Some("node-14".into()),
                 all: Some(true),
                 ..Default::default()
             },

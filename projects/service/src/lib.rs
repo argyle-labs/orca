@@ -830,7 +830,6 @@ pub struct BackupContext<'a> {
     /// was built from `data_paths()` alone, so the exclusions were dropped one
     /// layer above every method that could have honored them. That omission is
     /// most of the size problem in #613: radarr 1.9G→145M, calibre-web
-    /// 2.2G→10M, willow appdata 18G→1G are all exclusions, not compression.
     pub exclude: &'a [String],
 }
 
@@ -1337,7 +1336,6 @@ impl PbsMethod {
 
     /// The PBS backup group this unit's snapshots belong in.
     ///
-    /// One group per unit — `freyr-radarr`, `baldur-immich-db` — so a single
     /// app can be restored without touching its neighbours. Without
     /// `--backup-id` every snapshot on a host lands in that host's default
     /// group, which is how a dozen containers end up sharing one undivided
@@ -1399,8 +1397,6 @@ impl PbsMethod {
 
     /// Wrap a `proxmox-backup-client` invocation in a throwaway container.
     ///
-    /// `proxmox-backup-client` is a glibc Debian package. **freyr is
-    /// Alpine/musl; willow and maple are Slackware.** The PBS binaries link
     /// `libc.so.6`, `ld-linux-x86-64.so.2` and `libapt-pkg.so.7.0`, so there is
     /// no musl build and `gcompat` cannot bridge it (#613 gap 2). Those three
     /// hosts are exactly where the per-container app data lives, so without
@@ -1653,7 +1649,6 @@ impl BackupMethod for PbsMethod {
                         ctx.exclude,
                     );
                     // Installed client wins. Otherwise borrow a container
-                    // runtime — on freyr/willow/maple the client CANNOT be
                     // installed, and those are the hosts holding the app data.
                     match utils::path::which("proxmox-backup-client") {
                         Some(_) => run("proxmox-backup-client", &args).await?,
@@ -3091,7 +3086,7 @@ mod tests {
     fn a_restore_reads_back_exactly_what_the_backup_wrote() {
         // The archive name must be derived the SAME way on both sides. A
         // second spelling means a restore that cannot find its own backup.
-        let backup = PbsMethod::backup_args("abs", "freyr", &["/config".to_string()], &[]);
+        let backup = PbsMethod::backup_args("abs", "node-12", &["/config".to_string()], &[]);
         let archive = backup
             .iter()
             .find(|a| a.ends_with(".pxar:/config"))
@@ -3100,10 +3095,10 @@ mod tests {
             .next()
             .expect("archive name")
             .to_string();
-        let restore = PbsMethod::restore_args("host/abs-freyr/latest", "/config");
+        let restore = PbsMethod::restore_args("host/abs-node-12/latest", "/config");
         assert_eq!(restore[2], archive, "backup wrote `{archive}`");
         assert_eq!(restore[0], "restore");
-        assert_eq!(restore[1], "host/abs-freyr/latest");
+        assert_eq!(restore[1], "host/abs-node-12/latest");
         // Restored back to the path it came from.
         assert_eq!(restore[3], "/config");
     }
@@ -3113,19 +3108,19 @@ mod tests {
     fn a_snapshot_resolves_from_the_artifact_a_backup_recorded() {
         // What `backup` actually writes into the artifact.
         assert_eq!(
-            PbsMethod::snapshot_from("pbs:host/abs-freyr", "1759300000").as_deref(),
-            Some("host/abs-freyr/1759300000")
+            PbsMethod::snapshot_from("pbs:host/abs-node-12", "1759300000").as_deref(),
+            Some("host/abs-node-12/1759300000")
         );
         // No recorded time: the group's newest, which is what "restore this
         // unit" means with no chosen point.
         assert_eq!(
-            PbsMethod::snapshot_from("pbs:host/abs-freyr", "").as_deref(),
-            Some("host/abs-freyr/latest")
+            PbsMethod::snapshot_from("pbs:host/abs-node-12", "").as_deref(),
+            Some("host/abs-node-12/latest")
         );
         // Already fully qualified — taken as given, not re-suffixed.
         assert_eq!(
-            PbsMethod::snapshot_from("pbs:host/abs-freyr/2026-10-01T00:00:00Z", "99").as_deref(),
-            Some("host/abs-freyr/2026-10-01T00:00:00Z")
+            PbsMethod::snapshot_from("pbs:host/abs-node-12/2026-10-01T00:00:00Z", "99").as_deref(),
+            Some("host/abs-node-12/2026-10-01T00:00:00Z")
         );
     }
 
@@ -3348,7 +3343,7 @@ mod tests {
         // another, which is worse than the client being missing.
         let client = PbsMethod::backup_args(
             "radarr",
-            "freyr",
+            "node-12",
             &["/config".to_string()],
             &["/config/MediaCover".to_string()],
         );
@@ -3464,7 +3459,7 @@ mod tests {
     fn pbs_file_backup_passes_every_exclude_as_its_own_flag() {
         let args = PbsMethod::backup_args(
             "radarr",
-            "freyr",
+            "node-12",
             &["/config".to_string()],
             &[
                 "/config/MediaCover".to_string(),
@@ -3490,7 +3485,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn pbs_file_backup_lands_in_a_per_unit_group() {
-        let args = PbsMethod::backup_args("radarr", "freyr", &["/config".to_string()], &[]);
+        let args = PbsMethod::backup_args("radarr", "node-12", &["/config".to_string()], &[]);
         let at = |flag: &str| {
             args.iter()
                 .position(|a| a == flag)
@@ -3499,7 +3494,7 @@ mod tests {
         // Without these every container on a host shares one undivided
         // history that cannot be pruned or restored per-app.
         assert_eq!(at("--backup-type").as_deref(), Some("host"));
-        assert_eq!(at("--backup-id").as_deref(), Some("radarr-freyr"));
+        assert_eq!(at("--backup-id").as_deref(), Some("radarr-node-12"));
         // The archive spec is still first and still correct.
         assert_eq!(args[0], "backup");
         assert_eq!(args[1], "config.pxar:/config");
@@ -3511,8 +3506,8 @@ mod tests {
         // A provider or instance with a slash or a space would be rejected by
         // the server AFTER the data has been read — an expensive way to fail.
         assert_eq!(
-            PbsMethod::backup_id("immich/db", "baldur stack"),
-            "immich-db-baldur-stack"
+            PbsMethod::backup_id("immich/db", "node-11 stack"),
+            "immich-db-node-11-stack"
         );
         // No leading, trailing, or doubled separators.
         assert_eq!(PbsMethod::backup_id("/weird/", "//x//"), "weird-x");
@@ -3688,7 +3683,6 @@ mod tests {
     #[serial_test::serial(env)]
     async fn the_container_runtime_is_used_when_the_client_is_absent() {
         // A PATH holding a container runtime and NO client: the exact shape of
-        // freyr/willow/maple. The fake `docker` exits non-zero, so reaching it
         // surfaces as a Transport error — which is the evidence that the
         // containerized path was taken rather than refused.
         let dir = tempfile::tempdir().expect("tempdir");

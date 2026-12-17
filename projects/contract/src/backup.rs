@@ -1005,11 +1005,11 @@ mod tests {
             "absent writer is omitted"
         );
         r.writer = Some(BackupWriter {
-            host: "bragi".into(),
+            host: "node-15".into(),
             machine_id: "m-1".into(),
         });
         let v = serde_json::to_value(&r).unwrap();
-        assert_eq!(v["writer"]["host"], "bragi");
+        assert_eq!(v["writer"]["host"], "node-15");
         assert_eq!(v["writer"]["machineId"], "m-1");
         assert_eq!(serde_json::from_value::<BackupRecord>(v).unwrap(), r);
     }

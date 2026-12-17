@@ -555,15 +555,17 @@ fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
 /// are their own fields so the same host/runtime can be managed several ways
 /// (e.g. a Docker engine driven via both Dockge and the plain CLI) without
 /// collapsing into one hardcoded identifier.
+fn changes_workloads(op: &str) -> bool {
+    op != plugin_toolkit::deploy_target::OP_STATUS
+}
+
 fn register_deploy_target_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::deploy_target::{self, DeployError, InvokeThunk};
-    // Bridge the domain's `String`/`DeployError` thunk to the loader's `Value`
-    // [`BackendInvoke`] (no wire change — the wire still carries `Value`).
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
         let args = sj::from_str(&args_json)
             .map_err(|e| DeployError::Transport(format!("encode args for '{op}': {e}")))?;
         let answered = invoke(op, args, call);
-        if op != deploy_target::OP_STATUS {
+        if changes_workloads(op) {
             contract::swr::forget_container_listings();
         }
         match answered {
@@ -3635,8 +3637,7 @@ mod loader_tests {
     }
 
     #[tokio::test]
-    async fn a_deploy_mutation_expires_container_listings_and_a_status_read_does_not() -> Result<()>
-    {
+    async fn a_deploy_mutation_expires_container_listings() -> Result<()> {
         use plugin_toolkit::deploy_target::{self, Runtime, TargetId, TargetKind};
         static LISTING: std::sync::LazyLock<contract::swr::Swr<u32>> =
             std::sync::LazyLock::new(|| {
@@ -3661,13 +3662,17 @@ mod loader_tests {
             kind: TargetKind::Cli,
         })
         .ok_or_else(|| anyhow!("target is registered"))?;
-        LISTING.refresh("k", || async { Ok(1) }).await;
-        target.status("w").await?;
-        assert!(LISTING.peek("k").is_some_and(|c| !c.stale));
+        LISTING.refresh("deploy-stop", || async { Ok(1) }).await;
         target.stop("w").await?;
-        assert!(LISTING.peek("k").is_some_and(|c| c.stale));
+        assert!(LISTING.peek("deploy-stop").is_some_and(|c| c.stale));
         domain_deregister("deploy_target", host);
         Ok(())
+    }
+
+    #[test]
+    fn a_status_read_does_not_change_workloads() {
+        assert!(!changes_workloads(plugin_toolkit::deploy_target::OP_STATUS));
+        assert!(changes_workloads("stop"));
     }
 
     /// The error arm of the deploy-target bridge thunk: an error `Value` from

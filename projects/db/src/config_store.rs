@@ -815,7 +815,6 @@ mod tests {
 
     #[test]
     fn a_row_owned_by_a_dead_identity_comes_back_under_this_system() {
-        // What mint held: rows owned by a machine_id absent from the roster,
         // locally owned yet refused by `set`.
         let conn = test_conn();
         stray_owned_row(

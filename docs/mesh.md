@@ -288,7 +288,7 @@ to peers as the *same* identity (their `mesh` peer rows row will exist as
 > **Rolling this release:** the wire frame names and the signed caller token
 > changed together, so a new controller cannot drive a pre-rename system, and
 > vice versa. Roll every system in one pass. A system that is powered off
-> during the roll (hemlock) stays on the old names until it is brought up and
+> during the roll (dev-11) stays on the old names until it is brought up and
 > rolled.
 
 ## Security model

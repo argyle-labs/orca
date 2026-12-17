@@ -411,13 +411,6 @@ endif
 rc promote:
 	@: # handled by the release target above
 
-# ── Dev fleet hot-reload ───────────────────────────────────────────────────────
-# Pass SERVE_BINARY=1 to also cross-compile for linux x86_64 and serve the
-# binary on :12009. Fleet peers auto-update within 10s of each build.
-#
-#   make dev SERVE_BINARY=1
-#
-# One-time on each peer: orca system update --dev-source http://<mint-ip>:12009
 
 # Delete every published RC release + matching git tag for a given stable.
 # Run automatically by `make release promote` already; this target is the

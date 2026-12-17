@@ -289,9 +289,6 @@ pub fn apply_pending_deletes(conn: &Connection) -> Result<usize> {
             }
             continue;
         }
-        // Defensive: entity/key_col originate from registration code, but they
-        // are interpolated as identifiers — skip anything that isn't a bare
-        // identifier rather than build unsafe SQL.
         if !is_ident(&entity) || !is_ident(&key_col) {
             tracing::warn!(
                 "[replication_ops] skipping delete with non-identifier entity/col: {entity}/{key_col}"
@@ -300,13 +297,17 @@ pub fn apply_pending_deletes(conn: &Connection) -> Result<usize> {
         }
         let sql = format!("DELETE FROM {entity} WHERE {key_col} = ?1");
         match conn.execute(&sql, params![key_val]) {
-            Ok(n) => removed += n,
+            Ok(n) => {
+                removed += n;
+                if n > 0 && entity == "mesh_peers" {
+                    crate::mesh::roster_written();
+                }
+            }
             Err(e) => tracing::warn!(
                 "[replication_ops] apply delete {entity}.{key_col}={key_val} failed: {e}"
             ),
         }
     }
-    crate::mesh::roster_written();
     Ok(removed)
 }
 
@@ -573,7 +574,9 @@ mod tests {
             )
         })
         .unwrap();
+        let before = crate::mesh::roster_generation();
         apply_pending_deletes(&conn).unwrap();
+        assert!(crate::mesh::roster_generation() > before);
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM mesh_peers WHERE peer_id = 'p7'",
@@ -594,8 +597,10 @@ mod tests {
             [],
         )
         .unwrap();
+        let before = crate::mesh::roster_generation();
         let removed = apply_pending_deletes(&conn).unwrap();
         assert_eq!(removed, 1, "the deleted row must be physically removed");
+        assert_eq!(crate::mesh::roster_generation(), before);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM replica_fixture", [], |r| r.get(0))
             .unwrap();

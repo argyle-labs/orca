@@ -474,12 +474,12 @@ mod tests {
             "http://100.64.0.1",
             "http://[fc00::1]",
             "http://[fe80::1]",
-            "http://freyr:11434",
+            "http://node-12:11434",
             "http://ollama.lan:11434",
             "http://printer.local",
             "http://llm.internal",
             "http://box.home.arpa",
-            "http://freyr.tail1234.ts.net:11434",
+            "http://node-12.tail1234.ts.net:11434",
         ] {
             assert!(validate_url(ok).is_ok(), "refused {ok}");
         }

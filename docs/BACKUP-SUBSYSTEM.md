@@ -86,7 +86,7 @@ label + base path). The create flow lists these; you pick the location (e.g. a
 saved to config as a `BackupTargetRef { kind, name }` plus the plugin's own typed
 per-target config row.
 
-**The sub-path defaults to the taxonomy** — you do not type `hosts/thor`; the
+**The sub-path defaults to the taxonomy** — you do not type `hosts/node-14`; the
 provider produces it. Overriding the sub-path is optional.
 
 ## Taxonomy
@@ -102,8 +102,8 @@ self-organize into a navigable tree that is **identical on every backing**:
 
 | Provider | Layout | Example |
 |---|---|---|
-| host (no placement label) | `hosts/<hostname>` | `hosts/thor` |
-| host (with placement label) | `hosts/<label>/<hostname>` | `hosts/<label>/thor` |
+| host (no placement label) | `hosts/<hostname>` | `hosts/node-14` |
+| host (with placement label) | `hosts/<label>/<hostname>` | `hosts/<label>/node-14` |
 | service | `services/<name>` | `services/sonarr` |
 
 The placement label is sourced from the `backup/placement` config row; a plugin
@@ -119,7 +119,7 @@ can never escape the target root.
 
 Two backups **conflict** when they are written to the same folder on the same
 underlying storage — **even from different machines** (e.g. two hosts both
-pointed at the same shared export both writing `…/hosts/thor`).
+pointed at the same shared export both writing `…/hosts/node-14`).
 
 Detection is fleet-wide:
 

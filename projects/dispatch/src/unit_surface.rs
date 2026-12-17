@@ -1724,7 +1724,7 @@ pub(crate) mod tests {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let kind = "own_route";
         owner("unraid-r", "tower", kind, &[("abc123", "plex")]);
-        owner("docker-r", "willow", kind, &[("def456", "sonarr")]);
+        owner("docker-r", "nas-11", kind, &[("def456", "sonarr")]);
         let tool = format!("{kind}.start");
         let out = unit_dispatch(&tool, &json!({ "id": "plex" }), None)
             .await
@@ -1735,7 +1735,7 @@ pub(crate) mod tests {
             .await
             .expect("is a unit op")
             .expect("ok");
-        assert_eq!(out["message"], "docker-r:start:docker-r@willow");
+        assert_eq!(out["message"], "docker-r:start:docker-r@nas-11");
         assert!(unit::deregister_provider("unraid-r"));
         assert!(unit::deregister_provider("docker-r"));
     }
@@ -1745,7 +1745,7 @@ pub(crate) mod tests {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let kind = "own_amb";
         owner("unraid-a", "tower", kind, &[("abc", "plex")]);
-        owner("docker-a", "willow", kind, &[("def", "plex")]);
+        owner("docker-a", "nas-11", kind, &[("def", "plex")]);
         let err = unit_dispatch(&format!("{kind}.start"), &json!({ "id": "plex" }), None)
             .await
             .expect("is a unit op")
@@ -1753,7 +1753,7 @@ pub(crate) mod tests {
         let msg = err.to_string();
         assert!(msg.contains("ambiguous"), "{msg}");
         assert!(msg.contains("unraid-a@tower/abc"), "{msg}");
-        assert!(msg.contains("docker-a@willow/def"), "{msg}");
+        assert!(msg.contains("docker-a@nas-11/def"), "{msg}");
         assert!(unit::deregister_provider("unraid-a"));
         assert!(unit::deregister_provider("docker-a"));
     }

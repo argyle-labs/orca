@@ -2,7 +2,6 @@
 //!
 //! "Host config" is declarative and config-driven ([[orca-must-be-declarative-config-driven]]):
 //! the include/exclude path set comes from a `backup`/`host` config row so a
-//! deployment decides what its host backup captures (e.g. the mac + hemlock add
 //! the Claude memory dir). With no row, a conservative default captures orca's
 //! own config under the state dir — orca.toml, PKI, profiles, memory — but NOT
 //! the DB or logs, which are local history, not portable config

@@ -1495,8 +1495,6 @@ async fn mount_apply(trigger: Option<bool>) -> anyhow::Result<StorageMountOutput
     // Pin each mount to its PRIMARY route (`sources[0]`) as the elected single
     // autofs location. Rendering all ordered sources on one line lets autofs treat
     // them as replicated servers and pick by lowest latency — which is NOT the
-    // declared primary when a failover replica is co-located (e.g. maple runs as a
-    // VM on frigg, so its RTT beats willow and autofs would always mount maple).
     // A single elected location is deterministic: orca owns the primary, and the
     // convergence loop (source-health election in `mount_converge::tick`) is what
     // re-points to a failover when the primary is actually unhealthy.
@@ -1953,8 +1951,6 @@ fn mount_row_edit(args: &StorageMountUpdateArgs) -> anyhow::Result<StorageMountE
 ///
 /// `mount_apply` is a whole-HOST convergence keyed on `machine_id()`. Before
 /// #647 the `--id` on an apply was parsed and then dropped, so
-/// `storage mount update --id <willow placement> --action apply` converged the
-/// operator's laptop instead — observed writing willow's autofs config to
 /// `/etc/auto.master` on macOS and reporting `changed: [...]` while doing it.
 /// Addressing a placement now resolves its owner and routes there.
 ///
@@ -2551,7 +2547,6 @@ mod tests {
 
     #[test]
     fn render_adapter_splits_primary_and_failover_and_renders_map_line() {
-        // A share with willow primary + maple failover must adapt to source =
         // primary, failover_sources = the rest, and render one non-empty map
         // line (the fix for the `rendered: 0` map-wipe).
         let d = desired(
@@ -3105,7 +3100,7 @@ mod tests {
 
     #[test]
     fn mount_host_must_be_a_system_id() {
-        for host in ["willow", "", "   "] {
+        for host in ["nas-11", "", "   "] {
             let list = format!(r#"{{"host":"{host}"}}"#);
             assert!(
                 serde_json::from_str::<StorageMountListArgs>(&list).is_err(),
@@ -5358,7 +5353,7 @@ mod tests {
         rt().block_on(dispatch::cli::exec_gated::<StorageExportUpdate>(
             args,
             true,
-            Some("willow"),
+            Some("nas-11"),
             &ctx,
         ))
         .expect("forward ok");

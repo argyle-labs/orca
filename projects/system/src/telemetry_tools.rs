@@ -272,7 +272,7 @@ mod tests {
         assert!(props.get("peerId").is_none(), "{props}");
     }
 
-    const THOR: &str = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
+    const NODE_14: &str = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
 
     /// `(peer, tool, forwarded id, forwarded limit)` per forwarded call.
     type Calls =
@@ -345,15 +345,15 @@ mod tests {
     #[tokio::test]
     async fn an_id_naming_another_system_reads_that_systems_telemetry() {
         me();
-        let (ctx, calls) = spy_ctx(Some(THOR));
-        let out = system_telemetry_list(addressed_to(THOR), &ctx)
+        let (ctx, calls) = spy_ctx(Some(NODE_14));
+        let out = system_telemetry_list(addressed_to(NODE_14), &ctx)
             .await
             .expect("routed read");
         assert_eq!(out.0.len(), 1);
-        assert_eq!(out.0[0].system_id, THOR);
+        assert_eq!(out.0[0].system_id, NODE_14);
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 1, "{calls:?}");
-        assert_eq!(calls[0].0, THOR);
+        assert_eq!(calls[0].0, NODE_14);
         assert_eq!(calls[0].1, "system.telemetry.list");
         // The target reports on itself: the id is not forwarded, the filters are.
         assert_eq!(calls[0].2, None);
@@ -363,11 +363,11 @@ mod tests {
     #[tokio::test]
     async fn a_remote_read_forwards_without_a_host_identity() {
         // Deliberately no `me()`: under nextest this process has no identity.
-        let (ctx, calls) = spy_ctx(Some(THOR));
-        let out = system_telemetry_list(addressed_to(THOR), &ctx)
+        let (ctx, calls) = spy_ctx(Some(NODE_14));
+        let out = system_telemetry_list(addressed_to(NODE_14), &ctx)
             .await
             .expect("forwarded without a local identity");
-        assert_eq!(out.0[0].system_id, THOR);
+        assert_eq!(out.0[0].system_id, NODE_14);
         assert_eq!(calls.lock().unwrap().len(), 1);
     }
 
@@ -375,18 +375,18 @@ mod tests {
     async fn an_unreachable_system_is_an_error_not_local_rows() {
         me();
         let (ctx, _) = spy_ctx(None);
-        let err = system_telemetry_list(addressed_to(THOR), &ctx)
+        let err = system_telemetry_list(addressed_to(NODE_14), &ctx)
             .await
             .err()
             .expect("unreachable target must fail");
-        assert!(err.to_string().contains(THOR), "{err}");
+        assert!(err.to_string().contains(NODE_14), "{err}");
     }
 
     #[tokio::test]
     async fn rows_stamped_with_another_system_are_refused() {
         let me = me();
         let (ctx, _) = spy_ctx(Some(me));
-        let err = system_telemetry_list(addressed_to(THOR), &ctx)
+        let err = system_telemetry_list(addressed_to(NODE_14), &ctx)
             .await
             .err()
             .expect("mislabelled rows must be refused");

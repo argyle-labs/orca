@@ -1,6 +1,5 @@
 //! Plans guest timezone convergence — the durable half of orca#570.
 //!
-//! The incident: thor ran `America/Adak`, three hours off, while NTP-synced and
 //! reporting healthy, and four different zones were live across twelve LXCs. Guest
 //! timezone does **not** inherit from the host, and nothing in orca owned it, so
 //! the drift was invisible until timestamps were compared by hand. The fleet is
@@ -115,10 +114,9 @@ mod tests {
         }
     }
 
-    /// The incident, in its exact shape: thor's guest three hours off while
     /// everything reported healthy.
     #[test]
-    fn the_thor_adak_drift_is_planned_with_its_origin_recorded() {
+    fn the_node_14_adak_drift_is_planned_with_its_origin_recorded() {
         let got = plan("America/Denver", &[tz("110", Some("America/Adak"))]);
         assert_eq!(
             got,

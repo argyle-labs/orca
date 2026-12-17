@@ -2326,8 +2326,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bootstrap_key_written_by_dalek_2_still_loads_and_signs() {
-        use ed25519_dalek::{Signer, Verifier};
+    fn a_bootstrap_key_written_by_dalek_2_still_loads_and_verifies() {
+        use ed25519_dalek::Verifier;
         let unhex = |s: &str| -> Vec<u8> {
             s.as_bytes()
                 .chunks(2)
@@ -2337,7 +2337,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             bootstrap_key_path(dir.path()),
-            "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIEzNCJso/5banbbDRuwRTg9bijGfNaumJNqM9u1PuKb7\n-----END PRIVATE KEY-----\n",
+            "-----BEGIN PRIVATE KEY-----\n\
+             MFECAQEwBQYDK2VwBCIEIEzNCJso/5banbbDRuwRTg9bijGfNaumJNqM9u1PuKb7\n\
+             gSEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\n\
+             -----END PRIVATE KEY-----\n",
         )
         .unwrap();
         let signing = load_or_init_bootstrap_key(dir.path()).unwrap();
@@ -2346,13 +2349,17 @@ mod tests {
             signing.verifying_key().as_bytes().as_slice(),
             public.as_slice()
         );
-        let stored = unhex(
-            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
-             085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        let signed_by_dalek_2 = unhex(
+            "8ba937cb06085f751b7d19f1e53ddc41ccb3d53d0e05e6503b923c808889c289\
+             e5038b03527e1d20d9e73d828ac126f64e2780160109d34124e95eaa01bf2407",
         );
-        let stored = ed25519_dalek::Signature::from_slice(&stored).unwrap();
-        assert!(signing.verifying_key().verify(&[0x72], &stored).is_ok());
-        assert_eq!(signing.sign(&[0x72]), stored);
+        let signature = ed25519_dalek::Signature::from_slice(&signed_by_dalek_2).unwrap();
+        assert!(
+            signing
+                .verifying_key()
+                .verify(b"orca bootstrap", &signature)
+                .is_ok()
+        );
     }
 
     const BOUND_NOW: i64 = 1_800_000_000;

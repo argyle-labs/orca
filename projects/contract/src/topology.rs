@@ -191,7 +191,6 @@ impl TopologyClaim {
 }
 
 /// Host-scope prefix: trimmed, lowercased so casing differences between
-/// reporters (`Freyr` vs `freyr`) don't fork the key.
 fn normalize_host_scope(host: &str) -> String {
     host.trim().to_ascii_lowercase()
 }
@@ -414,11 +413,11 @@ mod tests {
         // `provider_instance` has no default: without the alias an older
         // plugin's claim fails to decode and its topology goes empty.
         let c: TopologyClaim = serde_json::from_str(
-            r#"{"kind":"vm","id":"100","name":"n","provider":"proxmox","provider_instance":"pve1","runs_on":"thor","service_role":"media"}"#,
+            r#"{"kind":"vm","id":"100","name":"n","provider":"proxmox","provider_instance":"pve1","runs_on":"node-14","service_role":"media"}"#,
         )
         .unwrap();
         assert_eq!(c.provider_instance, "pve1");
-        assert_eq!(c.runs_on.as_deref(), Some("thor"));
+        assert_eq!(c.runs_on.as_deref(), Some("node-14"));
         assert_eq!(c.service_role.as_deref(), Some("media"));
     }
 
@@ -430,13 +429,13 @@ mod tests {
     fn normalization_identical_for_equivalent_docker_and_dockge_inputs() {
         // Docker path: label value may carry a trailing slash and casing on host.
         let from_docker = TopologyClaim::normalize_service_identity(
-            "Freyr",
+            "node-12",
             Some("/opt/stacks/jellyfin/"),
             Some("jellyfin"),
         );
         // Dockge path: manages `/opt/stacks/jellyfin`, reports lowercase host.
         let from_dockge = TopologyClaim::normalize_service_identity(
-            "freyr",
+            "node-12",
             Some("/opt/stacks/jellyfin"),
             Some("jellyfin"),
         );

@@ -300,8 +300,8 @@ impl schemars::JsonSchema for SystemId {
 mod tests {
     use super::*;
 
-    const MINT: &str = "019f9f7b-1176-7e40-9e30-4987d8d12dcb";
-    const FREYR: &str = "019f9f7b-2222-7e40-9e30-4987d8d12dcb";
+    const DEV_12: &str = "019f9f7b-1176-7e40-9e30-4987d8d12dcb";
+    const NODE_12: &str = "019f9f7b-2222-7e40-9e30-4987d8d12dcb";
 
     fn system(id: &str, labels: &[(&'static str, &str)], last_seen_at: Option<i64>) -> KnownSystem {
         KnownSystem {
@@ -314,14 +314,14 @@ mod tests {
     fn known() -> Vec<KnownSystem> {
         vec![
             system(
-                MINT,
-                &[(HOSTNAME, "mint"), (DISPLAY_NAME, "Mint Studio")],
+                DEV_12,
+                &[(HOSTNAME, "dev-12"), (DISPLAY_NAME, "Dev-12 Studio")],
                 None,
             ),
             system(
-                FREYR,
+                NODE_12,
                 &[
-                    (HOSTNAME, "freyr"),
+                    (HOSTNAME, "node-12"),
                     (ADDRESS, "10.0.0.15"),
                     (ADDRESS, "10.0.0.25"),
                 ],
@@ -330,8 +330,8 @@ mod tests {
             // A second row for the same system (re-keyed / multi-homed) is
             // still one system.
             system(
-                FREYR,
-                &[(HOSTNAME, "freyr"), (ADDRESS, "10.0.0.16")],
+                NODE_12,
+                &[(HOSTNAME, "node-12"), (ADDRESS, "10.0.0.16")],
                 Some(20),
             ),
         ]
@@ -346,33 +346,36 @@ mod tests {
 
     #[test]
     fn uuid_parses() {
-        let id: SystemId = MINT.parse().unwrap();
-        assert_eq!(id.as_str(), MINT);
+        let id: SystemId = DEV_12.parse().unwrap();
+        assert_eq!(id.as_str(), DEV_12);
     }
 
     #[test]
     fn hostname_names_its_id() {
-        let hint = name_match("MINT", &known()).unwrap();
+        let hint = name_match("DEV-12", &known()).unwrap();
         assert_eq!(
-            hint_text("MINT", &hint),
-            format!("`MINT` is a hostname — its id is {MINT}")
+            hint_text("DEV-12", &hint),
+            format!("`DEV-12` is a hostname — its id is {DEV_12}")
         );
     }
 
     #[test]
     fn display_name_is_labelled_a_display_name() {
-        assert_eq!(one("mint studio", &known()), (DISPLAY_NAME, MINT.into()));
+        assert_eq!(
+            one("dev-12 studio", &known()),
+            (DISPLAY_NAME, DEV_12.into())
+        );
     }
 
     #[test]
     fn duplicate_rows_for_one_system_still_hint() {
-        assert_eq!(one("freyr", &known()).1, FREYR);
+        assert_eq!(one("node-12", &known()).1, NODE_12);
     }
 
     #[test]
     fn any_known_address_names_its_id() {
         for addr in ["10.0.0.15", "10.0.0.16", "10.0.0.25"] {
-            assert_eq!(one(addr, &known()), (ADDRESS, FREYR.into()));
+            assert_eq!(one(addr, &known()), (ADDRESS, NODE_12.into()));
         }
     }
 
@@ -380,13 +383,13 @@ mod tests {
     fn shared_hostname_lists_each_candidate_with_last_seen() {
         let other = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
         let mut systems = known();
-        systems.push(system(other, &[(HOSTNAME, "freyr")], Some(1_790_000_000)));
-        let hint = name_match("freyr", &systems).unwrap();
+        systems.push(system(other, &[(HOSTNAME, "node-12")], Some(1_790_000_000)));
+        let hint = name_match("node-12", &systems).unwrap();
         assert_eq!(
-            hint_text("freyr", &hint),
+            hint_text("node-12", &hint),
             format!(
-                "`freyr` names 2 systems — pass one of: \
-                 {FREYR} (last seen 1970-01-01T00:00:20Z), \
+                "`node-12` names 2 systems — pass one of: \
+                 {NODE_12} (last seen 1970-01-01T00:00:20Z), \
                  {other} (last seen 2026-09-21T14:13:20Z)"
             )
         );
@@ -395,7 +398,13 @@ mod tests {
     #[test]
     fn unknown_name_has_no_hint() {
         assert!(name_match("nope", &known()).is_none());
-        assert!(name_match("", &[system(MINT, &[(HOSTNAME, ""), (ADDRESS, "")], None)]).is_none());
+        assert!(
+            name_match(
+                "",
+                &[system(DEV_12, &[(HOSTNAME, ""), (ADDRESS, "")], None)]
+            )
+            .is_none()
+        );
         let err = "nope".parse::<SystemId>().unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -405,9 +414,9 @@ mod tests {
 
     #[test]
     fn the_hint_finds_the_rejected_input_in_a_refusal() {
-        let err = " mint ".parse::<SystemId>().unwrap_err();
+        let err = " harlo ".parse::<SystemId>().unwrap_err();
         let message = format!("invalid args for system.health: id: {err}");
-        assert_eq!(rejected_input(&message), Some(" mint "));
+        assert_eq!(rejected_input(&message), Some(" harlo "));
         assert_eq!(
             rejected_input("invalid args for x: id: expected an id"),
             None
@@ -425,8 +434,8 @@ mod tests {
             let args: Args = serde_json::from_str(json).unwrap();
             assert!(args.id.is_none(), "{json}");
         }
-        let args: Args = serde_json::from_str(&format!(r#"{{"id":"{MINT}"}}"#)).unwrap();
-        assert_eq!(args.id.unwrap().as_str(), MINT);
+        let args: Args = serde_json::from_str(&format!(r#"{{"id":"{DEV_12}"}}"#)).unwrap();
+        assert_eq!(args.id.unwrap().as_str(), DEV_12);
     }
 
     #[test]
@@ -475,8 +484,8 @@ mod tests {
     fn a_failed_parse_never_opens_a_database() {
         let _env = crate::test_env::snapshot();
         let entries = files_left_in_an_empty_home(|| {
-            assert!("mint".parse::<SystemId>().is_err());
-            assert!(serde_json::from_str::<Args>(r#"{"id":"mint"}"#).is_err());
+            assert!("dev-12".parse::<SystemId>().is_err());
+            assert!(serde_json::from_str::<Args>(r#"{"id":"dev-12"}"#).is_err());
         });
         assert!(entries.is_empty(), "parse touched {entries:?}");
     }
@@ -486,7 +495,7 @@ mod tests {
     fn the_hint_opens_no_database_without_a_process_pool() {
         let _env = crate::test_env::snapshot();
         assert!(!db::pool::Db::is_process_initialized());
-        let err = "freyr".parse::<SystemId>().unwrap_err();
+        let err = "node-12".parse::<SystemId>().unwrap_err();
         let message = format!("invalid args for system.health: id: {err}");
         let entries = files_left_in_an_empty_home(|| {
             assert!(hint_for(&message, &known_systems()).is_none());
@@ -496,11 +505,11 @@ mod tests {
 
     #[test]
     fn a_refusal_naming_a_known_hostname_gets_its_id() {
-        let err = "freyr".parse::<SystemId>().unwrap_err();
+        let err = "node-12".parse::<SystemId>().unwrap_err();
         let message = format!("invalid args for system.health: id: {err}");
         assert_eq!(
             hint_for(&message, &known()).as_deref(),
-            Some(format!("`freyr` is a hostname — its id is {FREYR}").as_str())
+            Some(format!("`node-12` is a hostname — its id is {NODE_12}").as_str())
         );
         assert!(hint_for("invalid args for x: id: expected an id", &known()).is_none());
     }

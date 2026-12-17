@@ -580,7 +580,6 @@ mod gateway_reexport_tests {
     fn mount_audit_and_capacity_trend_are_reachable_through_the_gateway() {
         use crate::{capacity_trend, mount_audit};
 
-        // The frigg CT113 shape: uncapped bind mount on the hypervisor root.
         let findings = mount_audit::audit(&[mount_audit::MountSpec {
             id: "113:mp2".into(),
             source: "/srv/jellyfin-transcode".into(),

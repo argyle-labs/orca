@@ -175,18 +175,18 @@ mod tests {
 
     #[test]
     fn this_systems_own_resource_is_answered_here() {
-        assert_eq!(answers_for("thor", "thor"), Answers::Locally);
+        assert_eq!(answers_for("kolvo", "kolvo"), Answers::Locally);
         // Host identity is not case-sensitive, and neither is this decision —
         // a case difference must not send a host dialing itself over the mesh.
-        assert_eq!(answers_for("THOR", "thor"), Answers::Locally);
-        assert_eq!(answers_for(" thor ", "thor"), Answers::Locally);
+        assert_eq!(answers_for("KOLVO", "kolvo"), Answers::Locally);
+        assert_eq!(answers_for(" kolvo ", "kolvo"), Answers::Locally);
     }
 
     #[test]
     fn another_systems_resource_is_answered_by_that_system() {
         assert_eq!(
-            answers_for("mint", "thor"),
-            Answers::Owner("mint".to_owned())
+            answers_for("harlo", "kolvo"),
+            Answers::Owner("harlo".to_owned())
         );
     }
 
@@ -194,7 +194,7 @@ mod tests {
     fn an_unrecorded_owner_answers_here_rather_than_dialing_nowhere() {
         // Dialing "" fails with a transport error that tells an operator
         // nothing; this host speaking for an ownerless row is at least true.
-        assert_eq!(answers_for("", "thor"), Answers::Locally);
-        assert_eq!(answers_for("   ", "thor"), Answers::Locally);
+        assert_eq!(answers_for("", "kolvo"), Answers::Locally);
+        assert_eq!(answers_for("   ", "kolvo"), Answers::Locally);
     }
 }

@@ -39,12 +39,12 @@ Sequence:
 1. **Memory-leak verdict** — run the clean rc.12 RSS window, analyze
    (`scratchpad/sample_rss.sh` + `analyze.py`; 2nd-half slope >8 MB/h
    non-decelerating = leak); heap-profile (Linux) if it climbs.
-2. **Self-heal live-validate** — reboot willow, confirm baldur `/mnt/data`
+2. **Self-heal live-validate** — reboot nas-11, confirm node-11 `/mnt/data`
    auto-heals with zero manual intervention.
 3. **Coverage → 90%** — HARD standing directive; behavioral tests only, **do not
    touch the gate or `.coverage-floor`**; one workflow at a time.
-4. Housekeeping: `peer_secure=False` mesh-PKI trust gaps (baldur/frigg/freyr/
-   maple); delete `.bak-rc8-preswap` binaries; create missing
+4. Housekeeping: `peer_secure=False` mesh-PKI trust gaps (node-11/node-13/node-12/
+   nas-12); delete `.bak-rc8-preswap` binaries; create missing
    `.orca/{logs/sessions,memory}` dirs.
 
 ---
@@ -57,7 +57,7 @@ Sequence:
    reconciler, storage-serving, and network reconciler are *instantiations* of
    its surface / deployable / placement / converge contracts. Design + slices
    1–2 merged (routes model, replication-generic + failover gate). **RESUME at
-   slice 3:** surface substrate on willow+maple (advertise unraid+docker+dockge,
+   slice 3:** surface substrate on nas-11+nas-12 (advertise unraid+docker+dockge,
    adopt existing) → syncthing adopt-or-deploy feeding the failover gate →
    generalize converge to container/stack/LXC/VM (spec now, build last). See
    [`holistic-deploy-converge.md`](holistic-deploy-converge.md).
@@ -188,7 +188,7 @@ Design of record: [`../design/unified-media-acquisition.md`](../design/unified-m
   [`plugin-registry-discovery.md`](plugin-registry-discovery.md).
 - **Deploy-target provisioning (opt-in)** — any host opts in to become a deploy
   target; generic Linux hosts get a provisioned docker/podman runtime via one
-  scoped sudoers bootstrap. First target = hemlock.
+  scoped sudoers bootstrap. First target = dev-11.
 - **Notification transports** — extend the shipped `notify.send` typed dispatcher
   (`projects/notifications`) with pluggable delivery channels beyond ntfy:
   **email (SMTP) now** — reliable, per-user address from the identity directory,

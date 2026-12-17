@@ -926,21 +926,21 @@ mod tests {
     #[test]
     fn resolve_member_prefers_exact_names_and_refuses_ambiguity() {
         let fleet = [
-            member("baldur.lan", &["media.example.com"], false),
-            member("baldur", &[], false),
-            member("freyr", &[], true),
+            member("node-11.lan", &["media.example.com"], false),
+            member("node-11", &[], false),
+            member("node-12", &[], true),
         ];
-        assert_eq!(resolve_member("Baldur.", &fleet).unwrap(), Some(1));
-        assert_eq!(resolve_member("baldur.lan", &fleet).unwrap(), Some(0));
+        assert_eq!(resolve_member("node-11.", &fleet).unwrap(), Some(1));
+        assert_eq!(resolve_member("node-11.lan", &fleet).unwrap(), Some(0));
         assert_eq!(resolve_member("media", &fleet).unwrap(), Some(0));
         assert_eq!(resolve_member("localhost", &fleet).unwrap(), Some(2));
-        assert_eq!(resolve_member("freyr.lan", &fleet).unwrap(), Some(2));
-        assert_eq!(resolve_member("loki", &fleet).unwrap(), None);
+        assert_eq!(resolve_member("node-12.lan", &fleet).unwrap(), Some(2));
+        assert_eq!(resolve_member("node-16", &fleet).unwrap(), None);
         let twins = [
-            member("baldur.a.lan", &[], false),
-            member("baldur.b.lan", &[], false),
+            member("node-11.a.lan", &[], false),
+            member("node-11.b.lan", &[], false),
         ];
-        assert!(resolve_member("baldur", &twins).is_err());
+        assert!(resolve_member("node-11", &twins).is_err());
         assert_eq!(
             resolve_member("10.0.0.15", &[member("10.0.0.16", &[], false)]).unwrap(),
             None
