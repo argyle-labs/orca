@@ -10,6 +10,8 @@ use crate::types::{
     GetSchemaOutput, SchemaColumn, SchemaDomain, SchemaForeignKey, SchemaTab, SchemaTableInfo,
 };
 
+type RawColumn = (String, String, String, String, String, String);
+
 #[derive(Debug)]
 pub enum SchemaBuildError {
     NoDatabases,
@@ -85,10 +87,7 @@ struct TomlOrcaConfig {
 }
 
 fn load_db_configs() -> Vec<DbConfig> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let toml_path =
-        std::env::var("ORCA_CONFIG").unwrap_or_else(|_| format!("{home}/.orca/orca.toml"));
-    load_db_configs_from(std::path::Path::new(&toml_path))
+    load_db_configs_from(&utils::home::orca_config_path())
 }
 
 fn load_db_configs_from(toml_path: &std::path::Path) -> Vec<DbConfig> {
@@ -240,7 +239,7 @@ async fn query_database_mysql_native(cfg: &DbConfig) -> anyhow::Result<SchemaTab
         ))
         .await?;
 
-    let raw_cols: Vec<(String, String, String, String, String, String)> = conn
+    let raw_cols: Vec<RawColumn> = conn
         .query(format!(
             "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, EXTRA \
              FROM information_schema.COLUMNS \
@@ -314,7 +313,7 @@ async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Resul
         .map(|mut r| (r.remove(0), r.into_iter().next().filter(|s| !s.is_empty())))
         .collect();
 
-    let raw_cols: Vec<(String, String, String, String, String, String)> = tsv_rows(&cols_tsv, 6)
+    let raw_cols: Vec<RawColumn> = tsv_rows(&cols_tsv, 6)
         .into_iter()
         .map(|mut r| {
             let mut g = || r.remove(0);
@@ -376,7 +375,7 @@ async fn query_database_postgres(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
         .map(|r| (r.get::<_, String>(0), None))
         .collect();
 
-    let raw_cols: Vec<(String, String, String, String, String, String)> = cols_rows
+    let raw_cols: Vec<RawColumn> = cols_rows
         .iter()
         .map(|r| {
             (
@@ -405,6 +404,30 @@ async fn query_database_postgres(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
     Ok(build_schema_value(cfg, raw_tables, raw_cols, raw_fks))
 }
 
+fn sqlite_table_columns(
+    conn: &rusqlite::Connection,
+    table: &str,
+) -> rusqlite::Result<Vec<RawColumn>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info(\"{table}\")"))?;
+    stmt.query_map([], |r| {
+        let nullable = if r.get::<_, i32>(3)? != 0 {
+            "NO"
+        } else {
+            "YES"
+        };
+        let key = if r.get::<_, i32>(5)? != 0 { "PRI" } else { "" };
+        Ok((
+            table.to_owned(),
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            nullable.to_owned(),
+            key.to_owned(),
+            String::new(),
+        ))
+    })?
+    .collect()
+}
+
 async fn query_database_sqlite(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
     let path = cfg.database.clone();
     let cfg_clone = cfg.clone();
@@ -426,25 +449,11 @@ async fn query_database_sqlite(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
         let raw_tables: Vec<(String, Option<String>)> =
             table_names.iter().map(|n| (n.clone(), None)).collect();
 
-        let mut raw_cols: Vec<(String, String, String, String, String, String)> = Vec::new();
+        let mut raw_cols: Vec<RawColumn> = Vec::new();
         let mut raw_fks: Vec<(String, String, String, String)> = Vec::new();
 
         for table in &table_names {
-            let cols: Vec<(String, String, String, String, String, String)> = {
-                let mut stmt = conn.prepare(&format!("PRAGMA table_info(\"{table}\")"))?;
-                stmt.query_map([], |r| {
-                    Ok((
-                        table.clone(),
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        if r.get::<_, i32>(3)? != 0 { "NO".to_owned() } else { "YES".to_owned() },
-                        if r.get::<_, i32>(5)? != 0 { "PRI".to_owned() } else { String::new() },
-                        String::new(),
-                    ))
-                })?
-                .collect::<rusqlite::Result<_>>()?
-            };
-            raw_cols.extend(cols);
+            raw_cols.extend(sqlite_table_columns(&conn, table)?);
 
             let fks: Vec<(String, String, String, String)> = {
                 let mut stmt = conn.prepare(&format!("PRAGMA foreign_key_list(\"{table}\")"))?;
@@ -480,7 +489,7 @@ fn tsv_rows(raw: &str, ncols: usize) -> Vec<Vec<String>> {
 fn build_schema_value(
     cfg: &DbConfig,
     raw_tables: Vec<(String, Option<String>)>,
-    raw_cols: Vec<(String, String, String, String, String, String)>,
+    raw_cols: Vec<RawColumn>,
     raw_fks: Vec<(String, String, String, String)>,
 ) -> SchemaTab {
     let tables: Vec<SchemaTableInfo> = raw_tables
@@ -782,7 +791,7 @@ mod tests {
             .into_iter()
             .map(|mut r| (r.remove(0), r.into_iter().next().filter(|s| !s.is_empty())))
             .collect();
-        let raw_cols: Vec<(String, String, String, String, String, String)> = tsv_rows(cols_tsv, 6)
+        let raw_cols: Vec<RawColumn> = tsv_rows(cols_tsv, 6)
             .into_iter()
             .map(|mut r| {
                 let mut g = || r.remove(0);
