@@ -2472,6 +2472,15 @@ mod tests {
         contract::unit::deregister_provider("check-tool-role-unit");
     }
 
+    fn admin_with_live_session(conn: &db::Conn) -> (String, String) {
+        let uid = insert_user(conn, "admin");
+        let expires = utils::time::now()
+            .plus(std::time::Duration::from_hours(1))
+            .to_rfc3339();
+        let sid = insert_session(conn, &uid, &expires);
+        (uid, sid)
+    }
+
     async fn status_with(name: &str, value: String) -> StatusCode {
         let req = AxumReq::builder()
             .uri("/api/agents")
@@ -2504,11 +2513,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_guard = override_default_db(&dir);
         let conn = db::open_unencrypted(&db_guard).unwrap();
-        let uid = insert_user(&conn, "admin");
-        let expires = utils::time::now()
-            .plus(std::time::Duration::from_hours(1))
-            .to_rfc3339();
-        let sid = insert_session(&conn, &uid, &expires);
+        let (_, sid) = admin_with_live_session(&conn);
         let cookie = || format!("{SESSION_COOKIE}={sid}");
 
         assert_eq!(status_with("cookie", cookie()).await, StatusCode::OK);
@@ -2590,11 +2595,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_guard = override_default_db(&dir);
         let conn = db::open_unencrypted(&db_guard).unwrap();
-        let uid = insert_user(&conn, "admin");
-        let expires = utils::time::now()
-            .plus(std::time::Duration::from_hours(1))
-            .to_rfc3339();
-        let sid = insert_session(&conn, &uid, &expires);
+        let (uid, sid) = admin_with_live_session(&conn);
         let cookie = || format!("{SESSION_COOKIE}={sid}");
         assert_eq!(status_with("cookie", cookie()).await, StatusCode::OK);
 
