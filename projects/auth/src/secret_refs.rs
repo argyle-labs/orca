@@ -1152,7 +1152,11 @@ mod tests {
         let ctx = std::sync::Arc::new(contract::ToolCtx::new(cfg).with_peer("node-a"));
         let err = tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(inject_cli_run(&m, ctx))
+            .block_on(inject_cli_run(
+                &m,
+                ctx,
+                &plugin_toolkit::tool_registry::INVENTORY_DISPATCHER,
+            ))
             .unwrap_err()
             .to_string();
         assert!(err.contains("drop --peer"), "{err}");
