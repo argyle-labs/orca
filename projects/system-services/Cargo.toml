@@ -10,6 +10,7 @@ name = "system_services"
 path = "src/lib.rs"
 
 [dependencies]
+mesh = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }

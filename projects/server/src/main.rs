@@ -518,7 +518,7 @@ async fn run() -> Result<()> {
         }
         Some(Command::Mesh { action }) => match action {
             MeshAction::Init => {
-                let pki = system::mesh::pki_dir();
+                let pki = mesh::pki_dir();
                 // CN = stable machine_id (display hostname is held separately).
                 let host = system::host_identity::machine_id().to_string();
                 utils::pki::init_mesh_ca(&pki, &host)?;
@@ -545,19 +545,19 @@ async fn run() -> Result<()> {
                 );
                 Ok(())
             }
-            MeshAction::Discover => system::mesh::cli::cmd_mesh_discover(),
-            MeshAction::Pending => system::mesh::cli::cmd_mesh_pending(),
-            MeshAction::Accept { code } => system::mesh::cli::cmd_mesh_accept(&code).await,
+            MeshAction::Discover => mesh::cli::cmd_mesh_discover(),
+            MeshAction::Pending => mesh::cli::cmd_mesh_pending(),
+            MeshAction::Accept { code } => mesh::cli::cmd_mesh_accept(&code).await,
             MeshAction::Connect { addr, token } => {
-                let token = system::mesh::cli::resolve_join_token(token.as_deref())?;
-                system::mesh::cli::cmd_mesh_connect(&addr, &token).await
+                let token = mesh::cli::resolve_join_token(token.as_deref())?;
+                mesh::cli::cmd_mesh_connect(&addr, &token).await
             }
             MeshAction::Join { addr, token } => {
-                let token = system::mesh::cli::resolve_join_token(token.as_deref())?;
-                system::mesh::cli::cmd_mesh_join(&addr, &token).await
+                let token = mesh::cli::resolve_join_token(token.as_deref())?;
+                mesh::cli::cmd_mesh_join(&addr, &token).await
             }
             MeshAction::Token => {
-                let out = system::mesh::exec::issue_join_token()?;
+                let out = mesh::exec::issue_join_token()?;
                 println!("{}", out.token);
                 eprintln!(
                     "  single-use; expires at {} — on the joiner run `orca mesh join <this-host> --token -` and paste it",
@@ -565,17 +565,17 @@ async fn run() -> Result<()> {
                 );
                 Ok(())
             }
-            MeshAction::Offer { addr } => system::mesh::cli::cmd_mesh_offer(&addr).await,
-            MeshAction::Pair { addr } => system::mesh::cli::cmd_mesh_pair(&addr).await,
-            MeshAction::List => system::mesh::cli::cmd_mesh_list(),
-            MeshAction::CertStatus => system::mesh::cli::cmd_mesh_cert_status(),
+            MeshAction::Offer { addr } => mesh::cli::cmd_mesh_offer(&addr).await,
+            MeshAction::Pair { addr } => mesh::cli::cmd_mesh_pair(&addr).await,
+            MeshAction::List => mesh::cli::cmd_mesh_list(),
+            MeshAction::CertStatus => mesh::cli::cmd_mesh_cert_status(),
             MeshAction::CaRotate { overlap_days } => {
-                system::mesh::cli::cmd_mesh_ca_rotate(overlap_days).await
+                mesh::cli::cmd_mesh_ca_rotate(overlap_days).await
             }
             MeshAction::Leave {
                 wipe_secrets,
                 wipe_all,
-            } => system::mesh::cli::cmd_mesh_leave(wipe_secrets, wipe_all).await,
+            } => mesh::cli::cmd_mesh_leave(wipe_secrets, wipe_all).await,
         },
         Some(Command::Openapi { action }) => match action {
             OpenapiAction::Emit { plugin_manifests } => {

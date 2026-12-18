@@ -698,7 +698,7 @@ mod tests {
     fn sample_app() -> App {
         app_with(&[
             r#"{"timestamp":"2026-10-02T03:08:35.4Z","level":"WARN","target":"orca::serve::middleware","message":"cookie session stale"}"#,
-            r#"{"timestamp":"2026-10-02T03:08:36.1Z","level":"ERROR","target":"system::mesh::mesh_listener","message":"tls handshake eof"}"#,
+            r#"{"timestamp":"2026-10-02T03:08:36.1Z","level":"ERROR","target":"mesh::mesh_listener","message":"tls handshake eof"}"#,
             "thread 'main' panicked at wherever",
         ])
     }

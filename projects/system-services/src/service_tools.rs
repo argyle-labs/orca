@@ -235,7 +235,7 @@ struct MemberNames {
 /// The autodetected interface addresses the mesh cache holds for the member
 /// `host` names, or `None` when no member answers to it.
 fn host_addresses(host: &str) -> anyhow::Result<Option<Routes>> {
-    let members = system::mesh::fleet_targets::fleet_targets()?;
+    let members = mesh::fleet_targets::fleet_targets()?;
     db::pool::with_pooled_or_open(|conn| {
         let mut names = Vec::with_capacity(members.len());
         let mut routes = Vec::with_capacity(members.len());

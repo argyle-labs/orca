@@ -29,6 +29,7 @@ use namespace as _;
 // plugin-loader, like jellyfin/plex/nfs; no static force-link needed.
 use backup as _;
 use config_source as _;
+use mesh as _;
 use orca_inventory as _;
 use plugins as _;
 use spec as _;

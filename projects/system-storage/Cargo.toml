@@ -44,6 +44,7 @@ libc = { workspace = true }
 rustix = { workspace = true }
 
 [dev-dependencies]
+mesh = { workspace = true }
 system = { workspace = true, features = ["test-util"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }

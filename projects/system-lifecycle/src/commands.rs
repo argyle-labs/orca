@@ -1836,7 +1836,7 @@ mod tests {
     #[test]
     fn the_mesh_update_probe_decodes_as_a_self_only_update() {
         let decoded: SystemUpdateArgs =
-            serde_json::from_str(system::mesh::peer_info::SELF_UPDATE_PROBE_ARGS).unwrap();
+            serde_json::from_str(mesh::peer_info::SELF_UPDATE_PROBE_ARGS).unwrap();
         assert!(decoded.self_only);
     }
 

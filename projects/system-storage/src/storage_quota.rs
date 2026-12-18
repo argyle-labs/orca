@@ -5217,11 +5217,8 @@ mod mesh_relay_tests {
         let _home = system::test_env::pin_home(home.path());
         system::host_identity::init(home.path()).ok();
         dispatch::init().expect("core-verb key claimable in this test process");
-        system::mesh::dispatcher::install(Arc::new(system::test_caller::ctx_as(
-            home.path(),
-            "admin",
-        )));
-        let out = system::mesh::dispatcher::dispatch(
+        mesh::dispatcher::install(Arc::new(system::test_caller::ctx_as(home.path(), "admin")));
+        let out = mesh::dispatcher::dispatch(
             "storage.quota.list",
             serde_json::json!({}),
             None,

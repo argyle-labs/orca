@@ -23,10 +23,10 @@
 
 use anyhow::Result;
 use derive_tool::orca_tool;
+use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use system::mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 
 // ── Output shapes ───────────────────────────────────────────────────────────
 

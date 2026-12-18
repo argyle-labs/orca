@@ -306,7 +306,7 @@ async fn schedule_run(
     let parsed: native_support::ScheduleRow = serde_json::from_str(&row.json)
         .map_err(|e| anyhow::anyhow!("malformed schedule row: {e}"))?;
     anyhow::ensure!(
-        system::mesh::custody_cleared(ctx) || !dispatch::tool_roles::is_custody(&parsed.job),
+        mesh::custody_cleared(ctx) || !dispatch::tool_roles::is_custody(&parsed.job),
         "schedule job '{}' is a custody tool; a mesh caller must present a CA proof",
         parsed.job
     );
@@ -367,7 +367,7 @@ mod tests {
             let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
                 contract::config::Config::load().unwrap(),
             ));
-            ctx.register_service(system::mesh::RelayingPeer("peer-a".into()));
+            ctx.register_service(mesh::RelayingPeer("peer-a".into()));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

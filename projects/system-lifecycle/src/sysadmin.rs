@@ -183,7 +183,7 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
         );
     }
 
-    match validate_service_user(user).and_then(|()| system::power::grants::install(user)) {
+    match validate_service_user(user).and_then(|()| mesh::power::grants::install(user)) {
         Ok(grants) => {
             for g in grants.granted {
                 println!("{} power: {g}", "✓".green());
@@ -254,7 +254,7 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
 fn sudoers_inputs() -> Result<(String, bool, bool, bool)> {
     let is_proxmox = std::path::Path::new("/etc/pve").is_dir();
     let cron = std::path::Path::new(crate::cron::CRON_USERS_ALLOWLIST).exists();
-    let workstation = system::power::grants::this_is_a_workstation();
+    let workstation = mesh::power::grants::this_is_a_workstation();
     Ok((
         utils::path::PRIVILEGED_BIN.to_string(),
         is_proxmox,
@@ -671,7 +671,7 @@ fn sudoers_contents(
         contents.push_str(&format!(
             "# Workstation: write the wake-on-LAN .link file. MACs arrive on stdin.\n\
              {user} ALL=(root) NOPASSWD: {} persist\n",
-            system::power::grants::WOL_HELPER_PATH
+            mesh::power::grants::WOL_HELPER_PATH
         ));
     }
     if is_proxmox {
@@ -1047,7 +1047,7 @@ mod sudoers_tests {
         let bin = utils::path::PRIVILEGED_BIN;
         let line = format!(
             "orca ALL=(root) NOPASSWD: {} persist\n",
-            system::power::grants::WOL_HELPER_PATH
+            mesh::power::grants::WOL_HELPER_PATH
         );
         assert!(sudoers_contents("orca", bin, false, false, true).contains(&line));
         assert!(!sudoers_contents("orca", bin, false, false, false).contains("orca-wol"));

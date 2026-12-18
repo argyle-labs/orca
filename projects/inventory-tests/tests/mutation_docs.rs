@@ -23,6 +23,7 @@ use namespace as _;
 use notifications as _;
 // The server crate's lib target is named `orca`.
 use backup as _;
+use mesh as _;
 use orca as _;
 use orca_inventory as _;
 use plugin_toolkit as _;

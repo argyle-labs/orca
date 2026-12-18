@@ -646,7 +646,7 @@ pub struct BackupRunArgs {
 )]
 async fn backup_run(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRunOutput> {
     let mut args = args;
-    if ctx.service::<system::mesh::RelayingPeer>().is_ok() {
+    if ctx.service::<mesh::RelayingPeer>().is_ok() {
         args.local_only = true;
     }
     let ran = if args.local_only {
@@ -1379,7 +1379,7 @@ async fn run_backups(
     retention: &Retention,
     ctx: &ToolCtx,
 ) -> BackupRunOutput {
-    let _awake = system::power::keep_awake::keep_awake("backup");
+    let _awake = mesh::power::keep_awake::keep_awake("backup");
     let mut out = BackupRunOutput::default();
     for p in providers {
         let instances: Vec<String> = match instance_filter {
@@ -3282,7 +3282,7 @@ mod tests {
         rec.0.lock().unwrap().clear();
         let mut relayed = ctx();
         relayed.register_service::<Arc<dyn contract::RemoteExec>>(rec.clone());
-        relayed.register_service(system::mesh::RelayingPeer("caller-host".into()));
+        relayed.register_service(mesh::RelayingPeer("caller-host".into()));
         backup_run(
             BackupRunArgs {
                 local_only: false,

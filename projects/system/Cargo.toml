@@ -27,24 +27,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 utils = { workspace = true, default-features = true }
-wol = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
 identities = { workspace = true }
 secrets = { workspace = true }
-notifications = { workspace = true, default-features = true }
-auth = { workspace = true }
-dev = { workspace = true }
-# Mesh transport (folded in from the former mesh crate): mTLS over
-# SNI=mesh.orca.local, mDNS discovery, and the concurrent fleet fan-out.
-futures = { workspace = true }
-rustls = { workspace = true }
-tokio-rustls = { workspace = true }
-tokio-util = { workspace = true, features = ["rt"] }
-mdns-sd = { workspace = true }
-rand = { workspace = true }
-rustls-pemfile = { workspace = true }
 rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
@@ -54,7 +41,6 @@ tracing = { workspace = true }
 clap = { workspace = true }
 sysinfo = { workspace = true }
 if-addrs = { workspace = true }
-sha2 = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 # macOS self-restart detaches the launchctl-kickstart helper into its own
@@ -67,8 +53,6 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 libc = { workspace = true }
 
 # logind (inhibitors, idle state and config) over the system bus.
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus = { workspace = true }
 
 [dev-dependencies]
 utils = { workspace = true, features = ["test-scope"] }
@@ -76,8 +60,6 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 serial_test = { workspace = true }
 wiremock = { workspace = true }
-rcgen = { workspace = true }
-ed25519-dalek = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
 # A hook test drives libc fork/dup2/waitpid directly.
 libc = { workspace = true }

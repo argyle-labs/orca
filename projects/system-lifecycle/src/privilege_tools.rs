@@ -442,7 +442,7 @@ async fn identity_privilege_audit(
 ) -> anyhow::Result<PrivilegeAudit> {
     let root = args
         .root
-        .filter(|_| ctx.service::<system::mesh::RelayingPeer>().is_err());
+        .filter(|_| ctx.service::<mesh::RelayingPeer>().is_err());
     let live = root.is_none();
     let root = PathBuf::from(root.unwrap_or_else(|| "/".to_owned()));
     let mut audit = audit_root(&root, system::host_identity::hostname().to_owned());

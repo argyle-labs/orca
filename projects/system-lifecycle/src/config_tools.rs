@@ -222,7 +222,7 @@ async fn config_get(
 fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
     let writer = match noun {
         system_storage::storage_quota::CONFIG_NOUN => "storage.quota.config.upsert",
-        system::power::policy::CONFIG_NOUN => "system.power.config.upsert",
+        mesh::power::policy::CONFIG_NOUN => "system.power.config.upsert",
         _ => return Ok(()),
     };
     if system::update::is_dev() {
@@ -277,7 +277,7 @@ async fn config_set(
             &args.name,
             &args.json,
             caller,
-            system::mesh::custody_cleared(ctx),
+            mesh::custody_cleared(ctx),
         )?;
     }
     let row = db::config_store::get(&conn, &args.noun, &args.name)?
@@ -495,7 +495,7 @@ mod tests {
             };
             let mut forged = test_ctx(dir.path());
             forged.set_verified_caller(Some(caller("admin")));
-            forged.register_service(system::mesh::RelayingPeer("peer-a".into()));
+            forged.register_service(mesh::RelayingPeer("peer-a".into()));
             let row = save("forged", &forged);
             assert!(
                 crate::scheduler::ownerless_reason(&row)
@@ -542,7 +542,7 @@ mod tests {
 
             let mut forged = test_ctx(dir.path());
             forged.set_verified_caller(Some(caller("admin")));
-            forged.register_service(system::mesh::RelayingPeer("peer-a".into()));
+            forged.register_service(mesh::RelayingPeer("peer-a".into()));
             let edited = save(r#"{"job":"system.update","cron":"@hourly"}"#, &forged);
             assert!(
                 crate::scheduler::ownerless_reason(&edited)

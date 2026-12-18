@@ -15,6 +15,7 @@ use auth as _;
 use backup as _;
 use containers as _;
 use files as _;
+use mesh as _;
 use model as _;
 use notifications as _;
 use orca_inventory as _;

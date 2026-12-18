@@ -29,6 +29,7 @@ use namespace as _;
 use notifications as _;
 // The server crate's lib target is named `orca`.
 use backup as _;
+use mesh as _;
 use orca as _;
 use orca_inventory as _;
 use plugin_toolkit as _;
@@ -385,7 +386,7 @@ fn renamed_since_rc11(
 #[test]
 fn wire_compat_renamed_args_match_the_rc11_schema() {
     let expected = renamed_since_rc11("args", |e| (e.args_schema)());
-    let actual: BTreeMap<String, BTreeSet<String>> = system::mesh::wire_compat::RENAMED_ARGS
+    let actual: BTreeMap<String, BTreeSet<String>> = mesh::wire_compat::RENAMED_ARGS
         .iter()
         .map(|(tool, keys)| {
             (

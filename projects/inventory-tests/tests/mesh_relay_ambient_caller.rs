@@ -53,7 +53,7 @@ fn host_ctx(relayed: bool) -> anyhow::Result<contract::ToolCtx> {
     ctx.register_service::<Arc<dyn RemoteExec>>(Arc::new(OwnerLogs));
     ctx.set_caller(Some(identity("host_admin", "admin")));
     if relayed {
-        ctx.register_service(system::mesh::RelayingPeer(RELAY.into()));
+        ctx.register_service(mesh::RelayingPeer(RELAY.into()));
     }
     Ok(ctx)
 }

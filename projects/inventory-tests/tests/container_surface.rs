@@ -10,6 +10,7 @@ use agents as _;
 use auth as _;
 use backup as _;
 use containers as _;
+use mesh as _;
 use notifications as _;
 use plugins as _;
 use system as _;

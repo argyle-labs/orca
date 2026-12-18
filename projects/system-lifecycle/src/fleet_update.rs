@@ -31,9 +31,9 @@ use derive_tool::orca_tool;
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 // Fleet result types live in `system` so the hook signature is expressible
 // there without `system` depending on `mesh`.
+use mesh::fleet_targets::{LOCAL_PEER, Target, fleet_targets};
+use mesh::subscribe::{self, FleetUpdateEvent};
 pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
-use system::mesh::fleet_targets::{LOCAL_PEER, Target, fleet_targets};
-use system::mesh::subscribe::{self, FleetUpdateEvent};
 use system_plugins::plugin_manager::{
     PluginListArgs, PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput,
 };
@@ -675,7 +675,7 @@ pub async fn fleet_update(
     // emitting one blamed-peer row per host for a purely local fault (#618).
     if targets.iter().any(|t| !t.is_local)
         && let Some(refusal) =
-            controller_dial_readiness(&system::mesh::pki_dir(), utils::build_info::version())
+            controller_dial_readiness(&mesh::pki_dir(), utils::build_info::version())
     {
         out.errors.push(refusal);
         persist(&out, record.as_deref());

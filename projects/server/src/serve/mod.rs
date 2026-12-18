@@ -993,17 +993,17 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // retention-capped (host_status_sweep). Peer telemetry is NOT synced or
     // polled — consumers fetch it on demand via `system::mesh::peer_info` (see the
     // removed sync puller / fleet replicator / detail+update probes).
-    system::mesh::host_status_writer::spawn_local_writer();
-    system::mesh::host_status_sweep::spawn();
-    match system::mesh::power_state::restore() {
+    mesh::host_status_writer::spawn_local_writer();
+    mesh::host_status_sweep::spawn();
+    match mesh::power_state::restore() {
         Ok(n) if n > 0 => tracing::info!("[mesh] {n} system(s) still asleep; not contacting them"),
         Ok(_) => {}
         Err(e) => tracing::warn!("[mesh] restore asleep systems: {e:#}"),
     }
-    system::mesh::power_state::spawn_expiry();
+    mesh::power_state::spawn_expiry();
     system_lifecycle::maintenance::spawn_periodic();
     system_storage::storage_quota::spawn_periodic();
-    system::power::idle::spawn();
+    mesh::power::idle::spawn();
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
     spawn_mesh_runtime(pki_dir).await;
     spawn_scheduler_runtime();
@@ -1050,11 +1050,11 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
     // MIGRATING it in place from the existing CA when it has drifted (e.g. an
     // older CN convention) rather than wiping pairing. Membership + peer trust
     // are preserved on any CA-holding host; see `reconcile_mesh_leaf_identity`.
-    if let Err(e) = system::mesh::reset_if_stale_mesh_identity(pki_dir) {
+    if let Err(e) = mesh::reset_if_stale_mesh_identity(pki_dir) {
         tracing::warn!("[mesh] mesh leaf reconcile failed: {e:#}");
     }
 
-    match system::mesh::mdns::build_advertisement(pki_dir.to_path_buf(), db::ports::mesh_port()) {
+    match mesh::mdns::build_advertisement(pki_dir.to_path_buf(), db::ports::mesh_port()) {
         Ok(ad) => {
             // Self-heal stale-self identity rows: a mesh_discovery row whose
             // hostname matches ours but whose pubkey_fp differs is a previous
@@ -1084,12 +1084,11 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
             if dev::mode::is_dev_overlay_instance() {
                 info!("[mesh] dev overlay instance: mDNS disabled (no discovery)");
             } else {
-                match system::mesh::mdns::Mdns::start(ad) {
+                match mesh::mdns::Mdns::start(ad) {
                     Ok(handle) => {
                         info!("[mesh] mDNS responder + discoverer up");
-                        static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<
-                            system::mesh::mdns::Mdns,
-                        > = std::sync::OnceLock::new();
+                        static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> =
+                            std::sync::OnceLock::new();
                         if MDNS_HANDLE_KEPT_ALIVE.set(handle).is_err() {
                             tracing::warn!("[mesh] mDNS handle already parked");
                         }
@@ -1101,12 +1100,12 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
         Err(e) => tracing::warn!("[mesh] cannot build mDNS advertisement: {e:#}"),
     }
 
-    drop(system::mesh::scheduler::spawn());
+    drop(mesh::scheduler::spawn());
     info!("[mesh] scheduler armed");
 
     // Background liveness refresher: keeps the mesh roster's reachability/version
     // warm off the read path so `system.list` never dials inline (the 3+s regression).
-    drop(system::mesh::exec::spawn_liveness_refresher());
+    drop(mesh::exec::spawn_liveness_refresher());
     info!("[mesh] liveness refresher armed");
 
     // Mesh TCP+mTLS accept loop on `db::ports::mesh_port()` (default 12002).
@@ -1119,7 +1118,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
     // `MESH_SERVER_SAN` until the mesh server cert lands on disk — so
     // paired-peer handshakes are correctly refused on unpaired hosts
     // without blocking the bootstrap path.
-    match system::mesh::mesh_listener::spawn(pki_dir).await {
+    match mesh::mesh_listener::spawn(pki_dir).await {
         Ok(handle) => {
             info!("[mesh] mesh listener up on :{}", db::ports::mesh_port());
             drop(handle);
@@ -1127,19 +1126,19 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
         Err(e) => tracing::warn!("[mesh] mesh listener spawn failed: {e:#}"),
     }
 
-    drop(system::mesh::cert_rotation::spawn());
+    drop(mesh::cert_rotation::spawn());
     info!("[mesh] cert-rotation scheduler armed (daily)");
 
-    drop(system::mesh::roster_sync::spawn());
+    drop(mesh::roster_sync::spawn());
     info!("[mesh] roster-sync armed (60s) — auto-fills mesh_peers from any paired peer");
 
     // One-shot: retire any identity this host has shed (migration/wipe) so no
     // dead id lingers as an orphan in peers' rosters. Fire-and-forget; retries
     // next boot on failure.
-    tokio::spawn(system::mesh::exec::retire_superseded_identities());
-    tokio::spawn(system::mesh::exec::purge_insecure_ca_keys());
+    tokio::spawn(mesh::exec::retire_superseded_identities());
+    tokio::spawn(mesh::exec::purge_insecure_ca_keys());
 
-    if let Err(e) = db::replicate_engine::register(system::mesh::transport::MeshTransport::new()) {
+    if let Err(e) = db::replicate_engine::register(mesh::transport::MeshTransport::new()) {
         tracing::warn!("[replicate] transport register failed: {e:#}");
     }
     drop(db::replicate_engine::spawn());
@@ -1155,7 +1154,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
             if let Err(e) = db::replicate_engine::sync_now(Some(&peer)).await {
                 tracing::warn!("[reachability] catch-up replicate sync for {peer} failed: {e:#}");
             }
-            if let Err(e) = system::mesh::roster_sync::resync().await {
+            if let Err(e) = mesh::roster_sync::resync().await {
                 tracing::warn!("[reachability] catch-up roster resync failed: {e:#}");
             }
         });
@@ -1781,7 +1780,7 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
     use futures_util::SinkExt;
     use tokio::sync::broadcast::error::RecvError;
 
-    let mut rx = system::mesh::subscribe::subscribe_fleet_update();
+    let mut rx = mesh::subscribe::subscribe_fleet_update();
     loop {
         let event = tokio::select! {
             ev = rx.recv() => ev,
@@ -1894,7 +1893,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
             // dispatch in-process instead of looping back over HTTPS with
             // the admin token (M4 in the v1 hardening punch list). Dispatch
             // walks the inventory directly — no registry to ship.
-            system::mesh::dispatcher::install(ctx.clone());
+            mesh::dispatcher::install(ctx.clone());
             api.nest("/api/v1", dispatch::axum_router(ctx))
         }
         Err(e) => {
@@ -1987,7 +1986,7 @@ impl model::backend::member::MemberOpener for MemberModelServers {
         endpoint: &'a model::backend::member::MemberEndpoint,
     ) -> model::backend::BoxFuture<'a, Result<model::backend::member::MemberLease>> {
         Box::pin(async move {
-            let work = system::power::wake_on_demand::open_model_server(
+            let work = mesh::power::wake_on_demand::open_model_server(
                 &endpoint.system_id,
                 endpoint.port,
                 &endpoint.path,

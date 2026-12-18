@@ -222,18 +222,14 @@ pub enum SystemDetailOutput {
 }
 
 static REMOTE_DETAIL: std::sync::LazyLock<contract::swr::Swr<SystemDetailOutput>> =
-    std::sync::LazyLock::new(|| {
-        contract::swr::Swr::per_system(system::mesh::peer_info::HOST_STATUS_TTL)
-    });
+    std::sync::LazyLock::new(|| contract::swr::Swr::per_system(mesh::peer_info::HOST_STATUS_TTL));
 
 static REMOTE_HEALTH: std::sync::LazyLock<contract::swr::Swr<SystemHealthResult>> =
-    std::sync::LazyLock::new(|| {
-        contract::swr::Swr::per_system(system::mesh::peer_info::HOST_STATUS_TTL)
-    });
+    std::sync::LazyLock::new(|| contract::swr::Swr::per_system(mesh::peer_info::HOST_STATUS_TTL));
 
 static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>> =
     std::sync::LazyLock::new(|| {
-        contract::swr::Swr::new(system::mesh::peer_info::HOST_STATUS_TTL).kept_while_idle()
+        contract::swr::Swr::new(mesh::peer_info::HOST_STATUS_TTL).kept_while_idle()
     });
 
 #[orca_tool(
@@ -371,7 +367,7 @@ async fn system_health(
             // A roster read that fails must not erase the one system we can
             // always answer for — this one. Report it, and say why the rest are
             // missing, rather than failing the whole call.
-            let (targets, roster_error) = match system::mesh::fleet_targets::fleet_targets() {
+            let (targets, roster_error) = match mesh::fleet_targets::fleet_targets() {
                 Ok(t) => (t, None),
                 Err(e) => (Vec::new(), Some(format!("enumerate mesh systems: {e:#}"))),
             };
@@ -453,7 +449,7 @@ fn current_peer_addresses(peer_id: &str) -> Vec<String> {
         .find(|p| p.peer_id == peer_id)
         .map(|p| p.peer_addr.clone())
         .unwrap_or_default();
-    system::mesh::dialer::dial_targets_for_peer(&conn, peer_id, &legacy).unwrap_or_default()
+    mesh::dialer::dial_targets_for_peer(&conn, peer_id, &legacy).unwrap_or_default()
 }
 
 /// A cached-skip row for `id`, if the route-health cache already knows this
@@ -462,7 +458,7 @@ fn current_peer_addresses(peer_id: &str) -> Vec<String> {
 fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
     let peer_id = id.to_string();
     let addresses = current_peer_addresses(&peer_id);
-    let down = system::mesh::route_health::known_down(&peer_id, &addresses)?;
+    let down = mesh::route_health::known_down(&peer_id, &addresses)?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -926,7 +922,7 @@ mod tests {
     #[test]
     fn cached_row_for_reports_a_cached_skip_without_a_live_dial() {
         let id: SystemId = "00000000-0000-0000-0000-00000000dead".parse().unwrap();
-        system::mesh::route_health::record_failure(&id.to_string(), "10.0.0.1");
+        mesh::route_health::record_failure(&id.to_string(), "10.0.0.1");
         let row = cached_row_for(&id, "dead-host").expect("expected a cached-skip row");
         assert_eq!(row.host, "dead-host");
         assert!(row.health.is_none());
