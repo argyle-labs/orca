@@ -1,0 +1,94 @@
+mod erased;
+
+pub mod cli;
+
+use std::marker::PhantomData;
+
+pub use erased::{
+    DispatchFn, ErasedTool, OpenApiToolRegistration, ToolDispatcher, ToolWrapper, dry_run_marked,
+    dry_run_requested, manifest_json, parse_named_args, require_dry_run_marked, value_to_text,
+    with_id,
+};
+#[cfg(any(test, feature = "testing"))]
+pub use erased::{invalid_message, test_ctx};
+
+use contract::roles::satisfies;
+
+pub struct ToolRegistration {
+    pub name: &'static str,
+    pub make_erased: fn() -> Box<dyn ErasedTool>,
+}
+
+impl ToolRegistration {
+    #[must_use]
+    pub const fn of<T: contract::OrcaTool>() -> Self {
+        Self {
+            name: T::NAME,
+            make_erased: make_erased::<T>,
+        }
+    }
+}
+
+fn make_erased<T: contract::OrcaTool>() -> Box<dyn ErasedTool> {
+    Box::new(ToolWrapper::<T>(PhantomData))
+}
+
+inventory::collect!(ToolRegistration);
+
+pub fn second_factor_ok(requires_second_factor: bool, second_factor: bool) -> bool {
+    !requires_second_factor || second_factor
+}
+
+pub fn authorize(
+    caller_role: &str,
+    can_mutate: bool,
+    required: &str,
+    is_data_mutation: bool,
+) -> bool {
+    if satisfies(caller_role, required) {
+        return true;
+    }
+    can_mutate
+        && is_data_mutation
+        && required == "admin"
+        && !caller_role.is_empty()
+        && caller_role != "any"
+}
+
+pub static INVENTORY_DISPATCHER: ToolDispatcher = ToolDispatcher {
+    init: || Ok(()),
+    dispatch: dispatch_registered,
+    post_local_daemon: cli::post_daemon,
+    tool_manifest_json: registered_manifest_json,
+};
+
+pub fn registered_tools() -> &'static [Box<dyn ErasedTool>] {
+    static TOOLS: std::sync::OnceLock<Vec<Box<dyn ErasedTool>>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| {
+        let mut seen = std::collections::HashSet::new();
+        inventory::iter::<ToolRegistration>
+            .into_iter()
+            .filter(|entry| seen.insert(entry.name))
+            .map(|entry| (entry.make_erased)())
+            .collect()
+    })
+}
+
+#[must_use]
+pub fn registered_manifest_json() -> String {
+    manifest_json(registered_tools())
+}
+
+fn dispatch_registered<'a>(
+    name: &'a str,
+    args: contract::JsonAny,
+    ctx: &'a contract::ToolCtx,
+) -> futures::future::BoxFuture<'a, anyhow::Result<contract::JsonAny>> {
+    Box::pin(async move {
+        let tool = registered_tools()
+            .iter()
+            .find(|tool| tool.name() == name)
+            .ok_or_else(|| anyhow::anyhow!("unknown tool: {name}"))?;
+        tool.run_json(args.0, ctx).await.map(contract::JsonAny)
+    })
+}

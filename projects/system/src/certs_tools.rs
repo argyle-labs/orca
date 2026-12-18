@@ -10,7 +10,7 @@
 //! Peer-dispatchable, so `system certs list --peer <host>` reads a remote host's
 //! cert status over the mesh (the handler runs on that host, reporting its own).
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]

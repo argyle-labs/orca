@@ -5,12 +5,6 @@ publish = ["gitea"]
 edition.workspace = true
 license.workspace = true
 
-# Proc-macro for the `#[orca_tool]` attribute. Emits the four-surface impls
-# (OrcaToolDef + OrcaTool + OrcaOp + inventory entry) anchored
-# on a single annotated `async fn`, so tool bodies can live in whichever crate
-# has their deps. Annotated tools flow through the free-fn dispatchers in
-# `orca-dispatch` via the `inventory` slice that crate collects.
-
 [lib]
 proc-macro = true
 
@@ -18,7 +12,7 @@ proc-macro = true
 syn = { workspace = true }
 quote = { workspace = true }
 proc-macro2 = { workspace = true }
-verb-shape = { workspace = true }
+derive-support = { workspace = true }
 
 [lints]
 workspace = true

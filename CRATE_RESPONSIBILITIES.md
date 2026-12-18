@@ -21,6 +21,12 @@ lives under `projects/` with a flat package name (no `orca-` prefix).
 4. **Dependencies point down** along a single acyclic spine (below). No upward edges, no sibling cycles.
 5. **Seams are the norm.** Nearly every domain exposes a plugin provider/consumer seam so a plugin can register providers or contribute data. Only the foundation, `authentication`, `systems`, `plugins`, and `server` are internal.
 6. **Names plural where natural.** `hosts`, `systems`, `configs`, `deployments`, `models`, `identities` — the crate manages many of the thing.
+7. **Frequently changed code lives where only its users rebuild.** Editing a file rebuilds every crate that depends on its crate, and Cargo features do not change that. So:
+   - a crate with more than 15 dependents holds types, traits and registration only;
+   - a crate low in the graph never calls a crate above it; it defines a trait or a fn-pointer table the higher crate implements;
+   - proc-macros emit thin glue that calls generic functions in a runtime crate;
+   - a crate never re-exports a module that changes often;
+   - frequently changed code gets its own crate.
 
 ---
 
@@ -83,6 +89,30 @@ plugin) depends on it. Absorbs: the `#[orca_tool]` proc-macros + registration
 runtime (⟵ `derive` + `macro-runtime`), the toolkit facade, plugin wire types
 (⟵ `plugin-abi` + `plugin-proto`), codegen (⟵ `plugin-toolkit-build`), and the **dev-overlay** (⟵ `dev`, see
 Cross-cutting).
+
+Current crates on this path, split so that editing the tool macro or the
+dispatcher rebuilds only the crates that use them:
+
+- `derive` — the stable macros: `snake_aliases`/`camel_aliases`,
+  `orca_struct`, `orca_error`, `orca_async`. `utils` depends only on this one.
+- `derive-tool` — `#[orca_tool]`, `#[endpoint_tool]` and the deprecated
+  `plugin_struct`/`plugin_error` aliases.
+- `derive-resource` — `#[endpoint_resource]` and `#[derive(Replicated)]`.
+- `derive-support` — the expansion helpers the three macro crates share.
+- `tool-registry` — what `#[orca_tool]` expands into: `ToolRegistration`,
+  `OpenApiToolRegistration`, `ErasedTool`/`ToolWrapper`, the `CliOp` inventory,
+  `register_op!` with its typed CLI helpers, and the `ToolDispatcher` fn-pointer
+  table through which `register_op!` CLI ops and the plugin serve loop reach a
+  dispatcher, plus `INVENTORY_DISPATCHER`, the one plugins run on.
+- `dispatch` — the dispatcher itself (routing, surfaces, REST/CLI/OpenAPI
+  assembly). It exports `dispatch::DISPATCHER` for the daemon and CLI; only
+  they and the crates that call it directly depend on it. `macro-runtime` and
+  `plugin-toolkit` re-export `tool-registry`, never `dispatch`.
+- `plugin-runtime` — a plugin binary's entry point: `serve(plugin)` runs the
+  `Plugin` builder on `tool_registry::INVENTORY_DISPATCHER`, which runs the
+  plugin's own registered tools, so no plugin links `dispatch`. A plugin depends on
+  `plugin-toolkit` and `plugin-runtime` only, never a core crate; the
+  architecture lint's seam rule enforces this.
 
 ---
 

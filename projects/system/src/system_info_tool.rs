@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::system_detail_view::{DEFAULT_POINTS, SystemChartsView, build_view};
 use crate::system_info::{current_or_collect, history::read_tail};
 use crate::system_info_types::SystemInfoReport;
-use derive::orca_tool;
+use derive_tool::orca_tool;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[schemars(

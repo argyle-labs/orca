@@ -20,6 +20,7 @@ plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true }
 contract = { workspace = true }
 derive = { workspace = true }
+derive-tool = { workspace = true }
 # Config-row + per-noun schema reads run against the daemon's pooled
 # in-process connection (mirrors `system`).
 db = { workspace = true, default-features = true }

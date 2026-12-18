@@ -1,25 +1,3 @@
-//! `endpoint_resource!` and `#[endpoint_resource]` — generates the full
-//! 5-verb REST surface for an endpoint-registry resource.
-//!
-//! See [[feedback-plugin-toolkit-max-power-min-boilerplate]].
-//!
-//! Both forms generate identical output:
-//! - `pub struct EndpointRow { name, <fields>, enabled }`
-//! - `pub mod endpoint_db { list, get, insert, update, upsert, remove }`
-//! - Five `#[orca_tool]` async fns: `<plugin>.{list, detail, create, update, delete}`
-//!
-//! Table target:
-//! - DEFAULT (no explicit `table:`) → SHARED mode: provider-tagged rows in the
-//!   ONE core-migrated `endpoints` table; NO per-plugin `SchemaFragment`
-//!   (core owns the table), reads scoped to this provider client-side, and
-//!   Update/Delete keyed by the minted `id`.
-//! - explicit `table:` (e.g. `managed_mounts`) → OWN-TABLE mode: the resource's
-//!   own full-spec table + its `SchemaFragment` + `inventory::submit!` and its
-//!   optional `lww` replication, keyed by `name`. Unchanged from before.
-//!
-//! `#[secret]` fields: excluded from `EndpointEntry` (stored only).
-//! `Option<T>` + `#[secret]` fields: appear as `has_<name>: bool` in entry.
-
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{ToTokens, format_ident, quote};
 use syn::{
@@ -30,10 +8,8 @@ use syn::{
 
 pub(crate) struct EndpointField {
     pub(crate) secret: bool,
-    /// True when storage type is `Option<T>`. `ty` holds the inner `T`.
     pub(crate) optional: bool,
     pub(crate) name: Ident,
-    /// Inner type `T` (unwrapped from `Option<T>` when optional).
     pub(crate) ty: Type,
 }
 
@@ -64,7 +40,6 @@ impl Parse for EndpointField {
     }
 }
 
-/// Unwrap `Option<T>` → `(true, T)`, anything else → `(false, ty)`.
 pub(crate) fn unwrap_option(ty: Type) -> (bool, Type) {
     if let Type::Path(ref tp) = ty
         && let Some(last) = tp.path.segments.last()
@@ -81,37 +56,13 @@ pub(crate) struct EndpointResource {
     pub(crate) plugin: LitStr,
     pub(crate) table: String,
     pub(crate) fields: Vec<EndpointField>,
-    /// Crate path the macro emits against. Defaults to `::plugin_toolkit`;
-    /// domain crates pass `crate = ::macro_runtime`.
     pub(crate) crate_path: syn::Path,
-    /// Opt-in mesh replication: the name of the last-write-wins column (e.g.
-    /// `"updated_at"`). When set, the macro adds that column, registers the
-    /// table for mesh-wide eventually-consistent sync (a `ReplicatedRegistration`
-    /// backed by `macro_runtime::replicate_table`), so the row converges
-    /// fleet-wide instead of drifting per-host. `None` = local table (today's
-    /// behaviour). Only core domain crates set this; thin plugins never do.
     pub(crate) lww: Option<String>,
-    /// Shared-table mode (DEFAULT true when no explicit `table:` is given).
-    /// In shared mode the generated CRUD writes PROVIDER-TAGGED rows into the
-    /// ONE core-migrated `endpoints` table (`table` == `"endpoints"`) instead of
-    /// a per-plugin `{plugin}_endpoints` table, and emits NO `SchemaFragment` /
-    /// replication registration (core owns `endpoints`). This is the fix for
-    /// subprocess plugins whose per-plugin `SchemaFragment` is process-local to
-    /// the plugin binary and never reaches the daemon. When `false` (an explicit
-    /// `table:` was passed, e.g. `managed_mounts`), the resource keeps its own
-    /// full-spec table + `SchemaFragment` + (optional) replication, unchanged.
     pub(crate) shared: bool,
-    /// Verbs whose generated `#[orca_tool]` (and its Args/Output types) are
-    /// SUPPRESSED — the DB layer (`endpoint_db`, `EndpointRow`, `EndpointEntry`)
-    /// is still emitted, only the tool surface is withheld. Two uses: hand-write
-    /// a verb that must dispatch (e.g. `storage.mount.update{action}`) without
-    /// colliding with the macro's CRUD verb, or retire a tool surface while its
-    /// runtime table stays populatable in-process (e.g. `managed_mounts`).
     pub(crate) skip: std::collections::HashSet<String>,
     pub(crate) peer_writable: Vec<String>,
 }
 
-/// Split a `skip = "list, update"` value into a set of verb names.
 pub(crate) fn parse_skip(raw: &str) -> std::collections::HashSet<String> {
     raw.split([',', ' '])
         .map(str::trim)
@@ -171,8 +122,6 @@ impl Parse for EndpointResource {
             .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `plugin: \"...\"`"))?;
         let fields = fields
             .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `fields: { ... }`"))?;
-        // No explicit `table:` → shared mode targeting the core `endpoints` table.
-        // An explicit `table:` opts the resource out onto its own full-spec table.
         let shared = table.is_none();
         let table = if shared {
             "endpoints".to_string()
@@ -184,10 +133,6 @@ impl Parse for EndpointResource {
             table,
             fields,
             shared,
-            // Function-macro form (`endpoint_resource! { … }`) doesn't currently
-            // accept a `crate = ::path` key — callers are plugin-side and
-            // anchor to `::plugin_toolkit` unconditionally. Add a key here when
-            // a domain-crate use of the function-form arises.
             crate_path: syn::parse_quote!(::plugin_toolkit),
             lww,
             skip,
@@ -243,12 +188,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
     let plugin_str = input.plugin.value();
     let plugin_pascal = pascal(&plugin_str);
     let table = &input.table;
-    // Shared mode: provider-tagged rows in the ONE core-migrated `endpoints`
-    // table. Own-table mode (an explicit `table:`) keeps today's behaviour.
     let shared = input.shared;
-    // In shared mode `token_id` and `insecure` map onto typed columns, other
-    // non-secret fields persist in the JSON `config` column, and `#[secret]`
-    // fields live only in the secrets store under `<plugin>.<name>.<field>`.
     let has_token_id = input.fields.iter().any(|f| f.name == "token_id");
     let has_insecure = input.fields.iter().any(|f| f.name == "insecure");
     let shared_secrets: Vec<&EndpointField> = if shared {
@@ -282,11 +222,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
 
     let entry_ident = format_ident!("EndpointEntry");
     let row_ident = format_ident!("EndpointRow");
-    // The Rust ident is deliberately the same in every expansion (each lands in
-    // its own module, and surrounding hand-written code refers to it by that
-    // name), but every resource's entry has a DIFFERENT shape — so they all
-    // claimed one `$defs` key and the spec described whichever linked first.
-    // The schema name, unlike the ident, has to be unique per resource.
     let entry_schema_name = format!("{plugin_pascal}Entry");
 
     let list_args = format_ident!("{plugin_pascal}ListArgs");
@@ -300,9 +235,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
     let delete_args = format_ident!("{plugin_pascal}DeleteArgs");
     let delete_output = format_ident!("{plugin_pascal}DeleteOutput");
 
-    // Dotted sub-resource plugins (e.g. `storage.mount`) mangle to valid snake
-    // idents for the generated fn names, matching the dotted domain the tool
-    // registers under.
     let plugin_ident_str = plugin_str.replace(['-', '.'], "_");
     let list_fn = format_ident!("{}_list", plugin_ident_str);
     let detail_fn = format_ident!("{}_detail", plugin_ident_str);
@@ -311,11 +243,8 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
     let delete_fn = format_ident!("{}_delete", plugin_ident_str);
 
     let field_idents: Vec<&Ident> = input.fields.iter().map(|f| &f.name).collect();
-    // Column names (== field idents) as string literals, for the typed DbRow the
-    // generated CRUD builds — every op now runs through core's connection.
     let field_names: Vec<String> = input.fields.iter().map(|f| f.name.to_string()).collect();
 
-    // ── Row struct field declarations ────────────────────────────────────
     let row_field_decls: Vec<TokenStream2> = input
         .fields
         .iter()
@@ -330,11 +259,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         })
         .collect();
 
-    // ── Entry struct (public read side) ─────────────────────────────────
-    // secret+non-optional → excluded
-    // secret+optional     → has_<name>: bool
-    // non-secret+optional → Option<T>
-    // non-secret          → T
     let entry_field_decls: Vec<TokenStream2> = input
         .fields
         .iter()
@@ -355,7 +279,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         .collect();
 
     let plugin_lit = LitStr::new(&plugin_str, Span::call_site());
-    // Entry construction from a `row` binding.
     let entry_from_row: Vec<TokenStream2> = input
         .fields
         .iter()
@@ -382,8 +305,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         .chain(std::iter::once(quote! { routes: row.routes.clone(), }))
         .collect();
 
-    // A field named `id` parses as an `Id` in the CRUD args; the row keeps the
-    // stored `String`.
     let is_uuid_id = |f: &EndpointField| f.name == "id";
     let arg_ty = |f: &EndpointField| -> TokenStream2 {
         if is_uuid_id(f) {
@@ -394,14 +315,13 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         }
     };
 
-    // ── CreateArgs fields ────────────────────────────────────────────────
     let create_field_decls: Vec<TokenStream2> = input
         .fields
         .iter()
         .map(|f| {
             let n = &f.name;
             let ty = arg_ty(f);
-            let alias = crate::snake_aliases::alias_attr(n);
+            let alias = derive_support::snake_aliases::alias_attr(n);
             if f.optional {
                 quote! { #[arg(long)] #alias pub #n: Option<#ty>, }
             } else {
@@ -410,7 +330,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         })
         .collect();
 
-    // Row construction from create args (field types match directly).
     let create_row_fields: Vec<TokenStream2> = input
         .fields
         .iter()
@@ -426,19 +345,17 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         })
         .collect();
 
-    // ── UpdateArgs fields (all optional for PATCH) ───────────────────────
     let update_field_decls: Vec<TokenStream2> = input
         .fields
         .iter()
         .map(|f| {
             let n = &f.name;
             let ty = arg_ty(f);
-            let alias = crate::snake_aliases::alias_attr(n);
+            let alias = derive_support::snake_aliases::alias_attr(n);
             quote! { #[arg(long)] #alias pub #n: Option<#ty>, }
         })
         .collect();
 
-    // Patch stanzas: optional storage fields wrap value in Some().
     let update_patch_stanzas: Vec<TokenStream2> = input
         .fields
         .iter()
@@ -468,11 +385,9 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         })
         .collect();
 
-    // ── SQL ───────────────────────────────────────────────────────────────
     let mut create_columns = String::from("name TEXT PRIMARY KEY,\n");
     for f in &input.fields {
         let base = sql_type_for(&f.ty)?;
-        // Optional fields: drop NOT NULL / DEFAULT suffix → just TEXT or INTEGER
         let col_type = if f.optional {
             base.split(' ').next().unwrap_or(base)
         } else {
@@ -480,39 +395,21 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         };
         create_columns.push_str(&format!("    {} {},\n", f.name, col_type));
     }
-    // `routes` is a built-in column on every endpoint — the ordered set of
-    // reachable paths (FQDN / LAN / Tailscale / …) the resolver falls through.
-    // Stored as a JSON array of `plugin_toolkit::route::Route`.
     create_columns.push_str("    routes TEXT NOT NULL DEFAULT '[]',\n");
     create_columns.push_str("    enabled INTEGER NOT NULL DEFAULT 1,\n");
-    // A delete is a PHYSICAL removal: the deletion propagates via the
-    // command-log (`db::replication_ops`), not an in-row `deleted` column, so
-    // there is no tombstone flag on the table itself. See remove() below.
-    // `created_at` is the last column unless the macro-managed replication clock
-    // column follows.
     let created_at_tail = if input.lww.is_some() { ",\n" } else { "\n" };
     create_columns.push_str(&format!(
         "    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')){created_at_tail}"
     ));
-    // Opt-in replication clock: an INTEGER unix-millis column ([[time-values-in-milliseconds]])
-    // the macro owns end to end — added here, stamped on every write in
-    // `to_dbrow`, and never surfaced as a tool arg. The last-write-wins key the
-    // mesh merge compares.
     if let Some(lww) = &input.lww {
         create_columns.push_str(&format!("    {lww} INTEGER NOT NULL DEFAULT 0\n"));
     }
     let create_table_sql = format!("CREATE TABLE IF NOT EXISTS {table} (\n    {create_columns});");
 
-    // The registry table is still created via the `SchemaFragment` inventory
-    // (see `create_table_sql` above). All runtime reads/writes now go through
-    // core's connection via `endpoint_db`'s typed `DbOp`s — no per-op SQL is
-    // generated here anymore.
-
-    // Doc strings
     let plugin_str_lit = LitStr::new(&plugin_str, Span::call_site());
     let tool_id = |verb: &str| {
         LitStr::new(
-            &crate::derived_tool_id(&format!("{plugin_str}.{verb}")),
+            &derive_support::derived_tool_id(&format!("{plugin_str}.{verb}")),
             Span::call_site(),
         )
     };
@@ -550,22 +447,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
 
     let crate_path = &input.crate_path;
 
-    // ── Opt-in mesh replication ──────────────────────────────────────────────
-    // When `lww` is set, register the table for mesh-wide eventually-consistent
-    // sync: two free fns delegating to the generic column-list replicator plus a
-    // `ReplicatedRegistration` the running engine walks. The column list mirrors
-    // the CREATE TABLE order exactly (PK, declared fields, built-ins, lww). When
-    // `lww` is None this is empty tokens — a plain local table, unchanged.
-    // Token stamping the macro-managed clock column on every write; empty when
-    // the table doesn't replicate. Spliced into `to_dbrow` so create/update/
-    // upsert all advance the LWW clock without any caller involvement.
-    // Canonical unix-millis wall clock ([[time-values-in-milliseconds]]), single-
-    // sourced from `utils::time` and re-exported by both macro crate-paths
-    // (`macro_runtime` / `plugin_toolkit`) as an always-available light seam.
-    // Advances the lww clock to "now" on every live write.
     let now_millis = quote! { #crate_path::now_millis_since_epoch() };
-    // On every live write (insert/update/upsert) a replicated row stamps the lww
-    // clock. Empty tokens for non-replicated tables.
     let lww_stamp = if let Some(lww) = &input.lww {
         let lww_lit = LitStr::new(lww, Span::call_site());
         quote! {
@@ -578,12 +460,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         quote! {}
     };
 
-    // Shared-mode resources never register per-plugin replication — the shared
-    // `endpoints` table is registered once in core. Own-table replication is
-    // still opt-in via `lww`.
     let replication = if let (false, Some(lww)) = (shared, &input.lww) {
-        // The replicated column list mirrors CREATE TABLE order exactly: PK,
-        // declared fields, built-ins, then the macro-managed clock column.
         let mut cols: Vec<String> = vec!["name".to_string()];
         cols.extend(input.fields.iter().map(|f| f.name.to_string()));
         cols.push("routes".to_string());
@@ -608,9 +485,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         let export_fn = format_ident!("__replicate_export_{}", table_slug);
         let merge_fn = format_ident!("__replicate_merge_{}", table_slug);
         quote! {
-            // Free-form JSON at the replication boundary is intentional (the
-            // bundle is heterogeneous per-table rows) — same justified allow the
-            // `Replicated` derive carries on its generated impl.
             #[allow(clippy::disallowed_types)]
             fn #export_fn(
                 conn: &#crate_path::rusqlite::Connection,
@@ -640,10 +514,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         quote! {}
     };
 
-    // ── Schema fragment (own-table mode only) ─────────────────────────────────
-    // Shared-mode resources emit NO fragment: the daemon owns `endpoints` via
-    // `apply_schema`. That is the whole fix — a per-plugin fragment is
-    // process-local to a subprocess plugin binary and never reaches core.
     let schema_fragment = if shared {
         quote! {
             #crate_path::inventory::submit! {
@@ -658,7 +528,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         }
     };
 
-    // ── The `require` helper (identical in both modes) ────────────────────────
     let require_fn = quote! {
         /// Resolve a registered, enabled endpoint by name — the standard
         /// preamble every tool/client helper repeats. Errors if the endpoint
@@ -674,11 +543,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         }
     };
 
-    // ── endpoint_db module ────────────────────────────────────────────────────
-    // Two shapes. Own-table mode keeps today's behaviour verbatim (keyed by
-    // `name` on the plugin's own table). Shared mode writes PROVIDER-TAGGED rows
-    // into `endpoints`, scopes reads to this provider client-side, and keys
-    // Update/Delete by the row's minted `id`.
     let endpoint_db_mod = if !shared {
         quote! {
             pub mod endpoint_db {
@@ -783,8 +647,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             }
         }
     } else {
-        // Shared mode. `token_id` (if declared) ↔ `auth_principal`; `insecure`
-        // (if declared) ↔ `insecure`; other non-secret fields ↔ `config`.
         let auth_principal_write = if has_token_id {
             quote! { ToDbValue::to_dbvalue(&ep.token_id) }
         } else {
@@ -795,7 +657,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         } else {
             quote! { DbValue::Null }
         };
-        // from_dbrow field reconstruction for the FULL EndpointRow.
         let from_row_fields: Vec<TokenStream2> = input
             .fields
             .iter()
@@ -905,9 +766,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 const TABLE: &str = "endpoints";
                 const PROVIDER: &str = #plugin_str_lit;
 
-                // Build the thin, provider-tagged `endpoints` row. `id` is the
-                // minted uuidv7 PK; `updated_at` is the LWW clock, stamped on
-                // every live write. Secrets are never included here.
                 #[allow(clippy::disallowed_types)]
                 fn to_dbrow(ep: &#row_ident, id: &str) -> DbRow {
                     let mut m = DbRow::new();
@@ -958,15 +816,12 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                     })
                 }
 
-                // True when a returned `endpoints` row belongs to THIS provider —
-                // the client-side scoping that lets every plugin share the table.
                 fn is_ours(r: &DbRow) -> bool {
                     field_from_row::<::std::string::String>(r, "provider")
                         .map(|p| p == PROVIDER)
                         .unwrap_or(false)
                 }
 
-                // Resolve the minted `id` PK for a (provider, name) pair.
                 fn resolve_id(name: &str) -> Result<::std::option::Option<::std::string::String>> {
                     let reply = db_op(&DbOp::List {
                         namespace: ::std::string::String::new(),
@@ -1001,8 +856,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                     Ok(::std::option::Option::None)
                 }
 
-                // A row that cannot be decoded is reported and left out of a
-                // listing so it cannot hide its siblings.
                 fn skip_undecodable<T>(r: &DbRow, decoded: Result<T>) -> ::std::option::Option<T> {
                     match decoded {
                         ::std::result::Result::Ok(v) => ::std::option::Option::Some(v),
@@ -1129,17 +982,10 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         }
     };
 
-    // `#[serde(crate = "...")]` / `#[schemars(crate = "...")]` take a string
-    // literal, so stringify the path tokens once and reuse.
     let crate_path_str = crate_path.to_token_stream().to_string().replace(' ', "");
     let serde_path_str = format!("{crate_path_str}::serde");
     let schemars_path_str = format!("{crate_path_str}::schemars");
 
-    // ── Per-verb tool blocks (Args + Output + `#[orca_tool]` fn) ──────────────
-    // Each is withheld when its verb is in `skip`, so the DB layer stays but a
-    // hand-written tool can own the canonical name without a mangled collision
-    // (e.g. `storage.mount.update{action}`), or a tool surface is retired while
-    // its in-process table stays populatable (e.g. `managed_mounts`).
     let skip = &input.skip;
     let (create_validate, create_store, update_store) = if has_shared_secrets {
         (
@@ -1160,14 +1006,11 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         quote! {}
     } else {
         quote! {
-            // ── list ─────────────────────────────────────────────────────────
             #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema, Default)]
             #[serde(crate = #serde_path_str)]
             #[schemars(crate = #schemars_path_str)]
             #[serde(rename_all = "camelCase", default)]
             pub struct #list_args {
-                // NB: bare `Option` (not fully-qualified) so clap's derive recognises
-                // this as an optional arg and unwraps to `u32` for value-parser inference.
                 #[arg(long)]
                 #[schemars(description = "Max endpoints to return this page (clamped to [1, 200]; default 50).")]
                 #[arg(help = "Max endpoints to return this page (clamped to [1, 200]; default 50)")]
@@ -1192,7 +1035,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 pub total: ::std::option::Option<u64>,
             }
 
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "list", id = #list_id, description = #list_doc)]
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "list", id = #list_id, description = #list_doc)]
             async fn #list_fn(args: #list_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#list_output> {
                 let mut endpoints: ::std::vec::Vec<#entry_ident> = endpoint_db::list()?
                     .into_iter()
@@ -1202,7 +1045,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                         enabled: row.enabled,
                     }) })
                     .collect::<#crate_path::anyhow::Result<_>>()?;
-                // Stable, deterministic order so offset cursors are consistent across pages.
                 endpoints.sort_by(|a, b| a.name.cmp(&b.name));
                 let params = #crate_path::contract::paging::PageParams { limit: args.limit, cursor: args.cursor };
                 let page = #crate_path::contract::paging::Page::from_slice(endpoints, &params);
@@ -1219,7 +1061,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         quote! {}
     } else {
         quote! {
-            // ── detail ───────────────────────────────────────────────────────
             #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
             #[serde(crate = #serde_path_str)]
             #[schemars(crate = #schemars_path_str)]
@@ -1232,7 +1073,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             #[serde(rename_all = "camelCase")]
             pub struct #detail_output { pub endpoint: #entry_ident }
 
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "detail", id = #detail_id, description = #detail_doc)]
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "detail", id = #detail_id, description = #detail_doc)]
             async fn #detail_fn(args: #detail_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#detail_output> {
                 let row = endpoint_db::get(&args.name)?
                     .ok_or_else(|| #crate_path::runtime::missing_row_error(#plugin_str_lit, &args.name))?;
@@ -1249,7 +1090,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         quote! {}
     } else {
         quote! {
-            // ── create ───────────────────────────────────────────────────────
             #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
             #[serde(crate = #serde_path_str)]
             #[schemars(crate = #schemars_path_str)]
@@ -1257,9 +1097,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             pub struct #create_args {
                 #[arg(long)] pub name: ::std::string::String,
                 #( #create_field_decls )*
-                // Bare `Vec` + explicit `Append`: clap's derive only recognises a
-                // multi-value arg from a literal `Vec<…>` field type, and a
-                // fully-qualified `::std::vec::Vec` silently degrades it to a scalar.
                 #[arg(
                     long = "route",
                     value_parser = #crate_path::route::parse_route,
@@ -1277,7 +1114,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             #[serde(rename_all = "camelCase")]
             pub struct #create_output { pub endpoint: #entry_ident }
 
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "create", id = #create_id, description = #create_doc)]
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "create", id = #create_id, description = #create_doc)]
             async fn #create_fn(args: #create_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#create_output> {
                 #create_validate
                 let row = #row_ident {
@@ -1302,7 +1139,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         quote! {}
     } else {
         quote! {
-            // ── update ───────────────────────────────────────────────────────
             #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema, Default)]
             #[serde(crate = #serde_path_str)]
             #[schemars(crate = #schemars_path_str)]
@@ -1331,7 +1167,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 pub applied: ::std::vec::Vec<::std::string::String>,
             }
 
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "update", id = #update_id, description = #update_doc)]
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "update", id = #update_id, description = #update_doc)]
             async fn #update_fn(args: #update_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#update_output> {
                 #create_validate
                 let mut row = endpoint_db::get(&args.name)?
@@ -1368,7 +1204,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         quote! {}
     } else {
         quote! {
-            // ── delete ───────────────────────────────────────────────────────
             #[derive(#crate_path::clap::Args, #crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema)]
             #[serde(crate = #serde_path_str)]
             #[schemars(crate = #schemars_path_str)]
@@ -1381,7 +1216,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             #[serde(rename_all = "camelCase")]
             pub struct #delete_output { pub name: ::std::string::String, pub changed: bool }
 
-            #[#crate_path::derive::orca_tool(domain = #plugin_str_lit, verb = "delete", id = #delete_id, description = #delete_doc)]
+            #[#crate_path::derive_tool::orca_tool(domain = #plugin_str_lit, verb = "delete", id = #delete_id, description = #delete_doc)]
             async fn #delete_fn(args: #delete_args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#delete_output> {
                 let changed = endpoint_db::remove(&args.name)?;
                 Ok(#delete_output { name: args.name, changed })
@@ -1390,7 +1225,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
     };
 
     let expanded = quote! {
-        // ── Row struct ───────────────────────────────────────────────────
         #[derive(Debug, Clone)]
         pub struct #row_ident {
             pub name: ::std::string::String,
@@ -1399,27 +1233,12 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             pub enabled: bool,
         }
 
-        // ── Schema fragment ──────────────────────────────────────────────
-        // Own-table mode only. In shared mode the daemon owns the `endpoints`
-        // table via `apply_schema` (empty tokens here), which is the whole fix
-        // for subprocess plugins whose per-plugin fragment never reaches core.
         #schema_fragment
 
-        // ── Opt-in mesh replication registration ──────────────────────────
-        // Own-table mode only (empty unless `lww` is set). In shared mode the
-        // `endpoints` table's replication is registered ONCE in core, not per
-        // plugin — so this is empty tokens for a shared resource.
         #replication
 
-        // ── DB CRUD module ───────────────────────────────────────────────
-        // Every op runs through core's single pooled connection via
-        // `runtime::db_op` (typed [`DbOp`]). The plugin NEVER opens its own
-        // connection — that second connection raced the daemon's on the WAL/shm
-        // index (SQLITE_IOERR_SHMOPEN 5898). The registry table is core-migrated
-        // and owned by name, so ops carry an empty namespace + the literal table.
         #endpoint_db_mod
 
-        // ── Public-side entry (no secrets) ───────────────────────────────
         #[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize, #crate_path::schemars::JsonSchema, Debug, Clone)]
         #[serde(crate = #serde_path_str)]
         #[schemars(crate = #schemars_path_str)]
@@ -1432,7 +1251,6 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
             pub enabled: bool,
         }
 
-        // ── Generated tool surface (verbs in `skip` are withheld) ─────────
         #list_tool
         #detail_tool
         #create_tool

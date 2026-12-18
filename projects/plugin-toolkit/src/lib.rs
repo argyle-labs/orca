@@ -173,27 +173,16 @@ pub mod path;
 // `endpoint_resource!` is a function-like proc-macro defined in the
 // `derive` crate (alongside `#[orca_tool]` and `#[derive(Replicated)]`).
 // Re-exported here so plugin authors only depend on the toolkit crate.
-pub use derive::endpoint_resource;
+#[cfg(feature = "endpoints")]
+pub use derive_resource::endpoint_resource;
 // `#[orca_async]` — orca's native async-trait sugar. Plugins implement core
 // domain traits (StorageBackend, RuntimeAdapter, notifications Backend) with
 // ordinary `async fn` under this one attribute; orca owns the rest.
 pub use derive::orca_async;
 // `#[endpoint_tool]` — sugar for the resolve-client-call-return tool shape;
 // generates the args struct + `#[orca_tool]` wrapper from a single fn.
-pub use derive::endpoint_tool;
-
-// ── Macro-emission landing pads ────────────────────────────────────────
-//
-// `#[orca_tool]` / `endpoint_resource!` / dispatch's `register_op!` emit
-// absolute paths like `::plugin_toolkit::contract::OrcaTool`,
-// `::plugin_toolkit::inventory::submit!`, `::plugin_toolkit::serde_json::*`.
-// Those resolve through the re-exports below, so a consumer crate only
-// needs `plugin-toolkit` as a direct dep — never `contract`, `inventory`,
-// `serde_json`, `anyhow`, `clap`, `schemars`, `async_trait`,
-// `dispatch`, `derive`, `db`, or `rusqlite`. `tokio` is intentionally absent —
-// async is reached via `plugin_toolkit::{time, process}`, not the raw runtime.
-// See [[feedback-plugin-toolkit-is-the-gateway]]
-// and task #29.
+#[cfg(feature = "tools")]
+pub use derive_tool::endpoint_tool;
 
 pub use ::anyhow;
 pub use ::async_trait;
@@ -213,13 +202,6 @@ pub use ::tikv_jemallocator;
 // `plugin_toolkit::{time, process}` surface and never name the executor. See
 // [[plugins-stay-thin]] and [[orca-north-star-abstract-system-differences]].
 
-// ── Gated macro/transport anchors ───────────────────────────────────────
-// `#[orca_tool]` / dispatch's `register_op!` emit `::plugin_toolkit::contract`
-// + `::plugin_toolkit::dispatch` paths; `endpoint_resource!` adds
-// `::plugin_toolkit::{db, rusqlite}`. A plugin that invokes those macros pulls
-// the `tools` / `db` features (both in `full`, the default). A storage-only
-// adapter that uses only `#[orca_struct]` never references them, so under
-// `default-features = false` they vanish.
 #[cfg(feature = "tools")]
 pub use ::contract;
 // The `db` crate + `rusqlite` are the heavy in-core storage layer
@@ -230,10 +212,14 @@ pub use ::contract;
 #[cfg(feature = "db-incore")]
 pub use ::db;
 pub use ::derive;
+#[cfg(feature = "endpoints")]
+pub use ::derive_resource;
 #[cfg(feature = "tools")]
-pub use ::dispatch;
+pub use ::derive_tool;
 #[cfg(feature = "db-incore")]
 pub use ::rusqlite;
+#[cfg(feature = "tools")]
+pub use ::tool_registry;
 
 // GraphQL query trait + derive. The build-time codegen
 // (`plugin_toolkit_build::graphql`) rewrites its emitted `graphql_client::`

@@ -3,7 +3,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail};
-use derive::orca_tool;
+use derive_tool::orca_tool;
+use plugin_toolkit::tool_registry::ToolDispatcher;
+use plugin_toolkit::tool_registry::cli::CliRunFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::secret::Secret;
@@ -813,19 +815,23 @@ fn run_cli_command() -> clap::Command {
 }
 
 async fn inject_via_dispatch(
+    dispatcher: &'static ToolDispatcher,
     args: SecretInjectArgs,
     peer: Option<&str>,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretInjectReport> {
-    let value =
-        plugin_toolkit::dispatch::cli::exec_gated::<SecretInject>(args, false, peer, ctx).await?;
+    let value = plugin_toolkit::tool_registry::cli::exec_gated::<SecretInject>(
+        dispatcher, args, false, peer, ctx,
+    )
+    .await?;
     serde_json::from_value(value).map_err(|e| anyhow!("decode secrets.inject output: {e}"))
 }
 
 fn inject_cli_run(
     m: &clap::ArgMatches,
     ctx: std::sync::Arc<contract::ToolCtx>,
-) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
+    dispatcher: &'static ToolDispatcher,
+) -> CliRunFuture {
     let m = m.clone();
     Box::pin(async move {
         refuse_peer("inject", ctx.peer())?;
@@ -834,7 +840,7 @@ fn inject_cli_run(
             template,
             entries: BTreeMap::new(),
         };
-        let report = inject_via_dispatch(args, None, &ctx).await?;
+        let report = inject_via_dispatch(dispatcher, args, None, &ctx).await?;
         write_rendered(m.get_one::<PathBuf>(OUT_FILE), &report.rendered)
     })
 }
@@ -854,6 +860,7 @@ fn refuse_relay(relayed: bool) -> anyhow::Result<()> {
 }
 
 async fn resolve_env_file(
+    dispatcher: &'static ToolDispatcher,
     path: &Path,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Vec<(String, Secret<String>)>> {
@@ -872,7 +879,9 @@ async fn resolve_env_file(
             template: String::new(),
             entries,
         };
-        inject_via_dispatch(args, None, ctx).await?.entries
+        inject_via_dispatch(dispatcher, args, None, ctx)
+            .await?
+            .entries
     };
     parsed
         .into_iter()
@@ -892,7 +901,8 @@ async fn resolve_env_file(
 fn run_cli_run(
     m: &clap::ArgMatches,
     ctx: std::sync::Arc<contract::ToolCtx>,
-) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
+    dispatcher: &'static ToolDispatcher,
+) -> CliRunFuture {
     let m = m.clone();
     Box::pin(async move {
         refuse_peer("run", ctx.peer())?;
@@ -903,7 +913,7 @@ fn run_cli_run(
             .get_many::<String>(COMMAND)
             .map(|v| v.cloned().collect())
             .unwrap_or_default();
-        let env = resolve_env_file(env_file, &ctx).await?;
+        let env = resolve_env_file(dispatcher, env_file, &ctx).await?;
         let child = child_command(&command, &env, std::env::vars_os().map(|(k, _)| k))?;
         drop(env);
         run_child(child, command.first().map_or("", String::as_str))
@@ -911,7 +921,7 @@ fn run_cli_run(
 }
 
 plugin_toolkit::inventory::submit! {
-    plugin_toolkit::dispatch::cli::CliOp {
+    plugin_toolkit::tool_registry::cli::CliOp {
         domain: "secrets",
         verb: "inject",
         summary: <SecretInject as contract::OrcaToolDef>::DESCRIPTION,
@@ -921,7 +931,7 @@ plugin_toolkit::inventory::submit! {
 }
 
 plugin_toolkit::inventory::submit! {
-    plugin_toolkit::dispatch::cli::CliOp {
+    plugin_toolkit::tool_registry::cli::CliOp {
         domain: "secrets",
         verb: "run",
         summary: "[SENSITIVE] Run a command with secret references from an env file resolved into its environment. Local only; CLI only.",
@@ -1142,7 +1152,11 @@ mod tests {
         let ctx = std::sync::Arc::new(contract::ToolCtx::new(cfg).with_peer("node-a"));
         let err = tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(inject_cli_run(&m, ctx))
+            .block_on(inject_cli_run(
+                &m,
+                ctx,
+                &plugin_toolkit::tool_registry::INVENTORY_DISPATCHER,
+            ))
             .unwrap_err()
             .to_string();
         assert!(err.contains("drop --peer"), "{err}");

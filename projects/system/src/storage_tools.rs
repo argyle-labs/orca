@@ -21,7 +21,7 @@
 //! Dispatched through the single daemon handler so CLI / REST / MCP / UI share
 //! one path ([[feedback-cli-api-mcp-one-path]]).
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use plugin_toolkit::storage::{
     self, ExportEntry, MountOutcome, StorageCapability, StorageProvider, Usage,
 };
@@ -5351,6 +5351,7 @@ mod tests {
         ctx.register_service(svc);
         let args = export_update_args(&["10.0.0.13"], &["ro"]);
         rt().block_on(dispatch::cli::exec_gated::<StorageExportUpdate>(
+            &dispatch::DISPATCHER,
             args,
             true,
             Some("nas-11"),

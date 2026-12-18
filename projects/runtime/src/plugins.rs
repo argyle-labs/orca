@@ -22,7 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json as sj;
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 
 // ── Row shapes ──────────────────────────────────────────────────────────────
 

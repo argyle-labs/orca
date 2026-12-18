@@ -1,39 +1,3 @@
-//! `#[plugin_struct]` attribute macro.
-//!
-//! Injects the derive set + crate-path attributes plugin authors would
-//! otherwise hand-write boilerplate for, with all paths anchored to
-//! `::plugin_toolkit::*` so the plugin's Cargo.toml does NOT need direct
-//! deps on `serde`, `schemars`, or `clap`.
-//!
-//! Flags:
-//!   - bare `#[plugin_struct]`        → Serialize + Deserialize + JsonSchema
-//!   - `#[plugin_struct(args)]` on a struct → above + clap::Args + Default
-//!   - `#[plugin_struct(args)]` on an enum  → ValueEnum + serde + JsonSchema
-//!     (CLI value choice; the author keeps any `#[derive(Default)]`/`Copy`)
-//!   - `#[plugin_struct(output)]`     → Serialize + Deserialize + JsonSchema
-//!     (alias for the bare form; explicit for tool output structs)
-//!   - `#[plugin_struct(crate = ::macro_runtime)]` → anchor emitted paths
-//!     against `::macro_runtime` instead of the default `::plugin_toolkit`.
-//!     Used by domain crates that can't depend on `plugin-toolkit` without
-//!     creating a Cargo cycle.
-//!
-//! Expands to:
-//!
-//! ```text
-//! #[derive(
-//!     ::plugin_toolkit::serde::Serialize,
-//!     ::plugin_toolkit::serde::Deserialize,
-//!     ::plugin_toolkit::schemars::JsonSchema,
-//! )]
-//! #[serde(crate = "::plugin_toolkit::serde")]
-//! #[schemars(crate = "::plugin_toolkit::schemars")]
-//! pub struct Foo { … }
-//! ```
-//!
-//! `clap::Args` and `Default` are added only for `args` flavor. clap has
-//! no `crate = ...` attribute so it must be reachable as the path
-//! `::plugin_toolkit::clap`, which it is via toolkit's re-export.
-
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, quote};
 use syn::{
@@ -41,7 +5,8 @@ use syn::{
     parse::ParseStream, parse_quote, punctuated::Punctuated,
 };
 
-pub(crate) struct PluginStructAttr {
+#[derive(Debug)]
+pub struct PluginStructAttr {
     pub args: bool,
     pub crate_path: syn::Path,
 }
@@ -61,9 +26,6 @@ impl Parse for PluginStructAttr {
         if input.is_empty() {
             return Ok(out);
         }
-        // Two grammars share this attr: bare idents (`args`, `output`) and
-        // `key = value` pairs (currently only `crate = ::path`). Parse a flat
-        // comma-separated list and dispatch per item.
         let metas = Punctuated::<Meta, syn::Token![,]>::parse_terminated(input)?;
         for m in metas {
             match m {
@@ -73,7 +35,7 @@ impl Parse for PluginStructAttr {
                     })?;
                     match id.to_string().as_str() {
                         "args" => out.args = true,
-                        "output" => { /* alias for default */ }
+                        "output" => {}
                         other => {
                             return Err(syn::Error::new(
                                 id.span(),
@@ -86,7 +48,7 @@ impl Parse for PluginStructAttr {
                     let key = nv
                         .path
                         .get_ident()
-                        .map(|i| i.to_string())
+                        .map(ToString::to_string)
                         .unwrap_or_default();
                     match key.as_str() {
                         "crate" => match &nv.value {
@@ -118,14 +80,8 @@ impl Parse for PluginStructAttr {
     }
 }
 
-/// Map one `#[plugin(...)]` meta item to its `#[serde(...)]` equivalent token
-/// stream. This is the whole point of the orca-native attribute namespace: a
-/// plugin writes `#[plugin(skip_if_none)]` and never names serde. schemars
-/// reads the emitted `#[serde(...)]` attributes directly, so a single
-/// translation covers both (de)serialization and JSON-schema shape.
 fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
     match m {
-        // Bare flags: `#[plugin(skip)]`, `#[plugin(default)]`, …
         Meta::Path(p) => {
             let id = p
                 .get_ident()
@@ -138,7 +94,6 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 "untagged" => quote! { untagged },
                 "transparent" => quote! { transparent },
                 "deny_unknown" => quote! { deny_unknown_fields },
-                // The single most common boilerplate: omit `None` from output.
                 "skip_if_none" => quote! { skip_serializing_if = "Option::is_none" },
                 other => {
                     return Err(syn::Error::new_spanned(
@@ -148,7 +103,6 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 }
             })
         }
-        // key = value: `#[plugin(rename_all = "camelCase")]`, …
         Meta::NameValue(nv) => {
             let key = nv
                 .path
@@ -164,7 +118,6 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 "alias" => quote! { alias = #val },
                 "with" => quote! { with = #val },
                 "default" => quote! { default = #val },
-                // orca spelling → serde spelling.
                 "skip_if" => quote! { skip_serializing_if = #val },
                 other => {
                     return Err(syn::Error::new_spanned(
@@ -181,28 +134,19 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
     }
 }
 
-/// Rewrite every `#[plugin(...)]` attribute in `attrs` into the corresponding
-/// `#[serde(...)]` attribute (dropping the `#[plugin(...)]` original). Applied
-/// to the container, every field, and every enum variant so the plugin source
-/// never mentions serde at any level.
-/// True for the orca field attribute `#[orca(...)]` (canonical) or its
-/// deprecated one-release alias `#[plugin(...)]`.
-pub(crate) fn is_orca_field_attr(a: &Attribute) -> bool {
+#[must_use]
+pub fn is_orca_field_attr(a: &Attribute) -> bool {
     a.path().is_ident("orca") || a.path().is_ident("plugin")
 }
 
-/// Span of the first DEPRECATED `#[plugin(...)]` field/variant/container
-/// attribute anywhere in `item`, if any. Used to fire a loud build-time
-/// deprecation warning steering authors to `#[orca(...)]`. Scans the container
-/// and every field (struct fields, enum-variant fields) since `#[plugin(...)]`
-/// can appear at any of those levels.
-pub(crate) fn deprecated_plugin_attr_span(item: &DeriveInput) -> Option<proc_macro2::Span> {
+#[must_use]
+pub fn deprecated_plugin_attr_span(item: &DeriveInput) -> Option<proc_macro2::Span> {
     use syn::spanned::Spanned;
     fn scan(attrs: &[Attribute]) -> Option<proc_macro2::Span> {
         attrs
             .iter()
             .find(|a| a.path().is_ident("plugin"))
-            .map(|a| a.span())
+            .map(Spanned::span)
     }
     if let Some(s) = scan(&item.attrs) {
         return Some(s);
@@ -266,8 +210,6 @@ fn translate_attrs(attrs: &mut Vec<Attribute>, clap_help: ClapHelp) -> syn::Resu
     Ok(())
 }
 
-/// Walk the whole item — container, fields, and (for enums) variants and their
-/// fields — translating `#[plugin(...)]` → `#[serde(...)]` everywhere.
 fn description_lit(nv: &syn::MetaNameValue, duplicate: bool) -> syn::Result<syn::LitStr> {
     if duplicate {
         return Err(syn::Error::new_spanned(&nv.path, "duplicate `description`"));
@@ -335,9 +277,8 @@ fn translate_fields(fields: &mut Fields, clap_help: ClapHelp) -> syn::Result<()>
     Ok(())
 }
 
-pub(crate) fn expand(attr: PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
-    // Detect the deprecated `#[plugin(...)]` field attribute BEFORE
-    // `translate_item` strips it, so we can fire a loud build-time warning.
+#[must_use]
+pub fn expand(attr: PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
     let plugin_attr_shim = deprecated_plugin_attr_span(&item).map(|span| {
         crate::deprecation_shim(
             span,
@@ -348,18 +289,10 @@ pub(crate) fn expand(attr: PluginStructAttr, mut item: DeriveInput) -> TokenStre
         return e.to_compile_error();
     }
     let crate_path = &attr.crate_path;
-    // `#[serde(crate = "...")]` / `#[schemars(crate = "...")]` take a string
-    // literal, not a path token. Stringify by rendering the path's tokens.
     let crate_path_str = crate_path.to_token_stream().to_string().replace(' ', "");
     let serde_path = format!("{crate_path_str}::serde");
     let schemars_path = format!("{crate_path_str}::schemars");
 
-    // An `args` enum is a CLI value choice, not a flag group: it derives
-    // `clap::ValueEnum`, where an `args` struct derives `clap::Args` + Default.
-    // This lets one macro thin both shapes — a plugin's arg enums
-    // (`EngineFlavor`, `Channel`, …) stop hand-writing the 8-line verbose
-    // derive. `Default` is left to the author for enums (it needs a `#[default]`
-    // variant, which not every value enum has).
     let is_enum = matches!(item.data, Data::Enum(_));
     let derives = if attr.args && is_enum {
         quote! {

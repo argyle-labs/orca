@@ -59,7 +59,7 @@ A tool is a single annotated function. You write `#[orca_tool(domain = "…", ve
 - **HTTP** — `axum_router(ctx)` mounts one POST route per tool.
 - **CLI** — `clap_command()` + `cli_dispatch()` drive `orca exec <name>`.
 
-All of these live in [`projects/dispatch/src/registry.rs`](../../projects/dispatch/src/registry.rs), backed by the `ToolRegistration` inventory slice in [`projects/dispatch/src/inventory_slice.rs`](../../projects/dispatch/src/inventory_slice.rs) and the type-erased `ErasedTool` wrapper in [`projects/dispatch/src/erased.rs`](../../projects/dispatch/src/erased.rs). The tool name (`<domain>.<verb>`), its JSON schema, and its handler all come from the one annotated function, so the inventory is the single source of truth for every surface.
+All of these live in [`projects/dispatch/src/registry.rs`](../../projects/dispatch/src/registry.rs), backed by the `ToolRegistration` inventory slice in [`projects/tool-registry/src/lib.rs`](../../projects/tool-registry/src/lib.rs) and the type-erased `ErasedTool` wrapper in [`projects/tool-registry/src/erased.rs`](../../projects/tool-registry/src/erased.rs). The tool name (`<domain>.<verb>`), its JSON schema, and its handler all come from the one annotated function, so the inventory is the single source of truth for every surface.
 
 The macro pair is split into `derive` (proc-macro) + `dispatch` (runtime) for the same reason `serde-derive` and `serde` are separate: a proc-macro crate exports only macros, so the runtime code lives in its own crate. Args and outputs cross the erased boundary as `serde_json::Value` (see the module docs in `registry.rs`), and callers downcast via serde immediately after dispatch.
 

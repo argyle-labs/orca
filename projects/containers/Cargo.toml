@@ -28,6 +28,7 @@ utils = { workspace = true }
 # `#[orca_tool]` machinery.
 contract = { workspace = true, features = ["in-process"] }
 derive = { workspace = true }
+derive-tool = { workspace = true }
 schemars = { workspace = true }
 
 # Backend-agnostic notification dispatcher. C3 wires every reconciler

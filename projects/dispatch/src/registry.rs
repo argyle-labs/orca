@@ -47,16 +47,15 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::erased::{ErasedTool, value_to_text};
-use crate::inventory_slice::ToolRegistration;
 use contract::ToolCtx;
+use tool_registry::{ErasedTool, value_to_text, with_id};
 
 // ── Cache ────────────────────────────────────────────────────────────────────
 
 struct ToolCache {
     /// Stable order from inventory walk; used for `mcp_definitions` /
     /// `names` / `role_table` so output is deterministic per build.
-    ordered: Vec<Box<dyn ErasedTool>>,
+    ordered: &'static [Box<dyn ErasedTool>],
     /// Name → index into `ordered`. `dispatch` and friends look up here.
     by_name: HashMap<&'static str, usize>,
     /// One message per id claimed by two tools.
@@ -67,22 +66,13 @@ static CACHE: OnceLock<ToolCache> = OnceLock::new();
 
 fn cache() -> &'static ToolCache {
     CACHE.get_or_init(|| {
-        let mut ordered: Vec<Box<dyn ErasedTool>> = Vec::new();
-        let mut by_name: HashMap<&'static str, usize> = HashMap::new();
-        for entry in inventory::iter::<ToolRegistration> {
-            // Dedup by name rather than panicking: an artifact built with more
-            // than one crate-type (e.g. `["cdylib", "rlib"]`) emits each
-            // `inventory` entry once per crate-type, and a duplicate must not
-            // abort `tool_manifest_json()` while a plugin builds its handshake
-            // manifest. First registration wins.
-            if by_name.contains_key(entry.name) {
-                continue;
-            }
-            let tool = (entry.make_erased)();
-            by_name.insert(entry.name, ordered.len());
-            ordered.push(tool);
-        }
-        let (_, id_conflicts) = index_ids(&ordered);
+        let ordered = tool_registry::registered_tools();
+        let by_name = ordered
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.name(), i))
+            .collect();
+        let (_, id_conflicts) = index_ids(ordered);
         ToolCache {
             ordered,
             by_name,
@@ -470,14 +460,6 @@ pub fn dispatchable(name: &str, args: &Value) -> bool {
 
 // ── MCP ──────────────────────────────────────────────────────────────────────
 
-/// Insert `id` only when present: consumers treat a missing key and `null` differently.
-pub fn with_id(mut def: Value, id: Option<impl serde::Serialize>) -> Value {
-    if let (Some(id), Some(obj)) = (id, def.as_object_mut()) {
-        obj.insert("id".into(), json!(id));
-    }
-    def
-}
-
 /// Build the JSON array for `tools/list`.
 pub fn mcp_definitions() -> Vec<Value> {
     let mut defs: Vec<Value> = cache()
@@ -531,39 +513,13 @@ pub fn mcp_definitions() -> Vec<Value> {
 /// emission. Returned as a `String` (not a typed Vec)
 /// so dispatch carries no dependency on the toolkit's abi types.
 pub fn tool_manifest_json() -> String {
-    let defs: Vec<Value> = cache()
-        .ordered
-        .iter()
-        .map(|t| {
-            with_id(
-                json!({
-                    "name": t.name(),
-                    "description": t.description(),
-                    "input_schema": t.input_schema(),
-                    "output_schema": t.output_schema(),
-                    "role": t.required_role(),
-                    "execute_gated": t.execute_gated(),
-                    "risk": t.risk(),
-                    "dry_run_aware": t.dry_run_aware(),
-                    "data_mutation": t.data_mutation(),
-                    "local_only": !t.remote_ok(),
-                    "reaches": t.reaches(),
-                    "tool_calls": t.tool_calls(),
-                    "tool_callable": t.tool_callable(),
-                    "remote_admin": t.remote_admin(),
-                }),
-                t.id(),
-            )
-        })
-        .collect();
-    // The registry is always serializable JSON; never fails in practice.
-    serde_json::to_string(&defs).unwrap_or_else(|_| "[]".to_string())
+    tool_registry::registered_manifest_json()
 }
 
 /// Dispatch a `tools/call` by name, returning a structured JSON value.
 /// Returns `Err` for unknown tool names.
 pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
-    if crate::erased::dry_run_requested(&args)? {
+    if tool_registry::dry_run_requested(&args)? {
         return dispatch_inner(name, args, ctx).await;
     }
     let result = dispatch_inner(name, args, ctx).await;
@@ -592,6 +548,20 @@ async fn dispatch_inner(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value>
         }
     }
     dispatch_verb(name, args, ctx).await
+}
+
+pub(crate) fn dispatch_boxed<'a>(
+    name: &'a str,
+    args: contract::JsonAny,
+    ctx: &'a ToolCtx,
+) -> futures::future::BoxFuture<'a, Result<contract::JsonAny>> {
+    Box::pin(async move { dispatch(name, args.0, ctx).await.map(contract::JsonAny) })
+}
+
+pub(crate) fn init_dispatcher() -> Result<()> {
+    #[cfg(feature = "in-process")]
+    init()?;
+    Ok(())
 }
 
 #[cfg(feature = "in-process")]
@@ -624,7 +594,7 @@ fn core_verb(
     let caller = ctx.verified_caller()?;
     let execute_gated = find(name).is_some_and(|t| t.execute_gated())
         || crate::tool_roles::plugin_execute_gated(name);
-    let dry_run = ctx.dry_run() || crate::erased::dry_run_requested(args).unwrap_or(true);
+    let dry_run = ctx.dry_run() || tool_registry::dry_run_requested(args).unwrap_or(true);
     let verb = key.verb(
         contract::invocation_scope::VerbCaller {
             user_id: caller.user_id.clone(),
@@ -654,7 +624,7 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
     if let Some(system) = take_system_target(name, &mut args, ctx).await? {
         // Same rule as an ambient-peer forward: nothing proves the target
         // honours `dryRun`, so only an execute-gated tool may dry-run remotely.
-        if crate::erased::dry_run_requested(&args)? && !crate::tool_roles::plugin_dry_run_ok(name) {
+        if tool_registry::dry_run_requested(&args)? && !crate::tool_roles::plugin_dry_run_ok(name) {
             let msg = if dynamic_owns(name) {
                 format!("{name} does not support dryRun on system {system}; run it without dryRun")
             } else {
@@ -672,7 +642,7 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
         return tool.run_json(args, ctx).await;
     }
     authorize_fallback(name, ctx)?;
-    let dry_run = crate::erased::dry_run_requested(&args)?;
+    let dry_run = tool_registry::dry_run_requested(&args)?;
     if crate::tool_roles::plugin_execute_gated(name)
         && let Some(obj) = args.as_object_mut()
     {
@@ -726,7 +696,7 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
     // universal `unit.<kind>.<verb>` surface share this one entrypoint.
     match dynamic_dispatch(name, &args, ctx).await {
         Some(result) if dry_run && crate::tool_roles::plugin_dry_run_aware(name) => {
-            crate::erased::require_dry_run_marked(name, result?)
+            tool_registry::require_dry_run_marked(name, result?)
         }
         Some(result) => result,
         None => {
@@ -856,7 +826,7 @@ pub(crate) async fn forward_to_peer(
         .map_err(|_| {
             anyhow::anyhow!("unknown tool: {name} (no mesh transport to reach peer {peer})")
         })?;
-    let dry_run = crate::erased::dry_run_requested(&args)?;
+    let dry_run = tool_registry::dry_run_requested(&args)?;
     if let Some(obj) = args.as_object_mut() {
         obj.remove(AMBIENT_PEER_KEY);
         // Only a tool this host knows as execute-gated gets the explicit
@@ -882,7 +852,7 @@ pub(crate) async fn forward_to_peer(
         )
         .await?;
     if dry_run && crate::tool_roles::plugin_dry_run_aware(name) {
-        return crate::erased::require_dry_run_marked(name, result);
+        return tool_registry::require_dry_run_marked(name, result);
     }
     Ok(result)
 }
@@ -1391,7 +1361,6 @@ mod tests {
     //! walk + populated-dispatch path is exercised in `fleet::inventory_tests`
     //! where every domain crate is linked in.
     use super::*;
-    use crate::erased::ToolWrapper;
     use anyhow::Result;
     use async_trait::async_trait;
     use contract::{OrcaTool, OrcaToolDef, ToolCtx};
@@ -1399,6 +1368,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use std::marker::PhantomData;
     use std::sync::Arc;
+    use tool_registry::ToolWrapper;
 
     #[derive(Deserialize, Serialize, JsonSchema)]
     struct EchoArgs {
@@ -1423,23 +1393,7 @@ mod tests {
         }
     }
 
-    fn make_ctx() -> ToolCtx {
-        use contract::config::{Config, Model};
-        use std::path::PathBuf;
-        ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: "http://localhost:1234".into(),
-            ollama_url: "http://localhost:11434".into(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/tmp"),
-            memory_root: PathBuf::from("/tmp"),
-            db_path: PathBuf::from("/tmp/test.db"),
-            ports: Default::default(),
-        }))
-    }
+    use tool_registry::test_ctx as make_ctx;
 
     #[derive(Deserialize, Serialize, JsonSchema)]
     struct AddArgs {

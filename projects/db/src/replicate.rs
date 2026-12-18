@@ -1,16 +1,6 @@
 //! Generic shared-state replication registry.
 //!
 //! A row type opts into mesh replication with `#[derive(Replicated)]`
-//! (see `orca-macro`):
-//!
-//! ```
-//! # extern crate macro_runtime as plugin_toolkit;
-//! # use derive::Replicated;
-//! # use serde::{Deserialize, Serialize};
-//! #[derive(Serialize, Deserialize, Replicated)]
-//! #[replicate(table = "users", lww = "updated_at")]
-//! pub struct ReplicaUser { pub id: String, /* … */ pub updated_at: String }
-//! ```
 //!
 //! The derive emits one [`ReplicatedRegistration`] into the inventory slice
 //! this crate collects, wiring two type-erased fns:

@@ -67,7 +67,7 @@ impl Drop for HomeEnvGuard {
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 
 // ── Args / Output types (shared by every surface) ────────────────
 

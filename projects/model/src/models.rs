@@ -6,7 +6,7 @@
 //! key lives in `secrets` under `model.<id>.api_key`.
 
 use crate::discovery::{DiscoveredModel, EndpointProbe, claude_models, probe_endpoints};
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

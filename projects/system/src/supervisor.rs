@@ -12,7 +12,7 @@
 use std::process::Command;
 
 use anyhow::Result;
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

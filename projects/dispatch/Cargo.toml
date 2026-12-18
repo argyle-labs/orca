@@ -38,6 +38,7 @@ server = ["dep:axum", "dep:tower"]
 [dependencies]
 uuid = { workspace = true }
 contract = { workspace = true }
+tool-registry = { workspace = true }
 plugin-abi = { workspace = true }
 utils = { workspace = true }
 anyhow = { workspace = true }
@@ -48,12 +49,12 @@ inventory = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_path_to_error = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true, optional = true }
 clap = { workspace = true }
 
 [dev-dependencies]
+tool-registry = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 async-trait = { workspace = true }
 orca-dispatch = { path = ".", features = ["core"] }

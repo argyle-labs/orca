@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 use anyhow::{Result, anyhow, bail};
 pub use db::service_endpoints::validate_url;
 use db::service_endpoints::{self as store, ServiceEndpointRow};
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

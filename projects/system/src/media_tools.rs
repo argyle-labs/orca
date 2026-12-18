@@ -29,7 +29,7 @@
 //! N media plugins add 0 tools. Dispatched through the single daemon handler so
 //! CLI / REST / MCP / UI share one path.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use plugin_toolkit::media::{
     self, MediaCapability, MediaCredentials, MediaProvider, MediaRole, MediaType, MediaUnit,
     MediaUrl, PathChange, RescanOutcome, RescanTarget, merge_units,

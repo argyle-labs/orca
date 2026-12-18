@@ -89,7 +89,7 @@ pub async fn vpn_dispatch(name: &str, args: &Value) -> Option<Result<Value>> {
 }
 
 fn args_without_dry_run(args: &Value) -> Result<(Value, bool)> {
-    let dry_run = crate::erased::dry_run_requested(args)?;
+    let dry_run = tool_registry::dry_run_requested(args)?;
     let mut args = args.clone();
     if let Some(obj) = args.as_object_mut() {
         obj.remove(contract::plan::DRY_RUN_FIELD);
@@ -99,7 +99,7 @@ fn args_without_dry_run(args: &Value) -> Result<(Value, bool)> {
 
 async fn run_session(args: &Value) -> Result<Value> {
     let (args, dry_run) = args_without_dry_run(args)?;
-    let a: SessionArgs = crate::erased::parse_named_args(SESSION_TOOL, args)?;
+    let a: SessionArgs = tool_registry::parse_named_args(SESSION_TOOL, args)?;
     if dry_run {
         let owner = vpn::provider_named(&a.provider)?;
         return Ok(json!({
@@ -115,7 +115,7 @@ async fn run_session(args: &Value) -> Result<Value> {
 
 async fn run_port_forward(args: &Value) -> Result<Value> {
     let (args, dry_run) = args_without_dry_run(args)?;
-    let a: PortForwardArgs = crate::erased::parse_named_args(PORT_FORWARD_TOOL, args)?;
+    let a: PortForwardArgs = tool_registry::parse_named_args(PORT_FORWARD_TOOL, args)?;
     if dry_run {
         let owner = vpn::provider_named(&a.provider)?;
         return Ok(json!({
@@ -207,7 +207,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err();
-        crate::erased::assert_invalid(&err, "provider");
+        assert!(
+            tool_registry::invalid_message(&err).is_some_and(|m| m.contains("provider")),
+            "{err}"
+        );
     }
 
     #[test]

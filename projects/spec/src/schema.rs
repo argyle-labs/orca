@@ -3,7 +3,7 @@
 //! Tools call into `db::schema` for the heavy introspection +
 //! tabbed view rendering.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 
 use db::schema::types::{
     AddSchemaArgs, GetSchemaArgs, GetSchemaOutput, ListSchemasArgs, ListSchemasOutput,

@@ -89,7 +89,7 @@ async fn run_query(args: &Value, live: bool) -> Result<Value> {
         UpsQueryArgs::default()
     } else {
         let tool = if live { STATE_TOOL } else { CONFIG_TOOL };
-        crate::erased::parse_named_args(tool, args.clone())?
+        tool_registry::parse_named_args(tool, args.clone())?
     };
     if live {
         let states = ups::state(a).await;
@@ -101,7 +101,7 @@ async fn run_query(args: &Value, live: bool) -> Result<Value> {
 }
 
 async fn run_configure(args: &Value) -> Result<Value> {
-    let a: UpsConfigSetArgs = crate::erased::parse_named_args(CONFIGURE_TOOL, args.clone())?;
+    let a: UpsConfigSetArgs = tool_registry::parse_named_args(CONFIGURE_TOOL, args.clone())?;
     let outcome = ups::config_set(a).await?;
     serde_json::to_value(&outcome).map_err(|e| anyhow::anyhow!("encode ups outcome: {e}"))
 }
@@ -160,7 +160,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err();
-        crate::erased::assert_invalid(&err, "provider");
+        assert!(
+            tool_registry::invalid_message(&err).is_some_and(|m| m.contains("provider")),
+            "{err}"
+        );
     }
 
     struct TestUps;

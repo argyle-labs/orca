@@ -17,6 +17,7 @@ path = "src/lib.rs"
 plugin-toolkit = { workspace = true, features = ["tools"] }
 contract = { workspace = true }
 derive = { workspace = true }
+derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
 graphql = { workspace = true, default-features = true }
 mcp = { workspace = true }

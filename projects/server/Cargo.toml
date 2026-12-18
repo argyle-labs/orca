@@ -34,6 +34,7 @@ utils = { workspace = true, default-features = true }
 dispatch = { workspace = true, default-features = true, features = ["server"] }
 plugin-loader = { workspace = true }
 derive = { workspace = true }
+derive-tool = { workspace = true }
 contract = { workspace = true, default-features = true }
 db = { workspace = true, default-features = true }
 identities = { workspace = true }

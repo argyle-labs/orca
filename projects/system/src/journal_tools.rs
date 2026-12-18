@@ -5,7 +5,7 @@
 //! path or smuggle another option. Messages pass through the logging redactor
 //! before they leave the host.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use plugin_toolkit::process::{Command, Output};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

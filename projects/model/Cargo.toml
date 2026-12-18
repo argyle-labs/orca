@@ -22,6 +22,7 @@ plugin-toolkit = { workspace = true, features = ["tools"] }
 # per-item annotations). See [[project-orca-macro-runtime-migration]].
 contract = { workspace = true, default-features = true }
 derive = { workspace = true }
+derive-tool = { workspace = true }
 
 utils = { workspace = true, default-features = true }
 files = { workspace = true }

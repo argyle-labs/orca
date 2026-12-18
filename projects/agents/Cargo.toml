@@ -18,6 +18,7 @@ path = "src/lib.rs"
 plugin-toolkit = { workspace = true, features = ["tools"] }
 contract = { workspace = true }
 derive = { workspace = true }
+derive-tool = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

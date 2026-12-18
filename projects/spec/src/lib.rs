@@ -9,7 +9,7 @@ mod schema;
 pub mod surfaces;
 
 use anyhow::{Context, Result, anyhow};
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

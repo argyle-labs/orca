@@ -23,7 +23,7 @@ use contract::guest_exec::{
     ExecOutput, ExecRequest, GuestExec, GuestRef, WriteFileRequest, register_provider,
 };
 use contract::{BoxFuture, ToolCtx};
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

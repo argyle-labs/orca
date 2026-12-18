@@ -55,7 +55,11 @@ async fn vm_list(_args: ServerInfoArgs, _ctx: &ToolCtx) -> Result<ServerInfoOut>
 #[test]
 fn reaches_rides_the_tool_manifest() {
     let manifest: Vec<plugin_toolkit::abi::ToolDef> = serde_json::from_str(
-        &plugin_toolkit::tool_manifest::manifest_for_prefixes(&["doc_anchor."]).unwrap(),
+        &plugin_toolkit::tool_manifest::manifest_for_prefixes(
+            &tool_registry::INVENTORY_DISPATCHER,
+            &["doc_anchor."],
+        )
+        .unwrap(),
     )
     .unwrap();
     let def = |n: &str| manifest.iter().find(|d| d.name == n).unwrap();

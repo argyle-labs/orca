@@ -1,7 +1,7 @@
 //! `system.refusal_detail` — the admin-only switch for whether authorization
 //! refusals carry their reason to the caller.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

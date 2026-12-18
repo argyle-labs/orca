@@ -1,20 +1,3 @@
-//! Attribute form of `endpoint_resource`:
-//!
-//! ```text
-//! #[endpoint_resource(plugin = "ntfy")]
-//! pub struct NtfyEndpoint {
-//!     pub name: String,
-//!     pub base_url: String,
-//!     pub topic: String,
-//!     #[secret]
-//!     pub token: Option<String>,
-//!     pub enabled: bool,
-//! }
-//! ```
-//!
-//! Parses the struct, extracts fields (respecting `#[secret]` and `Option<T>`),
-//! then delegates to `endpoint_resource::expand()`.
-
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{
@@ -28,15 +11,8 @@ use crate::endpoint_resource::{EndpointField, EndpointResource, unwrap_option};
 pub(crate) struct EndpointResourceAttr {
     pub(crate) plugin: LitStr,
     pub(crate) table: Option<String>,
-    /// Crate path the macro emits against. Defaults to `::plugin_toolkit`;
-    /// domain crates pass `crate = ::macro_runtime` to anchor against the
-    /// lower-level macro-runtime crate.
     pub(crate) crate_path: syn::Path,
-    /// Opt-in mesh replication: the last-write-wins column name (`"updated_at"`).
-    /// See [`crate::endpoint_resource::EndpointResource::lww`].
     pub(crate) lww: Option<String>,
-    /// Verbs whose generated tool is withheld. See
-    /// [`crate::endpoint_resource::EndpointResource::skip`].
     pub(crate) skip: std::collections::HashSet<String>,
     pub(crate) peer_writable: Vec<String>,
 }
@@ -54,7 +30,7 @@ impl Parse for EndpointResourceAttr {
             let key = nv
                 .path
                 .get_ident()
-                .map(|i| i.to_string())
+                .map(ToString::to_string)
                 .unwrap_or_default();
             if key == "crate" {
                 let Expr::Path(p) = &nv.value else {
@@ -120,11 +96,12 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: ItemStruct) -> syn::Resul
         }
     };
 
-    // `name`, `routes`, and `enabled` are implicit fields managed by the
-    // macro (PK / built-in connection-fallback list / toggle). The user may
-    // include them for documentation clarity but they're filtered out.
     let data_fields = named.iter().filter(|f| {
-        let n = f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+        let n = f
+            .ident
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
         n != "name" && n != "routes" && n != "enabled"
     });
 
@@ -154,8 +131,6 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: ItemStruct) -> syn::Resul
         });
     }
 
-    // No explicit `table:` → shared mode targeting the core `endpoints` table.
-    // An explicit `table:` (e.g. `managed_mounts`) opts out onto its own table.
     let shared = attr.table.is_none();
     let table = attr.table.unwrap_or_else(|| "endpoints".to_string());
 
@@ -170,9 +145,6 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: ItemStruct) -> syn::Resul
         peer_writable: attr.peer_writable,
     };
 
-    // The struct definition is consumed — we emit nothing from it.
-    // The macro generates EndpointRow, EndpointEntry, endpoint_db, and tools.
-    // Emit a type alias so the struct's original name stays usable.
     let struct_ident = &item.ident;
     let alias = if struct_ident != "EndpointRow" {
         quote! { pub type #struct_ident = EndpointRow; }

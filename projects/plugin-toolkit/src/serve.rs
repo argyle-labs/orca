@@ -39,7 +39,6 @@ use crate::tool_manifest::{manifest_for_prefixes, minimal_ctx};
 
 /// What a plugin declares about itself when it starts serving. The tool manifest
 /// is derived from the linked `#[orca_tool]` inventory filtered to `prefixes`.
-#[derive(Default)]
 #[non_exhaustive]
 pub struct PluginSpec {
     /// Plugin name (== `target_software`).
@@ -62,6 +61,7 @@ pub struct PluginSpec {
     /// Embedded `orca.api-surface/v1` documents, `(name, body)`, advertised in
     /// the Hello and served on `SurfaceGet`.
     pub api_surfaces: Vec<(String, &'static [u8])>,
+    pub dispatcher: &'static tool_registry::ToolDispatcher,
 }
 
 /// Hybrid backend dispatch: `(tool, args) -> Option<Result<result, error>>`,
@@ -105,9 +105,10 @@ pub const DUMP_SURFACE_ENV: &str = "ORCA_PLUGIN_DUMP_SURFACE";
 /// The plugin's derived tool manifest, filtered to `prefixes` from the linked
 /// `#[orca_tool]` inventory. Shared by the handshake and the [`DUMP_MANIFEST_ENV`]
 /// introspection path so both see exactly the same surface.
-fn derive_manifest(prefixes: &[String]) -> Result<Vec<ToolDef>> {
-    let prefixes: Vec<&str> = prefixes.iter().map(String::as_str).collect();
-    serde_json::from_str(&manifest_for_prefixes(&prefixes)?).context("parse tool manifest")
+fn derive_manifest(spec: &PluginSpec) -> Result<Vec<ToolDef>> {
+    let prefixes: Vec<&str> = spec.prefixes.iter().map(String::as_str).collect();
+    serde_json::from_str(&manifest_for_prefixes(spec.dispatcher, &prefixes)?)
+        .context("parse tool manifest")
 }
 
 /// Linked `#[orca_tool]`s that none of the plugin's declared prefixes cover.
@@ -138,12 +139,12 @@ fn check_capabilities(offered: &[String]) -> std::result::Result<(), MissingCapa
     Err(MissingCapabilities { missing })
 }
 
-fn linked_tool_names() -> Result<Vec<String>> {
+fn linked_tool_names(dispatcher: &tool_registry::ToolDispatcher) -> Result<Vec<String>> {
     #[derive(serde::Deserialize)]
     struct Linked {
         name: String,
     }
-    let all: Vec<Linked> = serde_json::from_str(&dispatch::tool_manifest_json())
+    let all: Vec<Linked> = serde_json::from_str(&(dispatcher.tool_manifest_json)())
         .context("parse linked tool manifest")?;
     Ok(all.into_iter().map(|d| d.name).collect())
 }
@@ -179,7 +180,7 @@ fn declared_surface(spec: &PluginSpec) -> Result<Value> {
     Ok(serde_json::json!({
         "name": spec.name,
         "version": spec.version,
-        "tools": derive_manifest(&spec.prefixes)?,
+        "tools": derive_manifest(spec)?,
         "backends": backends,
     }))
 }
@@ -234,13 +235,16 @@ fn surface_reply(surfaces: &[(String, &'static [u8])], id: u64, name: &str) -> F
 pub fn serve(spec: PluginSpec) -> Result<()> {
     utils::privileged::ensure_shippable()?;
     check_shared_endpoint_providers(&spec.name)?;
-    check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names()?)?;
-    #[cfg(feature = "in-process")]
-    dispatch::init()?;
+    check_tool_coverage(
+        &spec.name,
+        &spec.prefixes,
+        &linked_tool_names(spec.dispatcher)?,
+    )?;
+    (spec.dispatcher.init)()?;
     // Off-orca introspection: dump the manifest and exit before touching a
     // socket. The CI gate (and local validation) drives this path.
     if std::env::var_os(DUMP_MANIFEST_ENV).is_some() {
-        let manifest = derive_manifest(&spec.prefixes)?;
+        let manifest = derive_manifest(&spec)?;
         println!(
             "{}",
             serde_json::to_string(&manifest).context("serialize manifest")?
@@ -263,9 +267,12 @@ pub fn serve(spec: PluginSpec) -> Result<()> {
 /// testable over an in-memory `UnixStream` pair.
 pub fn serve_on<S: Read + Write + 'static>(stream: S, spec: PluginSpec) -> Result<()> {
     check_shared_endpoint_providers(&spec.name)?;
-    check_tool_coverage(&spec.name, &spec.prefixes, &linked_tool_names()?)?;
-    #[cfg(feature = "in-process")]
-    dispatch::init()?;
+    check_tool_coverage(
+        &spec.name,
+        &spec.prefixes,
+        &linked_tool_names(spec.dispatcher)?,
+    )?;
+    (spec.dispatcher.init)()?;
     serve_session(stream, spec, None)
 }
 
@@ -308,7 +315,7 @@ fn serve_session<S: Read + Write + 'static>(
     let heartbeat = heartbeat.map(|(writer, every)| Heartbeat::start(writer, write_lock, every));
 
     // ── Handshake: Hello → Welcome (major-compatible). ──
-    let manifest: Vec<ToolDef> = derive_manifest(&spec.prefixes)?;
+    let manifest: Vec<ToolDef> = derive_manifest(&spec)?;
     // Verbatim passthrough: the daemon parses each element into its own richer
     // `BackendDef`, so we must not narrow it through a proto struct here.
     let mut backends: Vec<Value> =
@@ -330,7 +337,7 @@ fn serve_session<S: Read + Write + 'static>(
         backends,
         schema,
         api_surfaces: surface_refs(&spec.api_surfaces)?,
-        inventory_count: linked_tool_names()?.len(),
+        inventory_count: linked_tool_names(spec.dispatcher)?.len(),
     };
     write_frame(&mut *stream.borrow_mut(), &hello)?;
 
@@ -404,7 +411,12 @@ fn serve_session<S: Read + Write + 'static>(
                         {
                             return res.map_err(|e| backend_error(&tool, &e));
                         }
-                        crate::reactor::block_on(dispatch::dispatch(&tool, args, &ctx))
+                        crate::reactor::block_on((spec.dispatcher.dispatch)(
+                            &tool,
+                            args.into(),
+                            &ctx,
+                        ))
+                        .map(|out| out.0)
                     })
                 });
                 drop(beating);
@@ -797,6 +809,7 @@ mod tests {
             schema_json: crate::backend_def::EMPTY_SCHEMAS.into(),
             backend_dispatch: None,
             api_surfaces: Vec::new(),
+            dispatcher: &tool_registry::INVENTORY_DISPATCHER,
         }
     }
 
@@ -1059,6 +1072,7 @@ mod tests {
             schema_json: String::new(),
             backend_dispatch: None,
             api_surfaces: Vec::new(),
+            dispatcher: &tool_registry::INVENTORY_DISPATCHER,
         };
 
         let surface = declared_surface(&spec).expect("surface builds");
@@ -1100,6 +1114,7 @@ mod tests {
                 plugin_end,
                 PluginSpec {
                     api_surfaces: surfaces,
+                    dispatcher: &tool_registry::INVENTORY_DISPATCHER,
                     ..spec()
                 },
             )

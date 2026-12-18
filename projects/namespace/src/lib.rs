@@ -13,7 +13,7 @@
 //! Moved from `platform::profile` + `platform::profile_native` + `platform::profile_manager`
 //! in slice 3 of crate-topology-v2 (2026-05-27).
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

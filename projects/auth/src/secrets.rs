@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use anyhow::{anyhow, bail};
-use derive::orca_tool;
+use derive_tool::orca_tool;
 
 // ── Shared types ────────────────────────────────────────────────────────────
 
@@ -654,7 +654,11 @@ const _: () = {
         OrcaToolDef,
         plan::{DRY_RUN_FIELD, EXECUTE_FIELD},
     };
-    use __cp::dispatch::cli::{CliBuildFn, CliOp, CliRunFn};
+    use __cp::clap::ArgMatches;
+    use __cp::contract::ToolCtx;
+    use __cp::tool_registry::ToolDispatcher;
+    use __cp::tool_registry::cli::{CliBuildFn, CliOp, CliRunFn, CliRunFuture};
+    use ::std::sync::Arc;
     use ::plugin_toolkit as __cp;
 
     fn build() -> __cp::clap::Command {
@@ -662,7 +666,7 @@ const _: () = {
             .about(<$tool as OrcaToolDef>::DESCRIPTION)
             .arg(
                 __cp::clap::Arg::new(DRY_RUN_FIELD)
-                    .long(__cp::dispatch::cli::DRY_RUN_FLAG)
+                    .long(__cp::tool_registry::cli::DRY_RUN_FLAG)
                     .action(__cp::clap::ArgAction::SetTrue)
                     .help("Report what WOULD change and change nothing. Omitted, the change is applied."),
             )
@@ -675,21 +679,16 @@ const _: () = {
         <<$tool as OrcaToolDef>::Args as __cp::clap::Args>::augment_args(cmd)
     }
 
-    fn run(
-        m: &__cp::clap::ArgMatches,
-        ctx: ::std::sync::Arc<__cp::contract::ToolCtx>,
-    ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = __cp::anyhow::Result<()>> + Send>>
-    {
+    fn run(m: &ArgMatches, ctx: Arc<ToolCtx>, dispatcher: &'static ToolDispatcher) -> CliRunFuture {
         let m = m.clone();
         Box::pin(async move {
-            let peer = ctx.peer().map(|s| s.to_string());
-            let mut args =
-                <<$tool as OrcaToolDef>::Args as __cp::clap::FromArgMatches>::from_arg_matches(&m)
-                    .map_err(|e| __cp::anyhow::anyhow!("{e}"))?;
+            let peer = ctx.peer().map(str::to_owned);
+            let mut args = __cp::tool_registry::cli::parse_op_args::<$tool>(&m)?;
             resolve_value_from_stdin(&mut args, &mut ::std::io::stdin().lock())?;
 
             let dry_run = m.get_flag(DRY_RUN_FIELD);
-            let value = __cp::dispatch::cli::exec_gated::<$tool>(
+            let value = __cp::tool_registry::cli::exec_gated::<$tool>(
+                dispatcher,
                 args,
                 dry_run,
                 peer.as_deref(),

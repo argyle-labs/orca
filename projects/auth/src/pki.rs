@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use std::path::PathBuf;
 use utils::pki::{self as sdk_pki, Capability};
 

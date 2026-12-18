@@ -13,20 +13,12 @@ path = "src/lib.rs"
 [features]
 default = []
 full = ["in-process", "tools", "endpoints", "containers", "notify", "graphql", "openapi", "http", "descriptor", "jemalloc-stats", "xml"]
-# Host-side domain-proxy profile: the daemon/loader links this to turn on the
-# subcrate host-side JSON proxies (storage/service/deploy-target/contract/
-# dispatch `in-process`) that drive a loaded subprocess plugin's registered
-# backends. A THIN (out-of-process / subprocess) plugin does NOT enable it — it
-# advertises its backends and serves ops over the wire, so none of those
-# host-side proxies compile into it.
-# `contract?`/`dispatch?` propagate only when `tools` pulls them in.
 in-process = [
     "storage/in-process",
     "media/in-process",
     "service/in-process",
     "deploy-target/in-process",
     "contract?/in-process",
-    "dispatch?/in-process",
 ]
 # Data-driven endpoint executor (`plugin_toolkit::descriptor`): an embedded
 # `EndpointDescriptor` table + one shared validating executor replaces a
@@ -34,14 +26,7 @@ in-process = [
 # validator is hand-rolled and transport rides `capsink::http_request` — so a
 # descriptor-driven OpenAPI plugin links neither progenitor nor reqwest.
 descriptor = []
-# `#[orca_tool]` + dispatch register_op! anchors (ToolCtx/JsonAny/registry).
-# Also pulls light `utils` (default-features off — no reqwest/git2/tls) so a
-# tool plugin reaches the orca-owned `utils::time::Timestamp` via
-# `plugin_toolkit::time` without the http stack.
-# `futures-executor` rides `tools` so the thin `serve.rs` socket loop (gated
-# `tools`+`db`, `in-process` OFF) has a reactor-free `block_on`. Harmless on the
-# in-process profile, where `serve` uses tokio instead.
-tools = ["dep:contract", "dep:dispatch"]
+tools = ["dep:contract", "dep:tool-registry", "dep:derive-tool"]
 # `endpoint_resource!` registry layer — the PLUGIN-facing (thin) form. A plugin
 # declares tables + typed CRUD; the generated code routes every op through
 # `runtime::db_op` → the `db.op` capability (subprocess) or the host FFI channel
@@ -49,7 +34,7 @@ tools = ["dep:contract", "dep:dispatch"]
 # reqwest/mysql/postgres/moka): the daemon owns the one connection. `macro-runtime`
 # supplies the light `SchemaFragment` target the daemon applies. See
 # [[plugins-stay-thin]].
-endpoints = ["dep:macro-runtime"]
+endpoints = ["dep:macro-runtime", "dep:derive-resource"]
 db = ["endpoints"]
 # In-core (daemon-side) `endpoint_resource!` — for tables compiled INTO the
 # daemon (e.g. `system::managed_mounts`). There is no capability sink and no host
@@ -123,6 +108,8 @@ tikv-jemallocator = { workspace = true, optional = true }
 # The light `utils` core (default-features off → no contract/dispatch/tokio/glob)
 # is re-exported to plugins as `plugin_toolkit::{hash,id,url}`.
 derive = { workspace = true }
+derive-resource = { workspace = true, optional = true }
+derive-tool = { workspace = true, optional = true }
 # The generic storage domain (thin: serde/trait/registry only) stays always-on
 # so storage adapters need no feature flag. `default-features = false` sheds its
 # tokio-bound host-side proxy; toolkit's `in-process` turns it back on.
@@ -148,10 +135,7 @@ graphql_client = { workspace = true, optional = true }
 contract = { workspace = true, optional = true }
 db = { workspace = true, default-features = true, optional = true }
 secrets = { workspace = true, optional = true }
-# `default-features = false` sheds dispatch's `full`→`in-process`→`contract/
-# in-process` chain (and tokio) on the thin profile; toolkit's `in-process`
-# re-enables it via `dispatch?/in-process`.
-dispatch = { workspace = true, optional = true }
+tool-registry = { workspace = true, optional = true }
 macro-runtime = { workspace = true, optional = true }
 notifications = { workspace = true, optional = true }
 container-runtime = { workspace = true, optional = true }
@@ -212,10 +196,6 @@ required-features = ["full"]
 [[test]]
 name = "no_dependency_tools"
 required-features = ["full"]
-
-[[test]]
-name = "thin_plugin_features"
-required-features = ["tools"]
 
 [lints]
 workspace = true

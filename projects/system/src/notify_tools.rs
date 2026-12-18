@@ -9,7 +9,7 @@
 //! raises are additionally fanned once through the ephemeral dispatcher so
 //! they reach the user's configured backends immediately.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use notifications::dismissable as store;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -28,7 +28,7 @@ use crate::system_id::SystemId;
 use crate::system_info::current_or_collect;
 use crate::update_state::{self, read_channel_marker};
 use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
-use derive::orca_tool;
+use derive_tool::orca_tool;
 
 // Install-status path shapes (`BinaryStatus`/`ClaudeMdStatus`/...) are
 // defined in `install_status.rs` and reused directly here — there used to

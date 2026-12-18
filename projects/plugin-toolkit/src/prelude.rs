@@ -45,10 +45,11 @@ pub use crate::authz::{Admin, require_admin, require_caller_admin, verified_admi
 // `plugin_struct` / `plugin_error` are DEPRECATED one-release aliases (with the
 // `#[plugin(...)]` field attribute) so external plugin repos can migrate on
 // their own cadence; drop them next release.
-pub use derive::{
-    endpoint_resource, endpoint_tool, orca_error, orca_struct, orca_tool, plugin_error,
-    plugin_struct,
-};
+pub use derive::{orca_error, orca_struct, plugin_error, plugin_struct};
+#[cfg(feature = "endpoints")]
+pub use derive_resource::endpoint_resource;
+#[cfg(feature = "tools")]
+pub use derive_tool::{endpoint_tool, orca_tool};
 
 // ── Deploy-lifecycle helpers ────────────────────────────────────────────
 // `lifecycle::{run, stdout_string, timestamp}` — the exec/stderr/backup-stamp

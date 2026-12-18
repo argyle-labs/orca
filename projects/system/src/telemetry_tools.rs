@@ -16,7 +16,7 @@
 //! `db::metrics`, and this crate's `SystemInfoReport`, so it carries no mesh
 //! dependency — part of dissolving `system.topology`.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

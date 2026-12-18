@@ -26,7 +26,7 @@
 //! cannot read are reported in `unreadable` rather than silently skipped — a
 //! partial audit must never read as a clean one.
 
-use derive::orca_tool;
+use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
