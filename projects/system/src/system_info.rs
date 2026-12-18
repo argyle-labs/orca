@@ -504,7 +504,7 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
 }
 
 /// Read AMD GPU info from sysfs under `/sys/class/drm/card*/device/`.
-const fn collect_amd_gpus() -> Vec<GpuInfo> {
+fn collect_amd_gpus() -> Vec<GpuInfo> {
     #[cfg(not(target_os = "linux"))]
     return vec![];
     #[cfg(target_os = "linux")]
@@ -561,7 +561,7 @@ const fn collect_amd_gpus() -> Vec<GpuInfo> {
 /// Read Intel GPU info from sysfs under `/sys/class/drm/card*/device/`.
 /// iGPUs and Intel Arc discrete GPUs both use vendor `0x8086`. Utilization
 /// is not available via stable sysfs — we report the name only.
-const fn collect_intel_gpus() -> Vec<GpuInfo> {
+fn collect_intel_gpus() -> Vec<GpuInfo> {
     #[cfg(not(target_os = "linux"))]
     return vec![];
     #[cfg(target_os = "linux")]
@@ -668,7 +668,7 @@ fn orca_dir() -> Option<PathBuf> {
 /// Linux: reads `/sys/class/dmi/id/sys_vendor` + `product_name` (KVM/QEMU
 /// guests under Proxmox/libvirt show `QEMU` + a generic PC product), plus the
 /// container signals [`classify_virtualization`] weighs. macOS: all `None`.
-const fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
+fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
     #[cfg(not(target_os = "linux"))]
     {
         (None, None, None)
