@@ -200,9 +200,9 @@ async fn a_relayed_fan_out_says_it_cannot_fan_out_further() -> anyhow::Result<()
     ctx.set_verified_caller(Some(identity("admin", "admin")));
 
     let gathered = contract::fanout::gather(&ctx, Vec::new(), |id, ctx| async move {
-        contract::fanout::exec_at::<system::service_instance::ServiceInstanceAudit>(
+        contract::fanout::exec_at::<system_services::service_instance::ServiceInstanceAudit>(
             &id,
-            &system::service_instance::ServiceInstanceAuditArgs {},
+            &system_services::service_instance::ServiceInstanceAuditArgs {},
             &ctx,
         )
         .await

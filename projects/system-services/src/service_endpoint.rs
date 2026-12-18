@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 use crate::service_instance::endpoint_db;
-use crate::system_id::SystemId;
+use system::system_id::SystemId;
 
 pub const LLM_TAG: &str = "llm";
 pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
@@ -157,7 +157,7 @@ pub struct NewEndpoint<'a> {
 /// A loopback URL is only meaningful on the system it is relative to, so the
 /// instance's host must name a known system.
 fn require_system_for_loopback(conn: &Connection, url: &str, instance: &InstanceRef) -> Result<()> {
-    if store::is_loopback(url) && crate::system_id::resolve(conn, &instance.host).is_none() {
+    if store::is_loopback(url) && system::system_id::resolve(conn, &instance.host).is_none() {
         bail!(
             "a loopback url needs instance {:?} to have a host that names a known system",
             instance.name
@@ -462,7 +462,7 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
         .filter(|i| i.enabled)
         .map(|i| (i.id.clone(), i))
         .collect();
-    let known = crate::system_id::KnownSystems::load(conn);
+    let known = system::system_id::KnownSystems::load(conn);
     Ok(list(conn, None)?
         .into_iter()
         .filter(Endpoint::is_llm)
@@ -1131,10 +1131,10 @@ mod tests {
             endpoint_db::insert(&instance("vllm/off", "node-11", false)).unwrap();
             endpoint_db::insert(&instance("unknown/main", "no-such-host", true)).unwrap();
             assert_eq!(
-                crate::system_id::resolve(conn, &node_12),
+                system::system_id::resolve(conn, &node_12),
                 Some(node_12.parse().unwrap())
             );
-            assert_eq!(crate::system_id::resolve(conn, &utils::id::new()), None);
+            assert_eq!(system::system_id::resolve(conn, &utils::id::new()), None);
             endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
             let llm = vec!["llm".to_owned()];
             let tagged = create(

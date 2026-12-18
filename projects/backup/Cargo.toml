@@ -10,6 +10,7 @@ name = "backup"
 path = "src/lib.rs"
 
 [dependencies]
+system-services = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 plugin-loader = { workspace = true }

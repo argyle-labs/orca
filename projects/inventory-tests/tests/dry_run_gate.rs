@@ -21,6 +21,7 @@ use orca_inventory as _;
 use plugins as _;
 use system as _;
 use system_lifecycle as _;
+use system_services as _;
 
 /// The gate is useless if nothing is gated. This guards against the exact
 /// failure mode that made the dispatch-level tests meaningless: a conformance

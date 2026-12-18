@@ -1224,10 +1224,10 @@ fn spawn_scheduler_runtime() {
             // (`notify`) runs it READ-ONLY: it detects and proposes but never
             // restarts a container until the operator opts a host into an
             // acting policy, so this is safe to arm fleet-wide.
-            drop(system::container_reconcile::spawn());
+            drop(system_services::container_reconcile::spawn());
             info!(
                 "[containers.reconcile] container reconcile driver armed ({}s tick, policy-gated)",
-                system::container_reconcile::INTERVAL_SECS,
+                system_services::container_reconcile::INTERVAL_SECS,
             );
         }
         Err(e) => tracing::warn!("[scheduler] Config::load failed, scheduler disabled: {e}"),

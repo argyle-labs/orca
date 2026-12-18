@@ -1,6 +1,6 @@
 {
   "plugins": ["orca-thin-plugin-fixture"],
-  "restrictedFeatures": [{ "crate": "orca-dispatch", "feature": "core", "allowed": ["orca-system", "orca-backup", "orca-system-lifecycle", "orca-dispatch"] }],
+  "restrictedFeatures": [{ "crate": "orca-dispatch", "feature": "core", "allowed": ["orca-system", "orca-system-services", "orca-backup", "orca-system-lifecycle", "orca-dispatch"] }],
   "seams": ["orca-plugin-toolkit", "orca-plugin-toolkit-build", "orca-plugin-runtime"],
   "layers": [
     ["orca-workspace-hack"],
@@ -16,10 +16,12 @@
     ["orca-db-remote", "orca-secrets", "orca-notifications", "orca-hosts", "orca-mcp", "orca-identities", "orca-route"],
     ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
     ["orca-plugin-runtime"],
-    ["orca-agents", "orca-namespace", "orca-files", "orca-config-source", "orca-model", "orca-spec", "orca-containers", "orca-auth", "orca-plugins", "orca-dev", "orca-inventory"],
+    ["orca-agents", "orca-namespace", "orca-files", "orca-config-source", "orca-model", "orca-spec", "orca-containers", "orca-auth", "orca-plugins", "orca-dev"],
     ["orca-conversation", "orca-plugin-loader"],
     ["orca-system"],
+    ["orca-system-services"],
     ["orca-backup"],
+    ["orca-inventory"],
     ["orca-system-lifecycle"],
     ["orca-server"],
     ["orca-inventory-tests"]

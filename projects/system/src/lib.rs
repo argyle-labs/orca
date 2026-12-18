@@ -17,7 +17,6 @@ pub mod autofs;
 pub mod capability;
 pub mod capability_tools;
 pub mod ci_runner;
-pub mod container_reconcile;
 pub mod fleet;
 pub mod host;
 pub mod host_identity;
@@ -37,9 +36,6 @@ pub mod remediation;
 pub mod replication;
 pub mod root_owned;
 pub mod security;
-pub mod service_endpoint;
-pub mod service_instance;
-pub mod service_tools;
 pub mod share_permissions;
 #[cfg(test)]
 mod shared_endpoint_tests;

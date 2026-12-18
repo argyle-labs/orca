@@ -38,8 +38,6 @@
 //! Wiring the typed-Event dispatcher (or a bridge to `notifications_store`) to
 //! unlock wedge recovery is a separate follow-up.
 
-use crate::periodic;
-use crate::remediation::{self, RemediationPolicy};
 use containers::breaker::BreakerStore;
 use containers::reconciler::{
     self, RealMountProbe, ReconcileAction, ReconcileInput, ReconcileOutput,
@@ -47,6 +45,8 @@ use containers::reconciler::{
 use notifications::dismissable::{RaiseInput, Severity};
 use std::sync::Arc;
 use std::time::Duration;
+use system::periodic;
+use system::remediation::{self, RemediationPolicy};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 

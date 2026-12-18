@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use contract::{CallerIdentity, RemoteExec};
-use system::service_instance::{EndpointRow, endpoint_db};
+use system_services::service_instance::{EndpointRow, endpoint_db};
 
 const HERE: &str = "sys-here";
 const ALLOWS: &str = "sys-allows";
