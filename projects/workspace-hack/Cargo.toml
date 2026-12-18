@@ -96,7 +96,6 @@ zerovec = { version = "0.11", default-features = false, features = ["alloc", "de
 [build-dependencies]
 base64 = { version = "0.23" }
 bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
-cc = { version = "1", default-features = false, features = ["parallel"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }

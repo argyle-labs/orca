@@ -5,8 +5,6 @@ ignore = [
     { id = "RUSTSEC-2025-0141", reason = "bincode via syntect, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2024-0320", reason = "yaml-rust via syntect, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2026-0543", reason = "chrono via cron and schemars 0.8, unmaintained with no known vulnerability; cleared by #1402" },
-    { id = "RUSTSEC-2026-0183", reason = "unreachable: orca never calls git2 Remote::list; git2 0.21 in #1402" },
-    { id = "RUSTSEC-2026-0184", reason = "unreachable: orca never uses git2 blame; git2 0.21 in #1402" },
     { id = "RUSTSEC-2024-0436", reason = "paste via typst, utoipa-axum and tikv-jemalloc-ctl, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 via citationberg, reachable only in the off-by-default pdf feature on bundled CSL files; cleared by #1402" },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38 via citationberg, reachable only in the off-by-default pdf feature on bundled CSL files; cleared by #1402" },

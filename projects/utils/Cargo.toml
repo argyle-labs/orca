@@ -9,16 +9,9 @@ license.workspace = true
 name = "utils"
 path = "src/lib.rs"
 
-# Tree-shakable: the heavy, module-exclusive stacks are optional so a consumer
-# wanting only light utilities (time / hash / path / json_schema / search /
-# framing / jsonrpc / mesh_status / shutdown / state) links none of
-# reqwest+rustls, vendored libgit2, or the pki crypto stack. `default = ["full"]`
-# keeps every existing consumer unchanged; a thin one sets
-# `default-features = false` and opts back into just what it needs. See
-# [[plugins-stay-thin]].
 [features]
 default = ["full"]
-full = ["user", "http", "git", "pki", "yaml", "schedule", "state", "rt", "search", "config_format", "scrub_text"]
+full = ["user", "http", "pki", "yaml", "schedule", "state", "rt", "search", "config_format", "scrub_text"]
 scrub_text = ["dep:regex-lite"]
 # `utils::state` — daemon state file (async poll helper). Pulls tokio via `rt`.
 # NOTE: no longer pulls `contract` — `state_path()` inlines the `$ORCA_HOME`
@@ -50,8 +43,6 @@ user = []
 # is async and `tokio-rustls` needs it, so `http` alone failed to compile until
 # now — latent because every consumer took `full`, which enables `rt` anyway.
 http = ["rt", "scrub_text", "dep:url", "dep:reqwest", "dep:futures-util", "dep:rustls", "dep:rustls-pemfile", "dep:tokio-rustls"]
-# `utils::git` — vendored static libgit2 (large).
-git = ["dep:git2"]
 # `utils::pki` — X.509 + key generation.
 pki = ["dep:rcgen", "dep:ed25519-dalek", "dep:x509-parser", "dep:rustls", "dep:rustls-pemfile"]
 
@@ -108,9 +99,6 @@ regex-lite = { workspace = true, optional = true }
 
 # Glob (search module) — gated behind the `search` feature.
 glob = { workspace = true, optional = true }
-
-# libgit2 (git module) — vendored static, gated by the `git` feature.
-git2 = { workspace = true, optional = true }
 
 # JSON Schema model (json_schema module)
 schemars = { workspace = true }
