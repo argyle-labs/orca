@@ -8,7 +8,7 @@
   ".github/actions/isolate-rust-home/action.yml": 4,
   ".github/workflows/release.yml": 2,
   ".github/workflows/sccache-prewarm.yml": 3,
-  "Cargo.toml": 123,
+  "Cargo.toml": 120,
   "Makefile": 125,
   "clippy.toml": 7,
   "hooks/bash-destructive-guard.sh": 3,

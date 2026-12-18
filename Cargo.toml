@@ -508,30 +508,6 @@ incremental = true
 [profile.dev.package."*"]
 debug = 0
 
-[profile.dev.build-override]
-debug = 0
-opt-level = 1
-
-# Proc-macro crates run AT compile time — optimizing them speeds up every
-# incremental build even after sccache has them cached, because the proc-macro
-# binary still re-executes on each compile that uses it.
-[profile.dev.package.orca-derive]
-opt-level = 2
-[profile.dev.package.syn]
-opt-level = 2
-[profile.dev.package.proc-macro2]
-opt-level = 2
-[profile.dev.package.quote]
-opt-level = 2
-[profile.dev.package.serde_derive]
-opt-level = 2
-[profile.dev.package.utoipa-gen]
-opt-level = 2
-[profile.dev.package.clap_derive]
-opt-level = 2
-[profile.dev.package.async-trait]
-opt-level = 2
-
 # Heavy pure-Rust deps: compile once (cached by sccache), run fast in tests.
 # opt-level=1 = single optimization pass — much better runtime than 0 with
 # only marginally slower compile; the extra time is paid once and cached.
