@@ -225,8 +225,8 @@ fn deb_arch(arch: &str) -> &str {
 }
 
 pub fn package_version(format: &PackageFormat, version: &str) -> String {
-    let (core, sha) = match version.split_once("-dev+g") {
-        Some((core, sha)) => (core, Some(sha)),
+    let (core, sha) = match version.split_once("-dev+") {
+        Some((core, build)) => (core, build.strip_prefix('g')),
         None => (version, None),
     };
     let (base, pre) = match core.split_once('-') {
@@ -1248,6 +1248,7 @@ mod tests {
     const RELEASE: &str = "0.2.1";
     const RC: &str = "0.2.1-rc.21";
     const DEV: &str = "0.2.1-rc.21-dev+gabc1234";
+    const LOCAL: &str = "0.2.1-rc.21-dev+local";
 
     fn pv(format: PackageFormat, version: &str) -> String {
         package_version(&format, version)
@@ -1258,6 +1259,8 @@ mod tests {
         assert_eq!(pv(PackageFormat::Deb, RELEASE), "0.2.1");
         assert_eq!(pv(PackageFormat::Deb, RC), "0.2.1~rc.21");
         assert_eq!(pv(PackageFormat::Deb, DEV), "0.2.1~rc.21+gabc1234");
+        assert_eq!(pv(PackageFormat::Deb, LOCAL), "0.2.1~rc.21");
+        assert_eq!(pv(PackageFormat::Deb, "0.2.1-dev+local"), "0.2.1");
     }
 
     #[test]
@@ -1265,7 +1268,8 @@ mod tests {
         assert_eq!(pv(PackageFormat::Rpm, RELEASE), "0.2.1-1");
         assert_eq!(pv(PackageFormat::Rpm, RC), "0.2.1-0.rc.21");
         assert_eq!(pv(PackageFormat::Rpm, DEV), "0.2.1-0.rc.21.gabc1234");
-        for v in [RELEASE, RC, DEV] {
+        assert_eq!(pv(PackageFormat::Rpm, LOCAL), "0.2.1-0.rc.21");
+        for v in [RELEASE, RC, DEV, LOCAL] {
             let full = pv(PackageFormat::Rpm, v);
             let (ver, rel) = full.split_once('-').unwrap();
             assert!(!ver.contains('-') && !rel.contains('-'), "{full}");
@@ -1278,6 +1282,8 @@ mod tests {
         assert_eq!(pv(PackageFormat::Apk, RC), "0.2.1_rc21");
         assert_eq!(pv(PackageFormat::Apk, DEV), "0.2.1_rc21");
         assert_eq!(pv(PackageFormat::Apk, "0.2.1-dev+gabc1234"), "0.2.1");
+        assert_eq!(pv(PackageFormat::Apk, LOCAL), "0.2.1_rc21");
+        assert_eq!(pv(PackageFormat::Apk, "0.2.1-dev+local"), "0.2.1");
     }
 
     #[test]
@@ -1285,6 +1291,7 @@ mod tests {
         assert_eq!(pv(PackageFormat::Pkgbuild, RELEASE), "0.2.1");
         assert_eq!(pv(PackageFormat::Pkgbuild, RC), "0.2.1rc21");
         assert_eq!(pv(PackageFormat::Pkgbuild, DEV), "0.2.1rc21.r0.gabc1234");
+        assert_eq!(pv(PackageFormat::Pkgbuild, LOCAL), "0.2.1rc21");
     }
 
     #[test]

@@ -149,8 +149,9 @@ single crate with `cargo clean -p <crate>`. CI builds with `CARGO_INCREMENTAL=0`
 
 Version stamping: only `orca-server`'s `build.rs` stamps `ORCA_VERSION`. A
 release build (`ORCA_RELEASE_VERSION` set by CI / `scripts/release-lib.sh`)
-reports the release; every local build reports `<pkg>-dev+g<sha>`, even at a
-tag. Rebuilds trigger on HEAD/ref changes only, never on the git index.
+reports the release. A local release-profile build reports `<pkg>-dev+g<sha>`,
+even at a tag, and rebuilds on HEAD/ref changes. A non-release build reports
+`<pkg>-dev+local` and does not watch git, so commits never rebuild it.
 `orca openapi emit` writes the version without the `-dev+g<sha>` suffix so the
 committed spec does not change per commit. `orca package build` normalises the
 version per format (deb `0.2.1~rc.21`, rpm release `0.rc.21`, apk `0.2.1_rc21`,

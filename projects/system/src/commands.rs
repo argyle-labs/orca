@@ -631,7 +631,7 @@ pub struct SystemUpdateOutput {
     )]
     pub pending_restart: Option<PendingRestart>,
     #[schemars(
-        description = "True when `latest` is strictly newer than `current_version` under semver, ignoring dev-build suffixes (`-dev+g<sha>`, and the trailing `.dirty` older peers still report). Computed server-side so REST/MCP/CLI callers and the web UI all agree without re-implementing the comparator. `None` when either side is missing or unparseable."
+        description = "True when `latest` is strictly newer than `current_version` under semver, ignoring dev-build suffixes (`-dev+g<sha>`, `-dev+local`, and the trailing `.dirty` older peers still report). Computed server-side so REST/MCP/CLI callers and the web UI all agree without re-implementing the comparator. `None` when either side is missing or unparseable."
     )]
     pub update_available: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

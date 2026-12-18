@@ -38,7 +38,7 @@ for i in "${!shas[@]}"; do
   node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$comment_base" --head "${shas[$i]}"
 done
 
-GATE_DIR="$ROOT/target/prepush"
+GATE_DIR="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)/target/prepush"
 mkdir -p "$GATE_DIR"
 LOCK="$GATE_DIR/lock"
 proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
@@ -107,7 +107,7 @@ GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
 export CARGO_TARGET_DIR="$GATE_DIR/target"
 if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
   export RUSTC_WRAPPER=sccache
-  export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$ROOT}"
+  export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$GATE_DIR/src}"
 fi
 # Tests that open the db must never touch the operator's live ~/.orca.
 export ORCA_HOME="$GATE_TMP/orca-home"
@@ -170,10 +170,6 @@ select_crates() {
     echo "workspace diff-failed"
     return
   }
-  if printf '%s\n' "$changed" | grep -qE '^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|clippy\.toml|\.cargo/.*|\.config/nextest\.toml|\.githooks/pre-push)$'; then
-    echo "workspace build-config-changed"
-    return
-  fi
   meta="$(cd "$GATE_DIR/src" && cargo metadata --no-deps --format-version 1 --locked 2>/dev/null)" || {
     echo "workspace metadata-failed"
     return
@@ -200,6 +196,14 @@ gate() {
   echo "==> test-scope guard"
   ./scripts/check-no-test-scope.sh
 
+  if [ -f .config/hakari.toml ]; then
+    echo "==> workspace-hack (hakari)"
+    local fix="run \`cargo hakari generate && cargo hakari manage-deps --yes\` and commit"
+    cargo hakari generate --diff || { echo "error: workspace-hack stale: $fix" >&2; return 1; }
+    cargo hakari manage-deps --dry-run || { echo "error: workspace-hack deps stale: $fix" >&2; return 1; }
+    cargo hakari verify
+  fi
+
   case "$(printf '%s\n' "$selection" | head -1)" in
     workspace*)
       echo "==> crate selection: workspace ($(printf '%s\n' "$selection" | head -1 | cut -d' ' -f2))"
@@ -212,29 +216,12 @@ gate() {
         crates+=("$name")
       done < <(printf '%s\n' "$selection" | tail -n +2)
       if [ "${#crates[@]}" -eq 0 ]; then
-        echo "==> crate selection: none affected, skipping the lint ratchet and tests"
+        echo "==> crate selection: none affected, skipping tests"
         return
       fi
       for c in "${crates[@]}"; do scope+=(-p "$c"); done
       ;;
   esac
-
-  if [ -f .config/hakari.toml ]; then
-    echo "==> workspace-hack (hakari)"
-    local fix="run \`cargo hakari generate && cargo hakari manage-deps --yes\` and commit"
-    cargo hakari generate --diff || { echo "error: workspace-hack stale: $fix" >&2; return 1; }
-    cargo hakari manage-deps --dry-run || { echo "error: workspace-hack deps stale: $fix" >&2; return 1; }
-    cargo hakari verify
-  fi
-
-  echo "==> lint ratchet"
-  local ratchet=()
-  for c in "${crates[@]}"; do ratchet+=(--crate "$c"); done
-  RUSTC_WORKSPACE_WRAPPER="$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)"
-  export RUSTC_WORKSPACE_WRAPPER
-  ./scripts/clippy-replay.sh "$GATE_TMP/clippy.json" "${scope[@]}"
-  cargo run --locked -q -p orca-lint-ratchet -- check --root . --from-json "$GATE_TMP/clippy.json" \
-    --baseline .config/lint-baseline.json "${ratchet[@]}"
 
   echo "==> tests (nextest)"
   run_bounded 600 cargo nextest run --locked --all-features "${scope[@]}" --no-fail-fast
@@ -259,4 +246,4 @@ for i in "${!shas[@]}"; do
   )
 done
 
-echo "pre-push checks passed for the selection above; the full workspace and coverage run in Gitea CI."
+echo "pre-push checks passed for the selection above; clippy, the lint ratchet, the full workspace and coverage run once in Gitea CI."

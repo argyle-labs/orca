@@ -142,6 +142,8 @@ echo ""
 # command on file changes — without this loop, a server panic leaves the
 # backend dead until the next save. Loop exits when the script's trap kills
 # the whole process group.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+. scripts/sccache-env.sh
 DEV_LINUX_TARGET=x86_64-unknown-linux-gnu
 CARGO_TARGET="$(scripts/target-dir.sh)" || exit 1
 DEV_BINARY=${CARGO_TARGET}/${DEV_LINUX_TARGET}/release/orca
