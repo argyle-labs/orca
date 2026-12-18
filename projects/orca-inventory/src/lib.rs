@@ -322,8 +322,8 @@ fn canonicalize_instances(instances: &[MeshInstance]) -> Vec<MeshInstance> {
         if let Some(sys) = c.system.as_mut() {
             for claim in sys.claims.iter_mut().flatten() {
                 for (k, v) in claim.labels.iter_mut() {
-                    if plugin_toolkit::scrub::is_secret(k, v) {
-                        *v = plugin_toolkit::scrub::REDACTED.to_string();
+                    if utils::scrub::is_secret(k, v) {
+                        *v = utils::scrub::REDACTED.to_string();
                     }
                 }
             }
@@ -1260,9 +1260,9 @@ mod tests {
             assert_eq!(labels["app"], "media");
             assert_eq!(
                 labels["traefik.http.middlewares.a.basicauth.users"],
-                plugin_toolkit::scrub::REDACTED
+                utils::scrub::REDACTED
             );
-            assert_eq!(labels["notify.url"], plugin_toolkit::scrub::REDACTED);
+            assert_eq!(labels["notify.url"], utils::scrub::REDACTED);
         }
     }
 

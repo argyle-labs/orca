@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 plugin-toolkit = { workspace = true, features = ["tools", "endpoints"] }
 tool-registry = { workspace = true }
+utils = { workspace = true }
 
 [lints]
 workspace = true

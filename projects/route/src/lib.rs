@@ -24,9 +24,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Object-safe async return type — the canonical hand-desugared `BoxFuture` from
-/// `contract` (one definition workspace-wide; no `async_trait` macro).
-pub use contract::BoxFuture;
+pub use utils::BoxFuture;
 /// The first-class reachability primitive a realizer acts on.
 pub use utils::route::{Route, Routes};
 

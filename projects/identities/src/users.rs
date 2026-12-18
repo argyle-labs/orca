@@ -527,13 +527,13 @@ mod tests {
             r.insert("username_lower".into(), "mallory".into());
             r.insert("updated_at".into(), "2026-02-01T00:00:00Z".into());
         });
-        macro_runtime::replicate_table::with_merge_peer("peer-rename", || {
+        ::replicate::replicate_table::with_merge_peer("peer-rename", || {
             db::replicate::merge_bundle(&dst, bundle).unwrap()
         });
         assert!(find_auth_by_username(&dst, "mallory").unwrap().is_none());
         assert_eq!(find_by_id(&dst, "u1").unwrap().unwrap().username, "Scott");
         assert!(
-            macro_runtime::replicate_table::rejection_counts().contains_key(&(
+            ::replicate::replicate_table::rejection_counts().contains_key(&(
                 "peer-rename".into(),
                 "users".into(),
                 "peer change to protected fields dropped".into()
@@ -829,7 +829,7 @@ mod tests {
         let (src, dst) = two_hosts();
         insert(&dst, "a1", "root", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
         assert!(delete_by_id(&src, "u1").unwrap());
-        macro_runtime::replicate_table::with_merge_peer("peer-a", || {
+        ::replicate::replicate_table::with_merge_peer("peer-a", || {
             db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap()
         });
         assert!(find_auth_by_username(&dst, "scott").unwrap().is_none());
@@ -843,7 +843,7 @@ mod tests {
             insert(c, "a1", "root", "h", "admin", "2026-01-01T00:00:00Z").unwrap();
         }
         assert!(delete_by_id(&src, "a1").unwrap());
-        macro_runtime::replicate_table::with_merge_peer("peer-a", || {
+        ::replicate::replicate_table::with_merge_peer("peer-a", || {
             db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap()
         });
         assert!(find_auth_by_username(&dst, "root").unwrap().is_some());

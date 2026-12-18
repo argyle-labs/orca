@@ -10,7 +10,7 @@ name = "conversation"
 path = "src/lib.rs"
 
 [dependencies]
-plugin-toolkit = { workspace = true, features = ["tools"] }
+macro-runtime = { workspace = true }
 contract = { workspace = true, default-features = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
@@ -42,4 +42,4 @@ namespace = { workspace = true }
 workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["plugin-toolkit"]
+ignored = ["macro-runtime"]
