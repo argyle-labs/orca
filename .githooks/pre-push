@@ -107,7 +107,7 @@ GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
 export CARGO_TARGET_DIR="$GATE_DIR/target"
 if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
   export RUSTC_WRAPPER=sccache
-  export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$ROOT}"
+  export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$GATE_DIR/src}"
 fi
 # Tests that open the db must never touch the operator's live ~/.orca.
 export ORCA_HOME="$GATE_TMP/orca-home"
@@ -196,6 +196,14 @@ gate() {
   echo "==> test-scope guard"
   ./scripts/check-no-test-scope.sh
 
+  if [ -f .config/hakari.toml ]; then
+    echo "==> workspace-hack (hakari)"
+    local fix="run \`cargo hakari generate && cargo hakari manage-deps --yes\` and commit"
+    cargo hakari generate --diff || { echo "error: workspace-hack stale: $fix" >&2; return 1; }
+    cargo hakari manage-deps --dry-run || { echo "error: workspace-hack deps stale: $fix" >&2; return 1; }
+    cargo hakari verify
+  fi
+
   case "$(printf '%s\n' "$selection" | head -1)" in
     workspace*)
       echo "==> crate selection: workspace ($(printf '%s\n' "$selection" | head -1 | cut -d' ' -f2))"
@@ -214,14 +222,6 @@ gate() {
       for c in "${crates[@]}"; do scope+=(-p "$c"); done
       ;;
   esac
-
-  if [ -f .config/hakari.toml ]; then
-    echo "==> workspace-hack (hakari)"
-    local fix="run \`cargo hakari generate && cargo hakari manage-deps --yes\` and commit"
-    cargo hakari generate --diff || { echo "error: workspace-hack stale: $fix" >&2; return 1; }
-    cargo hakari manage-deps --dry-run || { echo "error: workspace-hack deps stale: $fix" >&2; return 1; }
-    cargo hakari verify
-  fi
 
   echo "==> tests (nextest)"
   run_bounded 600 cargo nextest run --locked --all-features "${scope[@]}" --no-fail-fast
