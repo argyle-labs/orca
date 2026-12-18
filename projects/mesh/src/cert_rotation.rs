@@ -39,7 +39,7 @@ use system::periodic;
 
 /// Cheap when nothing is due (two cert parses). Hourly so a failed renewal
 /// retries many times inside the 7-day refresh window instead of once a day.
-const TICK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const TICK_INTERVAL: Duration = Duration::from_hours(1);
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -50,7 +50,7 @@ const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Caps one renewal across every candidate so a long candidate list still
 /// leaves the hourly retry cadence intact.
-const RENEW_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const RENEW_TIMEOUT: Duration = Duration::from_mins(10);
 
 const NOTIFY_KEY: &str = "mesh.cert_renewal";
 const NOTIFY_SOURCE: &str = "mesh.cert_rotation";
@@ -60,7 +60,7 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
         periodic::PeriodicSpec {
             name: "mesh.cert_rotation.run",
             // Small initial delay so we don't slam the daemon on every restart.
-            initial_delay: Duration::from_secs(60),
+            initial_delay: Duration::from_mins(1),
             interval: TICK_INTERVAL,
         },
         periodic::boxed(tick),
@@ -167,7 +167,7 @@ async fn renew(pki_d: &std::path::Path, need_server: bool, need_client: bool) ->
     }
 }
 
-fn renewal_severity(days_left: i64) -> Severity {
+const fn renewal_severity(days_left: i64) -> Severity {
     if days_left <= 3 {
         Severity::Error
     } else {
@@ -196,8 +196,7 @@ fn not_after(cert_pem: &str) -> String {
     utils::pki::cert_summary(cert_pem)
         .ok()
         .and_then(|s| utils::time::Timestamp::from_unix_seconds(s.expires_at))
-        .map(|t| t.to_rfc3339())
-        .unwrap_or_else(|| "unparseable".to_owned())
+        .map_or_else(|| "unparseable".to_owned(), |t| t.to_rfc3339())
 }
 
 /// `periodic` logs tick errors at debug, so the warn here is what makes a
@@ -309,7 +308,7 @@ async fn first_installed<F, Fut>(
 ) -> Result<Candidate>
 where
     F: FnMut(Candidate) -> Fut,
-    Fut: std::future::Future<Output = Result<(String, String)>>,
+    Fut: Future<Output = Result<(String, String)>>,
 {
     let mut last_err = anyhow::anyhow!("no dialable candidates");
     for c in candidates {
@@ -353,8 +352,7 @@ async fn refresh_via_peer(policy: DialPolicy) -> Result<()> {
     let client_valid = std::fs::read_to_string(utils::pki::mesh_client_cert_path(&pki_d))
         .ok()
         .and_then(|p| utils::pki::cert_days_remaining(&p).ok())
-        .map(|days| days > 0)
-        .unwrap_or(false);
+        .is_some_and(|days| days > 0);
     if client_valid {
         match refresh_via_peer_mtls(policy).await {
             Ok(()) => Ok(()),
@@ -669,7 +667,7 @@ mod tests {
     // Run `body` with both HOME (→ pki_dir) and an ephemeral DB pointed at temp
     // locations, on a current-thread runtime. `db::with_db_path` uses a
     // task-local override that survives on the single-threaded executor.
-    fn with_home_db<T>(dir: &std::path::Path, body: impl std::future::Future<Output = T>) -> T {
+    fn with_home_db<T>(dir: &std::path::Path, body: impl Future<Output = T>) -> T {
         with_home(dir, |rt| {
             let db_path = dir.join("orca-test.db");
             rt.block_on(db::with_db_path(db_path, body))

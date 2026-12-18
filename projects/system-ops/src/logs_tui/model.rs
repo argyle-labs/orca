@@ -30,10 +30,11 @@ pub struct Record {
 impl Record {
     /// Parse one line. Never fails: an unparseable line becomes a `Record`
     /// whose `message` is the whole line and whose level is `None`.
-    pub fn parse(raw: &str) -> Record {
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
         let raw = raw.trim_end_matches(['\n', '\r']).to_owned();
         let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&raw) else {
-            return Record {
+            return Self {
                 message: raw.clone(),
                 raw,
                 timestamp: None,
@@ -56,7 +57,7 @@ impl Record {
             };
             fields.insert(k.clone(), rendered);
         }
-        Record {
+        Self {
             timestamp: take("timestamp"),
             level: take("level").map(|l| l.to_ascii_uppercase()),
             target: take("target"),
@@ -68,6 +69,7 @@ impl Record {
 
     /// `HH:MM:SS` out of an RFC3339 timestamp, for the narrow time column.
     /// Falls back to whatever is there when it does not look like RFC3339.
+    #[must_use]
     pub fn short_time(&self) -> &str {
         match &self.timestamp {
             Some(t) if t.len() >= 19 && t.as_bytes()[10] == b'T' => &t[11..19],
@@ -100,7 +102,7 @@ pub struct Filters {
 
 impl Default for Filters {
     fn default() -> Self {
-        Filters {
+        Self {
             levels: LEVELS.iter().map(|l| ((*l).to_owned(), true)).collect(),
             muted_targets: BTreeMap::new(),
             search: String::new(),
@@ -110,6 +112,7 @@ impl Default for Filters {
 }
 
 impl Filters {
+    #[must_use]
     pub fn level_enabled(&self, level: &str) -> bool {
         self.levels.get(level).copied().unwrap_or(true)
     }
@@ -119,6 +122,7 @@ impl Filters {
         *e = !*e;
     }
 
+    #[must_use]
     pub fn target_enabled(&self, target: &str) -> bool {
         !self.muted_targets.get(target).copied().unwrap_or(false)
     }
@@ -132,9 +136,10 @@ impl Filters {
     /// One key back to "show me everything" — a viewer you can filter into a
     /// corner with no way out is worse than no filter.
     pub fn reset(&mut self) {
-        *self = Filters::default();
+        *self = Self::default();
     }
 
+    #[must_use]
     pub fn matches(&self, r: &Record) -> bool {
         match &r.level {
             Some(l) if !self.level_enabled(l) => return false,
@@ -154,6 +159,7 @@ impl Filters {
 
     /// True when anything is filtered out — drives the "FILTERED" marker, so
     /// an operator never mistakes a filtered view for a quiet system.
+    #[must_use]
     pub fn is_narrowed(&self) -> bool {
         !self.search.is_empty()
             || !self.show_unlevelled
@@ -163,6 +169,7 @@ impl Filters {
 }
 
 /// Indices of the records that pass, in order.
+#[must_use]
 pub fn visible(records: &[Record], f: &Filters) -> Vec<usize> {
     records
         .iter()
@@ -175,6 +182,7 @@ pub fn visible(records: &[Record], f: &Filters) -> Vec<usize> {
 /// Every target seen, with its line count — the menu the `t` panel renders.
 /// Sorted by count descending so the noisy targets an operator wants to mute
 /// are at the top, where they can be reached without scrolling.
+#[must_use]
 pub fn targets_by_volume(records: &[Record]) -> Vec<(String, usize)> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for r in records {
@@ -189,6 +197,7 @@ pub fn targets_by_volume(records: &[Record]) -> Vec<(String, usize)> {
 
 /// Clamp a selection into a list of `len` items, keeping it on the last item
 /// when the list shrinks underneath it.
+#[must_use]
 pub fn clamp_selection(sel: usize, len: usize) -> usize {
     if len == 0 { 0 } else { sel.min(len - 1) }
 }
@@ -207,8 +216,8 @@ mod tests {
         assert_eq!(r.target.as_deref(), Some("orca::serve::middleware"));
         assert!(r.message.starts_with("cookie session present"));
         // Extra fields survive for the detail pane, including the nested span.
-        assert_eq!(r.fields.get("path").unwrap(), "/api/mcp/catalog");
-        assert!(r.fields.get("span").unwrap().contains("request"));
+        assert_eq!(&r.fields["path"], "/api/mcp/catalog");
+        assert!(r.fields["span"].contains("request"));
     }
 
     #[test]

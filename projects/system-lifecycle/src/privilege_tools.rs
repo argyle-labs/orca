@@ -293,6 +293,7 @@ fn sudoers_finding(check: crate::sysadmin::SudoersCheck) -> PrivilegeFinding {
 
 /// Audit a filesystem root. Split out from the tool fn so tests can drive it
 /// against a fixture tree.
+#[must_use]
 pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
     let mut rules: Vec<PrivilegeRule> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
@@ -301,12 +302,11 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
         if !path.exists() {
             continue;
         }
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(_) => {
-                unreadable.push(path.display().to_string());
-                continue;
-            }
+        let text = if let Ok(t) = std::fs::read_to_string(&path) {
+            t
+        } else {
+            unreadable.push(path.display().to_string());
+            continue;
         };
         let is_doas = path.file_name().and_then(|n| n.to_str()) == Some("doas.conf");
         for (idx, raw) in text.lines().enumerate() {
@@ -462,7 +462,7 @@ pub struct IdentityPrivilegeRepairArgs {
     pub service_user: Option<String>,
 }
 
-fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
+const fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
 
 #[orca_tool(
     domain = "identity.privilege",

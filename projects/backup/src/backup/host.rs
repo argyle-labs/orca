@@ -45,6 +45,7 @@ const NAME: &str = "host";
 /// orca's own config paths under the state dir, filtered to those that exist.
 /// Deliberately excludes `orca.db` and `logs/` (local history, not portable
 /// config).
+#[must_use]
 pub fn default_includes() -> Vec<PathBuf> {
     let Ok(state) = contract::config::state_dir() else {
         return Vec::new();
@@ -65,6 +66,7 @@ pub fn default_includes() -> Vec<PathBuf> {
 /// overwrites the restored leaves), so they are excluded at capture. The mesh CA
 /// and everything else under `pki/` — the actual root of trust — is still
 /// captured, and the leaves re-derive from it on restore.
+#[must_use]
 pub fn default_excludes() -> Vec<PathBuf> {
     let Ok(state) = contract::config::state_dir() else {
         return Vec::new();
@@ -83,17 +85,18 @@ pub fn default_excludes() -> Vec<PathBuf> {
 pub struct HostBackupProvider;
 
 impl HostBackupProvider {
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self
     }
 }
 
 impl BackupProvider for HostBackupProvider {
-    fn kind(&self) -> &str {
+    fn kind(&self) -> &'static str {
         "host"
     }
 
-    fn title(&self) -> &str {
+    fn title(&self) -> &'static str {
         "Host configuration"
     }
 

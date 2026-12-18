@@ -461,8 +461,7 @@ fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
     let down = mesh::route_health::known_down(&peer_id, &addresses)?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis() as u64);
     let down_secs = now_ms.saturating_sub(down.down_since_ms) / 1000;
     Some(MeshHealthRow {
         host: host.to_owned(),
@@ -532,8 +531,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         .into_iter()
         .map(HostChannel::from)
         .find(|c| c.kind == "display_name")
-        .map(|c| c.value)
-        .unwrap_or_else(os_hostname);
+        .map_or_else(os_hostname, |c| c.value);
     let machine_id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
@@ -619,9 +617,8 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
     // The frontend is now served by whichever web plugin owns the `/` route
     // (Option A — keep the mesh field, repopulate it from the seam). Report the
     // owning provider's name, or "disabled" when no plugin owns root.
-    let frontend = contract::web::root_owner()
-        .map(|p| p.name().to_owned())
-        .unwrap_or_else(|| "disabled".to_owned());
+    let frontend =
+        contract::web::root_owner().map_or_else(|| "disabled".to_owned(), |p| p.name().to_owned());
     // Dev is a STATE (env `ORCA_DEV` / `-dev+` build / `DaemonMode::Dev`),
     // surfaced here as `mode: "dev"` — never as a channel.
     let mode = if system::update::is_dev() {
@@ -660,8 +657,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
     let display_name = channels
         .iter()
         .find(|c| c.kind == "display_name")
-        .map(|c| c.value.clone())
-        .unwrap_or_else(os_hostname);
+        .map_or_else(os_hostname, |c| c.value.clone());
     let machine_id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id"))
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
@@ -844,17 +840,15 @@ fn collect_storage(db_path: &std::path::Path) -> StorageReport {
 }
 
 fn file_size_with_sidecars(path: &std::path::Path) -> u64 {
-    let main = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let main = std::fs::metadata(path).map_or(0, |m| m.len());
     let wal = path
         .to_str()
         .and_then(|s| std::fs::metadata(format!("{s}-wal")).ok())
-        .map(|m| m.len())
-        .unwrap_or(0);
+        .map_or(0, |m| m.len());
     let shm = path
         .to_str()
         .and_then(|s| std::fs::metadata(format!("{s}-shm")).ok())
-        .map(|m| m.len())
-        .unwrap_or(0);
+        .map_or(0, |m| m.len());
     main + wal + shm
 }
 

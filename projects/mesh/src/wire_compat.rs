@@ -75,6 +75,7 @@ fn collect(v: &serde_json::Value, renamed: &[&'static str], found: &mut Vec<&'st
 /// could lose fields. `camel_wire` is the peer's ping marker, or the ping
 /// error when the peer could not be asked.
 #[allow(clippy::disallowed_types)]
+#[must_use]
 pub fn incompatibility(
     peer: &str,
     tool: &str,

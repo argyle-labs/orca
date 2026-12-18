@@ -62,7 +62,9 @@ pub(crate) fn build_view(conn: &rusqlite::Connection, peer_id: Option<String>) -
     let (scheduler_runs_per_job, session_events_days) = if peer_id.is_none() {
         (
             Some(db::scheduler_runs::retain_per_job(conn)),
-            Some(db::maintenance::session_events_retention_days(conn) as i64),
+            Some(i64::from(db::maintenance::session_events_retention_days(
+                conn,
+            ))),
         )
     } else {
         (None, None)
@@ -125,7 +127,7 @@ pub struct RetentionSetOutput {
 /// Set one or more retention knobs for a peer (or the global default) and
 /// return the resolved policy after the write. Backs
 /// `system.update{action=set_retention}`.
-pub async fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionSetOutput> {
+pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionSetOutput> {
     let local_host = system::host_identity::machine_id().to_owned();
 
     // Instance-global knobs are only meaningful for the whole instance, not a

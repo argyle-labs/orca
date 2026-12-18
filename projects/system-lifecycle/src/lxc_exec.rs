@@ -28,7 +28,7 @@ use tokio::process::Command;
 
 use utils::privileged::{LXC_EXEC_HELPER_GRACE, LXC_EXEC_TIMEOUT};
 
-const LXC_UPDATE_TIMEOUT: Duration = Duration::from_secs(3600);
+const LXC_UPDATE_TIMEOUT: Duration = Duration::from_hours(1);
 
 pub const LXC_EXEC_OUTPUT_CAP: usize = 1024 * 1024;
 
@@ -169,7 +169,7 @@ async fn run_capped(mut cmd: Command, what: &str, timeout: Duration, cap: usize)
     };
     match tokio::time::timeout(timeout, run).await {
         Ok((Ok(out), Ok(err), Ok(status))) => LxcExecResult::from_run(status, out, err),
-        Ok((Err(e), _, _)) | Ok((_, Err(e), _)) => {
+        Ok((Err(e), _, _) | (_, Err(e), _)) => {
             LxcExecResult::refused(format!("read {what} output: {e}"))
         }
         Ok((_, _, Err(e))) => LxcExecResult::refused(format!("wait {what}: {e}")),
@@ -751,7 +751,7 @@ const LXC_PUSH_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// `pct push` is a local file copy into the container rootfs — fast, but bounded
 /// so a wedged push never piles up in D-state.
-const LXC_PUSH_TIMEOUT: Duration = Duration::from_secs(60);
+const LXC_PUSH_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// A single privileged file push: write `contents` to `path` inside LXC `vmid`,
 /// applying `mode`/`owner` natively via `pct push`. Supplied by the daemon; the
@@ -794,7 +794,7 @@ pub struct LxcPushResult {
 }
 
 impl LxcPushResult {
-    fn ok() -> Self {
+    const fn ok() -> Self {
         Self {
             ok: true,
             error: String::new(),
@@ -1026,8 +1026,7 @@ pub async fn execute_privileged_lxc_push(op: LxcPushOp) -> LxcPushResult {
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+            .map_or(0, |d| d.as_nanos())
     );
     let host_tmp = dir.join(name);
 
@@ -1320,7 +1319,7 @@ mod tests {
     fn check(argv: &[&str]) -> Result<(), String> {
         validate(&LxcExecOp {
             vmid: 100,
-            argv: argv.iter().map(|s| s.to_string()).collect(),
+            argv: argv.iter().map(ToString::to_string).collect(),
         })
     }
 
@@ -1536,7 +1535,7 @@ mod tests {
     fn updaters_get_the_long_timeout() {
         let op = |argv: &[&str]| LxcExecOp {
             vmid: 100,
-            argv: argv.iter().map(|s| s.to_string()).collect(),
+            argv: argv.iter().map(ToString::to_string).collect(),
         };
         assert_eq!(exec_timeout(&op(&["apk", "upgrade"])), LXC_UPDATE_TIMEOUT);
         assert_eq!(

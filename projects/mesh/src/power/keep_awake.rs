@@ -29,7 +29,7 @@ pub struct KeepAwake(u64);
 pub fn keep_awake(what: impl Into<String>) -> KeepAwake {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     WORK.lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push((id, what.into()));
     changed().send_modify(|g| *g += 1);
     touch();
@@ -39,7 +39,7 @@ pub fn keep_awake(what: impl Into<String>) -> KeepAwake {
 impl Drop for KeepAwake {
     fn drop(&mut self) {
         WORK.lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|(id, _)| *id != self.0);
         changed().send_modify(|g| *g += 1);
         touch();
@@ -48,7 +48,7 @@ impl Drop for KeepAwake {
 
 pub fn work() -> Vec<String> {
     WORK.lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
         .map(|(_, w)| w.clone())
         .collect()
@@ -64,10 +64,12 @@ pub fn last_activity_unix() -> i64 {
     LAST_ACTIVITY_UNIX.load(Ordering::Relaxed)
 }
 
+#[must_use]
 pub fn subscribe() -> watch::Receiver<u64> {
     changed().subscribe()
 }
 
+#[must_use]
 pub fn inhibitor_reason(work: &[String]) -> Option<String> {
     (!work.is_empty()).then(|| format!("orca: {}", work.join(", ")))
 }
@@ -75,15 +77,15 @@ pub fn inhibitor_reason(work: &[String]) -> Option<String> {
 pub const MESH_KEEP_AWAKE_METHOD: &str = "mesh/keep-awake";
 /// A lease the holder stops renewing lapses after this, so a crashed caller
 /// cannot keep the member awake forever.
-pub const LEASE_TTL: Duration = Duration::from_secs(120);
+pub const LEASE_TTL: Duration = Duration::from_mins(2);
 /// A peer keeps this member awake for one kind of work at most this long in a
 /// stretch, however many leases it takes in turn.
-pub const LEASE_MAX_LIFETIME: Duration = Duration::from_secs(6 * 3600);
+pub const LEASE_MAX_LIFETIME: Duration = Duration::from_hours(6);
 /// After the cap, or once a peer holds nothing for this long, its stretch for
 /// that work starts over. A cooldown rather than a rolling window: a window
 /// would let a peer resume the moment its oldest hour slid out, keeping the
 /// member awake almost without a break.
-pub const LEASE_COOLDOWN: Duration = Duration::from_secs(30 * 60);
+pub const LEASE_COOLDOWN: Duration = Duration::from_mins(30);
 const MAX_LEASES_PER_PEER: usize = 32;
 pub const MAX_LEASE_ID_LEN: usize = 64;
 
@@ -145,7 +147,10 @@ impl LeaseTable {
             "a keep-awake lease id is at most {MAX_LEASE_ID_LEN} bytes"
         );
         let key = (peer_id.to_owned(), params.lease.clone());
-        let mut table = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut table = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if params.release {
             table.held.remove(&key);
             return Ok(());
@@ -179,25 +184,28 @@ impl LeaseTable {
             );
         }
         stretch.last_held = now;
-        match table.held.get_mut(&key) {
-            Some(lease) => lease.lapses = now + LEASE_TTL,
-            None => {
-                let held = table.held.keys().filter(|(p, _)| p == peer_id).count();
-                anyhow::ensure!(
-                    held < MAX_LEASES_PER_PEER,
-                    "{peer_id} already holds {held} keep-awake leases"
-                );
-                table.held.insert(
-                    key,
-                    Lease {
-                        _guard: keep_awake(format!("{} for {peer_id}", params.what)),
-                        what: params.what.clone(),
-                        lapses: now + LEASE_TTL,
-                    },
-                );
-            }
+        if let Some(lease) = table.held.get_mut(&key) {
+            lease.lapses = now + LEASE_TTL
+        } else {
+            let held = table.held.keys().filter(|(p, _)| p == peer_id).count();
+            anyhow::ensure!(
+                held < MAX_LEASES_PER_PEER,
+                "{peer_id} already holds {held} keep-awake leases"
+            );
+            table.held.insert(
+                key,
+                Lease {
+                    _guard: keep_awake(format!("{} for {peer_id}", params.what)),
+                    what: params.what.clone(),
+                    lapses: now + LEASE_TTL,
+                },
+            );
         }
-        if table.sweeper.as_ref().is_none_or(|t| t.is_finished()) {
+        if table
+            .sweeper
+            .as_ref()
+            .is_none_or(tokio::task::JoinHandle::is_finished)
+        {
             table.sweeper = Some(tokio::spawn(sweep_lapsed_leases(self.clone())));
         }
         drop(table);
@@ -211,7 +219,10 @@ impl LeaseTable {
 async fn sweep_lapsed_leases(leases: LeaseTable) {
     loop {
         let next = {
-            let mut table = leases.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut table = leases
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let now = Instant::now();
             table.held.retain(|_, l| l.lapses > now);
             let next = table.held.values().map(|l| l.lapses).min();
@@ -418,7 +429,7 @@ mod tests {
                 .is_err()
         );
         assert!(!work().contains(&label));
-        tokio::time::sleep(LEASE_COOLDOWN - Duration::from_secs(1)).await;
+        tokio::time::sleep(LEASE_COOLDOWN.checked_sub(Duration::from_secs(1)).unwrap()).await;
         assert!(
             table
                 .apply(&peer, &lease("fresh", false), &model())

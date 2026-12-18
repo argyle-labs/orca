@@ -55,7 +55,7 @@ pub struct CatalogEntry {
     pub status: String,
 }
 
-const CATALOG_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+const CATALOG_TTL: std::time::Duration = std::time::Duration::from_mins(10);
 const CATALOG_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 type CatalogCache = std::sync::Mutex<Option<(std::time::Instant, Vec<CatalogEntry>)>>;
@@ -175,6 +175,7 @@ fn catalog_repo_url(catalog: &[CatalogEntry], name: &str) -> Result<String> {
 
 /// Absolute path to the plugin install dir, `orca_home()/plugins/`. `None` only
 /// in sealed sandboxes where neither `$ORCA_HOME` nor `$HOME` is set.
+#[must_use]
 pub fn install_dir() -> Option<PathBuf> {
     files::ops::orca_home().map(|h| h.join("plugins"))
 }
@@ -434,7 +435,7 @@ fn handshake_failure(stage: &str, e: anyhow::Error) -> anyhow::Error {
 /// configs) and directories are ignored so the scan stays tolerant of unrelated
 /// contents.
 #[cfg(unix)]
-fn is_executable_plugin(path: &std::path::Path) -> bool {
+fn is_executable_plugin(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -499,7 +500,7 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
 
 // ── plugin.list ────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "Per-plugin load status reported by `plugin.list`.")]
 pub enum PluginLoadStatus {
@@ -594,7 +595,7 @@ pub struct PluginListRow {
 impl PluginListRow {
     /// Project a heavy [`PluginDetailOutput`] down to the thin list row.
     fn from_detail(d: &PluginDetailOutput) -> Self {
-        PluginListRow {
+        Self {
             name: d.name.clone(),
             catalog: d.catalog.clone(),
             installed_version: d.installed_version.clone(),
@@ -1447,7 +1448,7 @@ fn plugin_update_skip(installed: Option<&str>, target: &str, pinned: bool) -> Op
 }
 
 /// A dry run forwarded to a peer that ignores `dryRun` still only probes.
-fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
+const fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
     args.execute = false;
 }
 
@@ -1941,7 +1942,7 @@ mod tests {
         let tagged = plugin_loader::HandshakeReason::BackendNameRefused
             .tag(anyhow::anyhow!("secret-ish free text 'x'"))
             .context("plugin 'y' backend registration failed");
-        let msg = super::handshake_failure("refusing to install y", tagged).to_string();
+        let msg = handshake_failure("refusing to install y", tagged).to_string();
         assert!(
             msg.starts_with(
                 "refusing to install y: failed the plugin handshake: backend name not allowed (ref "
@@ -1951,7 +1952,7 @@ mod tests {
         assert!(!msg.contains("free text"), "{msg}");
 
         let untagged = anyhow::anyhow!("free text from the plugin");
-        let msg = super::handshake_failure("refusing to install y", untagged).to_string();
+        let msg = handshake_failure("refusing to install y", untagged).to_string();
         assert!(
             msg.starts_with("refusing to install y: failed the plugin handshake: see log ref "),
             "{msg}"
@@ -1960,7 +1961,7 @@ mod tests {
 
         let denied = anyhow::Error::from(contract::OrcaError::forbidden("permission denied"))
             .context("needs grant plugin.install");
-        let out = super::handshake_failure("refusing to install y", denied);
+        let out = handshake_failure("refusing to install y", denied);
         assert!(!format!("{out:#}").contains("grant"), "{out:#}");
         assert_eq!(
             out.downcast_ref::<contract::OrcaError>().map(|oe| oe.kind),

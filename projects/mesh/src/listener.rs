@@ -45,7 +45,7 @@ struct HasCaKeyResult {
     proof: Option<String>,
 }
 
-fn valid_ca_holder_nonce(nonce: &str) -> bool {
+const fn valid_ca_holder_nonce(nonce: &str) -> bool {
     nonce.len() <= 64 && uuid::Uuid::try_parse(nonce).is_ok()
 }
 
@@ -433,8 +433,7 @@ async fn handle_dev_sync() -> Result<MeshDevSyncResult> {
     let in_dev_mode = utils::state::read()
         .ok()
         .flatten()
-        .map(|s| matches!(s.mode, DaemonMode::Dev | DaemonMode::Parked))
-        .unwrap_or(false);
+        .is_some_and(|s| matches!(s.mode, DaemonMode::Dev | DaemonMode::Parked));
 
     handle_dev_sync_with(in_dev_mode).await
 }
@@ -655,7 +654,7 @@ fn authorize_role_gated(
     conn: &rusqlite::Connection,
     peer_cn: &str,
     tool: &str,
-    args: &serde_json::Value,
+    args: &Value,
     required_role: &str,
     presented: Presented<'_>,
     now: i64,
@@ -1091,15 +1090,16 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
         active,
         "refresh refused: {peer_cn} is not a known active mesh peer"
     );
-    let csrs: RefreshCsrs = db::pool::with_pooled_or_open(|conn| match params.envelope.as_ref() {
-        Some(envelope) => admit_bound_from_member(
-            conn,
-            envelope,
-            MESH_REFRESH_CERT_METHOD,
-            peer_cn,
-            utils::time::now().unix_seconds(),
-        ),
-        None => {
+    let csrs: RefreshCsrs = db::pool::with_pooled_or_open(|conn| {
+        if let Some(envelope) = params.envelope.as_ref() {
+            admit_bound_from_member(
+                conn,
+                envelope,
+                MESH_REFRESH_CERT_METHOD,
+                peer_cn,
+                utils::time::now().unix_seconds(),
+            )
+        } else {
             refuse_unless!(
                 crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn),
                 "refresh refused: the request envelope is not bound to a receiver and nonce"
@@ -1218,7 +1218,7 @@ fn build_addressing_snapshot() -> Option<HostAddressingSnapshot> {
         }
     }
     if display_name.is_empty() {
-        display_name = system::host_identity::display_hostname().to_string();
+        system::host_identity::display_hostname().clone_into(&mut display_name);
     }
     Some(HostAddressingSnapshot {
         display_name,
@@ -1504,9 +1504,9 @@ mod tests {
                 rt.block_on(dispatch(r, &peer));
             }
             assert_eq!(crate::power::keep_awake::last_activity_unix(), 0);
-            let idle_since = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            let idle_since = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
             let decision = crate::power::idle::decide(&crate::power::idle::Inputs {
-                sleep_after_idle: Some(std::time::Duration::from_secs(1800)),
+                sleep_after_idle: Some(std::time::Duration::from_mins(30)),
                 work: &[],
                 user_idle_since: Some(idle_since),
                 orca_active_unix: crate::power::keep_awake::last_activity_unix(),
@@ -2387,7 +2387,7 @@ mod tests {
         utils::pki::init_mesh_ca(&pki, "founder").unwrap();
         const PEER: &str = "019e7105-0000-7000-8000-0000000abc11";
         let nonce = "n-1";
-        let ok = |reply: serde_json::Value| {
+        let ok = |reply: Value| {
             let reply: crate::exec::CaHolderReply = serde_json::from_value(reply).unwrap();
             crate::exec::reply_proves_ca_possession(&pki, PEER, nonce, &reply)
         };
@@ -2438,7 +2438,7 @@ mod tests {
     // `with_pooled_or_open` / `open_default` honor on the single-threaded
     // executor, so both the sync handlers under test and our seed/assert queries
     // share one throwaway database.
-    fn with_db<T>(body: impl std::future::Future<Output = T>) -> T {
+    fn with_db<T>(body: impl Future<Output = T>) -> T {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("listener-test.db");
         system::host_identity::init(dir.path()).ok();
@@ -3422,7 +3422,7 @@ mod tests {
             let expired = push_bundle(&cn, &bound_bundle(&key, &cn, me, now - 3_600));
             assert!(expired.contains(DENIED), "{expired}");
             let mut tampered = bound_bundle(&key, &cn, me, now);
-            tampered.payload = tampered.payload.replacen("{", "{\"x\":1,", 1);
+            tampered.payload = tampered.payload.replacen('{', "{\"x\":1,", 1);
             let tampered = push_bundle(&cn, &tampered);
             assert!(tampered.contains(DENIED), "{tampered}");
             let mut unbound = bound_bundle(&key, &cn, me, now);
@@ -4078,7 +4078,7 @@ mod tests {
             obj.message,
             "internal error: mesh/push-ca-key refused: not mutual"
         );
-        let bailed: anyhow::Result<()> = (|| anyhow::bail!("parse /etc/orca/pki/x.pem failed"))();
+        let bailed: Result<()> = (|| anyhow::bail!("parse /etc/orca/pki/x.pem failed"))();
         let obj = peer_facing_error(MESH_EXEC_METHOD, &bailed.unwrap_err());
         assert!(!obj.message.contains("/etc"), "got: {}", obj.message);
         let wrapped = anyhow::anyhow!("open /secret/ca.key.pem").context(PeerRefusal(

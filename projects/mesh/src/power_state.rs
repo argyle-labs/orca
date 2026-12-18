@@ -22,7 +22,7 @@ const AWAKE_PROOF_GRACE_SECS: i64 = 120;
 /// A member asleep longer than this is treated as gone rather than asleep, so
 /// the ordinary reachability backoff takes over from the fence.
 const ASLEEP_TTL_SECS: i64 = 3 * 24 * 3600;
-const EXPIRY_INTERVAL: Duration = Duration::from_secs(3600);
+const EXPIRY_INTERVAL: Duration = Duration::from_hours(1);
 const MAX_WAKE_MACS: usize = 8;
 const MAX_WAKE_LAN_V4: usize = 4;
 
@@ -60,7 +60,8 @@ fn with_self_fence<T>(f: impl FnOnce(&mut Option<SelfFence>) -> T) -> T {
 /// `asleep` cannot raise the fence after a later `awake` lowered it.
 static ANNOUNCE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub fn fence_holds(fence: SelfFence, now_unix: i64, drift_now_ms: i64) -> bool {
+#[must_use]
+pub const fn fence_holds(fence: SelfFence, now_unix: i64, drift_now_ms: i64) -> bool {
     now_unix.saturating_sub(fence.set_at_unix) < SELF_FENCE_TTL_SECS
         && drift_now_ms.saturating_sub(fence.suspend_drift_ms) < 1000
 }
@@ -80,7 +81,8 @@ pub fn suspend_drift_ms() -> i64 {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn suspend_drift_ms() -> i64 {
+#[must_use]
+pub const fn suspend_drift_ms() -> i64 {
     0
 }
 
@@ -98,6 +100,7 @@ pub fn lower_self_fence() {
 
 /// Whether this member is still fencing itself off; an expired or
 /// resumed-past fence is lowered here.
+#[must_use]
 pub fn self_fenced() -> bool {
     with_self_fence(|fence| {
         let Some(f) = *fence else {
@@ -184,6 +187,7 @@ pub fn refuse_if_asleep(peer_id: &str) -> Result<()> {
     Ok(())
 }
 
+#[must_use]
 pub fn is_asleep_error(e: &anyhow::Error) -> bool {
     e.downcast_ref::<PeerAsleep>().is_some() || e.downcast_ref::<SelfAsleep>().is_some()
 }
@@ -243,6 +247,7 @@ pub fn sanitize_wake(asserted: &WakeTarget, known_lan_v4: &[String]) -> WakeTarg
     }
 }
 
+#[must_use]
 pub fn sanitize_model_ports(asserted: &[u16]) -> Vec<u16> {
     let mut ports: Vec<u16> = Vec::new();
     for p in asserted.iter().copied().filter(|p| *p != 0) {
@@ -327,7 +332,8 @@ pub fn observe_inbound(peer_id: &str, method: &str) {
     }
 }
 
-pub fn asleep_expired(since_unix: i64, now_unix: i64) -> bool {
+#[must_use]
+pub const fn asleep_expired(since_unix: i64, now_unix: i64) -> bool {
     now_unix.saturating_sub(since_unix) >= ASLEEP_TTL_SECS
 }
 
@@ -382,7 +388,7 @@ pub fn restore() -> Result<usize> {
 }
 
 pub fn spawn_expiry() {
-    std::mem::drop(system::periodic::spawn(
+    drop(system::periodic::spawn(
         system::periodic::PeriodicSpec {
             name: "mesh.power.asleep.expire",
             initial_delay: EXPIRY_INTERVAL,
@@ -485,7 +491,7 @@ mod tests {
     const DIAL_PATH_LIMIT: Duration = Duration::from_secs(10);
 
     async fn within_dial_limit<T>(
-        f: impl std::future::Future<Output = T>,
+        f: impl Future<Output = T>,
     ) -> Result<T, tokio::time::error::Elapsed> {
         tokio::time::timeout(DIAL_PATH_LIMIT, f).await
     }

@@ -82,7 +82,7 @@ mod tests {
 
     fn peer(id: &str, mac: Option<&str>, claims: Vec<TopologyClaim>) -> MeshPeerDto {
         let sys = TopologyFacts {
-            macs: mac.map(|m| m.to_owned()).into_iter().collect(),
+            macs: mac.map(ToOwned::to_owned).into_iter().collect(),
             claims: Some(claims),
             ..Default::default()
         };

@@ -14,6 +14,7 @@ use utils::id::Id;
 pub struct SystemId(Id);
 
 impl SystemId {
+    #[must_use]
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -164,10 +165,11 @@ pub struct KnownSystems(Vec<KnownSystem>);
 
 impl KnownSystems {
     pub fn load(conn: &rusqlite::Connection) -> Self {
-        KnownSystems(known_systems_in(Some(conn)))
+        Self(known_systems_in(Some(conn)))
     }
 
     /// See [`resolve`].
+    #[must_use]
     pub fn resolve(&self, name: &str) -> Option<SystemId> {
         let name = name.trim();
         if let Ok(id) = name.parse::<SystemId>() {
@@ -430,7 +432,7 @@ mod tests {
 
     #[test]
     fn omitted_optional_id_is_none() {
-        for json in [r#"{}"#, r#"{"id":null}"#] {
+        for json in [r"{}", r#"{"id":null}"#] {
             let args: Args = serde_json::from_str(json).unwrap();
             assert!(args.id.is_none(), "{json}");
         }

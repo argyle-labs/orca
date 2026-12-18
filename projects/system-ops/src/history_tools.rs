@@ -54,7 +54,7 @@ async fn system_history(
 ) -> anyhow::Result<SystemHistoryOutput> {
     let limit = args.limit.unwrap_or(200);
     let end_ms = args.cursor.unwrap_or(i64::MAX);
-    let start_ms = args.since.map(|s| s.saturating_mul(1000)).unwrap_or(0);
+    let start_ms = args.since.map_or(0, |s| s.saturating_mul(1000));
 
     let page = db::metrics::query(SERIES, start_ms, end_ms, limit)?;
     let points = page

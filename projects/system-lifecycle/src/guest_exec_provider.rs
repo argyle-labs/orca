@@ -49,7 +49,7 @@ struct ProxmoxGuestExec;
 /// present, so the caller gets a legible failure instead of "no such provider".
 fn provider_for_kind(kind: Option<&str>) -> &'static str {
     match kind {
-        Some("vm") | Some("qemu") => VM_PROVIDER_NAME,
+        Some("vm" | "qemu") => VM_PROVIDER_NAME,
         _ => PROVIDER_NAME,
     }
 }
@@ -315,7 +315,7 @@ async fn guest_read_packages(
     let mut truncated = false;
     for argv in PACKAGE_SOURCES {
         let req = ExecRequest {
-            command: argv.iter().map(|a| a.to_string()).collect(),
+            command: argv.iter().map(ToString::to_string).collect(),
             ..Default::default()
         };
         let out = contract::guest_exec::exec(provider, guest.clone(), req).await?;
@@ -713,13 +713,13 @@ mod tests {
     }
 
     // over-eager sed. IPs are 10.0.0.x — never real fleet addresses.
-    const BROKEN_NETWORK_XML: &str = r#"<?xml version=1.0 encoding=utf-8?>
+    const BROKEN_NETWORK_XML: &str = r"<?xml version=1.0 encoding=utf-8?>
 <NetworkConfiguration>
   <KnownProxies>
     <string>10.0.0.5</string>
   </KnownProxies>
 </NetworkConfiguration>
-"#;
+";
 
     #[test]
     fn write_file_refuses_an_unparseable_config() {

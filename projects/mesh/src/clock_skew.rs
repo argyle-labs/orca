@@ -43,7 +43,7 @@ pub(crate) fn learn(peer: &str, err: &anyhow::Error) -> bool {
 pub(crate) async fn with_clock_retry<T, F, Fut>(peer: &str, mut attempt: F) -> anyhow::Result<T>
 where
     F: FnMut(i64) -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<T>>,
+    Fut: Future<Output = anyhow::Result<T>>,
 {
     match attempt(now_for(peer)).await {
         Err(e) if learn(peer, &e) => attempt(now_for(peer)).await,
@@ -59,7 +59,7 @@ mod tests {
     async fn a_refusal_with_the_receivers_time_retries_on_its_clock() {
         let peer = utils::id::new();
         let receiver_skew = 300;
-        let seen = std::sync::Mutex::new(Vec::new());
+        let seen = Mutex::new(Vec::new());
         let r = with_clock_retry(&peer, |now| {
             seen.lock().unwrap().push(now);
             async move {

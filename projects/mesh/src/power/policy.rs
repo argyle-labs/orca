@@ -48,10 +48,12 @@ pub const WAKE_FOR_MODEL: &str = "model";
 const DEFAULT_WAKE_WAIT: Duration = Duration::from_secs(90);
 
 impl PowerConfig {
+    #[must_use]
     pub fn wake_for(&self) -> &[String] {
         self.wake_for.as_deref().unwrap_or_default()
     }
 
+    #[must_use]
     pub fn model_ports(&self) -> &[u16] {
         self.model_ports.as_deref().unwrap_or_default()
     }
@@ -231,10 +233,7 @@ mod tests {
     fn sleep_is_off_unless_a_scope_turns_it_on() {
         assert_eq!(merge_layers(&[]).sleep_after_idle(), None);
         assert_eq!(secs(0).sleep_after_idle(), None);
-        assert_eq!(
-            secs(1800).sleep_after_idle(),
-            Some(Duration::from_secs(1800))
-        );
+        assert_eq!(secs(1800).sleep_after_idle(), Some(Duration::from_mins(30)));
     }
 
     #[test]
@@ -243,7 +242,7 @@ mod tests {
         let rows = stored(&[
             ("fleet", r#"{"sleepAfterIdleSecs":3600}"#),
             ("class:workstation", r#"{"sleepAfterIdleSecs":1800}"#),
-            (&format!("member:{member}"), r#"{}"#),
+            (&format!("member:{member}"), r"{}"),
             ("class:ci-runner", r#"{"sleepAfterIdleSecs":60}"#),
         ]);
         let (layers, ignored) = layers_for(&rows, member, &["workstation".into()]);

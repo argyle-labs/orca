@@ -62,13 +62,15 @@ pub fn is_live_at(now_unix: i64, window: Duration) -> bool {
 }
 
 /// Snapshot the current "is anyone watching me?" answer.
+#[must_use]
 pub fn is_live() -> bool {
     is_live_at(utils::time::now().unix_seconds(), DEMAND_WINDOW)
 }
 
 /// Choose the emit cadence given a demand signal. Pulled out so the
 /// publisher's tick loop is a one-liner.
-pub fn choose_cadence(has_demand: bool, fast: Duration, slow: Duration) -> Duration {
+#[must_use]
+pub const fn choose_cadence(has_demand: bool, fast: Duration, slow: Duration) -> Duration {
     if has_demand { fast } else { slow }
 }
 

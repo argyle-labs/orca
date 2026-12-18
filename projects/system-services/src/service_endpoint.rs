@@ -37,7 +37,7 @@ pub struct Endpoint {
 
 impl From<ServiceEndpointRow> for Endpoint {
     fn from(r: ServiceEndpointRow) -> Self {
-        Endpoint {
+        Self {
             id: r.id,
             instance_id: r.instance_id,
             url: r.url,
@@ -51,7 +51,7 @@ impl From<ServiceEndpointRow> for Endpoint {
 
 impl From<&Endpoint> for ServiceEndpointRow {
     fn from(e: &Endpoint) -> Self {
-        ServiceEndpointRow {
+        Self {
             id: e.id.clone(),
             instance_id: e.instance_id.clone(),
             url: e.url.clone(),
@@ -64,6 +64,7 @@ impl From<&Endpoint> for ServiceEndpointRow {
 }
 
 impl Endpoint {
+    #[must_use]
     pub fn is_llm(&self) -> bool {
         self.tags.contains(LLM_TAG) || self.protocol == OPENAI_COMPATIBLE
     }
@@ -196,12 +197,12 @@ pub struct EndpointPatch<'a> {
 }
 
 impl EndpointPatch<'_> {
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.is_label_only() && self.label.is_none()
     }
 
     /// A label is description only, so any member may edit it in place.
-    fn is_label_only(&self) -> bool {
+    const fn is_label_only(&self) -> bool {
         self.url.is_none() && self.protocol.is_none() && self.tags.is_none()
     }
 }
@@ -681,7 +682,7 @@ mod tests {
     const HERE: &str = "sys-here";
     const PEER: &str = "sys-peer";
 
-    fn run<F: std::future::Future>(f: F) -> F::Output {
+    fn run<F: Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -822,7 +823,7 @@ mod tests {
         assert!(validate_protocol("has space").is_err());
         let tags = validate_tags(&["LLM".into(), "llm".into(), "gpu".into()]).unwrap();
         assert_eq!(tags.into_iter().collect::<Vec<_>>(), vec!["gpu", "llm"]);
-        assert!(validate_tags(&["".into()]).is_err());
+        assert!(validate_tags(&[String::new()]).is_err());
     }
 
     #[test]

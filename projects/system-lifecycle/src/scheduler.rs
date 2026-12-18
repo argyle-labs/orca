@@ -55,7 +55,7 @@ use system::periodic;
 /// How often the scheduler wakes to check what's due. Cron expressions
 /// in the config store have minute resolution, so 60s is the right
 /// cadence.
-const TICK_INTERVAL: Duration = Duration::from_secs(60);
+const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
 /// The schedule row payload, as stored in `config_rows.json`.
 #[derive(Debug, Clone, Deserialize)]
@@ -129,6 +129,7 @@ fn job_caller(row: &db::config_store::ConfigRow) -> Result<contract::CallerIdent
     })
 }
 
+#[must_use]
 pub fn ownerless_reason(row: &db::config_store::ConfigRow) -> Option<String> {
     job_caller(row).err().map(|e| format!("{e:#}"))
 }
@@ -148,6 +149,7 @@ async fn dispatch_as_owner(
 
 /// Spawn the scheduler. Returns the periodic-loop handle; daemon should
 /// drop it ("leak it") for the lifetime of the process.
+#[must_use]
 pub fn spawn(ctx: Arc<ToolCtx>) -> tokio::task::JoinHandle<()> {
     let daemon_start = time::now();
     periodic::spawn(

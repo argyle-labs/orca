@@ -300,7 +300,7 @@ mod tests {
                 peer.to_owned(),
                 tool.to_owned(),
                 args.get("id").and_then(|v| v.as_str()).map(str::to_owned),
-                args.get("limit").and_then(|v| v.as_u64()),
+                args.get("limit").and_then(serde_json::Value::as_u64),
             ));
             let Some(stamp) = self.stamp else {
                 anyhow::bail!("unreachable");

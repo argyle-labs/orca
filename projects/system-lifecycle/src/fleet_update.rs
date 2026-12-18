@@ -31,7 +31,7 @@ use derive_tool::orca_tool;
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 // Fleet result types live in `system` so the hook signature is expressible
 // there without `system` depending on `mesh`.
-use mesh::fleet_targets::{LOCAL_PEER, Target, fleet_targets};
+use mesh::fleet_targets::{Target, fleet_targets};
 use mesh::subscribe::{self, FleetUpdateEvent};
 pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
 use system_plugins::plugin_manager::{
@@ -40,7 +40,7 @@ use system_plugins::plugin_manager::{
 
 /// Max wall-clock to wait for a peer to come back on the new version after an
 /// apply before we give up on the health-gate and move to the next host.
-const HEALTH_GATE_TIMEOUT: Duration = Duration::from_secs(180);
+const HEALTH_GATE_TIMEOUT: Duration = Duration::from_mins(3);
 /// Poll interval while waiting for a peer to restart onto the new version.
 const HEALTH_GATE_POLL: Duration = Duration::from_secs(5);
 /// Where a fan-out writes its run record. One file per run, under the orca
@@ -117,7 +117,7 @@ fn publish_new_progress(out: &FleetUpdateOutput, seen: &mut FleetProgressSeen) {
 /// bounded by the health gate per host, so this is sized well above a worst-case
 /// full-fleet roll — long enough that a slow run is never broken into, short
 /// enough that a controller killed mid-roll does not block the fleet forever.
-const FLEET_LOCK_TTL: Duration = Duration::from_secs(90 * 60);
+const FLEET_LOCK_TTL: Duration = Duration::from_mins(90);
 
 /// Where the fleet lock lives. The controller's orca home, NOT shared storage:
 /// the lock's job is to stop two rolls being driven at once, and every roll is
@@ -971,7 +971,7 @@ fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
 pub struct FleetUpdateStatusOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "The roll itself, exactly as the run record has it.")]
-    pub run: Option<system::fleet::FleetUpdateOutput>,
+    pub run: Option<FleetUpdateOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Absolute path of the record this came from.")]
     pub run_record: Option<String>,
@@ -997,7 +997,7 @@ pub struct FleetUpdateStatusArgs {}
 async fn fleet_update_status(
     _args: FleetUpdateStatusArgs,
     _ctx: &contract::ToolCtx,
-) -> anyhow::Result<FleetUpdateStatusOutput> {
+) -> Result<FleetUpdateStatusOutput> {
     let Some(dir) =
         contract::config::paths::orca_home().map(|h| h.join(contract::config::APP_LOGS_SUBDIR))
     else {
@@ -1018,7 +1018,7 @@ async fn fleet_update_status(
     let raw = std::fs::read_to_string(&path)
         .with_context(|| format!("read run record {}", path.display()))?;
     #[allow(clippy::disallowed_types)]
-    let run: system::fleet::FleetUpdateOutput = serde_json::from_str(&raw)
+    let run: FleetUpdateOutput = serde_json::from_str(&raw)
         .with_context(|| format!("parse run record {}", path.display()))?;
     let record_age_secs = std::fs::metadata(&path)
         .and_then(|m| m.modified())
@@ -1036,6 +1036,7 @@ async fn fleet_update_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mesh::fleet_targets::LOCAL_PEER;
 
     /// Pins the plugin APPLY path to sequential dispatch.
     ///
@@ -1187,10 +1188,7 @@ mod tests {
         // any later code — a sibling fn, or a test merely naming `run_plugins`
         // in a string — counted as "after the local apply" and failed this for
         // a reason that had nothing to do with the ordering it pins.
-        let body = body
-            .split_once("\nasync fn ")
-            .map(|(f, _)| f)
-            .unwrap_or(body);
+        let body = body.split_once("\nasync fn ").map_or(body, |(f, _)| f);
         let phase2 = body
             .find("// ── PHASE 2")
             .expect("plugin phase marker present");
@@ -1775,7 +1773,7 @@ mod tests {
             "notes": [],
             "errors": []
         }"#;
-        let run: system::fleet::FleetUpdateOutput = serde_json::from_str(raw).unwrap();
+        let run: FleetUpdateOutput = serde_json::from_str(raw).unwrap();
         assert_eq!(run.systems[0].status, UpdateRowStatus::Unknown);
         assert_eq!(run.systems[0].applied.as_deref(), Some("0.2.1"));
         assert_eq!(run.plugins[0].status, UpdateRowStatus::Unknown);
@@ -1853,7 +1851,7 @@ mod tests {
     fn a_persisted_roll_reads_back_as_status() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fleet-update-2026-09-29T02-53-40Z.json");
-        let out = system::fleet::FleetUpdateOutput {
+        let out = FleetUpdateOutput {
             dry_run: false,
             notes: vec!["kolvo: applied 0.2.1-rc.8".into()],
             ..Default::default()
@@ -1862,7 +1860,7 @@ mod tests {
 
         let found = newest_record_in(dir.path()).expect("record found");
         let raw = std::fs::read_to_string(&found).unwrap();
-        let back: system::fleet::FleetUpdateOutput = serde_json::from_str(&raw).unwrap();
+        let back: FleetUpdateOutput = serde_json::from_str(&raw).unwrap();
         assert!(!back.dry_run);
         assert_eq!(back.notes, vec!["kolvo: applied 0.2.1-rc.8".to_owned()]);
     }

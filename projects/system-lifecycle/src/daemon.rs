@@ -95,8 +95,7 @@ fn pid_alive(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 // ── Install / Uninstall ───────────────────────────────────────────────────────
@@ -721,7 +720,7 @@ pub fn migrate_legacy_unit_on_startup() {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn migrate_legacy_unit_on_startup() {}
+pub const fn migrate_legacy_unit_on_startup() {}
 
 #[cfg(target_os = "linux")]
 fn remove_owned_units(
@@ -1572,8 +1571,7 @@ mod tests {
         let result = resolve_binary();
         assert!(
             result.is_ok(),
-            "resolve_binary should never error: {:?}",
-            result
+            "resolve_binary should never error: {result:?}"
         );
         let path = result.unwrap();
         assert!(!path.is_empty(), "resolve_binary returned an empty string");

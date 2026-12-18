@@ -35,7 +35,7 @@ pub struct CapabilityRow {
 
 impl From<HostCapability> for CapabilityRow {
     fn from(r: HostCapability) -> Self {
-        CapabilityRow {
+        Self {
             provider: r.provider,
             state: r.state.as_str().to_owned(),
             last_probed: r.last_probed,

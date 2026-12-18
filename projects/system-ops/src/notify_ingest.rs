@@ -25,7 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-fn map_severity(s: SourceSeverity) -> NotifySeverity {
+const fn map_severity(s: SourceSeverity) -> NotifySeverity {
     match s {
         SourceSeverity::Info => NotifySeverity::Info,
         SourceSeverity::Warn => NotifySeverity::Warn,
@@ -168,7 +168,7 @@ mod tests {
     /// path stays bound across every store access the future makes.
     fn with_db_block<Fut, T>(f: impl FnOnce() -> Fut) -> T
     where
-        Fut: std::future::Future<Output = T>,
+        Fut: Future<Output = T>,
     {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("notify-ingest.db");

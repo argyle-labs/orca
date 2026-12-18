@@ -21,9 +21,9 @@ use std::sync::Arc;
 use system::capability_tools::CapabilityRow;
 use system::fleet::{PendingRestart, SystemUpdateOutput};
 use system::update::{
-    UpdateInfo, VersionEntry, apply_binary, apply_update, build_target, check_for_update,
-    current_binary_path, fetch_release_asset, list_versions, no_peer_message, prune_check_cache,
-    resolve_github_token, verify_sha256,
+    UpdateInfo, apply_binary, apply_update, build_target, check_for_update, current_binary_path,
+    fetch_release_asset, list_versions, no_peer_message, prune_check_cache, resolve_github_token,
+    verify_sha256,
 };
 use system::update_state::{Channel, read_channel_marker, write_channel_marker};
 
@@ -269,12 +269,10 @@ async fn system_serve_release(
 
 async fn channel_latest_version(channel: Option<&str>, token: &str) -> Result<String> {
     let ch_name = channel.unwrap_or("stable");
-    let channel = system::update_state::Channel::parse(ch_name);
-    let info = system::update::check_for_update(channel, token)
-        .await?
-        .with_context(|| {
-            format!("channel `{ch_name}` has no release newer than this peer to serve")
-        })?;
+    let channel = Channel::parse(ch_name);
+    let info = check_for_update(channel, token).await?.with_context(|| {
+        format!("channel `{ch_name}` has no release newer than this peer to serve")
+    })?;
     Ok(info.version)
 }
 
@@ -653,7 +651,7 @@ async fn system_update(
     // `orca system update --hostname x` working without an address.
     if !this_system && fleet_incompatible_arg(&args).is_none() {
         let hook = ctx
-            .service::<std::sync::Arc<dyn system::fleet::FleetUpdateHook + Send + Sync>>()
+            .service::<Arc<dyn system::fleet::FleetUpdateHook + Send + Sync>>()
             .map_err(|_| {
                 anyhow::anyhow!(
                     "no fleet-update hook registered on this context — updating every system \
@@ -714,9 +712,9 @@ async fn system_update(
             ));
         }
         Some(SystemUpdateAction::SetRetention) => {
-            return Ok(SystemUpdateResult::Retention(
-                apply_retention_set(&args.retention).await?,
-            ));
+            return Ok(SystemUpdateResult::Retention(apply_retention_set(
+                &args.retention,
+            )?));
         }
         None => {}
     }
@@ -803,11 +801,7 @@ async fn run_system_update(
         };
         // `http://` is permitted for an internal Gitea origin reached over the
         // trusted LAN/mesh (the vanity https name isn't resolvable on every host).
-        if !(store.is_empty() || store.starts_with("https://") || store.starts_with("http://")) {
-            errors.push(format!(
-                "release_source must be an http(s) repo API base URL (or `github` to reset), got `{raw}`"
-            ));
-        } else {
+        if store.is_empty() || store.starts_with("https://") || store.starts_with("http://") {
             match db::pool::Db::process()
                 .write(|c| db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, &store))
             {
@@ -818,6 +812,10 @@ async fn run_system_update(
                 }),
                 Err(e) => errors.push(format!("write release source: {e}")),
             }
+        } else {
+            errors.push(format!(
+                "release_source must be an http(s) repo API base URL (or `github` to reset), got `{raw}`"
+            ));
         }
     }
 
@@ -926,7 +924,7 @@ async fn run_system_update(
         match db::open_default() {
             Ok(conn) => {
                 if let Ok(hook) =
-                    ctx.service::<std::sync::Arc<dyn system::host::HostRefreshHook + Send + Sync>>()
+                    ctx.service::<Arc<dyn system::host::HostRefreshHook + Send + Sync>>()
                     && let Err(e) = hook.refresh(&conn)
                 {
                     errors.push(format!("host refresh hook failed: {e}"));
@@ -1072,10 +1070,10 @@ async fn run_system_update(
                                     .push(format!("applied v{v} (via delegate after direct fail)"));
                             }
                             Ok(None) => {
-                                notes.push(format!("apply failed ({e}); delegate: up to date"))
+                                notes.push(format!("apply failed ({e}); delegate: up to date"));
                             }
                             Err(de) => {
-                                errors.push(format!("apply failed ({e}); delegate failed: {de}"))
+                                errors.push(format!("apply failed ({e}); delegate failed: {de}"));
                             }
                         }
                     }
@@ -1092,7 +1090,7 @@ async fn run_system_update(
                         }
                         Ok(None) => notes.push("delegate-on-miss: already up to date".into()),
                         Err(de) => {
-                            errors.push(format!("check failed ({e}); delegate failed: {de}"))
+                            errors.push(format!("check failed ({e}); delegate failed: {de}"));
                         }
                     }
                 }
@@ -1354,7 +1352,7 @@ fn resolve_asset_name(
             .iter()
             .find(|n| **n == versioned)
             .or_else(|| asset_names.iter().find(|n| **n == legacy))
-            .map(|n| n.to_string())
+            .map(ToString::to_string)
     })
 }
 
@@ -1578,7 +1576,8 @@ impl OsPackageManager {
         None
     }
 
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::AptGet => "apt-get",
             Self::Apk => "apk",
@@ -1590,11 +1589,13 @@ impl OsPackageManager {
 
     /// True when applying writes a new deployment rather than changing the
     /// running system — so the result must not be reported as "updated".
-    pub fn stages_only(self) -> bool {
+    #[must_use]
+    pub const fn stages_only(self) -> bool {
         matches!(self, Self::RpmOstree)
     }
 
     /// The commands to run, in order.
+    #[must_use]
     pub fn apply_plan(self) -> Vec<(&'static str, &'static [&'static str])> {
         match self {
             Self::AptGet => vec![
@@ -1613,6 +1614,7 @@ impl OsPackageManager {
         }
     }
 
+    #[must_use]
     pub fn unsupported_message() -> String {
         format!(
             "no supported package manager found ({})",
@@ -1625,8 +1627,7 @@ fn which(cmd: &str) -> bool {
     std::process::Command::new("sh")
         .args(["-c", &format!("command -v {cmd}")])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .is_ok_and(|o| o.status.success())
 }
 
 // ── startup notice (called by serve loop) ──────────────────────────────────
@@ -1649,6 +1650,7 @@ pub async fn startup_update_check() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use system::update::VersionEntry;
 
     // ── #612: the gaming hosts ──────────────────────────────────────────────
 
@@ -2688,7 +2690,7 @@ mod tests {
             std::env::set_var("ORCA_HOME", dir.path());
             std::env::remove_var("ORCA_DEV");
         }
-        crate::dev::write_dev_source("http://127.0.0.1:1").expect("write dev source");
+        write_dev_source("http://127.0.0.1:1").expect("write dev source");
         dir
     }
 
@@ -2999,9 +3001,7 @@ mod tests {
         // The default flip, asserted behaviourally: with no id and no hook
         // registered, a bare call must fail asking for the mesh wiring. Before
         // #647 it silently meant "just me" and would have succeeded.
-        let ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ));
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
         let err = SystemUpdate::run(SystemUpdateArgs::default(), &ctx)
             .await
             .map(|_| ())
@@ -3018,9 +3018,7 @@ mod tests {
         // `{"scope":"host"}` would otherwise be accepted and promoted from
         // "just me" to "every system" — the one migration that must not be
         // silent.
-        let ctx = contract::ToolCtx::new(std::sync::Arc::new(
-            contract::config::Config::load().unwrap(),
-        ));
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
         let args: SystemUpdateArgs = serde_json::from_str(r#"{"scope":"host"}"#).unwrap();
         assert_eq!(args.scope.as_deref(), Some("host"));
         let err = SystemUpdate::run(args, &ctx)

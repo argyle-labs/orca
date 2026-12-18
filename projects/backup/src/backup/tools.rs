@@ -1156,24 +1156,23 @@ async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<Back
         .map(|(r, _)| format!("{}/{}", r.kind, r.name))
         .collect();
 
-    let instances = match &args.instance {
-        Some(i) => vec![i.clone()],
-        None => {
-            let mut all = BTreeSet::new();
-            match instances_of(&p).await {
-                Ok(v) => all.extend(v),
-                Err(e) => out.errors.push(format!("enumerate instances: {e:#}")),
-            }
-            for (r, store) in &opened {
-                match store.list(Some(&kind), None) {
-                    Ok(recs) => all.extend(recs.into_iter().map(|r| r.instance)),
-                    Err(e) => out
-                        .errors
-                        .push(format!("list target {}/{}: {e:#}", r.kind, r.name)),
-                }
-            }
-            all.into_iter().collect()
+    let instances = if let Some(i) = &args.instance {
+        vec![i.clone()]
+    } else {
+        let mut all = BTreeSet::new();
+        match instances_of(&p).await {
+            Ok(v) => all.extend(v),
+            Err(e) => out.errors.push(format!("enumerate instances: {e:#}")),
         }
+        for (r, store) in &opened {
+            match store.list(Some(&kind), None) {
+                Ok(recs) => all.extend(recs.into_iter().map(|r| r.instance)),
+                Err(e) => out
+                    .errors
+                    .push(format!("list target {}/{}: {e:#}", r.kind, r.name)),
+            }
+        }
+        all.into_iter().collect()
     };
 
     let me = store::local_writer();
@@ -1352,7 +1351,7 @@ fn resolve_run_providers(
 /// The retention a target resolves to: its declared `default_retention` (the
 /// storage tier), else the built-in default. There is no per-backup override on
 /// a manual `backup run`, so the backup tier is `None`.
-fn resolve_target_retention(r: &contract::backup::BackupTargetRef) -> Retention {
+fn resolve_target_retention(r: &BackupTargetRef) -> Retention {
     let storage = target::target(&r.kind).and_then(|tp| tp.default_retention(&r.name));
     contract::backup::resolve_retention(None, storage).value
 }
@@ -1620,12 +1619,13 @@ fn configured_target_refs() -> Vec<BackupTargetRef> {
         db::config_store::get_local(conn, "backup", "targets")
     });
     let refs = match read {
-        Ok(Some(row)) => serde_json::from_str::<TargetsRow>(&row.json)
-            .map(|r| r.targets)
-            .unwrap_or_else(|e| {
+        Ok(Some(row)) => serde_json::from_str::<TargetsRow>(&row.json).map_or_else(
+            |e| {
                 tracing::warn!("[backup] bad backup/targets config, using local: {e}");
                 Vec::new()
-            }),
+            },
+            |r| r.targets,
+        ),
         Ok(None) => Vec::new(),
         Err(e) => {
             tracing::warn!("[backup] cannot read backup/targets config, using local: {e}");
@@ -1803,7 +1803,7 @@ fn gather_fleet_destinations() -> anyhow::Result<Vec<OwnedDestination>> {
 /// backup-collision notification whose condition no longer holds.
 fn reconcile_collision_notifications(collisions: &[collision::Collision]) -> anyhow::Result<()> {
     use notifications::dismissable as notify;
-    let current: std::collections::HashSet<String> = collisions.iter().map(|c| c.key()).collect();
+    let current: HashSet<String> = collisions.iter().map(collision::Collision::key).collect();
     for c in collisions {
         notify::raise(notify::RaiseInput {
             key: c.key(),
@@ -1882,11 +1882,10 @@ mod tests {
             payload_dir: &'a Path,
             _instance: &'a str,
             _ctx: &'a ToolCtx,
-        ) -> contract::BoxFuture<'a, anyhow::Result<super::super::provider::BackupOutcome>>
-        {
+        ) -> contract::BoxFuture<'a, anyhow::Result<provider::BackupOutcome>> {
             Box::pin(async move {
                 std::fs::write(payload_dir.join("data.txt"), b"stub")?;
-                Ok(super::super::provider::BackupOutcome {
+                Ok(provider::BackupOutcome {
                     checksum: None,
                     note: Some("stub".into()),
                     unchanged: false,
@@ -1910,7 +1909,7 @@ mod tests {
     /// whose `instances` op errored (socket hiccup, bad JSON).
     struct FailEnumProvider;
     impl BackupProvider for FailEnumProvider {
-        fn kind(&self) -> &str {
+        fn kind(&self) -> &'static str {
             "failenum"
         }
         fn instances(&self) -> anyhow::Result<Vec<String>> {
@@ -1921,8 +1920,7 @@ mod tests {
             _payload_dir: &'a Path,
             _instance: &'a str,
             _ctx: &'a ToolCtx,
-        ) -> contract::BoxFuture<'a, anyhow::Result<super::super::provider::BackupOutcome>>
-        {
+        ) -> contract::BoxFuture<'a, anyhow::Result<provider::BackupOutcome>> {
             Box::pin(async move { panic!("backup must not run when enumeration failed") })
         }
         fn restore<'a>(
@@ -1937,8 +1935,8 @@ mod tests {
 
     /// A target advertising a custom retention (keep only the last 2).
     struct RetentionTarget;
-    impl super::super::target::BackupTargetProvider for RetentionTarget {
-        fn kind(&self) -> &str {
+    impl target::BackupTargetProvider for RetentionTarget {
+        fn kind(&self) -> &'static str {
             "rtn-test"
         }
         fn open<'a>(
@@ -2121,7 +2119,7 @@ mod tests {
             .split_once("async fn resolve_backup_holder(")
             .expect("resolver present")
             .1;
-        let f = f.split_once("\n/// ").map(|(a, _)| a).unwrap_or(f);
+        let f = f.split_once("\n/// ").map_or(f, |(a, _)| a);
 
         // Ambiguity: ids are unique per (kind, instance) on ONE host, so two
         // systems can hold the same id.
@@ -2234,8 +2232,7 @@ mod tests {
             .expect("fan-out call present")
             .1
             .split_once("\nasync fn ")
-            .map(|(a, _)| a)
-            .unwrap_or("");
+            .map_or("", |(a, _)| a);
         assert!(
             sender.contains("local_only: true"),
             "the fan-out must mark its calls local_only, or every hop re-fans"
@@ -2539,8 +2536,7 @@ mod tests {
             _payload_dir: &'a Path,
             _instance: &'a str,
             _ctx: &'a ToolCtx,
-        ) -> contract::BoxFuture<'a, anyhow::Result<super::super::provider::BackupOutcome>>
-        {
+        ) -> contract::BoxFuture<'a, anyhow::Result<provider::BackupOutcome>> {
             Box::pin(async move { anyhow::bail!("capture exploded") })
         }
         fn restore<'a>(
@@ -2953,11 +2949,11 @@ mod tests {
         locations: Vec<TargetLocation>,
         fail_available: bool,
     }
-    impl super::super::target::BackupTargetProvider for RootedTarget {
+    impl target::BackupTargetProvider for RootedTarget {
         fn kind(&self) -> &str {
             &self.kind
         }
-        fn title(&self) -> &str {
+        fn title(&self) -> &'static str {
             "Rooted test target"
         }
         fn open<'a>(
@@ -3389,7 +3385,7 @@ mod tests {
         kind: String,
         unchanged: bool,
         syncable: bool,
-        restored: Arc<std::sync::Mutex<Vec<String>>>,
+        restored: Arc<Mutex<Vec<String>>>,
     }
     impl BackupProvider for SyncStub {
         fn kind(&self) -> &str {
@@ -3406,14 +3402,13 @@ mod tests {
             payload_dir: &'a Path,
             _instance: &'a str,
             _ctx: &'a ToolCtx,
-        ) -> contract::BoxFuture<'a, anyhow::Result<super::super::provider::BackupOutcome>>
-        {
+        ) -> contract::BoxFuture<'a, anyhow::Result<provider::BackupOutcome>> {
             Box::pin(async move {
                 if self.unchanged {
-                    return Ok(super::super::provider::BackupOutcome::unchanged(None));
+                    return Ok(provider::BackupOutcome::unchanged(None));
                 }
                 std::fs::write(payload_dir.join("data.txt"), b"save")?;
-                Ok(super::super::provider::BackupOutcome::default())
+                Ok(provider::BackupOutcome::default())
             })
         }
         fn restore<'a>(
@@ -3433,11 +3428,8 @@ mod tests {
         }
     }
 
-    fn sync_stub(
-        kind: &str,
-        unchanged: bool,
-    ) -> (Arc<SyncStub>, Arc<std::sync::Mutex<Vec<String>>>) {
-        let restored = Arc::new(std::sync::Mutex::new(Vec::new()));
+    fn sync_stub(kind: &str, unchanged: bool) -> (Arc<SyncStub>, Arc<Mutex<Vec<String>>>) {
+        let restored = Arc::new(Mutex::new(Vec::new()));
         (
             Arc::new(SyncStub {
                 kind: kind.into(),
@@ -3504,8 +3496,7 @@ mod tests {
             "no new slot, and keep_last(0) was not applied"
         );
         let leftovers = std::fs::read_dir(tmp.path().join("b/unch-kind/local-game"))
-            .map(|rd| rd.count())
-            .unwrap_or(0);
+            .map_or(0, std::iter::Iterator::count);
         assert_eq!(leftovers, 1, "the discarded slot is gone");
     }
 
@@ -3594,7 +3585,7 @@ mod tests {
             .to_string();
         assert!(err.contains("never synced"), "{err}");
         let kind = "sync-not-opted";
-        let restored = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let restored = Arc::new(Mutex::new(Vec::new()));
         provider::register_provider(Arc::new(SyncStub {
             kind: kind.into(),
             unchanged: false,

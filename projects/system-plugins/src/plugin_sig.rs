@@ -13,7 +13,8 @@ use minisign_verify::{PublicKey, Signature};
 const ARGYLE_LABS_PLUGIN_KEY: &str = "RWTVrqFS7EuVqssBkmxckIHagYOZcLz4beDvFcAxtiDSqqVvl3fjobl4";
 
 /// Base64 minisign public keys a plugin signature may verify against.
-pub fn trusted_keys() -> &'static [&'static str] {
+#[must_use]
+pub const fn trusted_keys() -> &'static [&'static str] {
     &[ARGYLE_LABS_PLUGIN_KEY]
 }
 

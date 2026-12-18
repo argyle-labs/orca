@@ -93,6 +93,7 @@ pub enum AcceptLookup {
     NotFound,
 }
 
+#[must_use]
 pub fn classify_accept_lookup(maybe_offer: Option<pdb::PendingOffer>, now: i64) -> AcceptLookup {
     match maybe_offer {
         None => AcceptLookup::NotFound,
@@ -341,7 +342,7 @@ pub async fn mesh_join_core(
         joiner_hostname: &joiner_hostname,
         joiner_pubkey_fp: &joiner_fp,
         joiner_display_name: &joiner_display_name,
-        joiner_mesh_port: db::ports::mesh_port(),
+        joiner_mesh_port: mesh_port(),
         join_token: secret,
     };
     let env = utils::pki::sign_envelope(&signing, &body)?;
@@ -477,6 +478,7 @@ pub enum OfferTargetResolution {
 /// single row that matches by `addr` or `hostname`. Port narrows when
 /// the user supplied an explicit one — without an explicit port the
 /// `default_port_used` flag tells us to ignore port mismatches.
+#[must_use]
 pub fn resolve_offer_target(
     rows: &[pdb::DiscoveryRow],
     host: &str,
@@ -860,8 +862,7 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
     println!(
         "  previous CA stays trusted until {} ({}d overlap)",
         utils::time::Timestamp::from_unix_seconds(expires_at)
-            .map(|d| d.to_rfc3339())
-            .unwrap_or_else(|| expires_at.to_string()),
+            .map_or_else(|| expires_at.to_string(), |d| d.to_rfc3339()),
         overlap_days
     );
 
@@ -899,7 +900,7 @@ async fn ca_state_recipients<F, Fut>(
 ) -> Vec<pdb::PeerRow>
 where
     F: FnMut(&pdb::PeerRow) -> Fut,
-    Fut: std::future::Future<Output = bool>,
+    Fut: Future<Output = bool>,
 {
     let mut out = Vec::new();
     for p in peers {

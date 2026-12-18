@@ -18,6 +18,7 @@ const VFS_CAP_REVISION_2: u32 = 0x0200_0000;
 const VFS_CAP_FLAGS_EFFECTIVE: u32 = 0x1;
 
 /// The `security.capability` xattr for `cap_net_admin+ep`.
+#[must_use]
 pub fn net_admin_file_capability() -> [u8; 20] {
     let mut v = [0u8; 20];
     v[0..4].copy_from_slice(&(VFS_CAP_REVISION_2 | VFS_CAP_FLAGS_EFFECTIVE).to_le_bytes());
@@ -27,10 +28,12 @@ pub fn net_admin_file_capability() -> [u8; 20] {
 
 /// A member whose logind seat drives a display is a workstation: someone sits
 /// at it, and it is the kind of machine that sleeps.
+#[must_use]
 pub fn seat_is_graphical(seat0: &str) -> bool {
     seat0.lines().any(|l| l.trim() == "CAN_GRAPHICAL=1")
 }
 
+#[must_use]
 pub fn qualifies(declared: &[String], seat0: &str) -> bool {
     declared.iter().any(|c| c == WORKSTATION_CLASS) && seat_is_graphical(seat0)
 }
@@ -40,6 +43,7 @@ inventory::submit! {
 }
 
 #[cfg(unix)]
+#[must_use]
 pub fn this_is_a_workstation() -> bool {
     let declared =
         system::root_owned::load_root_owned_list(MEMBER_CLASSES_PATH).unwrap_or_default();
@@ -80,6 +84,7 @@ pub const POLKIT_ACTIONS: &[&str] = &[
 
 /// `user` must already be a validated service-user name: it is embedded in
 /// JavaScript.
+#[must_use]
 pub fn polkit_rule(user: &str) -> String {
     let cases: String = POLKIT_ACTIONS
         .iter()

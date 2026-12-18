@@ -105,7 +105,7 @@ fn breakdown(path: &Path, limit: usize, max_secs: u64) -> (Vec<DiskUsageEntry>, 
             let (bytes, is_dir) = if file_type.is_dir() {
                 (dir_size(&child_path, deadline, &mut truncated), true)
             } else {
-                let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let len = entry.metadata().map_or(0, |m| m.len());
                 (len, false)
             };
             entries.push(DiskUsageEntry {
@@ -204,7 +204,7 @@ mod tests {
         let mut truncated = false;
         let size = dir_size(
             tmp.path(),
-            Instant::now() - Duration::from_secs(1),
+            Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
             &mut truncated,
         );
         assert_eq!(size, 0);

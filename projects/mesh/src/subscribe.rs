@@ -51,6 +51,7 @@ fn publish_to<T>(sender: &broadcast::Sender<T>, event: T) -> usize {
 
 /// Subscribe to host-status events. The returned receiver only sees events
 /// published AFTER subscription; backfill must come from the DB.
+#[must_use]
 pub fn subscribe_host_status() -> broadcast::Receiver<HostStatusEvent> {
     host_status_bus().subscribe()
 }
@@ -59,6 +60,7 @@ pub fn subscribe_host_status() -> broadcast::Receiver<HostStatusEvent> {
 /// building an expensive full-snapshot payload when nobody is listening —
 /// late subscribers backfill from the DB, so a payload skipped while the
 /// count is 0 is never missed.
+#[must_use]
 pub fn host_status_subscriber_count() -> usize {
     host_status_bus().receiver_count()
 }
@@ -88,6 +90,7 @@ pub fn publish_fleet_update(event: FleetUpdateEvent) -> usize {
 
 /// Subscribe to fleet-update events. The returned receiver only sees events
 /// published AFTER subscription.
+#[must_use]
 pub fn subscribe_fleet_update() -> broadcast::Receiver<FleetUpdateEvent> {
     fleet_update_bus().subscribe()
 }

@@ -8,6 +8,7 @@
 //! a new tag and older receivers still display it readably).
 
 /// Human label for a canonical `system_type` tag.
+#[must_use]
 pub fn system_type_label(t: &str) -> String {
     match t {
         "unraid" => "Unraid",
@@ -26,6 +27,7 @@ pub fn system_type_label(t: &str) -> String {
 }
 
 /// Human label for one of the `detected_capabilities` tags.
+#[must_use]
 pub fn capability_label(c: &str) -> String {
     match c {
         "docker" => "Docker",
@@ -41,6 +43,7 @@ pub fn capability_label(c: &str) -> String {
 }
 
 /// Human label for a `MeshPeerAddress.kind` / `AddressChannel.kind` tag.
+#[must_use]
 pub fn addr_kind_label(kind: &str) -> String {
     match kind {
         "lan_v4" => "LAN IPv4",

@@ -27,6 +27,7 @@ use crate::update_state::{Channel, is_newer_full};
 /// Reads through the pool seam like all DB access. Production sets no
 /// task-/thread-local DB override, so the pool resolves the canonical encrypted
 /// db; test isolation is handled by scoped (`with_db_path`) overrides.
+#[must_use]
 pub fn resolve_github_token() -> String {
     let from_db = db::pool::Db::process().read(|conn| {
         if secrets::get(conn, "orca.github_token")?.is_some()
@@ -55,6 +56,7 @@ pub const RELEASE_SOURCE_API_KEY: &str = "release_source_api";
 /// The release-source API base: the `release_source_api` setting when set, else
 /// the compiled-in GitHub default [`APP_REPO_API_URL`]. Trailing slash trimmed
 /// so `{base}/releases…` concatenation is clean.
+#[must_use]
 pub fn release_api_base() -> String {
     let from_db =
         db::pool::Db::process().read(|conn| db::settings::get(conn, RELEASE_SOURCE_API_KEY));
@@ -74,6 +76,7 @@ pub fn release_api_base() -> String {
 /// Gitea origin publishes each release first, while the GitHub mirror only syncs
 /// tags (not release assets), so plugin installs otherwise lag. Falls back to
 /// the stored base verbatim if it carries no `/repos/` segment.
+#[must_use]
 pub fn release_host_api_base() -> String {
     host_root_of(&release_api_base())
 }
@@ -91,6 +94,7 @@ fn host_root_of(base: &str) -> String {
 /// github.com base). Gitea reads are public and a GitHub PAT is an invalid
 /// bearer there, so the token is sent ONLY for a GitHub source — see
 /// [`effective_token`].
+#[must_use]
 pub fn source_is_github() -> bool {
     release_api_base().starts_with("https://api.github.com/")
 }
@@ -137,7 +141,8 @@ const BUILD_TARGET: &str = env!("ORCA_BUILD_TARGET");
 /// Rust target triple this binary was compiled for. Exposed for the
 /// delegate-on-miss flow: a peer that lacks `github_token` asks a paired
 /// peer to fetch the release asset matching this target.
-pub fn build_target() -> &'static str {
+#[must_use]
+pub const fn build_target() -> &'static str {
     BUILD_TARGET
 }
 // Current stable as of 2026-05 — check https://docs.github.com/en/rest/about-the-rest-api/api-versions
@@ -450,7 +455,7 @@ pub async fn apply_update(info: &UpdateInfo, token: &str) -> Result<()> {
     let expected = cs_str
         .split_whitespace()
         .next()
-        .map(|s| s.to_owned())
+        .map(ToOwned::to_owned)
         .with_context(|| format!("checksum file empty at {checksum_url}"))?;
 
     println!("[orca] downloading v{}...", info.version);
@@ -502,6 +507,7 @@ pub fn codesign_attempts(
     }
 }
 
+#[must_use]
 pub fn env_flag(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
         let v = v.trim();
@@ -722,8 +728,7 @@ pub fn write_pending_restart_marker(target: &str) {
     let path = home.join("pending_restart");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     let body = format!("{target}\n{now}\n");
     _ = std::fs::write(&path, body);
 }
@@ -734,6 +739,7 @@ pub fn write_pending_restart_marker(target: &str) {
 /// `-dev+` compiled version, or the persisted `DaemonMode::Dev`.
 /// The update path uses this to avoid pulling a GitHub release over a dev
 /// build (unless the operator gives an explicit `--version`).
+#[must_use]
 pub fn is_dev() -> bool {
     utils::env_flag::is_set("ORCA_DEV")
         || utils::build_info::version().contains("-dev")
@@ -909,6 +915,7 @@ fn restart_command(my_pid: u32) -> (&'static str, String) {
 /// silent (apply returns OK, in-process binary swap succeeds, but the
 /// supervisor never relaunches so `current_version` keeps reporting the
 /// stale compile-time constant).
+#[must_use]
 pub fn read_pending_restart() -> Option<(String, u64)> {
     let home = files::ops::orca_home()?;
     let raw = std::fs::read_to_string(home.join("pending_restart")).ok()?;
@@ -917,8 +924,7 @@ pub fn read_pending_restart() -> Option<(String, u64)> {
     let ts: u64 = lines.next()?.trim().parse().ok()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(ts);
+        .map_or(ts, |d| d.as_secs());
     let age = now.saturating_sub(ts);
     Some((target, age))
 }
@@ -1003,7 +1009,7 @@ pub async fn fetch_named_release_asset(
     let expected = cs_str
         .split_whitespace()
         .next()
-        .map(|s| s.to_owned())
+        .map(ToOwned::to_owned)
         .with_context(|| format!("checksum file empty at {checksum_url}"))?;
     let bytes = download_asset(client, &asset_url, token).await?;
     verify_sha256(&bytes, &expected)?;
@@ -1032,7 +1038,7 @@ pub async fn download_asset(
     };
     let resp = req
         .max_body(MAX_ASSET_BYTES)
-        .timeout(std::time::Duration::from_secs(300))
+        .timeout(std::time::Duration::from_mins(5))
         .send_bytes()
         .await
         .context("download failed")?;
@@ -1169,7 +1175,7 @@ pub fn verify_sha256(data: &[u8], expected: &str) -> Result<()> {
 /// Guard: bail if `checksum_url` is empty (refuse unverifiable install).
 pub fn require_checksum_url(version: &str, checksum_url: &str) -> Result<()> {
     if checksum_url.is_empty() {
-        bail!("update refused: no checksum URL on release v{}", version);
+        bail!("update refused: no checksum URL on release v{version}");
     }
     Ok(())
 }
@@ -1260,7 +1266,7 @@ mod tests {
 
     #[test]
     fn codesign_args_ad_hoc_when_identity_unset() {
-        let args = super::codesign_args(None);
+        let args = codesign_args(None);
         assert_eq!(
             args,
             [
@@ -1276,14 +1282,14 @@ mod tests {
 
     #[test]
     fn codesign_args_ad_hoc_when_identity_empty() {
-        let args = super::codesign_args(Some(""));
+        let args = codesign_args(Some(""));
         assert_eq!(args[2], "-");
         assert!(!args.contains(&"runtime".to_owned()));
     }
 
     #[test]
     fn codesign_args_uses_identity_with_stable_identifier() {
-        let args = super::codesign_args(Some("Argyle Labs orca Code Signing"));
+        let args = codesign_args(Some("Argyle Labs orca Code Signing"));
         assert_eq!(
             args,
             [

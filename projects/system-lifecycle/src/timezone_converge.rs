@@ -69,6 +69,7 @@ fn same_zone(a: &str, b: &str) -> bool {
 ///
 /// Output follows input order so a plan over a stable fleet is itself stable and
 /// an operator diffing two runs sees real change.
+#[must_use]
 pub fn plan(desired: &str, observed: &[GuestTz]) -> Vec<TzAction> {
     if desired.trim().is_empty() {
         return Vec::new();
@@ -96,6 +97,7 @@ pub fn plan(desired: &str, observed: &[GuestTz]) -> Vec<TzAction> {
 
 /// Guests that need changing, ignoring the unreadable ones. For a caller that
 /// wants a count of real drift without the noise of unreachable guests.
+#[must_use]
 pub fn drifted(actions: &[TzAction]) -> Vec<&TzAction> {
     actions
         .iter()

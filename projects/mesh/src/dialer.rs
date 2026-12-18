@@ -48,6 +48,7 @@ impl Channel {
 ///
 /// Duplicates are filtered: if the legacy address already appears as a
 /// channel value, it's not re-added.
+#[must_use]
 pub fn select_dial_targets(
     local: &[Channel],
     peer: &[Channel],
@@ -144,7 +145,7 @@ fn same_v4_slash_24(a: &str, b: &str) -> bool {
 pub async fn try_targets<R, F, Fut>(targets: &[String], f: F) -> anyhow::Result<R>
 where
     F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<R>>,
+    Fut: Future<Output = anyhow::Result<R>>,
 {
     // Untracked variant — used where there's no peer identity to attribute
     // per-address health to (e.g. bootstrap, leave-notify).
@@ -163,7 +164,7 @@ pub async fn try_targets_tracked<R, F, Fut>(
 ) -> anyhow::Result<R>
 where
     F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<R>>,
+    Fut: Future<Output = anyhow::Result<R>>,
 {
     if let Some(pid) = peer_id {
         crate::power_state::refuse_if_asleep(pid)?;

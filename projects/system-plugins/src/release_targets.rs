@@ -49,6 +49,7 @@ pub const TARGET_TRIPLES: &[&str] = &[
 ];
 
 /// `true` if `triple` is one of the canonical first-party release targets.
+#[must_use]
 pub fn is_release_triple(triple: &str) -> bool {
     TARGET_TRIPLES.contains(&triple)
 }
@@ -75,6 +76,7 @@ fn arch_of(triple: &str) -> Option<&str> {
 ///
 /// Returns an empty vec for a malformed/unknown triple so callers surface a
 /// clear "no candidate" error rather than downloading the wrong artifact.
+#[must_use]
 pub fn linux_asset_candidates(build_target: &str) -> Vec<String> {
     if build_target == "unknown-target" || build_target.is_empty() {
         return Vec::new();
@@ -123,6 +125,7 @@ pub struct RcAssetCompleteness {
 /// leading `v` stripped (matching `plugin_fetch::asset_name`).
 ///
 /// This is the safe, testable half; the network half is the TODO above.
+#[must_use]
 pub fn missing_release_assets(
     name: &str,
     version: &str,

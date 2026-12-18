@@ -104,6 +104,7 @@ pub struct PowerInspectOutput {
 #[serde(rename_all = "camelCase", default)]
 pub struct PowerInspectArgs {}
 
+#[must_use]
 pub fn parse_mem_sleep(text: &str) -> MemSleep {
     let mut out = MemSleep::default();
     for word in text.split_whitespace() {
@@ -116,6 +117,7 @@ pub fn parse_mem_sleep(text: &str) -> MemSleep {
     out
 }
 
+#[must_use]
 pub fn parse_acpi_wakeup(text: &str) -> Vec<AcpiWakeup> {
     text.lines()
         .skip(1)
@@ -153,10 +155,11 @@ fn link_name(path: &Path) -> Option<String> {
 
 fn sorted_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     Ok(entries)
 }
 
+#[must_use]
 pub fn device_wakeups(root: &Path) -> Vec<DeviceWakeup> {
     WAKEUP_BUSES
         .iter()
@@ -178,6 +181,7 @@ pub fn device_wakeups(root: &Path) -> Vec<DeviceWakeup> {
         .collect()
 }
 
+#[must_use]
 pub fn wired_interfaces(root: &Path) -> Vec<(String, Option<bool>)> {
     sorted_entries(&root.join("sys/class/net"))
         .unwrap_or_default()
@@ -235,6 +239,7 @@ fn nic_wake(iface: String, device_wakeup: Option<bool>, wol: Option<&[NicWol]>) 
     nic
 }
 
+#[must_use]
 pub fn inhibitor(
     (what, who, why, mode, uid, _pid): (String, String, String, String, u32, u32),
 ) -> LogindInhibitor {

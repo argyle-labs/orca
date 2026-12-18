@@ -48,7 +48,7 @@ pub struct LxcDevPassthroughResult {
 }
 
 impl LxcDevPassthroughResult {
-    fn ok() -> Self {
+    const fn ok() -> Self {
         Self {
             ok: true,
             error: String::new(),

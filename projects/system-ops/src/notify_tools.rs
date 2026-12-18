@@ -34,7 +34,7 @@ pub struct FixView {
 
 impl From<Fix> for FixView {
     fn from(f: Fix) -> Self {
-        FixView {
+        Self {
             url: f.url,
             provider: f.provider,
             repair_id: f.repair_id,
@@ -46,7 +46,7 @@ impl From<Fix> for FixView {
 
 impl From<FixView> for Fix {
     fn from(f: FixView) -> Self {
-        Fix {
+        Self {
             url: f.url,
             provider: f.provider,
             repair_id: f.repair_id,
@@ -85,7 +85,7 @@ pub struct NotificationView {
 
 impl From<store::Notification> for NotificationView {
     fn from(n: store::Notification) -> Self {
-        NotificationView {
+        Self {
             key: n.key,
             source: n.source,
             source_ref: n.source_ref,

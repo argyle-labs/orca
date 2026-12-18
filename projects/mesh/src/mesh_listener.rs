@@ -65,7 +65,7 @@ async fn serve(
 ) {
     loop {
         let (tcp, peer) = tokio::select! {
-            _ = shutdown.cancelled() => return,
+            () = shutdown.cancelled() => return,
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
                 Err(e) => {
@@ -147,7 +147,7 @@ async fn serve(
     }
 }
 
-fn is_loopback_peer(peer: &std::net::SocketAddr) -> bool {
+const fn is_loopback_peer(peer: &std::net::SocketAddr) -> bool {
     peer.ip().to_canonical().is_loopback()
 }
 
@@ -385,7 +385,7 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
         // returns post-pair, and the actual client-cert / signature checks
         // still flow through `current()` in `verify_client_cert` and
         // `verify_tls1{2,3}_signature`.
-        rustls::crypto::CryptoProvider::get_default()
+        CryptoProvider::get_default()
             .map(|p| p.signature_verification_algorithms.supported_schemes())
             .unwrap_or_default()
     }
@@ -625,10 +625,9 @@ mod tests {
             .expect("one cert")
             .expect("der");
         let days = utils::pki::cert_days_remaining(&client_pem).expect("days");
-        let after_expiry =
-            rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(
-                (utils::time::now().unix_seconds() + (days + 2) * 86_400) as u64,
-            ));
+        let after_expiry = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(
+            (utils::time::now().unix_seconds() + (days + 2) * 86_400) as u64,
+        ));
         let rejected = rustls::server::danger::ClientCertVerifier::verify_client_cert(
             &verifier,
             &client_der,

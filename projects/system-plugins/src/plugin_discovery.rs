@@ -45,18 +45,22 @@ pub struct DiscoveredAsset {
     pub name: String,
 }
 
+#[must_use]
 pub fn is_plugin_repo(repo: &OrgRepo) -> bool {
     !repo.archived && repo.topics.iter().any(|t| t == PLUGIN_TOPIC)
 }
 
+#[must_use]
 pub fn is_allowed_plugin_id(name: &str) -> bool {
     plugin_loader::is_valid_plugin_id(name) && !plugin_loader::is_reserved_plugin_id(name)
 }
 
+#[must_use]
 pub fn repo_url_for(full_name: &str) -> String {
     format!("https://github.com/{full_name}")
 }
 
+#[must_use]
 pub fn synthesized_entry(name: &str) -> Option<CatalogEntry> {
     if !is_allowed_plugin_id(name) {
         return None;
@@ -96,8 +100,7 @@ fn docs_url_of(repo: &OrgRepo, repo_url: &str) -> String {
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .find(|s| url::Url::parse(s).is_ok_and(|u| u.scheme() == "https" && u.host().is_some()))
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{repo_url}#readme"))
+        .map_or_else(|| format!("{repo_url}#readme"), str::to_owned)
 }
 
 pub fn entries_for_repo(
@@ -163,6 +166,7 @@ fn owns_name(entry: &CatalogEntry) -> bool {
         .is_some_and(|repo| repo == entry.name)
 }
 
+#[must_use]
 pub fn dedupe_entries(entries: Vec<CatalogEntry>) -> Vec<CatalogEntry> {
     let mut by_name: BTreeMap<String, Vec<CatalogEntry>> = BTreeMap::new();
     for entry in entries {
@@ -175,15 +179,12 @@ pub fn dedupe_entries(entries: Vec<CatalogEntry>) -> Vec<CatalogEntry> {
                 return claimants.pop();
             }
             let repos: Vec<&str> = claimants.iter().map(|e| e.repo_url.as_str()).collect();
-            match claimants.iter().position(owns_name) {
-                Some(i) => {
-                    tracing::warn!(plugin = %name, kept = %claimants[i].repo_url, claimants = ?repos, "plugin name published by more than one repo");
-                    Some(claimants.swap_remove(i))
-                }
-                None => {
-                    tracing::warn!(plugin = %name, claimants = ?repos, "plugin name claimed by several repos and none is named after it; dropping all");
-                    None
-                }
+            if let Some(i) = claimants.iter().position(owns_name) {
+                tracing::warn!(plugin = %name, kept = %claimants[i].repo_url, claimants = ?repos, "plugin name published by more than one repo");
+                Some(claimants.swap_remove(i))
+            } else {
+                tracing::warn!(plugin = %name, claimants = ?repos, "plugin name claimed by several repos and none is named after it; dropping all");
+                None
             }
         })
         .collect()
@@ -321,7 +322,7 @@ mod tests {
         OrgRepo {
             name: name.to_owned(),
             full_name: format!("{PLUGIN_ORG}/{name}"),
-            topics: topics.iter().map(|t| t.to_string()).collect(),
+            topics: topics.iter().map(ToString::to_string).collect(),
             archived: false,
             website: None,
             homepage: None,

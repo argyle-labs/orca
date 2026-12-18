@@ -33,17 +33,18 @@ const SIDECAR: &str = "service-artifact.json";
 pub struct ServiceKindProvider;
 
 impl ServiceKindProvider {
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self
     }
 }
 
 impl BackupProvider for ServiceKindProvider {
-    fn kind(&self) -> &str {
+    fn kind(&self) -> &'static str {
         "service"
     }
 
-    fn title(&self) -> &str {
+    fn title(&self) -> &'static str {
         "Service backends"
     }
 
@@ -143,7 +144,7 @@ fn backup_inputs(
         return (None, None);
     };
     let runtime = (!row.runtime.is_empty())
-        .then(|| plugin_toolkit::service::parse_runtime(&row.runtime).ok())
+        .then(|| service::parse_runtime(&row.runtime).ok())
         .flatten();
     let method = (!row.method.is_empty()).then_some(row.method);
     (runtime, method)

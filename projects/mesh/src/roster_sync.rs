@@ -30,7 +30,7 @@ use super::pki_dir;
 use db::mesh as pdb;
 use system::periodic;
 
-const TICK_INTERVAL: Duration = Duration::from_secs(60);
+const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
 pub fn spawn() -> tokio::task::JoinHandle<()> {
     periodic::spawn(
@@ -127,8 +127,7 @@ pub async fn resync() -> Result<()> {
             Err(e) => {
                 utils::reachability::record_probe(&src.peer_id, false, Instant::now());
                 let fails = utils::reachability::reachability(&src.peer_id)
-                    .map(|s| s.consecutive_failures)
-                    .unwrap_or(1);
+                    .map_or(1, |s| s.consecutive_failures);
                 if fails <= 1 {
                     warn!(
                         "[roster-sync] fetch from {} failed: {e:#} — backing off",

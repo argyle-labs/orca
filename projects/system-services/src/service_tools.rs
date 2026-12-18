@@ -128,7 +128,7 @@ impl EndpointArgs {
     }
 
     /// The runtime this instance runs as, when the caller named one.
-    fn runtime(&self) -> Option<plugin_toolkit::deploy_target::Runtime> {
+    fn runtime(&self) -> Option<Runtime> {
         self.runtime.as_deref().and_then(|s| parse_runtime(s).ok())
     }
 }
@@ -188,7 +188,7 @@ fn split_host_port(authority: &str) -> anyhow::Result<(String, Option<u16>)> {
     }
 }
 
-fn backend_for(name: &str) -> anyhow::Result<std::sync::Arc<dyn service::ServiceBackend>> {
+fn backend_for(name: &str) -> anyhow::Result<Arc<dyn service::ServiceBackend>> {
     service::backend(name).ok_or_else(|| anyhow::anyhow!("no service backend named `{name}`"))
 }
 
@@ -725,7 +725,7 @@ pub struct ServiceHealthOutput {
 /// can't stall the fleet aggregate. `healthy` → `Healthy`, `!healthy` →
 /// `Unhealthy`; richer per-backend `Health` is a follow-up.
 async fn probe(
-    backend: std::sync::Arc<dyn service::ServiceBackend>,
+    backend: Arc<dyn service::ServiceBackend>,
     instance: String,
     routes: Routes,
     timeout: std::time::Duration,
@@ -833,9 +833,8 @@ async fn service_health(
         }
         for row in registered {
             let instance = crate::service_instance::split_key(&row.name)
-                .map(|(_, i)| i.to_owned())
-                .unwrap_or_else(|| row.name.clone());
-            let backend = std::sync::Arc::clone(&backend);
+                .map_or_else(|| row.name.clone(), |(_, i)| i.to_owned());
+            let backend = Arc::clone(&backend);
             let provider = provider.clone();
             // A status probe DIALS the instance, so it needs the address and
             // nothing else. Runtime/method are backup inputs and a token is a
@@ -918,7 +917,10 @@ mod tests {
     fn member(host: &str, aliases: &[&str], is_local: bool) -> MemberNames {
         MemberNames {
             host: host.into(),
-            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            aliases: aliases
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             is_local,
         }
     }
@@ -1211,7 +1213,7 @@ mod tests {
     #[test]
     fn health_args_default_to_fleet_wide() {
         // No `service` field → fleet-wide aggregate; endpoint fields default empty.
-        let args: ServiceHealthArgs = serde_json::from_str(r#"{}"#).unwrap();
+        let args: ServiceHealthArgs = serde_json::from_str(r"{}").unwrap();
         assert!(args.service.is_none());
         assert!(args.routes.is_empty());
         assert!(args.timeout_ms.is_none());
@@ -1297,7 +1299,7 @@ mod tests {
                     }),
                     Outcome::Error => Err(service::ServiceError::Transport("boom".into())),
                     Outcome::Hang => {
-                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        tokio::time::sleep(std::time::Duration::from_mins(1)).await;
                         Ok(ServiceStatus::default())
                     }
                 }
@@ -1306,7 +1308,7 @@ mod tests {
     }
 
     fn probe_now(outcome: Outcome) -> (contract::health::Health, Option<String>, Option<String>) {
-        let backend = std::sync::Arc::new(FakeBackend {
+        let backend = Arc::new(FakeBackend {
             name: "fake",
             outcome,
         });
@@ -1355,7 +1357,7 @@ mod tests {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("orca-svc-ctx-{}-{}", std::process::id(), n));
-        contract::ToolCtx::new(std::sync::Arc::new(Config {
+        contract::ToolCtx::new(Arc::new(Config {
             anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
@@ -1527,7 +1529,7 @@ mod tests {
     // payload it received so the test can assert it was forwarded verbatim.
     struct LifecycleBackend {
         name: String,
-        got_config: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        got_config: Arc<std::sync::Mutex<Option<String>>>,
     }
     impl service::ServiceBackend for LifecycleBackend {
         fn provider(&self) -> &str {
@@ -1551,7 +1553,7 @@ mod tests {
         fn backup<'a>(
             &'a self,
             instance: &'a str,
-            _runtime: Option<plugin_toolkit::deploy_target::Runtime>,
+            _runtime: Option<Runtime>,
             _method: Option<&'a str>,
         ) -> service::BoxFuture<'a, Result<BackupArtifact, service::ServiceError>> {
             let instance = instance.to_owned();
@@ -1568,7 +1570,7 @@ mod tests {
         fn restore<'a>(
             &'a self,
             _instance: &'a str,
-            _runtime: Option<plugin_toolkit::deploy_target::Runtime>,
+            _runtime: Option<Runtime>,
             _method: Option<&'a str>,
             _from: &'a BackupArtifact,
         ) -> service::BoxFuture<'a, Result<(), service::ServiceError>> {
@@ -1606,7 +1608,7 @@ mod tests {
     // guard deregisters it on drop so the process-global registry is left clean.
     struct Registered {
         name: String,
-        config: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        config: Arc<std::sync::Mutex<Option<String>>>,
     }
     impl Drop for Registered {
         fn drop(&mut self) {
@@ -1614,8 +1616,8 @@ mod tests {
         }
     }
     fn register_lifecycle(name: &str) -> Registered {
-        let config = std::sync::Arc::new(std::sync::Mutex::new(None));
-        service::register_backend(std::sync::Arc::new(LifecycleBackend {
+        let config = Arc::new(std::sync::Mutex::new(None));
+        service::register_backend(Arc::new(LifecycleBackend {
             name: name.to_owned(),
             got_config: config.clone(),
         }));

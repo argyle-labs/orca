@@ -70,8 +70,7 @@ fn finding_for(source: &str, f: &ParseFailure) -> Finding {
     let where_ = f
         .path
         .as_deref()
-        .map(|p| format!("`{p}`"))
-        .unwrap_or_else(|| "an unnamed config file".to_owned());
+        .map_or_else(|| "an unnamed config file".to_owned(), |p| format!("`{p}`"));
     let fmt = f
         .format
         .map(|x| format!(" ({} parse failure)", x.as_str()))

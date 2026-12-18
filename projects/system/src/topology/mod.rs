@@ -58,7 +58,7 @@ pub async fn collect_claims() -> Vec<TopologyClaim> {
                 let key = format!("topology:collect:{}", collector.name());
                 if plugin_toolkit::logging::should_warn_throttled(
                     &key,
-                    std::time::Duration::from_secs(300),
+                    std::time::Duration::from_mins(5),
                 ) {
                     tracing::warn!(
                         provider = %collector.name(),

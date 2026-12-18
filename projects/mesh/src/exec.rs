@@ -845,7 +845,7 @@ pub(crate) async fn set_secure_at<F, Fut>(
 ) -> Result<bool>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
+    Fut: Future<Output = bool>,
 {
     anyhow::ensure!(
         !on,
@@ -875,7 +875,7 @@ where
 }
 
 const PURGE_RETRY_INITIAL: std::time::Duration = std::time::Duration::from_secs(30);
-const PURGE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(3600);
+const PURGE_RETRY_MAX: std::time::Duration = std::time::Duration::from_hours(1);
 
 fn next_purge_retry(delay: std::time::Duration) -> std::time::Duration {
     (delay * 2).min(PURGE_RETRY_MAX)
@@ -1105,8 +1105,7 @@ async fn local_peer_row() -> MeshPeerDto {
         .iter()
         .find(|a| a.kind == "lan_v4")
         .or_else(|| routes.first())
-        .map(|a| a.value.clone())
-        .unwrap_or_else(|| "127.0.0.1".into());
+        .map_or_else(|| "127.0.0.1".into(), |a| a.value.clone());
     // update-check is intentionally skipped for the local row: it requires
     // the secrets service to mint a GitHub token, and we don't want system.list
     // to fail (or hang on GitHub) when called before the daemon is fully
@@ -1118,7 +1117,7 @@ async fn local_peer_row() -> MeshPeerDto {
         peer_id: system::host_identity::machine_id().to_owned(),
         hostname: system::host_identity::display_hostname().to_owned(),
         addr,
-        port: db::ports::mesh_port(),
+        port: mesh_port(),
         last_seen_at: utils::time::now().unix_seconds(),
         trust_wire: Default::default(),
         status: "active".into(),
@@ -1153,6 +1152,7 @@ async fn local_peer_row() -> MeshPeerDto {
 /// publishes in its mTLS CN and on the wire (`<machine_id_short>`), so any
 /// DB row matching this id is unambiguously a self-reference (e.g. mDNS
 /// discovered us at our own LAN IP and stub'd us in via `ensure_peer_stub`).
+#[must_use]
 pub fn local_peer_id() -> String {
     system::host_identity::machine_id().to_owned()
 }
@@ -1207,7 +1207,7 @@ pub async fn list_raw() -> Result<Vec<MeshPeerDto>> {
 /// roster. The LOCAL row is built locally from local sources.
 pub async fn list_lite() -> Result<Vec<MeshPeerDto>> {
     let mut rows = list_raw().await?;
-    for p in rows.iter_mut() {
+    for p in &mut rows {
         if p.local {
             // Local telemetry is fresh (built locally), but this roster is thin:
             // drop the topology facts — they ride the enriched views. Cheap
@@ -1280,7 +1280,7 @@ async fn refresh_liveness_once() -> Result<()> {
         // offline peer; the shared backoff widens it to at most one probe every
         // 15 min (or never, for a Wakeable peer) and collapses to every-pass on
         // recovery. Same authority replicate.pull and roster-sync honour.
-        if !utils::reachability::should_dial(&p.peer_id, std::time::Instant::now()) {
+        if !utils::reachability::should_dial(&p.peer_id, Instant::now()) {
             crate::peer_info::touch_liveness(&p.peer_id);
             continue;
         }
@@ -1309,7 +1309,7 @@ async fn refresh_liveness_once() -> Result<()> {
             // the catch-up hook (forced replicate sync + roster resync). Whichever
             // loop sees the transition first fires it; the hook runs on a detached
             // task, so this is not a re-entrant sync within the pass.
-            if utils::reachability::record_probe(&peer_id, reachable, std::time::Instant::now())
+            if utils::reachability::record_probe(&peer_id, reachable, Instant::now())
                 .became_reachable
             {
                 utils::reachability::notify_reachable(&peer_id);
@@ -2574,7 +2574,7 @@ mod tests {
             assert_eq!(me.status, "active");
             assert_eq!(me.reachable, Some(true));
             assert_eq!(me.latency_ms, Some(0));
-            assert_eq!(me.port, db::ports::mesh_port());
+            assert_eq!(me.port, mesh_port());
             // Version is the compiled build version, never masked.
             let expected = utils::build_info::version();
             assert_eq!(me.version.as_deref(), Some(expected));

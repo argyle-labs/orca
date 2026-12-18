@@ -47,7 +47,7 @@ const MIN_ROWS: u16 = 8;
 
 /// Can the viewer lay itself out at this size? Pure so the rule is tested
 /// rather than restated.
-fn usable_size(cols: u16, rows: u16) -> bool {
+const fn usable_size(cols: u16, rows: u16) -> bool {
     cols >= MIN_COLS && rows >= MIN_ROWS
 }
 
@@ -116,7 +116,7 @@ impl App {
         self.follow = true;
     }
 
-    fn jump_to_start(&mut self) {
+    const fn jump_to_start(&mut self) {
         self.selected = 0;
         self.follow = false;
     }
@@ -428,7 +428,7 @@ fn read_appended(path: &std::path::Path, from: u64) -> Result<(Vec<Record>, u64)
     let text = String::from_utf8_lossy(&raw);
     // Only consume through the last newline; a partially-written final line is
     // left for the next tick rather than parsed in half.
-    let consumed = text.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let consumed = text.rfind('\n').map_or(0, |i| i + 1);
     let recs = text[..consumed].lines().map(Record::parse).collect();
     Ok((recs, from + consumed as u64))
 }
@@ -454,7 +454,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     if app.overlay == Overlay::Targets {
         let targets = targets_by_volume(&app.records);
         match key.code {
-            KeyCode::Esc | KeyCode::Char('t') | KeyCode::Char('q') => app.overlay = Overlay::None,
+            KeyCode::Esc | KeyCode::Char('t' | 'q') => app.overlay = Overlay::None,
             KeyCode::Down | KeyCode::Char('j') => {
                 app.target_sel = (app.target_sel + 1).min(targets.len().saturating_sub(1));
             }
@@ -487,7 +487,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     ));
                 }
             }
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter | KeyCode::Char('?') => {
+            KeyCode::Esc | KeyCode::Char('q' | '?') | KeyCode::Enter => {
                 app.overlay = Overlay::None;
             }
             _ => {}
@@ -941,7 +941,7 @@ mod tests {
     fn osc52_wraps_the_payload_in_the_clipboard_escape() {
         use base64::Engine as _;
         // The encoding is what the terminal reads; assert the shape we emit.
-        let encoded = base64::engine::general_purpose::STANDARD.encode("hello".as_bytes());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"hello");
         assert_eq!(encoded, "aGVsbG8=");
     }
 }

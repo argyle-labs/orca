@@ -94,6 +94,7 @@ pub enum SignaturePolicy {
 }
 
 impl SignaturePolicy {
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "enforce" => Some(Self::Enforce),
@@ -102,7 +103,8 @@ impl SignaturePolicy {
         }
     }
 
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Enforce => "enforce",
             Self::Warn => "warn",
@@ -110,6 +112,7 @@ impl SignaturePolicy {
     }
 
     /// The stored policy; unset or unreadable falls back to [`Self::Warn`].
+    #[must_use]
     pub fn current() -> Self {
         db::pool::Db::process()
             .read(|conn| db::settings::get(conn, SIGNATURE_POLICY_KEY))
@@ -276,7 +279,7 @@ async fn download_public(client: &utils::http::Client, url: &str) -> Result<Vec<
             format!("orca/{}", utils::build_info::version()),
         )
         .max_body(MAX_ASSET_BYTES)
-        .timeout(std::time::Duration::from_secs(300))
+        .timeout(std::time::Duration::from_mins(5))
         .send_bytes()
         .await
         .context("public asset download failed")?;
@@ -329,50 +332,47 @@ async fn resolve_release(
         }
         r
     };
-    match version {
-        Some(v) => {
-            let v_tag = version_to_tag(v);
-            Ok(get(format!("{api}/releases/tags/{v_tag}"))
-                .send()
-                .await
-                .with_context(|| format!("fetch release {v_tag} from {api}"))?
-                .json()
-                .context("parse release json")?)
-        }
-        None => {
-            let mut list: Vec<Release> = Vec::new();
-            let mut complete = false;
-            for page in 1..=MAX_RELEASE_PAGES {
-                let batch: Vec<Release> = get(format!(
-                    "{api}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
-                ))
-                .send()
-                .await
-                .with_context(|| format!("list releases from {api}"))?
-                .json()
-                .context("parse releases json")?;
-                complete = batch.len() < RELEASES_PER_PAGE;
-                list.extend(batch);
-                if complete || allow_prerelease || list.iter().any(is_published_stable) {
-                    break;
-                }
+    if let Some(v) = version {
+        let v_tag = version_to_tag(v);
+        Ok(get(format!("{api}/releases/tags/{v_tag}"))
+            .send()
+            .await
+            .with_context(|| format!("fetch release {v_tag} from {api}"))?
+            .json()
+            .context("parse release json")?)
+    } else {
+        let mut list: Vec<Release> = Vec::new();
+        let mut complete = false;
+        for page in 1..=MAX_RELEASE_PAGES {
+            let batch: Vec<Release> = get(format!(
+                "{api}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
+            ))
+            .send()
+            .await
+            .with_context(|| format!("list releases from {api}"))?
+            .json()
+            .context("parse releases json")?;
+            complete = batch.len() < RELEASES_PER_PAGE;
+            list.extend(batch);
+            if complete || allow_prerelease || list.iter().any(is_published_stable) {
+                break;
             }
-            let listed = list.len();
-            pick_release(list, allow_prerelease, complete).with_context(|| {
-                if listed == 0 {
-                    format!("no releases published for {name} — nothing to resolve")
-                } else {
-                    format!("no stable release of {name} among its newest {listed} releases")
-                }
-            })
         }
+        let listed = list.len();
+        pick_release(list, allow_prerelease, complete).with_context(|| {
+            if listed == 0 {
+                format!("no releases published for {name} — nothing to resolve")
+            } else {
+                format!("no stable release of {name} among its newest {listed} releases")
+            }
+        })
     }
 }
 
 const RELEASES_PER_PAGE: usize = 100;
 const MAX_RELEASE_PAGES: usize = 5;
 
-fn is_published_stable(r: &Release) -> bool {
+const fn is_published_stable(r: &Release) -> bool {
     !r.draft && !r.prerelease
 }
 

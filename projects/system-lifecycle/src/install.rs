@@ -152,7 +152,7 @@ pub struct InstallReport {
 }
 
 impl InstallReport {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             done: vec![],
             skipped: vec![],
@@ -184,13 +184,15 @@ impl InstallReport {
         }
     }
 
-    pub fn success(&self) -> bool {
+    #[must_use]
+    pub const fn success(&self) -> bool {
         self.errors.is_empty()
     }
 }
 
 // ── public entry points ───────────────────────────────────────────────────────
 
+#[must_use]
 pub fn cmd_install_report() -> InstallReport {
     let home = match home_dir() {
         Ok(h) => h,
@@ -229,6 +231,7 @@ pub fn cmd_install_report() -> InstallReport {
     report
 }
 
+#[must_use]
 pub fn cmd_uninstall_report() -> InstallReport {
     let home = match home_dir() {
         Ok(h) => h,
@@ -309,21 +312,19 @@ fn step_install_binary(home: &Path, report: &mut InstallReport) {
 /// stale.
 fn step_reap_stale_mcp_serve(home: &Path, report: &mut InstallReport) {
     let dest = install_bin_path(home);
-    let boundary = match std::fs::metadata(&dest).and_then(|m| m.modified()) {
-        Ok(mtime) => match mtime.duration_since(std::time::UNIX_EPOCH) {
-            Ok(since) => since.as_secs(),
-            Err(_) => {
-                report.skip("reap: installed binary mtime precedes the epoch; skipped");
-                return;
-            }
-        },
-        Err(_) => {
-            report.skip(format!(
-                "reap: no installed binary at {} yet",
-                dest.display()
-            ));
+    let boundary = if let Ok(mtime) = std::fs::metadata(&dest).and_then(|m| m.modified()) {
+        if let Ok(since) = mtime.duration_since(std::time::UNIX_EPOCH) {
+            since.as_secs()
+        } else {
+            report.skip("reap: installed binary mtime precedes the epoch; skipped");
             return;
         }
+    } else {
+        report.skip(format!(
+            "reap: no installed binary at {} yet",
+            dest.display()
+        ));
+        return;
     };
 
     let outcome = crate::sysadmin::reap_stale_mcp_serve(boundary);
@@ -352,7 +353,7 @@ fn step_vault_dirs(home: &Path, report: &mut InstallReport) {
     let dirs = [vault.join("memory"), vault.join("logs/sessions")];
     for dir in &dirs {
         match std::fs::create_dir_all(dir) {
-            Ok(_) => report.ok(format!("vault dir: {}", dir.display())),
+            Ok(()) => report.ok(format!("vault dir: {}", dir.display())),
             Err(e) => report.err(format!("vault dir {}: {e}", dir.display())),
         }
     }
@@ -380,7 +381,7 @@ fn step_config_docs(home: &Path, report: &mut InstallReport) {
         };
         let dest = vault.join(&filename);
         match std::fs::write(&dest, contents) {
-            Ok(_) => report.ok(format!("config doc: {}", dest.display())),
+            Ok(()) => report.ok(format!("config doc: {}", dest.display())),
             Err(e) => report.err(format!("config doc {}: {e}", dest.display())),
         }
     }
@@ -391,10 +392,10 @@ fn step_pki_init(home: &Path, report: &mut InstallReport) {
     let already = utils::pki::ca_cert_path(&pki_dir).exists()
         && utils::pki::server_cert_path(&pki_dir).exists();
     match utils::pki::init(&pki_dir) {
-        Ok(_) if already => {
-            report.skip(format!("pki: already initialized at {}", pki_dir.display()))
+        Ok(()) if already => {
+            report.skip(format!("pki: already initialized at {}", pki_dir.display()));
         }
-        Ok(_) => report.ok(format!("pki: initialized at {}", pki_dir.display())),
+        Ok(()) => report.ok(format!("pki: initialized at {}", pki_dir.display())),
         Err(e) => report.err(format!("pki: init failed: {e}")),
     }
 }
@@ -472,7 +473,7 @@ fn step_claude_md(home: &Path, report: &mut InstallReport) {
         format!(" + {} composed fragment(s)", fragments.len())
     };
     match std::fs::write(&dot_claude_md, &contents) {
-        Ok(_) => report.ok(format!(
+        Ok(()) => report.ok(format!(
             "~/.claude/CLAUDE.md written (orca-first directive{fragment_note})"
         )),
         Err(e) => report.err(format!("~/.claude/CLAUDE.md write failed: {e}")),
@@ -793,7 +794,7 @@ fn step_mcp_registration(home: &Path, report: &mut InstallReport) {
     }
 
     match write_json_atomic(&path, &root) {
-        Ok(_) => {
+        Ok(()) => {
             let mut note = format!(
                 "MCP: {APP_MCP_SERVER} -> {}",
                 dispatch::cli::local_daemon_url()
@@ -862,7 +863,7 @@ fn step_remove_mcp(home: &Path, report: &mut InstallReport) {
     }
 
     match write_json_atomic(&path, &root) {
-        Ok(_) => report.ok(format!(
+        Ok(()) => report.ok(format!(
             "MCP: removed {} global, {} project-scoped definition(s)",
             outcome.pruned_global, outcome.pruned_project
         )),
@@ -878,7 +879,7 @@ fn step_remove_claude_md(home: &Path, report: &mut InstallReport) {
     // a regular file here, so any plain file present is user-owned).
     if is_symlink(&vault_link) {
         match std::fs::remove_file(&vault_link) {
-            Ok(_) => report.ok("vault CLAUDE.md: removed legacy symlink".to_owned()),
+            Ok(()) => report.ok("vault CLAUDE.md: removed legacy symlink".to_owned()),
             Err(e) => report.err(format!("vault CLAUDE.md: remove failed: {e}")),
         }
     } else if vault_link.exists() {
@@ -891,12 +892,12 @@ fn step_remove_claude_md(home: &Path, report: &mut InstallReport) {
     // only if it matches our directive content or is a symlink we placed.
     match std::fs::symlink_metadata(&dot_path) {
         Ok(meta) if meta.file_type().is_symlink() => match std::fs::remove_file(&dot_path) {
-            Ok(_) => report.ok("~/.claude/CLAUDE.md: removed legacy symlink".to_owned()),
+            Ok(()) => report.ok("~/.claude/CLAUDE.md: removed legacy symlink".to_owned()),
             Err(e) => report.err(format!("~/.claude/CLAUDE.md: remove failed: {e}")),
         },
         Ok(_) => match std::fs::read_to_string(&dot_path) {
             Ok(s) if s == GLOBAL_CLAUDE_MD => match std::fs::remove_file(&dot_path) {
-                Ok(_) => report.ok("~/.claude/CLAUDE.md: removed".to_owned()),
+                Ok(()) => report.ok("~/.claude/CLAUDE.md: removed".to_owned()),
                 Err(e) => report.err(format!("~/.claude/CLAUDE.md: remove failed: {e}")),
             },
             _ => report.skip("~/.claude/CLAUDE.md: user-modified — leaving in place".to_owned()),
@@ -912,7 +913,7 @@ fn step_remove_binary(home: &Path, report: &mut InstallReport) {
         return;
     }
     match std::fs::remove_file(&bin) {
-        Ok(_) => report.ok(format!("binary: removed {}", bin.display())),
+        Ok(()) => report.ok(format!("binary: removed {}", bin.display())),
         Err(e) => report.err(format!("binary: remove failed: {e}")),
     }
 }
@@ -934,8 +935,7 @@ pub(crate) fn install_bin_path(home: &Path) -> PathBuf {
 
 pub(crate) fn is_symlink(path: &Path) -> bool {
     path.symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
+        .is_ok_and(|m| m.file_type().is_symlink())
 }
 
 fn local_hostname() -> String {
@@ -963,7 +963,7 @@ fn force_symlink(src: &Path, dest: &Path, report: &mut InstallReport, label: &st
     ));
 
     match result {
-        Ok(_) => report.ok(format!("{label}: {} → {}", dest.display(), src.display())),
+        Ok(()) => report.ok(format!("{label}: {} → {}", dest.display(), src.display())),
         Err(e) => report.err(format!("{label}: symlink failed: {e}")),
     }
 }
@@ -1996,7 +1996,7 @@ mod tests {
             }
         };
 
-        let git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let git = |dir: &Path, args: &[&str]| -> String {
             let mut cmd = Command::new("git");
             clean(&mut cmd);
             let out = cmd
@@ -2118,7 +2118,7 @@ mod tests {
                 cmd.env_remove(var);
             }
         };
-        let git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let git = |dir: &Path, args: &[&str]| -> String {
             let mut cmd = Command::new("git");
             clean(&mut cmd);
             let out = cmd

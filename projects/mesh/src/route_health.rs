@@ -59,8 +59,7 @@ fn cache() -> &'static Mutex<HashMap<(String, String), Route>> {
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Record a successful dial to `addr` for `peer_id`. Clears the failing streak
@@ -118,6 +117,7 @@ pub fn reorder(peer_id: &str, targets: &mut [String]) {
 }
 
 /// The address this host most recently reached `peer_id` on, if within the TTL.
+#[must_use]
 pub fn last_reached(peer_id: &str) -> Option<String> {
     let now = now_ms();
     let g = cache().lock().expect("route_health poisoned");
@@ -140,6 +140,7 @@ pub struct StaleRoute {
 /// Return (and mark-notified) any routes for `peer_id` that have been failing
 /// continuously past [`SUSTAINED_FAIL_MS`] with no intervening success. Each
 /// outage is reported once — the `notified` flag clears on the next success.
+#[must_use]
 pub fn take_stale_routes(peer_id: &str) -> Vec<StaleRoute> {
     let now = now_ms();
     let mut out = Vec::new();
@@ -225,6 +226,7 @@ fn check_route(r: &Route, now: u64) -> RouteCheck {
 ///
 /// Side-effect-free: unlike [`take_stale_routes`], this never mutates
 /// `notified`, so it is safe to call on every `system health` sweep.
+#[must_use]
 pub fn known_down(peer_id: &str, current_addresses: &[String]) -> Option<KnownDown> {
     let now = now_ms();
     let g = cache().lock().expect("route_health poisoned");
@@ -260,7 +262,7 @@ fn known_down_from_cache(
 ) -> Option<KnownDown> {
     let mut down_since_ms: Option<u64> = None;
     let mut consecutive_failures = 0u32;
-    for ((pid, _), r) in g.iter() {
+    for ((pid, _), r) in g {
         if pid != peer_id {
             continue;
         }

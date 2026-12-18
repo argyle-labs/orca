@@ -78,6 +78,7 @@ where
     }
 }
 
+#[must_use]
 pub fn mint_pairing_code() -> String {
     // Crockford base32 alphabet minus I/L/O/U to avoid visual confusion.
     const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTVWXYZ23456789";
@@ -344,7 +345,7 @@ mod tests {
     // tick() reads pki_dir() (HOME-derived) and the process DB. Serialize HOME
     // behind the crate lock and point both at temp dirs on a current-thread rt,
     // mirroring cert_rotation's harness.
-    fn with_home_db<T>(dir: &std::path::Path, body: impl std::future::Future<Output = T>) -> T {
+    fn with_home_db<T>(dir: &std::path::Path, body: impl Future<Output = T>) -> T {
         let _guard = system::test_env::pin_home(dir);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

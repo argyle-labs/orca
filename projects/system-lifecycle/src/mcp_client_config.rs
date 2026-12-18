@@ -30,7 +30,8 @@ pub struct Reconciled {
 }
 
 impl Reconciled {
-    pub fn changed(&self) -> bool {
+    #[must_use]
+    pub const fn changed(&self) -> bool {
         self.entry_written || self.pruned_global > 0 || self.pruned_project > 0
     }
 }
@@ -51,6 +52,7 @@ pub fn desired_entry(daemon_url: &str, token: Option<&str>) -> Value {
 /// Pull the bearer token out of an existing entry, if it carries one. Lets a
 /// reconcile preserve a working credential when this pass has no token to mint
 /// — losing a valid token would 401 every tool call.
+#[must_use]
 pub fn existing_token(entry: &Value) -> Option<String> {
     let auth = entry.get("headers")?.get("Authorization")?.as_str()?;
     let token = auth.strip_prefix("Bearer ")?.trim();

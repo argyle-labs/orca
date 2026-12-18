@@ -38,6 +38,7 @@ impl Advertisement {
     /// Build from the current host state. `mesh_id` is None when this orca
     /// hasn't joined any mesh yet. `machine_id` is the stable opaque per-host
     /// identity used for `peer_id`; `hostname` is a display label only.
+    #[must_use]
     pub fn from_local(
         machine_id: &str,
         hostname: &str,
@@ -87,7 +88,7 @@ impl Advertisement {
             Some(props),
         )
         .context("build mDNS ServiceInfo")
-        .map(|info| info.enable_addr_auto())
+        .map(ServiceInfo::enable_addr_auto)
     }
 }
 
@@ -137,7 +138,7 @@ impl Mdns {
                         DaemonEvent::IpDel(ip) => info!("[mdns] iface IP removed: {ip}"),
                         DaemonEvent::Error(e) => warn!("[mdns] daemon error: {e}"),
                         DaemonEvent::Announce(name, addr) => {
-                            debug!("[mdns] announced {name} via {addr}")
+                            debug!("[mdns] announced {name} via {addr}");
                         }
                         DaemonEvent::NameChange(c) => info!("[mdns] name change: {c:?}"),
                         DaemonEvent::Respond(addr) => debug!("[mdns] respond via {addr}"),
@@ -230,9 +231,12 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
         .trim_end_matches(".local.")
         .trim_end_matches('.')
         .to_owned();
-    let addr = pick_best_addr(info.get_addresses().iter().map(|s| s.to_ip_addr()))
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|| hostname.clone());
+    let addr = pick_best_addr(
+        info.get_addresses()
+            .iter()
+            .map(mdns_sd::ScopedIp::to_ip_addr),
+    )
+    .map_or_else(|| hostname.clone(), |ip| ip.to_string());
 
     if let Err(e) = db::pool::with_pooled_or_open(|conn| {
         db::mesh::upsert_discovery(
@@ -284,7 +288,7 @@ pub fn build_advertisement(pki_dir: PathBuf, port: u16) -> Result<Advertisement>
 /// Lower score = better. Prefer routable IPv4, then routable IPv6, then
 /// link-local IPv4, then link-local IPv6 (last resort — won't route between
 /// hosts without scope id).
-fn addr_score(ip: &std::net::IpAddr) -> u8 {
+const fn addr_score(ip: &std::net::IpAddr) -> u8 {
     match ip {
         std::net::IpAddr::V4(v4) => {
             if v4.is_link_local() || v4.is_loopback() {

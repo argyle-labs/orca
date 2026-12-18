@@ -24,6 +24,7 @@ use db::mesh as pdb;
 pub struct MeshTransport;
 
 impl MeshTransport {
+    #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self)
     }

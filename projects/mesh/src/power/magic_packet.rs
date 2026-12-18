@@ -27,6 +27,7 @@ impl PacketSender for UdpBroadcast {
     }
 }
 
+#[must_use]
 pub fn packet(mac: &Mac) -> Vec<u8> {
     let mut out = SYNC_STREAM.to_vec();
     for _ in 0..MAC_REPEATS {
@@ -55,6 +56,7 @@ impl LocalNet {
     }
 }
 
+#[must_use]
 pub fn local_nets() -> Vec<LocalNet> {
     if_addrs::get_if_addrs()
         .unwrap_or_default()
@@ -73,6 +75,7 @@ pub fn local_nets() -> Vec<LocalNet> {
 /// The limited broadcast, plus the directed broadcast of each of this host's
 /// networks that holds one of the target's addresses. A target on no local
 /// network gets no directed broadcast rather than a guessed one.
+#[must_use]
 pub fn destinations(lan_v4: &[String], local: &[LocalNet]) -> Vec<SocketAddrV4> {
     let mut out = vec![SocketAddrV4::new(Ipv4Addr::BROADCAST, WOL_PORT)];
     for addr in lan_v4.iter().filter_map(|a| a.parse::<Ipv4Addr>().ok()) {

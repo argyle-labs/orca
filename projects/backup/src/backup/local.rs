@@ -30,7 +30,8 @@ pub struct LocalTargetConfig {
 pub struct LocalTarget;
 
 impl LocalTarget {
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self
     }
 
@@ -41,11 +42,11 @@ impl LocalTarget {
 }
 
 impl BackupTargetProvider for LocalTarget {
-    fn kind(&self) -> &str {
+    fn kind(&self) -> &'static str {
         "local"
     }
 
-    fn title(&self) -> &str {
+    fn title(&self) -> &'static str {
         "Local filesystem"
     }
 

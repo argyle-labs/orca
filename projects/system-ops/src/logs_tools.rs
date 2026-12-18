@@ -38,23 +38,23 @@ enum Level {
 }
 
 impl Level {
-    fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
-            Level::Trace => "trace",
-            Level::Debug => "debug",
-            Level::Info => "info",
-            Level::Warn => "warn",
-            Level::Error => "error",
+            Self::Trace => "trace",
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
         }
     }
 
-    fn parse(s: &str) -> Option<Level> {
+    fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
-            "error" => Some(Level::Error),
-            "warn" | "warning" => Some(Level::Warn),
-            "info" => Some(Level::Info),
-            "debug" => Some(Level::Debug),
-            "trace" => Some(Level::Trace),
+            "error" => Some(Self::Error),
+            "warn" | "warning" => Some(Self::Warn),
+            "info" => Some(Self::Info),
+            "debug" => Some(Self::Debug),
+            "trace" => Some(Self::Trace),
             _ => None,
         }
     }
@@ -220,20 +220,20 @@ fn scan_backwards(
     let text = String::from_utf8_lossy(&buf);
     // Trim a single leading partial line unless we reached BOF (then the
     // first line is genuinely complete).
-    let mut lines: Vec<String> = text.lines().map(|l| l.to_owned()).collect();
+    let mut lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
     if !hit_bof && !lines.is_empty() {
         lines.remove(0);
     }
 
     // `start` is the offset of the first line we are keeping.
-    let dropped_prefix = if !hit_bof {
+    let dropped_prefix = if hit_bof {
+        0
+    } else {
         // Bytes up to and including the first newline were dropped.
         match buf.iter().position(|&b| b == b'\n') {
             Some(i) => i as u64 + 1,
             None => buf.len() as u64,
         }
-    } else {
-        0
     };
     let start = pos + dropped_prefix;
 
@@ -367,7 +367,7 @@ mod tests {
         // After the stream split the supervisor's file holds only panics and
         // early-boot output. Reading it would make `system.logs` return
         // almost nothing on a healthy daemon.
-        let p = super::resolve_log_path();
+        let p = resolve_log_path();
         assert!(
             p.ends_with("daemon.jsonl"),
             "system.logs must read the structured log, got {p}"
@@ -380,13 +380,13 @@ mod tests {
     #[test]
     fn tail_returns_last_k_lines() {
         let all: Vec<String> = (0..100).map(|i| format!("line {i:03}")).collect();
-        let refs: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+        let refs: Vec<&str> = all.iter().map(String::as_str).collect();
         let (_dir, path) = temp_log(&refs);
         let len = std::fs::metadata(&path).unwrap().len();
 
         let scan = read_lines(&path, len, 10, 1 << 20);
         let last10 = &scan.lines[scan.lines.len() - 10..];
-        let got: Vec<&str> = last10.iter().map(|s| s.as_str()).collect();
+        let got: Vec<&str> = last10.iter().map(String::as_str).collect();
         assert_eq!(
             got,
             vec![
@@ -402,7 +402,7 @@ mod tests {
     fn max_bytes_truncates_and_cursor_pages_older() {
         // 200 lines of a fixed width; a tiny cap forces truncation.
         let all: Vec<String> = (0..200).map(|i| format!("row-{i:04}-padpadpad")).collect();
-        let refs: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+        let refs: Vec<&str> = all.iter().map(String::as_str).collect();
         let (_dir, path) = temp_log(&refs);
         let len = std::fs::metadata(&path).unwrap().len();
 
@@ -436,11 +436,11 @@ mod tests {
     fn missing_line_level_parses_none() {
         assert!(parse_level("just some text with no level").is_none());
         assert_eq!(
-            parse_level("2026-01-01 ERROR boom").map(|l| l.as_str()),
+            parse_level("2026-01-01 ERROR boom").map(Level::as_str),
             Some("error")
         );
         assert_eq!(
-            parse_level("2026-01-01 WARN hmm").map(|l| l.as_str()),
+            parse_level("2026-01-01 WARN hmm").map(Level::as_str),
             Some("warn")
         );
     }
@@ -448,7 +448,7 @@ mod tests {
     #[test]
     fn strip_ansi_reveals_level() {
         let colored = "\u{1b}[32m INFO\u{1b}[0m starting up";
-        assert_eq!(parse_level(colored).map(|l| l.as_str()), Some("info"));
+        assert_eq!(parse_level(colored).map(Level::as_str), Some("info"));
     }
 
     #[test]

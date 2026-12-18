@@ -141,7 +141,7 @@ const OPNSENSE_PATTERNS: &[&str] = &[
 /// `ip` is given, a pattern matching exactly that IP (not a longer one sharing
 /// it as a prefix).
 fn opnsense_patterns_with(ip: Option<&str>) -> Vec<String> {
-    let mut pats: Vec<String> = OPNSENSE_PATTERNS.iter().map(|s| s.to_string()).collect();
+    let mut pats: Vec<String> = OPNSENSE_PATTERNS.iter().map(ToString::to_string).collect();
     if let Some(ip) = ip.filter(|s| !s.is_empty()) {
         pats.push(format!(r"{}(?:[^0-9]|$)", regex::escape(ip)));
     }
@@ -1473,7 +1473,7 @@ mod tests {
         let dir = home.path().join(".orca/logs/sessions");
         let entries: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .collect();
         assert_eq!(entries.len(), 1);
         let name = entries[0].file_name().into_string().unwrap();

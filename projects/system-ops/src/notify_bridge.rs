@@ -35,7 +35,7 @@ const SOURCE_PREFIX: &str = "diagnostics:";
 
 /// Map a diagnostics severity onto the notification severity ladder. `Ok`/`Info`
 /// return `None` — they are healthy/advisory and do not raise a notification.
-fn map_severity(s: DiagSeverity) -> Option<NotifySeverity> {
+const fn map_severity(s: DiagSeverity) -> Option<NotifySeverity> {
     match s {
         DiagSeverity::Ok | DiagSeverity::Info => None,
         DiagSeverity::Warn => Some(NotifySeverity::Warn),

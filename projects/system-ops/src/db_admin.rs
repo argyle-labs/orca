@@ -166,11 +166,11 @@ pub struct DbUpdateArgs {
     pub pages: u32,
 }
 
-fn default_sweep_days() -> u32 {
+const fn default_sweep_days() -> u32 {
     14
 }
 
-fn default_compact_pages() -> u32 {
+const fn default_compact_pages() -> u32 {
     4096
 }
 

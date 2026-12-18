@@ -117,6 +117,7 @@ pub struct FindingsStore {
 }
 
 impl FindingsStore {
+    #[must_use]
     pub fn findings(&self) -> &[Finding] {
         &self.findings
     }
@@ -278,6 +279,7 @@ impl FindingsStore {
         Ok(Page::from_slice(rows, &q.page))
     }
 
+    #[must_use]
     pub fn detail(&self, q: &DetailQuery) -> Option<&Finding> {
         self.findings.iter().find(|f| {
             f.unit_id == q.unit_id
@@ -324,7 +326,9 @@ pub fn record(
     report: ScanReport,
     retention: Retention,
 ) -> Result<MergeCounts> {
-    let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = STORE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("create findings dir {}", dir.display()))?;

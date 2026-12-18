@@ -315,10 +315,7 @@ async fn schedule_run(
     // dispatcher walks `inventory::iter::<ToolRegistration>` directly — no
     // service-bag handoff. CLI invocations still work because the inventory
     // slice is populated at link time regardless of daemon state.
-    let args_value = parsed
-        .args
-        .map(|j| j.0)
-        .unwrap_or_else(|| serde_json::json!({}));
+    let args_value = parsed.args.map_or_else(|| serde_json::json!({}), |j| j.0);
     let t0 = std::time::Instant::now();
     let outcome = dispatch::dispatch(&parsed.job, args_value, ctx).await;
     let duration_ms = t0.elapsed().as_millis() as i64;

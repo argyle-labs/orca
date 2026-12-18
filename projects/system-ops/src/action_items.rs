@@ -37,6 +37,7 @@ fn namespace(tool: &str) -> &str {
 
 /// Whether `steps` may be kept for `tool`: the retry is `tool` itself, and the
 /// check and every saved value belong to `tool`'s plugin.
+#[must_use]
 pub fn admissible(tool: &str, steps: &ManualSteps) -> bool {
     let Some(c) = &steps.completion else {
         return true;
@@ -313,8 +314,7 @@ pub fn retry_args(steps: &ManualSteps, values: &Map<String, Value>) -> anyhow::R
     let mut args = completion
         .retry
         .as_ref()
-        .map(|r| r.args.0.clone())
-        .unwrap_or_else(|| Value::Object(Map::new()));
+        .map_or_else(|| Value::Object(Map::new()), |r| r.args.0.clone());
     for input in &completion.inputs {
         let Some(arg) = &input.arg else { continue };
         if arg.split('.').any(|seg| ROUTING_KEYS.contains(&seg)) || path_present(&args, arg) {

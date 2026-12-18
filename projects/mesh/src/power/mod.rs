@@ -417,7 +417,7 @@ pub(crate) mod fake {
     use super::provider::{ArmReport, InhibitMode, Inhibitor, NicWol, PowerProvider};
 
     #[derive(Default)]
-    pub struct FakePower {
+    pub(crate) struct FakePower {
         pub nics: Vec<NicWol>,
         pub refuse_suspend: bool,
         pub idle_since: Option<SystemTime>,

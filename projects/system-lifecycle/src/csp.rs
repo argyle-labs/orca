@@ -75,6 +75,7 @@ impl Relaxations {
     }
 }
 
+#[must_use]
 pub fn is_hash_source(s: &str) -> bool {
     contract::web::is_csp_hash(s)
 }
@@ -99,6 +100,7 @@ fn https_host_source(s: &str) -> bool {
     host_chars(host) && path_chars(path)
 }
 
+#[must_use]
 pub fn valid_source(directive: &str, s: &str) -> bool {
     if s.is_empty() || s.len() > 256 {
         return false;
@@ -127,6 +129,7 @@ pub fn valid_source(directive: &str, s: &str) -> bool {
     matches!(scheme, "https" | "wss") && host_chars(host) && path_chars(path)
 }
 
+#[must_use]
 pub fn valid_dev_origin(s: &str) -> bool {
     let Some((scheme, host)) = s.split_once("://") else {
         return false;
@@ -134,18 +137,18 @@ pub fn valid_dev_origin(s: &str) -> bool {
     matches!(scheme, "http" | "https" | "ws" | "wss") && host_chars(host)
 }
 
+#[must_use]
 pub fn compose(extra: &[(&str, &[&str])], relax: &Relaxations) -> String {
     let mut out: Vec<(String, Vec<String>)> = BASELINE
         .iter()
         .map(|(d, v)| (d.to_string(), vec![v.to_string()]))
         .collect();
     let mut add = |directive: &str, source: &str| {
-        let entry = match out.iter_mut().position(|(d, _)| d == directive) {
-            Some(i) => &mut out[i].1,
-            None => {
-                out.push((directive.to_owned(), vec!["'self'".to_owned()]));
-                &mut out.last_mut().expect("just pushed").1
-            }
+        let entry = if let Some(i) = out.iter_mut().position(|(d, _)| d == directive) {
+            &mut out[i].1
+        } else {
+            out.push((directive.to_owned(), vec!["'self'".to_owned()]));
+            &mut out.last_mut().expect("just pushed").1
         };
         if !entry.iter().any(|s| s == source) {
             entry.push(source.to_owned());
@@ -167,6 +170,7 @@ pub fn compose(extra: &[(&str, &[&str])], relax: &Relaxations) -> String {
         .join("; ")
 }
 
+#[must_use]
 pub fn strict() -> String {
     compose(&[], &Relaxations::default())
 }

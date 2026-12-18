@@ -40,8 +40,8 @@ pub fn spawn_local_writer() {
     tokio::spawn(async move {
         let shutdown = utils::shutdown::token();
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-            _ = shutdown.cancelled() => return,
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+            () = shutdown.cancelled() => return,
         }
         loop {
             if let Err(e) = persist_local_snapshot().await {
@@ -53,8 +53,8 @@ pub fn spawn_local_writer() {
                 crate::subscribe_demand::SLOW_CADENCE,
             );
             tokio::select! {
-                _ = tokio::time::sleep(next) => {}
-                _ = shutdown.cancelled() => return,
+                () = tokio::time::sleep(next) => {}
+                () = shutdown.cancelled() => return,
             }
         }
     });

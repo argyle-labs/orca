@@ -32,12 +32,14 @@ pub struct PruneReport {
 
 impl PruneReport {
     /// True only when every selected backup was actually removed.
-    pub fn is_complete(&self) -> bool {
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
         self.failures.is_empty() && self.removed.len() == self.selected
     }
 
     /// `selected N, removed M` — the reconciliation the issue asks for, in the
     /// one line an operator reads.
+    #[must_use]
     pub fn summary(&self) -> String {
         format!("selected {}, removed {}", self.selected, self.removed.len())
     }
@@ -49,7 +51,7 @@ const PAYLOAD: &str = "payload";
 const RESERVED_PREFIX: &str = ".orca-";
 const MANIFEST_TMP: &str = ".orca-manifest.json.tmp";
 /// Matches the target plugins' acquisition limit on the same lock.
-const LOCK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const LOCK_TIMEOUT: Duration = Duration::from_mins(10);
 const LOCK_POLL: Duration = Duration::from_millis(250);
 
 /// A filesystem-backed store of dated backups.
@@ -82,7 +84,8 @@ impl BackupStore {
 
     /// Mark the store as a pool several hosts write: new slot ids carry this
     /// host's name so concurrent writers never collide on an id.
-    pub fn shared(mut self, shared: bool) -> Self {
+    #[must_use]
+    pub const fn shared(mut self, shared: bool) -> Self {
         self.shared = shared;
         self
     }
@@ -96,6 +99,7 @@ impl BackupStore {
     }
 
     /// The store's root directory.
+    #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -509,6 +513,7 @@ pub struct BackupSlot {
 
 impl BackupSlot {
     /// The directory the provider writes payload files into.
+    #[must_use]
     pub fn payload_dir(&self) -> &Path {
         &self.payload
     }
@@ -1259,7 +1264,7 @@ mod tests {
             std::fs::write(slot.payload_dir().join("f"), b"x").unwrap();
             slot.commit(None, None).unwrap();
             // Ids are second-granular; keep them distinct.
-            std::thread::sleep(std::time::Duration::from_millis(1100));
+            std::thread::sleep(Duration::from_millis(1100));
         }
 
         // Make the collection undeletable the way the real fault did: the

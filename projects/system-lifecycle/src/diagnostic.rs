@@ -56,13 +56,11 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
         if !profile_dir.exists() {
             continue;
         }
-        let count = std::fs::read_dir(&profile_dir)
-            .map(|rd| {
-                rd.flatten()
-                    .filter(|e| e.path().extension().map(|x| x == "md").unwrap_or(false))
-                    .count()
-            })
-            .unwrap_or(0);
+        let count = std::fs::read_dir(&profile_dir).map_or(0, |rd| {
+            rd.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+                .count()
+        });
         push(
             &mut entries,
             "agents",
@@ -75,7 +73,7 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
     if logs_dir.exists() {
         let test = logs_dir.join(".doctor_test");
         match std::fs::write(&test, "test") {
-            Ok(_) => {
+            Ok(()) => {
                 _ = std::fs::remove_file(&test);
                 push(&mut entries, "logs", "ok", "logs dir writable".into());
             }

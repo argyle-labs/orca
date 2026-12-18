@@ -75,7 +75,9 @@ struct Waiter {
 
 impl Drop for Waiter {
     fn drop(&mut self) {
-        let mut map = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = in_flight()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = map.get_mut(&self.peer_id)
             && entry.id == self.id
         {
@@ -107,7 +109,9 @@ pub async fn ensure_awake(
         .into());
     };
     let (waiter, wake) = {
-        let mut map = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = in_flight()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = map.entry(peer_id.to_owned()).or_insert_with(|| InFlight {
             id: NEXT_WAKE.fetch_add(1, Ordering::Relaxed),
             wake: wake_once(link, peer_id.to_owned(), target, wait)
@@ -410,7 +414,7 @@ mod tests {
         });
     }
 
-    fn run<T>(f: impl std::future::Future<Output = T>) -> T {
+    fn run<T>(f: impl Future<Output = T>) -> T {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("wake.db"), || {
             tokio::runtime::Builder::new_current_thread()
@@ -525,7 +529,7 @@ mod tests {
 
             let idle_since = std::time::SystemTime::now();
             let after = |secs| Inputs {
-                sleep_after_idle: Some(Duration::from_secs(600)),
+                sleep_after_idle: Some(Duration::from_mins(10)),
                 work: &[],
                 user_idle_since: Some(idle_since),
                 orca_active_unix: keep_awake::last_activity_unix(),

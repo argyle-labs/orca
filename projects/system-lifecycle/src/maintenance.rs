@@ -30,19 +30,19 @@ use system::periodic::{self, PeriodicSpec};
 use system::remediation;
 
 /// Cadence for the retention sweep. Hourly — these accretions grow over days.
-const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
+const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 /// Cadence for the db-size guard. Every 10 min: the cheap reclaim/checkpoint
 /// work is light, and we want the file kept small (and warnings surfaced)
 /// promptly, not once an hour.
-const DB_SIZE_INTERVAL: Duration = Duration::from_secs(600);
+const DB_SIZE_INTERVAL: Duration = Duration::from_mins(10);
 /// Cadence for the local disk-usage alert check. Every 10 min: a filling
 /// filesystem (the gitea/actcache silent-fill class) should be surfaced well
 /// before it wedges, and the sysinfo probe is cheap.
-const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(600);
+const DISK_CHECK_INTERVAL: Duration = Duration::from_mins(10);
 /// Cadence for the baseline-plugin reconcile. Every 15 min: the check is a
 /// cheap in-memory/on-disk lookup when the plugin is present (the steady state),
 /// and a still-absent host naturally retries on the next tick.
-const BASELINE_PLUGIN_INTERVAL: Duration = Duration::from_secs(900);
+const BASELINE_PLUGIN_INTERVAL: Duration = Duration::from_mins(15);
 
 /// The one plugin that must be present on every daemon: the orca web UI. If it
 /// is absent, the baseline reconcile installs it from the catalog.
@@ -110,16 +110,16 @@ pub fn spawn_periodic() {
     if SPAWNED.set(()).is_err() {
         return;
     }
-    std::mem::drop(periodic::spawn(
+    drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.sweep",
             // Stagger off the startup burst; the first sweep can wait a minute.
-            initial_delay: Duration::from_secs(60),
+            initial_delay: Duration::from_mins(1),
             interval: SWEEP_INTERVAL,
         },
         periodic::boxed(sweep_tick),
     ));
-    std::mem::drop(periodic::spawn(
+    drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.db_size",
             initial_delay: Duration::from_secs(90),
@@ -127,35 +127,35 @@ pub fn spawn_periodic() {
         },
         periodic::boxed(db_size_tick),
     ));
-    std::mem::drop(periodic::spawn(
+    drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.disk",
-            initial_delay: Duration::from_secs(120),
+            initial_delay: Duration::from_mins(2),
             interval: DISK_CHECK_INTERVAL,
         },
         periodic::boxed(disk_tick),
     ));
-    std::mem::drop(periodic::spawn(
+    drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.guest_disk",
             // Stagger 180s after the 120s host disk tick so the two checks don't
             // collide on startup; a silent no-op on non-proxmox hosts anyway.
-            initial_delay: Duration::from_secs(180),
+            initial_delay: Duration::from_mins(3),
             interval: DISK_CHECK_INTERVAL,
         },
         periodic::boxed(guest_disk_tick),
     ));
-    std::mem::drop(periodic::spawn(
+    drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.runner_wedge",
             // Stagger 300s after the guest disk tick so the docker probes don't
             // collide on startup; a silent no-op unless `ci.runner.wedge.enabled`.
-            initial_delay: Duration::from_secs(300),
+            initial_delay: Duration::from_mins(5),
             interval: DISK_CHECK_INTERVAL,
         },
         periodic::boxed(runner_wedge_tick),
     ));
-    std::mem::drop(periodic::spawn(
+    drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.baseline_plugin",
             // Run shortly after startup so a fresh host converges quickly, but
@@ -171,7 +171,7 @@ pub fn spawn_periodic() {
 /// Pure seam over the "is it already present?" probe: present → no-op, absent →
 /// install. Kept separate so the decision is unit-testable without touching the
 /// real catalog/network install path.
-fn should_install_baseline(present: bool) -> bool {
+const fn should_install_baseline(present: bool) -> bool {
     !present
 }
 
@@ -218,7 +218,7 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
             out.version
         ),
         Err(e) => {
-            tracing::warn!("[maintenance] baseline plugin install (best-effort): {e:#}")
+            tracing::warn!("[maintenance] baseline plugin install (best-effort): {e:#}");
         }
     }
     Ok(())
@@ -235,7 +235,7 @@ async fn sweep_tick() -> anyhow::Result<()> {
             }
             match db::maintenance::sweep_expired_mesh_offers(conn) {
                 Ok(n) if n > 0 => {
-                    tracing::info!("[maintenance] swept {n} expired pairing offer(s)")
+                    tracing::info!("[maintenance] swept {n} expired pairing offer(s)");
                 }
                 Ok(_) => {}
                 Err(e) => tracing::debug!("[maintenance] sweep_expired_mesh_offers: {e:#}"),
@@ -409,35 +409,35 @@ enum DiskLevel {
 
 impl DiskLevel {
     /// Persisted-state token (mirror of `parse`).
-    fn as_token(self) -> &'static str {
+    const fn as_token(self) -> &'static str {
         match self {
-            DiskLevel::Ok => "ok",
-            DiskLevel::Warn => "warn",
-            DiskLevel::Critical => "critical",
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Critical => "critical",
         }
     }
 
     /// Parse a stored token; unknown/absent values read as `Ok`.
-    fn parse(s: &str) -> DiskLevel {
+    fn parse(s: &str) -> Self {
         match s.trim() {
-            "warn" => DiskLevel::Warn,
-            "critical" => DiskLevel::Critical,
-            _ => DiskLevel::Ok,
+            "warn" => Self::Warn,
+            "critical" => Self::Critical,
+            _ => Self::Ok,
         }
     }
 
     /// Ordering rank so increases/decreases are comparable.
-    fn rank(self) -> u8 {
+    const fn rank(self) -> u8 {
         match self {
-            DiskLevel::Ok => 0,
-            DiskLevel::Warn => 1,
-            DiskLevel::Critical => 2,
+            Self::Ok => 0,
+            Self::Warn => 1,
+            Self::Critical => 2,
         }
     }
 }
 
 /// Map a used-percent to a level given the `warn`/`crit` thresholds.
-fn level_for(used_pct: i64, warn: i64, crit: i64) -> DiskLevel {
+const fn level_for(used_pct: i64, warn: i64, crit: i64) -> DiskLevel {
     if used_pct >= crit {
         DiskLevel::Critical
     } else if used_pct >= warn {
@@ -679,14 +679,11 @@ async fn guest_disk_tick() -> anyhow::Result<()> {
             );
             continue;
         }
-        let usage = match parse_df_root(&out.stdout) {
-            Some(u) => u,
-            None => {
-                tracing::warn!(
-                    "[maintenance] guest_disk df on {vmid} ({name}): unparseable output"
-                );
-                continue;
-            }
+        let usage = if let Some(u) = parse_df_root(&out.stdout) {
+            u
+        } else {
+            tracing::warn!("[maintenance] guest_disk df on {vmid} ({name}): unparseable output");
+            continue;
         };
 
         let new = level_for(usage.used_pct, warn, crit);
@@ -783,7 +780,7 @@ fn next_streak(prev: u32, cpu_pct: f64, min_cpu_pct: f64) -> u32 {
 
 /// Wedged verdict: old enough AND stalled long enough. `age > max` (equal is not
 /// wedged) and `streak >= stall`.
-fn is_wedged(age_secs: i64, max_age_secs: i64, streak: u32, stall_ticks: u32) -> bool {
+const fn is_wedged(age_secs: i64, max_age_secs: i64, streak: u32, stall_ticks: u32) -> bool {
     age_secs > max_age_secs && streak >= stall_ticks
 }
 
@@ -851,9 +848,8 @@ struct WedgeAction {
 /// error, never panics, silent no-op on the majority of hosts.
 async fn runner_wedge_tick() -> anyhow::Result<()> {
     let cfg = db::pool::with_pooled_or_open(|conn| {
-        let enabled = db::settings::get(conn, "ci.runner.wedge.enabled")?
-            .map(|v| is_truthy(&v))
-            .unwrap_or(false);
+        let enabled =
+            db::settings::get(conn, "ci.runner.wedge.enabled")?.is_some_and(|v| is_truthy(&v));
         let prefix = db::settings::get(conn, "ci.runner.wedge.container_prefix")?
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
@@ -932,7 +928,7 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
             };
             db::settings::set(conn, &streak_key, &streak.to_string())?;
 
-            let age = o.started_unix.map(|s| age_secs(s, now_unix)).unwrap_or(0);
+            let age = o.started_unix.map_or(0, |s| age_secs(s, now_unix));
             let wedged = o.started_unix.is_some()
                 && is_wedged(age, cfg.max_age_secs, streak, cfg.stall_ticks);
 
@@ -1391,7 +1387,7 @@ mod tests {
     async fn with_temp_db_async<F, Fut, R>(f: F) -> R
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = R>,
+        Fut: Future<Output = R>,
     {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");

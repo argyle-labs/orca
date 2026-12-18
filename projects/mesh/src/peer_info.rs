@@ -24,12 +24,12 @@ use contract::swr::Swr;
 /// the fields it carries — version/mode/channel and the OS snapshot — change
 /// only on an update or gradual resource drift. A force-refresh (post-update)
 /// bypasses this, so 120s is fine for the passive dashboard path.
-pub const DETAIL_TTL: Duration = Duration::from_secs(120);
+pub const DETAIL_TTL: Duration = Duration::from_mins(2);
 
 /// TTL for a peer's `system.update` result. Long: update availability only
 /// changes when an operator applies an update or a new release lands upstream,
 /// and the fetch fans out to GitHub. 10 minutes keeps it cheap.
-pub const UPDATE_TTL: Duration = Duration::from_secs(600);
+pub const UPDATE_TTL: Duration = Duration::from_mins(10);
 
 /// TTL floor for the most volatile run-state view. Reserved for callers that
 /// want a near-live status read; the detail fetch accepts an explicit TTL so a

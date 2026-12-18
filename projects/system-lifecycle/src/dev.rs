@@ -21,6 +21,7 @@ fn dev_source_path() -> Option<PathBuf> {
     Some(files::ops::orca_home()?.join("dev-source"))
 }
 
+#[must_use]
 pub fn read_dev_source() -> Option<String> {
     let raw = std::fs::read_to_string(dev_source_path()?).ok()?;
     let trimmed = raw.trim().to_owned();
@@ -96,7 +97,7 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
     let resp = client
         .get(utils::url::join(source_url, "binary"))
         .max_body(MAX)
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(std::time::Duration::from_mins(2))
         .send_bytes()
         .await
         .context("dev binary download failed")?;

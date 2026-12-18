@@ -72,7 +72,8 @@ pub struct ReconcilePlan {
 /// Pure policy → run-mode decision. The safety core: only `acts()` policies
 /// (`auto_fix` / `auto_fix_notify`) clear `dry_run`; the default `notify` (and
 /// `disabled`) run read-only, so a container is never restarted by default.
-pub fn plan_from_policy(policy: RemediationPolicy) -> ReconcilePlan {
+#[must_use]
+pub const fn plan_from_policy(policy: RemediationPolicy) -> ReconcilePlan {
     ReconcilePlan {
         dry_run: !policy.acts(),
         notify: policy.notifies(),
@@ -82,6 +83,7 @@ pub fn plan_from_policy(policy: RemediationPolicy) -> ReconcilePlan {
 /// Rows that represent a remediation the reconciler took (or, under a read-only
 /// pass, WOULD take): a (re)start, a breaker hold, or a stale-mount block. Pure
 /// so the notification body is unit-tested; NoOp / skipped rows are omitted.
+#[must_use]
 pub fn actionable_summary(out: &ReconcileOutput) -> Vec<String> {
     out.rows
         .iter()
@@ -106,7 +108,7 @@ pub fn actionable_summary(out: &ReconcileOutput) -> Vec<String> {
         .collect()
 }
 
-fn action_word(a: ReconcileAction) -> &'static str {
+const fn action_word(a: ReconcileAction) -> &'static str {
     match a {
         ReconcileAction::Started => "start",
         ReconcileAction::HeldPendingBreaker => "held (circuit breaker open)",
@@ -155,6 +157,7 @@ pub async fn reconcile_pass(
 /// The sync half of a pass: when `policy` notifies and the reconcile produced
 /// actionable rows, raise the dismissable notification. Returns whether one was
 /// raised. Pure db work — no awaits — so it runs after the reconcile future.
+#[must_use]
 pub fn notify_pass(policy: RemediationPolicy, out: &ReconcileOutput) -> bool {
     let plan = plan_from_policy(policy);
     if !plan.notify {
@@ -259,7 +262,7 @@ async fn tick() -> anyhow::Result<()> {
         // One warn per runtime per interval is the intent; the body still logs
         // the current message.
         let key = format!("reconcile:list:{}", e.runtime.as_str());
-        if plugin_toolkit::logging::should_warn_throttled(&key, Duration::from_secs(300)) {
+        if plugin_toolkit::logging::should_warn_throttled(&key, Duration::from_mins(5)) {
             warn!(
                 "[containers.reconcile] adapter {} list error: {}",
                 e.runtime.as_str(),
@@ -278,6 +281,7 @@ async fn tick() -> anyhow::Result<()> {
 
 /// Spawn the per-host container-reconcile loop. Returns the periodic handle the
 /// daemon leaks for the process lifetime (scheduler convention).
+#[must_use]
 pub fn spawn() -> JoinHandle<()> {
     periodic::spawn(
         periodic::PeriodicSpec {

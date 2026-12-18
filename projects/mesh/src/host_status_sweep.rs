@@ -13,7 +13,7 @@ use std::time::Duration;
 /// How often the sweeper wakes. Tight enough that operator changes
 /// take effect quickly; loose enough that it doesn't compete with the
 /// per-tick writer for the connection.
-const SWEEP_INTERVAL: Duration = Duration::from_secs(300);
+const SWEEP_INTERVAL: Duration = Duration::from_mins(5);
 
 /// Initial delay: let startup probes settle so the first sweep doesn't
 /// contend with peer pairing inserts.

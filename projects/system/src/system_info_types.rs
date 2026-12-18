@@ -439,7 +439,7 @@ pub struct TopologyFacts {
 
 impl From<&SystemInfoReport> for TopologyFacts {
     fn from(r: &SystemInfoReport) -> Self {
-        TopologyFacts {
+        Self {
             hostname: r.hostname.clone(),
             fqdn: r.fqdn.clone(),
             system_type: r.system_type.clone(),

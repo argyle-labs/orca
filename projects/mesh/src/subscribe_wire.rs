@@ -52,11 +52,13 @@ const EVENT_METHOD_WIRE: &str = utils::mesh_compat::LEGACY_SUBSCRIBE_EVENT;
 const HEARTBEAT_METHOD_WIRE: &str = utils::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT;
 
 /// Is `m` an event frame under either spelling?
+#[must_use]
 pub fn is_event_method(m: &str) -> bool {
     m == EVENT_METHOD || m == utils::mesh_compat::LEGACY_SUBSCRIBE_EVENT
 }
 
 /// Is `m` a heartbeat frame under either spelling?
+#[must_use]
 pub fn is_heartbeat_method(m: &str) -> bool {
     m == HEARTBEAT_METHOD || m == utils::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT
 }
@@ -85,6 +87,7 @@ pub struct EventFrame {
 }
 
 /// Format the canonical topic string for a host's status stream.
+#[must_use]
 pub fn host_status_topic(peer_id: &str) -> String {
     format!("host:{peer_id}:status")
 }
@@ -203,6 +206,7 @@ where
 /// True iff the bytes parse as a `Notification` whose method is
 /// [`HEARTBEAT_METHOD`]. Bad/unrelated frames silently return false so
 /// the server treats unknown traffic as "ignore, but don't disconnect".
+#[must_use]
 pub fn is_heartbeat_frame(bytes: &[u8]) -> bool {
     matches!(
         serde_json::from_slice::<Message>(bytes),
@@ -528,11 +532,11 @@ mod tests {
             s
         });
 
-        let before = crate::subscribe_demand::heartbeats_seen();
+        let before = subscribe_demand::heartbeats_seen();
         let _client_io = driver.await.unwrap();
         // Give the server task a tick to process the heartbeat.
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let after = crate::subscribe_demand::heartbeats_seen();
+        let after = subscribe_demand::heartbeats_seen();
         assert!(
             after > before,
             "expected heartbeats_seen to advance; before={before} after={after}"

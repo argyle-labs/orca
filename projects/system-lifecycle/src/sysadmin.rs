@@ -135,8 +135,7 @@ fn send_sigterm(pid: u32) -> bool {
         .arg("-TERM")
         .arg(pid.to_string())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// Default home directory when `system.install --service-user <u>` is
@@ -442,7 +441,8 @@ pub struct SudoersRepairPlan {
 }
 
 impl SudoersRepairPlan {
-    pub fn needs_repair(&self) -> bool {
+    #[must_use]
+    pub const fn needs_repair(&self) -> bool {
         !(self.up_to_date
             && self.flash_copy_current
             && self.go_block_current
@@ -618,7 +618,7 @@ pub(crate) fn sudoers_drift() -> Vec<SudoersCheck> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn sudoers_drift() -> Vec<SudoersCheck> {
+pub(crate) const fn sudoers_drift() -> Vec<SudoersCheck> {
     Vec::new()
 }
 
@@ -1354,7 +1354,7 @@ mod reap_tests {
     use super::*;
 
     fn args(parts: &[&str]) -> Vec<String> {
-        parts.iter().map(|s| s.to_string()).collect()
+        parts.iter().map(ToString::to_string).collect()
     }
 
     #[test]

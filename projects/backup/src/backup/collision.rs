@@ -76,6 +76,7 @@ pub struct Collision {
 
 impl Collision {
     /// Stable notification key, independent of pair order.
+    #[must_use]
     pub fn key(&self) -> String {
         let mut ends = [
             format!("{}|{}", self.party_a, self.path_a),
@@ -89,6 +90,7 @@ impl Collision {
     }
 
     /// One-line human description for the notification body.
+    #[must_use]
     pub fn describe(&self) -> String {
         let rel = if self.nested {
             "nests under"
@@ -130,6 +132,7 @@ fn overlap(a: &str, b: &str) -> Option<bool> {
 /// exception is a shared pool: two destinations of the same kind that are both
 /// on `shared` targets write the same folder by design (their slot ids carry the
 /// writer), so they never collide.
+#[must_use]
 pub fn detect_collisions(dests: &[OwnedDestination]) -> Vec<Collision> {
     let mut out = Vec::new();
     for i in 0..dests.len() {

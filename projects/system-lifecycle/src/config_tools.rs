@@ -123,11 +123,11 @@ pub struct ConfigDeleteOutput {
 // ── Native support ───────────────────────────────────────────────────────────
 
 mod native_support {
-    use super::*;
+    use super::ConfigRowOut;
 
     impl From<db::config_store::ConfigRow> for ConfigRowOut {
         fn from(r: db::config_store::ConfigRow) -> Self {
-            ConfigRowOut {
+            Self {
                 id: r.id,
                 host_owner: r.host_owner,
                 noun: r.noun,
@@ -340,7 +340,7 @@ mod tests {
         .unwrap()
     }
 
-    fn run<T>(f: impl std::future::Future<Output = T>) -> T {
+    fn run<T>(f: impl Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()

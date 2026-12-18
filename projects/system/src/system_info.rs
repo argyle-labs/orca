@@ -43,7 +43,7 @@ const DEFAULT_RSS_CEILING_MB: u64 = 1024;
 
 /// Re-warn cadence while RSS remains above the ceiling. The first crossing is
 /// edge-triggered (immediate); subsequent warns are throttled to this interval.
-const RSS_WARN_INTERVAL: Duration = Duration::from_secs(300);
+const RSS_WARN_INTERVAL: Duration = Duration::from_mins(5);
 
 /// Edge state for the RSS-ceiling warning: `true` while RSS is above the
 /// ceiling. Flips false (with one INFO) when it drops back below, so the next
@@ -63,7 +63,7 @@ fn rss_ceiling_mb() -> Option<u64> {
 /// Pure predicate: does the report's `process_rss_mb` exceed `limit`? Returns
 /// `false` when RSS is unknown (no false alarm on a missing reading) — only a
 /// concrete reading strictly above the limit trips it.
-fn rss_exceeds(report: &SystemInfoReport, limit: u64) -> bool {
+const fn rss_exceeds(report: &SystemInfoReport, limit: u64) -> bool {
     matches!(report.process_rss_mb, Some(rss) if rss > limit)
 }
 
@@ -117,6 +117,7 @@ fn cache() -> &'static Mutex<Option<Arc<SystemInfoReport>>> {
 }
 
 /// Most-recent snapshot. `None` only before the first refresh completes.
+#[must_use]
 pub fn current() -> Option<Arc<SystemInfoReport>> {
     cache().lock().ok().and_then(|g| g.clone())
 }
@@ -125,6 +126,7 @@ pub fn current() -> Option<Arc<SystemInfoReport>> {
 /// Use for short-lived processes (CLI invocations) that don't run the
 /// background refresher. Caches the first collection so repeated CLI calls
 /// in the same process don't re-pay the ~50-150ms scan.
+#[must_use]
 pub fn current_or_collect() -> Arc<SystemInfoReport> {
     if let Some(s) = current() {
         return s;
@@ -173,17 +175,16 @@ pub fn spawn_refresher() {
         let mut claims_last_refresh: Option<tokio::time::Instant> = None;
         loop {
             tokio::select! {
-                _ = tokio::time::sleep(REFRESH_INTERVAL) => {}
-                _ = shutdown.cancelled() => return,
+                () = tokio::time::sleep(REFRESH_INTERVAL) => {}
+                () = shutdown.cancelled() => return,
             }
             sys.refresh_memory();
             sys.refresh_cpu_all();
             sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
 
             let gpus = collect_gpus().await;
-            let need_claims_refresh = claims_last_refresh
-                .map(|t| t.elapsed() >= CLAIMS_REFRESH_INTERVAL)
-                .unwrap_or(true);
+            let need_claims_refresh =
+                claims_last_refresh.is_none_or(|t| t.elapsed() >= CLAIMS_REFRESH_INTERVAL);
             if need_claims_refresh {
                 cached_claims = crate::topology::collect_claims().await;
                 cached_facts = contract::host_facts::collect().await;
@@ -210,6 +211,7 @@ pub fn spawn_refresher() {
 
 /// Synchronously collect a fresh snapshot (no prior `System` state — CPU
 /// usage will be 0). Used by tests and by `current_or_collect` for CLI paths.
+#[must_use]
 pub fn collect_blocking() -> SystemInfoReport {
     let mut sys = System::new_with_specifics(
         RefreshKind::new()
@@ -361,7 +363,7 @@ fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
         }
         // Pull MACs from sysinfo's network view, then collapse.
         let nets = Networks::new_with_refreshed_list();
-        for (name, n) in nets.iter() {
+        for (name, n) in &nets {
             if let Some(iface) = by_name.get_mut(name) {
                 let mac = n.mac_address();
                 if mac.0 != [0u8; 6] {
@@ -502,7 +504,7 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
 }
 
 /// Read AMD GPU info from sysfs under `/sys/class/drm/card*/device/`.
-fn collect_amd_gpus() -> Vec<GpuInfo> {
+const fn collect_amd_gpus() -> Vec<GpuInfo> {
     #[cfg(not(target_os = "linux"))]
     return vec![];
     #[cfg(target_os = "linux")]
@@ -559,7 +561,7 @@ fn collect_amd_gpus() -> Vec<GpuInfo> {
 /// Read Intel GPU info from sysfs under `/sys/class/drm/card*/device/`.
 /// iGPUs and Intel Arc discrete GPUs both use vendor `0x8086`. Utilization
 /// is not available via stable sysfs — we report the name only.
-fn collect_intel_gpus() -> Vec<GpuInfo> {
+const fn collect_intel_gpus() -> Vec<GpuInfo> {
     #[cfg(not(target_os = "linux"))]
     return vec![];
     #[cfg(target_os = "linux")]
@@ -666,7 +668,7 @@ fn orca_dir() -> Option<PathBuf> {
 /// Linux: reads `/sys/class/dmi/id/sys_vendor` + `product_name` (KVM/QEMU
 /// guests under Proxmox/libvirt show `QEMU` + a generic PC product), plus the
 /// container signals [`classify_virtualization`] weighs. macOS: all `None`.
-fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
+const fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
     #[cfg(not(target_os = "linux"))]
     {
         (None, None, None)
@@ -766,34 +768,31 @@ mod tests {
         let link = tmp.join("home");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let real_var = std::fs::canonicalize(tmp.join("var")).unwrap();
-        let root = std::path::Path::new("/");
+        let root = Path::new("/");
         let candidates = [
-            super::MountCandidate {
+            MountCandidate {
                 mount: root,
                 total: 0,
                 read_only: true,
             },
-            super::MountCandidate {
+            MountCandidate {
                 mount: &real_var,
-                total: 500 * super::GIB,
+                total: 500 * GIB,
                 read_only: false,
             },
         ];
-        assert_eq!(super::pick_mount(&link, &candidates), Some(1));
+        assert_eq!(pick_mount(&link, &candidates), Some(1));
     }
 
     #[test]
     fn pick_mount_falls_back_to_only_match_even_if_unusable() {
-        let root = std::path::Path::new("/");
-        let candidates = [super::MountCandidate {
+        let root = Path::new("/");
+        let candidates = [MountCandidate {
             mount: root,
             total: 0,
             read_only: true,
         }];
-        assert_eq!(
-            super::pick_mount(std::path::Path::new("/nope/x"), &candidates),
-            Some(0)
-        );
+        assert_eq!(pick_mount(Path::new("/nope/x"), &candidates), Some(0));
     }
 
     use super::*;

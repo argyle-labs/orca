@@ -82,6 +82,7 @@ pub struct SeamReply {
 }
 
 impl SeamReply {
+    #[must_use]
     pub fn refused(error: &anyhow::Error) -> Self {
         Self {
             ok: false,
@@ -188,6 +189,7 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
+    #[must_use]
     pub fn system() -> Self {
         Self {
             dir: PathBuf::from(PLUGIN_TRUST_DIR),
@@ -434,6 +436,7 @@ pub fn verified_binary(
     Ok(bytes)
 }
 
+#[must_use]
 pub fn is_root() -> bool {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() == 0 }
@@ -997,7 +1000,7 @@ esac
     async fn a_plugin_exiting_without_reading_its_op_reports_its_exit() {
         let home = orca_home_with("deaf", "#!/bin/sh\nexit 3\n");
         let mut r = req("deaf", "ping");
-        r.payload = Some(serde_json::Value::String("x".repeat(1 << 20)));
+        r.payload = Some(Value::String("x".repeat(1 << 20)));
         let out = apply_in(home.path(), &r, Duration::from_secs(10))
             .await
             .unwrap();

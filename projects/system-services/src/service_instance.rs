@@ -54,6 +54,7 @@ pub struct ServiceInstanceRow {
 ///
 /// Two providers may legitimately each call an instance `main`, so the backend
 /// name is part of the key rather than assumed unique.
+#[must_use]
 pub fn key(provider: &str, instance: &str) -> String {
     format!("{}/{}", provider.trim(), instance.trim())
 }
@@ -62,6 +63,7 @@ pub fn key(provider: &str, instance: &str) -> String {
 ///
 /// An instance name may itself contain `/`, so this splits on the FIRST
 /// separator only — the provider never does.
+#[must_use]
 pub fn split_key(key: &str) -> Option<(&str, &str)> {
     let (provider, instance) = key.split_once('/')?;
     (!provider.is_empty() && !instance.is_empty()).then_some((provider, instance))

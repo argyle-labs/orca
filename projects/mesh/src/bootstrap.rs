@@ -616,8 +616,7 @@ fn handle_request_offer(
     );
     if pdb::has_open_outbound_offer(&conn, &body.joiner_pubkey_fp)? {
         anyhow::bail!(
-            "an outbound offer to {} is already pending — try `orca mesh accept` with the existing code",
-            joiner_label
+            "an outbound offer to {joiner_label} is already pending — try `orca mesh accept` with the existing code"
         );
     }
     let mesh_id = pdb::get_mesh_id(&conn)?.unwrap_or_else(|| "default".to_owned());
@@ -1090,7 +1089,7 @@ mod tests {
         let ack = OfferAck {
             code_hint: Some("AB".into()),
         };
-        let resp = value_response(serde_json::Value::from(7u64), &ack);
+        let resp = value_response(Value::from(7u64), &ack);
         assert!(!resp.is_error());
         assert!(resp.error.is_none());
         let s = serde_json::to_string(&resp).unwrap();
@@ -1194,7 +1193,7 @@ mod tests {
     //    signed envelope fails verification (empty signer). None of these
     //    reach the DB — verification bails first. ──────────────────────────────
 
-    fn unverifiable_envelope_params() -> serde_json::Value {
+    fn unverifiable_envelope_params() -> Value {
         // Structurally valid SignedEnvelope but the signer/signature are empty,
         // so verify_envelope fails at base64/key parsing before any DB work.
         let env = SignedEnvelope {
@@ -1231,7 +1230,7 @@ mod tests {
         assert_eq!(err.code, -32603);
         assert_eq!(
             err.message,
-            format!("internal error: {} failed", MESH_JOIN_CONFIRM_METHOD)
+            format!("internal error: {MESH_JOIN_CONFIRM_METHOD} failed")
         );
     }
 
@@ -1247,7 +1246,7 @@ mod tests {
         assert_eq!(err.code, -32603);
         assert_eq!(
             err.message,
-            format!("internal error: {} failed", MESH_REQUEST_OFFER_METHOD)
+            format!("internal error: {MESH_REQUEST_OFFER_METHOD} failed")
         );
     }
 
@@ -1266,10 +1265,7 @@ mod tests {
         assert_eq!(err.code, -32603);
         assert_eq!(
             err.message,
-            format!(
-                "internal error: {} failed",
-                MESH_REFRESH_CERT_BOOTSTRAP_METHOD
-            )
+            format!("internal error: {MESH_REFRESH_CERT_BOOTSTRAP_METHOD} failed")
         );
     }
 
@@ -1462,7 +1458,7 @@ mod tests {
             inviter_peer_id: "host-g".into(),
             mesh_id: "p1".into(),
         };
-        let resp = value_response(serde_json::Value::from("req-1"), &r);
+        let resp = value_response(Value::from("req-1"), &r);
         assert!(!resp.is_error());
         let s = serde_json::to_string(&resp).unwrap();
         assert!(s.contains(r#""id":"req-1""#));

@@ -83,16 +83,18 @@ pub enum CronOp {
 }
 
 impl CronOp {
+    #[must_use]
     pub fn user(&self) -> &str {
         match self {
-            CronOp::Read { user } | CronOp::Write { user, .. } => user,
+            Self::Read { user } | Self::Write { user, .. } => user,
         }
     }
 
-    pub fn name(&self) -> &'static str {
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
         match self {
-            CronOp::Read { .. } => "read",
-            CronOp::Write { .. } => "write",
+            Self::Read { .. } => "read",
+            Self::Write { .. } => "write",
         }
     }
 }
@@ -108,7 +110,7 @@ pub struct CronOpResult {
 }
 
 impl CronOpResult {
-    fn ok(text: String) -> Self {
+    const fn ok(text: String) -> Self {
         Self {
             success: true,
             text,
@@ -544,6 +546,7 @@ fn is_env_line(line: &str) -> bool {
     })
 }
 
+#[must_use]
 pub fn parse_entries(text: &str) -> Vec<CronEntry> {
     text.lines()
         .enumerate()
@@ -568,6 +571,7 @@ pub fn parse_entries(text: &str) -> Vec<CronEntry> {
         .collect()
 }
 
+#[must_use]
 pub fn content_hash(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
@@ -665,7 +669,7 @@ pub fn apply_edit(current: &str, edit: &CronEdit) -> anyhow::Result<String> {
                 return Ok(current.to_owned());
             }
             let body = e.raw.trim_start().trim_start_matches('#').trim_start();
-            lines[e.line_no - 1] = body.to_string();
+            body.clone_into(&mut lines[e.line_no - 1]);
         }
         CronEdit::Disable { selector, marker } => {
             let e = select(&entries, selector)?;
@@ -711,6 +715,7 @@ pub fn apply_edit(current: &str, edit: &CronEdit) -> anyhow::Result<String> {
 }
 
 /// Changed lines only, `-`/`+` prefixed, via LCS over lines.
+#[must_use]
 pub fn line_diff(before: &str, after: &str) -> Vec<String> {
     let a: Vec<&str> = before.lines().collect();
     let b: Vec<&str> = after.lines().collect();

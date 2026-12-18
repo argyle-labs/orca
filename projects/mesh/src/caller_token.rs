@@ -69,6 +69,7 @@ struct LegacyCallerToken {
 /// recursively sorted before serialization so the hash is stable regardless
 /// of feature unification (e.g. `serde_json/preserve_order` pulled in by
 /// `oas3` via `integrations/openapi`).
+#[must_use]
 pub fn args_hash(args: &serde_json::Value) -> String {
     // Canonicalize: recursively sort object keys before serializing. We can't
     // rely on `serde_json::Map`'s natural order because workspace feature

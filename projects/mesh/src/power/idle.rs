@@ -16,7 +16,7 @@ use super::provider::{InhibitMode, PowerProvider};
 use crate::power_state::{PowerState, WakeTarget};
 use system::periodic::{self, PeriodicSpec};
 
-const TICK_INTERVAL: Duration = Duration::from_secs(60);
+const TICK_INTERVAL: Duration = Duration::from_mins(1);
 const ANNOUNCER_RESTART: Duration = Duration::from_secs(5);
 const DELAY_REASON: &str = "orca: tell the mesh";
 const WAKE_PATH_RECHECK: Duration = Duration::from_mins(5);
@@ -77,6 +77,7 @@ fn unix(t: SystemTime) -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+#[must_use]
 pub fn decide(i: &Inputs<'_>) -> Decision {
     let Some(threshold) = i.sleep_after_idle else {
         return Decision::Stay("sleepAfterIdleSecs is not set".into());
@@ -278,7 +279,7 @@ pub fn spawn() {
         None,
     ));
     tokio::spawn(super::announce(PowerState::Awake, WakeTarget::default()));
-    std::mem::drop(periodic::spawn(
+    drop(periodic::spawn(
         PeriodicSpec {
             name: "system.power.idle",
             initial_delay: TICK_INTERVAL,
@@ -295,7 +296,7 @@ pub fn spawn() {
 mod tests {
     use super::*;
 
-    const HOUR: Duration = Duration::from_secs(3600);
+    const HOUR: Duration = Duration::from_hours(1);
 
     fn at(secs: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(secs)
@@ -303,7 +304,7 @@ mod tests {
 
     fn inputs(work: &[String]) -> Inputs<'_> {
         Inputs {
-            sleep_after_idle: Some(Duration::from_secs(1800)),
+            sleep_after_idle: Some(Duration::from_mins(30)),
             work,
             user_idle_since: Some(at(1_000_000)),
             orca_active_unix: 0,
@@ -396,7 +397,7 @@ mod tests {
                 active_unix: 0,
                 awake_since_unix: 0,
             };
-            let after = Some(Duration::from_secs(60));
+            let after = Some(Duration::from_mins(1));
             rt.block_on(sleep_if_idle(
                 &power,
                 after,

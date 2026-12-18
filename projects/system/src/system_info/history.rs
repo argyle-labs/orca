@@ -35,6 +35,7 @@ fn current_max_age_secs() -> i64 {
 
 /// Derive a history point from a fresh snapshot. Returns `None` when the
 /// snapshot lacks both CPU and memory (no signal worth persisting).
+#[must_use]
 pub fn point_from(snap: &SystemInfoReport) -> Option<SystemHistoryPoint> {
     let ts = snap.snapshot_at_unix?;
     if snap.cpu_usage_percent.is_none() && snap.mem_used_mb.is_none() && snap.gpus.is_empty() {
