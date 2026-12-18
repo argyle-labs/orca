@@ -521,7 +521,7 @@ fn persist_cli_session(conn: &db::Conn, sid: &str) -> anyhow::Result<()> {
     }
     if let Some(parent) = session_path.parent() {
         std::fs::create_dir_all(parent)?;
-        files::ops::chmod_dir_owner_only(parent).ok();
+        utils::path::chmod_dir_owner_only(parent).ok();
     }
     std::fs::write(&session_path, sid)?;
     #[cfg(unix)]

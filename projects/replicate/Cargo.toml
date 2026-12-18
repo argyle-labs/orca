@@ -1,0 +1,24 @@
+[package]
+name = "orca-replicate"
+version.workspace = true
+publish = ["gitea"]
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "replication"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+inventory = { workspace = true }
+rusqlite = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+utils = { workspace = true }
+
+[lints]
+workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["inventory"]

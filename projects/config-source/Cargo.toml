@@ -10,10 +10,7 @@ name = "config_source"
 path = "src/lib.rs"
 
 [dependencies]
-# The `#[orca_tool]` macro expands to `plugin_toolkit::` paths (inventory
-# submission + dispatch glue). `db-incore` gives the in-process pooled DB
-# connection the tools read through (mirrors `system`).
-plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
+macro-runtime = { workspace = true }
 # Live in-daemon schema surface + liveness discriminator. `openapi::inject_*`
 # build the running spec from static tool inventory + the live plugin unit
 # catalog (`unit_surface::unit_ops`); no cycle — dispatch never deps this crate.
@@ -38,4 +35,4 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["clap", "plugin-toolkit"]
+ignored = ["clap", "macro-runtime"]

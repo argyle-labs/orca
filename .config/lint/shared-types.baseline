@@ -2,7 +2,7 @@ Action: orca-notifications orca-system
 App: orca-dev orca-system
 ApplyOutcome: orca-contract orca-system
 Auth: orca-openapi orca-plugin-toolkit-build
-BoxFuture: orca-contract orca-model
+BoxFuture: orca-contract orca-model orca-route
 Capability: orca-contract orca-media orca-storage orca-utils
 CatalogEntry: orca-contract orca-system
 Client: orca-graphql orca-plugin-toolkit orca-utils
@@ -34,7 +34,7 @@ Notification: orca-notifications orca-utils
 OpenApiSpecRow: orca-db orca-plugin-toolkit
 Page: orca-contract orca-db
 Param: orca-openapi orca-plugin-toolkit-build
-Pending: orca-macro-runtime orca-media orca-system
+Pending: orca-media orca-replicate orca-system
 Plan: orca-spec orca-system
 PluginCreateArgs: orca-plugins orca-system
 PluginCreateOutput: orca-plugins orca-system
@@ -68,5 +68,5 @@ StatusArgs: orca-config-source orca-storage
 Target: orca-deploy-target orca-dispatch orca-plugin-loader orca-system
 ToolCall: orca-contract orca-plugin-proto
 ToolDef: orca-contract orca-plugin-abi orca-plugin-proto
-Verdict: orca-macro-runtime orca-media
+Verdict: orca-media orca-replicate
 VerifyOutcome: orca-auth orca-contract

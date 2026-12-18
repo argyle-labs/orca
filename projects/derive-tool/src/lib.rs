@@ -376,7 +376,7 @@ impl Parse for ToolAttr {
             description: description.ok_or_else(|| {
                 syn::Error::new(Span::call_site(), "missing `description = \"…\"`")
             })?,
-            crate_path: crate_path.unwrap_or_else(|| syn::parse_quote!(::plugin_toolkit)),
+            crate_path: crate_path.unwrap_or_else(derive_support::default_crate_path),
         })
     }
 }

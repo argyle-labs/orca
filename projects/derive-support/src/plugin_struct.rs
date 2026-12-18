@@ -15,7 +15,7 @@ impl Default for PluginStructAttr {
     fn default() -> Self {
         Self {
             args: false,
-            crate_path: syn::parse_quote!(::plugin_toolkit),
+            crate_path: crate::default_crate_path(),
         }
     }
 }

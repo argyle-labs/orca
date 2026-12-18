@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail};
 use derive_tool::orca_tool;
-use plugin_toolkit::tool_registry::ToolDispatcher;
-use plugin_toolkit::tool_registry::cli::CliRunFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tool_registry::ToolDispatcher;
+use tool_registry::cli::CliRunFuture;
 use utils::secret::Secret;
 
 #[must_use]
@@ -725,28 +725,30 @@ fn child_command(
     command: &[String],
     env: &[(String, Secret<String>)],
     ambient: impl IntoIterator<Item = OsString>,
-) -> anyhow::Result<plugin_toolkit::process::Command> {
+) -> anyhow::Result<std::process::Command> {
     let (program, args) = command
         .split_first()
         .ok_or_else(|| anyhow!("no command given after `--`"))?;
-    let mut child = plugin_toolkit::process::Command::new(program).args(args);
+    let mut child = utils::command::new(program);
+    child.args(args);
     for name in ambient.into_iter().filter(|n| is_stripped_env(n)) {
-        child = child.env_remove(name);
+        child.env_remove(name);
     }
     for (name, value) in env {
-        child = child.env(name, value.expose_secret());
+        child.env(name, value.expose_secret());
     }
     Ok(child)
 }
 
 #[cfg(unix)]
-fn run_child(child: plugin_toolkit::process::Command, program: &str) -> anyhow::Result<()> {
+fn run_child(mut child: std::process::Command, program: &str) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt as _;
     let err = child.exec();
     bail!("run '{program}': {err}")
 }
 
 #[cfg(not(unix))]
-fn run_child(_child: plugin_toolkit::process::Command, _program: &str) -> anyhow::Result<()> {
+fn run_child(_child: std::process::Command, _program: &str) -> anyhow::Result<()> {
     bail!("`secrets run` replaces this process and needs a Unix host")
 }
 
@@ -820,10 +822,8 @@ async fn inject_via_dispatch(
     peer: Option<&str>,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretInjectReport> {
-    let value = plugin_toolkit::tool_registry::cli::exec_gated::<SecretInject>(
-        dispatcher, args, false, peer, ctx,
-    )
-    .await?;
+    let value =
+        tool_registry::cli::exec_gated::<SecretInject>(dispatcher, args, false, peer, ctx).await?;
     serde_json::from_value(value).map_err(|e| anyhow!("decode secrets.inject output: {e}"))
 }
 
@@ -920,8 +920,8 @@ fn run_cli_run(
     })
 }
 
-plugin_toolkit::inventory::submit! {
-    plugin_toolkit::tool_registry::cli::CliOp {
+inventory::submit! {
+    tool_registry::cli::CliOp {
         domain: "secrets",
         verb: "inject",
         summary: <SecretInject as contract::OrcaToolDef>::DESCRIPTION,
@@ -930,8 +930,8 @@ plugin_toolkit::inventory::submit! {
     }
 }
 
-plugin_toolkit::inventory::submit! {
-    plugin_toolkit::tool_registry::cli::CliOp {
+inventory::submit! {
+    tool_registry::cli::CliOp {
         domain: "secrets",
         verb: "run",
         summary: "[SENSITIVE] Run a command with secret references from an env file resolved into its environment. Local only; CLI only.",
@@ -1155,7 +1155,7 @@ mod tests {
             .block_on(inject_cli_run(
                 &m,
                 ctx,
-                &plugin_toolkit::tool_registry::INVENTORY_DISPATCHER,
+                &tool_registry::INVENTORY_DISPATCHER,
             ))
             .unwrap_err()
             .to_string();
@@ -1415,8 +1415,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn child_gets_env_file_values_and_never_orca_or_op_credentials() {
+    #[test]
+    fn child_gets_env_file_values_and_never_orca_or_op_credentials() {
         let command: Vec<String> = [
             "sh",
             "-c",
@@ -1444,9 +1444,8 @@ mod tests {
         let out = child_command(&command, &env, ambient())
             .unwrap()
             .output()
-            .await
             .unwrap();
-        assert_eq!(out.status.code, Some(7));
+        assert_eq!(out.status.code(), Some(7));
         let wrong = vec![(
             "ORCA_TEST_SECRET".to_owned(),
             Secret::new("other".to_owned()),
@@ -1454,9 +1453,8 @@ mod tests {
         let out = child_command(&command, &wrong, ambient())
             .unwrap()
             .output()
-            .await
             .unwrap();
-        assert_eq!(out.status.code, Some(3));
+        assert_eq!(out.status.code(), Some(3));
         assert!(child_command(&[], &env, Vec::new()).is_err());
     }
 

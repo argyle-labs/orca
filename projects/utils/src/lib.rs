@@ -73,6 +73,8 @@ pub mod probe_error;
 /// Generic caller-facing authorization refusals; specifics go to the audit log.
 pub mod refusal;
 
+pub mod command;
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod procs;
 

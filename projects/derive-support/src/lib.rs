@@ -58,6 +58,21 @@ pub fn lit_str(expr: &Expr) -> syn::Result<LitStr> {
     }
 }
 
+#[must_use]
+pub fn default_crate_path() -> syn::Path {
+    let found = ["orca-macro-runtime", "orca-plugin-toolkit"]
+        .into_iter()
+        .find_map(|package| proc_macro_crate::crate_name(package).ok());
+    match found {
+        Some(proc_macro_crate::FoundCrate::Name(name)) => {
+            let ident = syn::Ident::new(&name, Span::call_site());
+            syn::parse_quote!(::#ident)
+        }
+        Some(proc_macro_crate::FoundCrate::Itself) => syn::parse_quote!(crate),
+        None => syn::parse_quote!(::plugin_toolkit),
+    }
+}
+
 pub fn parse_path(expr: &Expr) -> syn::Result<syn::Path> {
     match expr {
         Expr::Path(p) => Ok(p.path.clone()),

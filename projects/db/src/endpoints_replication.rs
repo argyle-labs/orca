@@ -28,11 +28,11 @@ const COLUMNS: &[&str] = &[
 ];
 
 fn export(conn: &Connection) -> Result<Value> {
-    macro_runtime::replicate_table::export_table(conn, "endpoints", COLUMNS, "id")
+    replication::replicate_table::export_table(conn, "endpoints", COLUMNS, "id")
 }
 
 fn merge(conn: &Connection, rows: Value) -> Result<usize> {
-    macro_runtime::replicate_table::merge_table(
+    replication::replicate_table::merge_table(
         conn,
         "endpoints",
         COLUMNS,
@@ -44,7 +44,7 @@ fn merge(conn: &Connection, rows: Value) -> Result<usize> {
 }
 
 inventory::submit! {
-    macro_runtime::ReplicatedRegistration {
+    replication::ReplicatedRegistration {
         name: "endpoints",
         export,
         merge,

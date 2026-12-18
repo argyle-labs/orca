@@ -206,7 +206,7 @@ pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
 }
 
 fn export(conn: &Connection) -> Result<Value> {
-    macro_runtime::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
+    replication::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
 }
 
 /// Columns a peer's copy may carry. `label` is description only, so any member
@@ -223,8 +223,8 @@ const PEER_WRITABLE: &[&str] = &[
     "origin_system_id",
 ];
 
-const ORIGIN_OWNED: macro_runtime::replicate_table::OriginOwned<'static> =
-    macro_runtime::replicate_table::OriginOwned {
+const ORIGIN_OWNED: replication::replicate_table::OriginOwned<'static> =
+    replication::replicate_table::OriginOwned {
         origin: "origin_system_id",
         columns: &["instance_id", "url", "protocol", "tags", "deleted_at"],
     };
@@ -244,7 +244,7 @@ fn check_peer_row(row: &serde_json::Map<String, Value>) -> Result<(), &'static s
 }
 
 fn merge(conn: &Connection, rows: Value) -> Result<usize> {
-    macro_runtime::replicate_table::merge_table_origin_owned(
+    replication::replicate_table::merge_table_origin_owned(
         conn,
         TABLE,
         COLUMNS,
@@ -258,7 +258,7 @@ fn merge(conn: &Connection, rows: Value) -> Result<usize> {
 }
 
 inventory::submit! {
-    macro_runtime::ReplicatedRegistration {
+    replication::ReplicatedRegistration {
         name: TABLE,
         export,
         merge,
@@ -286,7 +286,7 @@ mod tests {
     }
 
     fn merge_from(conn: &Connection, peer: &str, rows: Value) -> usize {
-        macro_runtime::replicate_table::with_merge_peer(peer, || merge(conn, rows).unwrap())
+        replication::replicate_table::with_merge_peer(peer, || merge(conn, rows).unwrap())
     }
 
     #[test]

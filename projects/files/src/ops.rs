@@ -13,20 +13,6 @@ pub fn orca_home() -> Option<PathBuf> {
     contract::config::orca_home()
 }
 
-/// Restrict a directory to mode 0700 (owner-only rwx). No-op on non-unix.
-#[cfg(unix)]
-pub fn chmod_dir_owner_only(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(dir)?.permissions();
-    perms.set_mode(0o700);
-    std::fs::set_permissions(dir, perms)
-}
-
-#[cfg(not(unix))]
-pub fn chmod_dir_owner_only(_dir: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
 /// Read a file's contents. Returns an error message string on failure (not Err)
 /// so the model can see what went wrong.
 pub fn read_file(path: &str) -> Result<String> {

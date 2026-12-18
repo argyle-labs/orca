@@ -85,6 +85,19 @@ fn pick_privileged(installed: bool) -> std::io::Result<std::path::PathBuf> {
     }
 }
 
+#[cfg(unix)]
+pub fn chmod_dir_owner_only(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(dir)?.permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(dir, perms)
+}
+
+#[cfg(not(unix))]
+pub fn chmod_dir_owner_only(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

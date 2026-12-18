@@ -516,7 +516,7 @@ async fn auth_login(args: LoginArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
 
     if let Some(parent) = session_path.parent() {
         std::fs::create_dir_all(parent)?;
-        files::ops::chmod_dir_owner_only(parent).ok();
+        utils::path::chmod_dir_owner_only(parent).ok();
     }
     std::fs::write(&session_path, &sid)?;
     #[cfg(unix)]
@@ -548,24 +548,23 @@ async fn auth_login(args: LoginArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
 ///   came in over loopback, so a successful sign-in flips us to authed
 ///   without a second round trip.
 const _: () = {
-    use __cp::clap::ArgMatches;
-    use __cp::contract::ToolCtx;
-    use __cp::contract::{OrcaTool, OrcaToolDef};
-    use __cp::tool_registry::ToolDispatcher;
-    use __cp::tool_registry::cli::{CliBuildFn, CliOp, CliRunFn, CliRunFuture};
-    use ::plugin_toolkit as __cp;
+    use ::clap::ArgMatches;
+    use ::contract::ToolCtx;
+    use ::contract::{OrcaTool, OrcaToolDef};
     use ::std::sync::Arc;
+    use ::tool_registry::ToolDispatcher;
+    use ::tool_registry::cli::{CliBuildFn, CliOp, CliRunFn, CliRunFuture};
 
-    fn build() -> __cp::clap::Command {
-        let cmd = __cp::clap::Command::new("login").about(<AuthLogin as OrcaToolDef>::DESCRIPTION);
-        <<AuthLogin as OrcaToolDef>::Args as __cp::clap::Args>::augment_args(cmd)
+    fn build() -> ::clap::Command {
+        let cmd = ::clap::Command::new("login").about(<AuthLogin as OrcaToolDef>::DESCRIPTION);
+        <<AuthLogin as OrcaToolDef>::Args as ::clap::Args>::augment_args(cmd)
     }
 
     fn run(m: &ArgMatches, ctx: Arc<ToolCtx>, dispatcher: &'static ToolDispatcher) -> CliRunFuture {
         let m = m.clone();
         Box::pin(async move {
             let peer = ctx.peer().map(str::to_owned);
-            let mut args = __cp::tool_registry::cli::parse_op_args::<AuthLogin>(&m)?;
+            let mut args = ::tool_registry::cli::parse_op_args::<AuthLogin>(&m)?;
 
             if peer.is_none() && args.username.is_none() && args.password.is_none() {
                 use ::std::io::IsTerminal;
@@ -586,23 +585,22 @@ const _: () = {
             }
 
             let out: LoginOutput = if let Some(peer) = peer {
-                __cp::tool_registry::cli::exec_remote::<AuthLogin>(&peer, args, &ctx).await?
+                ::tool_registry::cli::exec_remote::<AuthLogin>(&peer, args, &ctx).await?
             } else if <AuthLogin as OrcaToolDef>::LOCAL_ONLY
-                || !__cp::tool_registry::cli::local_daemon_reachable()
+                || !::tool_registry::cli::local_daemon_reachable()
             {
                 <AuthLogin as OrcaTool>::run(args, &ctx).await?
             } else {
-                __cp::tool_registry::cli::exec_local_daemon::<AuthLogin>(dispatcher, args, &ctx)
-                    .await?
+                ::tool_registry::cli::exec_local_daemon::<AuthLogin>(dispatcher, args, &ctx).await?
             };
-            let s = __cp::serde_json::to_string_pretty(&out)
+            let s = ::serde_json::to_string_pretty(&out)
                 .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
             println!("{s}");
             Ok(())
         })
     }
 
-    __cp::inventory::submit! {
+    ::inventory::submit! {
         CliOp {
             domain: "auth",
             verb: "login",
@@ -639,9 +637,9 @@ fn prompt_login_credentials() -> anyhow::Result<(String, String)> {
 }
 
 async fn browser_login_flow() -> anyhow::Result<()> {
-    use plugin_toolkit::tool_registry::cli::local_daemon_url;
+    use tool_registry::cli::local_daemon_url;
 
-    if !plugin_toolkit::tool_registry::cli::local_daemon_reachable() {
+    if !tool_registry::cli::local_daemon_reachable() {
         anyhow::bail!(
             "local daemon not reachable at {} — start it with `orca daemon start`",
             local_daemon_url()
@@ -664,7 +662,7 @@ async fn browser_login_flow() -> anyhow::Result<()> {
     } else {
         "xdg-open"
     };
-    if let Err(e) = std::process::Command::new(opener).arg(&url).spawn() {
+    if let Err(e) = utils::command::new(opener).arg(&url).spawn() {
         println!("  (couldn't launch `{opener}`: {e}) — open the URL manually.");
     }
 

@@ -349,8 +349,8 @@ pub fn upsert_mesh_row(
 ) -> Result<bool> {
     serde_json::from_str::<serde::de::IgnoredAny>(payload_json)
         .with_context(|| format!("mesh payload for {noun}/{name} is not valid JSON"))?;
-    if let Err(reason) = macro_runtime::replicate_table::check_incoming_lww(updated_at) {
-        macro_runtime::replicate_table::audit_reject(
+    if let Err(reason) = replication::replicate_table::check_incoming_lww(updated_at) {
+        replication::replicate_table::audit_reject(
             "config_rows",
             &(host_owner, noun, name),
             reason,
@@ -373,7 +373,7 @@ pub fn upsert_mesh_row(
         .optional()?;
     let newer = local_updated
         .as_deref()
-        .is_none_or(|l| macro_runtime::replicate_table::lww_str_is_newer(updated_at, l));
+        .is_none_or(|l| replication::replicate_table::lww_str_is_newer(updated_at, l));
     let rep = i64::from(is_replica);
     // Insert carries the incoming uuidv7 (NULL when empty → the AFTER INSERT
     // trigger mints one for a brand-new row). The LWW gate governs the mutable
@@ -469,17 +469,17 @@ fn replicate_merge(conn: &Connection, rows: serde_json::Value) -> Result<usize> 
             continue;
         }
         if !PEER_WRITABLE_NOUNS.contains(&noun.as_str()) {
-            macro_runtime::replicate_table::audit_reject(
+            replication::replicate_table::audit_reject(
                 "config_rows",
                 &(&host_owner, &noun, &name),
                 "noun is local-only",
             );
             continue;
         }
-        if macro_runtime::replicate_table::current_merge_peer().as_deref()
+        if replication::replicate_table::current_merge_peer().as_deref()
             != Some(host_owner.as_str())
         {
-            macro_runtime::replicate_table::audit_reject(
+            replication::replicate_table::audit_reject(
                 "config_rows",
                 &(&host_owner, &noun, &name),
                 "host_owner is not the sending peer",
@@ -512,7 +512,7 @@ fn replicate_merge(conn: &Connection, rows: serde_json::Value) -> Result<usize> 
 }
 
 inventory::submit! {
-    macro_runtime::ReplicatedRegistration {
+    replication::ReplicatedRegistration {
         name: "config_rows",
         export: replicate_export,
         merge: replicate_merge,
@@ -522,7 +522,7 @@ inventory::submit! {
 }
 
 fn peer_may_delete(conn: &Connection, row_id: &str) -> bool {
-    let sender = macro_runtime::replicate_table::current_merge_peer();
+    let sender = replication::replicate_table::current_merge_peer();
     conn.query_row(
         "SELECT noun, host_owner FROM config_rows WHERE id = ?1",
         params![row_id],
@@ -1068,7 +1068,7 @@ mod tests {
             {"host_owner": "host-b", "noun": "ports", "name": "p", "json": "{}", "updated_at": "2026-07-05T10:00:00Z", "updated_by": "peer"},
             {"host_owner": "host-b", "noun": "display", "name": "target", "json": "{}", "updated_at": "2026-07-05T10:00:00Z", "updated_by": "peer"},
         ]);
-        let n = macro_runtime::replicate_table::with_merge_peer("host-b", || {
+        let n = replication::replicate_table::with_merge_peer("host-b", || {
             replicate_merge(&conn, rows).unwrap()
         });
         assert_eq!(n, 1);
@@ -1206,7 +1206,7 @@ mod tests {
             {"host_owner": "host-c", "noun": "display", "name": "other", "json": "{}", "updated_at": "2026-07-05T10:00:00Z", "updated_by": "peer"},
             {"host_owner": "host-b", "noun": "graphics", "name": "prefs", "json": "{\"x\":1}", "updated_at": "2026-07-05T10:00:00Z", "updated_by": "peer"}
         ]);
-        let n = macro_runtime::replicate_table::with_merge_peer("host-b", || {
+        let n = replication::replicate_table::with_merge_peer("host-b", || {
             replicate_merge(&conn, bundle).unwrap()
         });
         assert_eq!(n, 1);

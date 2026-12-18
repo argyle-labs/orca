@@ -19,12 +19,13 @@ path = "src/lib.rs"
 # depends on (workspace dep `inventory = "0.3"`). Lib name is `orca_inventory`.
 
 [dependencies]
-plugin-toolkit = { workspace = true, features = ["tools"] }
+macro-runtime = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 
 system = { workspace = true }
+utils = { workspace = true }
 
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -41,4 +42,4 @@ dispatch = { workspace = true }
 workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["clap"]
+ignored = ["clap", "macro-runtime"]

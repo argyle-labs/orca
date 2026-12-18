@@ -10,7 +10,7 @@ name = "files"
 path = "src/lib.rs"
 
 [dependencies]
-plugin-toolkit = { workspace = true, features = ["tools"] }
+macro-runtime = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
@@ -58,4 +58,4 @@ workspace = true
 db = { workspace = true, default-features = true, features = ["test-util"] }
 
 [package.metadata.cargo-machete]
-ignored = ["plugin-toolkit"]
+ignored = ["macro-runtime"]

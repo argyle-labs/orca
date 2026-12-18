@@ -90,7 +90,7 @@ fn is_ident(ident: &str) -> bool {
 fn op_target(
     entity: &str,
     key_col: &str,
-) -> Result<Option<&'static macro_runtime::ReplicatedRegistration>, &'static str> {
+) -> Result<Option<&'static replication::ReplicatedRegistration>, &'static str> {
     if entity == crate::mesh::peerdb::PEER_TOMBSTONE_ENTITY {
         return if key_col == crate::mesh::peerdb::PEER_TOMBSTONE_KEY_COL {
             Ok(None)
@@ -142,7 +142,7 @@ fn peer_op_allowed(
         if key_val == crate::config_store::local_system_id(conn) {
             return Err("tombstone targets the local host");
         }
-        if macro_runtime::replicate_table::current_merge_peer().as_deref() != Some(key_val) {
+        if replication::replicate_table::current_merge_peer().as_deref() != Some(key_val) {
             return Err("peer tombstone not sent by the retiring peer");
         }
         return Ok(());
@@ -384,11 +384,11 @@ fn replicate_merge(conn: &Connection, rows: Value) -> Result<usize> {
         if op == "refused" {
             continue;
         }
-        if let Err(reason) = macro_runtime::replicate_table::check_incoming_millis(stamp_ms)
+        if let Err(reason) = replication::replicate_table::check_incoming_millis(stamp_ms)
             .map(drop)
             .and_then(|()| peer_op_allowed(conn, &entity, &key_col, &key_val, &op))
         {
-            macro_runtime::replicate_table::audit_reject(ENTITY, &(&entity, &key_col), reason);
+            replication::replicate_table::audit_reject(ENTITY, &(&entity, &key_col), reason);
             if reason != ROW_DELETE_REFUSED || op != "delete" {
                 continue;
             }
@@ -417,7 +417,7 @@ fn replicate_merge(conn: &Connection, rows: Value) -> Result<usize> {
 }
 
 inventory::submit! {
-    macro_runtime::ReplicatedRegistration {
+    replication::ReplicatedRegistration {
         name: ENTITY,
         export: replicate_export,
         merge: replicate_merge,
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(canonical_entity("mesh_peers"), "mesh_peers");
         assert_eq!(canonical_entity("pod_unknown"), "pod_unknown");
         let conn = test_conn();
-        let n = macro_runtime::replicate_table::with_merge_peer("p9", || {
+        let n = replication::replicate_table::with_merge_peer("p9", || {
             replicate_merge(
                 &conn,
                 serde_json::json!([{
@@ -563,7 +563,7 @@ mod tests {
             [],
         )
         .unwrap();
-        macro_runtime::replicate_table::with_merge_peer("p7", || {
+        replication::replicate_table::with_merge_peer("p7", || {
             replicate_merge(
                 &conn,
                 serde_json::json!([{
@@ -708,12 +708,12 @@ mod tests {
             ),
         ];
         for (entity, col, reason) in cases {
-            let n = macro_runtime::replicate_table::with_merge_peer("peer-ops", || {
+            let n = replication::replicate_table::with_merge_peer("peer-ops", || {
                 replicate_merge(&dst, peer_op(entity, col, "x", now)).unwrap()
             });
             assert_eq!(n, 0, "{entity}.{col}");
             assert!(
-                macro_runtime::replicate_table::rejection_counts().contains_key(&(
+                replication::replicate_table::rejection_counts().contains_key(&(
                     "peer-ops".into(),
                     ENTITY.into(),
                     reason.into()
@@ -747,7 +747,7 @@ mod tests {
             "no sender: fail closed"
         );
         let from = |sender: &str| {
-            macro_runtime::replicate_table::with_merge_peer(sender, || {
+            replication::replicate_table::with_merge_peer(sender, || {
                 replicate_merge(&dst, peer_op("config_rows", "id", &id, now)).unwrap()
             })
         };
@@ -778,7 +778,7 @@ mod tests {
         let dst = test_conn();
         crate::settings::set(&dst, crate::config_store::LOCAL_SYSTEM_ID_SETTING, "me").unwrap();
         let merge = |sender: &str, rows: Value| {
-            macro_runtime::replicate_table::with_merge_peer(sender, || {
+            replication::replicate_table::with_merge_peer(sender, || {
                 replicate_merge(&dst, rows).unwrap()
             })
         };

@@ -650,44 +650,43 @@ fn resolve_value_from_stdin<A: StdinValue, R: std::io::Read>(
 macro_rules! stdin_value_cli {
     ($tool:ident, $verb:literal) => {
 const _: () = {
-    use __cp::contract::{
+    use ::contract::{
         OrcaToolDef,
         plan::{DRY_RUN_FIELD, EXECUTE_FIELD},
     };
-    use __cp::clap::ArgMatches;
-    use __cp::contract::ToolCtx;
-    use __cp::tool_registry::ToolDispatcher;
-    use __cp::tool_registry::cli::{CliBuildFn, CliOp, CliRunFn, CliRunFuture};
+    use ::clap::ArgMatches;
+    use ::contract::ToolCtx;
+    use ::tool_registry::ToolDispatcher;
+    use ::tool_registry::cli::{CliBuildFn, CliOp, CliRunFn, CliRunFuture};
     use ::std::sync::Arc;
-    use ::plugin_toolkit as __cp;
 
-    fn build() -> __cp::clap::Command {
-        let cmd = __cp::clap::Command::new($verb)
+    fn build() -> ::clap::Command {
+        let cmd = ::clap::Command::new($verb)
             .about(<$tool as OrcaToolDef>::DESCRIPTION)
             .arg(
-                __cp::clap::Arg::new(DRY_RUN_FIELD)
-                    .long(__cp::tool_registry::cli::DRY_RUN_FLAG)
-                    .action(__cp::clap::ArgAction::SetTrue)
+                ::clap::Arg::new(DRY_RUN_FIELD)
+                    .long(::tool_registry::cli::DRY_RUN_FLAG)
+                    .action(::clap::ArgAction::SetTrue)
                     .help("Report what WOULD change and change nothing. Omitted, the change is applied."),
             )
             .arg(
-                __cp::clap::Arg::new(EXECUTE_FIELD)
+                ::clap::Arg::new(EXECUTE_FIELD)
                     .long(EXECUTE_FIELD)
-                    .action(__cp::clap::ArgAction::SetTrue)
+                    .action(::clap::ArgAction::SetTrue)
                     .hide(true),
             );
-        <<$tool as OrcaToolDef>::Args as __cp::clap::Args>::augment_args(cmd)
+        <<$tool as OrcaToolDef>::Args as ::clap::Args>::augment_args(cmd)
     }
 
     fn run(m: &ArgMatches, ctx: Arc<ToolCtx>, dispatcher: &'static ToolDispatcher) -> CliRunFuture {
         let m = m.clone();
         Box::pin(async move {
             let peer = ctx.peer().map(str::to_owned);
-            let mut args = __cp::tool_registry::cli::parse_op_args::<$tool>(&m)?;
+            let mut args = ::tool_registry::cli::parse_op_args::<$tool>(&m)?;
             resolve_value_from_stdin(&mut args, &mut ::std::io::stdin().lock())?;
 
             let dry_run = m.get_flag(DRY_RUN_FIELD);
-            let value = __cp::tool_registry::cli::exec_gated::<$tool>(
+            let value = ::tool_registry::cli::exec_gated::<$tool>(
                 dispatcher,
                 args,
                 dry_run,
@@ -699,26 +698,26 @@ const _: () = {
                 // The plan IS the answer here — print it as-is.
                 println!(
                     "{}",
-                    __cp::serde_json::to_string_pretty(&value)
+                    ::serde_json::to_string_pretty(&value)
                         .unwrap_or_else(|_| value.to_string())
                 );
                 return Ok(());
             }
-            let out: <$tool as OrcaToolDef>::Output = __cp::serde_json::from_value(value)
+            let out: <$tool as OrcaToolDef>::Output = ::serde_json::from_value(value)
                 .map_err(|e| {
-                    __cp::anyhow::anyhow!(
+                    ::anyhow::anyhow!(
                         "decode {} output: {e}",
                         <$tool as OrcaToolDef>::NAME
                     )
                 })?;
-            let s = __cp::serde_json::to_string_pretty(&out)
+            let s = ::serde_json::to_string_pretty(&out)
                 .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
             println!("{s}");
             Ok(())
         })
     }
 
-    __cp::inventory::submit! {
+    ::inventory::submit! {
         CliOp {
             domain: "secrets",
             verb: $verb,
