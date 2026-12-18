@@ -128,7 +128,6 @@ pub fn merge_bundle(conn: &Connection, bundle: BTreeMap<String, Value>) -> Resul
     };
 
     if total > 0 || deleted > 0 {
-        crate::credential_epoch::advance();
         invalidate_all_roots();
         for hook in inventory::iter::<MergeHook> {
             if let Err(e) = (hook.run)(conn) {

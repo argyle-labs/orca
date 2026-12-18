@@ -12,7 +12,6 @@ pub mod action_items;
 pub mod approvals;
 pub mod cache;
 pub mod config_store;
-pub mod credential_epoch;
 // `docker` runtime registry now lives in the docker plugin via
 // `plugin_toolkit::endpoint_resource!` (docker.{list,detail,create,update,
 // delete}) — the daemon owns the table through the SchemaFragment inventory.

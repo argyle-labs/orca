@@ -183,7 +183,7 @@ pub struct AuthIdentity {
     pub can_mutate: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum AuthKind {
     /// Bearer token from `api_tokens`. Carries the token row id and (for
     /// tokens minted post-user-binding) the issuing user_id; the middleware
@@ -202,6 +202,28 @@ pub enum AuthKind {
     },
     /// Loopback with zero tokens in DB — only `auth.token_create` is reachable.
     Bootstrap,
+}
+
+impl std::fmt::Debug for AuthKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Token { id, name, user_id } => f
+                .debug_struct("Token")
+                .field("id", id)
+                .field("name", name)
+                .field("user_id", user_id)
+                .finish(),
+            Self::Session {
+                user_id, username, ..
+            } => f
+                .debug_struct("Session")
+                .field("session_id", &"<redacted>")
+                .field("user_id", user_id)
+                .field("username", username)
+                .finish(),
+            Self::Bootstrap => f.write_str("Bootstrap"),
+        }
+    }
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -341,7 +363,7 @@ impl ResolvedCredential {
 
 #[derive(Clone)]
 struct CachedCredential {
-    epoch: u64,
+    generation: i64,
     resolved: ResolvedCredential,
 }
 
@@ -367,15 +389,6 @@ static RECENTLY_TOUCHED: std::sync::LazyLock<moka::sync::Cache<String, ()>> =
 #[cfg(test)]
 static CREDENTIAL_LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn cached_credential(key: &str, now: utils::time::Timestamp) -> Option<ResolvedCredential> {
-    let hit = CREDENTIALS.get(key)?;
-    if hit.epoch != db::credential_epoch::current() || hit.resolved.expired(now) {
-        CREDENTIALS.invalidate(key);
-        return None;
-    }
-    Some(hit.resolved)
-}
-
 async fn resolve_credential<F>(
     key: String,
     now: utils::time::Timestamp,
@@ -384,24 +397,35 @@ async fn resolve_credential<F>(
 where
     F: FnOnce(&db::Conn, utils::time::Timestamp) -> Option<ResolvedCredential> + Send + 'static,
 {
-    if let Some(hit) = cached_credential(&key, now) {
-        return Some(hit);
-    }
-    let epoch = db::credential_epoch::current();
-    #[cfg(test)]
-    CREDENTIAL_LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let resolved = db::pool::Db::process()
-        .read_async(move |conn| Ok(lookup(conn, now)))
+    let cached = CREDENTIALS
+        .get(&key)
+        .filter(|hit| !hit.resolved.expired(now));
+    let (generation, resolved, fresh) = db::pool::Db::process()
+        .read_async(move |conn| {
+            let generation = auth::credential_generation::current(conn)?;
+            if let Some(hit) = cached
+                && hit.generation == generation
+            {
+                return Ok((generation, Some(hit.resolved), false));
+            }
+            #[cfg(test)]
+            CREDENTIAL_LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok((generation, lookup(conn, now), true))
+        })
         .await
-        .ok()??;
-    CREDENTIALS.insert(
-        key,
-        CachedCredential {
-            epoch,
-            resolved: resolved.clone(),
-        },
-    );
-    Some(resolved)
+        .ok()?;
+    match &resolved {
+        Some(r) if fresh => CREDENTIALS.insert(
+            key,
+            CachedCredential {
+                generation,
+                resolved: r.clone(),
+            },
+        ),
+        Some(_) => {}
+        None => CREDENTIALS.invalidate(&key),
+    }
+    resolved
 }
 
 fn touch_due(key: String) -> bool {
@@ -425,7 +449,8 @@ where
 async fn try_session_auth(session_id: &str) -> Option<AuthIdentity> {
     let now = utils::time::now();
     let sid = session_id.to_owned();
-    let resolved = resolve_credential(session_id.to_owned(), now, move |conn, now| {
+    let key = format!("session:{}", sha256_hex(session_id.as_bytes()));
+    let resolved = resolve_credential(key.clone(), now, move |conn, now| {
         resolve_session_with(conn, &sid, now)
     })
     .await?;
@@ -433,7 +458,7 @@ async fn try_session_auth(session_id: &str) -> Option<AuthIdentity> {
         let id = session_id.clone();
         let last_used = now.to_rfc3339();
         let new_expires = now.plus(SESSION_TTL).to_rfc3339();
-        touch_in_background(format!("session:{id}"), move |conn| {
+        touch_in_background(key, move |conn| {
             auth::sessions::touch(conn, &id, &last_used, &new_expires)
         });
     }
@@ -486,14 +511,15 @@ const UNBOUND_TOKEN_ROLE: &str = "none";
 async fn try_token_auth(token: &str) -> Option<ResolvedCredential> {
     let now = utils::time::now();
     let hash = sha256_hex(token.as_bytes());
-    let resolved = resolve_credential(hash.clone(), now, move |conn, now| {
+    let key = format!("token:{hash}");
+    let resolved = resolve_credential(key.clone(), now, move |conn, now| {
         resolve_token_hash_with(conn, &hash, now)
     })
     .await?;
     if let AuthKind::Token { id, .. } = &resolved.ident.kind {
         let id = id.clone();
         let last_used = now.to_rfc3339();
-        touch_in_background(format!("token:{id}"), move |conn| {
+        touch_in_background(key, move |conn| {
             auth::api_tokens::touch(conn, &id, &last_used)
         });
     }
@@ -549,18 +575,17 @@ fn resolve_token_hash_with(
 }
 
 pub(crate) fn caller_from_token(token: &str) -> Option<contract::CallerIdentity> {
-    let token = token.to_owned();
-    db::pool::Db::process()
-        .read(move |conn| Ok(caller_from_token_with(conn, &token, utils::time::now())))
-        .ok()?
-}
-
-fn caller_from_token_with(
-    conn: &db::Conn,
-    token: &str,
-    now: utils::time::Timestamp,
-) -> Option<contract::CallerIdentity> {
-    resolve_token_with(conn, token, now)?.caller
+    let now = utils::time::now();
+    let db = db::pool::Db::process();
+    let resolved = db
+        .read(|conn| Ok(resolve_token_with(conn, token, now)))
+        .ok()??;
+    if let AuthKind::Token { id, .. } = &resolved.ident.kind
+        && let Err(e) = db.write(|conn| auth::api_tokens::touch(conn, id, &now.to_rfc3339()))
+    {
+        tracing::debug!("credential last-used touch failed: {e:#}");
+    }
+    resolved.caller
 }
 
 /// Per-instance setting (default ON) that toggles whether local (loopback)
@@ -708,7 +733,10 @@ pub async fn require_auth(req: Request, next: Next) -> Response {
         // Fast path: process-local loopback token minted at boot. Constant
         // string compare (no DB hit) for the high-volume in-process callers.
         if let Some(lb) = auth::loopback_token::get()
-            && lb == token
+            && bool::from(subtle::ConstantTimeEq::ct_eq(
+                lb.as_bytes(),
+                token.as_bytes(),
+            ))
         {
             let mut req = req;
             req.extensions_mut().insert(AuthIdentity {
@@ -1459,6 +1487,14 @@ mod tests {
         now: utils::time::Timestamp,
     ) -> Option<AuthIdentity> {
         resolve_session_with(conn, sid, now).map(|r| r.ident)
+    }
+
+    fn caller_from_token_with(
+        conn: &db::Conn,
+        token: &str,
+        now: utils::time::Timestamp,
+    ) -> Option<contract::CallerIdentity> {
+        resolve_token_with(conn, token, now)?.caller
     }
 
     fn token_ident(
@@ -2501,5 +2537,102 @@ mod tests {
         assert!(touch_due("token:throttle-a".into()));
         assert!(!touch_due("token:throttle-a".into()));
         assert!(touch_due("token:throttle-b".into()));
+    }
+
+    fn writer_in_another_process(db_guard: &DbPathGuard) -> db::Conn {
+        db::open_unencrypted(db_guard).unwrap()
+    }
+
+    #[tokio::test]
+    async fn token_deleted_by_another_writer_is_rejected_on_the_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
+        let uid = insert_user(&conn, "admin");
+        let token = "token_deleted_by_cli";
+        insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
+        let bearer = || format!("Bearer {token}");
+        assert_eq!(status_with("authorization", bearer()).await, StatusCode::OK);
+
+        writer_in_another_process(&db_guard)
+            .execute("DELETE FROM api_tokens", [])
+            .unwrap();
+        assert_eq!(
+            status_with("authorization", bearer()).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn role_demotion_by_another_writer_rejects_the_admin_token_on_the_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
+        let uid = insert_user(&conn, "admin");
+        let token = "token_of_user_demoted_by_cli";
+        insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
+        assert_eq!(try_token_auth(token).await.unwrap().ident.role, "admin");
+
+        writer_in_another_process(&db_guard)
+            .execute("UPDATE users SET role = 'read-only' WHERE id = ?1", [&uid])
+            .unwrap();
+        assert!(try_token_auth(token).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn password_reset_by_another_writer_rejects_the_session_on_the_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
+        let uid = insert_user(&conn, "admin");
+        let expires = utils::time::now()
+            .plus(std::time::Duration::from_hours(1))
+            .to_rfc3339();
+        let sid = insert_session(&conn, &uid, &expires);
+        let cookie = || format!("{SESSION_COOKIE}={sid}");
+        assert_eq!(status_with("cookie", cookie()).await, StatusCode::OK);
+
+        let cli = writer_in_another_process(&db_guard);
+        let now = utils::time::now_rfc3339();
+        assert!(identities::users::set_password_hash(&cli, &uid, "new_hash", &now).unwrap());
+        auth::sessions::revoke_all_for_user(&cli, &uid, &now).unwrap();
+        assert_eq!(
+            status_with("cookie", cookie()).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn credential_generation_moves_only_on_credential_changes() {
+        let (_d, c) = test_db();
+        let uid = insert_user(&c, "admin");
+        let expires = utils::time::now()
+            .plus(std::time::Duration::from_hours(1))
+            .to_rfc3339();
+        let sid = insert_session(&c, &uid, &expires);
+        let token_id = insert_token(&c, "admin", "unused_hash", None);
+        let generation = || auth::credential_generation::current(&c).unwrap();
+        let start = generation();
+
+        let now = utils::time::now_rfc3339();
+        auth::sessions::touch(&c, &sid, &now, &expires).unwrap();
+        auth::api_tokens::touch(&c, &token_id, &now).unwrap();
+        identities::users::set_email(&c, &uid, None, &now).unwrap();
+        assert_eq!(generation(), start);
+
+        assert!(auth::sessions::revoke(&c, &sid, &now).unwrap());
+        assert!(generation() > start);
+    }
+
+    #[test]
+    fn session_debug_redacts_the_session_id() {
+        let kind = AuthKind::Session {
+            session_id: "secret-session-id".into(),
+            user_id: "u1".into(),
+            username: "tester".into(),
+        };
+        let rendered = format!("{kind:?}");
+        assert!(!rendered.contains("secret-session-id"));
+        assert!(rendered.contains("tester"));
     }
 }

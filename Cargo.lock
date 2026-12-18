@@ -4688,6 +4688,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "tikv-jemallocator",
  "tokio",

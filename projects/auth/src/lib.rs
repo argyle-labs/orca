@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod api_tokens;
 pub mod auth;
 pub mod client_addr;
+pub mod credential_generation;
 pub mod invites;
 pub mod oauth;
 pub mod oauth_store;
