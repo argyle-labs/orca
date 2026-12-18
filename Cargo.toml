@@ -161,7 +161,7 @@ graphql-parser = "0.4"
 hex = "0.4"
 http = "1"
 http-body-util = "0.1"
-if-addrs = "0.14"
+if-addrs = "0.15"
 include_dir = "0.7"
 indexmap = "2"
 libc = "0.2"
@@ -191,7 +191,7 @@ progenitor = "0.14"
 progenitor-client = "0.14"
 quote = "1"
 rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
-regress = "0.10"
+regress = "0.11"
 rpassword = "7"
 syn = { version = "3", features = ["full"] }
 syn2 = { package = "syn", version = "2", features = ["full"] }
