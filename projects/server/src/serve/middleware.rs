@@ -580,10 +580,16 @@ pub(crate) fn caller_from_token(token: &str) -> Option<contract::CallerIdentity>
     let resolved = db
         .read(|conn| Ok(resolve_token_with(conn, token, now)))
         .ok()??;
-    if let AuthKind::Token { id, .. } = &resolved.ident.kind
-        && let Err(e) = db.write(|conn| auth::api_tokens::touch(conn, id, &now.to_rfc3339()))
-    {
-        tracing::debug!("credential last-used touch failed: {e:#}");
+    if let AuthKind::Token { id, .. } = &resolved.ident.kind {
+        let id = id.clone();
+        let last_used = now.to_rfc3339();
+        let touch = move |conn: &db::Conn| auth::api_tokens::touch(conn, &id, &last_used);
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let key = format!("token:{}", sha256_hex(token.as_bytes()));
+            touch_in_background(key, touch);
+        } else if let Err(e) = db.write(touch) {
+            tracing::debug!("credential last-used touch failed: {e:#}");
+        }
     }
     resolved.caller
 }

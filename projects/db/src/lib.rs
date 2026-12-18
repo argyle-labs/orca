@@ -2614,6 +2614,36 @@ mod registry_tests {
     }
 
     #[test]
+    fn credential_generation_triggers_survive_every_migration() {
+        let conn = test_conn();
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'trigger' AND name LIKE 'credential_generation_%'
+                 ORDER BY name",
+            )
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            names,
+            [
+                "credential_generation_session_delete",
+                "credential_generation_session_revoke",
+                "credential_generation_session_shorten",
+                "credential_generation_token_delete",
+                "credential_generation_token_update",
+                "credential_generation_user_delete",
+                "credential_generation_user_update",
+            ]
+        );
+    }
+
+    #[test]
     fn accounts_migration_adds_then_drops_the_tables() {
         let has_tables = |c: &Connection| {
             ["accounts", "account_holders", "account_rotations"]
