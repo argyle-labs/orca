@@ -4023,6 +4023,7 @@ dependencies = [
  "getrandom 0.4.4",
  "include_dir",
  "inventory",
+ "libsqlite3-sys",
  "moka",
  "orca-contract",
  "orca-derive",
