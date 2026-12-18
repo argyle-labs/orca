@@ -122,7 +122,7 @@ jobs:
           mapfile -t scope < <(jq -r '.[] | "--crate", .' crate-selection.json)
           [ "${#scope[@]}" -gt 0 ] || { echo "no crates selected; nothing to ratchet"; exit 0; }
           ratchet() {
-            cargo run --locked -p orca-lint-ratchet -- "$1" --root . --from-json clippy.json \
+            cargo run --locked -q -p orca-lint-ratchet -- "$1" --root . --from-json clippy.json \
               --baseline .config/lint-baseline.json "${scope[@]}"
           }
           ratchet check && exit 0
