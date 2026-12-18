@@ -12,6 +12,7 @@ use containers as _;
 use notifications as _;
 use plugins as _;
 use system as _;
+use system_lifecycle as _;
 
 struct Dockerman;
 

@@ -125,9 +125,7 @@ pub struct RetentionSetOutput {
 /// Set one or more retention knobs for a peer (or the global default) and
 /// return the resolved policy after the write. Backs
 /// `system.update{action=set_retention}`.
-pub(crate) async fn apply_retention_set(
-    args: &RetentionSetArgs,
-) -> anyhow::Result<RetentionSetOutput> {
+pub async fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionSetOutput> {
     let local_host = crate::host_identity::machine_id().to_owned();
 
     // Instance-global knobs are only meaningful for the whole instance, not a
@@ -202,7 +200,7 @@ pub struct RetentionListOutput {
 /// Resolved retention policy for this host, as surfaced by
 /// `system.detail{view=retention}`. UI uses this to render the retention
 /// controls.
-pub(crate) fn retention_list_view() -> anyhow::Result<RetentionListOutput> {
+pub fn retention_list_view() -> anyhow::Result<RetentionListOutput> {
     let rows = db::pool::with_pooled_or_open(|conn| {
         // Single global row (carries the instance-global knobs).
         Ok(vec![build_view(conn, None)])

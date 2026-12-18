@@ -29,6 +29,7 @@ use plugin_toolkit as _;
 use plugins as _;
 use spec as _;
 use system as _;
+use system_lifecycle as _;
 
 /// Top-level UUID-typed id properties of every registered tool.
 fn uuid_id_props() -> Vec<(String, String)> {

@@ -1444,7 +1444,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn collect_runtime_status_defaults_when_no_state_file() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {
@@ -1461,7 +1461,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn collect_runtime_status_reports_running_for_live_pid() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {
@@ -1480,7 +1480,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn stop_park_reclaim_error_without_state_file() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {
@@ -1500,7 +1500,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn park_rejects_non_daemon_mode() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {
@@ -1519,7 +1519,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn reclaim_is_noop_when_already_daemon_mode() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {
@@ -1535,7 +1535,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn collect_runtime_status_reports_not_running_for_dead_pid() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {

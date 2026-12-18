@@ -14,21 +14,21 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::system_info_types::TopologyFacts;
+use system::system_info_types::TopologyFacts;
 
-use crate::capability_tools::CapabilityListOutput;
 use crate::daemon::{self, DaemonRuntimeStatus};
 use crate::diagnostic::{self, DoctorEntry};
-use crate::host::{HostChannel, os_hostname};
 use crate::install_status::{
     BinaryStatus, ClaudeMdStatus, McpStatus, PkiStatus, VaultStatus, install_status_report,
 };
-use crate::retention_tools::{RetentionListOutput, retention_list_view};
-use crate::system_id::SystemId;
-use crate::system_info::current_or_collect;
-use crate::update_state::{self, read_channel_marker};
 use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
 use derive_tool::orca_tool;
+use system::capability_tools::CapabilityListOutput;
+use system::host::{HostChannel, os_hostname};
+use system::retention_tools::{RetentionListOutput, retention_list_view};
+use system::system_id::SystemId;
+use system::system_info::current_or_collect;
+use system::update_state::{self, read_channel_marker};
 
 // Install-status path shapes (`BinaryStatus`/`ClaudeMdStatus`/...) are
 // defined in `install_status.rs` and reused directly here — there used to
@@ -223,17 +223,17 @@ pub enum SystemDetailOutput {
 
 static REMOTE_DETAIL: std::sync::LazyLock<contract::swr::Swr<SystemDetailOutput>> =
     std::sync::LazyLock::new(|| {
-        contract::swr::Swr::per_system(crate::mesh::peer_info::HOST_STATUS_TTL)
+        contract::swr::Swr::per_system(system::mesh::peer_info::HOST_STATUS_TTL)
     });
 
 static REMOTE_HEALTH: std::sync::LazyLock<contract::swr::Swr<SystemHealthResult>> =
     std::sync::LazyLock::new(|| {
-        contract::swr::Swr::per_system(crate::mesh::peer_info::HOST_STATUS_TTL)
+        contract::swr::Swr::per_system(system::mesh::peer_info::HOST_STATUS_TTL)
     });
 
 static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>> =
     std::sync::LazyLock::new(|| {
-        contract::swr::Swr::new(crate::mesh::peer_info::HOST_STATUS_TTL).kept_while_idle()
+        contract::swr::Swr::new(system::mesh::peer_info::HOST_STATUS_TTL).kept_while_idle()
     });
 
 #[orca_tool(
@@ -275,7 +275,7 @@ async fn system_detail(
         ))),
         SystemDetailView::Capabilities => {
             Ok(SystemDetailOutput::Capabilities(CapabilityListOutput {
-                capabilities: crate::capability::list()?
+                capabilities: system::capability::list()?
                     .into_iter()
                     .map(Into::into)
                     .collect(),
@@ -371,7 +371,7 @@ async fn system_health(
             // A roster read that fails must not erase the one system we can
             // always answer for — this one. Report it, and say why the rest are
             // missing, rather than failing the whole call.
-            let (targets, roster_error) = match crate::mesh::fleet_targets::fleet_targets() {
+            let (targets, roster_error) = match system::mesh::fleet_targets::fleet_targets() {
                 Ok(t) => (t, None),
                 Err(e) => (Vec::new(), Some(format!("enumerate mesh systems: {e:#}"))),
             };
@@ -422,7 +422,7 @@ fn is_self(id: &str, local: &HealthReport) -> bool {
 }
 
 fn names_this_system(id: &str, ctx: &contract::ToolCtx) -> anyhow::Result<bool> {
-    crate::host_identity::try_machine_id().map_or_else(
+    system::host_identity::try_machine_id().map_or_else(
         || addresses_this_system(id, ctx),
         |own| Ok(id.eq_ignore_ascii_case(own)),
     )
@@ -453,7 +453,7 @@ fn current_peer_addresses(peer_id: &str) -> Vec<String> {
         .find(|p| p.peer_id == peer_id)
         .map(|p| p.peer_addr.clone())
         .unwrap_or_default();
-    crate::mesh::dialer::dial_targets_for_peer(&conn, peer_id, &legacy).unwrap_or_default()
+    system::mesh::dialer::dial_targets_for_peer(&conn, peer_id, &legacy).unwrap_or_default()
 }
 
 /// A cached-skip row for `id`, if the route-health cache already knows this
@@ -462,7 +462,7 @@ fn current_peer_addresses(peer_id: &str) -> Vec<String> {
 fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
     let peer_id = id.to_string();
     let addresses = current_peer_addresses(&peer_id);
-    let down = crate::mesh::route_health::known_down(&peer_id, &addresses)?;
+    let down = system::mesh::route_health::known_down(&peer_id, &addresses)?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -557,7 +557,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
 /// full fat-facts snapshot. Any error / no match yields `None` so it can never
 /// fail the health call.
 fn probe_orca_disk(dir: &std::path::Path) -> Option<DiskHealth> {
-    let d = crate::system_info::probe_disk(dir)?;
+    let d = system::system_info::probe_disk(dir)?;
     let used_pct = if d.total == 0 {
         0
     } else {
@@ -592,7 +592,7 @@ async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
 }
 
 inventory::submit! {
-    crate::host::LocalSummaryWarmer(|ctx| Box::pin(warm_local_summary(ctx)))
+    system::host::LocalSummaryWarmer(|ctx| Box::pin(warm_local_summary(ctx)))
 }
 
 async fn cached_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
@@ -628,7 +628,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
         .unwrap_or_else(|| "disabled".to_owned());
     // Dev is a STATE (env `ORCA_DEV` / `-dev+` build / `DaemonMode::Dev`),
     // surfaced here as `mode: "dev"` — never as a channel.
-    let mode = if crate::update::is_dev() {
+    let mode = if system::update::is_dev() {
         Some("dev".to_owned())
     } else {
         utils::state::read().ok().flatten().map(|s| match s.mode {
@@ -679,7 +679,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
         pki: report.pki,
         mcp: report.mcp,
         version: utils::build_info::version().into(),
-        target: env!("ORCA_BUILD_TARGET").into(),
+        target: system::update::build_target().into(),
         frontend,
         mode,
         channel,
@@ -926,7 +926,7 @@ mod tests {
     #[test]
     fn cached_row_for_reports_a_cached_skip_without_a_live_dial() {
         let id: SystemId = "00000000-0000-0000-0000-00000000dead".parse().unwrap();
-        crate::mesh::route_health::record_failure(&id.to_string(), "10.0.0.1");
+        system::mesh::route_health::record_failure(&id.to_string(), "10.0.0.1");
         let row = cached_row_for(&id, "dead-host").expect("expected a cached-skip row");
         assert_eq!(row.host, "dead-host");
         assert!(row.health.is_none());
@@ -938,9 +938,9 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn the_local_health_row_carries_the_machine_id() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(tmp.path());
+        let _home = system::test_env::pin_home(tmp.path());
         let ctx = empty_ctx();
         let id = "0b8c7f2e-1111-4222-8333-444455556666";
         std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
@@ -975,7 +975,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn naming_this_system_answers_locally() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let id = utils::id::new();
         std::fs::write(ctx.config.app_dir.join("machine_id"), &id).expect("write machine_id");
@@ -1002,7 +1002,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn system_detail_returns_report() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let warmed = db::with_db_path(ctx.config.db_path.clone(), warm_local_summary(&ctx)).await;
         assert!(warmed.is_ok(), "warm failed: {:?}", warmed.err());
@@ -1024,7 +1024,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn warming_leaves_a_fresh_summary_for_the_next_read() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let warmed = db::with_db_path(ctx.config.db_path.clone(), warm_local_summary(&ctx)).await;
         assert!(warmed.is_ok(), "warm failed: {:?}", warmed.err());
@@ -1036,7 +1036,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn a_stale_summary_reports_its_staleness_and_age() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let warmed = db::with_db_path(ctx.config.db_path.clone(), warm_local_summary(&ctx)).await;
         assert!(warmed.is_ok(), "warm failed: {:?}", warmed.err());
@@ -1066,7 +1066,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn system_health_is_lean() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // (state file pid, expected running): absent, our own live pid, dead pid.
         for (pid, running) in [
             (None, false),
@@ -1076,7 +1076,7 @@ mod tests {
             // A fresh home per case, so the daemon state is the one written here
             // rather than whatever daemon or roster the host happens to have.
             let tmp = tempfile::tempdir().unwrap();
-            let _home = crate::mesh::pin_home(tmp.path());
+            let _home = system::test_env::pin_home(tmp.path());
             if let Some(pid) = pid {
                 utils::state::write(&utils::state::DaemonState {
                     daemon_pid: pid,
@@ -1104,7 +1104,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn system_health_populates_disk() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let ctx = empty_ctx();
         let h = local_row(
             db::with_db_path(
@@ -1234,7 +1234,7 @@ mod tests {
 
     #[test]
     fn topology_facts_from_report_projects_and_filters_macs() {
-        use crate::system_info_types::{NetIfaceDto, SystemInfoReport};
+        use system::system_info_types::{NetIfaceDto, SystemInfoReport};
         let mut r = SystemInfoReport {
             hostname: Some("mossa".into()),
             fqdn: Some("mossa.lan".into()),

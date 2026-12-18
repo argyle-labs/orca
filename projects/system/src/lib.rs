@@ -19,16 +19,10 @@ pub mod capability;
 pub mod capability_tools;
 pub mod ci_runner;
 pub mod container_reconcile;
-pub mod cron;
 pub mod fleet;
-pub mod fleet_update;
-pub mod guest_exec_provider;
 pub mod host;
 pub mod host_identity;
-pub mod lxc_dev;
-pub mod lxc_exec;
 pub mod managed_mounts;
-pub mod mcp_client_config;
 pub mod media_tools;
 /// The MESH: other systems, reached over mTLS — discovery, pairing, trust,
 /// cert rotation, exec, roster/status replication, and the fleet fan-out.
@@ -59,10 +53,10 @@ pub mod storage_tools;
 pub mod supervisor;
 pub mod system_id;
 pub mod system_info_types;
-#[cfg(test)]
-pub(crate) mod test_caller;
-#[cfg(test)]
-pub(crate) mod test_env;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_caller;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_env;
 #[cfg(test)]
 pub(crate) mod test_storage;
 pub mod topology;
@@ -72,17 +66,8 @@ pub mod userspace_mounts;
 
 pub mod update;
 
-pub mod dev;
-
-pub mod install;
-
-pub mod commands;
-
-pub mod install_status;
-
 pub mod system_info;
 
-pub mod system;
 pub mod system_detail_view;
 pub mod system_info_tool;
 
@@ -90,25 +75,12 @@ pub mod periodic;
 pub mod policy_scope;
 pub use periodic::init;
 
-pub mod maintenance;
-
-pub mod scheduler;
-
-pub mod diagnostic;
-
 pub mod notify_bridge;
 pub mod notify_ingest;
 pub mod notify_tools;
 
-pub mod daemon;
-pub mod hook;
-pub mod package;
-pub mod sysadmin;
-
 // Tool surfaces relocated from `db` (db is a primitive, not a tool host —
 // see [[feedback-plugin-toolkit-is-the-gateway]]).
-pub mod config_tools;
-pub mod csp;
 
 /// Core diagnostics provider reporting config-parse failures found in orca's
 /// own logs — the read side of the `config_format` write guard.
@@ -124,8 +96,6 @@ pub mod mount_diagnostics;
 pub mod dns_diagnostics;
 
 /// Plans guest timezone convergence (orca#570's durable half). Guest TZ does not
-pub mod timezone_converge;
-
 pub mod certs_tools;
 pub mod db_admin;
 pub mod disk_usage_tools;
@@ -148,12 +118,10 @@ pub mod power_inspect_tools;
 /// `identity.privilege.audit` — who can escalate on this host and how (orca#681).
 /// Read-only sudoers/doas parsing; flags dangling grants and lockout-inducing
 /// sole grants.
-pub mod privilege_tools;
 pub mod profile_tool;
 pub mod refusal_tools;
 pub mod release_targets;
 pub mod retention_tools;
-pub mod schedule_tools;
 pub mod telemetry_tools;
 
 // Relocated 2026-06-01:

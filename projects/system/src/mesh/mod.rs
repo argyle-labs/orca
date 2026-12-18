@@ -20,50 +20,6 @@ pub mod topology_infer;
 
 pub use db::replicate_engine::PeerSyncReport;
 
-/// Pin BOTH state-dir env vars at `dir` for the guard's lifetime, restoring
-/// them on drop. `$ORCA_HOME` is checked before `$HOME`, so pinning `$HOME`
-/// alone isolates nothing.
-///
-/// Callers must be `#[serial_test::serial(env)]` — the crate's one guard for
-/// every test that mutates process env.
-#[cfg(test)]
-pub(crate) fn pin_home(dir: &std::path::Path) -> HomeEnvGuard {
-    let prev_home = std::env::var("HOME").ok();
-    let prev_orca = std::env::var(contract::config::paths::ENV_ORCA_HOME).ok();
-    // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-    unsafe {
-        std::env::set_var("HOME", dir);
-        std::env::set_var(contract::config::paths::ENV_ORCA_HOME, dir.join(".orca"));
-    }
-    HomeEnvGuard {
-        prev_home,
-        prev_orca,
-    }
-}
-
-#[cfg(test)]
-pub(crate) struct HomeEnvGuard {
-    prev_home: Option<String>,
-    prev_orca: Option<String>,
-}
-
-#[cfg(test)]
-impl Drop for HomeEnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
-        unsafe {
-            match &self.prev_home {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
-            match &self.prev_orca {
-                Some(v) => std::env::set_var(contract::config::paths::ENV_ORCA_HOME, v),
-                None => std::env::remove_var(contract::config::paths::ENV_ORCA_HOME),
-            }
-        }
-    }
-}
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -3794,6 +3750,23 @@ mod mesh_tests {
 mod mesh_snapshot_tests {
     use super::*;
 
+    #[derive::orca_struct(args)]
+    pub struct UpdateRoleProbeArgs {}
+
+    #[derive_tool::orca_tool(
+        domain = "system",
+        verb = "update",
+        role = "admin",
+        execute_gated = false,
+        description = "Update-verb role fixture."
+    )]
+    async fn update_role_probe(
+        _args: UpdateRoleProbeArgs,
+        _ctx: &contract::ToolCtx,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     fn joined(peer_id: &str, hostname: &str, status: &str, local: bool) -> MeshMember {
         MeshMember::Joined(Box::new(MeshPeerDto {
             peer_id: peer_id.into(),
@@ -5000,7 +4973,7 @@ mod added_coverage {
     fn pki_dir_is_the_state_dir_pki_child() {
         let _env = crate::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
-        let _g = crate::mesh::pin_home(tmp.path());
+        let _g = crate::test_env::pin_home(tmp.path());
         assert_eq!(pki_dir(), tmp.path().join(".orca").join(APP_PKI_DIR));
     }
 
@@ -5668,7 +5641,7 @@ mod handler_dispatch_tests {
     async fn mesh_update_settings_reads_then_writes_secure() {
         let _env = crate::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         let tmp = tmp_db();
         let ctx = empty_ctx();
         db::with_db_path(tmp.path().to_path_buf(), async move {
@@ -6063,7 +6036,7 @@ mod handler_dispatch_tests {
     // Repoints HOME to an empty tempdir (so `pki_dir()` has no client bundle),
     // driving the future on a same-thread runtime while the pin is held.
     fn with_home<T>(dir: &std::path::Path, body: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
-        let _guard = crate::mesh::pin_home(dir);
+        let _guard = crate::test_env::pin_home(dir);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

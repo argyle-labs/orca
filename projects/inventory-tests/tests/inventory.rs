@@ -12,6 +12,7 @@ use notifications as _;
 use orca_inventory as _;
 use plugins as _;
 use system as _;
+use system_lifecycle as _;
 
 #[test]
 fn host_tools_present_in_inventory_slice() {

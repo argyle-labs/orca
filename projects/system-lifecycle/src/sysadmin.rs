@@ -183,7 +183,7 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
         );
     }
 
-    match validate_service_user(user).and_then(|()| crate::power::grants::install(user)) {
+    match validate_service_user(user).and_then(|()| system::power::grants::install(user)) {
         Ok(grants) => {
             for g in grants.granted {
                 println!("{} power: {g}", "✓".green());
@@ -228,7 +228,7 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
     let contents = sudoers_contents(user, &binary, is_proxmox, cron, workstation);
     install_sudoers_drop_in(&contents)?;
 
-    if crate::update::is_unraid()
+    if system::update::is_unraid()
         && let Err(e) = persist_sudoers_on_unraid(&contents)
     {
         eprintln!(
@@ -254,7 +254,7 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
 fn sudoers_inputs() -> Result<(String, bool, bool, bool)> {
     let is_proxmox = std::path::Path::new("/etc/pve").is_dir();
     let cron = std::path::Path::new(crate::cron::CRON_USERS_ALLOWLIST).exists();
-    let workstation = crate::power::grants::this_is_a_workstation();
+    let workstation = system::power::grants::this_is_a_workstation();
     Ok((
         utils::path::PRIVILEGED_BIN.to_string(),
         is_proxmox,
@@ -265,7 +265,7 @@ fn sudoers_inputs() -> Result<(String, bool, bool, bool)> {
 
 #[cfg(target_os = "linux")]
 fn privileged_source() -> Result<Option<Vec<u8>>> {
-    let exe = crate::update::current_binary_path()?;
+    let exe = system::update::current_binary_path()?;
     let exe = exe
         .canonicalize()
         .with_context(|| format!("canonicalize {}", exe.display()))?;
@@ -330,7 +330,7 @@ fn install_privileged_copy(bytes: &[u8]) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 inventory::submit! {
-    crate::update::PostApplyHook(privileged_copy_after_update)
+    system::update::PostApplyHook(privileged_copy_after_update)
 }
 
 #[cfg(target_os = "linux")]
@@ -349,7 +349,7 @@ fn privileged_copy_after_update(bytes: &[u8]) {
         return;
     }
     let refreshed = install_privileged_copy(bytes).and_then(|()| {
-        if crate::update::is_unraid() {
+        if system::update::is_unraid() {
             persist_privileged_on_unraid(bytes)
         } else {
             Ok(())
@@ -535,7 +535,7 @@ pub(crate) fn sudoers_repair(user: Option<String>, execute: bool) -> Result<Sudo
     require_service_user(&user)?;
     let (binary, is_proxmox, cron, workstation) = sudoers_inputs()?;
     let rendered = sudoers_contents(&user, &binary, is_proxmox, cron, workstation);
-    let unraid = crate::update::is_unraid();
+    let unraid = system::update::is_unraid();
     let flash = std::fs::read_to_string(UNRAID_SUDOERS_COPY).ok();
     let go = std::fs::read_to_string(UNRAID_GO).ok();
     let mut plan = plan_sudoers(
@@ -671,7 +671,7 @@ fn sudoers_contents(
         contents.push_str(&format!(
             "# Workstation: write the wake-on-LAN .link file. MACs arrive on stdin.\n\
              {user} ALL=(root) NOPASSWD: {} persist\n",
-            crate::power::grants::WOL_HELPER_PATH
+            system::power::grants::WOL_HELPER_PATH
         ));
     }
     if is_proxmox {
@@ -1047,7 +1047,7 @@ mod sudoers_tests {
         let bin = utils::path::PRIVILEGED_BIN;
         let line = format!(
             "orca ALL=(root) NOPASSWD: {} persist\n",
-            crate::power::grants::WOL_HELPER_PATH
+            system::power::grants::WOL_HELPER_PATH
         );
         assert!(sudoers_contents("orca", bin, false, false, true).contains(&line));
         assert!(!sudoers_contents("orca", bin, false, false, false).contains("orca-wol"));

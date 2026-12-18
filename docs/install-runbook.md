@@ -233,7 +233,7 @@ orca system list                                        # the new host appears, 
 ```
 
 The daemon listens on HTTP `:12000`, HTTPS `:12443`, and mesh mTLS `:12002`
-(`projects/system/src/daemon.rs`).
+(`projects/system-lifecycle/src/daemon.rs`).
 
 ---
 

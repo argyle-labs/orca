@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use contract::{CallerIdentity, RemoteExec};
 
 use system as _;
+use system_lifecycle as _;
 
 /// Records every forwarded call and answers with a fixed body.
 #[allow(clippy::disallowed_types)]

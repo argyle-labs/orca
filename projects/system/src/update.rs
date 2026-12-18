@@ -183,20 +183,20 @@ pub struct UpdateInfo {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Release {
-    pub(crate) tag_name: String,
-    pub(crate) assets: Vec<Asset>,
+pub struct Release {
+    pub tag_name: String,
+    pub assets: Vec<Asset>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Asset {
-    pub(crate) name: String,
+pub struct Asset {
+    pub name: String,
     // The absolute, provider-correct download URL from the release JSON. Both
     // GitHub and Gitea emit `browser_download_url` (a public direct download);
     // using it — rather than the GitHub-only API asset `url` — makes the
     // download path work unchanged against either origin.
     #[serde(rename = "browser_download_url")]
-    pub(crate) url: String,
+    pub url: String,
 }
 
 /// Check GitHub for a newer release on the given channel.
@@ -714,7 +714,7 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
 /// hit disk — the supervisor restart is the part that's been silently
 /// failing on hosts where the daemon runs as a non-root user without
 /// polkit auth to `systemctl restart`).
-pub(crate) fn write_pending_restart_marker(target: &str) {
+pub fn write_pending_restart_marker(target: &str) {
     let Some(home) = files::ops::orca_home() else {
         return;
     };
@@ -778,7 +778,7 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Falls back to a plain SIGTERM-to-self for daemons not under a supervisor
 /// (e.g. nohup'd dev runs) — they have to be restarted manually, but at
 /// least we don't keep serving a deleted-inode old binary.
-pub(crate) fn schedule_self_restart() -> &'static str {
+pub fn schedule_self_restart() -> &'static str {
     let my_pid = std::process::id();
     let (method, cmd) = restart_command(my_pid);
 

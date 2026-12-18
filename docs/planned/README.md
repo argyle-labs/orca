@@ -112,7 +112,7 @@ run `orca --help` for the build-current list.
 | Install / delete / self-update (`system.{install,delete,update,serve_release,build,kill}`); channels stable/beta (dev is a state, not a channel), mesh-relay, pinned versions | `projects/system/src/{install.rs,update.rs,commands.rs}` |
 | In-process scheduler (cron tick, periodic primitive, runs table; `schedule.{list,run,status}`) | `projects/system/src/{scheduler.rs,periodic.rs}` |
 | Host identity / status / system_info collectors (`host.info`, `system.detail`) | `projects/system/src/{host.rs,host_identity.rs,host_status.rs}` |
-| Daemon (HTTP 12000 / HTTPS 12443 / mesh 12002, dual-bind, runtime log levels) | `projects/system/src/daemon.rs` |
+| Daemon (HTTP 12000 / HTTPS 12443 / mesh 12002, dual-bind, runtime log levels) | `projects/system-lifecycle/src/daemon.rs` |
 | Config store (SQLite, history, schemas, owner-routing; `config.*`, `schema.*`) | `projects/db/src/config_store.rs` + `projects/db/migrations/` |
 | Mesh: mTLS, mDNS discovery, peer pairing, dispatch, cert rotation (`system.mesh.*`) | `projects/system/src/mesh` |
 | Secrets store (encrypted SQLite; `secrets.*`) + auth (`auth.*`) + PKI (`pki.*`) | `projects/auth/src/{secrets.rs,pki.rs}` |

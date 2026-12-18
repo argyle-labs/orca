@@ -5,10 +5,10 @@
 
 use std::ffi::OsString;
 
-pub(crate) struct EnvSnapshot(Vec<(OsString, OsString)>);
+pub struct EnvSnapshot(Vec<(OsString, OsString)>);
 
 #[must_use]
-pub(crate) fn snapshot() -> EnvSnapshot {
+pub fn snapshot() -> EnvSnapshot {
     EnvSnapshot(std::env::vars_os().collect())
 }
 
@@ -23,6 +23,40 @@ impl Drop for EnvSnapshot {
             }
             for (k, v) in &self.0 {
                 std::env::set_var(k, v);
+            }
+        }
+    }
+}
+
+pub fn pin_home(dir: &std::path::Path) -> HomeEnvGuard {
+    let prev_home = std::env::var("HOME").ok();
+    let prev_orca = std::env::var(contract::config::paths::ENV_ORCA_HOME).ok();
+    unsafe {
+        std::env::set_var("HOME", dir);
+        std::env::set_var(contract::config::paths::ENV_ORCA_HOME, dir.join(".orca"));
+    }
+    HomeEnvGuard {
+        prev_home,
+        prev_orca,
+    }
+}
+
+#[derive(Debug)]
+pub struct HomeEnvGuard {
+    prev_home: Option<String>,
+    prev_orca: Option<String>,
+}
+
+impl Drop for HomeEnvGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match &self.prev_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+            match &self.prev_orca {
+                Some(v) => std::env::set_var(contract::config::paths::ENV_ORCA_HOME, v),
+                None => std::env::remove_var(contract::config::paths::ENV_ORCA_HOME),
             }
         }
     }

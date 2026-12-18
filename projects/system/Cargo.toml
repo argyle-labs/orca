@@ -9,6 +9,9 @@ license.workspace = true
 name = "system"
 path = "src/lib.rs"
 
+[features]
+test-util = []
+
 [dependencies]
 # `db-incore`: `managed_mounts` uses `endpoint_resource!` compiled INTO the
 # daemon, so its CRUD needs the in-process pooled-connection fallback (no
@@ -27,7 +30,6 @@ serde_json = { workspace = true }
 utils = { workspace = true, default-features = true }
 wol = { workspace = true }
 files = { workspace = true }
-agents = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
 identities = { workspace = true }
@@ -62,9 +64,6 @@ sysinfo = { workspace = true }
 if-addrs = { workspace = true }
 sha2 = { workspace = true }
 minisign-verify = { workspace = true }
-md-5 = { workspace = true }
-colored = { workspace = true }
-regex = { workspace = true }
 glob = { workspace = true }
 
 # `orca logs` TUI. ratatui/crossterm are already workspace deps (the
@@ -105,6 +104,3 @@ libc = { workspace = true }
 
 [lints]
 workspace = true
-
-[package.metadata.cargo-machete]
-ignored = ["md-5"]

@@ -98,7 +98,7 @@ universal; needed everywhere — not third-party service integrations). The
 `plugin_toolkit::packages` seam is left open for exotic backends later.
 
 **Host election** reuses the OS-detection + `which()` idioms already in
-`projects/system/src/package.rs`: elect the primary system backend by OS; always
+`projects/system-lifecycle/src/package.rs`: elect the primary system backend by OS; always
 add `mise` for `kind=runtime`.
 
 ### 4. Reconcile loop `projects/packages/src/package_converge.rs`
@@ -137,7 +137,7 @@ On apply, each plugin bulk-calls `package_create` then `package_reconcile`:
 - Multi-backend trait seam: `projects/storage/src/{lib,mount_table}.rs`,
   `projects/plugin-toolkit/src/backend_def.rs`
 - MCP auto-registration: `projects/dispatch/src/registry.rs`
-- Host detection / package-format idioms: `projects/system/src/package.rs`
+- Host detection / package-format idioms: `projects/system-lifecycle/src/package.rs`
 
 ## POC findings (macOS, 2026-07-31)
 

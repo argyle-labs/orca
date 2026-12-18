@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::update::{current_binary_path, require_sha256_nonempty, verify_sha256};
+use system::update::{current_binary_path, require_sha256_nonempty, verify_sha256};
 
 fn dev_source_path() -> Option<PathBuf> {
     Some(files::ops::orca_home()?.join("dev-source"))
@@ -117,7 +117,7 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
     std::fs::rename(&tmp, &current).context("failed to replace binary")?;
 
     #[cfg(target_os = "linux")]
-    if crate::update::is_unraid() {
+    if system::update::is_unraid() {
         let persist_dir = std::path::Path::new("/mnt/user/appdata/orca/bin");
         let persist_bin = persist_dir.join("orca");
         std::fs::create_dir_all(persist_dir)
@@ -132,8 +132,8 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
     // to operators as "Apply does nothing." `info.sha256` doubles as the
     // marker target since dev builds don't carry a semver tag.
     println!("[orca] dev build applied — scheduling restart");
-    crate::update::write_pending_restart_marker(&info.sha256);
-    let method = crate::update::schedule_self_restart();
+    system::update::write_pending_restart_marker(&info.sha256);
+    let method = system::update::schedule_self_restart();
     println!("[orca] restart method: {method}");
     Ok(())
 }
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     #[serial(env)]
     fn dev_source_round_trips() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let _dir = isolated_orca_home("dev_src");
         assert!(read_dev_source().is_none());
         write_dev_source("http://localhost:9999").unwrap();
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     #[serial(env)]
     fn dev_source_clear_is_noop_when_absent() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let _dir = isolated_orca_home("dev_src_noop");
         clear_dev_source().unwrap();
     }

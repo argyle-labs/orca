@@ -8,6 +8,7 @@ use notifications as _;
 use orca_inventory as _;
 use plugins as _;
 use system as _;
+use system_lifecycle as _;
 
 fn all_names() -> HashSet<&'static str> {
     let names: HashSet<&'static str> = dispatch::names().into_iter().collect();

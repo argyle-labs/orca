@@ -26,8 +26,8 @@ use std::time::Duration;
 
 use notifications::{Event, EventClass, Severity};
 
-use crate::periodic::{self, PeriodicSpec};
-use crate::remediation;
+use system::periodic::{self, PeriodicSpec};
+use system::remediation;
 
 /// Cadence for the retention sweep. Hourly — these accretions grow over days.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
@@ -182,7 +182,7 @@ fn baseline_plugin_present(name: &str) -> bool {
     plugin_loader::loaded_plugins()
         .iter()
         .any(|p| p.software == name)
-        || crate::plugin_manager::installed_software_on_disk()
+        || system::plugin_manager::installed_software_on_disk()
             .iter()
             .any(|s| s == name)
 }
@@ -203,7 +203,7 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
             return Ok(());
         }
     };
-    match crate::plugin_manager::install_from_catalog(
+    match system::plugin_manager::install_from_catalog(
         BASELINE_PLUGIN_NAME,
         None,
         false,
@@ -227,7 +227,7 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
 async fn sweep_tick() -> anyhow::Result<()> {
     // Filesystem + DB work — run off the async reactor.
     tokio::task::spawn_blocking(|| {
-        crate::update::prune_check_cache();
+        system::update::prune_check_cache();
         let r = db::pool::with_pooled_or_open(|conn| {
             let days = db::maintenance::session_events_retention_days(conn);
             if let Err(e) = db::maintenance::sweep_session_events(conn, days) {
@@ -627,11 +627,11 @@ fn guest_disk_key(vmid: &str, mount: &str) -> String {
 /// and this never panics. Silent no-op on non-proxmox hosts (the common case).
 async fn guest_disk_tick() -> anyhow::Result<()> {
     // Most hosts don't manage LXC guests — bail cheaply and quietly.
-    if !crate::capability::is_available("proxmox") {
+    if !system::capability::is_available("proxmox") {
         return Ok(());
     }
 
-    let guests: Vec<(String, String)> = crate::topology::collect_claims()
+    let guests: Vec<(String, String)> = system::topology::collect_claims()
         .await
         .into_iter()
         .filter(|c| c.kind == "lxc")
@@ -898,7 +898,7 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
     if cfg.prefix.trim().is_empty() {
         return Ok(());
     }
-    if !crate::capability::is_available("docker") {
+    if !system::capability::is_available("docker") {
         return Ok(());
     }
 
@@ -1350,7 +1350,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn db_size_pass_on_fresh_db_stays_under_warn_threshold() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // A freshly-migrated database is a few pages — well under the 100 MiB
         // default warn threshold, so the pass completes with no warnings.
         let pass = with_temp_db(db_size_pass);
@@ -1364,7 +1364,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn db_size_pass_warns_when_over_configured_warn_bytes() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // Drop the warn threshold to 1 byte via the settings override so the
         // (small, non-empty) fresh db trips the size warning. Exercises the
         // warn-Event construction path.
@@ -1410,7 +1410,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn sweep_tick_completes_on_migrated_db() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // Drives the full retention sweep (session events, mesh offers,
         // replication-op reap) against a real migrated db; every table exists,
         // so the pass must complete without error.
@@ -1421,7 +1421,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn db_size_tick_completes_on_migrated_db() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // Lower the warn threshold first so the tick also walks the
         // notification fan-out branch, then confirm the tick returns Ok.
         let res = with_temp_db_async(|| async {

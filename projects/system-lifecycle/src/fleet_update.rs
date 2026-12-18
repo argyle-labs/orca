@@ -31,10 +31,10 @@ use derive_tool::orca_tool;
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 // Fleet result types live in `system` so the hook signature is expressible
 // there without `system` depending on `mesh`.
-pub use crate::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
-use crate::mesh::fleet_targets::{LOCAL_PEER, Target, fleet_targets};
-use crate::mesh::subscribe::{self, FleetUpdateEvent};
-use crate::plugin_manager::{
+pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
+use system::mesh::fleet_targets::{LOCAL_PEER, Target, fleet_targets};
+use system::mesh::subscribe::{self, FleetUpdateEvent};
+use system::plugin_manager::{
     PluginListArgs, PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput,
 };
 
@@ -212,7 +212,7 @@ fn acquire_fleet_lock(
         }
     }
     let rec = LockRecord {
-        host: crate::host_identity::cli_hostname_or_fallback(),
+        host: system::host_identity::cli_hostname_or_fallback(),
         pid: Some(std::process::id()),
         started_at: now.to_rfc3339(),
     };
@@ -394,14 +394,14 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
 /// the table is testable, and so an older peer's output maps onto the same
 /// statuses on this controller.
 fn system_row_outcome(
-    out: &crate::fleet::SystemUpdateOutput,
+    out: &system::fleet::SystemUpdateOutput,
     execute: bool,
 ) -> (UpdateRowStatus, Option<String>) {
     // Peers that predate the server-side flag still report both versions.
     let available = out.update_available.or_else(|| {
         let latest = out.latest.as_deref().filter(|l| !l.is_empty())?;
         (!out.current_version.is_empty())
-            .then(|| crate::update_state::is_update_available(&out.current_version, latest))
+            .then(|| system::update_state::is_update_available(&out.current_version, latest))
     });
     // `fetch_blocked: None` is a peer too old to say; it is not blocked.
     // Blocked only matters when there may be something to fetch.
@@ -463,7 +463,7 @@ async fn run_plugins(
         return;
     }
     let list =
-        match dispatch_at::<crate::plugin_manager::PluginList>(t, PluginListArgs::default(), ctx)
+        match dispatch_at::<system::plugin_manager::PluginList>(t, PluginListArgs::default(), ctx)
             .await
         {
             Ok(l) => l,
@@ -548,7 +548,7 @@ async fn probe_or_apply(
         installed,
         ..Default::default()
     };
-    match dispatch_at::<crate::plugin_manager::PluginUpdate>(t, args, ctx).await {
+    match dispatch_at::<system::plugin_manager::PluginUpdate>(t, args, ctx).await {
         Ok(out) => {
             (row.status, row.reason, row.applied) = plugin_row_outcome(&out);
             row.target = (!out.target_version.is_empty()).then_some(out.target_version);
@@ -582,7 +582,7 @@ fn plugin_row_outcome(
         return (UpdateRowStatus::UpdateAvailable, None, None);
     }
     match installed {
-        Some(cur) if crate::update_state::is_newer_full(cur, target) => (
+        Some(cur) if system::update_state::is_newer_full(cur, target) => (
             UpdateRowStatus::UpToDate,
             Some("installed version newer than catalog".into()),
             None,
@@ -618,10 +618,10 @@ fn plugin_row_outcome(
 /// Plain function, NOT an `#[orca_tool]`: reached only through
 /// [`crate::fleet::FleetUpdateHook`] from the one `system.update` tool.
 pub async fn fleet_update(
-    req: crate::fleet::FleetUpdateRequest,
+    req: system::fleet::FleetUpdateRequest,
     ctx: &contract::ToolCtx,
 ) -> Result<FleetUpdateOutput> {
-    let crate::fleet::FleetUpdateRequest {
+    let system::fleet::FleetUpdateRequest {
         execute,
         prerelease,
         break_lock,
@@ -672,7 +672,7 @@ pub async fn fleet_update(
     // emitting one blamed-peer row per host for a purely local fault (#618).
     if targets.iter().any(|t| !t.is_local)
         && let Some(refusal) =
-            controller_dial_readiness(&crate::mesh::pki_dir(), utils::build_info::version())
+            controller_dial_readiness(&system::mesh::pki_dir(), utils::build_info::version())
     {
         out.errors.push(refusal);
         persist(&out, record.as_deref());
@@ -683,7 +683,7 @@ pub async fn fleet_update(
     publish_new_progress(&out, &mut progress_seen);
 
     // Resolve prerelease once: explicit flag OR this daemon's channel is beta.
-    let prerelease = crate::update_state::prerelease_for_this_host(prerelease);
+    let prerelease = system::update_state::prerelease_for_this_host(prerelease);
 
     // A dry run applies nothing, so it has no ordering requirement and no reason
     // to be slow. Probing every host concurrently is what makes a fleet-wide
@@ -935,10 +935,10 @@ fn note_system_progress(row: &FleetSystemResult) {
 pub struct MeshFleetUpdateHook;
 
 #[async_trait::async_trait]
-impl crate::fleet::FleetUpdateHook for MeshFleetUpdateHook {
+impl system::fleet::FleetUpdateHook for MeshFleetUpdateHook {
     async fn fleet_update(
         &self,
-        req: crate::fleet::FleetUpdateRequest,
+        req: system::fleet::FleetUpdateRequest,
         ctx: &contract::ToolCtx,
     ) -> Result<FleetUpdateOutput> {
         fleet_update(req, ctx).await
@@ -968,7 +968,7 @@ fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
 pub struct FleetUpdateStatusOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "The roll itself, exactly as the run record has it.")]
-    pub run: Option<crate::fleet::FleetUpdateOutput>,
+    pub run: Option<system::fleet::FleetUpdateOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Absolute path of the record this came from.")]
     pub run_record: Option<String>,
@@ -1015,7 +1015,7 @@ async fn fleet_update_status(
     let raw = std::fs::read_to_string(&path)
         .with_context(|| format!("read run record {}", path.display()))?;
     #[allow(clippy::disallowed_types)]
-    let run: crate::fleet::FleetUpdateOutput = serde_json::from_str(&raw)
+    let run: system::fleet::FleetUpdateOutput = serde_json::from_str(&raw)
         .with_context(|| format!("parse run record {}", path.display()))?;
     let record_age_secs = std::fs::metadata(&path)
         .and_then(|m| m.modified())
@@ -1407,7 +1407,7 @@ mod tests {
     fn hook_forwards_to_the_fan_out() {
         // The seam is the only entry point; assert it is wired to the one
         // fan-out function (type-level — running it would need a peer roster).
-        fn assert_hook<T: crate::fleet::FleetUpdateHook>() {}
+        fn assert_hook<T: system::fleet::FleetUpdateHook>() {}
         assert_hook::<MeshFleetUpdateHook>();
     }
 
@@ -1491,7 +1491,7 @@ mod tests {
         assert!(all_peers_unreached(&refs).is_none());
     }
 
-    use crate::fleet::SystemUpdateOutput;
+    use system::fleet::SystemUpdateOutput;
 
     fn sys_out(
         current: &str,
@@ -1654,7 +1654,7 @@ mod tests {
             name: "peacock".into(),
             installed_version: installed.map(Into::into),
             target_version: target.into(),
-            update_available: crate::plugin_manager::plugin_update_available(installed, target),
+            update_available: system::plugin_manager::plugin_update_available(installed, target),
             executed,
             note: "note".into(),
         }
@@ -1770,7 +1770,7 @@ mod tests {
             "notes": [],
             "errors": []
         }"#;
-        let run: crate::fleet::FleetUpdateOutput = serde_json::from_str(raw).unwrap();
+        let run: system::fleet::FleetUpdateOutput = serde_json::from_str(raw).unwrap();
         assert_eq!(run.systems[0].status, UpdateRowStatus::Unknown);
         assert_eq!(run.systems[0].applied.as_deref(), Some("0.2.1"));
         assert_eq!(run.plugins[0].status, UpdateRowStatus::Unknown);
@@ -1848,7 +1848,7 @@ mod tests {
     fn a_persisted_roll_reads_back_as_status() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fleet-update-2026-09-29T02-53-40Z.json");
-        let out = crate::fleet::FleetUpdateOutput {
+        let out = system::fleet::FleetUpdateOutput {
             dry_run: false,
             notes: vec!["kolvo: applied 0.2.1-rc.8".into()],
             ..Default::default()
@@ -1857,7 +1857,7 @@ mod tests {
 
         let found = newest_record_in(dir.path()).expect("record found");
         let raw = std::fs::read_to_string(&found).unwrap();
-        let back: crate::fleet::FleetUpdateOutput = serde_json::from_str(&raw).unwrap();
+        let back: system::fleet::FleetUpdateOutput = serde_json::from_str(&raw).unwrap();
         assert!(!back.dry_run);
         assert_eq!(back.notes, vec!["kolvo: applied 0.2.1-rc.8".to_owned()]);
     }

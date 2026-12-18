@@ -9,23 +9,23 @@ use anyhow::{Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::capability_tools::CapabilityRow;
 use crate::dev::{
     apply_update_dev, check_for_update_dev, clear_dev_source, read_dev_source, write_dev_source,
 };
-use crate::fleet::{PendingRestart, SystemUpdateOutput};
 use crate::install::{InstallReport, cmd_install_report, cmd_uninstall_report};
-use crate::retention_tools::{RetentionSetArgs, RetentionSetOutput, apply_retention_set};
 use crate::sysadmin::{SystemKillOutput, kill_stale};
-use crate::update::{
+use contract::RemoteExec;
+use derive_tool::orca_tool;
+use std::sync::Arc;
+use system::capability_tools::CapabilityRow;
+use system::fleet::{PendingRestart, SystemUpdateOutput};
+use system::retention_tools::{RetentionSetArgs, RetentionSetOutput, apply_retention_set};
+use system::update::{
     UpdateInfo, VersionEntry, apply_binary, apply_update, build_target, check_for_update,
     current_binary_path, fetch_release_asset, list_versions, no_peer_message, prune_check_cache,
     resolve_github_token, verify_sha256,
 };
-use crate::update_state::{Channel, read_channel_marker, write_channel_marker};
-use contract::RemoteExec;
-use derive_tool::orca_tool;
-use std::sync::Arc;
+use system::update_state::{Channel, read_channel_marker, write_channel_marker};
 
 // ── create{action=install} / delete{action=remove|kill} ────────────────────
 
@@ -269,8 +269,8 @@ async fn system_serve_release(
 
 async fn channel_latest_version(channel: Option<&str>, token: &str) -> Result<String> {
     let ch_name = channel.unwrap_or("stable");
-    let channel = crate::update_state::Channel::parse(ch_name);
-    let info = crate::update::check_for_update(channel, token)
+    let channel = system::update_state::Channel::parse(ch_name);
+    let info = system::update::check_for_update(channel, token)
         .await?
         .with_context(|| {
             format!("channel `{ch_name}` has no release newer than this peer to serve")
@@ -313,7 +313,7 @@ pub struct SystemUpdateArgs {
     #[orca(
         description = "The system to update. Omit to update them ALL — every joined system's daemon, then every installed plugin on every one. Pass a system id to update exactly that one; orca resolves it and routes there itself, so this names the RESOURCE and is never a host selector (#647).\n\nHost-only args (hostname/fqdn/addressing/daemon/action/channel/ dev-source/release-source/…) configure THIS system and are rejected on a fleet-wide update rather than silently ignored."
     )]
-    pub id: Option<crate::system_id::SystemId>,
+    pub id: Option<system::system_id::SystemId>,
 
     #[serde(default)]
     #[arg(long, hide = true)]
@@ -584,7 +584,7 @@ pub enum SystemUpdateResult {
     #[schemars(
         description = "Every system (no `--id`). Ordered BEFORE `Update`: every `FleetUpdateOutput` field is required, so a single-system payload can never decode as `Fleet`, whereas `SystemUpdateOutput` is all-`default` and would swallow a fleet payload if it came first."
     )]
-    Fleet(Box<crate::fleet::FleetUpdateOutput>),
+    Fleet(Box<system::fleet::FleetUpdateOutput>),
     Update(Box<SystemUpdateOutput>),
     Capability(CapabilityRow),
     Retention(RetentionSetOutput),
@@ -653,7 +653,7 @@ async fn system_update(
     // `orca system update --hostname x` working without an address.
     if !this_system && fleet_incompatible_arg(&args).is_none() {
         let hook = ctx
-            .service::<std::sync::Arc<dyn crate::fleet::FleetUpdateHook + Send + Sync>>()
+            .service::<std::sync::Arc<dyn system::fleet::FleetUpdateHook + Send + Sync>>()
             .map_err(|_| {
                 anyhow::anyhow!(
                     "no fleet-update hook registered on this context — updating every system \
@@ -664,7 +664,7 @@ async fn system_update(
         let _ = args.include_edge; // reserved — see SystemUpdateArgs docs
         let mut out = hook
             .fleet_update(
-                crate::fleet::FleetUpdateRequest {
+                system::fleet::FleetUpdateRequest {
                     // A direct fan-out fires by default; `dryRun` is the
                     // only opt-in to a preview.
                     execute: !ctx.dry_run(),
@@ -692,7 +692,7 @@ async fn system_update(
         Some(SystemUpdateAction::EnableCap) => {
             let name = require_cap_name(&args)?;
             return Ok(SystemUpdateResult::Capability(
-                crate::capability::enable(name).await?.into(),
+                system::capability::enable(name).await?.into(),
             ));
         }
         Some(SystemUpdateAction::DisableCap) => {
@@ -704,13 +704,13 @@ async fn system_update(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("`reason` is required for action=disable_cap"))?;
             return Ok(SystemUpdateResult::Capability(
-                crate::capability::disable(name, reason)?.into(),
+                system::capability::disable(name, reason)?.into(),
             ));
         }
         Some(SystemUpdateAction::RecheckCap) => {
             let name = require_cap_name(&args)?;
             return Ok(SystemUpdateResult::Capability(
-                crate::capability::recheck(name).await?.into(),
+                system::capability::recheck(name).await?.into(),
             ));
         }
         Some(SystemUpdateAction::SetRetention) => {
@@ -809,7 +809,7 @@ async fn run_system_update(
             ));
         } else {
             match db::pool::Db::process()
-                .write(|c| db::settings::set(c, crate::update::RELEASE_SOURCE_API_KEY, &store))
+                .write(|c| db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, &store))
             {
                 Ok(()) => notes.push(if store.is_empty() {
                     "release source reset to GitHub default".into()
@@ -822,7 +822,7 @@ async fn run_system_update(
     }
 
     if let Some(raw) = args.plugin_signatures.as_deref() {
-        use crate::plugin_fetch::{SIGNATURE_POLICY_KEY, SignaturePolicy};
+        use system::plugin_fetch::{SIGNATURE_POLICY_KEY, SignaturePolicy};
         match SignaturePolicy::parse(raw) {
             None => errors.push(format!(
                 "plugin_signatures must be `enforce` or `warn`, got `{raw}`"
@@ -926,7 +926,7 @@ async fn run_system_update(
         match db::open_default() {
             Ok(conn) => {
                 if let Ok(hook) =
-                    ctx.service::<std::sync::Arc<dyn crate::host::HostRefreshHook + Send + Sync>>()
+                    ctx.service::<std::sync::Arc<dyn system::host::HostRefreshHook + Send + Sync>>()
                     && let Err(e) = hook.refresh(&conn)
                 {
                     errors.push(format!("host refresh hook failed: {e}"));
@@ -993,7 +993,7 @@ async fn run_system_update(
     // a dev build tracks a local/HEAD stream, so never pull a GitHub release
     // over it. An explicit `--version` is the operator saying "leave dev, go
     // to this tagged build" — that alone lifts the gate.
-    let dev_gate_skip = crate::update::is_dev() && args.version.is_none();
+    let dev_gate_skip = system::update::is_dev() && args.version.is_none();
     if binary_intent && !dev_gate_skip {
         if let Some(src) = read_dev_source()
             && args.version.is_none()
@@ -1039,7 +1039,7 @@ async fn run_system_update(
                 // GitHub) fall back to a paired peer that may hold one. Only
                 // meaningful for GitHub sources — a peer's github_token can't
                 // help a Gitea origin, so surface the real error instead (#489).
-                Err(e) if token.is_empty() && crate::update::source_is_github() => {
+                Err(e) if token.is_empty() && system::update::source_is_github() => {
                     match delegate_fetch_and_apply(Some(&normalised), &ch_marker, ctx).await {
                         Ok(Some(v)) => {
                             applied = Some(v.clone());
@@ -1064,7 +1064,7 @@ async fn run_system_update(
                         notes.push(format!("applied v{}", info.version));
                     }
                     // GitHub-only peer fallback; non-GitHub surfaces the real error (#489).
-                    Err(e) if token.is_empty() && crate::update::source_is_github() => {
+                    Err(e) if token.is_empty() && system::update::source_is_github() => {
                         match delegate_fetch_and_apply(None, &ch_marker, ctx).await {
                             Ok(Some(v)) => {
                                 applied = Some(v.clone());
@@ -1084,7 +1084,7 @@ async fn run_system_update(
                 Ok(None) => notes.push(format!("already up to date on {}", ch_marker.as_marker())),
                 // Check itself failed (offline / rate-limited). Try a peer —
                 // GitHub only; non-GitHub surfaces the real error (#489).
-                Err(e) if token.is_empty() && crate::update::source_is_github() => {
+                Err(e) if token.is_empty() && system::update::source_is_github() => {
                     match delegate_fetch_and_apply(None, &ch_marker, ctx).await {
                         Ok(Some(v)) => {
                             applied = Some(v.clone());
@@ -1133,7 +1133,7 @@ async fn run_system_update(
     let available_versions = page_slice(&full_versions, page, per_page);
     let update_available = latest
         .as_deref()
-        .map(|l| crate::update_state::is_update_available(utils::build_info::version(), l));
+        .map(|l| system::update_state::is_update_available(utils::build_info::version(), l));
 
     // `binary_intent` is false for a dry-run preview or a self_only leg sent without execute.
     if !binary_intent
@@ -1148,7 +1148,7 @@ async fn run_system_update(
         });
     }
 
-    let pending_restart = crate::update::read_pending_restart()
+    let pending_restart = system::update::read_pending_restart()
         .map(|(target, age_secs)| PendingRestart { target, age_secs });
 
     // Report the host's CURRENT identity, not just what THIS call changed. A
@@ -1161,7 +1161,7 @@ async fn run_system_update(
             .ok()
             .and_then(|c| db::settings::get(&c, "host.display_name").ok().flatten())
             .filter(|v| !v.trim().is_empty())
-            .or_else(|| Some(crate::host::os_hostname()))
+            .or_else(|| Some(system::host::os_hostname()))
     });
     let fqdn_out = fqdn_applied.or_else(|| {
         db::open_default()
@@ -1220,7 +1220,7 @@ async fn run_system_update(
 /// rendered as "blocked", because a false block would tell an operator to skip a
 /// host that can in fact update itself.
 pub(crate) fn fetch_capability() -> (bool, Option<String>) {
-    if !crate::update::source_is_github() || !resolve_github_token().is_empty() {
+    if !system::update::source_is_github() || !resolve_github_token().is_empty() {
         return (false, None);
     }
     let Ok(conn) = db::open_default() else {
@@ -1387,8 +1387,8 @@ async fn find_release_by_tag(
     // and delegate paths already use `release_api_base()`; this one regressed to
     // the hardcoded base. A GitHub PAT is an invalid bearer against Gitea, so
     // only send the token for a GitHub source.
-    let api = crate::update::release_api_base();
-    let token = if crate::update::source_is_github() {
+    let api = system::update::release_api_base();
+    let token = if system::update::source_is_github() {
         token
     } else {
         ""
@@ -1410,7 +1410,7 @@ async fn find_release_by_tag(
     // Share the canonical release/asset structs with the channel-latest path so
     // the two can't drift: the asset URL comes from `browser_download_url`
     // (GitHub AND Gitea), not the GitHub-only API `url` field (#489).
-    use crate::update::Release;
+    use system::update::Release;
     // Check the HTTP status before parsing: the GitHub mirror syncs git tags but
     // not release assets, so `/releases/tags/<tag>` 404s with an error body that
     // would otherwise surface as a cryptic "parse release json".
@@ -1419,18 +1419,18 @@ async fn find_release_by_tag(
             resp.status,
             v_tag,
             &api,
-            crate::update::source_is_github()
+            system::update::source_is_github()
         ));
     }
     let release: Release = resp
         .json()
         .with_context(|| format!("parse release json for {v_tag} at {api}"))?;
     let stripped = release.tag_name.trim_start_matches('v').to_owned();
-    let build_target = option_env!("ORCA_BUILD_TARGET").unwrap_or("unknown-target");
+    let build_target = build_target();
     // Resolve across the linux musl/gnu fallback (a static-musl asset also runs
     // on glibc hosts), preferring the versioned name over legacy within each
     // candidate — the same single rule the channel-latest + delegate paths use.
-    let candidates = crate::release_targets::linux_asset_candidates(build_target);
+    let candidates = system::release_targets::linux_asset_candidates(build_target);
     let names: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
     let asset_name =
         resolve_asset_name(&names, APP_NAME, &stripped, &candidates).with_context(|| {
@@ -1760,7 +1760,7 @@ mod tests {
     // matching". The resolver must fall back across the linux musl↔gnu axis.
 
     fn musl_candidates() -> Vec<String> {
-        crate::release_targets::linux_asset_candidates("x86_64-unknown-linux-musl")
+        system::release_targets::linux_asset_candidates("x86_64-unknown-linux-musl")
     }
 
     #[test]
@@ -1836,7 +1836,7 @@ mod tests {
     #[test]
     fn the_mesh_update_probe_decodes_as_a_self_only_update() {
         let decoded: SystemUpdateArgs =
-            serde_json::from_str(crate::mesh::peer_info::SELF_UPDATE_PROBE_ARGS).unwrap();
+            serde_json::from_str(system::mesh::peer_info::SELF_UPDATE_PROBE_ARGS).unwrap();
         assert!(decoded.self_only);
     }
 
@@ -2453,7 +2453,7 @@ mod tests {
 
     #[test]
     fn update_result_retention_serializes_bare_camel_case() {
-        use crate::retention_tools::{RetentionSetOutput, RetentionView};
+        use system::retention_tools::{RetentionSetOutput, RetentionView};
         let out = RetentionSetOutput {
             effective: RetentionView {
                 peer_id: Some("peer-1".to_owned()),
@@ -2701,7 +2701,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn a_direct_update_fires_by_default() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let _home = unreachable_dev_source_home();
         let ctx = serve_ctx();
         let id = "019f0000-0000-7000-8000-0000000000aa";
@@ -2733,7 +2733,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn a_self_only_leg_without_execute_only_probes() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let _home = unreachable_dev_source_home();
         let args = SystemUpdateArgs {
             self_only: true,

@@ -599,7 +599,7 @@ mod tests {
     /// a live current-thread runtime handle so `tick()` executes while HOME (hence
     /// `pki_dir()`) points at the temp dir.
     fn with_home<T>(dir: &std::path::Path, body: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
-        let _guard = crate::mesh::pin_home(dir);
+        let _guard = crate::test_env::pin_home(dir);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

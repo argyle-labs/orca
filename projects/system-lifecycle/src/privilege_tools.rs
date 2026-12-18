@@ -442,10 +442,10 @@ async fn identity_privilege_audit(
 ) -> anyhow::Result<PrivilegeAudit> {
     let root = args
         .root
-        .filter(|_| ctx.service::<crate::mesh::RelayingPeer>().is_err());
+        .filter(|_| ctx.service::<system::mesh::RelayingPeer>().is_err());
     let live = root.is_none();
     let root = PathBuf::from(root.unwrap_or_else(|| "/".to_owned()));
-    let mut audit = audit_root(&root, crate::host_identity::hostname().to_owned());
+    let mut audit = audit_root(&root, system::host_identity::hostname().to_owned());
     if live {
         for check in crate::sysadmin::sudoers_drift() {
             audit.findings.push(sudoers_finding(check));

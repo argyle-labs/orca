@@ -553,7 +553,7 @@ mod tests {
         home: &std::path::Path,
         body: impl FnOnce(&tokio::runtime::Runtime) -> T,
     ) -> T {
-        let _guard = crate::mesh::pin_home(home);
+        let _guard = crate::test_env::pin_home(home);
         let pki = pki_dir();
         std::fs::create_dir_all(utils::pki::mesh_dir(&pki)).unwrap();
         std::fs::write(utils::pki::mesh_ca_cert_path(&pki), FAKE_CA_PEM).unwrap();

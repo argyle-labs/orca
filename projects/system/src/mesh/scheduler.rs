@@ -345,7 +345,7 @@ mod tests {
     // behind the crate lock and point both at temp dirs on a current-thread rt,
     // mirroring cert_rotation's harness.
     fn with_home_db<T>(dir: &std::path::Path, body: impl std::future::Future<Output = T>) -> T {
-        let _guard = crate::mesh::pin_home(dir);
+        let _guard = crate::test_env::pin_home(dir);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

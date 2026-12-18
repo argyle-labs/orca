@@ -306,7 +306,7 @@ async fn schedule_run(
     let parsed: native_support::ScheduleRow = serde_json::from_str(&row.json)
         .map_err(|e| anyhow::anyhow!("malformed schedule row: {e}"))?;
     anyhow::ensure!(
-        crate::mesh::custody_cleared(ctx) || !dispatch::tool_roles::is_custody(&parsed.job),
+        system::mesh::custody_cleared(ctx) || !dispatch::tool_roles::is_custody(&parsed.job),
         "schedule job '{}' is a custody tool; a mesh caller must present a CA proof",
         parsed.job
     );
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn schedule_run_over_the_mesh_refuses_a_custody_job_without_a_ca_proof() {
         let dir = tempfile::tempdir().unwrap();
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("sched.db"), || {
             let conn = db::open_default().unwrap();
             db::config_store::set(
@@ -367,7 +367,7 @@ mod tests {
             let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(
                 contract::config::Config::load().unwrap(),
             ));
-            ctx.register_service(crate::mesh::RelayingPeer("peer-a".into()));
+            ctx.register_service(system::mesh::RelayingPeer("peer-a".into()));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

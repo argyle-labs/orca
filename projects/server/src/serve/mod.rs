@@ -253,7 +253,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
     // cargo-watch instances that pre-date the env-var convention.
     let dev_spawn = std::env::var("ORCA_DEV_PARENT_PID").is_ok() || spawned_by_cargo_watch();
     if !dev_spawn {
-        tokio::task::spawn_blocking(system::daemon::migrate_legacy_unit_on_startup);
+        tokio::task::spawn_blocking(system_lifecycle::daemon::migrate_legacy_unit_on_startup);
     }
 
     if dev_spawn {
@@ -956,7 +956,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // allowlisted in-guest diagnostics through the scoped `orca admin lxc-exec`
     // seam. Native, not a plugin: it reuses the daemon's own privileged bridge.
     // Registered after the probe above — it self-gates on the proxmox capability.
-    system::guest_exec_provider::register_builtin_providers();
+    system_lifecycle::guest_exec_provider::register_builtin_providers();
     // Scan the persistent plugin install dir and spawn every installed plugin
     // executable. Each plugin handshakes independently; a failed one is logged
     // and skipped, never fatal. It runs inline before serving begins — loaded
@@ -1001,7 +1001,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         Err(e) => tracing::warn!("[mesh] restore asleep systems: {e:#}"),
     }
     system::mesh::power_state::spawn_expiry();
-    system::maintenance::spawn_periodic();
+    system_lifecycle::maintenance::spawn_periodic();
     system::storage_quota::spawn_periodic();
     system::power::idle::spawn();
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
@@ -1013,8 +1013,8 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = system::update_state::clear_version_pin() {
         tracing::debug!("clear stale version pin: {e}");
     }
-    tokio::spawn(system::commands::startup_update_check());
-    if let Some(src) = system::dev::read_dev_source() {
+    tokio::spawn(system_lifecycle::commands::startup_update_check());
+    if let Some(src) = system_lifecycle::dev::read_dev_source() {
         tokio::spawn(dev_source_auto_poll(src));
     }
 }
@@ -1027,10 +1027,10 @@ async fn dev_source_auto_poll(src: String) {
     interval.tick().await; // skip immediate tick
     loop {
         interval.tick().await;
-        match system::dev::check_for_update_dev(&src).await {
+        match system_lifecycle::dev::check_for_update_dev(&src).await {
             Ok(Some(_)) => {
                 tracing::info!("[dev] new build detected — applying and restarting");
-                if let Err(e) = system::dev::apply_update_dev(&src).await {
+                if let Err(e) = system_lifecycle::dev::apply_update_dev(&src).await {
                     tracing::warn!("[dev] apply failed: {e}");
                 } else {
                     std::process::exit(0);
@@ -1182,7 +1182,7 @@ fn spawn_scheduler_runtime() {
     match db::startup::shared_config() {
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
-            drop(system::scheduler::spawn(ctx));
+            drop(system_lifecycle::scheduler::spawn(ctx));
             info!("[scheduler] in-process cron scheduler armed (60s tick)");
             // Retire the legacy autofs direct map on this host. Native
             // convergence below is the sole mount owner, so the
@@ -1592,8 +1592,8 @@ fn dev_origins(path: &str) -> (String, String) {
 
 async fn dev_proxy_handler(req: axum::extract::Request) -> axum::response::Response {
     let (http_origin, ws_origin) = dev_origins(req.uri().path());
-    let additions = if system::csp::valid_dev_origin(&http_origin)
-        && system::csp::valid_dev_origin(&ws_origin)
+    let additions = if system_lifecycle::csp::valid_dev_origin(&http_origin)
+        && system_lifecycle::csp::valid_dev_origin(&ws_origin)
     {
         vec![
             ("script-src", http_origin.clone()),
@@ -1919,22 +1919,22 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
     };
 
     let relax = match open_router_db(&db_path) {
-        Ok(c) => system::csp::Relaxations::load(&c),
+        Ok(c) => system_lifecycle::csp::Relaxations::load(&c),
         Err(e) => {
             tracing::warn!(
                 "csp: cannot open {}: {e:#}; using strict policy",
                 db_path.display()
             );
-            system::csp::Relaxations::default()
+            system_lifecycle::csp::Relaxations::default()
         }
     };
     let csp = middleware::CspPolicies {
-        default: Arc::from(system::csp::compose(&[], &relax)),
-        docs: Arc::from(system::csp::compose(DOCS_CSP_EXTRA, &relax)),
+        default: Arc::from(system_lifecycle::csp::compose(&[], &relax)),
+        docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
         relax: Arc::new(relax),
     };
     tracing::info!(policy = %csp.default, "content-security-policy");
-    system::csp::set_enforced(&csp.default);
+    system_lifecycle::csp::set_enforced(&csp.default);
 
     api
         // Cap request bodies so a malicious or runaway client can't OOM the
@@ -2732,10 +2732,10 @@ mod tests {
                 body: b"<html><script>x()</script></html>".to_vec(),
             },
         );
-        let relax = system::csp::Relaxations::default();
+        let relax = system_lifecycle::csp::Relaxations::default();
         let csp = middleware::CspPolicies {
-            default: Arc::from(system::csp::strict()),
-            docs: Arc::from(system::csp::compose(DOCS_CSP_EXTRA, &relax)),
+            default: Arc::from(system_lifecycle::csp::strict()),
+            docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
             relax: Arc::new(relax),
         };
         let router =
@@ -2758,9 +2758,12 @@ mod tests {
         let policy = policy_for(path).await;
         assert_eq!(
             policy,
-            format!("{}; script-src 'self' {declared}", system::csp::strict())
+            format!(
+                "{}; script-src 'self' {declared}",
+                system_lifecycle::csp::strict()
+            )
         );
-        assert_eq!(policy_for(plain).await, system::csp::strict());
+        assert_eq!(policy_for(plain).await, system_lifecycle::csp::strict());
     }
 
     fn hash_route(caps: &[String]) -> contract::web::WebRoute {
@@ -2865,10 +2868,10 @@ mod tests {
             });
             contract::web::register_provider(provider).expect("register");
         }
-        let relax = system::csp::Relaxations::default();
+        let relax = system_lifecycle::csp::Relaxations::default();
         let csp = middleware::CspPolicies {
-            default: Arc::from(system::csp::strict()),
-            docs: Arc::from(system::csp::compose(DOCS_CSP_EXTRA, &relax)),
+            default: Arc::from(system_lifecycle::csp::strict()),
+            docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
             relax: Arc::new(relax),
         };
         let router =
@@ -2890,10 +2893,13 @@ mod tests {
         };
         assert_eq!(
             policy_for(html).await,
-            format!("{}; script-src 'self' {declared}", system::csp::strict())
+            format!(
+                "{}; script-src 'self' {declared}",
+                system_lifecycle::csp::strict()
+            )
         );
-        assert_eq!(policy_for(css).await, system::csp::strict());
-        assert_eq!(policy_for(no_ct).await, system::csp::strict());
+        assert_eq!(policy_for(css).await, system_lifecycle::csp::strict());
+        assert_eq!(policy_for(no_ct).await, system_lifecycle::csp::strict());
     }
 
     #[tokio::test]

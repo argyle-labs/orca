@@ -1130,11 +1130,7 @@ async fn local_peer_row() -> MeshPeerDto {
         latency_ms: Some(0),
         probe_error: None,
         version: Some(utils::build_info::version().into()),
-        target: Some(
-            option_env!("ORCA_BUILD_TARGET")
-                .unwrap_or("unknown-target")
-                .into(),
-        ),
+        target: Some(crate::update::build_target().into()),
         frontend: Some(frontend.into()),
         mode,
         channel,
@@ -2110,7 +2106,7 @@ mod tests {
     async fn secure_is_never_self_granted() {
         let _env = crate::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             // Default is false on a fresh, migrated db.
@@ -2130,7 +2126,7 @@ mod tests {
     async fn a_demoted_host_cannot_produce_a_ca_holder_proof() {
         let _env = crate::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pki = pki_dir();

@@ -37,6 +37,7 @@ agents = { workspace = true, default-features = true }
 auth = { workspace = true }
 plugins = { workspace = true }
 system = { workspace = true }
+system-lifecycle = { workspace = true }
 notifications = { workspace = true, default-features = true }
 files = { workspace = true }
 orca-inventory = { workspace = true }

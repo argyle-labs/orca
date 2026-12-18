@@ -31,7 +31,7 @@ impl From<db::host_addressing::HostAddressingRow> for HostChannel {
 
 /// Best-effort OS hostname read. Used by `system.detail` to fill
 /// `display_name` when no `display_name` channel has been set.
-pub(crate) fn os_hostname() -> String {
+pub fn os_hostname() -> String {
     std::process::Command::new("hostname")
         .output()
         .ok()

@@ -610,7 +610,7 @@ fn build_pkg(
     // Sign binary: real identity → hardened runtime; ad-hoc for local use.
     let sign = codesign_identity.unwrap_or("-");
     let mut codesign_cmd = Command::new("codesign");
-    codesign_cmd.args(crate::update::codesign_args(Some(sign)));
+    codesign_cmd.args(system::update::codesign_args(Some(sign)));
     match codesign_cmd.arg(&bin).status() {
         Ok(s) if s.success() => {
             if sign == "-" {

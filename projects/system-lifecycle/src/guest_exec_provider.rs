@@ -239,7 +239,7 @@ async fn guest_exec_run(args: GuestExecArgs, ctx: &ToolCtx) -> Result<ExecOutput
     if let Some(node) = remote_node(
         provider,
         args.node.as_deref(),
-        crate::host_identity::hostname(),
+        system::host_identity::hostname(),
     ) {
         let node = node.to_owned();
         let local = GuestExecArgs { node: None, ..args };
@@ -418,7 +418,7 @@ async fn guest_write_file(args: GuestWriteFileArgs, ctx: &ToolCtx) -> Result<()>
     if let Some(node) = remote_node(
         provider,
         args.node.as_deref(),
-        crate::host_identity::hostname(),
+        system::host_identity::hostname(),
     ) {
         let node = node.to_owned();
         let local = GuestWriteFileArgs { node: None, ..args };
@@ -445,7 +445,7 @@ async fn guest_write_file(args: GuestWriteFileArgs, ctx: &ToolCtx) -> Result<()>
 /// daemon startup, *after* the capability probe: a host with no proxmox has no
 /// `pct` seam, so advertising the backend there would only produce dead tools.
 pub fn register_builtin_providers() {
-    if !crate::capability::is_available("proxmox") {
+    if !system::capability::is_available("proxmox") {
         return;
     }
     register_provider(Arc::new(ProxmoxGuestExec));

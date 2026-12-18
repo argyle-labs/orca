@@ -160,7 +160,7 @@ pkgbuild `0.2.1rc21`).
 The daemon is installed as a launchd (macOS) / systemd (Linux) service via
 `orca system install` (run by `make deploy`); `orca system delete` removes it.
 On port handoff the dev process parks the running daemon (SIGUSR1) and reclaims
-the port on exit — see `projects/system/src/daemon.rs`.
+the port on exit — see `projects/system-lifecycle/src/daemon.rs`.
 
 Quality gates (also run by the git hooks installed via `make install`):
 

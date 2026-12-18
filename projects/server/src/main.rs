@@ -18,7 +18,7 @@ use dev::mode as dev_mode;
 use orca::mcp;
 use orca::serve;
 use orca::serve::openapi::orca_spec_json;
-use system::hook::{self as hook_cmd, HookAction};
+use system_lifecycle::hook::{self as hook_cmd, HookAction};
 
 #[derive(Parser)]
 #[command(
@@ -1043,7 +1043,7 @@ async fn cmd_admin(action: AdminAction) -> Result<()> {
         AdminAction::LxcPush => cmd_admin_lxc_push().await,
         AdminAction::LxcDevPassthrough => cmd_admin_lxc_dev_passthrough().await,
         AdminAction::CronApply => cmd_admin_cron_apply().await,
-        AdminAction::UnitMigrate => system::daemon::admin_unit_migrate(),
+        AdminAction::UnitMigrate => system_lifecycle::daemon::admin_unit_migrate(),
         AdminAction::PluginApply => cmd_admin_plugin_apply().await,
         AdminAction::PluginTrust { name, unsigned } => cmd_admin_plugin_trust(&name, unsigned),
         AdminAction::PluginTrustSigned => cmd_admin_plugin_trust_signed(),
@@ -1162,9 +1162,9 @@ async fn cmd_admin_lxc_exec() -> Result<()> {
     std::io::stdin()
         .read_to_string(&mut buf)
         .context("read LxcExecOp from stdin")?;
-    let op: system::lxc_exec::LxcExecOp =
+    let op: system_lifecycle::lxc_exec::LxcExecOp =
         serde_json::from_str(&buf).context("parse LxcExecOp JSON")?;
-    let result = system::lxc_exec::execute_privileged_lxc(op).await;
+    let result = system_lifecycle::lxc_exec::execute_privileged_lxc(op).await;
     println!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcExecResult")?
@@ -1184,9 +1184,9 @@ async fn cmd_admin_lxc_push() -> Result<()> {
     std::io::stdin()
         .read_to_string(&mut buf)
         .context("read LxcPushOp from stdin")?;
-    let op: system::lxc_exec::LxcPushOp =
+    let op: system_lifecycle::lxc_exec::LxcPushOp =
         serde_json::from_str(&buf).context("parse LxcPushOp JSON")?;
-    let result = system::lxc_exec::execute_privileged_lxc_push(op).await;
+    let result = system_lifecycle::lxc_exec::execute_privileged_lxc_push(op).await;
     println!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcPushResult")?
@@ -1206,9 +1206,9 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
     std::io::stdin()
         .read_to_string(&mut buf)
         .context("read LxcDevPassthroughOp from stdin")?;
-    let op: system::lxc_dev::LxcDevPassthroughOp =
+    let op: system_lifecycle::lxc_dev::LxcDevPassthroughOp =
         serde_json::from_str(&buf).context("parse LxcDevPassthroughOp JSON")?;
-    let result = system::lxc_dev::execute_privileged_dev_passthrough(op).await;
+    let result = system_lifecycle::lxc_dev::execute_privileged_dev_passthrough(op).await;
     println!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcDevPassthroughResult")?
@@ -1223,7 +1223,7 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
 /// target user, outcome); crontab text never is.
 async fn cmd_admin_cron_apply() -> Result<()> {
     use std::io::Read;
-    use system::cron::{CRON_OP_MAX_BYTES, CronOp, CronOpResult};
+    use system_lifecycle::cron::{CRON_OP_MAX_BYTES, CronOp, CronOpResult};
     let caller_uid = std::env::var("SUDO_UID").unwrap_or_else(|_| "direct".into());
     let mut buf = String::new();
     std::io::stdin()
@@ -1240,7 +1240,11 @@ async fn cmd_admin_cron_apply() -> Result<()> {
         match serde_json::from_str::<CronOp>(&buf) {
             Ok(op) => {
                 let (name, user) = (op.name().to_string(), op.user().to_string());
-                (name, user, system::cron::execute_privileged_cron(op).await)
+                (
+                    name,
+                    user,
+                    system_lifecycle::cron::execute_privileged_cron(op).await,
+                )
             }
             Err(e) => (
                 "?".to_string(),

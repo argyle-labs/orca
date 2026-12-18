@@ -167,7 +167,7 @@ pub(crate) mod tests {
     async fn a_relayed_viewer_gets_no_quota_policy() {
         let _g = test_guard().await;
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         crate::host_identity::init(home.path()).ok();
         dispatch::init().expect("core-verb key claimable in this test process");
         reset_for_tests();
@@ -188,7 +188,7 @@ pub(crate) mod tests {
     async fn the_host_operator_keeps_quota_policy_off_the_mesh() {
         let _g = test_guard().await;
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         crate::host_identity::init(home.path()).ok();
         reset_for_tests();
         let mut host = (*make_ctx()).clone();

@@ -1851,8 +1851,8 @@ mod tests {
     // Returns a guard that restores the prior HOME on drop. Bind it for the whole
     // test body: `let _home = set_home(dir);`.
     #[must_use]
-    fn set_home(dir: &std::path::Path) -> crate::mesh::HomeEnvGuard {
-        crate::mesh::pin_home(dir)
+    fn set_home(dir: &std::path::Path) -> crate::test_env::HomeEnvGuard {
+        crate::test_env::pin_home(dir)
     }
 
     #[serial_test::serial(env)]

@@ -34,6 +34,7 @@ use plugin_toolkit as _;
 use plugins as _;
 use spec as _;
 use system as _;
+use system_lifecycle as _;
 
 /// Every schema in the surface, paired with a human-readable origin so a
 /// failure names the tool and side (args/output) that carries the offender.

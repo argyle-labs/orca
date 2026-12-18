@@ -32,6 +32,7 @@ use orca_inventory as _;
 use plugins as _;
 use spec as _;
 use system as _;
+use system_lifecycle as _;
 
 pub mod daemon_client;
 pub mod mcp;

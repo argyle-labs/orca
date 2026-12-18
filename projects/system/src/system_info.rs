@@ -616,7 +616,8 @@ pub(crate) struct MountCandidate<'a> {
     pub read_only: bool,
 }
 
-pub(crate) struct DiskUsage {
+#[derive(Debug)]
+pub struct DiskUsage {
     pub mount: PathBuf,
     pub total: u64,
     pub avail: u64,
@@ -636,7 +637,7 @@ pub(crate) fn pick_mount(dir: &Path, candidates: &[MountCandidate<'_>]) -> Optio
     longest(true).or_else(|| longest(false))
 }
 
-pub(crate) fn probe_disk(dir: &Path) -> Option<DiskUsage> {
+pub fn probe_disk(dir: &Path) -> Option<DiskUsage> {
     let disks = Disks::new_with_refreshed_list();
     let list = disks.list();
     let candidates: Vec<MountCandidate<'_>> = list

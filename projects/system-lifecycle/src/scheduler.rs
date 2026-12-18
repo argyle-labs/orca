@@ -50,7 +50,7 @@ use tracing::{info, warn};
 use utils::schedule::Schedule;
 use utils::time::{self, Timestamp};
 
-use crate::periodic;
+use system::periodic;
 
 /// How often the scheduler wakes to check what's due. Cron expressions
 /// in the config store have minute resolution, so 60s is the right
@@ -205,7 +205,7 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
         let job_name = parsed.job.clone();
         let started_at = time::now();
         let t0 = std::time::Instant::now();
-        let _awake = crate::power::keep_awake::keep_awake(format!("job {job_name}"));
+        let _awake = system::power::keep_awake::keep_awake(format!("job {job_name}"));
         let outcome = dispatch_as_owner(&job_name, args, &row, ctx).await;
         let finished_at = time::now();
         let ok = outcome.is_ok();

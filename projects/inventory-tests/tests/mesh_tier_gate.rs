@@ -1,5 +1,6 @@
 use contract::CallerIdentity;
 use system as _;
+use system_lifecycle as _;
 
 const TOOL: &str = "system.mesh.tier.update";
 

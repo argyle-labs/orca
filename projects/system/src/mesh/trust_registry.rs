@@ -295,12 +295,12 @@ mod tests {
     }
 
     fn pinned_mesh() -> (
-        crate::mesh::HomeEnvGuard,
+        crate::test_env::HomeEnvGuard,
         tempfile::TempDir,
         std::path::PathBuf,
     ) {
         let home = tempfile::tempdir().unwrap();
-        let guard = crate::mesh::pin_home(home.path());
+        let guard = crate::test_env::pin_home(home.path());
         let pki = crate::mesh::pki_dir();
         utils::pki::init_mesh_ca(&pki, "holder").unwrap();
         (guard, home, pki)

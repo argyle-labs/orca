@@ -134,8 +134,8 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
     // The init system already knows what died; nothing was asking. A crashed
     // service is always a defect, so this needs no list of "services that
     // matter" to maintain.
-    let init = crate::supervisor::detect_init();
-    match crate::supervisor::broken_services(init, &["com.argyle.", "actions.runner."]) {
+    let init = system::supervisor::detect_init();
+    match system::supervisor::broken_services(init, &["com.argyle.", "actions.runner."]) {
         Ok(broken) if broken.is_empty() => push(
             &mut entries,
             "services",
@@ -168,10 +168,10 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
     // orca daemon is the `orca` user, and using ours would resolve the default
     // cache path to a directory that never existed and call a healthy runner
     // broken.
-    let runner_home = crate::ci_runner::runner_home();
+    let runner_home = system::ci_runner::runner_home();
     {
-        let cfg_dir = std::path::Path::new(crate::ci_runner::DEFAULT_CONFIG_DIR);
-        match crate::ci_runner::local_runner(cfg_dir, runner_home.as_deref()) {
+        let cfg_dir = std::path::Path::new(system::ci_runner::DEFAULT_CONFIG_DIR);
+        match system::ci_runner::local_runner(cfg_dir, runner_home.as_deref()) {
             // No runner on this host is the normal case, not a finding.
             Ok(None) => {}
             Ok(Some(h)) => {
@@ -187,13 +187,13 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
                     format!("{} serves [{labels}]", h.registration.name),
                 );
                 let (status, msg) = match h.cache {
-                    crate::ci_runner::CacheHealth::Ok => {
+                    system::ci_runner::CacheHealth::Ok => {
                         ("ok", "cache directory is present and writable".to_owned())
                     }
-                    crate::ci_runner::CacheHealth::Disabled => {
+                    system::ci_runner::CacheHealth::Disabled => {
                         ("ok", "cache is disabled".to_owned())
                     }
-                    crate::ci_runner::CacheHealth::Missing => (
+                    system::ci_runner::CacheHealth::Missing => (
                         "error",
                         format!(
                             "cache directory {} is MISSING — every cache request will fail \
@@ -201,7 +201,7 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
                             h.cache_dir.unwrap_or_default()
                         ),
                     ),
-                    crate::ci_runner::CacheHealth::NotWritable => (
+                    system::ci_runner::CacheHealth::NotWritable => (
                         "error",
                         format!(
                             "cache directory {} is not writable",
@@ -210,7 +210,7 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
                     ),
                     // Not a finding: orca could not look, which is not the same
                     // as knowing something is wrong.
-                    crate::ci_runner::CacheHealth::Unknown(ref why) => {
+                    system::ci_runner::CacheHealth::Unknown(ref why) => {
                         ("warn", format!("cache state unknown: {why}"))
                     }
                 };

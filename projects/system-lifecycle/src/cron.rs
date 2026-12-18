@@ -27,13 +27,13 @@
 //! hash it planned against; `system.cron.update` applies it (`dryRun` plans
 //! instead). All three verbs are admin-only: crontabs routinely carry secrets.
 
-#[cfg(unix)]
-use crate::root_owned::load_root_owned_list;
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+#[cfg(unix)]
+use system::root_owned::load_root_owned_list;
 use tokio::process::{Child, Command};
 
 /// Root-owned list of users other than the daemon's own whose crontab the

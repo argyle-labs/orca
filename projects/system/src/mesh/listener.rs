@@ -1245,6 +1245,20 @@ mod tests {
     use super::*;
     use dispatch::tool_roles::role_rank;
 
+    #[derive::orca_struct(args)]
+    pub struct GateProbeArgs {}
+
+    #[derive_tool::orca_tool(
+        domain = "test.gate",
+        verb = "probe",
+        role = "admin",
+        remote_admin = true,
+        description = "Role-gate fixture."
+    )]
+    async fn gate_probe(_args: GateProbeArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     #[test]
     fn a_relayed_invalid_args_error_stays_invalid_across_the_mesh() {
         let e = anyhow::Error::from(contract::OrcaError::invalid("invalid args for t: id: bad"))
@@ -1375,7 +1389,7 @@ mod tests {
     #[test]
     fn remote_ok_gate_admin_role_needs_auth() {
         // Reachable + role-gated → a verified caller token is required.
-        assert!(remote_ok_gate("schedule.owner.list", true, "admin").unwrap());
+        assert!(remote_ok_gate("test.gate.probe", true, "admin").unwrap());
     }
 
     #[test]
@@ -1650,7 +1664,7 @@ mod tests {
         let err = authorize_role_gated(
             &conn,
             "peer-a",
-            "schedule.owner.list",
+            "test.gate.probe",
             &serde_json::json!({}),
             "admin",
             Presented {
@@ -1662,7 +1676,7 @@ mod tests {
         .unwrap_err();
         assert!(
             err.to_string()
-                .contains("schedule.owner.list: permission denied (ref "),
+                .contains("test.gate.probe: permission denied (ref "),
             "got: {err}"
         );
     }
@@ -1951,7 +1965,7 @@ mod tests {
     ) {
         let _env = crate::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         with_db(async move {
             let conn = db::open_default().unwrap();
             utils::pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
@@ -1995,19 +2009,17 @@ mod tests {
     #[test]
     fn a_refused_caller_token_does_not_spend_its_nonce() {
         with_role_gate_fixture("admin", |conn, mint, _| {
-            let env = mint("schedule.owner.list");
+            let env = mint("test.gate.probe");
             conn.execute("DELETE FROM users WHERE id = 'u-admin'", [])
                 .unwrap();
-            let err =
-                authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap_err();
+            let err = authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap_err();
             assert!(err.to_string().contains(DENIED), "{err}");
             identities::users::insert(conn, "u-admin", "root", "h", "admin", "t0").unwrap();
-            let err = authorize_as_peer(conn, "schedule.owner.list", "super-admin", &env, None)
-                .unwrap_err();
-            assert!(err.to_string().contains(DENIED), "{err}");
-            authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap();
             let err =
-                authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap_err();
+                authorize_as_peer(conn, "test.gate.probe", "super-admin", &env, None).unwrap_err();
+            assert!(err.to_string().contains(DENIED), "{err}");
+            authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap();
+            let err = authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap_err();
             assert!(format!("{err:#}").contains("replay"), "{err:#}");
         });
     }
@@ -2080,9 +2092,9 @@ mod tests {
     #[test]
     fn a_remote_admin_safe_tool_runs_as_admin_without_a_ca_proof() {
         with_role_gate_fixture("admin", |conn, mint, _| {
-            let env = mint("schedule.owner.list");
+            let env = mint("test.gate.probe");
             assert_eq!(
-                authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None)
+                authorize_as_peer(conn, "test.gate.probe", "admin", &env, None)
                     .unwrap()
                     .role,
                 "admin"
@@ -2094,9 +2106,8 @@ mod tests {
     #[test]
     fn an_admin_token_for_a_member_row_is_refused_a_remote_admin_safe_tool() {
         with_role_gate_fixture("member", |conn, mint, _| {
-            let env = mint("schedule.owner.list");
-            let err =
-                authorize_as_peer(conn, "schedule.owner.list", "admin", &env, None).unwrap_err();
+            let env = mint("test.gate.probe");
+            let err = authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap_err();
             assert!(err.to_string().contains(DENIED), "got: {err}");
         });
     }
@@ -2227,7 +2238,7 @@ mod tests {
     fn plugin_create_invoke_end_to_end_is_refused_without_a_ca_proof() {
         let _env = crate::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         with_db(async {
             install_fake_plugin();
             dispatch::remote_ok::install(dispatch::local_only_names());
@@ -2275,7 +2286,7 @@ mod tests {
     fn secrets_detail_is_refused_on_an_insecure_member_even_with_a_ca_proof() {
         let _env = crate::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         with_db(async {
             let conn = db::open_default().unwrap();
             pdb::set_secure(&conn, false).unwrap();
@@ -2293,7 +2304,7 @@ mod tests {
     fn a_mesh_relayed_call_never_carries_this_hosts_ca_proof() {
         let _env = crate::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         crate::host_identity::init(home.path()).ok();
         utils::pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2328,7 +2339,7 @@ mod tests {
     fn exec_as_params_prove_ca_possession_from_the_key_not_the_secure_flag() {
         let _env = crate::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         with_db(async {
             let conn = db::open_default().unwrap();
             let pki = pki_dir();
@@ -2395,7 +2406,7 @@ mod tests {
     fn two_tier_has_ca_key_without_a_valid_proof_does_not_prove_a_holder() {
         let _env = crate::test_env::snapshot();
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::mesh::pin_home(home.path());
+        let _home = crate::test_env::pin_home(home.path());
         let pki = pki_dir();
         utils::pki::init_mesh_ca(&pki, "founder").unwrap();
         const PEER: &str = "019e7105-0000-7000-8000-0000000abc11";
@@ -2434,7 +2445,7 @@ mod tests {
         let err = authorize_role_gated(
             &conn,
             "peer-a",
-            "schedule.owner.list",
+            "test.gate.probe",
             &serde_json::json!({}),
             "admin",
             Presented::default(),
@@ -2443,7 +2454,7 @@ mod tests {
         .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(DENIED), "got: {msg}");
-        assert!(msg.contains("schedule.owner.list"), "got: {msg}");
+        assert!(msg.contains("test.gate.probe"), "got: {msg}");
     }
 
     // Drive `body` on a current-thread runtime with an ephemeral DB pointed at a
@@ -2707,7 +2718,7 @@ mod tests {
         // the authenticated CN, the handler must refuse on the CN check rather
         // than sign anything.
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         let pki = pki_dir();
         utils::pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
         let params = serde_json::json!({
@@ -2737,7 +2748,7 @@ mod tests {
     fn refresh_cert_signs_for_matching_cn_with_ca_key() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join("refresh-ok.db"), || {
             utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
@@ -2767,7 +2778,7 @@ mod tests {
     fn refresh_cert_refuses_departed_or_unknown_cn() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join("refresh-refused.db"), || {
             utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let departed = utils::id::new();
@@ -2795,7 +2806,7 @@ mod tests {
     fn forgotten_peer_cannot_call_anything() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2828,7 +2839,7 @@ mod tests {
     fn refresh_cert_refuses_tombstoned_cn_even_with_a_peer_row() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join("refresh-tombstoned.db"), || {
             utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
@@ -3151,7 +3162,7 @@ mod tests {
     fn in_ca_home(name: &str, body: impl FnOnce()) {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join(name), body);
     }
 
@@ -3859,7 +3870,7 @@ mod tests {
     fn push_ca_state_installs_a_proven_rotation_from_a_member() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join("ca-state-ok.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
@@ -3882,7 +3893,7 @@ mod tests {
     fn a_foreign_ca_state_is_refused() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join("ca-state-swap.db"), || {
             let ours = ca_fixture();
             let attacker = ca_fixture();
@@ -3908,7 +3919,7 @@ mod tests {
     fn push_ca_key_installs_the_pinned_ca_key_on_a_keyless_host() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join("ca-key-ok.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
@@ -3932,7 +3943,7 @@ mod tests {
     fn push_ca_key_refused_when_this_host_already_holds_a_ca_key() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join("ca-key-held.db"), || {
             let pki = pki_dir();
             utils::pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
@@ -3964,7 +3975,7 @@ mod tests {
             "any"
         );
         assert_eq!(
-            remote_role_gate("schedule.owner.list", Some("admin"), true).unwrap(),
+            remote_role_gate("test.gate.probe", Some("admin"), true).unwrap(),
             "admin"
         );
     }
@@ -4126,7 +4137,7 @@ mod tests {
     fn push_ca_state_refused_when_retired_history_is_unreadable() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join("ca-state-unreadable.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
@@ -4152,7 +4163,7 @@ mod tests {
     fn push_ca_key_refuses_a_retired_ca() {
         let _env = crate::test_env::snapshot();
         let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::mesh::pin_home(dir.path());
+        let _guard = crate::test_env::pin_home(dir.path());
         db::with_thread_db_path(&dir.path().join("ca-key-retired.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();

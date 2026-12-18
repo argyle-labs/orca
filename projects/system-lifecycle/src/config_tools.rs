@@ -149,7 +149,7 @@ mod native_support {
 
     /// This host's system id, which is what owns a config row.
     pub(super) fn local_system(_conn: &db::Conn) -> String {
-        crate::host_identity::machine_id().to_owned()
+        system::host_identity::machine_id().to_owned()
     }
 }
 
@@ -221,11 +221,11 @@ async fn config_get(
 /// Nouns with a dedicated, role-gated write tool are not writable through `config.*`.
 fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
     let writer = match noun {
-        crate::storage_quota::CONFIG_NOUN => "storage.quota.config.upsert",
-        crate::power::policy::CONFIG_NOUN => "system.power.config.upsert",
+        system::storage_quota::CONFIG_NOUN => "storage.quota.config.upsert",
+        system::power::policy::CONFIG_NOUN => "system.power.config.upsert",
         _ => return Ok(()),
     };
-    if crate::update::is_dev() {
+    if system::update::is_dev() {
         anyhow::bail!("config noun '{noun}' is written only by {writer}");
     }
     anyhow::bail!("config row not writable")
@@ -277,7 +277,7 @@ async fn config_set(
             &args.name,
             &args.json,
             caller,
-            crate::mesh::custody_cleared(ctx),
+            system::mesh::custody_cleared(ctx),
         )?;
     }
     let row = db::config_store::get(&conn, &args.noun, &args.name)?
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn upsert_server_csp_requires_admin_and_valid_relaxations() {
         let dir = tempfile::tempdir().unwrap();
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             let ok = r#"{"img-src":["https://img.example"]}"#;
             assert!(upsert(ok, &test_ctx(dir.path())).is_err());
@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn upsert_schedule_records_only_a_verified_caller_as_owner() {
         let dir = tempfile::tempdir().unwrap();
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             let write = |ctx: &contract::ToolCtx| {
                 run(config_set(
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn a_custody_schedule_saved_over_the_mesh_without_a_ca_proof_never_runs() {
         let dir = tempfile::tempdir().unwrap();
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             let conn = db::open_default().unwrap();
             identities::users::insert(&conn, "u", "u", "x", "admin", "2026-01-01T00:00:00Z")
@@ -495,7 +495,7 @@ mod tests {
             };
             let mut forged = test_ctx(dir.path());
             forged.set_verified_caller(Some(caller("admin")));
-            forged.register_service(crate::mesh::RelayingPeer("peer-a".into()));
+            forged.register_service(system::mesh::RelayingPeer("peer-a".into()));
             let row = save("forged", &forged);
             assert!(
                 crate::scheduler::ownerless_reason(&row)
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn a_cleared_schedule_edited_over_the_mesh_without_a_ca_proof_never_runs() {
         let dir = tempfile::tempdir().unwrap();
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             let conn = db::open_default().unwrap();
             identities::users::insert(&conn, "u", "u", "x", "admin", "2026-01-01T00:00:00Z")
@@ -542,7 +542,7 @@ mod tests {
 
             let mut forged = test_ctx(dir.path());
             forged.set_verified_caller(Some(caller("admin")));
-            forged.register_service(crate::mesh::RelayingPeer("peer-a".into()));
+            forged.register_service(system::mesh::RelayingPeer("peer-a".into()));
             let edited = save(r#"{"job":"system.update","cron":"@hourly"}"#, &forged);
             assert!(
                 crate::scheduler::ownerless_reason(&edited)
@@ -595,13 +595,13 @@ mod tests {
     #[test]
     fn generic_config_tools_refuse_storage_quota_rows() {
         let dir = tempfile::tempdir().unwrap();
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("cfg.db"), || {
             for role in ["user", "admin"] {
                 let ctx = test_ctx(dir.path()).with_auth(caller(role));
                 let set = run(config_set(
                     ConfigSetArgs {
-                        noun: crate::storage_quota::CONFIG_NOUN.into(),
+                        noun: system::storage_quota::CONFIG_NOUN.into(),
                         name: "fleet".into(),
                         json: "{}".into(),
                         host: None,
@@ -611,7 +611,7 @@ mod tests {
                 assert!(set.is_err(), "{role}");
                 let del = run(config_delete(
                     ConfigDeleteArgs {
-                        noun: crate::storage_quota::CONFIG_NOUN.into(),
+                        noun: system::storage_quota::CONFIG_NOUN.into(),
                         name: "fleet".into(),
                         host: None,
                     },
@@ -621,7 +621,7 @@ mod tests {
             }
             let conn = db::open_default().unwrap();
             assert!(
-                db::config_store::list(&conn, Some(crate::storage_quota::CONFIG_NOUN), None)
+                db::config_store::list(&conn, Some(system::storage_quota::CONFIG_NOUN), None)
                     .unwrap()
                     .is_empty()
             );

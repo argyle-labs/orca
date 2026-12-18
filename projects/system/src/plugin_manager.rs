@@ -748,7 +748,7 @@ fn build_plugin_list_rows(
 /// Software names of every executable plugin currently present in the install
 /// dir (the filename is the `target_software`). Empty on non-unix, where the
 /// subprocess loader is unavailable.
-pub(crate) fn installed_software_on_disk() -> Vec<String> {
+pub fn installed_software_on_disk() -> Vec<String> {
     #[cfg(not(unix))]
     {
         Vec::new()
@@ -1194,7 +1194,7 @@ fn check_sideload_name(name: &str, replace: bool) -> Result<()> {
 /// daemon's target triple (via [`crate::plugin_fetch`]), writes it to the
 /// install dir, then spawns + handshakes it exactly like sideload and registers
 /// live. Persistent: the startup scan re-spawns it on the next boot.
-pub(crate) async fn install_from_catalog(
+pub async fn install_from_catalog(
     name: &str,
     version: Option<&str>,
     prerelease: bool,
@@ -1421,7 +1421,7 @@ pub struct PluginUpdateOutput {
 /// Whether a plugin update is available: an uninstalled plugin always is (the
 /// `--execute` would install it); an installed one only when `target` is
 /// strictly newer under the shared semver comparator.
-pub(crate) fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
+pub fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
     match installed {
         Some(cur) => crate::update_state::is_update_available(cur, target),
         None => true,
