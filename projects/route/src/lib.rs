@@ -75,6 +75,7 @@ pub struct RouteCapabilities {
 
 impl RouteCapabilities {
     /// Whether some registered realizer can realize `kind` right now.
+    #[must_use]
     pub fn supports(&self, kind: &str) -> bool {
         self.kinds.contains_key(kind)
     }
@@ -133,7 +134,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn RouteRealizer>>>> =
 /// Register (or replace, by provider name) a route realizer.
 pub fn register_realizer(realizer: Arc<dyn RouteRealizer>) {
     let mut g = GLOBAL.write().expect("route registry poisoned");
-    let name = realizer.provider().to_string();
+    let name = realizer.provider().to_owned();
     if let Some(slot) = g.iter_mut().find(|r| r.provider() == name) {
         *slot = realizer;
     } else {
@@ -157,11 +158,12 @@ pub fn deregister_realizer(name: &str) -> bool {
 /// The route kinds realizable right now, mapped to the providers backing each —
 /// derived live from the registry. The dynamic capability surface a caller reads
 /// before calling [`register`].
+#[must_use]
 pub fn capabilities() -> RouteCapabilities {
     let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in realizers() {
         for k in r.kinds() {
-            kinds.entry(k).or_default().push(r.provider().to_string());
+            kinds.entry(k).or_default().push(r.provider().to_owned());
         }
     }
     for providers in kinds.values_mut() {
@@ -193,12 +195,12 @@ pub async fn register(
     for r in chosen {
         let outcome = match r.realize(route, target).await {
             Ok(()) => RealizeOutcome {
-                provider: r.provider().to_string(),
+                provider: r.provider().to_owned(),
                 ok: true,
                 detail: String::new(),
             },
             Err(e) => RealizeOutcome {
-                provider: r.provider().to_string(),
+                provider: r.provider().to_owned(),
                 ok: false,
                 detail: e.to_string(),
             },
@@ -222,12 +224,12 @@ pub async fn withdraw(route: &Route) -> Result<Vec<RealizeOutcome>, RouteError> 
     for r in chosen {
         let outcome = match r.withdraw(route).await {
             Ok(()) => RealizeOutcome {
-                provider: r.provider().to_string(),
+                provider: r.provider().to_owned(),
                 ok: true,
                 detail: String::new(),
             },
             Err(e) => RealizeOutcome {
-                provider: r.provider().to_string(),
+                provider: r.provider().to_owned(),
                 ok: false,
                 detail: e.to_string(),
             },
@@ -249,7 +251,9 @@ mod tests {
     struct Guard<'a>(#[allow(dead_code)] std::sync::MutexGuard<'a, ()>);
 
     fn isolate() -> Guard<'static> {
-        let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let g = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for r in realizers() {
             deregister_realizer(r.provider());
         }
@@ -265,9 +269,9 @@ mod tests {
 
     impl MockRealizer {
         fn arc(name: &'static str, kinds: &[&str], fail: bool) -> Arc<dyn RouteRealizer> {
-            Arc::new(MockRealizer {
+            Arc::new(Self {
                 name,
-                kinds: kinds.iter().map(|s| s.to_string()).collect(),
+                kinds: kinds.iter().map(ToString::to_string).collect(),
                 fail,
             })
         }
@@ -315,8 +319,8 @@ mod tests {
             .expect("has handlers");
         let mut names: Vec<_> = out.iter().map(|o| o.provider.clone()).collect();
         names.sort();
-        assert!(names.contains(&"caddy-a".to_string()));
-        assert!(names.contains(&"adguard-a".to_string()));
+        assert!(names.contains(&"caddy-a".to_owned()));
+        assert!(names.contains(&"adguard-a".to_owned()));
         assert!(out.iter().all(|o| o.ok));
         deregister_realizer("caddy-a");
         deregister_realizer("adguard-a");
@@ -348,8 +352,8 @@ mod tests {
             .expect("has handlers");
         let ok: Vec<_> = out.iter().filter(|o| o.ok).map(|o| &o.provider).collect();
         let bad: Vec<_> = out.iter().filter(|o| !o.ok).map(|o| &o.provider).collect();
-        assert_eq!(ok, vec![&"caddy-c".to_string()]);
-        assert_eq!(bad, vec![&"adguard-c".to_string()]);
+        assert_eq!(ok, vec![&"caddy-c".to_owned()]);
+        assert_eq!(bad, vec![&"adguard-c".to_owned()]);
         assert!(out.iter().find(|o| !o.ok).unwrap().detail.contains("boom"));
         deregister_realizer("caddy-c");
         deregister_realizer("adguard-c");
@@ -363,22 +367,9 @@ mod tests {
         let caps = capabilities();
         assert!(caps.supports("fqdn"));
         assert!(caps.supports("lan_v4"));
-        assert!(
-            caps.kinds
-                .get("fqdn")
-                .unwrap()
-                .contains(&"caddy-d".to_string())
-        );
-        assert!(
-            caps.kinds
-                .get("fqdn")
-                .unwrap()
-                .contains(&"opnsense-d".to_string())
-        );
-        assert_eq!(
-            caps.kinds.get("lan_v4").unwrap(),
-            &vec!["opnsense-d".to_string()]
-        );
+        assert!(caps.kinds["fqdn"].contains(&"caddy-d".to_owned()));
+        assert!(caps.kinds["fqdn"].contains(&"opnsense-d".to_owned()));
+        assert_eq!(&caps.kinds["lan_v4"], &vec!["opnsense-d".to_owned()]);
         deregister_realizer("caddy-d");
         deregister_realizer("opnsense-d");
     }

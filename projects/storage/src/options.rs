@@ -46,6 +46,7 @@ pub fn parse_option_string(raw: &str) -> impl Iterator<Item = MountOpt<'_>> {
 /// Matches a bare flag (`p == key`) or the key of a `key=value` token
 /// (`p.split('=').next() == Some(key)`). The membership test the safety-floor
 /// mechanism uses; the *keys* it is asked about are the caller's grammar.
+#[must_use]
 pub fn option_present(parts: &[String], key: &str) -> bool {
     parts
         .iter()
@@ -74,7 +75,7 @@ pub fn apply_option_floor(
     }
     for (key, token) in defaults {
         if !option_present(parts, key) {
-            parts.push((*token).to_string());
+            parts.push((*token).to_owned());
         }
     }
 }
@@ -89,6 +90,7 @@ pub struct OptionBuilder {
 
 impl OptionBuilder {
     /// A new, empty builder.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -98,7 +100,7 @@ impl OptionBuilder {
     pub fn opt(&mut self, k: &str, v: Option<&str>) -> &mut Self {
         match v {
             Some(v) => self.parts.push(format!("{k}={v}")),
-            None => self.parts.push(k.to_string()),
+            None => self.parts.push(k.to_owned()),
         }
         self
     }
@@ -106,7 +108,7 @@ impl OptionBuilder {
     /// Append a bare flag `name` only when `on` is true.
     pub fn flag(&mut self, name: &str, on: bool) -> &mut Self {
         if on {
-            self.parts.push(name.to_string());
+            self.parts.push(name.to_owned());
         }
         self
     }
@@ -119,6 +121,7 @@ impl OptionBuilder {
     }
 
     /// Consume the builder and join its tokens with `,`.
+    #[must_use]
     pub fn finish(self) -> String {
         self.parts.join(",")
     }
@@ -130,7 +133,7 @@ mod tests {
 
     #[test]
     fn parse_option_string_splits_flags_and_pairs() {
-        let opts: Vec<MountOpt> = parse_option_string("vers=4.2,hard,nconnect=4").collect();
+        let opts: Vec<MountOpt<'_>> = parse_option_string("vers=4.2,hard,nconnect=4").collect();
         assert_eq!(
             opts,
             vec![
@@ -152,7 +155,7 @@ mod tests {
 
     #[test]
     fn parse_option_string_trims_and_skips_empties() {
-        let opts: Vec<MountOpt> = parse_option_string("  vers = 4.2 , , hard ,").collect();
+        let opts: Vec<MountOpt<'_>> = parse_option_string("  vers = 4.2 , , hard ,").collect();
         assert_eq!(
             opts,
             vec![
@@ -176,7 +179,7 @@ mod tests {
 
     #[test]
     fn option_present_matches_flag_and_keyed() {
-        let parts = vec!["vers=4.2".to_string(), "hard".to_string()];
+        let parts = vec!["vers=4.2".to_owned(), "hard".to_owned()];
         assert!(option_present(&parts, "vers"));
         assert!(option_present(&parts, "hard"));
         assert!(!option_present(&parts, "soft"));
@@ -185,19 +188,19 @@ mod tests {
 
     #[test]
     fn apply_option_floor_skips_when_opt_out_present() {
-        let mut parts = vec!["vers=4.2".to_string(), "hard".to_string()];
+        let mut parts = vec!["vers=4.2".to_owned(), "hard".to_owned()];
         apply_option_floor(
             &mut parts,
             &[("soft", "soft"), ("timeo", "timeo=50")],
             &["hard"],
         );
         // `hard` present → floor is a no-op.
-        assert_eq!(parts, vec!["vers=4.2".to_string(), "hard".to_string()]);
+        assert_eq!(parts, vec!["vers=4.2".to_owned(), "hard".to_owned()]);
     }
 
     #[test]
     fn apply_option_floor_adds_absent_defaults_only() {
-        let mut parts = vec!["vers=4.2".to_string(), "timeo=100".to_string()];
+        let mut parts = vec!["vers=4.2".to_owned(), "timeo=100".to_owned()];
         apply_option_floor(
             &mut parts,
             &[
@@ -212,11 +215,11 @@ mod tests {
         assert_eq!(
             parts,
             vec![
-                "vers=4.2".to_string(),
-                "timeo=100".to_string(),
-                "soft".to_string(),
-                "softreval".to_string(),
-                "retrans=2".to_string(),
+                "vers=4.2".to_owned(),
+                "timeo=100".to_owned(),
+                "soft".to_owned(),
+                "softreval".to_owned(),
+                "retrans=2".to_owned(),
             ]
         );
     }
@@ -228,7 +231,7 @@ mod tests {
             .flag("hard", true)
             .flag("soft", false)
             .opt("guest", None)
-            .extra(vec!["nofail".to_string(), "ro".to_string()]);
+            .extra(vec!["nofail".to_owned(), "ro".to_owned()]);
         assert_eq!(b.finish(), "vers=4.2,hard,guest,nofail,ro");
     }
 

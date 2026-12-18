@@ -33,7 +33,7 @@ use syn::{
 pub(crate) fn expand(item: TokenStream2) -> TokenStream2 {
     match parse2::<Item>(item) {
         Ok(Item::Trait(mut it)) => {
-            for m in it.items.iter_mut() {
+            for m in &mut it.items {
                 if let syn::TraitItem::Fn(f) = m
                     && rewrite_async_sig(&mut f.sig)
                     && let Some(block) = f.default.take()
@@ -45,7 +45,7 @@ pub(crate) fn expand(item: TokenStream2) -> TokenStream2 {
             quote!(#it)
         }
         Ok(Item::Impl(mut it)) => {
-            for m in it.items.iter_mut() {
+            for m in &mut it.items {
                 if let syn::ImplItem::Fn(f) = m
                     && rewrite_async_sig(&mut f.sig)
                 {
@@ -77,18 +77,17 @@ fn rewrite_async_sig(sig: &mut Signature) -> bool {
 
     // Assign a fresh lifetime to the receiver and to every elided reference
     // parameter, tying each to `'async_trait` so the returned future may borrow.
-    for arg in sig.inputs.iter_mut() {
+    for arg in &mut sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
                 if let ReceiverKind::Reference(_amp, lt, _mut) = &mut r.kind {
-                    match lt {
-                        Some(existing) => fresh.push(existing.clone()),
-                        None => {
-                            let l = new_lt(counter);
-                            *lt = Some(l.clone());
-                            fresh.push(l);
-                            counter += 1;
-                        }
+                    if let Some(existing) = lt {
+                        fresh.push(existing.clone());
+                    } else {
+                        let l = new_lt(counter);
+                        *lt = Some(l.clone());
+                        fresh.push(l);
+                        counter += 1;
                     }
                 }
             }
@@ -114,7 +113,7 @@ fn rewrite_async_sig(sig: &mut Signature) -> bool {
         .generics
         .where_clause
         .get_or_insert_with(|| WhereClause {
-            where_token: Default::default(),
+            where_token: syn::token::Where::default(),
             predicates: Punctuated::new(),
         });
     for l in &fresh {
@@ -141,9 +140,9 @@ fn assign_ref_lifetimes(
     in_generic: bool,
 ) {
     if let Type::Path(tp) = ty {
-        for seg in tp.path.segments.iter_mut() {
+        for seg in &mut tp.path.segments {
             if let syn::PathArguments::AngleBracketed(ab) = &mut seg.arguments {
-                for arg in ab.args.iter_mut() {
+                for arg in &mut ab.args {
                     if let syn::GenericArgument::Type(t) = arg {
                         assign_ref_lifetimes(t, counter, out, true);
                     }

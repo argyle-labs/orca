@@ -25,6 +25,7 @@ impl std::fmt::Debug for RelayState {
 }
 
 impl RelayState {
+    #[must_use]
     pub fn capture(ctx: &ToolCtx) -> Option<Self> {
         let RelayingPeer(peer) = ctx.service::<RelayingPeer>().ok()?;
         Some(Self {
@@ -40,7 +41,7 @@ impl RelayState {
             ctx.register_service(CaProven);
         }
         if let Some(remote) = &self.remote_exec {
-            ctx.register_service::<Arc<dyn RemoteExec>>(remote.clone());
+            ctx.register_service::<Arc<dyn RemoteExec>>(Arc::clone(remote));
         }
     }
 }
@@ -56,6 +57,7 @@ impl std::fmt::Display for RelayedFanOut {
 
 impl std::error::Error for RelayedFanOut {}
 
+#[must_use]
 pub fn custody_cleared(ctx: &ToolCtx) -> bool {
     ctx.service::<RelayingPeer>().is_err() || ctx.service::<CaProven>().is_ok()
 }

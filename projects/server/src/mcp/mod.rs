@@ -127,6 +127,7 @@ fn resolve_host_operator() -> Option<contract::CallerIdentity> {
     })
 }
 
+#[must_use]
 pub fn build_local_tool_ctx(config: Arc<Config>) -> ToolCtx {
     let mut ctx = build_tool_ctx(config);
     ctx.set_local_transport(true);
@@ -229,7 +230,7 @@ pub async fn serve(config: &Config) -> Result<()> {
                 continue;
             }
         };
-        let line = line.trim().to_string();
+        let line = line.trim().to_owned();
         if line.is_empty() {
             continue;
         }
@@ -311,11 +312,11 @@ pub async fn handle_jsonrpc(
             // the stdio child prefers the daemon's reported version (a long-lived
             // bridge outlives self-updates) and falls back to compiled-in.
             let version = if in_daemon {
-                utils::build_info::version().to_string()
+                utils::build_info::version().to_owned()
             } else {
                 daemon_version()
                     .await
-                    .unwrap_or_else(|| utils::build_info::version().to_string())
+                    .unwrap_or_else(|| utils::build_info::version().to_owned())
             };
             reply(
                 id,
@@ -352,7 +353,7 @@ pub async fn handle_jsonrpc(
                 let server = tool["server"].as_str().unwrap_or("");
                 let alias = tool["alias"].as_str().unwrap_or(name);
                 if !name.is_empty() && !server.is_empty() && !orca_names.contains(name) {
-                    tool_registry.insert(name.to_string(), (server.to_string(), alias.to_string()));
+                    tool_registry.insert(name.to_owned(), (server.to_owned(), alias.to_owned()));
                 }
             }
 
@@ -362,7 +363,7 @@ pub async fn handle_jsonrpc(
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or("")
-                    .to_string();
+                    .to_owned();
                 if tool_registry.contains_key(&name) {
                     if let Some(obj) = tool.as_object_mut() {
                         obj.remove("server");
@@ -397,7 +398,7 @@ pub async fn handle_jsonrpc(
                 let unknown = dispatch::tool_roles::known_role(name).is_none()
                     && !tool_registry.contains_key(name);
                 let detail = if unknown && crate::serve::middleware::below_admin(caller_role) {
-                    Some("unknown tool".to_string())
+                    Some("unknown tool".to_owned())
                 } else if !crate::serve::middleware::mcp_tool_role_allows(
                     name,
                     caller_role,
@@ -596,11 +597,12 @@ fn load_plugin_tool_rows() -> Vec<db::plugin_tools::PluginToolRow> {
 /// self-update never appear until the child is restarted. `tools/list` now
 /// prefers the daemon's copy of this list (via `fetch_daemon_catalog`), so a
 /// stale child projects the live daemon's surface instead of its frozen one.
+#[must_use]
 pub fn core_tool_catalog() -> Vec<Value> {
     let registry_defs = dispatch::mcp_definitions();
     let registry_names: std::collections::HashSet<String> = registry_defs
         .iter()
-        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .filter_map(|t| t["name"].as_str().map(str::to_owned))
         .collect();
 
     let mut all_orca: Vec<Value> = registry_defs;
@@ -637,7 +639,7 @@ pub fn core_tool_catalog() -> Vec<Value> {
 async fn fetch_daemon_catalog() -> Option<(String, Vec<Value>)> {
     let url = format!("{}/api/mcp/catalog", plugin_tool_http_base());
     let token = auth::loopback_token::get()
-        .map(|s| s.to_string())
+        .map(ToOwned::to_owned)
         .or_else(auth::loopback_token::read_from_disk)?;
     let resp = auth::loopback_token::loopback_only_request("GET", &url)
         .ok()?
@@ -648,7 +650,7 @@ async fn fetch_daemon_catalog() -> Option<(String, Vec<Value>)> {
         .await
         .ok()?;
     let payload: Value = resp.json().ok()?;
-    let version = payload.get("version").and_then(Value::as_str)?.to_string();
+    let version = payload.get("version").and_then(Value::as_str)?.to_owned();
     let tools = payload.get("tools").and_then(Value::as_array)?.clone();
     Some((version, tools))
 }
@@ -671,7 +673,7 @@ async fn call_core_tool_via_daemon(name: &str, args: &Value) -> Result<Option<Va
     use anyhow::Context;
     let url = format!("{}/api/v1/{name}", plugin_tool_http_base());
     let token = auth::loopback_token::get()
-        .map(|s| s.to_string())
+        .map(ToOwned::to_owned)
         .or_else(auth::loopback_token::read_from_disk)
         .context("loopback token unavailable — is the daemon running?")?;
     // Forward args verbatim: the daemon's `http_dispatch` performs the same
@@ -704,7 +706,7 @@ async fn call_core_tool_via_daemon(name: &str, args: &Value) -> Result<Option<Va
         .or_else(|| payload.get("error"))
         .and_then(Value::as_str)
         .unwrap_or("unknown error");
-    anyhow::bail!("tool '{name}' failed ({}): {msg}", status);
+    anyhow::bail!("tool '{name}' failed ({status}): {msg}");
 }
 
 /// A daemon error body that carries a remediation, rebuilt so the MCP reply
@@ -737,16 +739,11 @@ fn tool_error_result(e: &anyhow::Error) -> Value {
         .find_map(|c| c.downcast_ref::<contract::OrcaError>())
         .filter(|oe| oe.remediation.is_some())
         .and_then(|oe| serde_json::to_value(oe).ok());
-    match structured {
-        Some(sc) => json!({
+    structured.map_or_else(|| json!({ "content": [{ "type": "text", "text": format!("Error: {e}") }], "isError": true }), |sc| json!({
             "content": [{ "type": "text", "text": format!("Error: {e}") }],
             "isError": true,
             "structuredContent": sc,
-        }),
-        None => {
-            json!({ "content": [{ "type": "text", "text": format!("Error: {e}") }], "isError": true })
-        }
-    }
+        }))
 }
 
 // Context7 federation dispatch. All other tools flow through
@@ -911,7 +908,7 @@ mod tests {
         // the host/remote/cluster services. After it runs, the dispatch
         // inventory must be populated (the tables it installs are process-global).
         let cfg = Arc::new(Config::load().expect("config load"));
-        let ctx = build_tool_ctx(cfg.clone());
+        let ctx = build_tool_ctx(Arc::clone(&cfg));
         assert!(!ctx.local_transport());
         assert!(!ctx.second_factor());
         let local = build_local_tool_ctx(cfg);
@@ -1252,7 +1249,9 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_none_when_session_file_missing() {
-        let _home_guard = ORCA_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home_guard = ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // With ORCA_HOME pointed at an empty dir there is no `session` file, so
         // `std::fs::read_to_string` fails and the `?` short-circuits to None —
         // no ambient operator is fabricated from mere local state.
@@ -1273,7 +1272,9 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_none_for_empty_session_file() {
-        let _home_guard = ORCA_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home_guard = ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A present-but-blank `session` file trims to empty and must be rejected
         // (never treated as a valid session id) before any db lookup.
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-empty-{}", std::process::id()));
@@ -1294,7 +1295,9 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_none_for_unknown_session_id() {
-        let _home_guard = ORCA_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home_guard = ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A non-empty but bogus session id is looked up in `sessions` and finds
         // no active row (or the db can't be opened at all), so the resolver
         // still yields None — never an identity for an unrecognized session.
@@ -1346,7 +1349,9 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_returns_identity_for_active_session() {
-        let _home_guard = ORCA_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home_guard = ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Happy path: a present `session` file whose id maps to a non-expired,
         // non-revoked row must yield the joined user's identity (user_id /
         // username / role), and the resolver slides the session's expiry.
@@ -1355,7 +1360,7 @@ mod tests {
         identities::users::insert(&conn, "user-7", "carol", "$hash$", "admin", &created)
             .expect("seed user");
         let future = utils::time::now()
-            .plus(std::time::Duration::from_secs(3600))
+            .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         auth::sessions::insert(&conn, "sess-abc", "user-7", &created, &future)
             .expect("seed session");
@@ -1377,7 +1382,9 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_none_for_expired_session() {
-        let _home_guard = ORCA_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home_guard = ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A session row whose `expires_at` is in the past must be rejected by the
         // wall-clock guard (`exp_parsed <= now`) even though it is non-revoked
         // and present on disk.
@@ -1405,7 +1412,9 @@ mod tests {
 
     #[test]
     fn core_tool_catalog_includes_plugin_declared_tools() {
-        let _home_guard = ORCA_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home_guard = ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A plugin-declared row in orca.db must surface in the catalog as an
         // `<namespace>.<name>` entry carrying the plugin's description and its
         // parsed input schema — this is the plugin bridge's slice of tools/list.
@@ -1441,16 +1450,18 @@ mod tests {
 
     #[test]
     fn core_tool_catalog_plugin_rows_carry_the_declared_id() {
-        let _home_guard = ORCA_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home_guard = ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut conn, dir) = wire_isolated_home("pluginid");
         let id = "019a5c1e-7b3a-7c4d-8e2f-0123456789ab";
         let decl = |name: &str, id: Option<&str>| {
             (
                 format!("idns.{name}"),
-                "d".to_string(),
-                "{}".to_string(),
-                "general".to_string(),
-                id.map(str::to_string),
+                "d".to_owned(),
+                "{}".to_owned(),
+                "general".to_owned(),
+                id.map(str::to_owned),
             )
         };
         db::plugin_tools::replace(
@@ -1470,7 +1481,9 @@ mod tests {
 
     #[test]
     fn core_tool_catalog_defaults_invalid_plugin_schema_to_object() {
-        let _home_guard = ORCA_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home_guard = ORCA_HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A plugin row whose stored input_schema is not valid JSON must not
         // break the catalog: the entry falls back to a bare `{"type":"object"}`
         // schema so tools/list stays a valid MCP catalog.
@@ -1614,7 +1627,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .filter_map(|t| t["name"].as_str().map(str::to_owned))
                 .collect();
             listed.push(names.iter().any(|n| n == admin_tool));
         }
@@ -1686,7 +1699,7 @@ mod tests {
                 .split(" (ref ")
                 .next()
                 .unwrap()
-                .to_string();
+                .to_owned();
             seen.push((resp["error"]["code"].clone(), generic));
         }
         assert_eq!(seen[0].0, -32000, "{seen:?}");
@@ -1792,7 +1805,7 @@ mod tests {
         let tool = dispatch::mcp_definitions()
             .into_iter()
             .find_map(|d| {
-                let name = d["name"].as_str()?.to_string();
+                let name = d["name"].as_str()?.to_owned();
                 (dispatch::tool_exists(&name)
                     && d["inputSchema"]["properties"]["systemId"].is_null())
                 .then_some(name)

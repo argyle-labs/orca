@@ -170,7 +170,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn DiagnosticsProvider>>>> =
 /// the existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn DiagnosticsProvider>) {
     let mut g = GLOBAL.write().expect("diagnostics registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -210,8 +210,8 @@ pub async fn diagnose(args: DiagnoseArgs) -> Vec<Finding> {
         match p.diagnose(args.clone()).await {
             Ok(mut findings) => out.append(&mut findings),
             Err(e) => out.push(Finding {
-                id: "provider-error".to_string(),
-                provider: p.name().to_string(),
+                id: "provider-error".to_owned(),
+                provider: p.name().to_owned(),
                 severity: Severity::Crit,
                 title: format!("Provider '{}' failed to diagnose", p.name()),
                 detail: e.to_string(),
@@ -229,7 +229,7 @@ pub async fn diagnose(args: DiagnoseArgs) -> Vec<Finding> {
 /// [`RepairSpec::delegate`] at execution time — the caller only holds the id.
 pub async fn find_repair_spec(provider: &str, repair_id: &str) -> Option<RepairSpec> {
     diagnose(DiagnoseArgs {
-        provider: Some(provider.to_string()),
+        provider: Some(provider.to_owned()),
     })
     .await
     .into_iter()
@@ -325,8 +325,8 @@ fn unit_outcome_summary(outcome: &crate::unit::VerbOutcome) -> String {
         crate::unit::VerbOutcome::Action(a) => {
             format!("changed={}, {}", a.changed, a.message)
         }
-        crate::unit::VerbOutcome::Item(_) => "item returned".to_string(),
-        crate::unit::VerbOutcome::Items(_) => "items returned".to_string(),
+        crate::unit::VerbOutcome::Item(_) => "item returned".to_owned(),
+        crate::unit::VerbOutcome::Items(_) => "items returned".to_owned(),
     }
 }
 
@@ -419,7 +419,7 @@ impl DiagnosticsProxy {
         op: &'static str,
         args: serde_json::Value,
     ) -> BoxFuture<'_, Result<T>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("diagnostics", &name);
@@ -544,7 +544,7 @@ mod tests {
                 let (name, mgr, resolved) = (
                     self.name.clone(),
                     self.unit_manager.clone(),
-                    self.resolved.clone(),
+                    std::sync::Arc::clone(&self.resolved),
                 );
                 Box::pin(async move {
                     if *resolved.lock().unwrap() {
@@ -610,7 +610,10 @@ mod tests {
                 Box::pin(async { Ok(vec![]) })
             }
             fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
-                let (seen, resolved) = (self.seen.clone(), self.resolved.clone());
+                let (seen, resolved) = (
+                    std::sync::Arc::clone(&self.seen),
+                    std::sync::Arc::clone(&self.resolved),
+                );
                 Box::pin(async move {
                     if let VerbArgs::Update(u) = &args {
                         seen.lock().unwrap().push(format!(
@@ -635,12 +638,12 @@ mod tests {
             register_provider(Arc::new(DelegatingProvider {
                 name: "diag-gate".into(),
                 unit_manager: "unit-gate@test".into(),
-                resolved: resolved.clone(),
+                resolved: std::sync::Arc::clone(&resolved),
             }));
             crate::unit::register_provider(Arc::new(RecordingUnit {
                 name: "unit-gate".into(),
-                seen: seen.clone(),
-                resolved: resolved.clone(),
+                seen: std::sync::Arc::clone(&seen),
+                resolved: std::sync::Arc::clone(&resolved),
             }));
 
             // No confirm on a non-automatic delegated repair → plan only.
@@ -669,12 +672,12 @@ mod tests {
             register_provider(Arc::new(DelegatingProvider {
                 name: "diag-run".into(),
                 unit_manager: "unit-run@test".into(),
-                resolved: resolved.clone(),
+                resolved: std::sync::Arc::clone(&resolved),
             }));
             crate::unit::register_provider(Arc::new(RecordingUnit {
                 name: "unit-run".into(),
-                seen: seen.clone(),
-                resolved: resolved.clone(),
+                seen: std::sync::Arc::clone(&seen),
+                resolved: std::sync::Arc::clone(&resolved),
             }));
 
             let out = repair(RepairArgs {

@@ -42,11 +42,11 @@ pub fn insert(
         params![id, user_id, now, expires_at],
     )?;
     Ok(Session {
-        id: id.to_string(),
-        user_id: user_id.to_string(),
-        created_at: now.to_string(),
-        last_used_at: now.to_string(),
-        expires_at: expires_at.to_string(),
+        id: id.to_owned(),
+        user_id: user_id.to_owned(),
+        created_at: now.to_owned(),
+        last_used_at: now.to_owned(),
+        expires_at: expires_at.to_owned(),
     })
 }
 

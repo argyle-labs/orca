@@ -45,6 +45,7 @@ pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 /// Whether the parent activated instrumentation for this process. Reads
 /// [`INSTRUMENT_ENV`]; `true` only when it is exactly `"1"`. This is the single
 /// gate for every opt-in behavior (provider registration, diagnostics work).
+#[must_use]
 pub fn enabled() -> bool {
     std::env::var_os(INSTRUMENT_ENV).is_some_and(|v| v == "1")
 }
@@ -236,7 +237,7 @@ where
         // The registry holds only a Weak, erased to `dyn InventoryHandle`; it
         // upgrades while this struct's `inner` strong ref lives and prunes once
         // the inventory is dropped.
-        let handle: Arc<dyn InventoryHandle> = inner.clone();
+        let handle: Arc<dyn InventoryHandle> = Arc::<Mutex<Inner<_, _>>>::clone(&inner);
         register_inventory(Arc::downgrade(&handle));
         drop(handle);
         Self { inner }
@@ -244,6 +245,7 @@ where
 
     /// Set a capacity cap. Beyond it, [`reconcile`](Self::reconcile) /
     /// [`insert`](Self::insert) evict the oldest entries.
+    #[must_use]
     pub fn with_capacity(self, capacity: usize) -> Self {
         self.inner.lock().expect("PollInventory poisoned").capacity = Some(capacity);
         self
@@ -251,6 +253,7 @@ where
 
     /// Set a per-entry TTL. Entries older than `ttl` are pruned on the next
     /// mutation or stats read.
+    #[must_use]
     pub fn with_ttl(self, ttl: Duration) -> Self {
         self.inner.lock().expect("PollInventory poisoned").ttl = Some(ttl);
         self
@@ -267,7 +270,7 @@ where
         let mut next: HashMap<K, Entry<V>> = HashMap::new();
         let mut order: VecDeque<K> = VecDeque::new();
         for (k, v) in snapshot {
-            let inserted = g.map.get(&k).map(|e| e.inserted).unwrap_or(now);
+            let inserted = g.map.get(&k).map_or(now, |e| e.inserted);
             if !next.contains_key(&k) {
                 order.push_back(k.clone());
             }
@@ -298,6 +301,7 @@ where
     }
 
     /// Live entry count after TTL pruning.
+    #[must_use]
     pub fn len(&self) -> usize {
         let now = Instant::now();
         let mut g = self.inner.lock().expect("PollInventory poisoned");
@@ -306,6 +310,7 @@ where
     }
 
     /// Whether the inventory is empty (after TTL pruning).
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -319,6 +324,7 @@ where
     }
 
     /// This inventory's current stats (name, len, capacity).
+    #[must_use]
     pub fn stats(&self) -> InventoryStats {
         InventoryHandle::stats(&*self.inner)
     }
@@ -344,6 +350,7 @@ impl Drop for FlightGuard<'_> {
 }
 
 impl SingleFlight {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -372,6 +379,7 @@ pub struct PollDriver {
 
 impl PollDriver {
     /// A driver polling every `interval`.
+    #[must_use]
     pub fn new(interval: Duration) -> Self {
         Self {
             interval,
@@ -463,7 +471,8 @@ impl StatsSource for JemallocSource {
 
 /// Count this process's open file descriptors (Linux: entries in `/proc/self/fd`).
 /// `None` off Linux.
-pub fn open_fd_count() -> Option<usize> {
+#[must_use]
+pub const fn open_fd_count() -> Option<usize> {
     #[cfg(target_os = "linux")]
     {
         std::fs::read_dir("/proc/self/fd")
@@ -478,7 +487,8 @@ pub fn open_fd_count() -> Option<usize> {
 
 /// This process's resident set size in bytes (Linux: `/proc/self/statm`).
 /// `None` off Linux.
-pub fn process_rss_bytes() -> Option<u64> {
+#[must_use]
+pub const fn process_rss_bytes() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
@@ -510,18 +520,20 @@ pub mod diag {
     // typed against the diagnostics schemas at the ends. Sanctioned opaque seam,
     // scoped to this dispatch shim — the same allowance `serve.rs` carries.
     #![allow(clippy::disallowed_types)]
-    use super::*;
+    use super::{JemallocSource, StatsSource, inventory_stats, open_fd_count, process_rss_bytes};
     use crate::contract::diagnostics::{DIAGNOSE_OP, DiagnoseArgs, REPAIR_OP, RepairArgs};
     use crate::contract::{Finding, RepairOutcome, Severity};
     use crate::serde_json::{self, Value};
 
     /// Diagnostics-provider registry name for a plugin's built-in instrumentation
     /// provider (distinct from any provider the plugin already ships).
+    #[must_use]
     pub fn provider_name(plugin: &str) -> String {
         format!("{plugin}-instrument")
     }
 
     /// Invoke prefix the core diagnostics proxy calls back through.
+    #[must_use]
     pub fn invoke_prefix(plugin: &str) -> String {
         format!("{plugin}.__orca_diag")
     }
@@ -529,6 +541,7 @@ pub mod diag {
     /// The `diagnostics` [`BackendDef`](crate::abi::BackendDef) JSON value the
     /// serve loop appends to the plugin's advertised backends when instrumentation
     /// is active.
+    #[must_use]
     pub fn backend_def(plugin: &str) -> Value {
         serde_json::json!({
             "domain": "diagnostics",
@@ -604,6 +617,7 @@ pub mod diag {
     /// Answer `<plugin>.__orca_diag.{diagnose,repair}` — the ops the core
     /// diagnostics proxy invokes. Returns `None` for any tool outside this
     /// prefix, so the serve loop falls through to normal dispatch.
+    #[must_use]
     pub fn dispatch(plugin: &str, tool: &str, _args: Value) -> Option<Result<Value, Value>> {
         let op = tool
             .strip_prefix(&invoke_prefix(plugin))
@@ -612,7 +626,7 @@ pub mod diag {
             DIAGNOSE_OP => {
                 // Args are a DiagnoseArgs filter; we ignore the provider filter
                 // (core already routes to us) and always return our findings.
-                let _: DiagnoseArgs = serde_json::from_value(_args).unwrap_or_default();
+                let _unused: DiagnoseArgs = serde_json::from_value(_args).unwrap_or_default();
                 let findings = findings(plugin, &JemallocSource);
                 serde_json::to_value(findings).map_err(|e| Value::String(e.to_string()))
             }
@@ -696,7 +710,7 @@ mod tests {
     #[tokio::test]
     async fn poll_driver_skips_when_in_flight() {
         let inv: PollInventory<u32, u32> = PollInventory::new("t-driver");
-        let driver = PollDriver::new(Duration::from_secs(3600));
+        let driver = PollDriver::new(Duration::from_hours(1));
         let ran = driver
             .poll_once(&inv, || async { vec![(1u32, 1u32)] })
             .await;

@@ -26,18 +26,20 @@ pub enum ConfigFormat {
 
 impl ConfigFormat {
     /// Lower-case name used in error messages.
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            ConfigFormat::Json => "json",
-            ConfigFormat::Yaml => "yaml",
-            ConfigFormat::Toml => "toml",
-            ConfigFormat::Xml => "xml",
+            Self::Json => "json",
+            Self::Yaml => "yaml",
+            Self::Toml => "toml",
+            Self::Xml => "xml",
         }
     }
 }
 
 /// Infer the format from a path's extension, case-insensitively. `None` means
 /// "orca does not know this format" — never "invalid".
+#[must_use]
 pub fn from_path(path: &Path) -> Option<ConfigFormat> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -212,14 +214,14 @@ mod tests {
 </NetworkConfiguration>
 "#;
 
-    const NETWORK_XML_QUOTES_STRIPPED: &str = r#"<?xml version=1.0 encoding=utf-8?>
+    const NETWORK_XML_QUOTES_STRIPPED: &str = r"<?xml version=1.0 encoding=utf-8?>
 <NetworkConfiguration xmlns:xsd=http://www.w3.org/2001/XMLSchema>
   <EnableHttps>false</EnableHttps>
   <KnownProxies>
     <string>10.0.0.5</string>
   </KnownProxies>
 </NetworkConfiguration>
-"#;
+";
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)

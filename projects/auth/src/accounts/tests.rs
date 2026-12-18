@@ -51,8 +51,8 @@ struct FakeProvider {
 impl FakeProvider {
     fn new(name: &str, secret: &str, holds: Option<(Id, Id)>) -> Arc<Self> {
         Arc::new(Self {
-            name: name.to_string(),
-            secret: secret.to_string(),
+            name: name.to_owned(),
+            secret: secret.to_owned(),
             holds,
             faults: Mutex::default(),
             live: Mutex::default(),
@@ -71,7 +71,7 @@ impl FakeProvider {
             .lock()
             .unwrap()
             .values
-            .insert(key.to_string(), value.to_string());
+            .insert(key.to_owned(), value.to_owned());
     }
 
     async fn store(
@@ -90,7 +90,7 @@ impl FakeProvider {
         }
         tokio::task::yield_now().await;
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
-        self.live.lock().unwrap().attempted.push(value.to_string());
+        self.live.lock().unwrap().attempted.push(value.to_owned());
         let faults = self.faults.lock().unwrap();
         if rollback && faults.replace_vault_on_rollback {
             db::pool::Db::process()
@@ -118,7 +118,7 @@ impl FakeProvider {
             .lock()
             .unwrap()
             .values
-            .insert(key, value.to_string());
+            .insert(key, value.to_owned());
         Ok(AccountOutcome {
             executed: true,
             restored,
@@ -250,11 +250,11 @@ fn account(unit: &Id, name: &str, provider: &str, secret: &str) -> Account {
     Account {
         id: id(),
         unit_id: unit.clone(),
-        name: name.to_string(),
+        name: name.to_owned(),
         kind: AccountKind::ApiKey,
-        provider: provider.to_string(),
+        provider: provider.to_owned(),
         roles: Vec::new(),
-        secret_ref: secret.to_string(),
+        secret_ref: secret.to_owned(),
         managed: true,
         enabled: true,
         state: AccountState::Active,
@@ -282,8 +282,8 @@ fn fixture(tag: &str) -> Fixture {
     );
     owner.seed(&owner_key(&owner_unit, "api"), ORIGINAL);
     consumer.seed(SETTING, ORIGINAL);
-    contract::account::register_provider(owner.clone());
-    contract::account::register_provider(consumer.clone());
+    contract::account::register_provider(Arc::<FakeProvider>::clone(&owner));
+    contract::account::register_provider(Arc::<FakeProvider>::clone(&consumer));
 
     let main = account(&owner_unit, "api", owner.name(), &secret);
     store::insert(&conn, &main).unwrap();
@@ -292,8 +292,8 @@ fn fixture(tag: &str) -> Fixture {
         &AccountHolder {
             account_id: main.id.clone(),
             consumer_unit_id: consumer_unit,
-            provider: consumer.name().to_string(),
-            setting: SETTING.to_string(),
+            provider: consumer.name().to_owned(),
+            setting: SETTING.to_owned(),
             created_at: 0,
         },
     )
@@ -569,7 +569,7 @@ async fn a_provider_error_never_carries_the_value_or_its_encodings() {
         );
     })
     .await;
-    let value = utils::secret::Secret::new(ORIGINAL.to_string());
+    let value = utils::secret::Secret::new(ORIGINAL.to_owned());
     let scrub = rotate::Scrub::of([&value]);
     let hex = utils::hash::hex_encode(ORIGINAL.as_bytes());
     for leaked in [hex.clone(), hex.to_uppercase()] {
@@ -622,7 +622,7 @@ async fn a_cancelled_request_does_not_abandon_the_rotation() {
     let f = fixture("cancel");
     let reached = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
-    *f.consumer.gate.lock().unwrap() = Some((reached.clone(), release.clone()));
+    *f.consumer.gate.lock().unwrap() = Some((Arc::clone(&reached), Arc::clone(&release)));
     db::with_db_path(f.path.clone(), async {
         let account = f.account.clone();
         let request = tokio::spawn(db::with_db_path(f.path.clone(), async move {

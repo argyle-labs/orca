@@ -242,7 +242,7 @@ mod tests {
 
     struct FakeKind;
     impl BackupKindPlugin for FakeKind {
-        fn kind(&self) -> &str {
+        fn kind(&self) -> &'static str {
             "vm"
         }
         fn title(&self) -> String {
@@ -265,7 +265,7 @@ mod tests {
 
     struct UnchangedKind;
     impl BackupKindPlugin for UnchangedKind {
-        fn kind(&self) -> &str {
+        fn kind(&self) -> &'static str {
             "game-saves"
         }
         fn backup(&self, _dir: &Path, _instance: &str) -> Result<BackupOutcome, String> {
@@ -328,7 +328,7 @@ mod tests {
 
     struct FakeTarget;
     impl BackupTargetPlugin for FakeTarget {
-        fn kind(&self) -> &str {
+        fn kind(&self) -> &'static str {
             "pbs"
         }
         fn open(&self, name: &str) -> Result<String, String> {

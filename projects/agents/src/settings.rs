@@ -139,6 +139,7 @@ pub enum HookCommandKind {
 /// then by matcher (preserving contribution order within a matcher). Returns an
 /// empty map when there are no hooks, so callers can decide not to touch the
 /// file at all.
+#[must_use]
 pub fn hooks_to_settings_tree(hooks: &[HookDef]) -> BTreeMap<HookEvent, Vec<HookMatcherGroup>> {
     let mut by_event: BTreeMap<HookEvent, Vec<HookMatcherGroup>> = BTreeMap::new();
     for hook in hooks {
@@ -171,9 +172,9 @@ mod tests {
     fn hook(event: HookEvent, matcher: &str, command: &str) -> HookDef {
         HookDef {
             event,
-            matcher: matcher.to_string(),
-            command: command.to_string(),
-            origin: "test".to_string(),
+            matcher: matcher.to_owned(),
+            command: command.to_owned(),
+            origin: "test".to_owned(),
         }
     }
 

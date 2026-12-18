@@ -17,12 +17,12 @@ impl SessionLog {
     pub fn new(project: Option<&str>, logs_dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(logs_dir)?;
 
-        let project = project.unwrap_or("general").to_string();
+        let project = project.unwrap_or("general").to_owned();
         let now = utils::time::now().compact();
         let session_id = format!("{now}_{project}");
         let path = logs_dir.join(format!("{session_id}.jsonl"));
 
-        let log = SessionLog {
+        let log = Self {
             path,
             session_id: session_id.clone(),
             project,
@@ -69,10 +69,12 @@ impl SessionLog {
         }))
     }
 
+    #[must_use]
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
 
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -82,7 +84,7 @@ impl SessionLog {
             .create(true)
             .append(true)
             .open(&self.path)?;
-        writeln!(file, "{}", record)?;
+        writeln!(file, "{record}")?;
         Ok(())
     }
 }
@@ -90,7 +92,7 @@ impl SessionLog {
 fn session_files(logs_dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
     let mut files: Vec<_> = std::fs::read_dir(logs_dir)?
         .flatten()
-        .filter(|e| e.path().extension().map(|x| x == "jsonl").unwrap_or(false))
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
         .collect();
     files.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
     Ok(files)
@@ -108,14 +110,14 @@ fn read_records(path: &Path) -> Vec<serde_json::Value> {
         if r["type"].as_str() == Some("flag")
             && let (Some(ref_id), Some(note)) = (r["ref"].as_str(), r["note"].as_str())
         {
-            flags.insert(ref_id.to_string(), note.to_string());
+            flags.insert(ref_id.to_owned(), note.to_owned());
         }
     }
 
     raw.into_iter()
         .filter(|r| r["type"].as_str() != Some("flag"))
         .map(|mut r| {
-            if let Some(id) = r["id"].as_str().map(str::to_string)
+            if let Some(id) = r["id"].as_str().map(str::to_owned)
                 && let Some(note) = flags.get(&id)
             {
                 r["important"] = json!(true);
@@ -196,7 +198,7 @@ pub struct SessionSummary {
 mod tests {
     use super::*;
 
-    fn make_log(dir: &std::path::Path, project: Option<&str>) -> SessionLog {
+    fn make_log(dir: &Path, project: Option<&str>) -> SessionLog {
         SessionLog::new(project, dir).expect("SessionLog::new")
     }
 
@@ -310,7 +312,7 @@ mod tests {
         // Create 3 session logs
         for i in 0..3 {
             std::thread::sleep(std::time::Duration::from_millis(10));
-            let _ = make_log(tmp.path(), Some(&format!("proj{i}")));
+            _ = make_log(tmp.path(), Some(&format!("proj{i}")));
         }
         let summaries = list_sessions(tmp.path(), 2).unwrap();
         assert_eq!(summaries.len(), 2);
@@ -364,7 +366,7 @@ mod tests {
     fn recall_session_returns_records_for_known_session() {
         let tmp = tempfile::tempdir().unwrap();
         let mut log = make_log(tmp.path(), Some("proj"));
-        let sid = log.session_id().to_string();
+        let sid = log.session_id().to_owned();
         log.append("user", "wolf", "recalled content", &[]).unwrap();
         drop(log);
 

@@ -369,15 +369,15 @@ fn replicate_merge(conn: &Connection, rows: Value) -> Result<usize> {
             row.get(k)
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
-                .to_string()
+                .to_owned()
         };
         let op_id = s("op_id");
-        let entity = canonical_entity(&s("entity")).to_string();
-        let key_col = canonical_key_col(&entity, &s("key_col")).to_string();
+        let entity = canonical_entity(&s("entity")).to_owned();
+        let key_col = canonical_key_col(&entity, &s("key_col")).to_owned();
         let key_val = s("key_val");
         let mut op = s("op");
         let origin = s("origin");
-        let stamp_ms = row.get("stamp_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+        let stamp_ms = row.get("stamp_ms").and_then(Value::as_i64).unwrap_or(0);
         if op_id.is_empty() || entity.is_empty() || key_val.is_empty() || op.is_empty() {
             continue;
         }
@@ -392,7 +392,7 @@ fn replicate_merge(conn: &Connection, rows: Value) -> Result<usize> {
             if reason != ROW_DELETE_REFUSED || op != "delete" {
                 continue;
             }
-            op = "refused".to_string();
+            "refused".clone_into(&mut op);
         }
         let n = conn.execute(
             "INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms, local_origin)
@@ -831,7 +831,7 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(ids, vec!["c".to_string()]);
+        assert_eq!(ids, vec!["c".to_owned()]);
     }
 
     #[test]

@@ -161,12 +161,13 @@ impl Severity {
     /// Single-emoji shortcode used as a title prefix and as the first ntfy
     /// tag. Shortcodes (not unicode) so ntfy / Slack / Discord all expand
     /// them natively.
-    pub fn emoji_tag(self) -> &'static str {
+    #[must_use]
+    pub const fn emoji_tag(self) -> &'static str {
         match self {
-            Severity::Info => "white_check_mark",
-            Severity::Warn => "warning",
-            Severity::Error => "rotating_light",
-            Severity::Critical => "fire",
+            Self::Info => "white_check_mark",
+            Self::Warn => "warning",
+            Self::Error => "rotating_light",
+            Self::Critical => "fire",
         }
     }
 }
@@ -175,14 +176,15 @@ impl EventClass {
     /// Class glyph shown after the severity emoji. Picked for visual
     /// distinctness in a notification list — heartbeat is a heartbeat,
     /// drift is a compass, rotation is a recycle arrow, etc.
-    pub fn emoji_tag(self) -> &'static str {
+    #[must_use]
+    pub const fn emoji_tag(self) -> &'static str {
         match self {
-            EventClass::Heartbeat => "heartbeat",
-            EventClass::Drift => "compass",
-            EventClass::Rotation => "arrows_counterclockwise",
-            EventClass::Lifecycle => "package",
-            EventClass::Alert => "bell",
-            EventClass::Approval => "raised_hand",
+            Self::Heartbeat => "heartbeat",
+            Self::Drift => "compass",
+            Self::Rotation => "arrows_counterclockwise",
+            Self::Lifecycle => "package",
+            Self::Alert => "bell",
+            Self::Approval => "raised_hand",
         }
     }
 }
@@ -259,7 +261,7 @@ pub async fn dispatch_op(
     endpoint: &str,
     op: &str,
     args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
+) -> Result<serde_json::Value, serde_json::Value> {
     fn err(msg: impl Into<String>) -> serde_json::Value {
         serde_json::Value::String(msg.into())
     }
@@ -295,6 +297,7 @@ pub enum SeverityOp {
 }
 
 impl SeverityMatch {
+    #[must_use]
     pub fn matches(&self, sev: Severity) -> bool {
         match self.op {
             SeverityOp::Eq => sev == self.level,
@@ -307,13 +310,16 @@ impl std::str::FromStr for SeverityMatch {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
-        let (op, rest) = if let Some(r) = s.strip_prefix(">=") {
-            (SeverityOp::Gte, r.trim())
-        } else if let Some(r) = s.strip_prefix("==") {
-            (SeverityOp::Eq, r.trim())
-        } else {
-            (SeverityOp::Eq, s)
-        };
+        let (op, rest) = s.strip_prefix(">=").map_or_else(
+            || {
+                if let Some(r) = s.strip_prefix("==") {
+                    (SeverityOp::Eq, r.trim())
+                } else {
+                    (SeverityOp::Eq, s)
+                }
+            },
+            |r| (SeverityOp::Gte, r.trim()),
+        );
         let level = match rest.to_ascii_lowercase().as_str() {
             "info" => Severity::Info,
             "warn" => Severity::Warn,
@@ -321,7 +327,7 @@ impl std::str::FromStr for SeverityMatch {
             "critical" => Severity::Critical,
             other => return Err(format!("unknown severity `{other}`")),
         };
-        Ok(SeverityMatch { op, level })
+        Ok(Self { op, level })
     }
 }
 
@@ -346,6 +352,7 @@ pub struct Match {
 }
 
 impl Match {
+    #[must_use]
     pub fn matches(&self, event: &Event) -> bool {
         if let Some(c) = self.class
             && c != event.class
@@ -417,6 +424,7 @@ impl RoutingConfig {
     /// Decide which backend names should receive `event`. Returns
     /// `default` if no routes match, or an empty vec if there are no
     /// routes AND no default (caller's responsibility to fall back).
+    #[must_use]
     pub fn targets(&self, event: &Event) -> Vec<String> {
         let mut hit = false;
         let mut out: Vec<String> = Vec::new();
@@ -459,6 +467,7 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             backends: Vec::new(),
@@ -466,11 +475,13 @@ impl Dispatcher {
         }
     }
 
+    #[must_use]
     pub fn with_backend(mut self, backend: Box<dyn Backend>) -> Self {
         self.backends.push(backend);
         self
     }
 
+    #[must_use]
     pub fn with_routing(mut self, routing: RoutingConfig) -> Self {
         self.routing = Some(routing);
         self
@@ -491,20 +502,20 @@ impl Dispatcher {
     /// resolve to a registered backend are silently skipped (logging is
     /// the caller's job).
     pub async fn emit(&self, event: &Event) -> Vec<EmitOutcome> {
-        let selected: Vec<&Box<dyn Backend>> = match &self.routing {
-            None => self.backends.iter().collect(),
-            Some(cfg) => {
+        let selected: Vec<&Box<dyn Backend>> = self.routing.as_ref().map_or_else(
+            || self.backends.iter().collect(),
+            |cfg| {
                 let targets = cfg.targets(event);
                 targets
                     .iter()
                     .filter_map(|name| self.backends.iter().find(|b| b.name() == name))
                     .collect()
-            }
-        };
+            },
+        );
         let mut out = Vec::with_capacity(selected.len());
         for b in selected {
             out.push(EmitOutcome {
-                backend: b.name().to_string(),
+                backend: b.name().to_owned(),
                 result: b.emit(event).await,
             });
         }
@@ -537,7 +548,7 @@ struct GlobalState {
 /// routing rules' `send = [...]` entries match against.
 pub fn register_backend(backend: Arc<dyn Backend>) {
     let mut g = GLOBAL.write().expect("notifications global poisoned");
-    let name = backend.name().to_string();
+    let name = backend.name().to_owned();
     // Replace any existing entry with the same name. A backend plugin
     // reconnecting (or a dev rebuild that re-bootstraps) would otherwise
     // duplicate the entry and fan the same event out N times.
@@ -559,7 +570,7 @@ pub fn set_routing(routing: Option<RoutingConfig>) {
 /// `notify.status` tools.
 pub fn registered_backend_names() -> Vec<String> {
     let g = GLOBAL.read().expect("notifications global poisoned");
-    g.backends.iter().map(|b| b.name().to_string()).collect()
+    g.backends.iter().map(|b| b.name().to_owned()).collect()
 }
 
 /// Emit `event` through every backend selected by the routing config (or all
@@ -569,23 +580,23 @@ pub fn registered_backend_names() -> Vec<String> {
 pub async fn emit(event: &Event) -> Vec<EmitOutcome> {
     let selected = {
         let g = GLOBAL.read().expect("notifications global poisoned");
-        let chosen: Vec<Arc<dyn Backend>> = match &g.routing {
-            None => g.backends.clone(),
-            Some(cfg) => {
+        let chosen: Vec<Arc<dyn Backend>> = g.routing.as_ref().map_or_else(
+            || g.backends.clone(),
+            |cfg| {
                 let targets = cfg.targets(event);
                 targets
                     .iter()
                     .filter_map(|name| g.backends.iter().find(|b| b.name() == name).cloned())
                     .collect()
-            }
-        };
+            },
+        );
         drop(g);
         chosen
     };
     let mut out = Vec::with_capacity(selected.len());
     for b in selected {
         out.push(EmitOutcome {
-            backend: b.name().to_string(),
+            backend: b.name().to_owned(),
             result: b.emit(event).await,
         });
     }
@@ -653,7 +664,7 @@ impl Backend for NotifyProxy {
     async fn emit(&self, event: &Event) -> Result<MessageRef, BackendError> {
         let args_json = serde_json::to_string(event)
             .map_err(|e| BackendError::Transport(format!("encode `emit` args: {e}")))?;
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("notifications", &self.name);
         let out = tokio::task::spawn_blocking(move || invoke("emit", args_json, call))
             .await
@@ -692,7 +703,7 @@ mod tests {
     struct FailBackend;
     #[orca_async]
     impl Backend for FailBackend {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "fail"
         }
         async fn emit(&self, _: &Event) -> Result<MessageRef, BackendError> {
@@ -702,15 +713,15 @@ mod tests {
 
     #[tokio::test]
     async fn dispatcher_fans_out_to_all_backends_in_order() {
-        let a = std::sync::Arc::new(RecordingBackend {
+        let a = Arc::new(RecordingBackend {
             name: "a".into(),
             captured: Mutex::new(Vec::new()),
         });
-        let b = std::sync::Arc::new(RecordingBackend {
+        let b = Arc::new(RecordingBackend {
             name: "b".into(),
             captured: Mutex::new(Vec::new()),
         });
-        struct Forward(std::sync::Arc<RecordingBackend>);
+        struct Forward(Arc<RecordingBackend>);
         #[orca_async]
         impl Backend for Forward {
             fn name(&self) -> &str {
@@ -721,8 +732,8 @@ mod tests {
             }
         }
         let d = Dispatcher::new()
-            .with_backend(Box::new(Forward(a.clone())))
-            .with_backend(Box::new(Forward(b.clone())));
+            .with_backend(Box::new(Forward(Arc::clone(&a))))
+            .with_backend(Box::new(Forward(Arc::clone(&b))));
 
         let evt = Event::new(EventClass::Alert, Severity::Warn, "t", "test");
         let outcomes = d.emit(&evt).await;
@@ -736,11 +747,11 @@ mod tests {
 
     #[tokio::test]
     async fn dispatcher_continues_past_failing_backend() {
-        let good = std::sync::Arc::new(RecordingBackend {
+        let good = Arc::new(RecordingBackend {
             name: "good".into(),
             captured: Mutex::new(Vec::new()),
         });
-        struct Forward(std::sync::Arc<RecordingBackend>);
+        struct Forward(Arc<RecordingBackend>);
         #[orca_async]
         impl Backend for Forward {
             fn name(&self) -> &str {
@@ -752,7 +763,7 @@ mod tests {
         }
         let d = Dispatcher::new()
             .with_backend(Box::new(FailBackend))
-            .with_backend(Box::new(Forward(good.clone())));
+            .with_backend(Box::new(Forward(Arc::clone(&good))));
 
         let evt = Event::new(EventClass::Alert, Severity::Info, "t", "test");
         let outcomes = d.emit(&evt).await;
@@ -762,10 +773,8 @@ mod tests {
         assert_eq!(good.captured.lock().expect("mutex poisoned").len(), 1);
     }
 
-    fn make_disp_with_recorders(
-        names: &[&str],
-    ) -> (Dispatcher, Vec<std::sync::Arc<RecordingBackend>>) {
-        struct Forward(std::sync::Arc<RecordingBackend>);
+    fn make_disp_with_recorders(names: &[&str]) -> (Dispatcher, Vec<Arc<RecordingBackend>>) {
+        struct Forward(Arc<RecordingBackend>);
         #[orca_async]
         impl Backend for Forward {
             fn name(&self) -> &str {
@@ -778,11 +787,11 @@ mod tests {
         let mut d = Dispatcher::new();
         let mut arcs = Vec::new();
         for n in names {
-            let r = std::sync::Arc::new(RecordingBackend {
-                name: (*n).to_string(),
+            let r = Arc::new(RecordingBackend {
+                name: (*n).to_owned(),
                 captured: Mutex::new(Vec::new()),
             });
-            d.register(Box::new(Forward(r.clone())));
+            d.register(Box::new(Forward(Arc::clone(&r))));
             arcs.push(r);
         }
         (d, arcs)

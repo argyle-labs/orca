@@ -58,25 +58,26 @@ impl SourceProbe {
     /// types (`nfs`, `nfs4`, …) get the RPC-NULL [`Nfs`](Self::Nfs) probe; every
     /// other type gets the bare-TCP [`Tcp`](Self::Tcp) probe. An explicit
     /// [`Tcp`](Self::Tcp)/[`Nfs`](Self::Nfs) is returned unchanged.
-    pub fn resolve(self, fstype: &str) -> SourceProbe {
+    #[must_use]
+    pub fn resolve(self, fstype: &str) -> Self {
         match self {
-            SourceProbe::Auto => {
+            Self::Auto => {
                 if fstype.starts_with("nfs") {
-                    SourceProbe::Nfs
+                    Self::Nfs
                 } else {
-                    SourceProbe::Tcp
+                    Self::Tcp
                 }
             }
-            other => other,
+            other @ (Self::Tcp | Self::Nfs) => other,
         }
     }
 }
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
-fn default_confirm_ticks() -> u32 {
+const fn default_confirm_ticks() -> u32 {
     2
 }
 
@@ -131,7 +132,7 @@ pub enum DrainMode {
     Force,
 }
 
-fn default_settle_secs() -> u32 {
+const fn default_settle_secs() -> u32 {
     15
 }
 
@@ -186,7 +187,7 @@ impl RemountPolicy {
     /// legacy TEXT `remount_policy` column (the retiring `managed_mounts` table)
     /// is read through so the engine always works with the typed policy even
     /// where the on-disk column is still a string.
-    pub fn from_json_opt(s: Option<&str>) -> RemountPolicy {
+    pub fn from_json_opt(s: Option<&str>) -> Self {
         s.map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|s| serde_json::from_str(s).ok())

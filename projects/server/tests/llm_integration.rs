@@ -16,6 +16,7 @@ use ::model::{
     buffer_sink, classify_model, discover_all, estimate_context_window, resolve_model,
     select_for_task, stdout_sink,
 };
+use contract::config::Ports;
 use contract::config::{Config, Model};
 use serde_json::json;
 use std::path::PathBuf;
@@ -70,7 +71,7 @@ fn test_config() -> Config {
         app_dir: PathBuf::from("/tmp/.orca-test"),
         memory_root: PathBuf::from("/tmp"),
         db_path: PathBuf::from("/tmp/.orca-test/orca.db"),
-        ports: Default::default(),
+        ports: Ports::default(),
     }
 }
 
@@ -708,12 +709,9 @@ async fn reasoning_model_fallback_to_reasoning_content() {
     let url = lmstudio_url();
     let probe = LMStudioBackend::new(&url, "");
 
-    let models = match probe.list_models().await {
-        Err(_) => {
-            eprintln!("SKIP: LM Studio not available");
-            return;
-        }
-        Ok(m) => m,
+    let Ok(models) = probe.list_models().await else {
+        eprintln!("SKIP: LM Studio not available");
+        return;
     };
 
     let reasoning_model = models.iter().find(|m| {

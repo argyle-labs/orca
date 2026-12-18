@@ -11,24 +11,30 @@ use serde_json::{Value, json};
 #[folder = "../../docs"]
 struct OrcaDocs;
 
+#[must_use]
 pub fn list() -> Vec<String> {
     let mut files: Vec<String> = OrcaDocs::iter()
         .filter(|f| f.ends_with(".md"))
-        .map(|f| f.into_owned())
+        .map(std::borrow::Cow::into_owned)
         .collect();
     files.sort();
     files
 }
 
+#[must_use]
 pub fn read(path: &str) -> Option<String> {
-    let with_ext = if path.ends_with(".md") {
-        path.to_string()
+    let with_ext = if std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    {
+        path.to_owned()
     } else {
         format!("{path}.md")
     };
     OrcaDocs::get(&with_ext).map(|f| String::from_utf8_lossy(&f.data).into_owned())
 }
 
+#[must_use]
 pub fn search(query: &str) -> Vec<(String, Vec<String>)> {
     let q = query.to_lowercase();
     let mut results = Vec::new();
@@ -60,7 +66,7 @@ fn doc_title(path: &str) -> String {
             content
                 .lines()
                 .find(|l| l.starts_with("# "))
-                .map(|l| l[2..].trim().to_string())
+                .map(|l| l[2..].trim().to_owned())
         })
         .unwrap_or_else(|| {
             let stem = path
@@ -72,6 +78,7 @@ fn doc_title(path: &str) -> String {
         })
 }
 
+#[must_use]
 pub fn tree() -> Value {
     use std::collections::BTreeMap;
 
@@ -110,11 +117,13 @@ pub fn tree() -> Value {
     json!(nodes)
 }
 
+#[must_use]
 pub fn file_count() -> usize {
     list().len()
 }
 
 /// Typed mirror of [`tree`] returning `crate::tree::TreeNode` directly.
+#[must_use]
 pub fn tree_typed() -> Vec<crate::tree::TreeNode> {
     use crate::tree::{NodeType, TreeNode};
     use std::collections::BTreeMap;
@@ -171,7 +180,12 @@ mod tests {
         assert!(!files.is_empty(), "embedded docs should not be empty");
         // All entries should end in .md
         for f in &files {
-            assert!(f.ends_with(".md"), "unexpected non-.md entry: {f}");
+            assert!(
+                std::path::Path::new(f)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md")),
+                "unexpected non-.md entry: {f}"
+            );
         }
         // Should be sorted
         let mut sorted = files.clone();
@@ -224,7 +238,12 @@ mod tests {
         assert!(!results.is_empty(), "search for 'orca' should find results");
         // Each result has a filename and at least one matching line snippet.
         for (name, lines) in &results {
-            assert!(name.ends_with(".md"), "result name should be .md: {name}");
+            assert!(
+                std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md")),
+                "result name should be .md: {name}"
+            );
             assert!(
                 !lines.is_empty(),
                 "result should have matching lines: {name}"

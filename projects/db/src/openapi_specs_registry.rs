@@ -86,6 +86,7 @@ pub struct SyncMcpSpecsResult {
 
 /// Directory holding all tracked external API specs — both OpenAPI (.json)
 /// and GraphQL (.graphql) files live here.
+#[must_use]
 pub fn specs_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("ORCA_SPECS_DIR") {
         return PathBuf::from(custom);
@@ -196,6 +197,7 @@ pub mod scaffold {
     }
 
     /// Full internal spec scaffold — all endpoints, internal + public.
+    #[must_use]
     pub fn full_spec(entry: &SpecEntry) -> Value {
         let mut spec = base_spec_info(entry, "");
         spec["tags"] = json!([
@@ -206,6 +208,7 @@ pub mod scaffold {
     }
 
     /// Standalone public spec scaffold — complete, self-contained, public endpoints only.
+    #[must_use]
     pub fn public_spec(entry: &SpecEntry) -> Value {
         let mut spec = base_spec_info(entry, " (Public API)");
         spec["tags"] = json!([
@@ -220,7 +223,10 @@ pub mod scaffold {
 // upstream OpenAPI documents.
 #[allow(clippy::disallowed_types)]
 mod ops {
-    use super::*;
+    use super::{
+        Context, DbSpecRow, PathBuf, RegisterSpecResult, Result, SpecFilesPresence, SpecMetaRow,
+        anyhow, openapi_specs, specs_dir,
+    };
     use serde_json::Value;
 
     fn validate_repo(repo: &str) -> bool {
@@ -233,14 +239,14 @@ mod ops {
     pub async fn list_specs() -> Result<Vec<SpecMetaRow>> {
         let dir = specs_dir();
 
-        let registry: Vec<Value> = match std::fs::read_to_string(dir.join("registry.json")) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
+        let registry: Vec<Value> = std::fs::read_to_string(dir.join("registry.json")).map_or_else(
+            |_| Vec::new(),
+            |raw| serde_json::from_str(&raw).unwrap_or_default(),
+        );
         let mut by_repo: std::collections::HashMap<String, Value> = registry
             .into_iter()
             .filter_map(|e| {
-                let repo = e.get("repo")?.as_str()?.to_string();
+                let repo = e.get("repo")?.as_str()?.to_owned();
                 Some((repo, e))
             })
             .collect();
@@ -259,10 +265,10 @@ mod ops {
                         if stem.ends_with(".public") {
                             return None;
                         }
-                        return Some(stem.to_string());
+                        return Some(stem.to_owned());
                     }
                     if let Some(stem) = name.strip_suffix(".graphql") {
-                        return Some(stem.to_string());
+                        return Some(stem.to_owned());
                     }
                     None
                 })
@@ -276,19 +282,18 @@ mod ops {
                     .as_ref()
                     .and_then(|v| v.get("project"))
                     .and_then(|v| v.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| repo.clone());
+                    .map_or_else(|| repo.clone(), str::to_owned);
                 let base_url = entry
                     .as_ref()
                     .and_then(|v| v.get("baseUrl"))
                     .and_then(|v| v.as_str())
-                    .map(str::to_string);
+                    .map(str::to_owned);
                 let source = entry
                     .as_ref()
                     .and_then(|v| v.get("source"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("manual")
-                    .to_string();
+                    .to_owned();
                 let has_full = dir.join(format!("{repo}.json")).exists();
                 let has_public = dir.join(format!("{repo}.public.json")).exists();
                 let has_graphql = dir.join(format!("{repo}.graphql")).exists();
@@ -296,7 +301,7 @@ mod ops {
                     repo,
                     project,
                     source,
-                    namespace: "orca".to_string(),
+                    namespace: "orca".to_owned(),
                     source_mcp: None,
                     base_url,
                     captured_at: None,
@@ -323,12 +328,12 @@ mod ops {
                         .as_deref()
                         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                         .and_then(|v| v["paths"].as_object().map(|p| p.len() as u32));
-                    let namespace = s.source_mcp.clone().unwrap_or_else(|| "orca".to_string());
+                    let namespace = s.source_mcp.clone().unwrap_or_else(|| "orca".to_owned());
                     let source = if s.source_mcp.is_some() { "mcp" } else { "url" };
                     out.push(SpecMetaRow {
                         repo: s.name.clone(),
                         project: s.name,
-                        source: source.to_string(),
+                        source: source.to_owned(),
                         namespace,
                         source_mcp: s.source_mcp,
                         base_url: s.url,
@@ -362,10 +367,10 @@ mod ops {
                                 if stem.ends_with(".public") {
                                     return None;
                                 }
-                                return Some(stem.to_string());
+                                return Some(stem.to_owned());
                             }
                             if let Some(stem) = name.strip_suffix(".graphql") {
-                                return Some(stem.to_string());
+                                return Some(stem.to_owned());
                             }
                             None
                         })
@@ -382,7 +387,7 @@ mod ops {
                         out.push(SpecMetaRow {
                             repo: repo.clone(),
                             project: repo,
-                            source: "plugin".to_string(),
+                            source: "plugin".to_owned(),
                             namespace: plugin.id.clone(),
                             source_mcp: None,
                             base_url: None,
@@ -441,8 +446,8 @@ mod ops {
         let cached_at = utils::time::now_rfc3339();
         let conn = crate::open_default()?;
         let row = openapi_specs::OpenApiSpecRow {
-            name: name.to_string(),
-            url: Some(url.to_string()),
+            name: name.to_owned(),
+            url: Some(url.to_owned()),
             source_mcp: None,
             spec_json: Some(spec_text),
             cached_at: Some(cached_at.clone()),
@@ -450,8 +455,8 @@ mod ops {
         };
         openapi_specs::upsert(&conn, &row)?;
         Ok(RegisterSpecResult {
-            name: name.to_string(),
-            url: Some(url.to_string()),
+            name: name.to_owned(),
+            url: Some(url.to_owned()),
             source_mcp: None,
             path_count,
             cached_at: Some(cached_at),
@@ -526,7 +531,9 @@ mod tests {
         F: FnOnce(PathBuf) -> Fut,
         Fut: Future<Output = T>,
     {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let specs = tempfile::tempdir().unwrap();
         let db = tempfile::tempdir().unwrap();
         // SAFETY: set_var is single-threaded here — ENV_LOCK serializes callers.
@@ -560,7 +567,9 @@ mod tests {
 
     #[test]
     fn specs_dir_honors_env_override() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe {
             std::env::set_var("ORCA_SPECS_DIR", "/custom/specs/path");
         }
@@ -572,7 +581,9 @@ mod tests {
 
     #[test]
     fn specs_dir_falls_back_to_home() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe {
             std::env::remove_var("ORCA_SPECS_DIR");
             std::env::set_var("HOME", "/home/tester");
@@ -945,7 +956,7 @@ mod tests {
                 tier: "official".into(),
                 context_injection: "none".into(),
                 enabled: true,
-                command_map: Default::default(),
+                command_map: std::collections::HashMap::default(),
                 nav_links: vec![],
                 search_tools: vec![],
                 specs_dir: Some(plugin_specs.path().to_string_lossy().into_owned()),
@@ -958,7 +969,7 @@ mod tests {
                 tier: "official".into(),
                 context_injection: "none".into(),
                 enabled: false,
-                command_map: Default::default(),
+                command_map: std::collections::HashMap::default(),
                 nav_links: vec![],
                 search_tools: vec![],
                 specs_dir: Some(plugin_specs.path().to_string_lossy().into_owned()),

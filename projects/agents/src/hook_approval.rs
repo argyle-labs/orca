@@ -21,6 +21,7 @@ pub type Approvals = BTreeSet<(String, String)>;
 
 /// Content hash of a hook: sha256 over event, matcher and command, each
 /// length-prefixed (u64 LE) so no field boundary can be shifted into another.
+#[must_use]
 pub fn hook_hash(hook: &HookDef) -> String {
     let event = serde_json::to_string(&hook.event).unwrap_or_default();
     let mut h = Sha256::new();
@@ -37,6 +38,7 @@ fn store_path() -> Option<PathBuf> {
 
 /// Load persisted approvals. A missing or unreadable file means nothing is
 /// approved — the gate fails closed.
+#[must_use]
 pub fn load() -> Approvals {
     store_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -44,6 +46,7 @@ pub fn load() -> Approvals {
         .unwrap_or_default()
 }
 
+#[must_use]
 pub fn is_approved(approvals: &Approvals, hook: &HookDef) -> bool {
     approvals.contains(&(hook.origin.clone(), hook_hash(hook)))
 }
@@ -67,7 +70,7 @@ pub fn approve(origin: &str, hash: &str) -> anyhow::Result<()> {
     lock.lock()
         .with_context(|| format!("lock {}", lock_path.display()))?;
     let mut approvals = load();
-    approvals.insert((origin.to_string(), hash.to_string()));
+    approvals.insert((origin.to_owned(), hash.to_owned()));
     write_private_synced(&path, &serde_json::to_vec_pretty(&approvals)?)
         .with_context(|| format!("write {}", path.display()))?;
     Ok(())
@@ -78,7 +81,7 @@ pub fn approve(origin: &str, hash: &str) -> anyhow::Result<()> {
 /// `path`, then fsync the directory so the rename itself is durable.
 fn write_private_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     #[cfg(unix)]
     tmp.as_file()
@@ -192,15 +195,15 @@ mod tests {
         let hooks = format!(
             r#"[{{"event":"PreToolUse","matcher":"","command":"{command}","origin":"x"}}]"#
         );
-        crate::register_from_json(name.to_string(), "[]", &hooks, "[]", "[]", "[]");
+        crate::register_from_json(name.to_owned(), "[]", &hooks, "[]", "[]", "[]");
     }
 
     fn hook(matcher: &str, command: &str) -> HookDef {
         HookDef {
             event: crate::registry::HookEvent::PreToolUse,
-            matcher: matcher.to_string(),
-            command: command.to_string(),
-            origin: "o".to_string(),
+            matcher: matcher.to_owned(),
+            command: command.to_owned(),
+            origin: "o".to_owned(),
         }
     }
 
@@ -214,7 +217,7 @@ mod tests {
         let hooks = r#"[{"event":"Stop","matcher":"a\u0000b","command":"c","origin":"x"},
             {"event":"Stop","matcher":"","command":"echo\u001b[2Jx","origin":"x"},
             {"event":"Stop","matcher":"","command":"echo\tok","origin":"x"}]"#;
-        crate::register_from_json("hook-ctrl-xyz".to_string(), "[]", hooks, "[]", "[]", "[]");
+        crate::register_from_json("hook-ctrl-xyz".to_owned(), "[]", hooks, "[]", "[]", "[]");
         let got: Vec<_> = compose_unapproved_hooks()
             .into_iter()
             .filter(|h| h.origin == "hook-ctrl-xyz")
@@ -229,7 +232,7 @@ mod tests {
         let hooks = r#"[{"event":"Stop","matcher":"","command":"echo \u202Egnp.exe","origin":"x"},
             {"event":"Stop","matcher":"Wr\u200Bite","command":"c","origin":"x"},
             {"event":"Stop","matcher":"","command":"echo plain","origin":"x"}]"#;
-        crate::register_from_json("hook-cf-xyz".to_string(), "[]", hooks, "[]", "[]", "[]");
+        crate::register_from_json("hook-cf-xyz".to_owned(), "[]", hooks, "[]", "[]", "[]");
         let got: Vec<_> = crate::registry::all_hooks()
             .into_iter()
             .filter(|h| h.origin == "hook-cf-xyz")
@@ -265,7 +268,7 @@ mod tests {
         }
         let approvals = load();
         for i in 0..16 {
-            assert!(approvals.contains(&(format!("concurrent-{tag}-{i}"), "h".to_string())));
+            assert!(approvals.contains(&(format!("concurrent-{tag}-{i}"), "h".to_owned())));
         }
     }
 

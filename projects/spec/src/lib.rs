@@ -94,21 +94,21 @@ fn map_info(info: GqlInfo) -> GraphQlInfoData {
 // MCP tool responses are arbitrary upstream JSON — opaque payload escape hatch.
 #[allow(clippy::disallowed_types)]
 mod mcp_sync {
-    use super::*;
+    use super::{Context, Result, SyncMcpSpecsResult, anyhow};
     use serde_json::{Value, json};
 
     fn make_mcp_pool() -> ::mcp::client::McpPool {
         // Canonical DB path (honors $ORCA_DB_PATH then $ORCA_HOME); was a
         // dirs::home_dir() fallback that ignored $ORCA_HOME.
-        match contract::config::db_path() {
-            Ok(path) => ::mcp::client::McpPool::new_with_db(path),
-            Err(_) => ::mcp::client::McpPool::new(),
-        }
+        contract::config::db_path().map_or_else(
+            |_| ::mcp::client::McpPool::new(),
+            ::mcp::client::McpPool::new_with_db,
+        )
     }
 
     pub(crate) async fn sync_mcp_specs(server: &str) -> Result<SyncMcpSpecsResult> {
         let pool = make_mcp_pool();
-        let prefix = server.split('-').next().unwrap_or(server).to_string();
+        let prefix = server.split('-').next().unwrap_or(server).to_owned();
         let list_tool = format!("{prefix}_spec_list");
         let client = pool
             .get_or_connect(server)
@@ -124,33 +124,36 @@ mod mcp_sync {
             .as_array()
             .and_then(|arr| {
                 arr.iter()
-                    .find_map(|c| c["text"].as_str().map(str::to_string))
+                    .find_map(|c| c["text"].as_str().map(str::to_owned))
             })
             .unwrap_or_default();
 
-        let repos: Vec<String> = if let Ok(arr) = serde_json::from_str::<Vec<Value>>(&text) {
-            arr.into_iter()
-                .filter_map(|v| {
-                    v["repo"]
-                        .as_str()
-                        .or_else(|| v["name"].as_str())
-                        .or_else(|| v.as_str())
-                        .map(str::to_string)
-                })
-                .collect()
-        } else {
-            text.lines()
-                .map(|l| {
-                    l.trim()
-                        .trim_start_matches("• ")
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .filter(|s| !s.is_empty() && !s.contains(':'))
-                .collect()
-        };
+        let repos: Vec<String> = serde_json::from_str::<Vec<Value>>(&text).map_or_else(
+            |_| {
+                text.lines()
+                    .map(|l| {
+                        l.trim()
+                            .trim_start_matches("• ")
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .to_owned()
+                    })
+                    .filter(|s| !s.is_empty() && !s.contains(':'))
+                    .collect()
+            },
+            |arr| {
+                arr.into_iter()
+                    .filter_map(|v| {
+                        v["repo"]
+                            .as_str()
+                            .or_else(|| v["name"].as_str())
+                            .or_else(|| v.as_str())
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            },
+        );
 
         if repos.is_empty() {
             return Err(anyhow!("MCP spec list returned no repos"));
@@ -173,7 +176,7 @@ mod mcp_sync {
                 Ok(r) => {
                     let spec_text = r["content"].as_array().and_then(|arr| {
                         arr.iter()
-                            .find_map(|c| c["text"].as_str().map(str::to_string))
+                            .find_map(|c| c["text"].as_str().map(str::to_owned))
                     });
                     let Some(spec_text) = spec_text else {
                         errors.push(format!("{repo}: empty schema response"));
@@ -192,7 +195,7 @@ mod mcp_sync {
                         enabled: true,
                     };
                     match db::openapi_specs::upsert(&conn, &row) {
-                        Ok(_) => synced += 1,
+                        Ok(()) => synced += 1,
                         Err(e) => errors.push(format!("{repo}: db error: {e}")),
                     }
                 }
@@ -200,7 +203,7 @@ mod mcp_sync {
         }
 
         Ok(SyncMcpSpecsResult {
-            server: server.to_string(),
+            server: server.to_owned(),
             synced,
             errors,
         })
@@ -305,7 +308,7 @@ pub enum SpecUpdateAction {
 // GraphQL proxy variables are arbitrary upstream JSON — opaque payload escape hatch.
 #[allow(clippy::disallowed_types)]
 mod spec_update_args_mod {
-    use super::*;
+    use super::{SpecFormat, SpecUpdateAction};
     use serde_json::Value;
 
     #[derive::orca_struct(args)]
@@ -471,22 +474,22 @@ mod tests {
 
     fn sample_op(name: &str) -> GqlOp {
         GraphQlOperation {
-            name: name.to_string(),
+            name: name.to_owned(),
             description: None,
             args: vec![GraphQlField {
-                name: "id".to_string(),
-                type_name: "ID".to_string(),
+                name: "id".to_owned(),
+                type_name: "ID".to_owned(),
                 description: None,
                 required: true,
             }],
-            returns: "String".to_string(),
+            returns: "String".to_owned(),
             deprecated: false,
         }
     }
 
     fn sample_type(name: &str) -> GqlType {
         GqlType {
-            name: name.to_string(),
+            name: name.to_owned(),
             description: None,
             fields: vec![],
         }
@@ -494,16 +497,16 @@ mod tests {
 
     fn sample_enum(name: &str) -> GqlEnum {
         GqlEnum {
-            name: name.to_string(),
+            name: name.to_owned(),
             description: None,
-            values: vec!["A".to_string(), "B".to_string()],
+            values: vec!["A".to_owned(), "B".to_owned()],
         }
     }
 
     #[test]
     fn map_info_preserves_all_fields() {
         let info = GqlInfo {
-            repo: "shopify".to_string(),
+            repo: "shopify".to_owned(),
             queries: vec![sample_op("q1")],
             mutations: vec![sample_op("m1"), sample_op("m2")],
             subscriptions: vec![sample_op("s1")],
@@ -520,13 +523,13 @@ mod tests {
         assert_eq!(out.inputs.len(), 1);
         assert_eq!(out.enums.len(), 1);
         assert_eq!(out.queries[0].name, "q1");
-        assert_eq!(out.enums[0].values, vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(out.enums[0].values, vec!["A".to_owned(), "B".to_owned()]);
     }
 
     #[test]
     fn map_info_handles_empty() {
         let info = GqlInfo {
-            repo: "empty".to_string(),
+            repo: "empty".to_owned(),
             queries: vec![],
             mutations: vec![],
             subscriptions: vec![],
@@ -579,7 +582,7 @@ mod tests {
     fn list_specs_output_includes_present_cursor_and_total() {
         let out = ListSpecsOutput {
             specs: vec![],
-            next_cursor: Some("next".to_string()),
+            next_cursor: Some("next".to_owned()),
             total: Some(7),
         };
         let s = serde_json::to_string(&out).expect("serialize");
@@ -704,8 +707,8 @@ mod tests {
     #[test]
     fn spec_update_output_registry_variant_is_untagged() {
         let out = SpecUpdateOutput::Registry(RegisterSpecResult {
-            name: "pets".to_string(),
-            url: Some("https://x".to_string()),
+            name: "pets".to_owned(),
+            url: Some("https://x".to_owned()),
             source_mcp: None,
             path_count: Some(3),
             cached_at: None,
@@ -721,9 +724,9 @@ mod tests {
     #[test]
     fn spec_update_output_sync_mcp_variant_is_untagged() {
         let out = SpecUpdateOutput::SyncMcp(SyncMcpSpecsResult {
-            server: "srv".to_string(),
+            server: "srv".to_owned(),
             synced: 4,
-            errors: vec!["boom".to_string()],
+            errors: vec!["boom".to_owned()],
         });
         let s = serde_json::to_string(&out).expect("serialize");
         assert!(!s.contains("SyncMcp"));
@@ -901,7 +904,9 @@ mod tests {
 
     #[test]
     fn graphql_detail_missing_file_errors_with_repo_name() {
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_temp_specs_dir("missing");
         let err = block_on(graphql_detail("nope"))
             .expect_err("missing schema must error")
@@ -911,7 +916,9 @@ mod tests {
 
     #[test]
     fn graphql_detail_parses_sdl_from_disk() {
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = set_temp_specs_dir("parse");
         let sdl = "\
 type Query { shop(id: ID!): Shop }
@@ -962,7 +969,9 @@ enum Color { RED GREEN }
     #[test]
     fn list_specs_tool_returns_empty_for_empty_dir() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_temp_specs_dir("list-empty");
         set_temp_db("list-empty");
         let out = block_on(ListSpecs::run(ListSpecsArgs::default(), &test_ctx()))
@@ -976,7 +985,9 @@ enum Color { RED GREEN }
     #[test]
     fn list_specs_tool_surfaces_ondisk_graphql_repo_sorted() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = set_temp_specs_dir("list-graphql");
         set_temp_db("list-graphql");
         // Two on-disk specs; list_specs sorts by repo so `alpha` precedes `zeta`.
@@ -993,7 +1004,9 @@ enum Color { RED GREEN }
     #[test]
     fn list_specs_tool_paginates_with_limit_and_cursor() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = set_temp_specs_dir("list-page");
         set_temp_db("list-page");
         for repo in ["a", "b", "c"] {
@@ -1025,7 +1038,9 @@ enum Color { RED GREEN }
     #[test]
     fn spec_delete_tool_reports_false_for_unknown_and_true_after_insert() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_temp_specs_dir("delete");
         set_temp_db("delete");
 
@@ -1068,7 +1083,9 @@ enum Color { RED GREEN }
     #[test]
     fn spec_delete_tool_rejects_invalid_name() {
         use contract::OrcaTool;
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_temp_specs_dir("delete-invalid");
         set_temp_db("delete-invalid");
         let err = block_on(SpecDelete::run(
@@ -1109,7 +1126,7 @@ enum Color { RED GREEN }
         block_on(SpecUpdate::run(
             SpecUpdateArgs {
                 action: Some(SpecUpdateAction::Refresh),
-                name: Some(name.to_string()),
+                name: Some(name.to_owned()),
                 ..Default::default()
             },
             &test_ctx(),
@@ -1120,7 +1137,9 @@ enum Color { RED GREEN }
 
     #[test]
     fn spec_update_refresh_rejects_invalid_name() {
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_temp_specs_dir("refresh-invalid");
         set_temp_db("refresh-invalid");
         let err = run_update_refresh_err("../oops");
@@ -1129,7 +1148,9 @@ enum Color { RED GREEN }
 
     #[test]
     fn spec_update_refresh_unknown_name_errors() {
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_temp_specs_dir("refresh-unknown");
         set_temp_db("refresh-unknown");
         let err = run_update_refresh_err("ghost");
@@ -1138,7 +1159,9 @@ enum Color { RED GREEN }
 
     #[test]
     fn spec_update_refresh_spec_without_url_errors() {
-        let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = SPECS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_temp_specs_dir("refresh-nourl");
         set_temp_db("refresh-nourl");
         // A spec with no stored URL cannot be refreshed.

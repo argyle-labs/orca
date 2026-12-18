@@ -64,7 +64,7 @@ fn walk_properties(v: &Value, f: &mut impl FnMut(&str)) {
                 walk_properties(child, f);
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -178,7 +178,7 @@ fn no_snake_case_property_names_on_the_tool_surface() {
         walk_properties(&schema, &mut |name| {
             if name.contains('_') && !SNAKE_CASE_ORIGINS.iter().any(|(o, _)| *o == origin) {
                 offenders
-                    .entry(name.to_string())
+                    .entry(name.to_owned())
                     .or_default()
                     .insert(origin.clone());
             }
@@ -274,7 +274,7 @@ fn the_spec_has_no_boolean_schemas() {
                     walk(child, &format!("{path}/{i}"), found);
                 }
             }
-            _ => {}
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
         }
     }
     let mut found = Vec::new();
@@ -363,9 +363,9 @@ fn renamed_since_rc11(
             let (snake, camel) = (snake_case(name), camel_case(name));
             if (snake != name && old.contains(&snake)) || (camel != name && old.contains(&camel)) {
                 renamed
-                    .entry(entry.name.to_string())
+                    .entry(entry.name.to_owned())
                     .or_default()
-                    .insert(name.to_string());
+                    .insert(name.to_owned());
             }
         });
     }
@@ -384,7 +384,7 @@ fn wire_compat_renamed_args_match_the_rc11_schema() {
         .map(|(tool, keys)| {
             (
                 tool.to_string(),
-                keys.iter().map(|k| k.to_string()).collect(),
+                keys.iter().map(ToString::to_string).collect(),
             )
         })
         .collect();

@@ -128,7 +128,7 @@ async fn pki_create(
             let cap_str = args.capability.as_deref().unwrap_or("general");
             let cap: Capability = cap_str.parse()?;
             let _bundle = sdk_pki::issue(&dir, plugin_id, cap)?;
-            out.plugin_id = plugin_id.to_string();
+            plugin_id.clone_into(&mut out.plugin_id);
             out.capability = cap.as_str().into();
             out.cert_path = sdk_pki::plugin_cert_path(&dir, plugin_id)
                 .display()

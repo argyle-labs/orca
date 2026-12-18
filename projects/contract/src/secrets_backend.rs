@@ -80,8 +80,9 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub fn is_available(&self) -> bool {
-        matches!(self, Capability::Available)
+    #[must_use]
+    pub const fn is_available(&self) -> bool {
+        matches!(self, Self::Available)
     }
 }
 
@@ -98,6 +99,7 @@ pub struct BackendCapabilities {
 }
 
 impl BackendCapabilities {
+    #[must_use]
     pub const fn read_only() -> Self {
         Self {
             resolve: Capability::Available,
@@ -107,6 +109,7 @@ impl BackendCapabilities {
         }
     }
 
+    #[must_use]
     pub const fn writable() -> Self {
         Self {
             resolve: Capability::Available,
@@ -137,7 +140,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Registered>>> = LazyLock::new(|| RwLock::new(
 /// unique: a second registration under a held name is refused, so a reload
 /// must deregister first.
 pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     let mut g = GLOBAL.write().expect("secrets_backend registry poisoned");
     if g.iter().any(|(p, _)| p.name() == name) {
         anyhow::bail!("secrets backend '{name}' is already registered");
@@ -153,7 +156,7 @@ pub fn providers() -> Vec<Arc<dyn SecretsBackend>> {
         .read()
         .expect("secrets_backend registry poisoned")
         .iter()
-        .map(|(p, _)| p.clone())
+        .map(|(p, _)| Arc::clone(p))
         .collect()
 }
 
@@ -485,7 +488,7 @@ impl SecretsBackend for SecretsBackendProxy {
 #[cfg(feature = "in-process")]
 impl SecretsBackendProxy {
     async fn call(&self, op: &'static str, args: serde_json::Value) -> Result<serde_json::Value> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("secrets_backend", &name);
         tokio::task::spawn_blocking(move || invoke(op, args, call))
@@ -535,7 +538,7 @@ mod tests {
         }
         async fn put(&self, _ref_path: &str, value: &str) -> Result<()> {
             let mut v = self.value.lock().unwrap();
-            let prev = std::mem::replace(&mut v.0, value.to_string());
+            let prev = std::mem::replace(&mut v.0, value.to_owned());
             v.1 = Some(prev);
             drop(v);
             Ok(())
@@ -553,7 +556,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SecretsBackend for ReadOnly {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "contract-test-readonly"
         }
         async fn resolve(&self, _ref_path: &str) -> Result<String> {
@@ -579,7 +582,7 @@ mod tests {
             kind,
             BackendCapabilities::write_unavailable("read-only token"),
         );
-        register_provider(fake.clone()).unwrap();
+        register_provider(Arc::<Fake>::clone(&fake)).unwrap();
         let err = put(kind, "r", "new").await.unwrap_err().to_string();
         assert!(err.contains("write unavailable: read-only token"), "{err}");
         assert_eq!(fake.value.lock().unwrap().0, "old");
@@ -809,9 +812,11 @@ mod tests {
         assert_eq!(caps.resolve, Capability::Available);
         match &caps.put {
             Capability::Unavailable { reason } => {
-                assert!(reason.contains("no tool 'capabilities'"), "{reason}")
+                assert!(reason.contains("no tool 'capabilities'"), "{reason}");
             }
-            other => panic!("expected unavailable, got {other:?}"),
+            other @ (Capability::Available | Capability::Unsupported) => {
+                panic!("expected unavailable, got {other:?}")
+            }
         }
         assert!(matches!(caps.restore, Capability::Unavailable { .. }));
 
@@ -822,9 +827,11 @@ mod tests {
         };
         match proxy.capabilities().await.put {
             Capability::Unavailable { reason } => {
-                assert!(reason.contains("invalid capabilities response"), "{reason}")
+                assert!(reason.contains("invalid capabilities response"), "{reason}");
             }
-            other => panic!("expected unavailable, got {other:?}"),
+            other @ (Capability::Available | Capability::Unsupported) => {
+                panic!("expected unavailable, got {other:?}")
+            }
         }
 
         register_from_def(

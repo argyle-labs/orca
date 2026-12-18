@@ -41,7 +41,7 @@ fn install_manifest(
     instance_id_override: Option<&str>,
 ) -> Result<String> {
     let (m, abs_path) = plugin_manifest::parse_path(manifest_path)?;
-    let instance_id = instance_id_override.unwrap_or(&m.plugin.id).to_string();
+    let instance_id = instance_id_override.unwrap_or(&m.plugin.id).to_owned();
     db::plugins::refuse_undotted_secret_collision(conn, &instance_id)?;
     let specs_dir = m
         .plugin
@@ -66,10 +66,10 @@ fn install_manifest(
     };
     db::plugins::upsert(conn, &row)?;
 
-    let display_id = if instance_id != m.plugin.id {
-        format!("{} (as '{instance_id}')", m.plugin.id)
-    } else {
+    let display_id = if instance_id == m.plugin.id {
         instance_id.clone()
+    } else {
+        format!("{} (as '{instance_id}')", m.plugin.id)
     };
     println!(
         "registered plugin {} v{} ({}) from {}",
@@ -77,7 +77,9 @@ fn install_manifest(
     );
 
     // Recursively install uses, resolving paths relative to this manifest's directory.
-    let manifest_dir = Path::new(&abs_path).parent().unwrap_or(Path::new("."));
+    let manifest_dir = Path::new(&abs_path)
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
     for dep in &m.plugin.uses {
         let dep_path = if dep.path.starts_with('/') || dep.path.starts_with('~') {
             dep.path.clone()
@@ -85,7 +87,7 @@ fn install_manifest(
             manifest_dir.join(&dep.path).to_string_lossy().into_owned()
         };
         // Resolve the dep's base id from its manifest to build the default scoped id.
-        let dep_base_id = peek_plugin_id(&dep_path).unwrap_or_else(|_| "plugin".to_string());
+        let dep_base_id = peek_plugin_id(&dep_path).unwrap_or_else(|_| "plugin".to_owned());
         let dep_instance_id = dep
             .id
             .clone()
@@ -107,7 +109,7 @@ fn peek_plugin_id(path: &str) -> Result<String> {
 mod tests {
     use super::*;
 
-    fn write_manifest(dir: &std::path::Path, content: &str) -> String {
+    fn write_manifest(dir: &Path, content: &str) -> String {
         let path = dir.join("orca-plugin.toml");
         std::fs::write(&path, content).unwrap();
         path.to_string_lossy().into_owned()
@@ -139,7 +141,7 @@ href = "/dashboard"
 label = "Dashboard"
 "#;
 
-    fn open_test_db(dir: &std::path::Path) -> rusqlite::Connection {
+    fn open_test_db(dir: &Path) -> rusqlite::Connection {
         db::open_unencrypted(&dir.join("test.db")).unwrap()
     }
 
@@ -192,7 +194,7 @@ label = "Dashboard"
         let mcp = m.plugin.mcp.unwrap();
         assert_eq!(mcp.command, "node");
         assert_eq!(mcp.args, vec!["server.js", "--port", "3000"]);
-        assert_eq!(mcp.env.get("LOG_LEVEL").map(|s| s.as_str()), Some("info"));
+        assert_eq!(mcp.env.get("LOG_LEVEL").map(String::as_str), Some("info"));
     }
 
     #[test]
@@ -227,7 +229,7 @@ path = "dep/orca-plugin.toml"
         assert!(db::plugins::get(&conn, "parent").unwrap().is_some());
         assert!(db::plugins::get(&conn, "child@parent").unwrap().is_some());
         let deps = db::plugins::list_deps(&conn, "parent").unwrap();
-        assert!(deps.contains(&"child@parent".to_string()));
+        assert!(deps.contains(&"child@parent".to_owned()));
     }
 
     #[test]
@@ -297,11 +299,11 @@ deploy = "mcp_deploy"
         let path = write_manifest(dir.path(), content);
         let (m, _) = plugin_manifest::parse_path(&path).unwrap();
         assert_eq!(
-            m.plugin.commands.get("search").map(|s| s.as_str()),
+            m.plugin.commands.get("search").map(String::as_str),
             Some("mcp_search")
         );
         assert_eq!(
-            m.plugin.commands.get("deploy").map(|s| s.as_str()),
+            m.plugin.commands.get("deploy").map(String::as_str),
             Some("mcp_deploy")
         );
     }

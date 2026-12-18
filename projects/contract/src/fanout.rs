@@ -104,7 +104,7 @@ pub async fn gather<T, F, Fut>(ctx: &ToolCtx, local: Vec<T>, call: F) -> Gathere
 where
     T: Send + 'static,
     F: Fn(String, ToolCtx) -> Fut + Send + Sync + 'static,
-    Fut: std::future::Future<Output = anyhow::Result<Vec<T>>> + Send,
+    Fut: Future<Output = anyhow::Result<Vec<T>>> + Send,
 {
     let call = Arc::new(call);
     let mut set = tokio::task::JoinSet::new();
@@ -223,7 +223,7 @@ mod tests {
             _caller: Option<CallerIdentity>,
             _correlation_id: Option<String>,
         ) -> anyhow::Result<serde_json::Value> {
-            self.dialed.lock().unwrap().push(peer.to_string());
+            self.dialed.lock().unwrap().push(peer.to_owned());
             if self.fail.as_deref() == Some(peer) {
                 anyhow::bail!("unreachable");
             }
@@ -252,7 +252,7 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/test.db"),
-            ports: Default::default(),
+            ports: crate::config::Ports::default(),
         })
     }
 
@@ -321,14 +321,14 @@ mod tests {
             fail: Some("id-f".into()),
         });
         let ctx = ctx_with(r);
-        let out = gather(&ctx, vec!["local".to_string()], |id, ctx| async move {
+        let out = gather(&ctx, vec!["local".to_owned()], |id, ctx| async move {
             let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
             svc.exec(&id, "t", serde_json::Value::Null, None, None)
                 .await?;
             Ok(vec![format!("row-from-{id}")])
         })
         .await;
-        assert!(out.rows.contains(&"row-from-id-w".to_string()));
+        assert!(out.rows.contains(&"row-from-id-w".to_owned()));
         assert_eq!(out.system_errors.len(), 1);
         assert!(
             out.system_errors[0].starts_with("node-2:"),
@@ -347,7 +347,7 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            caller: Option<crate::CallerIdentity>,
+            caller: Option<CallerIdentity>,
             _correlation_id: Option<String>,
         ) -> anyhow::Result<serde_json::Value> {
             self.0.lock().unwrap().push(caller.map(|c| c.username));
@@ -367,30 +367,30 @@ mod tests {
     #[tokio::test]
     async fn exec_at_forwards_the_verified_caller_not_the_host_operator() {
         let rec = Arc::new(Recording(Mutex::new(Vec::new())));
-        let mut ctx = ToolCtx::new(cfg()).with_auth(crate::CallerIdentity {
+        let mut ctx = ToolCtx::new(cfg()).with_auth(CallerIdentity {
             user_id: "u-host".into(),
             username: "host_admin".into(),
             role: "admin".into(),
             can_mutate: true,
         });
-        ctx.set_verified_caller(Some(crate::CallerIdentity {
+        ctx.set_verified_caller(Some(CallerIdentity {
             user_id: "u-alice".into(),
             username: "alice".into(),
             role: "member".into(),
             can_mutate: false,
         }));
-        ctx.register_service::<Arc<dyn RemoteExec>>(rec.clone());
+        ctx.register_service::<Arc<dyn RemoteExec>>(Arc::<Recording>::clone(&rec));
         exec_at::<Probe>("peer-a", &(), &ctx).await.unwrap();
-        assert_eq!(*rec.0.lock().unwrap(), vec![Some("alice".to_string())]);
+        assert_eq!(*rec.0.lock().unwrap(), vec![Some("alice".to_owned())]);
 
         let bare = {
-            let mut c = ToolCtx::new(cfg()).with_auth(crate::CallerIdentity {
+            let mut c = ToolCtx::new(cfg()).with_auth(CallerIdentity {
                 user_id: "u-host".into(),
                 username: "host_admin".into(),
                 role: "admin".into(),
                 can_mutate: true,
             });
-            c.register_service::<Arc<dyn RemoteExec>>(rec.clone());
+            c.register_service::<Arc<dyn RemoteExec>>(Arc::<Recording>::clone(&rec));
             c.register_service(crate::mesh_relay::RelayingPeer("peer-b".into()));
             c
         };

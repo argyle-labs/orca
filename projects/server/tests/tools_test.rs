@@ -188,13 +188,15 @@ fn test_strip_frontmatter_removes_yaml_block() {
     // Verify the strip logic against the known input.
     let lines: Vec<&str> = input.lines().collect();
     let result = if lines.first().map(|l| l.trim()) == Some("---") {
-        if let Some(end) = lines[1..].iter().position(|l| l.trim() == "---") {
-            lines[end + 2..].join("\n").trim().to_string()
-        } else {
-            input.trim().to_string()
-        }
+        lines[1..]
+            .iter()
+            .position(|l| l.trim() == "---")
+            .map_or_else(
+                || input.trim().to_owned(),
+                |end| lines[end + 2..].join("\n").trim().to_owned(),
+            )
     } else {
-        input.trim().to_string()
+        input.trim().to_owned()
     };
     assert_eq!(result, "Actual content here.");
 }
@@ -263,7 +265,9 @@ fn resolves_to_type(prop: &Value) -> bool {
         Value::Object(m) => ["type", "$ref", "oneOf", "anyOf", "allOf", "enum", "const"]
             .iter()
             .any(|k| m.contains_key(*k)),
-        _ => false,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            false
+        }
     }
 }
 

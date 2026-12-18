@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Window in which failures accumulate. Older entries are pruned on each call.
-const WINDOW: Duration = Duration::from_secs(15 * 60);
+const WINDOW: Duration = Duration::from_mins(15);
 /// Max failures per key within `WINDOW` before signin is refused.
 const MAX_FAILURES: usize = 8;
 
@@ -76,10 +76,10 @@ pub(crate) fn check_at(ip: &str, username: &str, now: Instant) -> CheckOutcome {
     with_state(|s| {
         let ip_user = s
             .by_ip_user
-            .entry((ip.to_string(), user_key.clone()))
+            .entry((ip.to_owned(), user_key.clone()))
             .or_default()
             .count(now);
-        let ip_only = s.by_ip.entry(ip.to_string()).or_default().count(now);
+        let ip_only = s.by_ip.entry(ip.to_owned()).or_default().count(now);
         let user_only = s.by_user.entry(user_key.clone()).or_default().count(now);
         // Pruning during count() drains expired entries but leaves empty
         // buckets in the map. Scanners that hit many (ip, username) pairs
@@ -98,6 +98,7 @@ pub(crate) fn check_at(ip: &str, username: &str, now: Instant) -> CheckOutcome {
     })
 }
 
+#[must_use]
 pub fn check(ip: &str, username: &str) -> CheckOutcome {
     check_at(ip, username, Instant::now())
 }
@@ -106,11 +107,11 @@ pub(crate) fn record_failure_at(ip: &str, username: &str, now: Instant) {
     let user_key = username.to_lowercase();
     with_state(|s| {
         s.by_ip_user
-            .entry((ip.to_string(), user_key.clone()))
+            .entry((ip.to_owned(), user_key.clone()))
             .or_default()
             .record_failure(now);
         s.by_ip
-            .entry(ip.to_string())
+            .entry(ip.to_owned())
             .or_default()
             .record_failure(now);
         s.by_user.entry(user_key).or_default().record_failure(now);
@@ -118,13 +119,13 @@ pub(crate) fn record_failure_at(ip: &str, username: &str, now: Instant) {
 }
 
 pub fn record_failure(ip: &str, username: &str) {
-    record_failure_at(ip, username, Instant::now())
+    record_failure_at(ip, username, Instant::now());
 }
 
 pub fn record_success(ip: &str, username: &str) {
     let user_key = username.to_lowercase();
     with_state(|s| {
-        s.by_ip_user.remove(&(ip.to_string(), user_key.clone()));
+        s.by_ip_user.remove(&(ip.to_owned(), user_key.clone()));
         s.by_ip.remove(ip);
         s.by_user.remove(&user_key);
     });
@@ -147,7 +148,7 @@ const INVITE_GLOBAL_MAX_FAILURES: usize = 256;
 /// Clients tracked at once. Past it an untracked client's failure is answered
 /// 429, so memory stays bounded under address rotation.
 const INVITE_MAX_CLIENTS: usize = 4096;
-const INVITE_PRUNE_EVERY: Duration = Duration::from_secs(60);
+const INVITE_PRUNE_EVERY: Duration = Duration::from_mins(1);
 
 /// Invite failures live apart from signin's buckets, so a bad invite link
 /// never costs anyone a password sign-in. Every bucket holds at most its
@@ -179,7 +180,9 @@ impl InviteState {
 static INVITES: Mutex<Option<InviteState>> = Mutex::new(None);
 
 fn with_invites<R>(f: impl FnOnce(&mut InviteState) -> R) -> R {
-    let mut guard = INVITES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = INVITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     f(guard.get_or_insert_with(InviteState::default))
 }
 
@@ -199,7 +202,7 @@ pub(crate) fn invite_failure_at(key: &str, now: Instant) -> CheckOutcome {
         if !s.by_client.contains_key(key) && s.by_client.len() >= INVITE_MAX_CLIENTS {
             return throttled;
         }
-        let bucket = s.by_client.entry(key.to_string()).or_default();
+        let bucket = s.by_client.entry(key.to_owned()).or_default();
         if bucket.count(now) >= MAX_FAILURES {
             return throttled;
         }
@@ -209,6 +212,7 @@ pub(crate) fn invite_failure_at(key: &str, now: Instant) -> CheckOutcome {
     })
 }
 
+#[must_use]
 pub fn invite_failure(key: &str) -> CheckOutcome {
     invite_failure_at(key, Instant::now())
 }
@@ -302,13 +306,13 @@ mod tests {
         let _g = test_guard();
         reset_for_tests();
         let old = Instant::now()
-            .checked_sub(WINDOW + Duration::from_secs(60))
+            .checked_sub(WINDOW + Duration::from_mins(1))
             .expect("test wall-clock supports rewind");
         for _ in 0..MAX_FAILURES {
             record_failure_at("5.5.5.5", "dave", old);
         }
         // Far in the future, the old failures should be pruned out.
-        let now = old + WINDOW + Duration::from_secs(120);
+        let now = old + WINDOW + Duration::from_mins(2);
         assert_eq!(check_at("5.5.5.5", "dave", now), CheckOutcome::Allowed);
     }
 

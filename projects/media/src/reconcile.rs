@@ -53,7 +53,7 @@ impl MatchKeys {
                 .map(|seq| (s.name.trim().to_lowercase(), seq.trim().to_lowercase()))
         });
         let title_year = (id.title.trim().to_lowercase(), id.year);
-        MatchKeys {
+        Self {
             ext,
             series,
             title_year,
@@ -82,7 +82,7 @@ impl OwnedIndex {
             }
             title_year.insert(k.title_year);
         }
-        OwnedIndex {
+        Self {
             ext,
             series,
             title_year,
@@ -107,6 +107,7 @@ impl OwnedIndex {
 /// Pure gap computation: the expected identities NOT satisfied by any owned
 /// identity, preserving expected order. This is the decision core #496 exists
 /// for — deterministic and I/O-free so it is fully unit-testable.
+#[must_use]
 pub fn compute_gaps(expected: &[MediaIdentity], owned: &[MediaIdentity]) -> Vec<MediaIdentity> {
     let idx = OwnedIndex::build(owned);
     expected
@@ -149,7 +150,7 @@ pub struct GapAction {
 
 impl GapAction {
     fn unsent(gap: &MediaIdentity, skipped: Option<SkipReason>, error: Option<String>) -> Self {
-        GapAction {
+        Self {
             identity: gap.clone(),
             sent: false,
             status: None,
@@ -209,8 +210,8 @@ pub async fn reconcile_series(
 
     Ok(ReconcileOutcome {
         media_type: requester.media_type(),
-        server: server.name().to_string(),
-        requester: requester.name().to_string(),
+        server: server.name().to_owned(),
+        requester: requester.name().to_owned(),
         expected: expected.len(),
         owned: owned.len(),
         actions,
@@ -385,7 +386,7 @@ mod tests {
     }
     #[orca_async]
     impl LibraryServer for Srv {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "calibre"
         }
         fn media_type(&self) -> MediaType {
@@ -409,7 +410,7 @@ mod tests {
         async fn metadata_get(&self, id: &MediaIdentity) -> Result<Metadata, MediaError> {
             Ok(Metadata {
                 identity: id.clone(),
-                fields: Default::default(),
+                fields: std::collections::BTreeMap::default(),
             })
         }
         async fn metadata_set(&self, _m: &Metadata) -> Result<MediaMutation, MediaError> {
@@ -449,7 +450,7 @@ mod tests {
     }
     #[orca_async]
     impl Requester for Req {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "lazylibrarian"
         }
         fn media_type(&self) -> MediaType {
@@ -526,7 +527,7 @@ mod tests {
         assert_eq!(out.actions.len(), 2);
         assert!(out.actions.iter().all(|a| a.sent && a.error.is_none()));
         let added = req.added.lock().unwrap().clone();
-        assert_eq!(added, vec!["A".to_string(), "C".to_string()]);
+        assert_eq!(added, vec!["A".to_owned(), "C".to_owned()]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -695,7 +696,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         let expected = vec![isbn("A", "1"), isbn("B", "2"), isbn("C", "3")];
         let out = run(&expected, &req, &mut budget, false).await;
-        assert_eq!(*req.added.lock().unwrap(), vec!["B".to_string()]);
+        assert_eq!(*req.added.lock().unwrap(), vec!["B".to_owned()]);
         assert_eq!((out.selected, out.remaining), (1, 1));
         assert_eq!(budget.used(), 1);
         assert_eq!(start.elapsed(), std::time::Duration::ZERO);
@@ -721,7 +722,7 @@ mod tests {
         assert_eq!(start.elapsed(), pace + pace / 2);
         assert_eq!(
             *req.added.lock().unwrap(),
-            vec!["A".to_string(), "B".to_string()]
+            vec!["A".to_owned(), "B".to_owned()]
         );
         assert_eq!((out.selected, out.remaining), (2, 2));
         assert_eq!(budget.used(), 2);
@@ -803,6 +804,6 @@ mod tests {
         );
         assert_eq!(timed.used(), 2);
         assert_eq!(start.elapsed(), pace + pace / 2);
-        assert!(!req.added.lock().unwrap().contains(&"X".to_string()));
+        assert!(!req.added.lock().unwrap().contains(&"X".to_owned()));
     }
 }

@@ -177,7 +177,7 @@ pub fn role_for_user(conn: &Connection, profile_id: &str, user_id: &str) -> Resu
         )
         .optional()?;
     if owner.as_deref() == Some(user_id) {
-        return Ok(Some("owner".to_string()));
+        return Ok(Some("owner".to_owned()));
     }
     let role: Option<String> = conn
         .query_row(

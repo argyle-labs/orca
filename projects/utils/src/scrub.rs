@@ -41,8 +41,9 @@
 //! "key" (`credKey`, `dataKey`, `admin_pubkey`, `hasKey`) — redacting identifiers
 //! makes a plan unreadable without protecting anything.
 
-#[cfg(feature = "scrub_text")]
 use std::borrow::Cow;
+#[cfg(feature = "scrub_text")]
+use std::fmt::Write as _;
 
 pub const REDACTED: &str = "***";
 
@@ -105,9 +106,10 @@ const SECRET_URL_HOSTS: &[&str] = &[
 
 const SECRET_PATH_PREFIXES: &[&str] = &["/run/secrets/", "/var/run/secrets/"];
 
+#[must_use]
 pub fn normalize_key(key: &str) -> String {
     key.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect()
 }
@@ -125,6 +127,7 @@ fn is_flag_name(key: &str) -> bool {
         })
 }
 
+#[must_use]
 pub fn is_sensitive_key(key: &str) -> bool {
     if is_flag_name(key) {
         return false;
@@ -154,7 +157,7 @@ pub fn redact_json_in_place(value: &mut serde_json::Value) {
         serde_json::Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 if is_sensitive_key(k) {
-                    *v = serde_json::Value::String(REDACTED.to_string());
+                    *v = serde_json::Value::String(REDACTED.to_owned());
                 } else {
                     redact_json_in_place(v);
                 }
@@ -166,7 +169,7 @@ pub fn redact_json_in_place(value: &mut serde_json::Value) {
             }
         }
         serde_json::Value::String(s) => redact_json_string(s),
-        _ => {}
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
     }
 }
 
@@ -202,6 +205,7 @@ const fn redact_free_text(_s: &mut String) {}
 
 /// Owned form of [`redact_json_in_place`].
 #[allow(clippy::disallowed_types)]
+#[must_use]
 pub fn redact_json(mut value: serde_json::Value) -> serde_json::Value {
     redact_json_in_place(&mut value);
     value
@@ -252,6 +256,7 @@ pub fn is_secret_value(value: &str) -> bool {
             .any(|(k, v)| !v.is_empty() && is_sensitive_key(k))
 }
 
+#[must_use]
 pub fn is_secret(name: &str, value: &str) -> bool {
     is_sensitive_key(name) || is_secret_value(value)
 }
@@ -278,7 +283,7 @@ fn redact_result_walk(value: &mut serde_json::Value, secret: bool) {
         }
         serde_json::Value::String(s) => {
             if secret || is_secret_value(s) {
-                *s = REDACTED.to_string();
+                REDACTED.clone_into(s);
             } else {
                 let redacted = redact_text(s);
                 if redacted != *s {
@@ -286,17 +291,19 @@ fn redact_result_walk(value: &mut serde_json::Value, secret: bool) {
                 }
             }
         }
-        _ => {}
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
     }
 }
 
 #[cfg(feature = "scrub_text")]
 #[allow(clippy::disallowed_types)]
+#[must_use]
 pub fn redact_result(mut value: serde_json::Value) -> serde_json::Value {
     redact_result_in_place(&mut value);
     value
 }
 
+#[must_use]
 pub fn redact_values(text: &str, values: &[&str]) -> String {
     let mut matchers = Matchers::default();
     for v in values.iter().filter(|v| !v.is_empty()) {
@@ -325,8 +332,8 @@ fn json_variants(secret: &str, out: &mut Vec<String>) {
         } else {
             let mut buf = [0u16; 2];
             for u in c.encode_utf16(&mut buf) {
-                lower.push_str(&format!("{}u{u:04x}", '\\'));
-                upper.push_str(&format!("{}u{u:04X}", '\\'));
+                _ = write!(lower, "\\u{u:04x}");
+                _ = write!(upper, "\\u{u:04X}");
             }
         }
     }
@@ -339,7 +346,7 @@ fn json_variants(secret: &str, out: &mut Vec<String>) {
 fn base64_variants(secret: &str, out: &mut Vec<String>) {
     let std_b64 = crate::encoding::base64_encode(secret.as_bytes());
     let url_b64 = crate::encoding::base64url_encode(secret.as_bytes());
-    out.push(std_b64.trim_end_matches('=').to_string());
+    out.push(std_b64.trim_end_matches('=').to_owned());
     out.push(format!(
         "{url_b64}{}",
         "=".repeat((4 - url_b64.len() % 4) % 4)
@@ -355,7 +362,7 @@ fn base64_variants(secret: &str, out: &mut Vec<String>) {
         if end >= start + MIN_BASE64_FRAGMENT_CHARS {
             let mid = &enc[start..end];
             out.push(mid.replace('+', "-").replace('/', "_"));
-            out.push(mid.to_string());
+            out.push(mid.to_owned());
         }
     }
 }
@@ -368,7 +375,7 @@ struct Matchers {
 
 impl Matchers {
     fn add(&mut self, secret: &str) {
-        self.literals.push(secret.to_string());
+        self.literals.push(secret.to_owned());
         json_variants(secret, &mut self.literals);
         base64_variants(secret, &mut self.literals);
         self.percent.push(secret.chars().collect());
@@ -437,7 +444,7 @@ fn percent_match(text: &[u8], start: usize, chars: &[char]) -> Option<usize> {
 
 fn merge_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
     if spans.is_empty() {
-        return text.to_string();
+        return text.to_owned();
     }
     spans.sort_unstable();
     let mut out = String::with_capacity(text.len());
@@ -518,7 +525,10 @@ impl Scrubber {
         if !is_scrubbable(&value) {
             return;
         }
-        let mut guard = self.learned.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .learned
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let learned = &mut *guard;
         if learned.values.contains(&value) || self.secrets.contains(&value) {
             return;
@@ -540,7 +550,7 @@ impl Scrubber {
         let out = self
             .learned
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .matchers
             .redact(text);
         scrub_line(&out).into_owned()
@@ -755,37 +765,37 @@ mod text {
             .join("|");
         vec![
             rule(
-                r##"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----|.*)"##,
+                r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----|.*)",
             ),
-            rule(r##"(?P<pre>PVEAPIToken=)(?P<sec>[^\s"']+)"##),
+            rule(r#"(?P<pre>PVEAPIToken=)(?P<sec>[^\s"']+)"#),
             rule(
-                r##"(?i)(?P<pre>authorization\s*[:=]\s*"?)(?P<sec>(?:[A-Za-z]+\s+)?[A-Za-z0-9._\-+/=]+)"##,
-            ),
-            rule(
-                r##"(?i)(?P<pre>x-(?:api|auth)-(?:key|token)\s*[:=]\s*"?)(?P<sec>[A-Za-z0-9._\-]+)"##,
+                r#"(?i)(?P<pre>authorization\s*[:=]\s*"?)(?P<sec>(?:[A-Za-z]+\s+)?[A-Za-z0-9._\-+/=]+)"#,
             ),
             rule(
-                r##"\b(?P<sec>gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9\-]{10,}|eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*)"##,
+                r#"(?i)(?P<pre>x-(?:api|auth)-(?:key|token)\s*[:=]\s*"?)(?P<sec>[A-Za-z0-9._\-]+)"#,
             ),
-            rule(r##"(?P<pre>://)(?P<sec>[^\s/?#@"'<>]+)(?P<post>@)"##),
             rule(
-                r##"(?m)(?P<pre>^|[\s"'=(\[,;])(?P<sec>[A-Za-z0-9._\-]+:[^\s:/@"'<>]+)(?P<post>@[A-Za-z0-9])"##,
+                r"\b(?P<sec>gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9\-]{10,}|eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*)",
+            ),
+            rule(r#"(?P<pre>://)(?P<sec>[^\s/?#@"'<>]+)(?P<post>@)"#),
+            rule(
+                r#"(?m)(?P<pre>^|[\s"'=(\[,;])(?P<sec>[A-Za-z0-9._\-]+:[^\s:/@"'<>]+)(?P<post>@[A-Za-z0-9])"#,
             ),
             rule(&format!(
-                r##"(?P<pre>https?://(?:[A-Za-z0-9\-]+\.)*(?:{hosts})/)(?P<sec>[^\s"'<>]+)"##
+                r#"(?P<pre>https?://(?:[A-Za-z0-9\-]+\.)*(?:{hosts})/)(?P<sec>[^\s"'<>]+)"#
             )),
-            rule(r##"(?P<pre>/webhooks/)(?P<sec>[^\s"'<>?#]+)"##),
+            rule(r#"(?P<pre>/webhooks/)(?P<sec>[^\s"'<>?#]+)"#),
             keyed(
-                r##"(?P<pre>"(?P<key>[A-Za-z0-9_.\-]+)"\s*:\s*")(?P<sec>(?:[^"\\]|\\.)*)(?P<post>")"##,
+                r#"(?P<pre>"(?P<key>[A-Za-z0-9_.\-]+)"\s*:\s*")(?P<sec>(?:[^"\\]|\\.)*)(?P<post>")"#,
             ),
             keyed(
-                r##"(?P<pre>(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*=[ \t]*)(?P<sec>"[^"]*"|'[^']*'|(?:[^\s"',;&%]|%(?:[^2]|2[^6]))+)"##,
+                r#"(?P<pre>(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*=[ \t]*)(?P<sec>"[^"]*"|'[^']*'|(?:[^\s"',;&%]|%(?:[^2]|2[^6]))+)"#,
             ),
             keyed(
-                r##"(?m)(?P<pre>(?:^|[\s"'])--?(?P<key>[A-Za-z][A-Za-z0-9_.\-]*)[ \t]+)(?P<sec>"[^"]*"|'[^']*'|[^\s"',;\-][^\s"',;]*)"##,
+                r#"(?m)(?P<pre>(?:^|[\s"'])--?(?P<key>[A-Za-z][A-Za-z0-9_.\-]*)[ \t]+)(?P<sec>"[^"]*"|'[^']*'|[^\s"',;\-][^\s"',;]*)"#,
             ),
             keyed(
-                r##"(?P<pre>(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*:[ \t]+)(?P<sec>"[^"]*"|'[^']*'|[^\s"',;]+)"##,
+                r#"(?P<pre>(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*:[ \t]+)(?P<sec>"[^"]*"|'[^']*'|[^\s"',;]+)"#,
             ),
         ]
     }
@@ -838,6 +848,7 @@ mod text {
             .is_some_and(|open| !line[open.end()..].contains("-----END"))
     }
 
+    #[must_use]
     pub fn redact_text(text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut in_pem = false;
@@ -1076,7 +1087,7 @@ mod tests {
         #[test]
         fn learned_set_is_bounded() {
             let sc = s(&[]);
-            for i in 0..(MAX_LEARNED + 1) {
+            for i in 0..=MAX_LEARNED {
                 sc.learn(format!("learned-{i:04}"));
             }
             assert_eq!(sc.learned.read().unwrap().values.len(), MAX_LEARNED);
@@ -1150,7 +1161,7 @@ mod tests {
         #[test]
         fn poisoned_lock_still_redacts() {
             let sc = std::sync::Arc::new(s(&["poisonpw1"]));
-            let c = sc.clone();
+            let c = std::sync::Arc::clone(&sc);
             assert!(
                 std::thread::spawn(move || {
                     let _g = c.learned.write().unwrap();

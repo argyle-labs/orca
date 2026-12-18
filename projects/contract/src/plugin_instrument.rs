@@ -16,6 +16,7 @@
 //! respawn.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::sync::{LazyLock, RwLock};
 
 /// The plugin-side env marker (mirrors `plugin_toolkit::instrument::INSTRUMENT_ENV`).
@@ -39,7 +40,7 @@ pub fn set_enabled(plugin: &str, on: bool) -> bool {
     let mut g = ENABLED.write().expect("instrument enable set poisoned");
     let was = g.contains(plugin);
     if on {
-        g.insert(plugin.to_string());
+        g.insert(plugin.to_owned());
     } else {
         g.remove(plugin);
     }
@@ -90,25 +91,28 @@ pub fn prof_dir(plugin: &str) -> Option<std::path::PathBuf> {
 ///   — activates jemalloc heap profiling, dumping to the plugin's prof dir.
 ///
 /// The supervisor merges these into the child's environment at spawn.
+#[must_use]
 pub fn env_for(plugin: &str) -> Vec<(String, String)> {
     if !is_enabled(plugin) {
         return Vec::new();
     }
-    let mut out = vec![(INSTRUMENT_ENV.to_string(), "1".to_string())];
+    let mut out = vec![(INSTRUMENT_ENV.to_owned(), "1".to_owned())];
     let mut malloc_conf = format!("prof:true,prof_active:true,lg_prof_sample:{LG_PROF_SAMPLE}");
     if let Some(dir) = prof_dir(plugin) {
-        malloc_conf.push_str(&format!(",prof_prefix:{}/jeprof", dir.display()));
+        _ = write!(malloc_conf, ",prof_prefix:{}/jeprof", dir.display());
     }
-    out.push((MALLOC_CONF_ENV.to_string(), malloc_conf));
+    out.push((MALLOC_CONF_ENV.to_owned(), malloc_conf));
     out
 }
 
 /// The `jeprof` recipe an operator runs to inspect / diff the dumps a profiled
 /// plugin produced. `exe` is the plugin binary path (for symbolization).
+#[must_use]
 pub fn jeprof_recipe(plugin: &str, exe: &str) -> String {
-    let dir = prof_dir(plugin)
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| format!("<state_dir>/logs/jeprof/{plugin}"));
+    let dir = prof_dir(plugin).map_or_else(
+        || format!("<state_dir>/logs/jeprof/{plugin}"),
+        |p| p.display().to_string(),
+    );
     format!(
         "Heap dumps for '{plugin}' land in {dir}/ as jeprof.*.heap.\n\
          Inspect the latest:   jeprof --text {exe} {dir}/jeprof.<pid>.<seq>.heap\n\

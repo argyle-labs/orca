@@ -153,7 +153,7 @@ fn walk(value: &mut Value, pointer: &str, report: &mut Lowering) -> Result<()> {
                 walk(v, &child, report)?;
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
     Ok(())
 }
@@ -192,7 +192,7 @@ fn lower_schema_object(value: &mut Value, pointer: &str, report: &mut Lowering) 
         if map.remove(kw).is_some() {
             report
                 .dropped_content_keywords
-                .push((ptr_or_root(pointer), kw.to_string()));
+                .push((ptr_or_root(pointer), kw.to_owned()));
         }
     }
 
@@ -238,7 +238,7 @@ fn lower_schema_object(value: &mut Value, pointer: &str, report: &mut Lowering) 
             map.insert(excl.into(), Value::Bool(true));
             report
                 .numeric_exclusive
-                .push((ptr_or_root(pointer), excl.to_string()));
+                .push((ptr_or_root(pointer), excl.to_owned()));
         }
     }
 
@@ -271,9 +271,9 @@ fn lower_schema_object(value: &mut Value, pointer: &str, report: &mut Lowering) 
 
 fn ptr_or_root(pointer: &str) -> String {
     if pointer.is_empty() {
-        "/".to_string()
+        "/".to_owned()
     } else {
-        pointer.to_string()
+        pointer.to_owned()
     }
 }
 

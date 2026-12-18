@@ -83,7 +83,7 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
     .await;
 
     let link = created["link"].as_str().unwrap();
-    let token = link.split("#invite=").nth(1).unwrap().to_string();
+    let token = link.split("#invite=").nth(1).unwrap().to_owned();
     assert!(token.len() >= 64, "{link}");
     assert_eq!(created["grants"][0]["id"], "role:read-only");
     assert!(created["grants"][0]["preview"].as_str().is_some());

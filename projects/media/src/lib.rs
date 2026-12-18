@@ -93,15 +93,16 @@ pub enum MediaType {
 
 impl MediaType {
     /// Canonical wire string (matches `#[serde(rename_all = "snake_case")]`).
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            MediaType::Movies => "movies",
-            MediaType::Tv => "tv",
-            MediaType::Music => "music",
-            MediaType::Podcasts => "podcasts",
-            MediaType::Audiobooks => "audiobooks",
-            MediaType::Ebooks => "ebooks",
-            MediaType::Comics => "comics",
+            Self::Movies => "movies",
+            Self::Tv => "tv",
+            Self::Music => "music",
+            Self::Podcasts => "podcasts",
+            Self::Audiobooks => "audiobooks",
+            Self::Ebooks => "ebooks",
+            Self::Comics => "comics",
         }
     }
 }
@@ -119,10 +120,11 @@ pub enum MediaRole {
 }
 
 impl MediaRole {
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            MediaRole::DownloadedBy => "downloaded_by",
-            MediaRole::ServedBy => "served_by",
+            Self::DownloadedBy => "downloaded_by",
+            Self::ServedBy => "served_by",
         }
     }
 }
@@ -169,20 +171,21 @@ pub enum MediaCapability {
 pub type Capability = MediaCapability;
 
 impl MediaCapability {
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            MediaCapability::DownloadedBy => "downloaded_by",
-            MediaCapability::ServedBy => "served_by",
-            MediaCapability::Url => "url",
-            MediaCapability::Credentials => "credentials",
-            MediaCapability::List => "list",
-            MediaCapability::Search => "search",
-            MediaCapability::LibraryAdd => "library_add",
-            MediaCapability::LibraryRemove => "library_remove",
-            MediaCapability::FixMatch => "fix_match",
-            MediaCapability::Status => "status",
-            MediaCapability::Units => "units",
-            MediaCapability::Rescan => "rescan",
+            Self::DownloadedBy => "downloaded_by",
+            Self::ServedBy => "served_by",
+            Self::Url => "url",
+            Self::Credentials => "credentials",
+            Self::List => "list",
+            Self::Search => "search",
+            Self::LibraryAdd => "library_add",
+            Self::LibraryRemove => "library_remove",
+            Self::FixMatch => "fix_match",
+            Self::Status => "status",
+            Self::Units => "units",
+            Self::Rescan => "rescan",
         }
     }
 }
@@ -294,12 +297,13 @@ pub enum PathChange {
 }
 
 impl PathChange {
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            PathChange::Replaced => "replaced",
-            PathChange::Renamed => "renamed",
-            PathChange::Deleted => "deleted",
-            PathChange::Added => "added",
+            Self::Replaced => "replaced",
+            Self::Renamed => "renamed",
+            Self::Deleted => "deleted",
+            Self::Added => "added",
         }
     }
 }
@@ -339,7 +343,8 @@ impl RescanTarget {
     /// True when at least one locator is present. A target with neither cannot
     /// name an item, so fanning it out would degrade into a full-library refresh
     /// on every backend — exactly what this seam exists to avoid.
-    pub fn is_addressable(&self) -> bool {
+    #[must_use]
+    pub const fn is_addressable(&self) -> bool {
         !self.external_ids.is_empty() || self.old_path.is_some() || self.new_path.is_some()
     }
 }
@@ -545,6 +550,7 @@ pub struct MediaUnit {
 /// year)` when a partial carries no external id, so an un-matched item still forms
 /// its own unit rather than vanishing. This is the aggregation seam the
 /// `media.unit.*` tools and the topology view build on.
+#[must_use]
 pub fn merge_units(partials: Vec<MediaUnit>) -> Vec<MediaUnit> {
     // Union-find over partials keyed by shared external ids, with a title/year
     // fallback bucket. Kept simple + allocation-light for typical library sizes.
@@ -588,19 +594,18 @@ pub fn merge_units(partials: Vec<MediaUnit>) -> Vec<MediaUnit> {
             target = Some(i);
         }
 
-        let idx = match target {
-            Some(i) => i,
-            None => {
-                units.push(MediaUnit {
-                    media_type: p.media_type,
-                    identity: p.identity.clone(),
-                    variants: Vec::new(),
-                    sources: Vec::new(),
-                    downloaded_by: Vec::new(),
-                    served_by: Vec::new(),
-                });
-                units.len() - 1
-            }
+        let idx = if let Some(i) = target {
+            i
+        } else {
+            units.push(MediaUnit {
+                media_type: p.media_type,
+                identity: p.identity.clone(),
+                variants: Vec::new(),
+                sources: Vec::new(),
+                downloaded_by: Vec::new(),
+                served_by: Vec::new(),
+            });
+            units.len() - 1
         };
 
         // Register this partial's keys against the chosen unit.
@@ -616,7 +621,7 @@ pub fn merge_units(partials: Vec<MediaUnit>) -> Vec<MediaUnit> {
             u.identity.year = p.identity.year;
         }
         if u.identity.series.is_none() {
-            u.identity.series = p.identity.series.clone();
+            u.identity.series.clone_from(&p.identity.series);
         }
         for e in p.identity.external_ids {
             if !u.identity.external_ids.contains(&e) {
@@ -696,7 +701,7 @@ pub trait MediaBackend: Send + Sync {
     /// Descriptor row for the list view. Default builds it from the accessors.
     fn provider(&self) -> MediaProvider {
         MediaProvider {
-            name: self.name().to_string(),
+            name: self.name().to_owned(),
             media_type: self.media_type(),
             roles: self.roles(),
             capabilities: self.capabilities(),
@@ -794,7 +799,7 @@ fn same_identity(a: &dyn MediaBackend, name: &str, ty: MediaType) -> bool {
 /// replaces the entry so a reload doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn MediaBackend>) {
     let mut g = GLOBAL.write().expect("media registry poisoned");
-    let (name, ty) = (backend.name().to_string(), backend.media_type());
+    let (name, ty) = (backend.name().to_owned(), backend.media_type());
     if let Some(slot) = g.iter_mut().find(|b| same_identity(b.as_ref(), &name, ty)) {
         *slot = backend;
     } else {
@@ -827,11 +832,13 @@ pub fn deregister_backend(name: &str) -> usize {
 }
 
 /// Descriptor rows for every registered provider — the `media.list` view.
+#[must_use]
 pub fn providers() -> Vec<MediaProvider> {
     backends().iter().map(|b| b.provider()).collect()
 }
 
 /// Backends that DOWNLOAD `media_type` — the `downloadedBy` half of `media.detail`.
+#[must_use]
 pub fn downloaders_for(media_type: MediaType) -> Vec<Arc<dyn MediaBackend>> {
     backends()
         .into_iter()
@@ -840,6 +847,7 @@ pub fn downloaders_for(media_type: MediaType) -> Vec<Arc<dyn MediaBackend>> {
 }
 
 /// Backends that SERVE `media_type` — the `servedBy` half of `media.detail`.
+#[must_use]
 pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn MediaBackend>> {
     backends()
         .into_iter()
@@ -864,6 +872,7 @@ impl StaleRow {
     /// [`notify_path_invalidated`]. `Deleted` rather than `Replaced`: the file is
     /// gone with no successor known, so the server must drop or re-locate the
     /// item, not re-read a path that will fail again.
+    #[must_use]
     pub fn as_rescan_target(&self) -> RescanTarget {
         RescanTarget {
             change: PathChange::Deleted,
@@ -904,7 +913,7 @@ pub fn stale_library_rows(items: &[MediaItem], exists: impl Fn(&str) -> bool) ->
             Some(StaleRow {
                 id: i.id.clone(),
                 title: i.title.clone(),
-                path: path.to_string(),
+                path: path.to_owned(),
             })
         })
         .collect()
@@ -933,13 +942,13 @@ pub async fn notify_path_invalidated(
         }
         out.push(match b.rescan(target).await {
             Ok(m) => RescanOutcome {
-                provider: b.name().to_string(),
+                provider: b.name().to_owned(),
                 ok: m.ok,
                 message: m.message,
                 error: None,
             },
             Err(e) => RescanOutcome {
-                provider: b.name().to_string(),
+                provider: b.name().to_owned(),
                 ok: false,
                 message: None,
                 error: Some(e.to_string()),
@@ -1050,7 +1059,7 @@ impl MediaProxy {
     {
         let args_json = serde_json::to_string(&args)
             .map_err(|e| MediaError::Other(format!("encode `{op}` args: {e}")))?;
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("media", &self.name);
         let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
             .await
@@ -1083,7 +1092,7 @@ impl MediaBackend for MediaProxy {
         self.call(
             "credentials",
             CredentialsArgs {
-                user: user.to_string(),
+                user: user.to_owned(),
             },
         )
         .await
@@ -1095,7 +1104,7 @@ impl MediaBackend for MediaProxy {
         self.call(
             "search",
             SearchArgs {
-                query: query.to_string(),
+                query: query.to_owned(),
             },
         )
         .await
@@ -1104,7 +1113,7 @@ impl MediaBackend for MediaProxy {
         self.call(
             "library_add",
             ItemRefArg {
-                item_ref: item_ref.to_string(),
+                item_ref: item_ref.to_owned(),
             },
         )
         .await
@@ -1113,7 +1122,7 @@ impl MediaBackend for MediaProxy {
         self.call(
             "library_remove",
             ItemIdArg {
-                item_id: item_id.to_string(),
+                item_id: item_id.to_owned(),
             },
         )
         .await
@@ -1126,8 +1135,8 @@ impl MediaBackend for MediaProxy {
         self.call(
             "fix_match",
             FixMatchArgs {
-                item_id: item_id.to_string(),
-                target_ref: target_ref.to_string(),
+                item_id: item_id.to_owned(),
+                target_ref: target_ref.to_owned(),
             },
         )
         .await
@@ -1361,7 +1370,7 @@ mod rescan_tests {
             caps: Vec<MediaCapability>,
             fail: bool,
         ) -> Arc<Self> {
-            Arc::new(Spy {
+            Arc::new(Self {
                 name,
                 media_type,
                 caps,
@@ -1424,9 +1433,9 @@ mod rescan_tests {
         let ok_a = Spy::new("t1-jellyfin", MediaType::Tv, caps.clone(), false);
         let dead = Spy::new("t1-plex", MediaType::Tv, caps.clone(), true);
         let ok_b = Spy::new("t1-emby", MediaType::Tv, caps, false);
-        register_backend(ok_a.clone());
-        register_backend(dead.clone());
-        register_backend(ok_b.clone());
+        register_backend(Arc::<Spy>::clone(&ok_a));
+        register_backend(Arc::<Spy>::clone(&dead));
+        register_backend(Arc::<Spy>::clone(&ok_b));
 
         let out = notify_path_invalidated(MediaType::Tv, &proper_upgrade()).await;
 
@@ -1458,7 +1467,7 @@ mod rescan_tests {
             vec![MediaCapability::ServedBy, MediaCapability::Url],
             false,
         );
-        register_backend(no_verb.clone());
+        register_backend(Arc::<Spy>::clone(&no_verb));
 
         let out = notify_path_invalidated(MediaType::Music, &proper_upgrade()).await;
 
@@ -1476,7 +1485,7 @@ mod rescan_tests {
             vec![MediaCapability::DownloadedBy, MediaCapability::Rescan],
             false,
         );
-        register_backend(acquirer.clone());
+        register_backend(Arc::<Spy>::clone(&acquirer));
 
         let out = notify_path_invalidated(MediaType::Movies, &proper_upgrade()).await;
 
@@ -1502,7 +1511,7 @@ mod rescan_tests {
             vec![MediaCapability::ServedBy, MediaCapability::Rescan],
             false,
         );
-        register_backend(comics.clone());
+        register_backend(Arc::<Spy>::clone(&comics));
 
         let out = notify_path_invalidated(MediaType::Audiobooks, &proper_upgrade()).await;
 
@@ -1515,7 +1524,7 @@ mod rescan_tests {
         struct Bare;
         #[orca_async]
         impl MediaBackend for Bare {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "bare"
             }
             fn media_type(&self) -> MediaType {
@@ -1566,7 +1575,7 @@ mod rescan_tests {
             // ships and the enum a caller deserializes disagree.
             assert_eq!(
                 serde_json::to_value(c).expect("serialize capability"),
-                serde_json::Value::String(c.as_str().to_string())
+                serde_json::Value::String(c.as_str().to_owned())
             );
         }
     }
@@ -1599,7 +1608,7 @@ mod stale_row_tests {
             id: id.into(),
             title: title.into(),
             status: Some("downloaded".into()),
-            path: path.map(str::to_string),
+            path: path.map(str::to_owned),
         }
     }
 

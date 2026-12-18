@@ -127,7 +127,10 @@ pub async fn run_organization(
 }
 
 mod native {
-    use super::*;
+    use super::{
+        AdvisorySeverity, DenyAdvisory, DenyReport, DependencyKind, MacheteReport, ToolStatus,
+        UdepsReport, UnusedDependency,
+    };
     use anyhow::{Context, Result};
     use std::path::{Path, PathBuf};
     use tokio::process::Command;
@@ -146,7 +149,7 @@ mod native {
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        let manifest = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let manifest = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         let path = PathBuf::from(manifest)
             .parent()
             .ok_or_else(|| anyhow::anyhow!("workspace Cargo.toml has no parent"))?
@@ -160,8 +163,7 @@ mod native {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .is_ok_and(|s| s.success())
     }
 
     pub(super) async fn run_machete(root: &Path) -> MacheteReport {
@@ -222,12 +224,12 @@ mod native {
                 {
                     findings.push(UnusedDependency {
                         crate_name: name.clone(),
-                        dependency: rest.to_string(),
+                        dependency: rest.to_owned(),
                         kind: DependencyKind::Normal,
                     });
                 }
             } else if let Some((_, after)) = trimmed.split_once(" -- ") {
-                current_crate = after.strip_suffix(':').map(str::to_string);
+                current_crate = after.strip_suffix(':').map(str::to_owned);
             }
         }
         findings
@@ -331,7 +333,7 @@ mod native {
                 .iter()
                 .find_map(|l| l.message.as_deref())
                 .and_then(|s| s.split_once(' '))
-                .map(|(p, v)| (p.to_string(), v.to_string()))
+                .map(|(p, v)| (p.to_owned(), v.to_owned()))
                 .unwrap_or_default();
             let severity = match fields.severity.as_deref() {
                 Some("error") => AdvisorySeverity::Critical,

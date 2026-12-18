@@ -98,11 +98,10 @@ fn clear_dev_pid() {
 }
 
 fn pid_alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
+    Command::new("kill")
         .args(["-0", &pid.to_string()])
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 pub struct DevEnableResult {
@@ -131,13 +130,9 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
         && pid_alive(pid)
     {
         let daemon_state = utils::state::read()?;
-        let daemon_parked = daemon_state
-            .as_ref()
-            .map(|s| {
-                s.mode == utils::state::DaemonMode::Parked
-                    || s.mode == utils::state::DaemonMode::Dev
-            })
-            .unwrap_or(false);
+        let daemon_parked = daemon_state.as_ref().is_some_and(|s| {
+            s.mode == utils::state::DaemonMode::Parked || s.mode == utils::state::DaemonMode::Dev
+        });
         return Ok(DevEnableResult {
             repo_path: repo.to_string_lossy().into(),
             cloned: false,
@@ -145,18 +140,20 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
         });
     }
 
-    let cloned = if !repo.exists() {
+    let cloned = if repo.exists() {
+        false
+    } else {
         if let Some(parent) = repo.parent() {
             std::fs::create_dir_all(parent)?;
             chmod_dir_owner_only(parent)
                 .with_context(|| format!("chmod 0700 on dev dir {}", parent.display()))?;
         }
         let clone_url = if github_token.is_empty() {
-            APP_REPO_URL.to_string()
+            APP_REPO_URL.to_owned()
         } else if let Some(rest) = APP_REPO_URL.strip_prefix("https://") {
             format!("https://x-access-token:{github_token}@{rest}")
         } else {
-            APP_REPO_URL.to_string()
+            APP_REPO_URL.to_owned()
         };
         let status = Command::new("git")
             .args([
@@ -171,8 +168,6 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
             "git clone failed (private repo — ensure `orca.github_token` secret is set on this host)"
         );
         true
-    } else {
-        false
     };
 
     let daemon_parked = match utils::state::read()? {
@@ -188,7 +183,7 @@ pub fn cmd_dev_enable(github_token: &str) -> Result<DevEnableResult> {
 
     let cargo_bin = resolve_cargo_bin()
         .context("locate cargo binary (install rustup and ensure ~/.cargo/bin is reachable)")?;
-    let cargo_dir = cargo_bin.parent().unwrap_or(std::path::Path::new("/"));
+    let cargo_dir = cargo_bin.parent().unwrap_or_else(|| Path::new("/"));
     let augmented_path = match std::env::var_os("PATH") {
         Some(p) => {
             let mut paths = vec![cargo_dir.to_path_buf()];
@@ -268,8 +263,7 @@ pub fn cmd_dev_disable() -> Result<DevDisableResult> {
         Some(s) if s.mode != utils::state::DaemonMode::Daemon => Command::new("kill")
             .args(["-USR2", &s.daemon_pid.to_string()])
             .status()
-            .map(|st| st.success())
-            .unwrap_or(false),
+            .is_ok_and(|st| st.success()),
         _ => false,
     };
 
@@ -298,8 +292,8 @@ pub fn cmd_dev_sync() -> Result<DevSyncResult> {
         .current_dir(&repo)
         .output()?;
 
-    let detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let detail = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
     let combined = if stderr.is_empty() {
         detail.clone()
     } else {
@@ -405,6 +399,7 @@ fn clear_overlay() {
 
 const DEV_OVERLAY_ENV: &str = "ORCA_DEV_OVERLAY";
 
+#[must_use]
 pub fn is_dev_overlay_instance() -> bool {
     is_dev_overlay(|name| std::env::var_os(name))
 }
@@ -493,8 +488,7 @@ fn has_cargo_watch(cargo_bin: &Path) -> bool {
     Command::new(cargo_bin)
         .args(["watch", "--version"])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .is_ok_and(|o| o.status.success())
 }
 
 /// Bootstrap the isolated instance's own vault dirs + PKI + CLI cert under
@@ -559,7 +553,7 @@ pub fn cmd_dev_overlay_enable(path: Option<&Path>) -> Result<DevOverlayResult> {
         )?
         .as_deref(),
     );
-    let cargo_dir = cargo_bin.parent().unwrap_or(std::path::Path::new("/"));
+    let cargo_dir = cargo_bin.parent().unwrap_or_else(|| Path::new("/"));
     let augmented_path = match std::env::var_os("PATH") {
         Some(p) => {
             let mut paths = vec![cargo_dir.to_path_buf()];
@@ -647,8 +641,7 @@ fn terminate_group(pgid: u32) {
         let alive = Command::new("kill")
             .args(["-0", &format!("-{pgid}")])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            .is_ok_and(|s| s.success());
         if !alive {
             return;
         }
@@ -736,9 +729,8 @@ pub struct DevOverlayStatus {
 
 /// Short git rev + dirty flag for a checkout, or `(None, None)` if git fails.
 fn git_rev_dirty(checkout: &Path) -> (Option<String>, Option<bool>) {
-    let dir = match checkout.to_str() {
-        Some(d) => d,
-        None => return (None, None),
+    let Some(dir) = checkout.to_str() else {
+        return (None, None);
     };
     let rev = Command::new("git")
         .args(["-C", dir, "rev-parse", "--short", "HEAD"])
@@ -749,7 +741,7 @@ fn git_rev_dirty(checkout: &Path) -> (Option<String>, Option<bool>) {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
     let dirty = Command::new("git")
         .args(["-C", dir, "status", "--porcelain"])
         .env_remove("GIT_DIR")
@@ -847,7 +839,7 @@ fn configured_build_target(
             Some(toml::Value::Array(triples)) => triples
                 .first()
                 .and_then(toml::Value::as_str)
-                .map(str::to_string),
+                .map(str::to_owned),
             _ => None,
         };
         if target.is_some() {
@@ -1184,7 +1176,7 @@ mod tests {
     }
 
     /// Runs `git args...` in `dir` with deterministic identity, asserting success.
-    fn git_in(dir: &std::path::Path, args: &[&str]) {
+    fn git_in(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
             .args(args)
             .current_dir(dir)
@@ -1199,7 +1191,7 @@ mod tests {
 
     /// Clone an origin repo with one initial commit into `ORCA_HOME/dev/orca`.
     /// Returns (origin_dir_tempdir_kept_alive_by_caller, origin_path).
-    fn setup_synced_repo(home: &std::path::Path) -> (tempfile::TempDir, PathBuf) {
+    fn setup_synced_repo(home: &Path) -> (tempfile::TempDir, PathBuf) {
         let origin_td = tempfile::tempdir().unwrap();
         let origin = origin_td.path().to_path_buf();
         git_in(&origin, &["init", "-q"]);
@@ -1346,8 +1338,8 @@ mod tests {
             active_pid: daemon_pid,
             port: 12000,
             mode,
-            binary: "/usr/local/bin/orca".to_string(),
-            version: "0.1.0".to_string(),
+            binary: "/usr/local/bin/orca".to_owned(),
+            version: "0.1.0".to_owned(),
             started_at: utils::time::now(),
         }
     }

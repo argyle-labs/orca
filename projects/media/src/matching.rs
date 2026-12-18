@@ -32,7 +32,7 @@ pub struct MatchPolicy {
 
 impl Default for MatchPolicy {
     fn default() -> Self {
-        MatchPolicy {
+        Self {
             require_creator_surname: true,
             require_title_substring: true,
             reject_non_ascii_title: true,
@@ -122,7 +122,7 @@ fn surname(creator: &str) -> Option<String> {
         .split(' ')
         .next_back()
         .filter(|t| !t.is_empty())
-        .map(|t| t.to_string())
+        .map(ToOwned::to_owned)
 }
 
 /// Judge one candidate against the target under the policy. Returns the first
@@ -165,6 +165,7 @@ pub fn judge(target: &MatchTarget, cand: &MatchCandidate, policy: &MatchPolicy) 
 /// Judge every candidate; collect the accepted ids and flag junk-only. There is
 /// deliberately NO fallback to the first row — an empty `accepted` means grab
 /// nothing (#499's "never a rows[0] fallback").
+#[must_use]
 pub fn evaluate(
     target: &MatchTarget,
     candidates: &[MatchCandidate],
@@ -195,7 +196,7 @@ mod tests {
         MatchCandidate {
             id: id.into(),
             title: title.into(),
-            creator: creator.map(|s| s.into()),
+            creator: creator.map(Into::into),
         }
     }
 
@@ -215,7 +216,7 @@ mod tests {
             ),
         ];
         let r = evaluate(&target, &cands, &MatchPolicy::default());
-        assert_eq!(r.accepted, vec!["2".to_string()]);
+        assert_eq!(r.accepted, vec!["2".to_owned()]);
         assert!(!r.junk_only);
         assert_eq!(r.verdicts[0].reason, Some(RejectReason::TitleMismatch));
     }
@@ -232,7 +233,7 @@ mod tests {
             cand("ok", "Dune (Deluxe Edition)", Some("Frank Herbert")),
         ];
         let r = evaluate(&target, &cands, &MatchPolicy::default());
-        assert_eq!(r.accepted, vec!["ok".to_string()]);
+        assert_eq!(r.accepted, vec!["ok".to_owned()]);
         // Cyrillic title fails the title-substring check first (normalize strips
         // it to empty), before the ascii check — either way it's rejected.
         assert!(r.verdicts[0].reason.is_some());
@@ -270,6 +271,6 @@ mod tests {
         };
         let cands = vec![cand("m", "Inception", None)];
         let r = evaluate(&target, &cands, &MatchPolicy::default());
-        assert_eq!(r.accepted, vec!["m".to_string()]);
+        assert_eq!(r.accepted, vec!["m".to_owned()]);
     }
 }

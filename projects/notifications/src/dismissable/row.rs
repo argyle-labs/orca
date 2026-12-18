@@ -34,21 +34,22 @@ pub enum Severity {
 }
 
 impl Severity {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Severity::Info => "info",
-            Severity::Warn => "warn",
-            Severity::Error => "error",
-            Severity::Critical => "critical",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+            Self::Critical => "critical",
         }
     }
 
     pub fn parse(s: &str) -> Result<Self> {
         Ok(match s.to_ascii_lowercase().as_str() {
-            "info" => Severity::Info,
-            "warn" | "warning" => Severity::Warn,
-            "error" => Severity::Error,
-            "critical" | "crit" | "alert" => Severity::Critical,
+            "info" => Self::Info,
+            "warn" | "warning" => Self::Warn,
+            "error" => Self::Error,
+            "critical" | "crit" | "alert" => Self::Critical,
             other => bail!("unknown severity `{other}`"),
         })
     }
@@ -65,17 +66,18 @@ pub enum Audience {
 }
 
 impl Audience {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Audience::User => "user",
-            Audience::System => "system",
+            Self::User => "user",
+            Self::System => "system",
         }
     }
 
     pub fn parse(s: &str) -> Result<Self> {
         Ok(match s.to_ascii_lowercase().as_str() {
-            "user" => Audience::User,
-            "system" => Audience::System,
+            "user" => Self::User,
+            "system" => Self::System,
             other => bail!("unknown audience `{other}`"),
         })
     }
@@ -94,19 +96,20 @@ pub enum State {
 }
 
 impl State {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            State::Active => "active",
-            State::Dismissed => "dismissed",
-            State::Suppressed => "suppressed",
+            Self::Active => "active",
+            Self::Dismissed => "dismissed",
+            Self::Suppressed => "suppressed",
         }
     }
 
     pub fn parse(s: &str) -> Result<Self> {
         Ok(match s.to_ascii_lowercase().as_str() {
-            "active" => State::Active,
-            "dismissed" => State::Dismissed,
-            "suppressed" => State::Suppressed,
+            "active" => Self::Active,
+            "dismissed" => Self::Dismissed,
+            "suppressed" => Self::Suppressed,
             other => bail!("unknown state `{other}`"),
         })
     }
@@ -136,7 +139,7 @@ pub struct Fix {
 }
 
 impl Fix {
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.url.is_none()
             && self.provider.is_none()
             && self.repair_id.is_none()
@@ -183,6 +186,7 @@ pub struct RaiseInput {
 /// queryable, but not pushed to the user. (Driver: "we receive ALL unraid
 /// notifications; the user only wants actionable + errors; non-actionable
 /// warnings stay system-side.")
+#[must_use]
 pub fn derive_audience(severity: Severity, actionable: bool) -> Audience {
     if actionable || severity >= Severity::Error {
         Audience::User
@@ -208,7 +212,7 @@ pub struct ListFilter {
 /// * Otherwise a fresh `active` row is inserted.
 ///
 /// `audience` is always (re)derived from `severity`+`actionable`.
-pub fn raise(conn: &Connection, input: RaiseInput, now_ms: i64) -> Result<Notification> {
+pub(super) fn raise(conn: &Connection, input: RaiseInput, now_ms: i64) -> Result<Notification> {
     if let Some(existing) = get(conn, &input.key)?
         && existing.state == State::Suppressed
     {
@@ -243,7 +247,7 @@ pub fn raise(conn: &Connection, input: RaiseInput, now_ms: i64) -> Result<Notifi
             input.source,
             input.source_ref,
             input.severity.as_str(),
-            input.actionable as i64,
+            i64::from(input.actionable),
             fix_json,
             input.title,
             input.body,
@@ -272,17 +276,17 @@ fn set_state(
 }
 
 /// Dismiss a notification (user acknowledged it). A later re-raise reactivates.
-pub fn dismiss(conn: &Connection, key: &str, now_ms: i64) -> Result<Option<Notification>> {
+pub(super) fn dismiss(conn: &Connection, key: &str, now_ms: i64) -> Result<Option<Notification>> {
     set_state(conn, key, State::Dismissed, now_ms)
 }
 
 /// Suppress a notification permanently ("ignore permanently"). A later
 /// re-raise is a no-op until this row is deleted.
-pub fn suppress(conn: &Connection, key: &str, now_ms: i64) -> Result<Option<Notification>> {
+pub(super) fn suppress(conn: &Connection, key: &str, now_ms: i64) -> Result<Option<Notification>> {
     set_state(conn, key, State::Suppressed, now_ms)
 }
 
-pub fn get(conn: &Connection, key: &str) -> Result<Option<Notification>> {
+pub(super) fn get(conn: &Connection, key: &str) -> Result<Option<Notification>> {
     let row = conn
         .query_row(
             "SELECT key, source, source_ref, severity, actionable, fix, title, body,
@@ -296,7 +300,7 @@ pub fn get(conn: &Connection, key: &str) -> Result<Option<Notification>> {
 }
 
 /// List notifications, newest first. Filters are ANDed; `None` matches all.
-pub fn list(conn: &Connection, filter: &ListFilter) -> Result<Vec<Notification>> {
+pub(super) fn list(conn: &Connection, filter: &ListFilter) -> Result<Vec<Notification>> {
     let mut sql = String::from(
         "SELECT key, source, source_ref, severity, actionable, fix, title, body,
                 audience, state, user_id, created_at, updated_at

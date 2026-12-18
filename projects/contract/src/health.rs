@@ -49,7 +49,8 @@ pub enum Health {
 
 impl Health {
     /// Stable short string used in tool output, log lines, and route matchers.
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Healthy => "healthy",
             Self::Starting => "starting",

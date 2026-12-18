@@ -44,7 +44,7 @@ pub enum RotateStep {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RotateTarget {
     pub unit_id: Id,
@@ -61,7 +61,7 @@ pub struct RotateTarget {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RotateFailure {
     pub step: RotateStep,
@@ -71,7 +71,7 @@ pub struct RotateFailure {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountRotateReport {
     pub account_id: Id,
@@ -90,7 +90,7 @@ pub struct AccountRotateReport {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifyTarget {
     pub unit_id: Id,
@@ -105,7 +105,7 @@ pub struct VerifyTarget {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountVerifyReport {
     pub account_id: Id,
@@ -142,6 +142,7 @@ impl Scrub {
         utils::scrub::redact_values(text, &values)
     }
 
+    #[must_use]
     pub fn error(&self, e: &anyhow::Error) -> String {
         self.text(&format!("{e:#}"))
     }
@@ -154,7 +155,7 @@ struct RotationTarget {
 }
 
 impl RotationTarget {
-    fn role(&self) -> HolderRole {
+    const fn role(&self) -> HolderRole {
         match self.holding {
             Some(_) => HolderRole::Consumer,
             None => HolderRole::Owner,
@@ -326,6 +327,7 @@ async fn ensure_rotatable(account: &Account, targets: &[RotationTarget]) -> Resu
     Ok(caps.secret_policy.unwrap_or_default())
 }
 
+#[must_use]
 pub fn generate(policy: SecretPolicy) -> Secret<String> {
     let alphabet = policy.charset.alphabet();
     let n = alphabet.len();
@@ -368,7 +370,7 @@ fn plan(account: &Account, targets: &[RotationTarget]) -> AccountRotateReport {
             .iter()
             .map(|t| RotateTarget {
                 unit_id: t.unit_id.clone(),
-                provider: t.provider.name().to_string(),
+                provider: t.provider.name().to_owned(),
                 role: t.role(),
                 setting: t.setting(),
                 applied: false,
@@ -483,7 +485,7 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
     for (i, target) in targets.iter().enumerate() {
         let failed = match target.verify(&owner, &generated).await {
             Ok(out) if out.matches => None,
-            Ok(_) => Some("the live value does not match the stored value".to_string()),
+            Ok(_) => Some("the live value does not match the stored value".to_owned()),
             Err(e) => Some(scrub.error(&e)),
         };
         if let Some(error) = failed {
@@ -695,7 +697,7 @@ pub async fn verify(account: &Account) -> Result<AccountVerifyReport> {
         };
         checked.push(VerifyTarget {
             unit_id: target.unit_id.clone(),
-            provider: target.provider.name().to_string(),
+            provider: target.provider.name().to_owned(),
             role: target.role(),
             setting: target.setting(),
             matches,

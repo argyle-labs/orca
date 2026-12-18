@@ -20,6 +20,7 @@ use crate::contract::config::{Config, Model, Ports};
 /// real orca services: no model creds, temp-dir paths, default ports. A tool
 /// that needs live orca services reaches them over a capability round-trip
 /// (subprocess) or the ABI (cdylib), not through this stub ctx.
+#[must_use]
 pub fn minimal_ctx() -> ToolCtx {
     let config = Config {
         anthropic_api_key: None,

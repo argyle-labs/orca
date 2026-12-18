@@ -20,15 +20,12 @@ impl Session {
             };
         }
 
-        let agent_prompt = match agents::resolve::load_agent_prompt(agent, &self.config) {
-            Some(prompt) => prompt,
-            None => {
-                return ToolResult {
-                    tool_use_id: String::new(),
-                    content: format!("error: agent @{agent} not found"),
-                    is_error: true,
-                };
-            }
+        let Some(agent_prompt) = agents::resolve::load_agent_prompt(agent, &self.config) else {
+            return ToolResult {
+                tool_use_id: String::new(),
+                content: format!("error: agent @{agent} not found"),
+                is_error: true,
+            };
         };
 
         let agent_icon = util::agent_emoji(agent, &self.config);
@@ -37,7 +34,7 @@ impl Session {
             // field (supplied by the roster plugin), not a hardcoded roster in
             // core; fall back to a generic line when none is declared.
             let tagline = agents::resolve::load_agent_field(agent, &self.config, "tagline")
-                .unwrap_or_else(|| "This specialist knows what to do.".to_string());
+                .unwrap_or_else(|| "This specialist knows what to do.".to_owned());
             self.out("");
             self.out_fmt(
                 format!(
@@ -187,10 +184,10 @@ impl Session {
 
     pub(super) fn execute_confirm(&self, input: &serde_json::Value) -> ToolResult {
         let question = input["question"].as_str().unwrap_or("Proceed?");
-        self.out(&format!("{} (auto-confirmed)", question).cyan().to_string());
+        self.out(&format!("{question} (auto-confirmed)").cyan().to_string());
         ToolResult {
             tool_use_id: String::new(),
-            content: "yes".to_string(),
+            content: "yes".to_owned(),
             is_error: false,
         }
     }
@@ -201,6 +198,7 @@ mod tests {
     use super::*;
     use crate::sessions::context::ProjectContext;
     use ::model::buffer_sink;
+    use contract::config::Ports;
     use contract::config::{Config, Model};
     use std::sync::{Arc, Mutex};
 
@@ -216,7 +214,7 @@ mod tests {
             app_dir: dir.to_path_buf(),
             memory_root: dir.join("memory"),
             db_path: dir.join("test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         }
     }
 
@@ -332,7 +330,7 @@ mod tests {
     /// path). A `None` entry (empty queue with no `always`) yields an error,
     /// exercising the delegation-error branch.
     struct MockBackend {
-        queue: std::sync::Mutex<VecDeque<BackendResponse>>,
+        queue: Mutex<VecDeque<BackendResponse>>,
         always: Option<BackendResponse>,
         fail: bool,
     }
@@ -340,21 +338,21 @@ mod tests {
     impl MockBackend {
         fn scripted(responses: Vec<BackendResponse>) -> Self {
             Self {
-                queue: std::sync::Mutex::new(responses.into_iter().collect()),
+                queue: Mutex::new(responses.into_iter().collect()),
                 always: None,
                 fail: false,
             }
         }
         fn always(resp: BackendResponse) -> Self {
             Self {
-                queue: std::sync::Mutex::new(VecDeque::new()),
+                queue: Mutex::new(VecDeque::new()),
                 always: Some(resp),
                 fail: false,
             }
         }
         fn failing() -> Self {
             Self {
-                queue: std::sync::Mutex::new(VecDeque::new()),
+                queue: Mutex::new(VecDeque::new()),
                 always: None,
                 fail: true,
             }
@@ -384,17 +382,17 @@ mod tests {
                     .ok_or_else(|| anyhow::anyhow!("no more scripted responses"))
             })
         }
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "mock"
         }
-        fn model_id(&self) -> &str {
+        fn model_id(&self) -> &'static str {
             "mock-model"
         }
     }
 
     fn text_response(text: &str) -> BackendResponse {
         BackendResponse {
-            text: text.to_string(),
+            text: text.to_owned(),
             tool_calls: Vec::new(),
             input_tokens: 10,
             output_tokens: 5,
@@ -404,10 +402,10 @@ mod tests {
 
     fn tool_response(text: &str, tool: &str) -> BackendResponse {
         BackendResponse {
-            text: text.to_string(),
+            text: text.to_owned(),
             tool_calls: vec![ToolCall {
-                id: "tc-1".to_string(),
-                name: tool.to_string(),
+                id: "tc-1".to_owned(),
+                name: tool.to_owned(),
                 input: serde_json::json!({}),
             }],
             input_tokens: 7,
@@ -428,10 +426,10 @@ mod tests {
             .unwrap();
         let agents_dir = profile.agents_dir();
         std::fs::create_dir_all(&agents_dir).unwrap();
-        let frontmatter = match tagline {
-            Some(t) => format!("---\ntagline: {t}\n---\nYou are the {name} specialist.\n"),
-            None => format!("---\n---\nYou are the {name} specialist.\n"),
-        };
+        let frontmatter = tagline.map_or_else(
+            || format!("---\n---\nYou are the {name} specialist.\n"),
+            |t| format!("---\ntagline: {t}\n---\nYou are the {name} specialist.\n"),
+        );
         std::fs::write(agents_dir.join(format!("{name}.md")), frontmatter).unwrap();
     }
 

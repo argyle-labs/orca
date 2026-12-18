@@ -31,13 +31,14 @@ fn check(
     }
     // `true`/`{}` accept anything; `false` rejects everything.
     let obj = match schema {
-        Value::Bool(true) => return,
         Value::Bool(false) => {
             errs.push(format!("{path}: schema `false` rejects all values"));
             return;
         }
         Value::Object(m) => m,
-        _ => return,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            return;
+        }
     };
 
     // $ref indirection.
@@ -144,7 +145,7 @@ fn check(
                 }
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -172,7 +173,7 @@ fn type_matches(value: &Value, t: &Value) -> bool {
             .iter()
             .filter_map(Value::as_str)
             .any(|s| single_type_matches(value, s)),
-        _ => true,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => true,
     }
 }
 
@@ -194,7 +195,7 @@ fn single_type_matches(value: &Value, t: &str) -> bool {
     }
 }
 
-fn kind_of(value: &Value) -> &'static str {
+const fn kind_of(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",

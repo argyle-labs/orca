@@ -156,8 +156,8 @@ pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Resu
     write_frame(
         stream,
         &Frame::Welcome {
-            protocol: PROTOCOL_VERSION.to_string(),
-            capabilities: capabilities.iter().map(|c| c.to_string()).collect(),
+            protocol: PROTOCOL_VERSION.to_owned(),
+            capabilities: capabilities.iter().map(ToString::to_string).collect(),
         },
     )
     .context("sending Welcome")?;
@@ -209,7 +209,7 @@ pub fn invoke_on<S: Read + Write>(
         stream,
         &Frame::Invoke {
             id,
-            tool: tool.to_string(),
+            tool: tool.to_owned(),
             args,
             caller: inv
                 .filter(|i| !i.is_system())
@@ -369,7 +369,7 @@ pub fn surface_get_on<S: Read + Write>(stream: &mut S, id: u64, name: &str) -> R
         stream,
         &Frame::SurfaceGet {
             id,
-            name: name.to_string(),
+            name: name.to_owned(),
         },
     )
     .with_context(|| format!("requesting api surface '{name}'"))?;
@@ -419,7 +419,7 @@ fn resolve_principal(expected_id: &str, declared: &str) -> Result<String> {
              — refusing (id mismatch or tampering)"
         )));
     }
-    Ok(expected_id.to_string())
+    Ok(expected_id.to_owned())
 }
 
 /// A spawned plugin subprocess and its session socket.
@@ -755,7 +755,7 @@ fn is_ceiling(e: &anyhow::Error) -> bool {
             _ => c.downcast_ref::<std::io::Error>(),
         };
         io.and_then(|io| io.get_ref())
-            .is_some_and(|inner| inner.is::<CeilingHit>())
+            .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<CeilingHit>)
     })
 }
 
@@ -778,9 +778,9 @@ fn is_idle_timeout(e: &anyhow::Error) -> bool {
 /// Read until the `Result` for invoke `stale`, skipping `Log` frames and other
 /// ids, within `grace`. A `Cap` cannot be answered for an abandoned call.
 fn drain(stream: &mut std::os::unix::net::UnixStream, stale: u64, grace: Duration) -> Result<()> {
-    let deadline = std::time::Instant::now() + grace;
+    let deadline = Instant::now() + grace;
     loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             bail!("no Result for invoke {stale} within {grace:?}");
         }
@@ -905,7 +905,7 @@ fn launch(
 /// (not a symlink) owned by us with mode 0700 — e.g. left by a crashed spawn.
 ///
 /// Names stay short: macOS `$TMPDIR` is long and `sun_path` caps at 104 bytes.
-fn private_socket_dir() -> Result<std::path::PathBuf> {
+fn private_socket_dir() -> Result<PathBuf> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "orca-plugin-{}-{}",
@@ -940,8 +940,8 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
 /// A plugin's private socket dir and socket path, removed on drop so every
 /// exit path from [`PluginProcess::spawn`] cleans up.
 struct Rendezvous {
-    dir: std::path::PathBuf,
-    sock: std::path::PathBuf,
+    dir: PathBuf,
+    sock: PathBuf,
 }
 
 impl Drop for Rendezvous {
@@ -954,7 +954,7 @@ impl Drop for Rendezvous {
 /// Bind `name` inside `dir`, which the returned guard (or a failed bind)
 /// removes.
 fn bind_rendezvous(
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     name: &str,
 ) -> Result<(Rendezvous, std::os::unix::net::UnixListener)> {
     let rendezvous = Rendezvous {
@@ -1000,7 +1000,7 @@ fn verify_peer(stream: &std::os::unix::net::UnixStream, child_pid: u32) -> Resul
     use std::os::fd::AsRawFd;
 
     let mut pid: libc::pid_t = 0;
-    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    let mut len = size_of::<libc::pid_t>() as libc::socklen_t;
     // SAFETY: `pid`/`len` are valid for the pid_t-sized write LOCAL_PEERPID does.
     let rc = unsafe {
         libc::getsockopt(
@@ -1166,7 +1166,7 @@ mod tests {
                 capabilities,
             } => {
                 assert_eq!(protocol, PROTOCOL_VERSION);
-                assert!(capabilities.contains(&"db.op".to_string()));
+                assert!(capabilities.contains(&"db.op".to_owned()));
             }
             f => panic!("expected Welcome, got {f:?}"),
         }
@@ -1225,7 +1225,7 @@ mod tests {
             else {
                 unreachable!()
             };
-            let refs = vec![plugin_proto::ApiSurfaceRef {
+            let refs = vec![ApiSurfaceRef {
                 name: "main".into(),
                 sha256: "ab".into(),
                 format: "f".into(),
@@ -1439,7 +1439,7 @@ mod tests {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
-            let _ = read_frame(&mut s).unwrap().unwrap();
+            _ = read_frame(&mut s).unwrap().unwrap();
             write_frame(
                 &mut s,
                 &Frame::Cap {
@@ -1642,7 +1642,7 @@ mod tests {
         let value = serde_json::to_value(&oe).unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
-            let _ = read_frame(&mut s).unwrap();
+            _ = read_frame(&mut s).unwrap();
             write_frame(
                 &mut s,
                 &Frame::Result {
@@ -1672,7 +1672,7 @@ mod tests {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
-            let _ = read_frame(&mut s).unwrap();
+            _ = read_frame(&mut s).unwrap();
             // drop `s` -> EOF on the orca side.
         });
         let err = invoke_on(&mut orca_end, 5, "work", Value::Null, None, "p")
@@ -1899,7 +1899,7 @@ mod tests {
                 &Frame::Cap {
                     id: 1,
                     cap: "http.stream".into(),
-                    args: crate::capability::complete_args(
+                    args: capability::complete_args(
                         "http.stream",
                         json!({ "method": "GET", "url": url }),
                     ),
@@ -2001,7 +2001,7 @@ mod tests {
                     name: "main".into(),
                     sha256: "00".repeat(32),
                     format: plugin_proto::API_SURFACE_FORMAT.into(),
-                }]
+                }];
             },
         ] {
             let Some(mut proc) = spawn_fake_plugin() else {
@@ -2026,8 +2026,10 @@ mod tests {
         proc.semver = "0.0.0-registered".into();
         let proc = std::sync::Arc::new(proc);
         {
-            let mut reg = crate::registry().write().unwrap_or_else(|e| e.into_inner());
-            let backing = crate::Backing::Process(proc.clone());
+            let mut reg = crate::registry()
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let backing = crate::Backing::Process(std::sync::Arc::clone(&proc));
             crate::attach_plugin(
                 &mut reg,
                 crate::LoadedPlugin {
@@ -2050,7 +2052,7 @@ mod tests {
             .unwrap_err();
         let deadline = Instant::now() + Duration::from_secs(5);
         while crate::is_loaded("loaderfakeplugin") && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(20));
         }
         assert!(
             !crate::is_loaded("loaderfakeplugin"),

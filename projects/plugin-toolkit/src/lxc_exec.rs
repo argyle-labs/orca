@@ -103,7 +103,7 @@ fn helper_result(
             "lxc-exec privileged helper failed (exit {}): {}. Is the `orca admin \
              lxc-exec` sudoers grant installed on this Proxmox host? (run `system \
              create --service-user <u>` to converge it)",
-            code.map_or("signal".into(), |c| c.to_string()),
+            code.map_or_else(|| "signal".into(), |c| c.to_string()),
             stderr.trim()
         );
     }

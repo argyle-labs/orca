@@ -20,13 +20,13 @@ pub(crate) fn target(url: &str) -> Result<Target> {
         .port_or_known_default()
         .ok_or_else(|| anyhow!("'{}' has no port", redact_url(url)))?;
     Ok(Target {
-        scheme: parsed.scheme().to_string(),
+        scheme: parsed.scheme().to_owned(),
         host,
         port,
     })
 }
 
-pub fn effective_insecure(principal: &str, url: &str, requested: bool) -> Result<bool> {
+pub(crate) fn effective_insecure(principal: &str, url: &str, requested: bool) -> Result<bool> {
     if !requested {
         return Ok(false);
     }
@@ -73,7 +73,7 @@ pub(crate) fn marked_insecure(conn: &Connection, provider: &str, url: &str) -> R
         .query_map([provider], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows.iter().any(|routes| {
-        plugin_toolkit::serde_json::from_str::<Vec<Route>>(routes)
+        serde_json::from_str::<Vec<Route>>(routes)
             .unwrap_or_default()
             .iter()
             .any(|r| route_matches(r, &t))

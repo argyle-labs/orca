@@ -31,13 +31,13 @@ pub struct SearchPolicy {
     pub request_pace_ms: u64,
 }
 
-fn default_request_pace_ms() -> u64 {
+const fn default_request_pace_ms() -> u64 {
     2000
 }
 
 impl Default for SearchPolicy {
     fn default() -> Self {
-        SearchPolicy {
+        Self {
             min_interval_secs: 300, // 5 min between bursts
             cooldown_secs: 45,      // > Prowlarr's ~30s auto-block
             prefer_global: true,
@@ -69,7 +69,7 @@ impl Budget {
         if limit == 0 {
             return Err(MediaError::Other("limit must be at least 1".into()));
         }
-        Ok(Budget {
+        Ok(Self {
             limit,
             pace: request_pace(policy),
             deadline: None,
@@ -77,8 +77,9 @@ impl Budget {
         })
     }
 
+    #[must_use]
     pub fn unlimited(policy: &SearchPolicy) -> Self {
-        Budget {
+        Self {
             limit: usize::MAX,
             pace: request_pace(policy),
             deadline: None,
@@ -87,33 +88,38 @@ impl Budget {
     }
 
     /// Stops the run from issuing requests once `within` has elapsed from now.
+    #[must_use]
     pub fn with_deadline(mut self, within: std::time::Duration) -> Self {
         self.deadline = Some(Deadline::after(within));
         self
     }
 
+    #[must_use]
     pub fn expired(&self) -> bool {
         self.deadline.is_some_and(|d| d.reached())
     }
 
-    pub(crate) fn deadline(&self) -> Option<&Deadline> {
+    pub(crate) const fn deadline(&self) -> Option<&Deadline> {
         self.deadline.as_ref()
     }
 
-    pub fn used(&self) -> usize {
+    #[must_use]
+    pub const fn used(&self) -> usize {
         self.used
     }
 
-    pub fn left(&self) -> usize {
+    #[must_use]
+    pub const fn left(&self) -> usize {
         self.limit.saturating_sub(self.used)
     }
 
     /// How many of `wanted` this budget still covers.
+    #[must_use]
     pub fn take(&self, wanted: usize) -> usize {
         wanted.min(self.left())
     }
 
-    pub(crate) fn spend(&mut self, n: usize) {
+    pub(crate) const fn spend(&mut self, n: usize) {
         self.used += n;
     }
 
@@ -145,16 +151,18 @@ pub struct RateState {
 impl RateState {
     /// Record that a provider returned 429 at `now`: set a cooldown window.
     /// Returns the updated state (never mutates in place, so it composes).
-    pub fn after_429(&self, now: u64, policy: &SearchPolicy) -> RateState {
-        RateState {
+    #[must_use]
+    pub const fn after_429(&self, now: u64, policy: &SearchPolicy) -> Self {
+        Self {
             last_search_at: self.last_search_at,
             cooldown_until: Some(now + policy.cooldown_secs),
         }
     }
 
     /// Record that a search burst fired at `now`.
-    pub fn after_search(&self, now: u64) -> RateState {
-        RateState {
+    #[must_use]
+    pub const fn after_search(&self, now: u64) -> Self {
+        Self {
             last_search_at: Some(now),
             cooldown_until: self.cooldown_until,
         }
@@ -190,6 +198,7 @@ pub enum SearchDecision {
 /// Decide whether to search now, given the current time, the Wanted set, the
 /// persisted rate state, and the policy. Cooldown (429) takes precedence over
 /// the min-interval gate; both take precedence over searching.
+#[must_use]
 pub fn plan_search(
     now: u64,
     wanted: &[MediaIdentity],

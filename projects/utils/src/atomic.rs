@@ -143,6 +143,7 @@ pub struct PrivateCopy {
 }
 
 impl PrivateCopy {
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }

@@ -65,13 +65,15 @@ pub struct Client {
 
 #[cfg(feature = "http")]
 impl Client {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             http: utils::http::shared().clone(),
         }
     }
 
-    pub fn with_http(http: HttpClient) -> Self {
+    #[must_use]
+    pub const fn with_http(http: HttpClient) -> Self {
         Self { http }
     }
 
@@ -163,7 +165,7 @@ pub fn check_typed<D>(envelope: graphql_client::Response<D>) -> Result<D, GraphQ
             .collect::<Vec<_>>()
             .join("; ");
         let response = Box::new(GraphQlResponse {
-            data: Default::default(),
+            data: Value::default(),
             errors: errors
                 .into_iter()
                 .map(|e| GraphQlError {
@@ -201,7 +203,8 @@ pub struct QueryRequest<'a> {
 }
 
 impl<'a> QueryRequest<'a> {
-    pub fn new(endpoint: &'a str, query: &'a str) -> Self {
+    #[must_use]
+    pub const fn new(endpoint: &'a str, query: &'a str) -> Self {
         Self {
             endpoint,
             query,
@@ -211,14 +214,17 @@ impl<'a> QueryRequest<'a> {
             insecure: false,
         }
     }
+    #[must_use]
     pub fn variables(mut self, v: Value) -> Self {
         self.variables = Some(v);
         self
     }
-    pub fn headers(mut self, h: &'a HashMap<String, String>) -> Self {
+    #[must_use]
+    pub const fn headers(mut self, h: &'a HashMap<String, String>) -> Self {
         self.headers = Some(h);
         self
     }
+    #[must_use]
     pub fn payload(&self) -> Value {
         let mut payload = json!({
             "query": self.query,
@@ -227,7 +233,7 @@ impl<'a> QueryRequest<'a> {
             payload["variables"] = vars.clone();
         }
         if let Some(name) = self.operation_name {
-            payload["operationName"] = Value::String(name.to_string());
+            payload["operationName"] = Value::String(name.to_owned());
         }
         payload
     }
@@ -236,7 +242,7 @@ impl<'a> QueryRequest<'a> {
 /// Subset of the canonical GraphQL introspection query. Sufficient to
 /// recover types, fields, and arguments — which is what every consumer
 /// of `introspect` actually needs.
-pub const INTROSPECTION_QUERY: &str = r#"
+pub const INTROSPECTION_QUERY: &str = r"
 query IntrospectionQuery {
   __schema {
     queryType { name }
@@ -256,7 +262,7 @@ query IntrospectionQuery {
     }
   }
 }
-"#;
+";
 
 #[cfg(all(test, feature = "http"))]
 mod tests {
@@ -298,7 +304,9 @@ mod tests {
             .unwrap_err();
         match err {
             GraphQlErrors::ServerErrors { summary, .. } => assert_eq!(summary, "boom"),
-            other => panic!("expected ServerErrors, got {other:?}"),
+            other @ (GraphQlErrors::Http(_) | GraphQlErrors::Transport(_)) => {
+                panic!("expected ServerErrors, got {other:?}")
+            }
         }
     }
 

@@ -20,7 +20,7 @@ pub enum TemplateLayer {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct TemplateKindDecl {
     pub kind: String,
     #[serde(default)]
@@ -33,7 +33,7 @@ pub struct TemplateKindDecl {
     pub runtimes: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct TargetDescriptor {
     pub id: String,
     pub runtime: String,
@@ -41,7 +41,7 @@ pub struct TargetDescriptor {
     pub host_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct TemplateRef {
     pub name: String,
     pub version: String,
@@ -49,13 +49,13 @@ pub struct TemplateRef {
 
 pub use utils::secret::SecretRef;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct CredentialSlotRef {
     pub slot: String,
     pub secret_ref: SecretRef,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct RenderRequest {
     pub template: TemplateRef,
     pub template_body: serde_json::Value,
@@ -68,7 +68,7 @@ pub struct RenderRequest {
     pub instance_id: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct PlanStep {
     pub action: String,
     pub target: String,
@@ -76,14 +76,14 @@ pub struct PlanStep {
     pub detail: serde_json::Value,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct RenderedPayload {
     pub native: serde_json::Value,
     #[serde(default)]
     pub plan: Vec<PlanStep>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct ApplyRequest {
     pub template: TemplateRef,
     pub rendered: RenderedPayload,
@@ -96,27 +96,27 @@ pub struct ApplyRequest {
     pub dry_run: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct ApplyOutcome {
     pub executed: bool,
     #[serde(default)]
     pub detail: serde_json::Value,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct StatusRequest {
     pub instance_id: String,
     pub target: TargetDescriptor,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct StatusOutcome {
     pub healthy: bool,
     #[serde(default)]
     pub detail: serde_json::Value,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct DestroyRequest {
     pub instance_id: String,
     pub target: TargetDescriptor,
@@ -143,7 +143,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TemplateKindProvider>>>> =
 
 pub fn register_provider(provider: Arc<dyn TemplateKindProvider>) {
     let mut g = GLOBAL.write().expect("template_kind registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -275,7 +275,7 @@ impl TemplateKindProxy {
         op: &'static str,
         args: serde_json::Result<serde_json::Value>,
     ) -> BoxFuture<'_, Result<T>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         Box::pin(async move {
             let args =
@@ -715,9 +715,9 @@ mod tests {
     async fn template_kind_proxy_sends_every_op_on_the_wire() {
         let calls: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
-        let rec = calls.clone();
+        let rec = Arc::clone(&calls);
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| {
-            rec.lock().unwrap().push((op.to_string(), args));
+            rec.lock().unwrap().push((op.to_owned(), args));
             Ok(match op {
                 DECL_OP => serde_json::json!({"kind": "compose"}),
                 RENDER_OP => serde_json::json!({"native": {}}),

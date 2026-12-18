@@ -177,7 +177,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UpsProvider>>>> =
 /// existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn UpsProvider>) {
     let mut g = GLOBAL.write().expect("ups registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -340,7 +340,7 @@ impl UpsProxy {
         op: &'static str,
         args: serde_json::Value,
     ) -> BoxFuture<'_, Result<T>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("ups", &name);

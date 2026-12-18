@@ -68,13 +68,15 @@ impl SocketConfig {
     }
 
     /// Accept invalid/self-signed TLS certificates on this connection.
-    pub fn insecure(mut self, on: bool) -> Self {
+    #[must_use]
+    pub const fn insecure(mut self, on: bool) -> Self {
         self.accept_invalid_certs = on;
         self
     }
 
     /// Override the connect-handshake timeout.
-    pub fn connect_timeout(mut self, dur: Duration) -> Self {
+    #[must_use]
+    pub const fn connect_timeout(mut self, dur: Duration) -> Self {
         self.connect_timeout = dur;
         self
     }
@@ -117,11 +119,11 @@ impl SocketSession {
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
         let ready_tx = Arc::new(Mutex::new(Some(ready_tx)));
         {
-            let ready_tx = ready_tx.clone();
+            let ready_tx = Arc::clone(&ready_tx);
             builder = builder.on(
                 rust_socketio::Event::Connect,
                 move |_payload: Payload, _client: Client| {
-                    let ready_tx = ready_tx.clone();
+                    let ready_tx = Arc::clone(&ready_tx);
                     async move {
                         if let Ok(mut guard) = ready_tx.lock()
                             && let Some(tx) = guard.take()
@@ -136,7 +138,7 @@ impl SocketSession {
 
         for (event, handler) in handlers {
             builder = builder.on(event, move |payload: Payload, _client: Client| {
-                let handler = handler.clone();
+                let handler = Arc::clone(&handler);
                 async move {
                     handler(payload_to_value(payload));
                 }
@@ -184,7 +186,7 @@ impl SocketSession {
                 Payload::Text(args),
                 timeout,
                 move |payload: Payload, _client: Client| {
-                    let tx = tx.clone();
+                    let tx = Arc::clone(&tx);
                     async move {
                         let Ok(mut guard) = tx.lock() else { return };
                         if let Some(tx) = guard.take() {
@@ -237,7 +239,12 @@ impl SocketSession {
 fn unwrap_ack(v: Value) -> Value {
     match v {
         Value::Array(mut items) if items.len() == 1 => items.remove(0),
-        other => other,
+        other @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Array(_)
+        | Value::Object(_)) => other,
     }
 }
 

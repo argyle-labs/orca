@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 // ── Anthropic wire format ─────────────────────────────────────────────────────
 
+#[must_use]
 pub fn anthropic_messages(messages: &[Message]) -> Value {
     let mut out = vec![];
 
@@ -51,6 +52,7 @@ pub fn anthropic_messages(messages: &[Message]) -> Value {
     Value::Array(out)
 }
 
+#[must_use]
 pub fn anthropic_tools(tools: &[ToolDef]) -> Value {
     tools
         .iter()
@@ -66,6 +68,7 @@ pub fn anthropic_tools(tools: &[ToolDef]) -> Value {
 
 // ── OpenAI-compatible wire format ─────────────────────────────────────────────
 
+#[must_use]
 pub fn openai_messages(messages: &[Message], system: &str) -> Value {
     let mut out = vec![];
 
@@ -124,6 +127,7 @@ pub fn openai_messages(messages: &[Message], system: &str) -> Value {
     Value::Array(out)
 }
 
+#[must_use]
 pub fn openai_tools(tools: &[ToolDef]) -> Value {
     tools
         .iter()
@@ -148,29 +152,29 @@ mod tests {
 
     fn user(s: &str) -> Message {
         Message::User {
-            content: s.to_string(),
+            content: s.to_owned(),
         }
     }
     fn assistant(text: &str) -> Message {
         Message::Assistant {
-            text: Some(text.to_string()),
+            text: Some(text.to_owned()),
             tool_calls: vec![],
         }
     }
     fn assistant_with_tool(text: Option<&str>, id: &str, name: &str) -> Message {
         Message::Assistant {
-            text: text.map(str::to_string),
+            text: text.map(str::to_owned),
             tool_calls: vec![ToolCall {
-                id: id.to_string(),
-                name: name.to_string(),
+                id: id.to_owned(),
+                name: name.to_owned(),
                 input: json!({ "arg": "val" }),
             }],
         }
     }
     fn tool_result(id: &str, content: &str, is_error: bool) -> Message {
         Message::ToolResults(vec![ToolResult {
-            tool_use_id: id.to_string(),
-            content: content.to_string(),
+            tool_use_id: id.to_owned(),
+            content: content.to_owned(),
             is_error,
         }])
     }
@@ -333,8 +337,8 @@ mod tests {
 
     fn make_tool(name: &str) -> ToolDef {
         ToolDef {
-            name: name.to_string(),
-            description: "does stuff".to_string(),
+            name: name.to_owned(),
+            description: "does stuff".to_owned(),
             input_schema: json!({ "type": "object", "properties": {}, "required": [] }),
         }
     }

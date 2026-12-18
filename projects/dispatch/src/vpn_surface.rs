@@ -45,25 +45,30 @@ fn mutation_schema<T: schemars::JsonSchema>() -> Value {
     v
 }
 
+#[must_use]
 pub fn vpn_owns(name: &str) -> bool {
     name == SESSION_TOOL || name == PORT_FORWARD_TOOL
 }
 
 /// Both ops spend the provider's stored account credentials, so they require
 /// `admin`.
+#[must_use]
 pub fn vpn_role_pairs() -> Vec<(&'static str, &'static str)> {
     vec![(SESSION_TOOL, "admin"), (PORT_FORWARD_TOOL, "admin")]
 }
 
+#[must_use]
 pub fn vpn_mutation_names() -> Vec<&'static str> {
     vec![SESSION_TOOL, PORT_FORWARD_TOOL]
 }
 
 /// The ops that honour `dryRun` in this surface.
+#[must_use]
 pub fn vpn_dry_run_ok(name: &str) -> bool {
     vpn_owns(name)
 }
 
+#[must_use]
 pub fn vpn_mcp_defs() -> Vec<Value> {
     vec![
         json!({
@@ -130,6 +135,7 @@ async fn run_port_forward(args: &Value) -> Result<Value> {
 }
 
 /// The top-level `orca vpn` clap command.
+#[must_use]
 pub fn vpn_cli_command() -> clap::Command {
     let body = clap::Arg::new("args")
         .long("args")
@@ -171,7 +177,7 @@ mod tests {
 
     struct TestVpn;
     impl VpnProvider for TestVpn {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "tpsurf-test"
         }
         fn session(&self, req: SessionReq) -> BoxFuture<'_, Result<Session>> {
@@ -274,7 +280,7 @@ mod tests {
         .unwrap()
         .expect("ok");
         assert_eq!(pf["port"], 40000);
-        assert!(contract::vpn::deregister_provider("tpsurf-test"));
+        assert!(vpn::deregister_provider("tpsurf-test"));
     }
 
     #[tokio::test]

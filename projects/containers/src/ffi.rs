@@ -73,7 +73,7 @@ impl ContainerRuntimeProxy {
     ) -> Result<R, AdapterError> {
         let args = serde_json::to_value(&args)
             .map_err(|e| AdapterError::Malformed(format!("encode {op} args: {e}")))?;
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let call =
             utils::invocation_scope::capture("container_runtime", &format!("{:?}", self.kind));
         let out = tokio::task::spawn_blocking(move || {
@@ -118,26 +118,26 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
     }
 
     async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
-        self.call("inspect", IdArg { id: id.to_string() }).await
+        self.call("inspect", IdArg { id: id.to_owned() }).await
     }
 
     async fn start(&self, id: &str) -> Result<(), AdapterError> {
-        self.call("start", IdArg { id: id.to_string() }).await
+        self.call("start", IdArg { id: id.to_owned() }).await
     }
 
     async fn stop(&self, id: &str) -> Result<(), AdapterError> {
-        self.call("stop", IdArg { id: id.to_string() }).await
+        self.call("stop", IdArg { id: id.to_owned() }).await
     }
 
     async fn restart(&self, id: &str) -> Result<(), AdapterError> {
-        self.call("restart", IdArg { id: id.to_string() }).await
+        self.call("restart", IdArg { id: id.to_owned() }).await
     }
 
     async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError> {
         self.call(
             "logs",
             LogsArg {
-                id: id.to_string(),
+                id: id.to_owned(),
                 tail,
             },
         )
@@ -153,7 +153,7 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
         self.call(
             "exec",
             ExecArg {
-                id: id.to_string(),
+                id: id.to_owned(),
                 cmd: cmd.to_vec(),
                 stdin,
             },

@@ -30,6 +30,7 @@ pub const RESERVED_PLUGIN_IDS: &[&str] = &[
     "account",
 ];
 
+#[must_use]
 pub fn is_reserved_plugin_id(id: &str) -> bool {
     RESERVED_PLUGIN_IDS.contains(&id)
 }
@@ -38,6 +39,7 @@ pub fn is_reserved_plugin_id(id: &str) -> bool {
 /// `-`. No `.` (a dotted id would own a core secret's `<id>.…` names), no `/`
 /// (the id becomes the install filename), and no `_` (`-` maps to `_` in db
 /// namespaces, so `_` would let two ids collide).
+#[must_use]
 pub fn is_valid_plugin_id(id: &str) -> bool {
     id.len() <= 64
         && id.bytes().next().is_some_and(|b| b.is_ascii_lowercase())

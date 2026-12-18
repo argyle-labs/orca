@@ -77,6 +77,7 @@ async fn spec_detail(
 mod tests {
     use super::*;
     use contract::ToolCtx;
+    use contract::config::Ports;
     use contract::config::{Config, Model};
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -93,7 +94,7 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-spec-detail-test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         }))
     }
 
