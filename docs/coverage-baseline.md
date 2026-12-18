@@ -56,7 +56,7 @@ something to do automatically because the number drifted up.
 
 ```sh
 make coverage          # the gate: llvm-cov --workspace --fail-under-lines $(cat .coverage-floor)
-make coverage-html     # human-readable HTML report (opens under target/native/llvm-cov/html)
+make coverage-html     # human-readable HTML report (opens under target/llvm-cov/html)
 make coverage-touched  # per-file line coverage, filtered to .rs files this branch changed
 ```
 

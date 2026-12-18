@@ -10744,8 +10744,7 @@
         "projects/system/src/service_tools.rs#cd69143b6f2ec4d5": 1,
         "projects/system/src/service_tools.rs#fa09473c5ba90831": 1,
         "projects/system/src/storage_permissions.rs#8629e529589f58d8": 1,
-        "projects/system/src/update_state.rs#7dcf19e1e706b5e7": 1,
-        "projects/system/src/update_state.rs#fd2f7f454fd79d39": 1
+        "projects/system/src/update_state.rs#7dcf19e1e706b5e7": 1
       },
       "clippy::or_fun_call": {
         "projects/system/src/maintenance.rs#797908918288ae4f": 1,
@@ -11011,8 +11010,7 @@
         "projects/system/src/update.rs#b96402530f1688b3": 1,
         "projects/system/src/update.rs#d596e36d48c2405f": 1,
         "projects/system/src/update_state.rs#16aa0b720765743d": 1,
-        "projects/system/src/update_state.rs#68d53d87ef32e637": 1,
-        "projects/system/src/update_state.rs#9e6b718b59137c28": 1
+        "projects/system/src/update_state.rs#68d53d87ef32e637": 1
       },
       "clippy::struct_excessive_bools": {
         "projects/system/src/commands.rs#6dd9dff8954dea78": 1,
@@ -23845,8 +23843,7 @@
         "projects/system/src/service_tools.rs#cd69143b6f2ec4d5": 1,
         "projects/system/src/service_tools.rs#fa09473c5ba90831": 1,
         "projects/system/src/storage_permissions.rs#8629e529589f58d8": 1,
-        "projects/system/src/update_state.rs#7dcf19e1e706b5e7": 1,
-        "projects/system/src/update_state.rs#fd2f7f454fd79d39": 1
+        "projects/system/src/update_state.rs#7dcf19e1e706b5e7": 1
       },
       "clippy::or_fun_call": {
         "projects/system/src/maintenance.rs#797908918288ae4f": 1,
@@ -24075,8 +24072,7 @@
         "projects/system/src/update.rs#b96402530f1688b3": 1,
         "projects/system/src/update.rs#d596e36d48c2405f": 1,
         "projects/system/src/update_state.rs#16aa0b720765743d": 1,
-        "projects/system/src/update_state.rs#68d53d87ef32e637": 1,
-        "projects/system/src/update_state.rs#9e6b718b59137c28": 1
+        "projects/system/src/update_state.rs#68d53d87ef32e637": 1
       },
       "clippy::struct_excessive_bools": {
         "projects/system/src/commands.rs#6dd9dff8954dea78": 1,

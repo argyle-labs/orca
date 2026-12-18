@@ -142,6 +142,7 @@ echo ""
 # command on file changes — without this loop, a server panic leaves the
 # backend dead until the next save. Loop exits when the script's trap kills
 # the whole process group.
+. scripts/sccache-env.sh
 DEV_LINUX_TARGET=x86_64-unknown-linux-gnu
 CARGO_TARGET="$(scripts/target-dir.sh)" || exit 1
 DEV_BINARY=${CARGO_TARGET}/${DEV_LINUX_TARGET}/release/orca
@@ -159,14 +160,14 @@ if [[ $SERVE_BINARY -eq 1 ]]; then
   cargo watch \
     -w projects -w Cargo.toml -w Cargo.lock \
     --ignore 'target/**' --ignore '**/*.md' \
-    -x 'build -p orca-server' \
+    -x 'build --all-features -p orca-server' \
     -s "$DEV_LINUX_BUILD_CMD" \
     -s "$DEV_SERVER_CMD" 2>&1 | sed 's/^/[server]   /' &
 else
   cargo watch \
     -w projects -w Cargo.toml -w Cargo.lock \
     --ignore 'target/**' --ignore '**/*.md' \
-    -x 'build -p orca-server' \
+    -x 'build --all-features -p orca-server' \
     -s "$DEV_SERVER_CMD" 2>&1 | sed 's/^/[server]   /' &
 fi
 _SERVER_PID=$!

@@ -6,9 +6,12 @@ use std::process::Command;
 fn main() {
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
 
-    let version = resolve_version();
+    let release_build = env::var("PROFILE").is_ok_and(|p| p == "release");
+    let version = resolve_version(release_build);
     println!("cargo:rustc-env=ORCA_VERSION={version}");
-    watch_git_head(&Path::new(&manifest).join("../.."));
+    if release_build {
+        watch_git_head(&Path::new(&manifest).join("../.."));
+    }
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ORCA_RELEASE_VERSION");
@@ -50,13 +53,16 @@ fn watch_git_head(repo: &Path) {
     }
 }
 
-fn resolve_version() -> String {
+fn resolve_version(release_build: bool) -> String {
     if let Ok(v) = env::var("ORCA_RELEASE_VERSION")
         && !v.trim().is_empty()
     {
         return v.trim().trim_start_matches('v').to_string();
     }
-    let cargo_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let cargo_version = env!("CARGO_PKG_VERSION");
+    if !release_build {
+        return format!("{cargo_version}-dev+local");
+    }
 
     let sha = Command::new("git")
         .args(["rev-parse", "--short=7", "HEAD"])
