@@ -22,19 +22,12 @@ use model as _;
 use namespace as _;
 use notifications as _;
 // The server crate's lib target is named `orca`.
-use backup as _;
-use mesh as _;
 use orca as _;
 use orca_inventory as _;
 use plugin_toolkit as _;
 use plugins as _;
 use spec as _;
 use system as _;
-use system_lifecycle as _;
-use system_ops as _;
-use system_plugins as _;
-use system_services as _;
-use system_storage as _;
 
 const MARKER: &str = "[MUTATES STATE] ";
 
