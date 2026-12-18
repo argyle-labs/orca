@@ -68,13 +68,13 @@ mod tests {
     #[test]
     fn allowlist_and_its_dirs_must_be_root_owned_and_not_group_or_world_writable() {
         let f = "/etc/orca/cron-users";
-        assert!(check_root_only_writable(f, 0, 0o100644).is_ok());
-        assert!(check_root_only_writable(f, 0, 0o100600).is_ok());
-        assert!(check_root_only_writable(f, 1000, 0o100644).is_err());
-        assert!(check_root_only_writable(f, 0, 0o100664).is_err());
-        assert!(check_root_only_writable(f, 0, 0o100646).is_err());
-        assert!(check_root_only_writable("/etc/orca", 0, 0o040755).is_ok());
-        assert!(check_root_only_writable("/etc/orca", 0, 0o041777).is_err());
-        assert!(check_root_only_writable("/etc", 999, 0o040755).is_err());
+        assert!(check_root_only_writable(f, 0, 0o100_644).is_ok());
+        assert!(check_root_only_writable(f, 0, 0o100_600).is_ok());
+        assert!(check_root_only_writable(f, 1000, 0o100_644).is_err());
+        assert!(check_root_only_writable(f, 0, 0o100_664).is_err());
+        assert!(check_root_only_writable(f, 0, 0o100_646).is_err());
+        assert!(check_root_only_writable("/etc/orca", 0, 0o040_755).is_ok());
+        assert!(check_root_only_writable("/etc/orca", 0, 0o041_777).is_err());
+        assert!(check_root_only_writable("/etc", 999, 0o040_755).is_err());
     }
 }

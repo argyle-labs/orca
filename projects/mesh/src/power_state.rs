@@ -67,6 +67,7 @@ pub const fn fence_holds(fence: SelfFence, now_unix: i64, drift_now_ms: i64) -> 
 }
 
 #[cfg(target_os = "linux")]
+#[must_use]
 pub fn suspend_drift_ms() -> i64 {
     let read = |clock| {
         let mut ts = libc::timespec {
