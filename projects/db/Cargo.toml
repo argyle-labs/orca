@@ -46,18 +46,12 @@ sha2 = { workspace = true }
 async-trait = { workspace = true }
 inventory = { workspace = true }
 reqwest = { workspace = true, optional = true }
-# Foreign-database schema introspection (`db::schema`) — connects to external
-# MySQL/Postgres engines to render the `schema.*` tabbed view. Folded in from
-# the former standalone `database` crate (2026-07-01).
-mysql_async = { workspace = true }
-tokio-postgres = { workspace = true }
 
 # In-memory cache for hot reads (host_status latest, runtime spec). Sits
 # above the connection pool — sub-µs hit, falls through to SQLite on miss.
 # TTL + max_capacity bounded so it cannot grow unbounded.
 moka = { workspace = true }
 
-clap = { workspace = true }
 # Used only for `task_local!` — the right primitive for scoping a DB path
 # override across `.await` points and worker threads. Cheap: `rt` feature
 # alone, no runtime is constructed in this crate.

@@ -18,14 +18,14 @@ use crate::openapi_specs;
 
 // ── Shared row shapes ──────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Copy, Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SpecFilesPresence {
     pub full: bool,
     pub public: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SpecMetaRow {
     pub repo: String,
@@ -45,7 +45,7 @@ pub struct SpecMetaRow {
     pub files: SpecFilesPresence,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct DbSpecRow {
     pub name: String,
@@ -60,7 +60,7 @@ pub struct DbSpecRow {
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterSpecResult {
     pub name: String,
@@ -75,7 +75,7 @@ pub struct RegisterSpecResult {
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 pub struct SyncMcpSpecsResult {
     pub server: String,
     pub synced: u32,
@@ -109,6 +109,7 @@ pub struct SpecEntry {
     pub captured_at: Option<String>,
 }
 
+#[derive(Debug)]
 pub struct SpecRegistry {
     pub entries: Vec<SpecEntry>,
 }
@@ -347,7 +348,7 @@ mod ops {
                     .iter()
                     .filter(|p| p.specs_dir.is_some() && p.enabled)
                 {
-                    let plugin_dir = std::path::PathBuf::from(plugin.specs_dir.as_deref().unwrap());
+                    let plugin_dir = PathBuf::from(plugin.specs_dir.as_deref().unwrap());
                     let Ok(read) = std::fs::read_dir(&plugin_dir) else {
                         continue;
                     };
@@ -523,7 +524,7 @@ mod tests {
     fn with_isolated_env<F, Fut, T>(f: F) -> T
     where
         F: FnOnce(PathBuf) -> Fut,
-        Fut: std::future::Future<Output = T>,
+        Fut: Future<Output = T>,
     {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let specs = tempfile::tempdir().unwrap();

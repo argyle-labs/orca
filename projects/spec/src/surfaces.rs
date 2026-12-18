@@ -83,7 +83,7 @@ pub struct Invocation {
     execute_gated: bool,
     call_chain: Vec<String>,
     tool_calls: Vec<String>,
-    call_budget: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    call_budget: Arc<std::sync::atomic::AtomicUsize>,
     relay: Option<contract::mesh_relay::RelayState>,
 }
 
@@ -109,7 +109,7 @@ impl Invocation {
             call_budget: match ctx.call_budget() {
                 Some(budget) => budget.clone(),
                 None if !ctx.call_chain().is_empty() => {
-                    std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX / 2))
+                    Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX / 2))
                 }
                 None => Default::default(),
             },
@@ -155,7 +155,7 @@ impl Invocation {
         &self.call_chain
     }
 
-    pub fn call_budget(&self) -> &std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    pub fn call_budget(&self) -> &Arc<std::sync::atomic::AtomicUsize> {
         &self.call_budget
     }
 
@@ -224,7 +224,7 @@ impl Invocation {
             call_budget: match verb.call_budget() {
                 Some(budget) => budget.clone(),
                 None if !verb.call_chain().is_empty() => {
-                    std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX / 2))
+                    Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX / 2))
                 }
                 None => Default::default(),
             },
@@ -711,7 +711,7 @@ mod tests {
 
     fn ctx(caller: &CallerIdentity, dry_run: bool, local: bool, second_factor: bool) -> ToolCtx {
         use contract::config::{Config, Model};
-        let mut ctx = ToolCtx::new(std::sync::Arc::new(Config {
+        let mut ctx = ToolCtx::new(Arc::new(Config {
             anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
@@ -814,7 +814,7 @@ mod tests {
         .unwrap();
     }
 
-    async fn in_temp_db<F: std::future::Future>(f: F) -> F::Output {
+    async fn in_temp_db<F: Future>(f: F) -> F::Output {
         let dir = tempfile::tempdir().unwrap();
         db::with_db_path(dir.path().join("orca.db"), f).await
     }
@@ -1633,7 +1633,7 @@ mod tests {
     #[test]
     fn a_backend_hop_carries_the_chain_and_the_used_budget() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let verb = |chain: Vec<String>, budget: Option<std::sync::Arc<AtomicUsize>>| {
+        let verb = |chain: Vec<String>, budget: Option<Arc<AtomicUsize>>| {
             let v = contract::invocation_scope::testing::verb(
                 contract::invocation_scope::VerbCaller {
                     user_id: "u".into(),
@@ -1649,7 +1649,7 @@ mod tests {
             );
             contract::invocation_scope::testing::chained(v, chain, budget)
         };
-        let budget = std::sync::Arc::new(AtomicUsize::new(5));
+        let budget = Arc::new(AtomicUsize::new(5));
         let hop = Invocation::for_backend(
             &verb(vec!["a".into(), "b".into()], Some(budget.clone())),
             true,

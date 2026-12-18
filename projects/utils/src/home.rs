@@ -49,6 +49,18 @@ pub fn home_state_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(APP_STATE_DIR))
 }
 
+#[must_use]
+pub fn orca_config_path() -> PathBuf {
+    std::env::var_os("ORCA_CONFIG").map_or_else(
+        || {
+            home_state_dir()
+                .unwrap_or_else(|| Path::new("/").join(APP_STATE_DIR))
+                .join("orca.toml")
+        },
+        PathBuf::from,
+    )
+}
+
 /// Cargo sets `CARGO_MANIFEST_DIR` for the processes it runs, and test binaries
 /// live in `target/<profile>/deps/` while `cargo run` executes the profile root.
 #[doc(hidden)]

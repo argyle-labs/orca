@@ -1719,7 +1719,7 @@ mod tests {
         fn clean_lines_stay_borrowed() {
             assert!(matches!(
                 scrub_line(r#"{"event":"tick","count":42} a=b version: 3"#),
-                std::borrow::Cow::Borrowed(_)
+                Cow::Borrowed(_)
             ));
         }
 

@@ -13,7 +13,7 @@ use ::mcp::client::McpPool;
 /// `orca_spec_json()` time from every `#[orca_tool]` registration.
 /// Auth routes are still hand-written (sessions/cookies) so they
 /// remain on the static router via `routes!()`.
-#[derive(OpenApi)]
+#[derive(Debug, Clone, Copy, OpenApi)]
 #[openapi(
     info(
         title = "orca API",
@@ -53,7 +53,7 @@ pub(super) fn openapi_router() -> OpenApiRouter<std::sync::Arc<McpPool>> {
 
 pub(super) fn install_spec(mut spec: utoipa::openapi::OpenApi) {
     spec.info.version = utils::build_info::version().to_string();
-    _ = SPEC.set(spec);
+    drop(SPEC.set(spec));
 }
 
 fn build_spec() -> utoipa::openapi::OpenApi {

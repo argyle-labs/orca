@@ -1,13 +1,9 @@
-//! Wire types for the `namespace.schema` + `namespace.schema.view` tools.
-
 use std::collections::HashMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-// ── Registry CRUD types ─────────────────────────────────────────────────────
-
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SchemaDbEntry {
     pub name: String,
@@ -26,6 +22,7 @@ pub struct SchemaDbEntry {
 }
 
 #[derive::orca_struct(args, crate = ::macro_runtime)]
+#[derive(Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ListSchemasArgs {
     #[arg(long)]
@@ -39,7 +36,7 @@ pub struct ListSchemasArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListSchemasOutput {
     pub schemas: Vec<SchemaDbEntry>,
@@ -51,7 +48,7 @@ pub struct ListSchemasOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AddSchemaArgs {
     pub name: String,
@@ -68,23 +65,21 @@ pub struct AddSchemaArgs {
     pub domains_file: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SchemaMutationResult {
     pub name: String,
     pub changed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct RemoveSchemaArgs {
     pub name: String,
 }
 
-// ── Schema view types ───────────────────────────────────────────────────────
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct GetSchemaArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[schemars(description = "One row in `tabs[*].tables`.")]
 pub struct SchemaTableInfo {
     pub name: String,
@@ -92,7 +87,7 @@ pub struct SchemaTableInfo {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "One column entry within `tabs[*].columns[tableName]`. Field names match the HTTP `/api/schema` payload, camelCase like the rest of the surface (`fkTarget`)."
@@ -107,7 +102,7 @@ pub struct SchemaColumn {
     pub fk_target: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SchemaForeignKey {
     pub table: String,
@@ -116,7 +111,7 @@ pub struct SchemaForeignKey {
     pub ref_column: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[schemars(description = "Domain grouping (loaded from each schema DB's `domainsFile` JSON).")]
 pub struct SchemaDomain {
     pub key: String,
@@ -129,7 +124,7 @@ pub struct SchemaDomain {
     pub subgroup: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SchemaTab {
     pub title: String,
@@ -139,7 +134,7 @@ pub struct SchemaTab {
     pub domains: Vec<SchemaDomain>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetSchemaOutput {
     pub tabs: Vec<SchemaTab>,
@@ -148,10 +143,10 @@ pub struct GetSchemaOutput {
     pub errors: Option<Vec<String>>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct GetSchemaDomainsArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct GetSchemaDomainsOutput {
     pub domains: Vec<SchemaDomain>,
 }

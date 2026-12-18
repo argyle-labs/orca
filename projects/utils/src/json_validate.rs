@@ -10,11 +10,7 @@ use serde_json::Value;
 /// keywords are ignored (lenient by construction), so undocumented extra
 /// response fields never fail a call unless `additionalProperties: false` is
 /// explicitly set.
-pub fn validate(
-    value: &Value,
-    schema: &Value,
-    defs: &Value,
-) -> std::result::Result<(), Vec<String>> {
+pub fn validate(value: &Value, schema: &Value, defs: &Value) -> Result<(), Vec<String>> {
     let mut errs = Vec::new();
     check(value, schema, defs, "$", &mut errs, 0);
     if errs.is_empty() { Ok(()) } else { Err(errs) }

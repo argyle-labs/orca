@@ -205,8 +205,8 @@ fn test_agent_prompt_loads_from_filesystem() {
     // file for an unknown agent yields None; a written file loads and is
     // frontmatter-stripped.
     let dir = std::env::temp_dir().join(format!("orca_tools_test_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
         dir.join("falcon.md"),
         "---\ndescription: infra\n---\nFalcon prompt body.",
     )
@@ -220,7 +220,7 @@ fn test_agent_prompt_loads_from_filesystem() {
         "unknown agent with no file must return None (no embedded fallback)"
     );
 
-    std::fs::remove_dir_all(&dir).ok();
+    fs::remove_dir_all(&dir).ok();
 }
 
 // ── model parse test ──────────────────────────────────────────────────────────
@@ -302,8 +302,8 @@ fn collect_typeless(node: &Value, path: &str, out: &mut Vec<String>) {
 fn force_link_registry_crates() {
     // Consume the sizes (a `let _` trips `let_underscore_must_use`); the point
     // is merely to name a symbol from each crate so its object code links.
-    assert!(std::mem::size_of::<spec::SpecUpdateArgs>() < usize::MAX);
-    assert!(std::mem::size_of::<plugins::plugins::PluginUpdateArgs>() < usize::MAX);
+    assert!(size_of::<spec::SpecUpdateArgs>() < usize::MAX);
+    assert!(size_of::<plugins::plugins::PluginUpdateArgs>() < usize::MAX);
 }
 
 #[test]

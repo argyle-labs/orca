@@ -87,7 +87,7 @@ fn open_at(dirfd: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<Ow
             dirfd,
             name.as_ptr(),
             flags | libc::O_CLOEXEC,
-            0o600 as libc::c_uint,
+            libc::c_uint::from(0o600_u16),
         )
     };
     if fd < 0 {

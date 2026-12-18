@@ -26,6 +26,7 @@ use graphql::shopify_proxy::GraphqlProxyResult;
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ListSpecsArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -38,7 +39,7 @@ pub struct ListSpecsArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListSpecsOutput {
     pub specs: Vec<SpecMetaRow>,
@@ -50,23 +51,23 @@ pub struct ListSpecsOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct RegisterSpecArgs {
     pub name: String,
     pub url: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct UnregisterSpecArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 pub struct UnregisterSpecOutput {
     pub removed: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct GraphQlInfoData {
     pub repo: String,
     pub queries: Vec<GqlOp>,
@@ -105,7 +106,7 @@ mod mcp_sync {
         }
     }
 
-    pub async fn sync_mcp_specs(server: &str) -> Result<SyncMcpSpecsResult> {
+    pub(crate) async fn sync_mcp_specs(server: &str) -> Result<SyncMcpSpecsResult> {
         let pool = make_mcp_pool();
         let prefix = server.split('-').next().unwrap_or(server).to_string();
         let list_tool = format!("{prefix}_spec_list");
@@ -215,10 +216,7 @@ mod mcp_sync {
     verb = "list",
     description = "List every registered OpenAPI / GraphQL spec — filesystem-resident, DB-backed, and plugin-declared — with per-source metadata."
 )]
-async fn list_specs(
-    args: ListSpecsArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ListSpecsOutput> {
+async fn list_specs(args: ListSpecsArgs, _ctx: &contract::ToolCtx) -> Result<ListSpecsOutput> {
     let mut specs = registry::list_specs().await?;
     specs.sort_by(|a, b| a.repo.cmp(&b.repo));
     let params = contract::paging::PageParams {
@@ -241,7 +239,7 @@ async fn list_specs(
 async fn spec_create(
     args: RegisterSpecArgs,
     _ctx: &contract::ToolCtx,
-) -> anyhow::Result<RegisterSpecResult> {
+) -> Result<RegisterSpecResult> {
     registry::register_spec(&args.name, &args.url).await
 }
 
@@ -253,7 +251,7 @@ async fn spec_create(
 async fn spec_delete(
     args: UnregisterSpecArgs,
     _ctx: &contract::ToolCtx,
-) -> anyhow::Result<UnregisterSpecOutput> {
+) -> Result<UnregisterSpecOutput> {
     Ok(UnregisterSpecOutput {
         removed: registry::unregister_spec(&args.name).await?,
     })
@@ -268,7 +266,7 @@ fn validate_repo(repo: &str) -> bool {
 
 /// Parse a local `<repo>.graphql` SDL into a structured
 /// types/queries/mutations view. Backs `spec.detail{format=graphql}`.
-pub async fn graphql_detail(repo: &str) -> anyhow::Result<GraphQlInfoData> {
+pub async fn graphql_detail(repo: &str) -> Result<GraphQlInfoData> {
     if !validate_repo(repo) {
         return Err(anyhow!("invalid repo name"));
     }
@@ -312,6 +310,7 @@ mod spec_update_args_mod {
 
     #[derive::orca_struct(args)]
     #[serde(rename_all = "camelCase", default)]
+    #[derive(Debug)]
     pub struct SpecUpdateArgs {
         #[arg(long, value_enum, default_value = "openapi")]
         #[serde(default)]
@@ -371,15 +370,22 @@ pub enum SpecUpdateOutput {
     Graphql(GraphqlProxyResult),
 }
 
+impl std::fmt::Debug for SpecUpdateOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Registry(r) => f.debug_tuple("Registry").field(r).finish(),
+            Self::SyncMcp(r) => f.debug_tuple("SyncMcp").field(r).finish(),
+            Self::Graphql(_) => f.debug_tuple("Graphql").finish_non_exhaustive(),
+        }
+    }
+}
+
 #[orca_tool(
     domain = "spec",
     verb = "update",
     description = "[MUTATES STATE] Update a spec surface. `format=openapi` (default) drives the registry: `action=refresh` re-fetches a registered OpenAPI spec from its stored URL; `action=sync_mcp` connects to an MCP server and upserts every advertised repo. `format=graphql` proxies a GraphQL request to a Shopify shop using the supplied shop+token and returns the raw upstream JSON body."
 )]
-async fn spec_update(
-    args: SpecUpdateArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SpecUpdateOutput> {
+async fn spec_update(args: SpecUpdateArgs, _ctx: &contract::ToolCtx) -> Result<SpecUpdateOutput> {
     match args.format {
         SpecFormat::Graphql => {
             let repo = args
@@ -750,7 +756,7 @@ mod tests {
     // A tokio-free executor: the tested error branches bail synchronously before
     // reaching any `.await`, so their future is ready on the first poll. (spec has
     // no tokio dev-dependency, so `#[tokio::test]` is unavailable here.)
-    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    fn block_on<F: Future>(fut: F) -> F::Output {
         use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
         fn noop(_: *const ()) {}
         fn clone(_: *const ()) -> RawWaker {
@@ -770,8 +776,7 @@ mod tests {
     fn run_update_err(args: SpecUpdateArgs) -> String {
         use contract::OrcaTool;
         block_on(SpecUpdate::run(args, &test_ctx()))
-            .err()
-            .expect("expected an error")
+            .expect_err("expected an error")
             .to_string()
     }
 
@@ -864,8 +869,7 @@ mod tests {
     #[test]
     fn graphql_detail_rejects_invalid_repo() {
         let err = block_on(graphql_detail("../etc/passwd"))
-            .err()
-            .expect("invalid repo must error")
+            .expect_err("invalid repo must error")
             .to_string();
         assert!(err.contains("invalid repo name"), "{err}");
     }
@@ -900,8 +904,7 @@ mod tests {
         let _guard = SPECS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_temp_specs_dir("missing");
         let err = block_on(graphql_detail("nope"))
-            .err()
-            .expect("missing schema must error")
+            .expect_err("missing schema must error")
             .to_string();
         assert!(err.contains("no GraphQL schema for 'nope'"), "{err}");
     }
@@ -1074,8 +1077,7 @@ enum Color { RED GREEN }
             },
             &test_ctx(),
         ))
-        .err()
-        .expect("invalid name must error")
+        .expect_err("invalid name must error")
         .to_string();
         assert!(err.contains("invalid spec name"), "{err}");
     }
@@ -1092,8 +1094,7 @@ enum Color { RED GREEN }
             },
             &test_ctx(),
         ))
-        .err()
-        .expect("empty args must error")
+        .expect_err("empty args must error")
         .to_string();
         assert!(err.contains("name and url are required"), "{err}");
     }
@@ -1113,8 +1114,7 @@ enum Color { RED GREEN }
             },
             &test_ctx(),
         ))
-        .err()
-        .expect("expected an error")
+        .expect_err("expected an error")
         .to_string()
     }
 

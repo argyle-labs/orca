@@ -13,7 +13,7 @@
     ["orca-dispatch", "orca-container-runtime", "orca-acquisition", "orca-service"],
     ["orca-macro-runtime"],
     ["orca-db"],
-    ["orca-secrets", "orca-notifications", "orca-hosts", "orca-mcp", "orca-identities", "orca-route"],
+    ["orca-db-remote", "orca-secrets", "orca-notifications", "orca-hosts", "orca-mcp", "orca-identities", "orca-route"],
     ["orca-plugin-toolkit", "orca-plugin-toolkit-build"],
     ["orca-plugin-runtime"],
     ["orca-agents", "orca-namespace", "orca-files", "orca-config-source", "orca-model", "orca-spec", "orca-containers", "orca-auth", "orca-plugins", "orca-dev", "orca-inventory"],

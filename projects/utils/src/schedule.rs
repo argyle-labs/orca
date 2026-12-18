@@ -1,27 +1,23 @@
-//! Cron scheduling — the one place in the workspace that knows how orca parses
-//! a cron expression and computes firing times. **Every callsite that used to
-//! name `cron::Schedule` should call through here.** The backing library (the
-//! `cron` crate, itself generic over chrono) is hidden: callers work entirely in
-//! [`Timestamp`], never in chrono. This is an abstraction, not a re-export —
-//! it's what lets `system` schedule jobs without depending on chrono at all.
-//!
-//! Gated by the `schedule` feature so a consumer that never schedules links
-//! neither the cron parser nor its transitive datetime stack.
-
 use crate::time::Timestamp;
 use anyhow::{Context, Result};
-use std::str::FromStr;
+use croner::Cron;
+use croner::parser::{CronParser, Seconds};
 
 /// A parsed cron schedule. Accepts both 5-field Unix cron (`"0 3 * * *"`) and
 /// the 6-field seconds form (`"0 0 3 * * *"`); a 5-field expression is treated
 /// as having a `0` seconds column.
-pub struct Schedule(cron::Schedule);
+#[derive(Debug)]
+pub struct Schedule(Cron);
 
 impl Schedule {
     /// Parse a cron expression. Errors carry the offending expression's parse
     /// failure.
     pub fn parse(expr: &str) -> Result<Self> {
-        cron::Schedule::from_str(&normalize(expr))
+        CronParser::builder()
+            .seconds(Seconds::Optional)
+            .dom_and_dow(true)
+            .build()
+            .parse(expr)
             .map(Schedule)
             .with_context(|| format!("invalid cron expression '{expr}'"))
     }
@@ -30,8 +26,8 @@ impl Schedule {
     /// further occurrences.
     pub fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
         self.0
-            .after(&after.inner()?)
-            .next()
+            .find_next_occurrence(&after.inner()?, false)
+            .ok()
             .and_then(Timestamp::from_inner)
     }
 
@@ -47,16 +43,6 @@ impl Schedule {
     /// cutoff) and the current instant; it owns no I/O.
     pub fn is_due(&self, baseline: Timestamp, now: Timestamp) -> bool {
         self.next_after(baseline).is_some_and(|next| next <= now)
-    }
-}
-
-/// Accept 5-field Unix cron by prepending a `0` seconds column so it parses as
-/// the `cron` crate's native 6-field form.
-fn normalize(expr: &str) -> String {
-    if expr.split_whitespace().count() == 5 {
-        format!("0 {expr}")
-    } else {
-        expr.to_string()
     }
 }
 

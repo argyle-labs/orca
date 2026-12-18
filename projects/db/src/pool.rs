@@ -71,6 +71,12 @@ pub struct Db {
     strategy: Arc<Strategy>,
 }
 
+impl std::fmt::Debug for Db {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Db").finish_non_exhaustive()
+    }
+}
+
 /// The connection-acquisition strategy behind the seam. v1 ships two:
 ///   * `Pooled` — process default after [`Db::init_process`]: writer + reader pool.
 ///   * `PerCall` — CLI/test/pre-init: open a fresh connection per call, honoring
@@ -214,7 +220,7 @@ impl Db {
     /// writes that must be atomic use this rather than a bare `write`.
     pub fn tx<F, R>(&self, f: F) -> Result<R>
     where
-        F: FnOnce(&Transaction) -> Result<R>,
+        F: FnOnce(&Transaction<'_>) -> Result<R>,
     {
         match &*self.strategy {
             Strategy::Pooled(p) => p.with_writer_tx(f),
@@ -255,7 +261,7 @@ impl Pooled {
 
     fn with_writer_tx<F, R>(&self, f: F) -> Result<R>
     where
-        F: FnOnce(&Transaction) -> Result<R>,
+        F: FnOnce(&Transaction<'_>) -> Result<R>,
     {
         let mut guard = self
             .writer
@@ -324,6 +330,7 @@ where
 }
 
 /// LEGACY name kept for the startup call site. Delegates to [`Db::init_process`].
+#[derive(Debug, Clone, Copy)]
 pub struct DbPool;
 impl DbPool {
     /// Initialize the process-wide pooled strategy. See [`Db::init_process`].

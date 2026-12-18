@@ -59,23 +59,11 @@ pub mod replication_ops;
 pub mod schema_fragments;
 pub mod service_endpoints;
 
-// Self-alias so in-crate code and tests can name `db::…` paths just like
-// downstream callers do (`db::open_unencrypted`, `crate::mesh::…`, etc.).
-// Originally added for proc-macro emissions; the macros now target
-// `::db_types::…` directly, but the alias still earns its keep as a
-// uniform-path convenience inside the crate.
-extern crate self as db;
-
 pub mod ports;
 // `proxmox` endpoint registry now lives in the proxmox plugin via
 // `plugin_toolkit::endpoint_resource!`.
 pub mod schedule_owners;
 pub mod scheduler_runs;
-/// Foreign-schema introspection and the `schema.*` view (parses TOML config). Gated by the default-on `config` feature so a thin plugin —
-/// which reaches `db` via `notifications` but never reads a config file —
-/// does not link a TOML parser.
-#[cfg(feature = "config")]
-pub mod schema;
 pub mod schema_databases;
 pub mod settings;
 /// Daemon startup: migrations + API key loading (reads TOML config). Gated by the default-on `config` feature so a thin plugin —
@@ -440,7 +428,7 @@ pub fn with_db_path<F>(
     fut: F,
 ) -> tokio::task::futures::TaskLocalFuture<std::path::PathBuf, F>
 where
-    F: std::future::Future,
+    F: Future,
 {
     TASK_DB_PATH.scope(path, fut)
 }
@@ -482,7 +470,7 @@ pub fn set_thread_db_path(path: Option<&str>) {
 ///
 /// For `async fn` tests, keep using `with_db_path`, which uses a task-local
 /// that survives executor thread hops.
-pub fn with_thread_db_path<F, R>(path: &std::path::Path, f: F) -> R
+pub fn with_thread_db_path<F, R>(path: &Path, f: F) -> R
 where
     F: FnOnce() -> R,
 {
@@ -526,7 +514,7 @@ pub fn open_default() -> Result<Connection> {
 }
 
 #[cfg(test)]
-pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn default_db_path() -> Result<std::path::PathBuf> {
     if let Some(path) = db_path_override_snapshot() {
@@ -548,7 +536,7 @@ fn live_db_allowed() -> bool {
     LIVE_DB_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn refuse_live_db(path: &std::path::Path, live_allowed: bool) -> Result<()> {
+fn refuse_live_db(path: &Path, live_allowed: bool) -> Result<()> {
     if !live_allowed && !is_under_temp_dir(path) {
         anyhow::bail!(
             "db::open_default resolved {} outside the temp dir in a process that never called \
@@ -561,13 +549,13 @@ fn refuse_live_db(path: &std::path::Path, live_allowed: bool) -> Result<()> {
     Ok(())
 }
 
-fn is_under_temp_dir(path: &std::path::Path) -> bool {
+fn is_under_temp_dir(path: &Path) -> bool {
     let temp = std::env::temp_dir();
     let canonical_temp = std::fs::canonicalize(&temp).unwrap_or(temp);
     canonicalize_existing_prefix(path).starts_with(&canonical_temp)
 }
 
-fn canonicalize_existing_prefix(path: &std::path::Path) -> std::path::PathBuf {
+fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
     path.ancestors()
         .find_map(|ancestor| {
             let canonical = std::fs::canonicalize(ancestor).ok()?;
@@ -629,6 +617,7 @@ pub fn open_unencrypted(path: &Path) -> Result<Connection> {
 // ── Migrations ───────────────────────────────────────────────────────────────
 
 /// Direction to migrate: one step up or one step down.
+#[derive(Debug, Clone, Copy)]
 pub enum MigrateDirection {
     Up,
     Down,
@@ -841,7 +830,7 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
     register_sql_functions(conn)?;
     ensure_migrations_table(conn)?;
 
-    let applied: std::collections::HashSet<i64> = {
+    let applied: HashSet<i64> = {
         let mut stmt = conn.prepare("SELECT version FROM schema_migrations")?;
         let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
         rows.filter_map(|r| r.ok()).collect()
@@ -1618,7 +1607,7 @@ fn load_or_create_key() -> Result<String> {
     // a DIFFERENT key with last-write-wins, so orca.db got encrypted with one
     // key while .db_key on disk held another → "database key rejected" on every
     // subsequent open. The lock makes generation happen exactly once per process.
-    static KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static KEY_LOCK: Mutex<()> = Mutex::new(());
     let _guard = KEY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
 
     let key_path = contract::config::state_dir()?.join(".db_key");
@@ -1673,7 +1662,7 @@ fn load_or_create_key() -> Result<String> {
 /// Read + validate the on-disk DB key. `Ok(None)` when the file is absent;
 /// `Err` when present but corrupt — never silently regenerate, that would orphan
 /// an existing encrypted orca.db.
-fn read_key_file(key_path: &std::path::Path) -> Result<Option<String>> {
+fn read_key_file(key_path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(key_path) {
         Ok(raw) => {
             let key = raw.trim().to_string();
@@ -1744,6 +1733,7 @@ pub fn insert_event(
 
 // ── Query helpers ─────────────────────────────────────────────────────────────
 
+#[derive(Debug)]
 pub struct EventRow {
     pub id: String,
     pub session: String,
@@ -1907,7 +1897,7 @@ pub mod testing {
             rusqlite::params![id, name, name_lower, payload, updated_at],
         )
         .expect("fx_insert");
-        crate::replication_ops::note_write(
+        replication_ops::note_write(
             conn,
             "replica_fixture",
             "name_lower",
@@ -1915,7 +1905,7 @@ pub mod testing {
             utils::time::now_millis_since_epoch(),
         )
         .expect("fx_insert note_write");
-        crate::replicate::notify_write("replica_fixture");
+        replicate::notify_write("replica_fixture");
     }
 
     /// Delete a `replica_fixture` row by id, recording the delete command-log op
@@ -1939,7 +1929,7 @@ pub mod testing {
             .expect("fx_delete");
         if n > 0 {
             if let Some(key) = name_lower {
-                crate::replication_ops::note_delete(
+                replication_ops::note_delete(
                     conn,
                     "replica_fixture",
                     "name_lower",
@@ -1948,7 +1938,7 @@ pub mod testing {
                 )
                 .expect("fx_delete note_delete");
             }
-            crate::replicate::notify_write("replica_fixture");
+            replicate::notify_write("replica_fixture");
         }
         n > 0
     }
@@ -1993,7 +1983,7 @@ mod registry_tests {
 
     #[test]
     fn without_the_opt_in_a_db_outside_the_temp_dir_is_refused() {
-        let live = std::path::Path::new("/Users/someone/.orca").join(APP_DB_FILE);
+        let live = Path::new("/Users/someone/.orca").join(APP_DB_FILE);
         let err = refuse_live_db(&live, false).unwrap_err();
         assert!(err.to_string().contains("refusing a live"), "{err}");
     }
@@ -2009,7 +1999,7 @@ mod registry_tests {
 
     #[test]
     fn the_opted_in_binary_may_open_any_db() {
-        let live = std::path::Path::new("/Users/someone/.orca").join(APP_DB_FILE);
+        let live = Path::new("/Users/someone/.orca").join(APP_DB_FILE);
         refuse_live_db(&live, true).unwrap();
     }
 
@@ -2173,7 +2163,7 @@ mod registry_tests {
     #[test]
     fn with_thread_db_path_pins_and_restores_on_return() {
         set_thread_db_path(Some("/orig/path.db"));
-        let observed = with_thread_db_path(std::path::Path::new("/scoped/path.db"), || {
+        let observed = with_thread_db_path(Path::new("/scoped/path.db"), || {
             THREAD_DB_PATH.with(|p| p.borrow().clone())
         });
         assert_eq!(observed.as_deref(), Some("/scoped/path.db"));
@@ -2191,7 +2181,7 @@ mod registry_tests {
         // the next test scheduled on this thread.
         set_thread_db_path(None);
         let result = std::panic::catch_unwind(|| {
-            with_thread_db_path(std::path::Path::new("/leak/path.db"), || {
+            with_thread_db_path(Path::new("/leak/path.db"), || {
                 panic!("boom");
             })
         });
@@ -2885,7 +2875,7 @@ mod registry_tests {
         register_sql_functions(&conn).expect("fns");
         apply_schema(&conn).expect("apply_schema");
         run_pending_migrations(&conn).expect("migrate");
-        crate::mesh::set_secure(&conn, true).unwrap();
+        mesh::set_secure(&conn, true).unwrap();
         run_pending_migrations(&conn).expect("re-run");
         assert_eq!(tier(&conn), 1);
     }
