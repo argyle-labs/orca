@@ -32,5 +32,6 @@ mod tests {
             strip_build_metadata("0.2.1-rc.21-dev+gabc1234"),
             "0.2.1-rc.21"
         );
+        assert_eq!(strip_build_metadata("0.2.1-dev+local"), "0.2.1");
     }
 }

@@ -21,6 +21,7 @@
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
+. scripts/sccache-env.sh
 
 BASE="${BASE:-main}"
 INCLUDE_DEPS=0
@@ -96,6 +97,4 @@ for p in "${!PKGS[@]}"; do
 done
 
 echo "→ cargo nextest for: ${!PKGS[*]}"
-TARGET_DIR_NATIVE="${TARGET_DIR_NATIVE:-target}"
-CARGO_TARGET_DIR="$TARGET_DIR_NATIVE" \
-  cargo nextest run --no-fail-fast "${ARGS[@]}"
+cargo nextest run --all-features --no-fail-fast "${ARGS[@]}"

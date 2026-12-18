@@ -26,12 +26,7 @@ doctor:
 # agree on where scripts/build-host.sh wrote the binary.
 HOST_TARGET := $(shell rustc -vV | awk '/^host:/ {print $$2}')
 
-# ── Local incremental-build knobs ──────────────────────────────────────────
-# Keep native / wasm / mobile cargo target dirs separate so switching
-# `--target` doesn't thrash the incremental cache. CI is unaffected — each
-# matrix job builds a single target into the default target/.
 CARGO_TARGET        = $(or $(shell bash scripts/target-dir.sh),$(error could not resolve the cargo target dir))
-TARGET_DIR_NATIVE  := target/native
 TARGET_DIR_IOS     := target/ios
 TARGET_DIR_ANDROID := target/android
 
@@ -40,16 +35,11 @@ TARGET_DIR_ANDROID := target/android
 # only; never lower. Policy + history: docs/coverage-baseline.md.
 COVERAGE_FLOOR := $(shell cat .coverage-floor)
 
-# sccache as the rustc wrapper — shared object cache across surfaces, and
-# across hosts if SCCACHE_DIR is pointed at a mesh-synced path.
-# Local-only: never set in CI (mozilla-actions/sccache-action would compete
-# with Swatinem/rust-cache for the 10 GB GHA cache pool — see CI workflows).
-# Only export when the binary actually exists, otherwise `cargo install sccache`
-# (in `make install`) can't bootstrap itself.
-SCCACHE_BIN := $(shell command -v sccache 2>/dev/null)
-ifneq ($(SCCACHE_BIN),)
-export RUSTC_WRAPPER ?= sccache
-export SCCACHE_DIR   ?= $(HOME)/.cache/sccache
+SCCACHE_WRAPPER := $(shell bash -c '. scripts/sccache-env.sh; echo "$${RUSTC_WRAPPER:-}"')
+ifneq ($(SCCACHE_WRAPPER),)
+export RUSTC_WRAPPER    ?= $(SCCACHE_WRAPPER)
+export SCCACHE_DIR      ?= $(shell bash -c '. scripts/sccache-env.sh; echo "$$SCCACHE_DIR"')
+export SCCACHE_BASEDIRS ?= $(shell bash -c '. scripts/sccache-env.sh; echo "$$SCCACHE_BASEDIRS"')
 endif
 
 # Build the release binary (one orca-core binary with docs/assets embedded;
@@ -135,17 +125,15 @@ install-dev:
 watch: watch-server
 
 watch-server:
-	CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) \
-	  cargo watch -C projects/server -x 'build' \
-	  -s 'bash $(CURDIR)/scripts/install-binary.sh $(CURDIR)/$(TARGET_DIR_NATIVE)/debug/orca $(INSTALL_PATH)'
+	cargo watch -C projects/server -x 'build' \
+	  -s 'bash $(CURDIR)/scripts/install-binary.sh $(CARGO_TARGET)/debug/orca $(INSTALL_PATH)'
 
 watch-test:
-	CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) \
-	  cargo watch -x 'nextest run --workspace --no-fail-fast'
+	cargo watch -x 'nextest run --workspace --all-features --no-fail-fast'
 
 # Just check for compile errors without linking
 check:
-	CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) cargo check --workspace
+	cargo check --workspace --all-features
 
 cache-stats:
 	@sccache --show-stats
@@ -324,32 +312,27 @@ lint-no-compile:
 
 test:
 	@echo "→ cargo nextest..."
-	@CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) \
-	  cargo nextest run --workspace --no-fail-fast \
-	  || CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) cargo test --workspace
+	@cargo nextest run --workspace --all-features --no-fail-fast \
+	  || cargo test --workspace --all-features
 	@echo "→ doctests..."
-	@CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) cargo test --workspace --doc --no-fail-fast
+	@cargo test --workspace --all-features --doc --no-fail-fast
 
 # ── Coverage ───────────────────────────────────────────────────────────────
 # `coverage` mirrors the CI gate (.github/workflows/ci.yml: test-rust).
 # Both read the floor from .coverage-floor, so they can never drift.
 # Policy + history: docs/coverage-baseline.md.
 coverage:
-	@CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) \
-	  cargo llvm-cov --workspace --no-fail-fast --fail-under-lines $(COVERAGE_FLOOR)
+	@cargo llvm-cov --workspace --all-features --no-fail-fast --fail-under-lines $(COVERAGE_FLOOR)
 
-# Human-readable HTML report. Opens under target/native/llvm-cov/html.
 coverage-html:
-	@CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) \
-	  cargo llvm-cov --workspace --no-fail-fast --html
-	@echo "→ open $(TARGET_DIR_NATIVE)/llvm-cov/html/index.html"
+	@cargo llvm-cov --workspace --all-features --no-fail-fast --html
+	@echo "→ open $(CARGO_TARGET)/llvm-cov/html/index.html"
 
 # Per-file summary filtered to files with uncommitted (or branch-local) Rust
 # changes. Use to verify the HARD RULE: any file touched in a slice reaches
 # 100% line coverage in the same slice.
 coverage-touched:
-	@CARGO_TARGET_DIR=$(TARGET_DIR_NATIVE) \
-	  cargo llvm-cov --workspace --no-fail-fast --summary-only > target/.cov-summary.txt
+	@cargo llvm-cov --workspace --all-features --no-fail-fast --summary-only > target/.cov-summary.txt
 	@files=$$(git diff --name-only origin/main...HEAD -- '*.rs'; \
 	          git status --porcelain | awk '{print $$2}' | grep -E '\.rs$$'); \
 	files=$$(echo "$$files" | sort -u | grep -v '^$$'); \
@@ -383,7 +366,7 @@ coverage-badge-check:
 #   BASE=origin/main make test-changed
 #   make test-changed ARGS=--include-deps
 test-changed:
-	@TARGET_DIR_NATIVE=$(TARGET_DIR_NATIVE) bash scripts/test-changed.sh $(ARGS)
+	@bash scripts/test-changed.sh $(ARGS)
 
 # Local release pipeline (used when GitHub Actions minutes are exhausted).
 # Builds host target only (aarch64-apple-darwin) and pushes to GitHub releases.

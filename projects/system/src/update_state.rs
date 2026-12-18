@@ -208,21 +208,10 @@ pub fn is_newer_full(a: &str, b: &str) -> bool {
     (ak, an) > (bk, bn)
 }
 
-/// "Is `latest` strictly newer than `current` for update-available purposes?"
-///
-/// Wraps [`is_newer_full`] with one extra step: a dev-build suffix on
-/// `current` (`-dev+g<sha>`, plus the trailing `.dirty` older peers still
-/// report) is stripped so a dev build of `rc.14` is not reported as "older than" the released `rc.14`. Without this,
-/// list-view (`system.list` row) and detail-view (`system.update`) drift —
-/// one would show no update and the other would falsely show an update on
-/// the same peer.
 pub fn is_update_available(current: &str, latest: &str) -> bool {
     fn strip_dev(v: &str) -> &str {
         let v = v.strip_suffix(".dirty").unwrap_or(v);
-        match v.find("-dev+g") {
-            Some(idx) => &v[..idx],
-            None => v,
-        }
+        v.split_once("-dev+").map_or(v, |(base, _)| base)
     }
     let cur = strip_dev(current.trim().trim_start_matches('v'));
     let lat = latest.trim().trim_start_matches('v');
@@ -400,6 +389,7 @@ mod tests {
     fn is_update_available_dirty_current_matches_clean_latest() {
         // <pkg>-dev+g<sha>, plus `.dirty` from older peers — same release as v0.0.14
         assert!(!is_update_available("0.0.14-dev+g9409864.dirty", "v0.0.14"));
+        assert!(!is_update_available("0.0.14-dev+local", "v0.0.14"));
         assert!(!is_update_available("0.0.14-dev+g9409864", "0.0.14"));
     }
 
