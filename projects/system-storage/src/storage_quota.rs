@@ -1030,7 +1030,7 @@ mod fd_remove {
 
     const MAX_DEPTH: usize = 512;
 
-    type Step = Result<(), (EvictionOutcome, String)>;
+    type EvictStep = Result<(), (EvictionOutcome, String)>;
 
     #[allow(clippy::unnecessary_cast)]
     fn id(st: &Stat, birth: u128) -> FileId {
@@ -1165,7 +1165,7 @@ mod fd_remove {
         }
     }
 
-    fn lock_dir(dir: &OwnedFd, guards: &mut Vec<File>) -> Step {
+    fn lock_dir(dir: &OwnedFd, guards: &mut Vec<File>) -> EvictStep {
         for n in LOCK_FILES {
             match lock_at(dir, *n) {
                 LockProbe::Absent => {}
@@ -1181,7 +1181,7 @@ mod fd_remove {
         Ok(())
     }
 
-    fn lock_tree(dir: &OwnedFd, depth: usize, guards: &mut Vec<File>) -> Step {
+    fn lock_tree(dir: &OwnedFd, depth: usize, guards: &mut Vec<File>) -> EvictStep {
         lock_dir(dir, guards)?;
         if depth == 0 {
             return Ok(());
@@ -1224,7 +1224,7 @@ mod fd_remove {
         used_after: u64,
         hold_unleased: impl Fn() -> anyhow::Result<Hold>,
         freed: &mut u64,
-    ) -> Step {
+    ) -> EvictStep {
         let rfd = open_dir(CWD, root).map_err(|_| refuse("root is no longer a real directory"))?;
         if id_fd(&rfd).map_err(io)? != root_id {
             return Err(refuse("root changed since the scan"));
@@ -1333,7 +1333,7 @@ mod fd_remove {
         pending: Vec<CString>,
     }
 
-    fn remove_tree(unit_fd: OwnedFd, unit_id: FileId, dev: u64, freed: &mut u64) -> Step {
+    fn remove_tree(unit_fd: OwnedFd, unit_id: FileId, dev: u64, freed: &mut u64) -> EvictStep {
         let mut top = list(&unit_fd).map_err(io)?;
         let mut cur = unit_fd;
         let mut stack: Vec<Frame> = Vec::new();

@@ -165,7 +165,7 @@ pub struct LogsOutput {
 }
 
 /// Result of scanning the file backwards from `end`.
-struct Scan {
+struct LogScan {
     /// Raw lines (no trailing newline), oldest first.
     lines: Vec<String>,
     /// Byte offset the scan started reading at (window start).
@@ -184,7 +184,7 @@ fn scan_backwards(
     end: u64,
     want: usize,
     max_bytes: u64,
-) -> std::io::Result<Scan> {
+) -> std::io::Result<LogScan> {
     let mut pos = end;
     let mut buf: Vec<u8> = Vec::new();
     let mut scanned: u64 = 0;
@@ -237,7 +237,7 @@ fn scan_backwards(
     };
     let start = pos + dropped_prefix;
 
-    Ok(Scan {
+    Ok(LogScan {
         lines,
         start,
         truncated,
@@ -357,7 +357,7 @@ mod tests {
         (dir, path)
     }
 
-    fn read_lines(path: &std::path::Path, end: u64, want: usize, max_bytes: u64) -> Scan {
+    fn read_lines(path: &std::path::Path, end: u64, want: usize, max_bytes: u64) -> LogScan {
         let mut f = std::fs::File::open(path).unwrap();
         scan_backwards(&mut f, end, want, max_bytes).unwrap()
     }

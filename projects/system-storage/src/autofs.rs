@@ -84,7 +84,7 @@ const BLOCK_END: &str = "# <<< orca managed (autofs) <<<";
 /// it restarts autofs the right way. Serialized on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Init {
+pub enum AutofsInit {
     Systemd,
     OpenRc,
 }
@@ -118,7 +118,7 @@ pub enum PrivilegedOp {
         writes: Vec<FileWrite>,
         #[serde(default)]
         keep_secret_files: Vec<String>,
-        init: Init,
+        init: AutofsInit,
     },
     /// Force-release wedged mounts (`umount -lf`) so autofs can remount + fail
     /// over. Used by the self-heal path.
@@ -144,7 +144,7 @@ pub enum PrivilegedOp {
     /// it (its map was written after autofs started, or the daemon was restarted
     /// without the map). A file-diff apply short-circuits in that case, so this op
     /// forces the reload the daemon otherwise never issues.
-    Reload { init: Init },
+    Reload { init: AutofsInit },
     /// Repair a share whose SERVER-SIDE permissions drifted (the write-denied
     /// class): set the mode of `path` (and, when `recursive`, everything under it)
     /// to `mode`, so the mount identity regains write. Runs on the host that
@@ -490,11 +490,11 @@ pub fn detect_master_file() -> &'static str {
 /// systemd if `/run/systemd/system` exists (the canonical runtime probe), else
 /// OpenRC. autofs on both is restarted (not reloaded): a master-map change is
 /// only picked up by a full restart.
-pub fn detect_init() -> Init {
+pub fn detect_init() -> AutofsInit {
     if Path::new("/run/systemd/system").exists() {
-        Init::Systemd
+        AutofsInit::Systemd
     } else {
-        Init::OpenRc
+        AutofsInit::OpenRc
     }
 }
 
@@ -1035,10 +1035,10 @@ async fn reap_orphan_secret_files_in(dir: &str, keep: &[String], res: &mut Privi
 
 /// Restart autofs for the detected init. A master-map change is only picked up
 /// by a full restart (not a SIGHUP/reload), so we always restart.
-async fn restart_autofs(init: Init) -> Result<(), String> {
+async fn restart_autofs(init: AutofsInit) -> Result<(), String> {
     let (bin, args): (&str, &[&str]) = match init {
-        Init::Systemd => ("systemctl", &["restart", "autofs"]),
-        Init::OpenRc => ("rc-service", &["autofs", "restart"]),
+        AutofsInit::Systemd => ("systemctl", &["restart", "autofs"]),
+        AutofsInit::OpenRc => ("rc-service", &["autofs", "restart"]),
     };
     let out = Command::new(bin)
         .args(args)
@@ -1789,7 +1789,7 @@ mod tests {
                 mode: None,
             }],
             keep_secret_files: Vec::new(),
-            init: Init::OpenRc,
+            init: AutofsInit::OpenRc,
         };
         let s = serde_json::to_string(&op).unwrap();
         assert_eq!(serde_json::from_str::<PrivilegedOp>(&s).unwrap(), op);
@@ -1797,7 +1797,7 @@ mod tests {
 
     #[test]
     fn reload_op_roundtrips_json() {
-        for init in [Init::Systemd, Init::OpenRc] {
+        for init in [AutofsInit::Systemd, AutofsInit::OpenRc] {
             let op = PrivilegedOp::Reload { init };
             let s = serde_json::to_string(&op).unwrap();
             assert_eq!(serde_json::from_str::<PrivilegedOp>(&s).unwrap(), op);
@@ -2031,10 +2031,13 @@ mod tests {
     #[test]
     fn init_serializes_snake_case() {
         assert_eq!(
-            serde_json::to_string(&Init::Systemd).unwrap(),
+            serde_json::to_string(&AutofsInit::Systemd).unwrap(),
             "\"systemd\""
         );
-        assert_eq!(serde_json::to_string(&Init::OpenRc).unwrap(), "\"open_rc\"");
+        assert_eq!(
+            serde_json::to_string(&AutofsInit::OpenRc).unwrap(),
+            "\"open_rc\""
+        );
     }
 
     // ── detect_master_file / detect_init are deterministic ────────────────
@@ -2049,7 +2052,10 @@ mod tests {
 
     #[test]
     fn detect_init_returns_a_variant() {
-        assert!(matches!(detect_init(), Init::Systemd | Init::OpenRc));
+        assert!(matches!(
+            detect_init(),
+            AutofsInit::Systemd | AutofsInit::OpenRc
+        ));
     }
 
     // ── write_atomic ──────────────────────────────────────────────────────
@@ -2172,7 +2178,7 @@ mod tests {
                 mode: None,
             }],
             keep_secret_files: Vec::new(),
-            init: Init::OpenRc,
+            init: AutofsInit::OpenRc,
         };
         let res = execute_privileged(op).await;
         assert!(res.changed.is_empty());
@@ -2353,7 +2359,7 @@ mod tests {
         let op = PrivilegedOp::Apply {
             writes: Vec::new(),
             keep_secret_files: Vec::new(),
-            init: Init::OpenRc,
+            init: AutofsInit::OpenRc,
         };
         let out = apply_op(op).await;
         assert!(out.changed.is_empty());
@@ -2418,7 +2424,7 @@ mod tests {
             } => {
                 assert_eq!(writes.len(), 1);
                 assert!(keep_secret_files.is_empty(), "defaulted to empty");
-                assert_eq!(init, Init::Systemd);
+                assert_eq!(init, AutofsInit::Systemd);
             }
             other => panic!("expected Apply, got {other:?}"),
         }
@@ -2466,15 +2472,15 @@ mod tests {
     #[test]
     fn init_deserializes_snake_case() {
         assert_eq!(
-            serde_json::from_str::<Init>("\"systemd\"").unwrap(),
-            Init::Systemd
+            serde_json::from_str::<AutofsInit>("\"systemd\"").unwrap(),
+            AutofsInit::Systemd
         );
         assert_eq!(
-            serde_json::from_str::<Init>("\"open_rc\"").unwrap(),
-            Init::OpenRc
+            serde_json::from_str::<AutofsInit>("\"open_rc\"").unwrap(),
+            AutofsInit::OpenRc
         );
         // Unknown / wrong-case tokens are rejected.
-        assert!(serde_json::from_str::<Init>("\"openrc\"").is_err());
+        assert!(serde_json::from_str::<AutofsInit>("\"openrc\"").is_err());
     }
 
     // ── PrivilegedResult serde with populated fields ──────────────────────
@@ -2524,7 +2530,7 @@ mod tests {
         let op = PrivilegedOp::Apply {
             writes: Vec::new(),
             keep_secret_files: vec!["/etc/orca/secret-files/mnt_x.secret".into()],
-            init: Init::Systemd,
+            init: AutofsInit::Systemd,
         };
         let s = serde_json::to_string(&op).unwrap();
         assert!(s.contains("mnt_x.secret"));
@@ -2681,7 +2687,7 @@ mod tests {
     #[tokio::test]
     async fn execute_privileged_reload_reports_restart_or_error() {
         let res = execute_privileged(PrivilegedOp::Reload {
-            init: Init::Systemd,
+            init: AutofsInit::Systemd,
         })
         .await;
         assert!(res.changed.is_empty(), "Reload writes nothing");
@@ -2780,7 +2786,7 @@ mod tests {
                     keep_secret_files.is_empty(),
                     "the autofs apply path never reaps secret-files"
                 );
-                assert!(matches!(init, Init::Systemd | Init::OpenRc));
+                assert!(matches!(init, AutofsInit::Systemd | AutofsInit::OpenRc));
             }
             other => panic!("expected Apply, got {other:?}"),
         }
@@ -2797,7 +2803,7 @@ mod tests {
                 init,
             } => {
                 assert!(keep_secret_files.is_empty());
-                assert!(matches!(init, Init::Systemd | Init::OpenRc));
+                assert!(matches!(init, AutofsInit::Systemd | AutofsInit::OpenRc));
                 // Every emitted write targets an allowlisted path — plan never
                 // proposes a write the root helper would refuse.
                 assert!(

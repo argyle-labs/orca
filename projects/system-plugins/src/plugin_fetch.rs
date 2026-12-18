@@ -37,18 +37,18 @@ use system::update;
 const GITHUB_API_VERSION: &str = "2022-11-28";
 
 #[derive(Deserialize)]
-struct Release {
+struct PluginRelease {
     tag_name: String,
     #[serde(default)]
     prerelease: bool,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
-    assets: Vec<Asset>,
+    assets: Vec<PluginAsset>,
 }
 
 #[derive(Deserialize)]
-struct Asset {
+struct PluginAsset {
     name: String,
     /// GitHub API asset URL (used for authenticated octet-stream download).
     /// Optional: Gitea's release-asset JSON has no `url` field (only
@@ -317,7 +317,7 @@ async fn resolve_release(
     allow_prerelease: bool,
     client: &utils::http::Client,
     token: &str,
-) -> Result<Release> {
+) -> Result<PluginRelease> {
     let api = repo_api_base(repo_url)
         .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
     let ua = format!("orca/{}", utils::build_info::version());
@@ -341,10 +341,10 @@ async fn resolve_release(
             .json()
             .context("parse release json")?)
     } else {
-        let mut list: Vec<Release> = Vec::new();
+        let mut list: Vec<PluginRelease> = Vec::new();
         let mut complete = false;
         for page in 1..=MAX_RELEASE_PAGES {
-            let batch: Vec<Release> = get(format!(
+            let batch: Vec<PluginRelease> = get(format!(
                 "{api}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
             ))
             .send()
@@ -372,12 +372,16 @@ async fn resolve_release(
 const RELEASES_PER_PAGE: usize = 100;
 const MAX_RELEASE_PAGES: usize = 5;
 
-const fn is_published_stable(r: &Release) -> bool {
+const fn is_published_stable(r: &PluginRelease) -> bool {
     !r.draft && !r.prerelease
 }
 
-fn pick_release(list: Vec<Release>, allow_prerelease: bool, complete: bool) -> Option<Release> {
-    let published: Vec<Release> = list.into_iter().filter(|r| !r.draft).collect();
+fn pick_release(
+    list: Vec<PluginRelease>,
+    allow_prerelease: bool,
+    complete: bool,
+) -> Option<PluginRelease> {
+    let published: Vec<PluginRelease> = list.into_iter().filter(|r| !r.draft).collect();
     if allow_prerelease {
         return published.into_iter().next();
     }
@@ -482,7 +486,7 @@ pub async fn fetch_for_target(
             )
         })?;
 
-    let fetch_one = |a: &Asset| {
+    let fetch_one = |a: &PluginAsset| {
         let (url, browser, tok) = (a.url.clone(), a.browser_download_url.clone(), token.clone());
         let client = &client;
         async move {
@@ -671,8 +675,8 @@ async fn fetch_file_from(
 mod tests {
     use super::*;
 
-    fn release(tag: &str, prerelease: bool, draft: bool) -> Release {
-        Release {
+    fn release(tag: &str, prerelease: bool, draft: bool) -> PluginRelease {
+        PluginRelease {
             tag_name: tag.to_owned(),
             prerelease,
             draft,
@@ -680,7 +684,7 @@ mod tests {
         }
     }
 
-    fn picked(list: Vec<Release>, allow_prerelease: bool, complete: bool) -> Option<String> {
+    fn picked(list: Vec<PluginRelease>, allow_prerelease: bool, complete: bool) -> Option<String> {
         pick_release(list, allow_prerelease, complete).map(|r| r.tag_name)
     }
 
@@ -873,7 +877,7 @@ mod tests {
                 }
             ]
         }"#;
-        let r: Release = serde_json::from_str(json).unwrap();
+        let r: PluginRelease = serde_json::from_str(json).unwrap();
         assert_eq!(r.tag_name, "v0.1.1-rc.2");
         assert_eq!(r.assets.len(), 1);
         assert!(r.assets[0].url.contains("assets/1"));
@@ -882,14 +886,14 @@ mod tests {
 
     #[test]
     fn release_defaults_missing_assets_to_empty() {
-        let r: Release = serde_json::from_str(r#"{"tag_name":"v0.1.0"}"#).unwrap();
+        let r: PluginRelease = serde_json::from_str(r#"{"tag_name":"v0.1.0"}"#).unwrap();
         assert!(r.assets.is_empty());
     }
 
     #[test]
     fn asset_defaults_missing_browser_url() {
         let json = r#"{"name":"a.so","url":"https://api/x"}"#;
-        let a: Asset = serde_json::from_str(json).unwrap();
+        let a: PluginAsset = serde_json::from_str(json).unwrap();
         assert_eq!(a.name, "a.so");
         assert!(a.browser_download_url.is_empty());
     }
@@ -897,7 +901,7 @@ mod tests {
     #[test]
     fn tag_name_strips_leading_v_for_resolved_version() {
         // Mirrors `fetch`'s `release.tag_name.trim_start_matches('v')`.
-        let r: Release = serde_json::from_str(r#"{"tag_name":"v0.1.1-rc.2"}"#).unwrap();
+        let r: PluginRelease = serde_json::from_str(r#"{"tag_name":"v0.1.1-rc.2"}"#).unwrap();
         assert_eq!(r.tag_name.trim_start_matches('v'), "0.1.1-rc.2");
     }
 

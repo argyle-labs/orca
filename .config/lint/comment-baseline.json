@@ -290,7 +290,6 @@
   "projects/mesh/src/transport.rs": 21,
   "projects/mesh/src/trust_registry.rs": 25,
   "projects/mesh/src/wire_compat.rs": 29,
-  "projects/model/Cargo.toml": 9,
   "projects/model/src/backend/claude.rs": 15,
   "projects/model/src/backend/lmstudio.rs": 40,
   "projects/model/src/backend/member.rs": 6,

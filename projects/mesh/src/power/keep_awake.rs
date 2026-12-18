@@ -100,7 +100,7 @@ pub struct LeaseParams {
     pub release: bool,
 }
 
-struct Lease {
+struct WakeLease {
     _guard: KeepAwake,
     what: String,
     lapses: Instant,
@@ -116,7 +116,7 @@ type LeaseKey = (String, String);
 
 #[derive(Default)]
 struct Leases {
-    held: HashMap<LeaseKey, Lease>,
+    held: HashMap<LeaseKey, WakeLease>,
     stretches: HashMap<LeaseKey, Stretch>,
     sweeper: Option<tokio::task::JoinHandle<()>>,
 }
@@ -194,7 +194,7 @@ impl LeaseTable {
             );
             table.held.insert(
                 key,
-                Lease {
+                WakeLease {
                     _guard: keep_awake(format!("{} for {peer_id}", params.what)),
                     what: params.what.clone(),
                     lapses: now + LEASE_TTL,

@@ -261,7 +261,7 @@ impl DialPolicy {
 
 /// One (peer, address, port) to ask for a refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Candidate {
+struct RotationCandidate {
     peer_id: String,
     addr: String,
     port: u16,
@@ -269,7 +269,7 @@ struct Candidate {
     pinned_fp: Option<String>,
 }
 
-impl std::fmt::Display for Candidate {
+impl std::fmt::Display for RotationCandidate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} @ {}:{}", self.peer_id, self.addr, self.port)
     }
@@ -279,12 +279,16 @@ impl std::fmt::Display for Candidate {
 /// Roster rows can carry a dead ephemeral port while the peer listens on the
 /// canonical one; the stored port still goes first because a host configured
 /// with a non-default mesh port is reachable only there.
-fn peer_candidates(p: &pdb::PeerRow, targets: &[String], canonical_port: u16) -> Vec<Candidate> {
-    let mut out: Vec<Candidate> = Vec::new();
+fn peer_candidates(
+    p: &pdb::PeerRow,
+    targets: &[String],
+    canonical_port: u16,
+) -> Vec<RotationCandidate> {
+    let mut out: Vec<RotationCandidate> = Vec::new();
     for addr in targets {
         for port in [p.peer_port, canonical_port] {
             if !out.iter().any(|c| c.addr == *addr && c.port == port) {
-                out.push(Candidate {
+                out.push(RotationCandidate {
                     peer_id: p.peer_id.clone(),
                     addr: addr.clone(),
                     port,
@@ -301,13 +305,13 @@ fn peer_candidates(p: &pdb::PeerRow, targets: &[String], canonical_port: u16) ->
 /// moves on to the next candidate, so one bad or stalled signer cannot end
 /// the search. Returns the candidate that succeeded, or the last failure.
 async fn first_installed<F, Fut>(
-    candidates: Vec<Candidate>,
+    candidates: Vec<RotationCandidate>,
     exchange_timeout: Duration,
     mut fetch: F,
     install: impl Fn(&str, &str) -> Result<()>,
-) -> Result<Candidate>
+) -> Result<RotationCandidate>
 where
-    F: FnMut(Candidate) -> Fut,
+    F: FnMut(RotationCandidate) -> Fut,
     Fut: Future<Output = Result<(String, String)>>,
 {
     let mut last_err = anyhow::anyhow!("no dialable candidates");
@@ -394,7 +398,7 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
         anyhow::bail!("no peers available to sign a refresh");
     }
     plans.sort_by_key(|(p, _)| Reverse(p.last_seen_at));
-    let candidates: Vec<Candidate> = plans
+    let candidates: Vec<RotationCandidate> = plans
         .iter()
         .flat_map(|(p, targets)| peer_candidates(p, targets, policy.canonical_port))
         .collect();
@@ -407,7 +411,7 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
         csr_client_pem: csr_client,
         csr_server_pem: csr_server,
     };
-    let fetch = |c: Candidate| {
+    let fetch = |c: RotationCandidate| {
         let (signing, body, host) = (&signing, &body, &host);
         async move {
             crate::clock_skew::with_clock_retry(&c.peer_id, |now| {
@@ -477,7 +481,7 @@ async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
         anyhow::bail!("no peers with a pinned bootstrap fp available to sign a refresh");
     }
     plans.sort_by_key(|(p, _)| Reverse(p.last_seen_at));
-    let candidates: Vec<Candidate> = plans
+    let candidates: Vec<RotationCandidate> = plans
         .iter()
         .flat_map(|(p, targets)| peer_candidates(p, targets, policy.canonical_port))
         .collect();
@@ -491,7 +495,7 @@ async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
         csr_server_pem: csr_server,
     };
 
-    let fetch = |c: Candidate| {
+    let fetch = |c: RotationCandidate| {
         let (signing, body, host) = (&signing, &body, &host);
         async move {
             crate::clock_skew::with_clock_retry(&c.peer_id, |now| {
@@ -1104,7 +1108,7 @@ mod tests {
         }
     }
 
-    fn pairs(cs: &[Candidate]) -> Vec<(&str, u16)> {
+    fn pairs(cs: &[RotationCandidate]) -> Vec<(&str, u16)> {
         cs.iter().map(|c| (c.addr.as_str(), c.port)).collect()
     }
 
@@ -1137,8 +1141,8 @@ mod tests {
         );
     }
 
-    fn candidate(peer_id: &str) -> Candidate {
-        Candidate {
+    fn candidate(peer_id: &str) -> RotationCandidate {
+        RotationCandidate {
             peer_id: peer_id.to_owned(),
             addr: "127.0.0.1".to_owned(),
             port: 1,
@@ -1171,7 +1175,7 @@ mod tests {
             .block_on(first_installed(
                 vec![candidate("bad"), candidate("good")],
                 Duration::from_secs(5),
-                |c: Candidate| {
+                |c: RotationCandidate| {
                     let r = if c.peer_id == "bad" {
                         bad.clone()
                     } else {

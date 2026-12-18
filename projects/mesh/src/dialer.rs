@@ -27,12 +27,12 @@ pub const FQDN: &str = "fqdn";
 /// One (kind, value) row — caller flattens its DB rows into this shape so the
 /// dialer doesn't depend on `orca-db` types.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Channel {
+pub struct DialChannel {
     pub kind: String,
     pub value: String,
 }
 
-impl Channel {
+impl DialChannel {
     pub fn new(kind: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -50,8 +50,8 @@ impl Channel {
 /// channel value, it's not re-added.
 #[must_use]
 pub fn select_dial_targets(
-    local: &[Channel],
-    peer: &[Channel],
+    local: &[DialChannel],
+    peer: &[DialChannel],
     legacy_peer_addr: &str,
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -104,7 +104,7 @@ pub fn select_dial_targets(
     out
 }
 
-fn first_value<'a>(rows: &'a [Channel], kind: &str) -> Option<&'a str> {
+fn first_value<'a>(rows: &'a [DialChannel], kind: &str) -> Option<&'a str> {
     rows.iter()
         .find(|c| c.kind == kind)
         .map(|c| c.value.as_str())
@@ -213,13 +213,13 @@ pub fn dial_targets_for_peer(
     peer_id: &str,
     legacy_peer_addr: &str,
 ) -> anyhow::Result<Vec<String>> {
-    let local: Vec<Channel> = db::host_addressing::list_host_addressing(conn)?
+    let local: Vec<DialChannel> = db::host_addressing::list_host_addressing(conn)?
         .into_iter()
-        .map(|r| Channel::new(r.kind, r.value))
+        .map(|r| DialChannel::new(r.kind, r.value))
         .collect();
-    let peer: Vec<Channel> = db::host_addressing::list_peer_addresses(conn, peer_id)?
+    let peer: Vec<DialChannel> = db::host_addressing::list_peer_addresses(conn, peer_id)?
         .into_iter()
-        .map(|r| Channel::new(r.kind, r.value))
+        .map(|r| DialChannel::new(r.kind, r.value))
         .collect();
     let mut targets = select_dial_targets(&local, &peer, legacy_peer_addr);
     // Health-aware overlay on top of the pure preference order: a recently-good
@@ -234,8 +234,8 @@ pub fn dial_targets_for_peer(
 mod tests {
     use super::*;
 
-    fn ch(kind: &str, value: &str) -> Channel {
-        Channel::new(kind, value)
+    fn ch(kind: &str, value: &str) -> DialChannel {
+        DialChannel::new(kind, value)
     }
 
     #[test]

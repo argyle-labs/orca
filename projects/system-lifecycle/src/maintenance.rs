@@ -458,7 +458,7 @@ fn should_emit(prev: DiskLevel, new: DiskLevel) -> bool {
 }
 
 /// One filesystem's measured state, carried out of the blocking probe.
-struct DiskUsage {
+struct FilesystemUsage {
     mount: String,
     used_pct: i64,
     avail_gb: u64,
@@ -555,7 +555,7 @@ fn disk_pass() -> Vec<DiskAlert> {
 
 /// Probe local, non-removable filesystems via sysinfo. Skips removable media
 /// and zero-total pseudo filesystems; deduplicates by mount point.
-fn probe_local_disks() -> Vec<DiskUsage> {
+fn probe_local_disks() -> Vec<FilesystemUsage> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -573,7 +573,7 @@ fn probe_local_disks() -> Vec<DiskUsage> {
         }
         let avail = d.available_space();
         let used_pct = (((total - avail) as f64 / total as f64) * 100.0).round() as i64;
-        out.push(DiskUsage {
+        out.push(FilesystemUsage {
             mount,
             used_pct,
             avail_gb: avail / 1024 / 1024 / 1024,
@@ -597,7 +597,7 @@ fn probe_local_disks() -> Vec<DiskUsage> {
 /// take used-percent from `Capacity` (trailing `%` stripped) and total/avail from
 /// the 1024-block counts (KiB → GiB, saturating). Defensive: any shape mismatch
 /// (no data line, too few columns, unparseable numbers) yields `None`.
-fn parse_df_root(stdout: &str) -> Option<DiskUsage> {
+fn parse_df_root(stdout: &str) -> Option<FilesystemUsage> {
     // Skip the header line; take the first non-empty data row.
     let row = stdout.lines().skip(1).find(|l| !l.trim().is_empty())?;
     let cols: Vec<&str> = row.split_whitespace().collect();
@@ -607,7 +607,7 @@ fn parse_df_root(stdout: &str) -> Option<DiskUsage> {
     let total_kib: u64 = cols[1].parse().ok()?;
     let avail_kib: u64 = cols[3].parse().ok()?;
     let used_pct: i64 = cols[4].trim_end_matches('%').parse().ok()?;
-    Some(DiskUsage {
+    Some(FilesystemUsage {
         mount: cols[5].to_owned(),
         used_pct,
         avail_gb: avail_kib / 1024 / 1024,
