@@ -76,14 +76,17 @@ pub(crate) fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> 
             .is_some_and(|u| dispatch::tool_roles::satisfies(&u.role, "admin"))
 }
 
+pub struct MemberClassProbe(pub fn(Option<&Path>) -> Option<&'static str>);
+
+inventory::collect!(MemberClassProbe);
+
 pub(crate) fn member_classes(orca_home: Option<&Path>) -> Vec<String> {
-    let mut classes = Vec::new();
-    if crate::ci_runner::is_installed(orca_home) {
-        classes.push(crate::storage_quota::CI_RUNNER_CLASS.to_owned());
-    }
-    if crate::power::grants::this_is_a_workstation() {
-        classes.push(crate::power::grants::WORKSTATION_CLASS.to_owned());
-    }
+    let mut classes: Vec<String> = inventory::iter::<MemberClassProbe>
+        .into_iter()
+        .filter_map(|probe| (probe.0)(orca_home))
+        .map(str::to_owned)
+        .collect();
+    classes.sort_unstable();
     classes
 }
 

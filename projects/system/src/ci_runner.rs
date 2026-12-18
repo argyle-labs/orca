@@ -294,6 +294,12 @@ pub fn runner_home() -> Option<PathBuf> {
     None
 }
 
+inventory::submit! {
+    crate::policy_scope::MemberClassProbe(|orca_home| {
+        is_installed(orca_home).then_some(crate::storage_quota::CI_RUNNER_CLASS)
+    })
+}
+
 /// Whether a registered runner lives on this host, in the system config dir or
 /// the macOS one under `orca_home`.
 pub fn is_installed(orca_home: Option<&Path>) -> bool {

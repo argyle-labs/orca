@@ -60,7 +60,7 @@ async fn tick() -> Result<()> {
 async fn warm_local_summary() {
     retry_with_backoff(|| async {
         let config = db::startup::shared_config()?;
-        crate::system::warm_local_summary(&contract::ToolCtx::new(config)).await
+        crate::host::warm_local_summary(&contract::ToolCtx::new(config)).await
     })
     .await;
 }

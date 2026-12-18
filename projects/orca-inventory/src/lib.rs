@@ -982,7 +982,7 @@ fn index_tree(
 mod tests {
     use super::*;
     use contract::TopologyClaim;
-    use system::system::TopologyFacts;
+    use system::system_info_types::TopologyFacts;
 
     fn empty_sys() -> TopologyFacts {
         TopologyFacts::default()

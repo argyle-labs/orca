@@ -16,7 +16,6 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
-use crate::system::SystemStatusReport;
 use anyhow::{Context, Result};
 use contract::swr::Swr;
 
@@ -58,8 +57,22 @@ fn is_fresh(fetched_at: Instant, now: Instant, ttl: Duration) -> bool {
     now.duration_since(fetched_at) < ttl
 }
 
-static DETAIL_AS_NODE: LazyLock<Swr<SystemStatusReport>> =
-    LazyLock::new(|| Swr::per_system(DETAIL_TTL));
+#[derive::camel_aliases]
+#[derive(serde::Deserialize, Clone, Debug)]
+pub struct PeerDetail {
+    pub version: String,
+    pub target: String,
+    pub frontend: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub pinned_to: Option<String>,
+    pub topology: crate::system_info_types::TopologyFacts,
+}
+
+static DETAIL_AS_NODE: LazyLock<Swr<PeerDetail>> = LazyLock::new(|| Swr::per_system(DETAIL_TTL));
 
 static UPDATE_AS_NODE: LazyLock<Swr<PeerUpdateFields>> =
     LazyLock::new(|| Swr::per_system(UPDATE_TTL));
@@ -196,7 +209,7 @@ const DETAIL_PROBE_ARGS: &str = "{}";
 fn fetch_detail(
     peer_id: &str,
     exec: NodeExec,
-) -> impl Fn() -> contract::BoxFuture<'static, Result<SystemStatusReport>> + Send + Sync + 'static {
+) -> impl Fn() -> contract::BoxFuture<'static, Result<PeerDetail>> + Send + Sync + 'static {
     let owned = peer_id.to_owned();
     move || {
         let owned = owned.clone();
@@ -207,7 +220,7 @@ fn fetch_detail(
     }
 }
 
-const SELF_UPDATE_PROBE_ARGS: &str = r#"{ "self_only": true }"#;
+pub const SELF_UPDATE_PROBE_ARGS: &str = r#"{ "self_only": true }"#;
 
 fn fetch_update(
     peer_id: &str,
@@ -218,7 +231,7 @@ fn fetch_update(
         let owned = owned.clone();
         Box::pin(async move {
             let res = exec(owned, "system.update", SELF_UPDATE_PROBE_ARGS).await?;
-            let out: crate::commands::SystemUpdateOutput =
+            let out: crate::fleet::SystemUpdateOutput =
                 serde_json::from_value(res.result).context("decode SystemUpdateOutput")?;
             Ok(update_fields_from_output(out))
         })
@@ -228,7 +241,7 @@ fn fetch_update(
 pub(crate) async fn detail_as_node(
     peer_id: &str,
     force: bool,
-) -> Result<ObservedAsNode<SystemStatusReport>> {
+) -> Result<ObservedAsNode<PeerDetail>> {
     read_or_refresh(
         &DETAIL_AS_NODE,
         peer_id,
@@ -287,7 +300,7 @@ where
 /// canonical (no `v` prefix); `latest` is kept verbatim from the release tag.
 /// Prefer the peer's own server-side `update_available` flag so list and detail
 /// views never disagree; fall back to recomputing for older peers.
-fn update_fields_from_output(out: crate::commands::SystemUpdateOutput) -> PeerUpdateFields {
+fn update_fields_from_output(out: crate::fleet::SystemUpdateOutput) -> PeerUpdateFields {
     let version = (!out.current_version.is_empty()).then_some(out.current_version.clone());
     let channel = (!out.channel.is_empty()).then_some(out.channel.clone());
     let latest = out.latest.clone();
@@ -406,9 +419,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_update_probe_asks_each_peer_only_about_itself() {
-        let decoded: crate::commands::SystemUpdateArgs =
-            serde_json::from_str(SELF_UPDATE_PROBE_ARGS).expect("decodes as SystemUpdateArgs");
-        assert!(decoded.self_only);
         fetch_update("p-update", recording_exec)()
             .await
             .unwrap_err();

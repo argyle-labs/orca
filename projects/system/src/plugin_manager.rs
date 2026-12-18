@@ -1678,7 +1678,7 @@ async fn delegate_plugin_fetch(
         .filter(|p| p.departed_at.is_none())
         .collect();
     if candidates.is_empty() {
-        bail!(crate::commands::no_peer_message());
+        bail!(crate::update::no_peer_message());
     }
 
     // Surface a clear error if no transport is registered, rather than letting

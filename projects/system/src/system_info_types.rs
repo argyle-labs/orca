@@ -389,3 +389,74 @@ mod tests {
         }
     }
 }
+
+#[derive::camel_aliases]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[schemars(
+    description = "Lean topology facts surfaced on the roster's `system.detail` and carried through the mesh roster (`MeshPeerDto`/`MeshInstance`) so parent-inference, cluster grouping, and host-card rendering work without fetching the fat `SystemInfoReport`. Every field here is one the roster/topology consumers actually read — the heavy host facts (hardware, processes, interfaces, history, charts) live on `system.info.detail` and are never dialed on a read path. Projected from a collected `SystemInfoReport` via `From`."
+)]
+pub struct TopologyFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "OS hostname (`System::host_name`).")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fqdn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Canonical system-type tag (`proxmox-ve`, `unraid`, `macos`, ...).")]
+    pub system_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Human label for `system_type` (server-owned).")]
+    pub system_type_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Cluster membership (self-reported, mesh-propagated).")]
+    pub cluster: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Hypervisor / container kind (`kvm`, `lxc`, `docker`, `none`, ...).")]
+    pub virtualization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Inferred parent peer id (mac-match on claims). Written by the mesh inference pass."
+    )]
+    pub parent_peer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Kind of parent edge (`hypervisor` / `host`).")]
+    pub parent_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_ipv4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_ipv6: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "This host's interface MACs — the join key inference matches against other peers' claims."
+    )]
+    pub macs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Things this host claims to run (VMs/containers/LXCs). Each claim's `macs` is matched against peers' `macs` to build the topology tree. Absent when the answering verb does not report claims (`system.list`); an empty list means the host reported none."
+    )]
+    pub claims: Option<Vec<contract::TopologyClaim>>,
+}
+
+impl From<&SystemInfoReport> for TopologyFacts {
+    fn from(r: &SystemInfoReport) -> Self {
+        TopologyFacts {
+            hostname: r.hostname.clone(),
+            fqdn: r.fqdn.clone(),
+            system_type: r.system_type.clone(),
+            system_type_label: r.system_type_label.clone(),
+            cluster: r.cluster.clone(),
+            virtualization: r.virtualization.clone(),
+            parent_peer_id: r.parent_peer_id.clone(),
+            parent_kind: r.parent_kind.clone(),
+            primary_ipv4: r.primary_ipv4.clone(),
+            primary_ipv6: r.primary_ipv6.clone(),
+            macs: r
+                .interfaces
+                .iter()
+                .filter_map(|i| i.mac.clone())
+                .filter(|m| !m.is_empty())
+                .collect(),
+            claims: Some(r.claims.clone()),
+        }
+    }
+}

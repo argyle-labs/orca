@@ -56,6 +56,19 @@ pub fn register_host_refresh(ctx: &mut contract::ToolCtx, p: &impl ProvideHostRe
     ctx.register_service(p.host_refresh());
 }
 
+pub struct LocalSummaryWarmer(
+    pub for<'a> fn(&'a contract::ToolCtx) -> contract::BoxFuture<'a, anyhow::Result<()>>,
+);
+
+inventory::collect!(LocalSummaryWarmer);
+
+pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
+    for warmer in inventory::iter::<LocalSummaryWarmer> {
+        (warmer.0)(ctx).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

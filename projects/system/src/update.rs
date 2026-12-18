@@ -605,6 +605,10 @@ fn sign_staged(_path: &std::path::Path, _attempts: &[Vec<String>]) -> Result<()>
     Ok(())
 }
 
+pub struct PostApplyHook(pub fn(&[u8]));
+
+inventory::collect!(PostApplyHook);
+
 /// Swap the running binary with `bytes` and schedule a supervisor restart.
 ///
 /// Caller is responsible for any pre-swap integrity check on `bytes`
@@ -692,7 +696,9 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
     }
 
     #[cfg(target_os = "linux")]
-    crate::sysadmin::privileged_copy_after_update(bytes);
+    for hook in inventory::iter::<PostApplyHook> {
+        (hook.0)(bytes);
+    }
 
     println!("[orca] updated to v{version} — scheduling restart");
     write_pending_restart_marker(version);
@@ -1236,6 +1242,13 @@ pub fn write_cached_sha256(version: &str, body: &[u8]) -> Result<PathBuf> {
     }
     std::fs::write(&path, body).with_context(|| format!("write {}", path.display()))?;
     Ok(path)
+}
+
+pub fn no_peer_message() -> String {
+    "no paired mesh member available to delegate the private-asset fetch. Pair a member that \
+     holds an `orca.github_token`, or set a local `orca.github_token` secret to fetch the asset \
+     directly."
+        .to_owned()
 }
 
 #[cfg(test)]

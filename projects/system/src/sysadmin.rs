@@ -329,7 +329,12 @@ fn install_privileged_copy(bytes: &[u8]) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn privileged_copy_after_update(bytes: &[u8]) {
+inventory::submit! {
+    crate::update::PostApplyHook(privileged_copy_after_update)
+}
+
+#[cfg(target_os = "linux")]
+fn privileged_copy_after_update(bytes: &[u8]) {
     let bin = std::path::Path::new(utils::path::PRIVILEGED_BIN);
     if !bin.exists() {
         return;

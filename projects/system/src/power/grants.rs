@@ -35,9 +35,13 @@ pub fn qualifies(declared: &[String], seat0: &str) -> bool {
     declared.iter().any(|c| c == WORKSTATION_CLASS) && seat_is_graphical(seat0)
 }
 
+inventory::submit! {
+    crate::policy_scope::MemberClassProbe(|_| this_is_a_workstation().then_some(WORKSTATION_CLASS))
+}
+
 #[cfg(unix)]
 pub fn this_is_a_workstation() -> bool {
-    let declared = crate::cron::load_root_owned_list(MEMBER_CLASSES_PATH).unwrap_or_default();
+    let declared = crate::root_owned::load_root_owned_list(MEMBER_CLASSES_PATH).unwrap_or_default();
     qualifies(
         &declared,
         &std::fs::read_to_string(SEAT0_PATH).unwrap_or_default(),

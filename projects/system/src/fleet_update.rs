@@ -32,6 +32,7 @@ use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 // Fleet result types live in `system` so the hook signature is expressible
 // there without `system` depending on `mesh`.
 pub use crate::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
+use crate::mesh::fleet_targets::{LOCAL_PEER, Target, fleet_targets};
 use crate::mesh::subscribe::{self, FleetUpdateEvent};
 use crate::plugin_manager::{
     PluginListArgs, PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput,
@@ -42,9 +43,6 @@ use crate::plugin_manager::{
 const HEALTH_GATE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Poll interval while waiting for a peer to restart onto the new version.
 const HEALTH_GATE_POLL: Duration = Duration::from_secs(5);
-/// Sentinel peer reference for the local daemon: `exec::exec` treats it as
-/// a loopback round-trip through the same allowlist path a peer would use.
-const LOCAL_PEER: &str = "local";
 /// Where a fan-out writes its run record. One file per run, under the orca
 /// home's `logs/`. `None` when no home is resolvable (nothing to persist to).
 fn run_record_path(started: &utils::time::Timestamp) -> Option<std::path::PathBuf> {
@@ -234,59 +232,6 @@ fn acquire_fleet_lock(
     }
 }
 
-/// A host to fan out to: its display name and the reference to pass to
-/// `exec_remote` (peer id for a remote peer, `LOCAL_PEER` for this host).
-pub(crate) struct Target {
-    pub(crate) host: String,
-    pub(crate) peer_id: String,
-    pub(crate) peer_ref: String,
-    pub(crate) is_local: bool,
-}
-
-/// Enumerate the joined mesh peers (not departed) plus the local host, ordered
-/// with the LOCAL host LAST so a self-restart never orphans the fan-out.
-pub(crate) fn fleet_targets() -> Result<Vec<Target>> {
-    let local_id = crate::host_identity::try_machine_id().ok_or_else(|| {
-        anyhow::anyhow!("this system has no id: host identity was not initialized")
-    })?;
-    let peers = db::pool::with_pooled_or_open(db::mesh::list_peers)?;
-    let remote: Vec<(String, String)> = peers
-        .into_iter()
-        .filter(|p| p.departed_at.is_none())
-        .map(|p| (p.peer_hostname, p.peer_id))
-        .collect();
-    Ok(order_targets(
-        remote,
-        crate::host_identity::cli_hostname_or_fallback(),
-        local_id.to_owned(),
-    ))
-}
-
-/// Pure ordering: joined remote peers first, the LOCAL host appended LAST so a
-/// self-restart during an apply never orphans the in-flight fan-out.
-fn order_targets(
-    remote: Vec<(String, String)>,
-    local_host: String,
-    local_id: String,
-) -> Vec<Target> {
-    let mut targets: Vec<Target> = remote
-        .into_iter()
-        .map(|(host, peer_id)| Target {
-            host,
-            peer_ref: peer_id.clone(),
-            peer_id,
-            is_local: false,
-        })
-        .collect();
-    targets.push(Target {
-        host: local_host,
-        peer_id: local_id,
-        peer_ref: LOCAL_PEER.to_owned(),
-        is_local: true,
-    });
-    targets
-}
-
 /// Strip a leading `v` so tag/version comparisons line up.
 fn norm(v: &str) -> &str {
     v.trim_start_matches('v')
@@ -449,7 +394,7 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
 /// the table is testable, and so an older peer's output maps onto the same
 /// statuses on this controller.
 fn system_row_outcome(
-    out: &crate::commands::SystemUpdateOutput,
+    out: &crate::fleet::SystemUpdateOutput,
     execute: bool,
 ) -> (UpdateRowStatus, Option<String>) {
     // Peers that predate the server-side flag still report both versions.
@@ -1360,27 +1305,6 @@ mod tests {
         utils::reachability::remove(&peer_id);
     }
 
-    #[test]
-    fn order_targets_puts_local_last() {
-        let remote = vec![
-            ("kolvo".to_owned(), "id-kolvo".to_owned()),
-            ("falko".to_owned(), "id-falko".to_owned()),
-        ];
-        let targets = order_targets(remote, "harlo".to_owned(), "id-harlo".to_owned());
-        // Every remote peer precedes the single local entry.
-        assert_eq!(targets.len(), 3);
-        assert!(targets[..targets.len() - 1].iter().all(|t| !t.is_local));
-        let last = targets.last().unwrap();
-        assert!(last.is_local);
-        assert_eq!(last.host, "harlo");
-        assert_eq!(last.peer_ref, LOCAL_PEER);
-        assert_eq!(last.peer_id, "id-harlo");
-        assert!(targets.iter().all(|t| !t.peer_id.is_empty()));
-        // Remote entries dispatch by peer_id.
-        assert_eq!(targets[0].peer_ref, "id-kolvo");
-        assert!(!targets[0].is_local);
-    }
-
     #[tokio::test]
     async fn dispatch_at_local_runs_in_process_never_mesh_exec() {
         use contract::{OrcaTool, OrcaToolDef};
@@ -1432,14 +1356,6 @@ mod tests {
             is_local: false,
         };
         assert!(dispatch_at::<Probe>(&remote, A, &ctx).await.is_err());
-    }
-
-    #[test]
-    fn order_targets_local_only_fleet() {
-        let targets = order_targets(vec![], "solo".to_owned(), "id-solo".to_owned());
-        assert_eq!(targets.len(), 1);
-        assert!(targets[0].is_local);
-        assert_eq!(targets[0].peer_id, "id-solo");
     }
 
     #[test]
@@ -1575,7 +1491,7 @@ mod tests {
         assert!(all_peers_unreached(&refs).is_none());
     }
 
-    use crate::commands::SystemUpdateOutput;
+    use crate::fleet::SystemUpdateOutput;
 
     fn sys_out(
         current: &str,

@@ -77,7 +77,7 @@ fn parent_kind_for(claim_kind: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::TopologyFacts;
+    use crate::system_info_types::TopologyFacts;
     use contract::TopologyClaim;
 
     fn peer(id: &str, mac: Option<&str>, claims: Vec<TopologyClaim>) -> MeshPeerDto {

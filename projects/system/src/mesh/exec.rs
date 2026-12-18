@@ -1143,7 +1143,7 @@ async fn local_peer_row() -> MeshPeerDto {
         update_available: None,
         update_checked_secs: None,
         asleep: false,
-        system: Some(crate::system::TopologyFacts::from(
+        system: Some(crate::system_info_types::TopologyFacts::from(
             &*crate::system_info::current_or_collect(),
         )),
         // The local row publishes our own bootstrap-pubkey fp so peers that

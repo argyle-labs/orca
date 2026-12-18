@@ -13,7 +13,7 @@
 
 pub mod cli;
 pub mod exec;
-pub mod fleet_update;
+pub mod fleet_targets;
 pub mod host_status_sweep;
 pub mod host_status_writer;
 pub mod topology_infer;
@@ -181,7 +181,7 @@ pub struct MeshPeerDto {
     #[schemars(
         description = "Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering without the fat host snapshot (which lives on `system.info.detail`). `None` when the probe failed."
     )]
-    pub system: Option<crate::system::TopologyFacts>,
+    pub system: Option<crate::system_info_types::TopologyFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         description = "Bootstrap-pubkey fingerprint of this peer, as known to the responder. Propagated through roster sync so peers learned via intermediary can transitively pin the fp instead of arriving with `None` — without this, mesh/exec from a roster-synced peer is refused with \"no pinned bootstrap key\" forever after."
@@ -822,7 +822,7 @@ pub struct MeshInstance {
 
     pub addresses: Vec<MeshInstanceAddress>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub system: Option<crate::system::TopologyFacts>,
+    pub system: Option<crate::system_info_types::TopologyFacts>,
 
     #[schemars(
         description = "LAN addresses reachable by the browser. Computed server-side from `addresses` + `system` to replace the JS `reachableAddrs()` helper."
@@ -924,7 +924,7 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
 fn reachable_addrs(
     label: &str,
     addresses: &[MeshInstanceAddress],
-    sys: Option<&crate::system::TopologyFacts>,
+    sys: Option<&crate::system_info_types::TopologyFacts>,
     port: u16,
     role: &str,
     origin: &str,
@@ -1657,7 +1657,7 @@ pub(crate) fn refresh_roster() -> Result<Vec<contract::PeerRef>> {
         anyhow::anyhow!("this system has no id: host identity was not initialized")
     })?;
     let read = db::mesh::roster_generation();
-    let roster = peer_refs(fleet_update::fleet_targets()?, local_id);
+    let roster = peer_refs(fleet_targets::fleet_targets()?, local_id);
     *ROSTER
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((read, roster.clone()));
@@ -1667,7 +1667,7 @@ pub(crate) fn refresh_roster() -> Result<Vec<contract::PeerRef>> {
 /// Project fleet targets to `PeerRef`s, giving the local entry this system's
 /// real id so a caller addressing this system by its own id matches.
 fn peer_refs(
-    targets: Vec<crate::mesh::fleet_update::Target>,
+    targets: Vec<crate::mesh::fleet_targets::Target>,
     local_id: &str,
 ) -> Vec<contract::PeerRef> {
     targets
@@ -1798,9 +1798,7 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> anyhow::Resul
 }
 
 fn may_see_update_state(ctx: &contract::ToolCtx) -> bool {
-    let required =
-        dispatch::required_role(<crate::commands::SystemUpdate as contract::OrcaToolDef>::NAME)
-            .unwrap_or("super-admin");
+    let required = dispatch::required_role("system.update").unwrap_or("super-admin");
     ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies(required))
 }
 
@@ -2198,7 +2196,7 @@ mod tests {
 
     #[test]
     fn the_local_peer_ref_carries_this_systems_id() {
-        use crate::mesh::fleet_update::Target;
+        use crate::mesh::fleet_targets::Target;
         let me = "019f9f7b-1111-7e40-9e30-4987d8d12dcb";
         let kolvo = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
         let refs = super::peer_refs(
@@ -3706,7 +3704,7 @@ mod mesh_tests {
                     update_available: Some(false),
                     update_checked_secs: Some(1),
                     asleep: false,
-                    system: Some(crate::system::TopologyFacts {
+                    system: Some(crate::system_info_types::TopologyFacts {
                         system_type: Some("vm".into()),
                         parent_kind: Some("proxmox".into()),
                         primary_ipv4: Some("10.0.0.1".into()),
@@ -4250,7 +4248,7 @@ mod mesh_snapshot_tests {
 
     #[test]
     fn reachable_addrs_fqdn_fallback() {
-        let sys = crate::system::TopologyFacts {
+        let sys = crate::system_info_types::TopologyFacts {
             fqdn: Some("host.lan".into()),
             ..Default::default()
         };
@@ -4577,7 +4575,7 @@ mod added_coverage {
 
     #[test]
     fn reachable_addrs_uses_system_primary_ipv4_when_no_lan_address() {
-        let sys = crate::system::TopologyFacts {
+        let sys = crate::system_info_types::TopologyFacts {
             primary_ipv4: Some("10.0.1.9".into()),
             ..Default::default()
         };
@@ -5020,7 +5018,7 @@ mod added_coverage {
     #[test]
     fn match_clusters_falls_back_to_system_primary_ipv4() {
         let mut p = peer("bysys", "unmatched-host", "active", false);
-        p.system = Some(crate::system::TopologyFacts {
+        p.system = Some(crate::system_info_types::TopologyFacts {
             primary_ipv4: Some("10.0.7.7".into()),
             ..Default::default()
         });
@@ -5066,7 +5064,7 @@ mod added_coverage {
     #[test]
     fn match_clusters_instances_falls_back_to_system_primary_ipv4() {
         let mut p = peer("bysys", "unmatched-host", "active", false);
-        p.system = Some(crate::system::TopologyFacts {
+        p.system = Some(crate::system_info_types::TopologyFacts {
             primary_ipv4: Some("10.0.8.8".into()),
             ..Default::default()
         });
@@ -5082,7 +5080,7 @@ mod added_coverage {
     fn reachable_addrs_uses_system_primary_ipv6_when_no_lan_address() {
         // No lan_v4/lan_v6 channels and no primary_ipv4 — the only reachable
         // channel is the system-reported primary_ipv6, bracketed per URL rules.
-        let sys = crate::system::TopologyFacts {
+        let sys = crate::system_info_types::TopologyFacts {
             primary_ipv6: Some("fd00::9".into()),
             ..Default::default()
         };
@@ -5092,7 +5090,7 @@ mod added_coverage {
 
     #[test]
     fn reachable_addrs_v4_and_v6_both_from_system() {
-        let sys = crate::system::TopologyFacts {
+        let sys = crate::system_info_types::TopologyFacts {
             primary_ipv4: Some("10.0.1.1".into()),
             primary_ipv6: Some("fd00::1".into()),
             ..Default::default()
@@ -5107,7 +5105,7 @@ mod added_coverage {
     fn reachable_addrs_empty_fqdn_is_skipped_falls_to_label() {
         // fqdn present but empty must NOT produce a ":port" address — the code
         // guards `!fqdn.is_empty()`, so a non-IP label wins next.
-        let sys = crate::system::TopologyFacts {
+        let sys = crate::system_info_types::TopologyFacts {
             fqdn: Some(String::new()),
             ..Default::default()
         };
@@ -5130,7 +5128,7 @@ mod added_coverage {
         // No route/IP hit; the system-reported hostname (not the peer row's
         // hostname) is what resolves the cluster node.
         let mut p = peer("byhost", "wrong-hostname", "active", false);
-        p.system = Some(crate::system::TopologyFacts {
+        p.system = Some(crate::system_info_types::TopologyFacts {
             hostname: Some("Real-Node".into()),
             ..Default::default()
         });
@@ -5152,7 +5150,7 @@ mod added_coverage {
     #[test]
     fn match_clusters_instances_uses_system_hostname_over_label() {
         let mut p = peer("byhost", "wrong-hostname", "active", false);
-        p.system = Some(crate::system::TopologyFacts {
+        p.system = Some(crate::system_info_types::TopologyFacts {
             hostname: Some("Real-Node".into()),
             ..Default::default()
         });
@@ -6170,7 +6168,7 @@ mod rc14_roster_compat_tests {
             #[serde(default)]
             pub update_checked_secs: Option<u64>,
             #[serde(default)]
-            pub system: Option<crate::system::TopologyFacts>,
+            pub system: Option<crate::system_info_types::TopologyFacts>,
             #[serde(default)]
             pub pubkey_fp: Option<String>,
         }

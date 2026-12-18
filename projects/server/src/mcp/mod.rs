@@ -27,7 +27,7 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     // Fleet fan-out hook: `system.update` with no `--id` (and its CLI alias
     // `orca update`) calls into the mesh-wide update fan-out through this seam.
     let fleet_update: Arc<dyn system::fleet::FleetUpdateHook + Send + Sync> =
-        Arc::new(system::mesh::fleet_update::MeshFleetUpdateHook);
+        Arc::new(system::fleet_update::MeshFleetUpdateHook);
     ctx.register_service(fleet_update);
     // Peer transport for `cli::exec_remote` (orca-dispatch dispatches
     // remote_ok tools through whatever RemoteExec the host registers).

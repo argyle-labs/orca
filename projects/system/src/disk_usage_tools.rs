@@ -2,6 +2,7 @@
 //! needs SSH/`guest_exec`. Companion to [`crate::capacity_diagnostics`],
 //! which judges *whether* a filesystem is filling, not *what's* filling it.
 
+use anyhow::Context;
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -131,7 +132,7 @@ async fn system_disk_usage(
 ) -> anyhow::Result<DiskUsageOutput> {
     let requested = match args.path {
         Some(p) => PathBuf::from(p),
-        None => crate::install::home_dir()?,
+        None => PathBuf::from(std::env::var("HOME").context("cannot determine home directory")?),
     };
     let resolved = std::fs::canonicalize(&requested).unwrap_or(requested);
     let limit = args
