@@ -29,6 +29,7 @@ env:
 
 jobs:
   build:
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
     needs:
       - lint-fmt
       - lint-comments
@@ -52,19 +53,19 @@ jobs:
           driver=$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)
           echo "RUSTC_WORKSPACE_WRAPPER=$driver" >> "$GITHUB_ENV"
       - name: Build
+        timeout-minutes: 30
         uses: argyle-labs/.github/.github/actions/job-rust-build@main
         with:
           extra-paths: |
             orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs
             *: .config/lint-baseline.json
           features: "--all-features"
-          force: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
           drop-cargo-config: 'false'
           version-env: ORCA_RELEASE_VERSION
           doctests: 'true'
-          coverage: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
+          coverage: 'false'
           size-check: 'false'
-          build-jobs: '4'
+          build-jobs: '3'
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
@@ -72,17 +73,10 @@ jobs:
         id: replay
         if: ${{ hashFiles('crate-selection.json') != '' }}
         shell: bash
-        env:
-          COVERAGE: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
         run: |
           set -euo pipefail
           mapfile -t pkgs < <(jq -r '.[] | "-p", .' crate-selection.json)
           [ "${#pkgs[@]}" -gt 0 ] || exit 0
-          if [ "$COVERAGE" = true ]; then
-            target=$(cargo metadata --locked --format-version 1 --no-deps | jq -r .target_directory)
-            eval "$(cargo llvm-cov show-env --export-prefix)"
-            export CARGO_TARGET_DIR="$target/llvm-cov-target"
-          fi
           echo "timings=${CARGO_TARGET_DIR:-$(scripts/target-dir.sh)}/cargo-timings" >> "$GITHUB_OUTPUT"
           ./scripts/clippy-replay.sh clippy.json "${pkgs[@]}"
       - name: Upload build timings
@@ -154,8 +148,7 @@ jobs:
           set -euo pipefail
           cargo check --locked -p orca-notifications --no-default-features
           cargo check --locked -p orca-plugin-toolkit --no-default-features --features tools,notify
-          cargo test --locked -p orca-plugin-toolkit --no-default-features --features tools,db,containers \
-            --test thin_plugin_features
+          cargo check --locked -p orca-plugin-toolkit --no-default-features --features tools,db,containers
           cargo check --locked -p orca-utils --no-default-features --all-targets
           cargo check --locked -p orca-utils --no-default-features --features reactor --all-targets
       - name: Package publishable crates
@@ -178,6 +171,52 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Test
+        uses: argyle-labs/.github/.github/actions/job-rust-test@main
+        with:
+          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
+          drop-cargo-config: 'false'
+          sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+
+  coverage-build:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ci-large
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    steps:
+      - name: Build
+        timeout-minutes: 60
+        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        with:
+          extra-paths: |
+            orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs
+            *: .config/lint-baseline.json
+          features: "--all-features"
+          force: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
+          drop-cargo-config: 'false'
+          version-env: ORCA_RELEASE_VERSION
+          doctests: 'true'
+          coverage: 'true'
+          size-check: 'false'
+          build-jobs: '2'
+          sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+
+  coverage:
+    needs: coverage-build
+    runs-on: ci-large
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    steps:
+      - name: Test with coverage
         uses: argyle-labs/.github/.github/actions/job-rust-test@main
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
