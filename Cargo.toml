@@ -87,7 +87,7 @@ rusqlite = { version = "0.43", features = [
 
 # Cron expression parser for the in-process scheduler. Pure parser; the
 # loop driver lives in `projects/system/src/scheduler.rs`.
-cron = "0.16.0"
+croner = { version = "5.1", default-features = false, features = ["std", "chrono"] }
 
 # Web framework / API
 axum = { version = "0.8", features = ["macros", "ws"] }

@@ -35,9 +35,7 @@ xml = ["dep:roxmltree"]
 # so it can be swapped with zero call-site churn). Off unless a consumer parses
 # YAML.
 yaml = ["dep:serde_yaml"]
-# `utils::schedule` — cron parsing + firing-time math. Confines the `cron` crate
-# (and its transitive chrono) so a scheduling consumer needs neither directly.
-schedule = ["dep:cron", "dep:chrono"]
+schedule = ["dep:croner", "dep:chrono"]
 user = []
 # `utils::http` — reqwest client + rustls TLS. Pulls `rt` for tokio: the module
 # is async and `tokio-rustls` needs it, so `http` alone failed to compile until
@@ -70,7 +68,7 @@ urlencoding = { workspace = true }
 # YAML (yaml module) — gated by the `yaml` feature.
 serde_yaml = { workspace = true, optional = true }
 # Cron (schedule module) — gated by the `schedule` feature.
-cron = { workspace = true, optional = true }
+croner = { workspace = true, optional = true }
 # TOML + XML (config_format module) — gated by the `config_format` feature.
 toml = { workspace = true, optional = true }
 roxmltree = { workspace = true, optional = true }
