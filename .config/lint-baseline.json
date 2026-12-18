@@ -8317,9 +8317,6 @@
         "projects/server/src/mcp/mod.rs#cc9c2aa9cde5961c": 1,
         "projects/server/src/serve/pdf_gen.rs#85acc3c709292a2d": 1
       },
-      "clippy::assigning_clones": {
-        "projects/server/src/serve/middleware.rs#0014efcb93c56d05": 1
-      },
       "clippy::clone_on_ref_ptr": {
         "projects/server/src/main.rs#06241994a0c4e782": 5,
         "projects/server/src/mcp/mod.rs#f2106304f5dc732d": 1,
@@ -8354,8 +8351,8 @@
         "projects/server/src/serve/auth_routes.rs#49625cfa2b01a0df": 1,
         "projects/server/src/serve/auth_routes.rs#b2a9138ca3b41656": 1,
         "projects/server/src/serve/auth_routes.rs#bd0682f49a2e1fd7": 1,
-        "projects/server/src/serve/middleware.rs#80c229a4571e9bfa": 3,
-        "projects/server/src/serve/middleware.rs#90631c75b7bcddb8": 3,
+        "projects/server/src/serve/middleware.rs#80c229a4571e9bfa": 1,
+        "projects/server/src/serve/middleware.rs#90631c75b7bcddb8": 1,
         "projects/server/src/serve/mod.rs#27e0cf8c7d8965ed": 1,
         "projects/server/src/serve/mod.rs#4619129de900781a": 1,
         "projects/server/src/serve/mod.rs#6c3c304120e8cd74": 1,
@@ -8628,9 +8625,7 @@
         "projects/server/src/serve/auth_routes.rs#af7523b6e4bd716b": 1,
         "projects/server/src/serve/middleware.rs#0163ee9be1d3bffc": 2,
         "projects/server/src/serve/middleware.rs#09302cc191359b71": 2,
-        "projects/server/src/serve/middleware.rs#0aa3db2e15ba5d57": 1,
         "projects/server/src/serve/middleware.rs#0e30b3cc28c00a84": 3,
-        "projects/server/src/serve/middleware.rs#629d9cde56d3a61b": 1,
         "projects/server/src/serve/middleware.rs#c54aefe64ab67407": 1,
         "projects/server/src/serve/middleware.rs#fc61e20c08ce441c": 1,
         "projects/server/src/serve/mod.rs#0e30b3cc28c00a84": 1,
@@ -8770,8 +8765,6 @@
         "projects/server/src/main.rs#d924b5bfb6210874": 1,
         "projects/server/src/serve/auth_routes.rs#1983dd79d21567be": 1,
         "projects/server/src/serve/auth_routes.rs#c6b4242f72c1f78d": 1,
-        "projects/server/src/serve/middleware.rs#47ff73717258e71b": 1,
-        "projects/server/src/serve/middleware.rs#d5f4a1933bf91a83": 1,
         "projects/server/src/serve/middleware.rs#f3ede90bbc014def": 1,
         "projects/server/src/serve/mod.rs#176b73a5c571db57": 1,
         "projects/server/src/serve/mod.rs#1ac6ac1cca1c716b": 1,
