@@ -364,7 +364,7 @@
   "projects/server/src/mcp/mod.rs": 296,
   "projects/server/src/mcp/tools.rs": 6,
   "projects/server/src/serve/auth_routes.rs": 83,
-  "projects/server/src/serve/middleware.rs": 303,
+  "projects/server/src/serve/middleware.rs": 272,
   "projects/server/src/serve/mod.rs": 558,
   "projects/server/src/serve/openapi.rs": 16,
   "projects/server/src/serve/pdf_gen.rs": 14,

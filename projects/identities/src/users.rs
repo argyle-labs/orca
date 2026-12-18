@@ -141,6 +141,7 @@ pub fn set_password_hash(conn: &Connection, id: &str, new_hash: &str, now: &str)
         "UPDATE users SET password_hash = ?2, password_updated_at = ?3, updated_at = ?3 WHERE id = ?1",
         params![id, new_hash, now],
     )?;
+    db::credential_epoch::advance();
     if n > 0 {
         db::replicate::notify_write("users");
     }
@@ -216,6 +217,7 @@ pub fn set_role(conn: &Connection, id: &str, role: &str, now: &str) -> Result<bo
         "UPDATE users SET role = ?2, updated_at = ?3 WHERE id = ?1",
         params![id, role, now],
     )?;
+    db::credential_epoch::advance();
     if n > 0 {
         db::replicate::notify_write("users");
     }
@@ -281,6 +283,7 @@ pub fn delete_by_id(conn: &Connection, id: &str) -> Result<bool> {
         )
         .optional()?;
     let n = conn.execute("DELETE FROM users WHERE id = ?1", params![id])?;
+    db::credential_epoch::advance();
     if n > 0 {
         if let Some(key) = username_lower {
             db::replication_ops::note_delete(

@@ -4658,6 +4658,7 @@ dependencies = [
  "clap",
  "futures-util",
  "http-body-util",
+ "moka",
  "orca-agents",
  "orca-auth",
  "orca-config-source",

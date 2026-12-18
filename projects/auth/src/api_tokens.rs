@@ -114,6 +114,7 @@ pub fn touch(conn: &Connection, id: &str, now: &str) -> Result<()> {
 /// Revoke a token by id. Returns true if a row was deleted.
 pub fn revoke(conn: &Connection, id: &str) -> Result<bool> {
     let n = conn.execute("DELETE FROM api_tokens WHERE id = ?1", params![id])?;
+    db::credential_epoch::advance();
     Ok(n > 0)
 }
 

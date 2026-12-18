@@ -92,6 +92,7 @@ schemars = { workspace = true }
 
 # Error handling
 anyhow = { workspace = true }
+moka = { workspace = true }
 
 # Crypto / encoding (from merged commands + scanner)
 # Argon2id for web-UI password hashing (auth.signup / signin / reset_password).

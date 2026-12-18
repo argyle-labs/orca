@@ -91,6 +91,7 @@ pub fn revoke(conn: &Connection, id: &str, now: &str) -> Result<bool> {
         "UPDATE sessions SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
         params![id, now],
     )?;
+    db::credential_epoch::advance();
     Ok(n > 0)
 }
 
@@ -102,6 +103,7 @@ pub fn revoke_all_for_user(conn: &Connection, user_id: &str, now: &str) -> Resul
          WHERE user_id = ?1 AND revoked_at IS NULL",
         params![user_id, now],
     )?;
+    db::credential_epoch::advance();
     Ok(n)
 }
 
@@ -111,6 +113,7 @@ pub fn prune(conn: &Connection, cutoff: &str) -> Result<usize> {
         "DELETE FROM sessions WHERE expires_at < ?1 OR revoked_at IS NOT NULL",
         params![cutoff],
     )?;
+    db::credential_epoch::advance();
     Ok(n)
 }
 

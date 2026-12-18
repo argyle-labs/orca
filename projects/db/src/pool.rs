@@ -166,7 +166,7 @@ impl Db {
         let db = self.clone();
         // Task-locals don't cross into spawn_blocking; carry the DB-path
         // override over as a thread-local so a per-call open honors it.
-        let path = crate::task_db_path_snapshot();
+        let path = crate::db_path_override_snapshot();
         tokio::task::spawn_blocking(move || run_with_path_override(path, || db.read(f)))
             .await
             .map_err(|e| anyhow::anyhow!("db read task join error: {e}"))?
@@ -201,7 +201,7 @@ impl Db {
         R: Send + 'static,
     {
         let db = self.clone();
-        let path = crate::task_db_path_snapshot();
+        let path = crate::db_path_override_snapshot();
         tokio::task::spawn_blocking(move || run_with_path_override(path, || db.write(f)))
             .await
             .map_err(|e| anyhow::anyhow!("db write task join error: {e}"))?
