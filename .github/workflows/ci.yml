@@ -53,8 +53,9 @@ jobs:
           driver=$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)
           echo "RUSTC_WORKSPACE_WRAPPER=$driver" >> "$GITHUB_ENV"
       - name: Build
+        id: build
         timeout-minutes: 30
-        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        uses: argyle-labs/.github/.github/actions/job-rust-build@job-rust-build-packages-output
         with:
           extra-paths: |
             orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs
@@ -71,12 +72,13 @@ jobs:
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Replay clippy diagnostics as JSON
         id: replay
-        if: ${{ hashFiles('crate-selection.json') != '' }}
+        if: ${{ steps.build.outputs.packages != '' }}
         shell: bash
+        env:
+          PACKAGES: ${{ steps.build.outputs.packages }}
         run: |
           set -euo pipefail
-          mapfile -t pkgs < <(jq -r '.[] | "-p", .' crate-selection.json)
-          [ "${#pkgs[@]}" -gt 0 ] || exit 0
+          read -ra pkgs <<< "$PACKAGES"
           echo "timings=${CARGO_TARGET_DIR:-$(scripts/target-dir.sh)}/cargo-timings" >> "$GITHUB_OUTPUT"
           ./scripts/clippy-replay.sh clippy.json "${pkgs[@]}"
       - name: Upload build timings
@@ -120,7 +122,7 @@ jobs:
           mapfile -t scope < <(jq -r '.[] | "--crate", .' crate-selection.json)
           [ "${#scope[@]}" -gt 0 ] || { echo "no crates selected; nothing to ratchet"; exit 0; }
           ratchet() {
-            cargo run --locked -q -p orca-lint-ratchet -- "$1" --root . --from-json clippy.json \
+            cargo run --locked -p orca-lint-ratchet -- "$1" --root . --from-json clippy.json \
               --baseline .config/lint-baseline.json "${scope[@]}"
           }
           ratchet check && exit 0
