@@ -351,6 +351,27 @@ function revOf(source: Source): string {
   return source.kind === "rev" ? source.rev : "HEAD";
 }
 
+function gitPath(raw: string): string {
+  return raw.startsWith('"') ? unquoteGitPath(raw) : raw;
+}
+
+export function parseRenames(nameStatus: string): Map<string, string> {
+  const renamed = new Map<string, string>();
+  for (const line of nameStatus.split("\n")) {
+    const [status, from, to] = line.split("\t");
+    if (status?.startsWith("R") && from !== undefined && to !== undefined) {
+      renamed.set(gitPath(to), gitPath(from));
+    }
+  }
+  return renamed;
+}
+
+function renamesSince(root: string, base: string, source: Source): Map<string, string> {
+  const args = ["-c", "core.quotePath=false", "diff", "-M", "--name-status", "--diff-filter=R"];
+  const range = source.kind === "rev" ? [base, source.rev] : source.kind === "index" ? ["--cached", base] : [base];
+  return parseRenames(git(root, [...args, ...range]).toString());
+}
+
 export function mergeBase(root: string, base: string, head: string): string {
   return git(root, ["merge-base", base, head]).toString().trim();
 }
@@ -394,9 +415,13 @@ export function check(repo: Repo, source: Source, base?: string): string[] {
   }
   failures.push(...budget.unused());
   if (base !== undefined) {
-    const baseSource: Source = { kind: "rev", rev: mergeBase(repo.root, base, revOf(source)) };
+    const baseRev = mergeBase(repo.root, base, revOf(source));
+    const baseSource: Source = { kind: "rev", rev: baseRev };
     const previous = loadBaseline(repo, baseSource);
-    failures.push(...ratchetFailures(baseline, previous, (path) => commentCount(repo, baseSource, path)));
+    const renamed = renamesSince(repo.root, baseRev, source);
+    failures.push(
+      ...ratchetFailures(baseline, previous, (path) => commentCount(repo, baseSource, renamed.get(path) ?? path)),
+    );
   }
   return failures;
 }
