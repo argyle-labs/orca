@@ -1,7 +1,3 @@
-//! Drop guards for the process-global storage registries, so a fake registered
-//! by one test is removed even if that test panics and never leaks into
-//! registry-listing tests sharing the `cargo test` process.
-
 use plugin_toolkit::storage::{
     GuestMountApplier, StorageBackend, deregister_backend, deregister_guest_applier,
     register_backend, register_guest_applier,

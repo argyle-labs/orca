@@ -1,8 +1,3 @@
-//! The crate's one rule for tests that mutate process env: mark the test
-//! `#[serial_test::serial(env)]` and hold [`snapshot`] for its whole body, so
-//! every var it sets or removes (including an ambient `ORCA_HOME`) is put back
-//! before the next test runs.
-
 use std::ffi::OsString;
 
 #[derive(Debug)]

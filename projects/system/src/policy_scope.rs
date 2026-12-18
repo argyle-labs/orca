@@ -33,9 +33,6 @@ impl Scope {
     }
 }
 
-/// Only rows this member wrote through the admin-gated upsert count: replicas carry a
-/// sender-asserted `updated_by` that cannot be verified here. `member:<id>` must be
-/// owned by `<id>`; `fleet`/`class:*` must name an admin writer.
 pub fn trusted_by_name(
     rows: Vec<db::config_store::ConfigRow>,
     local: &str,

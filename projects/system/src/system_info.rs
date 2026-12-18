@@ -504,108 +504,102 @@ fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
 }
 
 /// Read AMD GPU info from sysfs under `/sys/class/drm/card*/device/`.
+#[cfg(not(target_os = "linux"))]
+const fn collect_amd_gpus() -> Vec<GpuInfo> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
 fn collect_amd_gpus() -> Vec<GpuInfo> {
-    #[cfg(not(target_os = "linux"))]
-    return vec![];
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-            return vec![];
-        };
-        let mut gpus = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            // Only top-level card* (not renderD*, card*-*)
-            if !name.starts_with("card") || name.contains('-') {
-                continue;
-            }
-            let dev = path.join("device");
-            // Must have amdgpu vendor marker
-            let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
-            if !vendor_id.trim().eq_ignore_ascii_case("0x1002") {
-                continue;
-            }
-            let busy: Option<f32> = std::fs::read_to_string(dev.join("gpu_busy_percent"))
-                .ok()
-                .and_then(|s| s.trim().parse().ok());
-            let vram_total: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_total"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|b| b / 1024 / 1024);
-            let vram_used: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_used"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|b| b / 1024 / 1024);
-            let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
-            let display_name = if card_name.trim().is_empty() {
-                format!("AMD GPU ({})", name)
-            } else {
-                card_name.trim().to_string()
-            };
-            gpus.push(GpuInfo {
-                name: display_name,
-                vendor: "amd".to_string(),
-                vram_total_mb: vram_total,
-                vram_used_mb: vram_used,
-                utilization_percent: busy,
-                temperature_c: None,
-                driver_status: Some("ok".to_string()),
-                driver_install_hint: None,
-            });
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return vec![];
+    };
+    let mut gpus = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
         }
-        gpus
+        let dev = path.join("device");
+        let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
+        if !vendor_id.trim().eq_ignore_ascii_case("0x1002") {
+            continue;
+        }
+        let busy: Option<f32> = std::fs::read_to_string(dev.join("gpu_busy_percent"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        let vram_total: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_total"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|b| b / 1024 / 1024);
+        let vram_used: Option<u64> = std::fs::read_to_string(dev.join("mem_info_vram_used"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|b| b / 1024 / 1024);
+        let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
+        let display_name = if card_name.trim().is_empty() {
+            format!("AMD GPU ({})", name)
+        } else {
+            card_name.trim().to_string()
+        };
+        gpus.push(GpuInfo {
+            name: display_name,
+            vendor: "amd".to_string(),
+            vram_total_mb: vram_total,
+            vram_used_mb: vram_used,
+            utilization_percent: busy,
+            temperature_c: None,
+            driver_status: Some("ok".to_string()),
+            driver_install_hint: None,
+        });
     }
+    gpus
 }
 
 /// Read Intel GPU info from sysfs under `/sys/class/drm/card*/device/`.
 /// iGPUs and Intel Arc discrete GPUs both use vendor `0x8086`. Utilization
 /// is not available via stable sysfs — we report the name only.
+#[cfg(not(target_os = "linux"))]
+const fn collect_intel_gpus() -> Vec<GpuInfo> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
 fn collect_intel_gpus() -> Vec<GpuInfo> {
-    #[cfg(not(target_os = "linux"))]
-    return vec![];
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-            return vec![];
-        };
-        let mut gpus = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !name.starts_with("card") || name.contains('-') {
-                continue;
-            }
-            let dev = path.join("device");
-            let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
-            if !vendor_id.trim().eq_ignore_ascii_case("0x8086") {
-                continue;
-            }
-            // Intel GPUs may expose gt_act_freq_mhz but not gpu_busy_percent;
-            // skip utilization rather than report misleading data.
-            let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
-            let display_name = if card_name.trim().is_empty() {
-                format!("Intel GPU ({})", name)
-            } else {
-                card_name.trim().to_string()
-            };
-            gpus.push(GpuInfo {
-                name: display_name,
-                vendor: "intel".to_string(),
-                // iGPUs use shared system RAM; discrete Arc has VRAM but it's
-                // not easily readable from stable sysfs without lspci or i915 debugfs.
-                vram_total_mb: None,
-                vram_used_mb: None,
-                utilization_percent: None,
-                temperature_c: None,
-                // Utilization needs intel-gpu-tools (intel_gpu_top); available
-                // via apt install intel-gpu-tools on Debian/Ubuntu.
-                driver_status: Some("no_metrics".to_string()),
-                driver_install_hint: Some("intel-gpu-tools".to_string()),
-            });
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return vec![];
+    };
+    let mut gpus = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
         }
-        gpus
+        let dev = path.join("device");
+        let vendor_id = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
+        if !vendor_id.trim().eq_ignore_ascii_case("0x8086") {
+            continue;
+        }
+        let card_name = std::fs::read_to_string(dev.join("product_name")).unwrap_or_default();
+        let display_name = if card_name.trim().is_empty() {
+            format!("Intel GPU ({})", name)
+        } else {
+            card_name.trim().to_string()
+        };
+        gpus.push(GpuInfo {
+            name: display_name,
+            vendor: "intel".to_string(),
+            vram_total_mb: None,
+            vram_used_mb: None,
+            utilization_percent: None,
+            temperature_c: None,
+            driver_status: Some("no_metrics".to_string()),
+            driver_install_hint: Some("intel-gpu-tools".to_string()),
+        });
     }
+    gpus
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -668,30 +662,28 @@ fn orca_dir() -> Option<PathBuf> {
 /// Linux: reads `/sys/class/dmi/id/sys_vendor` + `product_name` (KVM/QEMU
 /// guests under Proxmox/libvirt show `QEMU` + a generic PC product), plus the
 /// container signals [`classify_virtualization`] weighs. macOS: all `None`.
+#[cfg(not(target_os = "linux"))]
+const fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
+    (None, None, None)
+}
+
+#[cfg(target_os = "linux")]
 fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
-    #[cfg(not(target_os = "linux"))]
-    {
-        (None, None, None)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-        let vendor =
-            Some(read("/sys/class/dmi/id/sys_vendor").trim().to_string()).filter(|s| !s.is_empty());
-        let product = Some(read("/sys/class/dmi/id/product_name").trim().to_string())
-            .filter(|s| !s.is_empty());
-        let virt = classify_virtualization(&ContainerSignals {
-            // Unreadable without root; the other signals cover that case.
-            init_environ: &read("/proc/1/environ"),
-            systemd_container: &read("/run/systemd/container"),
-            cgroup: &read("/proc/1/cgroup"),
-            mountinfo: &read("/proc/self/mountinfo"),
-            dockerenv: std::path::Path::new("/.dockerenv").exists(),
-            vendor: vendor.as_deref(),
-            product: product.as_deref(),
-        });
-        (virt, vendor, product)
-    }
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    let vendor =
+        Some(read("/sys/class/dmi/id/sys_vendor").trim().to_string()).filter(|s| !s.is_empty());
+    let product =
+        Some(read("/sys/class/dmi/id/product_name").trim().to_string()).filter(|s| !s.is_empty());
+    let virt = classify_virtualization(&ContainerSignals {
+        init_environ: &read("/proc/1/environ"),
+        systemd_container: &read("/run/systemd/container"),
+        cgroup: &read("/proc/1/cgroup"),
+        mountinfo: &read("/proc/self/mountinfo"),
+        dockerenv: Path::new("/.dockerenv").exists(),
+        vendor: vendor.as_deref(),
+        product: product.as_deref(),
+    });
+    (virt, vendor, product)
 }
 
 /// Raw evidence for [`classify_virtualization`], kept separate from the reads

@@ -5199,6 +5199,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "idna",
+ "if-addrs",
  "indexmap",
  "libc",
  "linux-raw-sys",

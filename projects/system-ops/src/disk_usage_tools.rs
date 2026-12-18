@@ -132,7 +132,7 @@ async fn system_disk_usage(
 ) -> anyhow::Result<DiskUsageOutput> {
     let requested = match args.path {
         Some(p) => PathBuf::from(p),
-        None => PathBuf::from(std::env::var("HOME").context("cannot determine home directory")?),
+        None => std::env::home_dir().context("cannot determine home directory")?,
     };
     let resolved = std::fs::canonicalize(&requested).unwrap_or(requested);
     let limit = args

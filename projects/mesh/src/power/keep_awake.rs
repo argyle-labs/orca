@@ -185,7 +185,7 @@ impl LeaseTable {
         }
         stretch.last_held = now;
         if let Some(lease) = table.held.get_mut(&key) {
-            lease.lapses = now + LEASE_TTL
+            lease.lapses = now + LEASE_TTL;
         } else {
             let held = table.held.keys().filter(|(p, _)| p == peer_id).count();
             anyhow::ensure!(

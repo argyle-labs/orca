@@ -19,14 +19,6 @@ use std::path::PathBuf;
 
 use crate::update_state::{Channel, is_newer_full};
 
-/// Resolve the GitHub token: prefer the `orca.github_token` secret in orca.db
-/// (the canonical post-2026-05-11 location); fall back to `GITHUB_TOKEN` env
-/// var for bootstrap + CI flows. Returns an empty string if neither is set —
-/// callers should report an actionable error themselves.
-///
-/// Reads through the pool seam like all DB access. Production sets no
-/// task-/thread-local DB override, so the pool resolves the canonical encrypted
-/// db; test isolation is handled by scoped (`with_db_path`) overrides.
 #[must_use]
 pub fn resolve_github_token() -> String {
     let from_db = db::pool::Db::process().read(|conn| {
@@ -44,13 +36,6 @@ pub fn resolve_github_token() -> String {
     std::env::var("GITHUB_TOKEN").unwrap_or_default()
 }
 
-/// Settings key holding an override for the release-source API base URL. Unset →
-/// [`release_api_base`] returns the compiled-in GitHub default. Set it to a
-/// Gitea repo API base (`https://<host>/api/v1/repos/<org>/<repo>`) to pull
-/// releases from the canonical Gitea origin instead of the GitHub mirror: every
-/// daemon can reach the Gitea FQDN and Gitea publishes each release first, so
-/// this removes the mirror-sync lag. No host is baked into core — the operator
-/// supplies the full URL (see `system.update --release-source`).
 pub const RELEASE_SOURCE_API_KEY: &str = "release_source_api";
 
 /// The release-source API base: the `release_source_api` setting when set, else
@@ -68,14 +53,6 @@ pub fn release_api_base() -> String {
     APP_REPO_API_URL.to_owned()
 }
 
-/// The release-source **host** API root — [`release_api_base`] with a trailing
-/// `/repos/<owner>/<repo>` trimmed off: `https://api.github.com` for the GitHub
-/// default, or a Gitea `https://<host>/api/v1` when the operator has set an
-/// override. Plugin installs append their OWN `/repos/<owner>/<repo>` to this so
-/// every plugin resolves from the same origin as the daemon self-update — the
-/// Gitea origin publishes each release first, while the GitHub mirror only syncs
-/// tags (not release assets), so plugin installs otherwise lag. Falls back to
-/// the stored base verbatim if it carries no `/repos/` segment.
 #[must_use]
 pub fn release_host_api_base() -> String {
     host_root_of(&release_api_base())
@@ -90,10 +67,6 @@ fn host_root_of(base: &str) -> String {
     }
 }
 
-/// Whether the active release source is GitHub (the default, or an explicit
-/// github.com base). Gitea reads are public and a GitHub PAT is an invalid
-/// bearer there, so the token is sent ONLY for a GitHub source — see
-/// [`effective_token`].
 #[must_use]
 pub fn source_is_github() -> bool {
     release_api_base().starts_with("https://api.github.com/")
@@ -204,11 +177,6 @@ pub struct Asset {
     pub url: String,
 }
 
-/// Check GitHub for a newer release on the given channel.
-/// Stable channel: skips any pre-release tags.
-/// Beta: also accepts prerelease tags (`-rc.N`, and a future `-beta.N`).
-/// Caller supplies the GitHub bearer token (resolved via the secrets service
-/// or env fallback).
 pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<UpdateInfo>> {
     // A token is NOT required: orca's release repo is public, so the GitHub
     // REST API and asset downloads answer unauthenticated (rate-limited to
@@ -388,11 +356,6 @@ fn write_cached_versions(channel: Channel, entries: &[VersionEntry]) {
     }
 }
 
-/// Return all releases visible on `channel`, newest first. Cached per channel
-/// for `VERSIONS_CACHE_TTL_SECS` so repeated probes don't each hit GitHub.
-/// `channel` is the caller-supplied visibility filter: `stable` returns only
-/// non-prerelease tags; `beta` returns stable + prerelease. The result is an
-/// ordered array (most-recent-first); callers paginate the slice they need.
 pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionEntry>> {
     if let Some(cached) = read_cached_versions(channel) {
         return Ok(cached);
@@ -714,13 +677,6 @@ pub fn apply_binary(bytes: &[u8], version: &str) -> Result<()> {
     Ok(())
 }
 
-/// Write a marker indicating an apply just completed and we expect the
-/// daemon to come back on `target`. The post-restart daemon checks this on
-/// startup; remote clients can read it via system.detail to verify the
-/// swap actually took effect (apply returning success only means the bytes
-/// hit disk — the supervisor restart is the part that's been silently
-/// failing on hosts where the daemon runs as a non-root user without
-/// polkit auth to `systemctl restart`).
 pub fn write_pending_restart_marker(target: &str) {
     let Some(home) = files::ops::orca_home() else {
         return;
@@ -733,12 +689,6 @@ pub fn write_pending_restart_marker(target: &str) {
     _ = std::fs::write(&path, body);
 }
 
-/// Whether this process is a **dev** build/state. Dev is a STATE, not an
-/// update channel — a dev build tracks a local/HEAD stream and reports its
-/// channel as `stable`. Signalled by (in priority) the `ORCA_DEV` env var, a
-/// `-dev+` compiled version, or the persisted `DaemonMode::Dev`.
-/// The update path uses this to avoid pulling a GitHub release over a dev
-/// build (unless the operator gives an explicit `--version`).
 #[must_use]
 pub fn is_dev() -> bool {
     utils::env_flag::is_set("ORCA_DEV")
