@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use contract::{CallerIdentity, RemoteExec};
 
+use backup as _;
 use system as _;
 use system_lifecycle as _;
 

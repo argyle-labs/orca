@@ -436,8 +436,8 @@ fn remove_slot(dir: &Path, id: &str) -> Result<()> {
 /// The writer identity stamped on every backup this host commits.
 pub(crate) fn local_writer() -> BackupWriter {
     BackupWriter {
-        host: crate::host_identity::hostname().to_owned(),
-        machine_id: crate::host_identity::try_machine_id()
+        host: system::host_identity::hostname().to_owned(),
+        machine_id: system::host_identity::try_machine_id()
             .unwrap_or_default()
             .to_owned(),
     }
@@ -902,7 +902,7 @@ mod tests {
             "no temp file is left behind"
         );
         let writer = rec.writer.expect("writer stamped");
-        assert_eq!(writer.host, crate::host_identity::hostname());
+        assert_eq!(writer.host, system::host_identity::hostname());
         assert_eq!(on_disk.writer, Some(writer));
         assert!(Path::new(&rec.path).is_absolute());
     }
@@ -912,7 +912,7 @@ mod tests {
         let (_tmp, store) = store();
         let store = store.shared(true);
         let rec = write_backup(&store, "game-saves", "elden", "x");
-        let host = id_host_segment(crate::host_identity::hostname());
+        let host = id_host_segment(system::host_identity::hostname());
         assert!(
             rec.id.ends_with(&format!("-{host}")),
             "id {} carries {host}",

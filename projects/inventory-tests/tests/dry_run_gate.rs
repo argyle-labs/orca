@@ -12,6 +12,7 @@ use dispatch::ToolRegistration;
 // are pulled into this test binary.
 use agents as _;
 use auth as _;
+use backup as _;
 use containers as _;
 use files as _;
 use model as _;

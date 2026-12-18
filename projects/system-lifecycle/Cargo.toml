@@ -10,6 +10,7 @@ name = "system_lifecycle"
 path = "src/lib.rs"
 
 [dependencies]
+backup = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
@@ -54,9 +55,6 @@ utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 serial_test = { workspace = true }
-wiremock = { workspace = true }
-rcgen = { workspace = true }
-ed25519-dalek = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
 libc = { workspace = true }
 

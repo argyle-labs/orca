@@ -1548,7 +1548,10 @@ mod tests {
     #[test]
     fn a_mutating_call_counts_as_work() {
         let exec = |tool: &str| serde_json::json!({ "tool": tool, "args": {} });
-        assert!(inbound_is_work(MESH_EXEC_METHOD, Some(&exec("backup.run"))));
+        assert!(inbound_is_work(
+            MESH_EXEC_METHOD,
+            Some(&exec("system.remediation.set"))
+        ));
         assert!(!inbound_is_work(
             MESH_EXEC_METHOD,
             Some(&exec("system.detail"))

@@ -14,7 +14,6 @@
 
 pub mod action_items;
 pub mod autofs;
-pub mod backup;
 pub mod capability;
 pub mod capability_tools;
 pub mod ci_runner;
@@ -121,7 +120,6 @@ pub mod power_inspect_tools;
 pub mod profile_tool;
 pub mod refusal_tools;
 pub mod release_targets;
-pub mod retention_tools;
 pub mod telemetry_tools;
 
 // Relocated 2026-06-01:

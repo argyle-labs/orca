@@ -646,7 +646,7 @@ pub struct BackupRunArgs {
 )]
 async fn backup_run(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRunOutput> {
     let mut args = args;
-    if ctx.service::<crate::mesh::RelayingPeer>().is_ok() {
+    if ctx.service::<system::mesh::RelayingPeer>().is_ok() {
         args.local_only = true;
     }
     let ran = if args.local_only {
@@ -1379,7 +1379,7 @@ async fn run_backups(
     retention: &Retention,
     ctx: &ToolCtx,
 ) -> BackupRunOutput {
-    let _awake = crate::power::keep_awake::keep_awake("backup");
+    let _awake = system::power::keep_awake::keep_awake("backup");
     let mut out = BackupRunOutput::default();
     for p in providers {
         let instances: Vec<String> = match instance_filter {
@@ -1706,7 +1706,7 @@ struct DestinationsRow {
 /// Self-report this host's destinations, then detect + reconcile fleet-wide
 /// collisions. Returns the current collision set.
 async fn refresh_and_check_collisions(ctx: &ToolCtx) -> anyhow::Result<Vec<collision::Collision>> {
-    let owner = crate::host_identity::cli_hostname_or_fallback();
+    let owner = system::host_identity::cli_hostname_or_fallback();
     let local = resolve_local_destinations(ctx).await;
     if let Err(e) = persist_destinations(&owner, &local) {
         tracing::warn!("[backup] persist destinations failed: {e:#}");
@@ -3282,7 +3282,7 @@ mod tests {
         rec.0.lock().unwrap().clear();
         let mut relayed = ctx();
         relayed.register_service::<Arc<dyn contract::RemoteExec>>(rec.clone());
-        relayed.register_service(crate::mesh::RelayingPeer("caller-host".into()));
+        relayed.register_service(system::mesh::RelayingPeer("caller-host".into()));
         backup_run(
             BackupRunArgs {
                 local_only: false,
@@ -3556,7 +3556,7 @@ mod tests {
             );
             let pooled = p.list(Some(pkind), None).unwrap();
             assert_eq!(pooled.len(), 1);
-            let host = crate::host_identity::hostname().to_ascii_lowercase();
+            let host = system::host_identity::hostname().to_ascii_lowercase();
             assert!(
                 pooled[0].id.contains(
                     host.split(|c: char| !c.is_ascii_alphanumeric())

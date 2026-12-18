@@ -96,7 +96,7 @@ impl BackupTargetProvider for LocalTarget {
 fn local_backing_key() -> String {
     format!(
         "local://{}",
-        crate::host_identity::cli_hostname_or_fallback()
+        system::host_identity::cli_hostname_or_fallback()
     )
 }
 

@@ -21,11 +21,11 @@ use crate::diagnostic::{self, DoctorEntry};
 use crate::install_status::{
     BinaryStatus, ClaudeMdStatus, McpStatus, PkiStatus, VaultStatus, install_status_report,
 };
+use backup::retention_tools::{RetentionListOutput, retention_list_view};
 use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
 use derive_tool::orca_tool;
 use system::capability_tools::CapabilityListOutput;
 use system::host::{HostChannel, os_hostname};
-use system::retention_tools::{RetentionListOutput, retention_list_view};
 use system::system_id::SystemId;
 use system::system_info::current_or_collect;
 use system::update_state::{self, read_channel_marker};

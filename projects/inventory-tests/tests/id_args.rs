@@ -18,6 +18,7 @@ use serde_json::Value;
 // sees the whole surface; a crate missing here is silently unguarded.
 use agents as _;
 use auth as _;
+use backup as _;
 use config_source as _;
 use containers as _;
 use conversation as _;

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use agents as _;
 use auth as _;
+use backup as _;
 use files as _;
 use model as _;
 use notifications as _;

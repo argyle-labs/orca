@@ -3913,6 +3913,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-backup"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "orca-contract",
+ "orca-db",
+ "orca-derive",
+ "orca-derive-tool",
+ "orca-hosts",
+ "orca-notifications",
+ "orca-plugin-loader",
+ "orca-plugin-toolkit",
+ "orca-system",
+ "orca-utils",
+ "orca-workspace-hack",
+ "rusqlite",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "orca-config-source"
 version = "0.2.1-rc.21"
 dependencies = [
@@ -4277,6 +4305,7 @@ dependencies = [
  "inventory",
  "orca-agents",
  "orca-auth",
+ "orca-backup",
  "orca-config-source",
  "orca-containers",
  "orca-contract",
@@ -4674,6 +4703,7 @@ dependencies = [
  "moka",
  "orca-agents",
  "orca-auth",
+ "orca-backup",
  "orca-config-source",
  "orca-contract",
  "orca-conversation",
@@ -4810,7 +4840,6 @@ dependencies = [
  "orca-plugin-loader",
  "orca-plugin-toolkit",
  "orca-secrets",
- "orca-spec",
  "orca-utils",
  "orca-wol",
  "orca-workspace-hack",
@@ -4846,12 +4875,12 @@ dependencies = [
  "async-trait",
  "clap",
  "colored",
- "ed25519-dalek",
  "futures",
  "inventory",
  "libc",
  "md-5",
  "orca-agents",
+ "orca-backup",
  "orca-contract",
  "orca-db",
  "orca-derive",
@@ -4866,7 +4895,6 @@ dependencies = [
  "orca-system",
  "orca-utils",
  "orca-workspace-hack",
- "rcgen",
  "regex",
  "rusqlite",
  "schemars 1.2.3",
@@ -4879,7 +4907,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "wiremock",
 ]
 
 [[package]]

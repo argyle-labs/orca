@@ -134,12 +134,12 @@ fn backup_inputs(
     let Some(provider) = service::backend(instance).map(|b| b.provider().to_owned()) else {
         return (None, None);
     };
-    let Ok(rows) = crate::service_instance::instances_of(&provider) else {
+    let Ok(rows) = system::service_instance::instances_of(&provider) else {
         return (None, None);
     };
     let Some(row) = rows
         .into_iter()
-        .find(|r| crate::service_instance::split_key(&r.name).is_some_and(|(_, i)| i == instance))
+        .find(|r| system::service_instance::split_key(&r.name).is_some_and(|(_, i)| i == instance))
     else {
         return (None, None);
     };

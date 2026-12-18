@@ -14,12 +14,12 @@ use crate::dev::{
 };
 use crate::install::{InstallReport, cmd_install_report, cmd_uninstall_report};
 use crate::sysadmin::{SystemKillOutput, kill_stale};
+use backup::retention_tools::{RetentionSetArgs, RetentionSetOutput, apply_retention_set};
 use contract::RemoteExec;
 use derive_tool::orca_tool;
 use std::sync::Arc;
 use system::capability_tools::CapabilityRow;
 use system::fleet::{PendingRestart, SystemUpdateOutput};
-use system::retention_tools::{RetentionSetArgs, RetentionSetOutput, apply_retention_set};
 use system::update::{
     UpdateInfo, VersionEntry, apply_binary, apply_update, build_target, check_for_update,
     current_binary_path, fetch_release_asset, list_versions, no_peer_message, prune_check_cache,
@@ -2453,7 +2453,7 @@ mod tests {
 
     #[test]
     fn update_result_retention_serializes_bare_camel_case() {
-        use system::retention_tools::{RetentionSetOutput, RetentionView};
+        use backup::retention_tools::{RetentionSetOutput, RetentionView};
         let out = RetentionSetOutput {
             effective: RetentionView {
                 peer_id: Some("peer-1".to_owned()),

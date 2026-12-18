@@ -914,7 +914,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Register the core-owned backup providers (e.g. `host`) so `backup.*` and
     // the per-domain verbs have something to drive. Plugin providers register
     // themselves as they load, mirroring service-backend registration.
-    system::backup::register_builtin_providers();
+    backup::backup::register_builtin_providers();
     // Core-owned diagnostics provider that surfaces write-denied (server-side
     // permission-drift) shares through `diagnostics.diagnose`. Native, not a
     // plugin: it reads the daemon's own placement/share tables.
