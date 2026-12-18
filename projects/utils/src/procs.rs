@@ -109,7 +109,7 @@ mod platform {
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut pids = vec![0 as libc::pid_t; n as usize + 64];
+        let mut pids: Vec<libc::pid_t> = vec![0; n as usize + 64];
         let bytes = (pids.len() * size_of::<libc::pid_t>()) as c_int;
         let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
         if n < 0 {
@@ -158,8 +158,15 @@ mod platform {
 
     fn pidinfo<T>(pid: c_int, flavor: c_int, out: &mut T) -> io::Result<()> {
         let size = size_of::<T>() as c_int;
-        let got =
-            unsafe { libc::proc_pidinfo(pid, flavor, 0, (out as *mut T).cast::<c_void>(), size) };
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                flavor,
+                0,
+                std::ptr::from_mut(out).cast::<c_void>(),
+                size,
+            )
+        };
         match got {
             n if n == size => Ok(()),
             0 => Err(io::Error::last_os_error()),
@@ -206,7 +213,7 @@ mod platform {
                 libc::sysctl(
                     mib.as_mut_ptr(),
                     2,
-                    (&mut argmax as *mut c_int).cast(),
+                    std::ptr::from_mut(&mut argmax).cast(),
                     &mut len,
                     std::ptr::null_mut(),
                     0,

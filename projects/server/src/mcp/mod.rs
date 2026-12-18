@@ -609,7 +609,7 @@ pub fn core_tool_catalog() -> Vec<Value> {
         for t in arr {
             if t["name"]
                 .as_str()
-                .is_none_or(|n| !registry_names.contains(n as &str))
+                .is_none_or(|n| !registry_names.contains(n))
             {
                 all_orca.push(t.clone());
             }
@@ -819,7 +819,7 @@ mod tests {
             "service off",
             contract::ManualSteps::new("no API").step("Enable", "in the UI"),
         );
-        let r = super::tool_error_result(&anyhow::Error::from(oe));
+        let r = tool_error_result(&anyhow::Error::from(oe));
         assert_eq!(r["isError"], true);
         assert_eq!(r["structuredContent"]["code"], "x.off");
         assert_eq!(
@@ -829,19 +829,19 @@ mod tests {
         let text = r["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("  1. Enable"), "{text}");
 
-        let plain = super::tool_error_result(&anyhow::anyhow!("boom"));
+        let plain = tool_error_result(&anyhow::anyhow!("boom"));
         assert!(plain.get("structuredContent").is_none());
     }
 
     #[test]
     fn structured_daemon_error_needs_a_remediation() {
         let body = serde_json::json!({"kind": "unavailable", "message": "m"});
-        assert!(super::structured_daemon_error(&body).is_none());
+        assert!(structured_daemon_error(&body).is_none());
         let body = serde_json::json!({
             "kind": "unavailable", "message": "m",
             "remediation": {"type": "manual", "reason": "r", "steps": []}
         });
-        assert!(super::structured_daemon_error(&body).is_some());
+        assert!(structured_daemon_error(&body).is_some());
     }
 
     use super::*;
@@ -1722,9 +1722,7 @@ mod tests {
     impl contract::RemoteExec for RosterExec {
         fn peers<'a, 'b>(
             &'a self,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Vec<contract::PeerRef>>> + Send + 'b>,
-        >
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<contract::PeerRef>>> + Send + 'b>>
         where
             'a: 'b,
             Self: 'b,
@@ -1744,7 +1742,7 @@ mod tests {
             args: Value,
             _caller: Option<contract::CallerIdentity>,
             _cid: Option<String>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + 'd>>
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<Value>> + Send + 'd>>
         where
             'a: 'd,
             'b: 'd,

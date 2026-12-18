@@ -32,7 +32,7 @@ fn lookup(
 ) -> Result<Option<Entry>> {
     let mut len = initial_buf_len();
     loop {
-        let mut buf = vec![0 as libc::c_char; len];
+        let mut buf: Vec<libc::c_char> = vec![0; len];
         // SAFETY: passwd is plain C data; all-zero is a valid value.
         let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
         let mut result: *mut libc::passwd = std::ptr::null_mut();

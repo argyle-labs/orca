@@ -114,6 +114,6 @@ async fn fleet_update_ws_round_trips_a_published_event() {
         tokio_tungstenite::tungstenite::Message::Text("test-ws-roundtrip".into())
     );
 
-    _ = ws.close(None).await;
+    drop(ws.close(None).await);
     drop(env);
 }

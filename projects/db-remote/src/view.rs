@@ -45,7 +45,7 @@ pub(crate) struct DbConfig {
 impl From<db::schema_databases::SchemaDbRow> for DbConfig {
     fn from(r: db::schema_databases::SchemaDbRow) -> Self {
         let default_port = if r.driver == "postgres" { 5432 } else { 3306 };
-        DbConfig {
+        Self {
             name: r.name,
             driver: r.driver,
             host: r.host.unwrap_or_default(),
@@ -109,7 +109,7 @@ fn load_db_configs_from(toml_path: &std::path::Path) -> Vec<DbConfig> {
         for d in &dbs {
             let row = db::schema_databases::SchemaDbRow {
                 name: d.name.clone(),
-                driver: "mysql".to_string(),
+                driver: "mysql".to_owned(),
                 host: if d.host.is_empty() {
                     None
                 } else {
@@ -132,7 +132,7 @@ fn load_db_configs_from(toml_path: &std::path::Path) -> Vec<DbConfig> {
                 .into_iter()
                 .map(|d| DbConfig {
                     name: d.name,
-                    driver: "mysql".to_string(),
+                    driver: "mysql".to_owned(),
                     host: d.host,
                     port: d.port,
                     user: d.user,
@@ -148,6 +148,7 @@ fn load_db_configs_from(toml_path: &std::path::Path) -> Vec<DbConfig> {
     vec![]
 }
 
+#[must_use]
 pub fn load_domains(domains_file: &Option<String>) -> Vec<SchemaDomain> {
     let Some(path) = domains_file else {
         return Vec::new();
@@ -195,6 +196,7 @@ async fn schema_response_for(configs: Vec<DbConfig>) -> Result<GetSchemaOutput, 
     })
 }
 
+#[must_use]
 pub fn build_schema_domains() -> Vec<SchemaDomain> {
     schema_domains_for(&load_db_configs())
 }
@@ -435,8 +437,8 @@ async fn query_database_sqlite(cfg: &DbConfig) -> anyhow::Result<SchemaTab> {
                         table.clone(),
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
-                        if r.get::<_, i32>(3)? != 0 { "NO".to_string() } else { "YES".to_string() },
-                        if r.get::<_, i32>(5)? != 0 { "PRI".to_string() } else { String::new() },
+                        if r.get::<_, i32>(3)? != 0 { "NO".to_owned() } else { "YES".to_owned() },
+                        if r.get::<_, i32>(5)? != 0 { "PRI".to_owned() } else { String::new() },
                         String::new(),
                     ))
                 })?
@@ -468,7 +470,7 @@ fn tsv_rows(raw: &str, ncols: usize) -> Vec<Vec<String>> {
     raw.lines()
         .filter(|l| !l.is_empty())
         .map(|line| {
-            let mut parts: Vec<String> = line.split('\t').map(str::to_string).collect();
+            let mut parts: Vec<String> = line.split('\t').map(str::to_owned).collect();
             parts.resize(ncols, String::new());
             parts
         })
@@ -732,8 +734,8 @@ mod tests {
         let raw = "foo\tbar\nbaz\tqux\n";
         let rows = tsv_rows(raw, 2);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], vec!["foo".to_string(), "bar".to_string()]);
-        assert_eq!(rows[1], vec!["baz".to_string(), "qux".to_string()]);
+        assert_eq!(rows[0], vec!["foo".to_owned(), "bar".to_owned()]);
+        assert_eq!(rows[1], vec!["baz".to_owned(), "qux".to_owned()]);
     }
 
     #[test]
@@ -749,7 +751,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0],
-            vec!["only_one_field".to_string(), String::new(), String::new()]
+            vec!["only_one_field".to_owned(), String::new(), String::new()]
         );
     }
 
@@ -758,7 +760,7 @@ mod tests {
         let raw = "a\tb\tc\td\n";
         let rows = tsv_rows(raw, 2);
         assert_eq!(rows[0].len(), 2);
-        assert_eq!(rows[0], vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(rows[0], vec!["a".to_owned(), "b".to_owned()]);
     }
 
     #[test]
@@ -1230,7 +1232,7 @@ database = "legacydb"
             for (name, path) in [
                 ("first", ok1.to_string_lossy().into_owned()),
                 ("second", ok2.to_string_lossy().into_owned()),
-                ("broken", "/no/such/dir/missing.sqlite".to_string()),
+                ("broken", "/no/such/dir/missing.sqlite".to_owned()),
             ] {
                 let row = db::schema_databases::SchemaDbRow {
                     name: name.into(),

@@ -44,7 +44,7 @@ fn secure_attr() -> &'static str {
     ""
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct SignupRequest {
     pub username: String,
     /// Required without `invite`; refused with one, since invitees get no
@@ -56,24 +56,24 @@ pub struct SignupRequest {
     pub invite: Option<String>,
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct SigninRequest {
     pub username: String,
     pub password: String,
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 pub struct ChangePasswordOk {
     pub ok: bool,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct SessionOk {
     pub user_id: String,
     pub username: String,
@@ -83,7 +83,7 @@ pub struct SessionOk {
 }
 
 /// What accepting an invite set up beyond the orca account.
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct InviteProvisioning {
     /// Sign-in identity at the identity provider: `not_available`,
     /// `provisioned` or `failed`.
@@ -113,7 +113,7 @@ impl InviteProvisioning {
     }
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct SignupStatus {
     pub allowed: bool,
     pub reason: String,
@@ -122,7 +122,7 @@ pub struct SignupStatus {
     pub inviter: Option<String>,
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct InviteStatusRequest {
     /// Token from the invite link's `#invite=` fragment.
     pub invite: String,
@@ -131,14 +131,14 @@ pub struct InviteStatusRequest {
 /// The one refusal for an unknown, expired, used-up or revoked invite.
 const INVITE_REFUSED: &str = "this invite cannot be used; ask the person who sent it for a new one";
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct MeOk {
     pub user_id: String,
     pub username: String,
     pub role: String,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct AuthErrorResponse {
     pub error: String,
 }
@@ -516,7 +516,11 @@ fn persist_cli_session(conn: &db::Conn, sid: &str) -> anyhow::Result<()> {
     if let Ok(prev) = std::fs::read_to_string(&session_path) {
         let prev = prev.trim();
         if !prev.is_empty() && prev != sid {
-            _ = auth::sessions::revoke(conn, prev, &utils::time::now_rfc3339());
+            drop(auth::sessions::revoke(
+                conn,
+                prev,
+                &utils::time::now_rfc3339(),
+            ));
         }
     }
     if let Some(parent) = session_path.parent() {
@@ -595,7 +599,11 @@ pub async fn signout(req: Request) -> Response {
         && let AuthKind::Session { session_id, .. } = &ident.kind
         && let Ok(conn) = db::open_default()
     {
-        _ = auth::sessions::revoke(&conn, session_id, &utils::time::now_rfc3339());
+        drop(auth::sessions::revoke(
+            &conn,
+            session_id,
+            &utils::time::now_rfc3339(),
+        ));
     }
     let mut resp = (
         StatusCode::OK,

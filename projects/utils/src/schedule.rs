@@ -6,6 +6,7 @@ use croner::parser::{CronParser, Seconds};
 /// A parsed cron schedule. Accepts both 5-field Unix cron (`"0 3 * * *"`) and
 /// the 6-field seconds form (`"0 0 3 * * *"`); a 5-field expression is treated
 /// as having a `0` seconds column.
+#[derive(Debug)]
 pub struct Schedule(Cron);
 
 impl Schedule {

@@ -74,6 +74,7 @@ pub const TERM_GRACE: Duration = Duration::from_secs(10);
 /// Cancels the root-side watchdog ([`arm_root_deadline`]) when dropped, so a
 /// helper that finishes within its own limit is never force-exited afterward
 /// by a watchdog thread that doesn't know the work already succeeded.
+#[derive(Debug)]
 pub struct RootDeadlineGuard {
     _cancel: std::sync::mpsc::Sender<()>,
 }
@@ -335,6 +336,7 @@ fn sudo_binary(candidates: &[&str]) -> std::io::Result<std::path::PathBuf> {
     Ok(sudo.to_path_buf())
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct Sudo;
 
 impl PrivilegedExec for Sudo {
@@ -524,6 +526,7 @@ pub mod testing {
         EXEC.scope(exec, f).await
     }
 
+    #[derive(Debug)]
     pub struct Recorder {
         calls: Mutex<Vec<PrivilegedCall>>,
         reply: PrivilegedOutput,

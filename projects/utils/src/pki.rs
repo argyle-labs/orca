@@ -3626,7 +3626,7 @@ mod tests {
 
     #[test]
     fn ca_paths_and_plugin_paths_are_under_pki_dir() {
-        let p = std::path::Path::new("/tmp/pkitest");
+        let p = Path::new("/tmp/pkitest");
         assert!(ca_cert_path(p).ends_with("ca.cert.pem"));
         assert!(ca_key_path(p).ends_with("ca.key.pem"));
         assert!(server_cert_path(p).ends_with("server/node.cert.pem"));

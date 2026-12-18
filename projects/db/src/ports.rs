@@ -33,7 +33,7 @@ static CACHE: OnceLock<Ports> = OnceLock::new();
 
 /// JSON shape persisted in `config_rows`. Each field is optional so
 /// operators can write partial overrides (e.g. only `mesh`).
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct PortsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<u16>,
@@ -95,14 +95,11 @@ pub fn read_row(conn: &Connection) -> Result<Option<PortsRow>> {
 /// Partial writes are supported: pass `None` on any field to leave the
 /// persisted value alone. Pass `Some(_)` to overwrite.
 pub fn write_row(conn: &Connection, local_host: &str, ports: PortsRow) -> Result<()> {
-    let merged = match read_row(conn)? {
-        Some(existing) => PortsRow {
-            http: ports.http.or(existing.http),
-            https: ports.https.or(existing.https),
-            mesh: ports.mesh.or(existing.mesh),
-        },
-        None => ports,
-    };
+    let merged = read_row(conn)?.map_or(ports, |existing| PortsRow {
+        http: ports.http.or(existing.http),
+        https: ports.https.or(existing.https),
+        mesh: ports.mesh.or(existing.mesh),
+    });
     let payload = serde_json::to_string(&merged).context("serialize PortsRow")?;
     crate::config_store::set(
         conn,

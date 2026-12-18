@@ -455,7 +455,7 @@ async fn lmstudio_cancellation_returns_partial_response() {
 
     // Cancel after 200ms — should get a partial response, not an error.
     tokio::spawn(async move {
-        tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         cancel_clone.cancel();
     });
 

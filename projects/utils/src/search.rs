@@ -121,7 +121,7 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
-    fn write(dir: &std::path::Path, name: &str, content: &str) -> std::path::PathBuf {
+    fn write(dir: &Path, name: &str, content: &str) -> std::path::PathBuf {
         let p = dir.join(name);
         fs::write(&p, content).unwrap();
         p

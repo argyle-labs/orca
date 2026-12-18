@@ -12,7 +12,7 @@ use tracing::Instrument;
 
 pub const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct CorrelationId(pub String);
 
 /// Paths where we skip body logging — response is too large to be useful in logs.
@@ -229,7 +229,7 @@ impl std::fmt::Debug for AuthKind {
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct CspAdditions(pub Vec<(&'static str, String)>);
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct CspPolicies {
     pub default: std::sync::Arc<str>,
     pub docs: std::sync::Arc<str>,
@@ -260,20 +260,19 @@ pub async fn security_headers(
         None if is_docs => csp.docs.to_string(),
         None => csp.default.to_string(),
     };
-    let value = axum::http::HeaderValue::from_str(&policy).unwrap_or_else(|e| {
+    let value = HeaderValue::from_str(&policy).unwrap_or_else(|e| {
         tracing::warn!("csp: composed policy is not a valid header ({e}); using strict policy");
-        axum::http::HeaderValue::from_str(&system::csp::strict())
-            .expect("strict policy is a valid header")
+        HeaderValue::from_str(&system::csp::strict()).expect("strict policy is a valid header")
     });
     let h = resp.headers_mut();
     h.insert(axum::http::header::CONTENT_SECURITY_POLICY, value);
     h.insert(
         axum::http::header::X_CONTENT_TYPE_OPTIONS,
-        axum::http::HeaderValue::from_static("nosniff"),
+        HeaderValue::from_static("nosniff"),
     );
     h.insert(
         axum::http::header::REFERRER_POLICY,
-        axum::http::HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("no-referrer"),
     );
     resp
 }
@@ -1446,7 +1445,7 @@ mod tests {
         let mut r = Request::builder().uri("/x").body(Body::empty()).unwrap();
         r.headers_mut().insert(
             axum::http::header::COOKIE,
-            axum::http::HeaderValue::from_bytes(&[0xFF, 0xFE]).unwrap(),
+            HeaderValue::from_bytes(&[0xFF, 0xFE]).unwrap(),
         );
         assert_eq!(extract_cookie(&r, SESSION_COOKIE), None);
     }
@@ -1853,26 +1852,22 @@ mod tests {
         axum::Router::new()
             .route(
                 "/api/echo",
-                axum::routing::post(|body: axum::body::Bytes| async move {
-                    (axum::http::StatusCode::OK, body)
-                }),
+                axum::routing::post(|body: Bytes| async move { (StatusCode::OK, body) }),
             )
             .route(
                 "/docs.json",
-                axum::routing::get(|| async {
-                    (axum::http::StatusCode::OK, "{\"openapi\":\"3.1.0\"}")
-                }),
+                axum::routing::get(|| async { (StatusCode::OK, "{\"openapi\":\"3.1.0\"}") }),
             )
             .route(
                 "/api/health",
-                axum::routing::get(|| async { (axum::http::StatusCode::OK, "ok") }),
+                axum::routing::get(|| async { (StatusCode::OK, "ok") }),
             )
             .layer(axum::middleware::from_fn(log_requests))
     }
 
-    async fn tool_role_response(tool: &str, body: Vec<u8>) -> (axum::http::StatusCode, String) {
+    async fn tool_role_response(tool: &str, body: Vec<u8>) -> (StatusCode, String) {
         let router = axum::Router::new()
-            .fallback(|| async { axum::http::StatusCode::OK })
+            .fallback(|| async { StatusCode::OK })
             .layer(axum::middleware::from_fn(require_tool_role))
             .layer(axum::middleware::from_fn(
                 |mut req: Request, next: Next| async move {
@@ -1914,7 +1909,7 @@ mod tests {
             tool_role_response("nope_not_a_tool.x", vec![b' '; TOOL_BODY_LIMIT + 1])
                 .await
                 .0,
-            axum::http::StatusCode::PAYLOAD_TOO_LARGE
+            StatusCode::PAYLOAD_TOO_LARGE
         );
     }
 
@@ -1929,7 +1924,7 @@ mod tests {
             .body(Body::from(r#"{"x":1}"#))
             .unwrap();
         let resp = log_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
         // Correlation-Id header roundtrips even on the INFO branch.
         assert!(resp.headers().get(CORRELATION_ID_HEADER).is_some());
     }
@@ -1958,7 +1953,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = log_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1985,7 +1980,7 @@ mod tests {
             .body(Body::from(r#"{"key":"value"}"#))
             .unwrap();
         let resp = log_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
             .unwrap();
@@ -2008,7 +2003,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = log_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -2025,9 +2020,7 @@ mod tests {
         let router = axum::Router::new()
             .route(
                 "/api/specs/x",
-                axum::routing::post(|body: axum::body::Bytes| async move {
-                    (axum::http::StatusCode::OK, body)
-                }),
+                axum::routing::post(|body: Bytes| async move { (StatusCode::OK, body) }),
             )
             .layer(axum::middleware::from_fn(log_requests));
         let req = AxumReq::builder()
@@ -2036,7 +2029,7 @@ mod tests {
             .body(Body::from(r#"{"x":1}"#))
             .unwrap();
         let resp = router.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     // ── require_auth (end-to-end via Router) ──────────────────────────────────
@@ -2045,15 +2038,15 @@ mod tests {
         axum::Router::new()
             .route(
                 "/api/health",
-                axum::routing::get(|| async { (axum::http::StatusCode::OK, "ok") }),
+                axum::routing::get(|| async { (StatusCode::OK, "ok") }),
             )
             .route(
                 "/api/agents",
-                axum::routing::get(|| async { (axum::http::StatusCode::OK, "auth_ok") }),
+                axum::routing::get(|| async { (StatusCode::OK, "auth_ok") }),
             )
             .route(
                 "/docs",
-                axum::routing::get(|| async { (axum::http::StatusCode::OK, "docs") }),
+                axum::routing::get(|| async { (StatusCode::OK, "docs") }),
             )
             .layer(axum::middleware::from_fn(require_auth))
     }
@@ -2062,7 +2055,7 @@ mod tests {
     async fn require_auth_passes_non_api_paths() {
         let req = AxumReq::builder().uri("/docs").body(Body::empty()).unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -2072,7 +2065,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -2085,7 +2078,7 @@ mod tests {
         req.extensions_mut()
             .insert(ConnectInfo::<SocketAddr>("10.0.0.1:12345".parse().unwrap()));
         let resp = auth_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
     /// RAII guard that clears the thread-local DB-path override on drop —
@@ -2112,7 +2105,7 @@ mod tests {
         let path = dir.path().join("orca.db");
         // Materialize the schema by opening once before we install the override
         // — the override path is the same file open_default() will reach.
-        let _ = db::open_unencrypted(&path).unwrap();
+        drop(db::open_unencrypted(&path).unwrap());
         db::set_thread_db_path(Some(path.to_str().unwrap()));
         DbPathGuard(path)
     }
@@ -2134,7 +2127,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -2149,7 +2142,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -2167,7 +2160,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -2196,7 +2189,7 @@ mod tests {
             req.extensions_mut()
                 .insert(ConnectInfo::<SocketAddr>("10.0.0.1:12345".parse().unwrap()));
             let resp = auth_router().oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
     }
 
@@ -2210,10 +2203,7 @@ mod tests {
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
         let gated = format!("/api/v1/{}", dispatch::diagnostics_surface::REPAIR_TOOL);
         let router = axum::Router::new()
-            .route(
-                &gated,
-                axum::routing::post(|| async { axum::http::StatusCode::OK }),
-            )
+            .route(&gated, axum::routing::post(|| async { StatusCode::OK }))
             .layer(axum::middleware::from_fn(require_tool_role))
             .layer(axum::middleware::from_fn(require_auth));
         let call = || {
@@ -2227,14 +2217,11 @@ mod tests {
                 .insert(ConnectInfo::<SocketAddr>("10.0.0.1:12345".parse().unwrap()));
             router.clone().oneshot(req)
         };
-        assert_eq!(call().await.unwrap().status(), axum::http::StatusCode::OK);
+        assert_eq!(call().await.unwrap().status(), StatusCode::OK);
 
         identities::users::set_role(&conn, &uid, "read-only", &utils::time::now_rfc3339()).unwrap();
         assert!(token_ident(&conn, token, utils::time::now()).is_none());
-        assert_eq!(
-            call().await.unwrap().status(),
-            axum::http::StatusCode::UNAUTHORIZED
-        );
+        assert_eq!(call().await.unwrap().status(), StatusCode::UNAUTHORIZED);
 
         // An admin row that outlives the demotion is still capped per request.
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
@@ -2246,10 +2233,7 @@ mod tests {
                 .role,
             "read-only"
         );
-        assert_eq!(
-            call().await.unwrap().status(),
-            axum::http::StatusCode::FORBIDDEN
-        );
+        assert_eq!(call().await.unwrap().status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -2280,7 +2264,7 @@ mod tests {
             req.extensions_mut()
                 .insert(ConnectInfo::<SocketAddr>("10.0.0.1:12345".parse().unwrap()));
             let resp = auth_router().oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
     }
 
@@ -2293,7 +2277,7 @@ mod tests {
         let router = axum::Router::new()
             .route(
                 "/api/v1/auth.token.create",
-                axum::routing::post(|| async { (axum::http::StatusCode::OK, "ok") }),
+                axum::routing::post(|| async { (StatusCode::OK, "ok") }),
             )
             .layer(axum::middleware::from_fn(require_auth));
         let mut req = AxumReq::builder()
@@ -2304,7 +2288,7 @@ mod tests {
         req.extensions_mut()
             .insert(ConnectInfo::<SocketAddr>("127.0.0.1:1234".parse().unwrap()));
         let resp = router.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -2322,7 +2306,7 @@ mod tests {
         // get 401. In that case the fast-path branch is still exercised; we
         // just can't assert success.
         if auth::loopback_token::get() == Some("x-lb-fixture") {
-            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+            assert_eq!(resp.status(), StatusCode::OK);
         }
     }
 

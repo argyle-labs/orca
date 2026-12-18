@@ -708,7 +708,7 @@ mod tests {
     async fn with_engine<F, Fut>(fake: Arc<FakeTransport>, body: F)
     where
         F: FnOnce(Arc<FakeTransport>) -> Fut,
-        Fut: std::future::Future<Output = ()>,
+        Fut: Future<Output = ()>,
     {
         let _guard = engine_test_lock().lock().await;
         install_shim_once();
@@ -981,7 +981,7 @@ mod tests {
             );
             // The recorded failure armed Backoff, so within its window the gate
             // now suppresses the peer — proving push_now called record_probe.
-            let later = Instant::now() + std::time::Duration::from_secs(1);
+            let later = Instant::now() + Duration::from_secs(1);
             assert!(
                 !utils::reachability::should_dial("edge", later),
                 "push_now must record the failure so the reachability gate fires"
