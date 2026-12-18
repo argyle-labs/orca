@@ -175,7 +175,7 @@ mdns-sd = "0.19"
 # inactive (near-zero cost) unless activated by MALLOC_CONF, so shipping it by
 # default lets any fleet host be leak-profiled without a bespoke debug build.
 # Symbolizing the dumps still needs debug symbols — see `strip` in profile.release.
-tikv-jemallocator = { version = "0.6", features = ["background_threads", "profiling"] }
+tikv-jemallocator = { version = "0.6", features = ["background_threads", "profiling", "stats"] }
 # Read jemalloc's own stats (allocated/active/resident/retained/mapped) via
 # mallctl — the runtime substrate the plugin auto-diagnostics provider reports.
 # Pairs with `tikv-jemallocator` as the global allocator.
