@@ -16819,7 +16819,7 @@
         "projects/graphql/src/lib.rs#9dead4e8dce2aee4": 1
       },
       "clippy::disallowed_methods": {
-        "projects/graphql/src/shopify_proxy.rs#09e6997cd41bdc92": 3
+        "projects/graphql/src/shopify_proxy.rs#09e6997cd41bdc92": 1
       },
       "clippy::indexing_slicing": {
         "projects/graphql/src/lib.rs#200191b3df8d87bf": 1,
@@ -24772,7 +24772,7 @@
         "projects/utils/src/atomic.rs#ec55633db85a8ee2": 1,
         "projects/utils/src/command.rs#ec55633db85a8ee2": 1,
         "projects/utils/src/env_flag.rs#6a488d6cc451b7a1": 1,
-        "projects/utils/src/home.rs#6a488d6cc451b7a1": 4,
+        "projects/utils/src/home.rs#6a488d6cc451b7a1": 1,
         "projects/utils/src/http/mod.rs#5c4da46b266d0c06": 1,
         "projects/utils/src/path.rs#09e6997cd41bdc92": 3,
         "projects/utils/src/path.rs#6a488d6cc451b7a1": 3,

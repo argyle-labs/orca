@@ -13,7 +13,7 @@ struct Fields {
     dow: usize,
 }
 
-fn field_positions(fields: &[&str]) -> Option<Fields> {
+const fn field_positions(fields: &[&str]) -> Option<Fields> {
     match fields.len() {
         5 => Some(Fields { dom: 2, dow: 4 }),
         6 | 7 => Some(Fields { dom: 3, dow: 5 }),
@@ -27,8 +27,10 @@ fn is_unrestricted(field: &str) -> bool {
 
 pub(crate) fn restricts_dom_and_dow(expr: &str) -> bool {
     let fields: Vec<&str> = expr.split_whitespace().collect();
-    field_positions(&fields)
-        .is_some_and(|p| !is_unrestricted(fields[p.dom]) && !is_unrestricted(fields[p.dow]))
+    field_positions(&fields).is_some_and(|p| {
+        let restricted = |i: usize| fields.get(i).is_some_and(|f| !is_unrestricted(f));
+        restricted(p.dom) && restricted(p.dow)
+    })
 }
 
 fn has_numeric_day(field: &str, day: u8) -> bool {
@@ -158,7 +160,13 @@ mod tests {
         assert!(!restricts_dom_and_dow("@daily"));
     }
 
-    fn schedule_json(conn: &Connection, name: &str) -> serde_json::Value {
+    #[derive(Debug, serde::Deserialize)]
+    struct StoredSchedule {
+        cron: String,
+        review: Option<String>,
+    }
+
+    fn stored(conn: &Connection, name: &str) -> StoredSchedule {
         let raw: String = conn
             .query_row(
                 "SELECT json FROM config_rows WHERE noun = 'schedule' AND name = ?1",
@@ -183,7 +191,7 @@ mod tests {
                 rusqlite::params![
                     utils::id::new(),
                     name,
-                    serde_json::json!({ "job": "host.backup.run", "cron": cron }).to_string()
+                    format!(r#"{{"job":"host.backup.run","cron":"{cron}"}}"#)
                 ],
             )
             .unwrap();
@@ -193,17 +201,17 @@ mod tests {
         ))
         .unwrap();
 
-        assert_eq!(schedule_json(&conn, "weekly")["cron"], "0 4 * * 0");
-        assert!(schedule_json(&conn, "weekly").get("review").is_none());
-        assert_eq!(schedule_json(&conn, "both")["cron"], "0 4 13 * 5");
-        assert!(schedule_json(&conn, "both")["review"].is_string());
-        assert_eq!(schedule_json(&conn, "daily")["cron"], "0 3 * * *");
+        assert_eq!(stored(&conn, "weekly").cron, "0 4 * * 0");
+        assert!(stored(&conn, "weekly").review.is_none());
+        assert_eq!(stored(&conn, "both").cron, "0 4 13 * 5");
+        assert!(stored(&conn, "both").review.is_some());
+        assert_eq!(stored(&conn, "daily").cron, "0 3 * * *");
 
         conn.execute_batch(include_str!(
             "../migrations/20261218000000__schedule_cron_unix_dow.down.sql"
         ))
         .unwrap();
-        assert_eq!(schedule_json(&conn, "weekly")["cron"], "0 4 * * 1");
-        assert!(schedule_json(&conn, "both").get("review").is_none());
+        assert_eq!(stored(&conn, "weekly").cron, "0 4 * * 1");
+        assert!(stored(&conn, "both").review.is_none());
     }
 }
