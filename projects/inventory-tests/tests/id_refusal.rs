@@ -33,6 +33,7 @@ use system as _;
 use system_lifecycle as _;
 use system_ops as _;
 use system_services as _;
+use system_storage as _;
 
 /// Top-level UUID-typed id properties of every registered tool.
 fn uuid_id_props() -> Vec<(String, String)> {

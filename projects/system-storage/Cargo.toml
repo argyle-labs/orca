@@ -1,0 +1,56 @@
+[package]
+name = "orca-system-storage"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "system_storage"
+path = "src/lib.rs"
+
+[dependencies]
+system = { workspace = true }
+plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
+dispatch = { workspace = true, default-features = true, features = ["core"] }
+contract = { workspace = true }
+derive = { workspace = true }
+derive-tool = { workspace = true }
+inventory = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+utils = { workspace = true, default-features = true }
+files = { workspace = true }
+db = { workspace = true, default-features = true }
+identities = { workspace = true }
+secrets = { workspace = true }
+notifications = { workspace = true, default-features = true }
+containers = { workspace = true }
+container-runtime = { workspace = true }
+uuid = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+clap = { workspace = true }
+sysinfo = { workspace = true }
+glob = { workspace = true }
+orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+rustix = { workspace = true }
+
+[dev-dependencies]
+system = { workspace = true, features = ["test-util"] }
+utils = { workspace = true, features = ["test-scope"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+serial_test = { workspace = true }
+db = { workspace = true, default-features = true, features = ["test-util"] }
+libc = { workspace = true }
+
+[lints]
+workspace = true

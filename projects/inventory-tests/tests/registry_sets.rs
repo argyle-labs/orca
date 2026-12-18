@@ -12,6 +12,7 @@ use system as _;
 use system_lifecycle as _;
 use system_ops as _;
 use system_services as _;
+use system_storage as _;
 
 fn all_names() -> HashSet<&'static str> {
     let names: HashSet<&'static str> = dispatch::names().into_iter().collect();

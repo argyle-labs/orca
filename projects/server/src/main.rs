@@ -1141,9 +1141,9 @@ async fn cmd_admin_storage_apply() -> Result<()> {
     std::io::stdin()
         .read_to_string(&mut buf)
         .context("read PrivilegedOp from stdin")?;
-    let op: system::autofs::PrivilegedOp =
+    let op: system_storage::autofs::PrivilegedOp =
         serde_json::from_str(&buf).context("parse PrivilegedOp JSON")?;
-    let result = system::autofs::execute_privileged(op).await;
+    let result = system_storage::autofs::execute_privileged(op).await;
     println!(
         "{}",
         serde_json::to_string(&result).context("serialize PrivilegedResult")?

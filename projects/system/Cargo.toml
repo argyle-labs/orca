@@ -35,12 +35,6 @@ hosts = { workspace = true }
 identities = { workspace = true }
 secrets = { workspace = true }
 notifications = { workspace = true, default-features = true }
-# Core container reconciler (auto-start + crashloop breaker + wedge recovery).
-# The `container_reconcile` driver schedules its `reconcile()` and gates the
-# state-changing actions on the host remediation policy. No cycle: `containers`
-# depends on none of the higher-level crates.
-containers = { workspace = true }
-container-runtime = { workspace = true }
 auth = { workspace = true }
 dev = { workspace = true }
 # Mesh transport (folded in from the former mesh crate): mTLS over
@@ -64,7 +58,6 @@ sysinfo = { workspace = true }
 if-addrs = { workspace = true }
 sha2 = { workspace = true }
 minisign-verify = { workspace = true }
-glob = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 # macOS self-restart detaches the launchctl-kickstart helper into its own
@@ -75,7 +68,6 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 # is already present transitively; declared direct for every unix target.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-rustix = { workspace = true }
 
 # logind (inhibitors, idle state and config) over the system bus.
 [target.'cfg(target_os = "linux")'.dependencies]

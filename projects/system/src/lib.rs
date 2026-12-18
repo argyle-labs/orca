@@ -12,36 +12,20 @@
 //!
 //! Modules will be filled in by subsequent slices.
 
-pub mod autofs;
 pub mod capability;
 pub mod capability_tools;
-pub mod ci_runner;
 pub mod fleet;
 pub mod host;
 pub mod host_identity;
-pub mod managed_mounts;
 /// The MESH: other systems, reached over mTLS — discovery, pairing, trust,
 /// cert rotation, exec, roster/status replication, and the fleet fan-out.
 /// Folded in from the former `mesh` crate: a peer is not a different kind of
 /// thing from a system, and a second name for it was a second mental model.
 pub mod mesh;
-pub mod mount_converge;
-pub mod mount_exec;
-pub mod mounts;
 pub mod owner;
 pub mod power;
 pub mod remediation;
-pub mod replication;
 pub mod root_owned;
-pub mod share_permissions;
-#[cfg(test)]
-mod shared_endpoint_tests;
-pub mod shares;
-pub mod source_election;
-pub mod storage_lease;
-pub mod storage_permissions;
-pub mod storage_quota;
-pub mod storage_tools;
 pub mod supervisor;
 pub mod system_id;
 pub mod system_info_types;
@@ -49,12 +33,9 @@ pub mod system_info_types;
 pub mod test_caller;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_env;
-#[cfg(test)]
-pub(crate) mod test_storage;
 pub mod topology;
 pub mod unit_identity;
 pub mod update_state;
-pub mod userspace_mounts;
 
 pub mod update;
 
@@ -75,7 +56,6 @@ pub use periodic::init;
 
 /// Core diagnostics provider reporting filesystems trending toward full, judged
 /// by growth rate over the history ring rather than a current-level threshold.
-pub mod mount_diagnostics;
 
 /// Core diagnostics provider reporting hosts whose `/etc/resolv.conf` has
 /// drifted from the internal nameserver/search-domain convention.

@@ -10,11 +10,11 @@ use notifications::{Event, EventClass, Severity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::periodic::{self, PeriodicSpec};
-use crate::policy_scope::{
+use crate::storage_lease::LeaseStore;
+use system::periodic::{self, PeriodicSpec};
+use system::policy_scope::{
     LOCAL_WRITER, Scope, member_classes, scope_write_check, trusted_by_name, writer_is_admin,
 };
-use crate::storage_lease::LeaseStore;
 
 pub const CONFIG_KEY: &str = "storage.quota.config";
 pub const CONFIG_NOUN: &str = "storage.quota";
@@ -1772,7 +1772,7 @@ struct Loaded {
 }
 
 fn load_config() -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
-    let local = crate::host_identity::machine_id().to_owned();
+    let local = system::host_identity::machine_id().to_owned();
     let classes = member_classes(files::ops::orca_home().as_deref());
     let (stored, ignored, legacy, runner_dir, runner_cap) =
         db::pool::with_pooled_or_open(|conn| {
@@ -2485,7 +2485,7 @@ async fn storage_quota_enforce(
 
 /// Production refusals name no path or rule so they never reveal what is allowed.
 fn base_refused(path: &str, reason: &str) -> anyhow::Error {
-    if crate::update::is_dev() {
+    if system::update::is_dev() {
         anyhow::anyhow!("base `{path}` refused: {reason}")
     } else {
         anyhow::anyhow!("a base was refused")
@@ -2591,7 +2591,7 @@ async fn storage_quota_config_upsert(
     args: StorageQuotaConfigUpsertArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaConfigUpsertOutput> {
-    let local = crate::host_identity::machine_id().to_owned();
+    let local = system::host_identity::machine_id().to_owned();
     let scope = match args.scope.as_deref() {
         Some(s) => Scope::parse(s)?,
         None => Scope::Member(local.clone()),
@@ -5047,12 +5047,12 @@ mod tests {
     fn admin_upsert_is_loaded_and_a_planted_fleet_row_is_ignored() {
         use contract::config::{Config, Model};
         let dir = tempfile::tempdir().unwrap();
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         db::with_thread_db_path(&dir.path().join("quota.db"), || {
             let conn = db::open_default().unwrap();
             identities::users::insert(&conn, "u-ann", "ann", "x", "admin", "2026-01-01T00:00:00Z")
                 .unwrap();
-            let local = crate::host_identity::machine_id().to_owned();
+            let local = system::host_identity::machine_id().to_owned();
             db::config_store::set(&conn, &local, &local, CONFIG_NOUN, "class:x", "{}", "u-bob")
                 .unwrap();
             let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(Config {
@@ -5194,5 +5194,55 @@ mod tests {
         store_list(fresh, key.clone(), &out);
         assert!(cached_list(&key).is_some());
         invalidate_list_cache();
+    }
+}
+
+#[cfg(test)]
+mod mesh_relay_tests {
+    use std::sync::Arc;
+
+    fn viewer() -> contract::CallerIdentity {
+        contract::CallerIdentity {
+            user_id: "u_vic".into(),
+            username: "vic".into(),
+            role: "viewer".into(),
+            can_mutate: true,
+        }
+    }
+
+    #[serial_test::serial(env)]
+    #[tokio::test]
+    async fn a_relayed_viewer_gets_no_quota_policy() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = system::test_env::pin_home(home.path());
+        system::host_identity::init(home.path()).ok();
+        dispatch::init().expect("core-verb key claimable in this test process");
+        system::mesh::dispatcher::install(Arc::new(system::test_caller::ctx_as(
+            home.path(),
+            "admin",
+        )));
+        let out = system::mesh::dispatcher::dispatch(
+            "storage.quota.list",
+            serde_json::json!({}),
+            None,
+            Some(viewer()),
+            "peer",
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["floorPct"], serde_json::json!(0), "{out}");
+    }
+
+    #[serial_test::serial(env)]
+    #[tokio::test]
+    async fn the_host_operator_keeps_quota_policy_off_the_mesh() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = system::test_env::pin_home(home.path());
+        system::host_identity::init(home.path()).ok();
+        let host = system::test_caller::ctx_as(home.path(), "admin");
+        let out = dispatch::dispatch("storage.quota.list", serde_json::json!({}), &host)
+            .await
+            .unwrap();
+        assert_ne!(out["floorPct"], serde_json::json!(0), "{out}");
     }
 }

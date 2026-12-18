@@ -36,6 +36,7 @@ use system as _;
 use system_lifecycle as _;
 use system_ops as _;
 use system_services as _;
+use system_storage as _;
 
 pub mod daemon_client;
 pub mod mcp;

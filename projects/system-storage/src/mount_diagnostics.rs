@@ -298,7 +298,7 @@ impl DiagnosticsProvider for MountDiagnostics {
 /// A host with no proxmox would otherwise report an empty audit, which reads as
 /// "no risky mounts here" when the truth is "nothing was examined".
 pub fn register() {
-    if !crate::capability::is_available("proxmox") {
+    if !system::capability::is_available("proxmox") {
         return;
     }
     contract::diagnostics::register_provider(Arc::new(MountDiagnostics));

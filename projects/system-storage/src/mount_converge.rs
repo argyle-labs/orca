@@ -18,9 +18,8 @@
 
 use crate::autofs::{self, PrivilegedOp, run_privileged};
 use crate::mount_exec::MountReq;
-use crate::remediation::{self, RemediationPolicy};
 use crate::source_election::{self, Election};
-use crate::{host_identity, mounts, periodic, replication, shares};
+use crate::{mounts, replication, shares};
 use notifications::dismissable::{Fix, RaiseInput, Severity, State};
 use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::{
@@ -31,6 +30,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use system::remediation::{self, RemediationPolicy};
+use system::{host_identity, periodic};
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
@@ -4180,7 +4181,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn corrupt_guest_ledger_is_moved_aside() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("managed_guest_mounts.json");
         std::fs::write(&path, b"{not json").unwrap();
@@ -4619,7 +4620,7 @@ mod tests {
     fn remediation_policy_reads_stored_auto_fix_value() {
         with_db("remediation_stored.db", || {
             let conn = db::open_default().unwrap();
-            db::settings::set(&conn, crate::remediation::POLICY_KEY, "auto_fix").unwrap();
+            db::settings::set(&conn, system::remediation::POLICY_KEY, "auto_fix").unwrap();
             drop(conn);
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
         });
@@ -4754,7 +4755,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn ledger_file_resolves_managed_mounts_under_orca_home() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
         unsafe { std::env::set_var("ORCA_HOME", dir.path()) };
         let path = ledger_file().expect("ledger path resolves from $ORCA_HOME");
@@ -4764,7 +4765,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn save_ledger_then_load_ledger_round_trips_via_orca_home() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
         unsafe { std::env::set_var("ORCA_HOME", dir.path()) };
         // A fresh state dir with no ledger file yet loads as empty.
@@ -4826,10 +4827,10 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_no_desired_placements_is_ok_noop_and_persists_empty_ledger() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
         unsafe { std::env::set_var("ORCA_HOME", dir.path()) };
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         with_db("tick_noop.db", || {
             // A placement for a DIFFERENT host: desired_for_host(this_host) filters
             // it out, so the tick has nothing to converge and persist skips its row.
@@ -4853,16 +4854,16 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn tick_under_acting_policy_runs_backend_sweep_still_noop() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let dir = tempfile::tempdir().expect("tempdir");
         unsafe { std::env::set_var("ORCA_HOME", dir.path()) };
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         with_db("tick_autofix.db", || {
             // Store an acting policy so `policy.acts()` is true and the backend
             // consumer-stale recovery sweep runs (over an empty desired set — no
             // backend is registered in this bare process, so it merges to nothing).
             let conn = db::open_default().unwrap();
-            db::settings::set(&conn, crate::remediation::POLICY_KEY, "auto_fix").unwrap();
+            db::settings::set(&conn, system::remediation::POLICY_KEY, "auto_fix").unwrap();
             drop(conn);
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
 

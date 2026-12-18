@@ -7,9 +7,9 @@ safety floor + failover). This doc is retained as the design record; core carrie
 zero NFS-specific option code.
 
 > Caveat (code wins): the **autofs render path still exists in the tree** —
-> `projects/system/src/autofs.rs` plus the
+> `projects/system-storage/src/autofs.rs` plus the
 > `storage.mount.update{action=apply|recover}` tool in
-> `projects/system/src/storage_tools.rs` still renders the
+> `projects/system-storage/src/storage_tools.rs` still renders the
 > `managed_mounts` store into an autofs direct map. The native-mount convergence
 > path (`mount_converge.rs` / `mount_exec.rs`) landed alongside it; the autofs
 > renderer has not yet been deleted. Read "Replace autofs entirely" below as the

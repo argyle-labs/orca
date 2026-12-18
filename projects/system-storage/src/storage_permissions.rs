@@ -28,7 +28,8 @@ use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::MountHealth;
 
 use crate::mount_converge::source_of_route;
-use crate::{host_identity, mounts, shares};
+use crate::{mounts, shares};
+use system::host_identity;
 
 /// Registry name for this provider (the `diagnostics.diagnose` `provider` field).
 const PROVIDER: &str = "storage-permissions";

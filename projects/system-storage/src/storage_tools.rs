@@ -29,7 +29,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
-use crate::system_id::SystemId;
+use system::system_id::SystemId;
 
 // ── mount placement views (reference-object pattern) ─────────────────────────
 
@@ -799,7 +799,7 @@ async fn share_coord(
         .ok_or_else(|| anyhow::anyhow!("`route` is required for a coordinated share action"))?;
     let mut row = crate::shares::endpoint_db::get(&args.name)?
         .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.share", &args.name))?;
-    let this_host = crate::host_identity::machine_id();
+    let this_host = system::host_identity::machine_id();
     let mut steps: Vec<String> = Vec::new();
 
     // Drain policy from the placements referencing this share on this host (the
@@ -1487,7 +1487,7 @@ async fn mount_apply(trigger: Option<bool>) -> anyhow::Result<StorageMountOutput
     // authored, so reading it rendered a header-only (0-line) map that wiped
     // `/etc/auto.orca`; resolving from `mounts`⋈`shares`⋈`routes` is what lets
     // `apply` emit the declared primary/failover map orca actually owns.
-    let host = crate::host_identity::machine_id();
+    let host = system::host_identity::machine_id();
     let desired = crate::mount_converge::desired_for_host(host)?;
     let mounts: Vec<crate::managed_mounts::ManagedMount> =
         desired.iter().map(desired_to_render_mount).collect();
@@ -1939,7 +1939,7 @@ fn mount_row_edit(args: &StorageMountUpdateArgs) -> anyhow::Result<StorageMountE
         .unwrap_or_default()
         .into_iter()
         .find(|s| s.id == row.share_id);
-    let local = row.host == crate::host_identity::machine_id();
+    let local = row.host == system::host_identity::machine_id();
     Ok(StorageMountEditOutput {
         mount: mount_view(&row, share.as_ref(), local),
         applied,
@@ -1967,17 +1967,17 @@ async fn mount_apply_addressed(
     };
     let row = crate::mounts::endpoint_db::get_by_id(id)?
         .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.mount", id))?;
-    match crate::owner::answers_for(&row.host, crate::host_identity::machine_id()) {
-        crate::owner::Answers::Locally => Ok(StorageMountUpdateOutput::Apply(
+    match system::owner::answers_for(&row.host, system::host_identity::machine_id()) {
+        system::owner::Answers::Locally => Ok(StorageMountUpdateOutput::Apply(
             mount_apply(args.trigger).await?,
         )),
-        crate::owner::Answers::Owner(owner) => {
+        system::owner::Answers::Owner(owner) => {
             // Forward the call as-is. At the owner `answers_for` sees itself,
             // so this terminates in exactly one hop. An owner we cannot reach
             // is an error, never a fallback to applying here — applying here
             // is the bug.
             let forwarded = args.clone();
-            crate::owner::tell_owner::<StorageMountUpdate>(&owner, forwarded, ctx)
+            system::owner::tell_owner::<StorageMountUpdate>(&owner, forwarded, ctx)
                 .await
                 .map_err(|e| {
                     anyhow::anyhow!("mount placement `{id}` is owned by `{owner}`; apply {e}")
@@ -2016,13 +2016,13 @@ async fn mount_unmount_addressed(
     };
     let row = crate::mounts::endpoint_db::get_by_id(id)?
         .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.mount", id))?;
-    if let crate::owner::Answers::Owner(owner) =
-        crate::owner::answers_for(&row.host, crate::host_identity::machine_id())
+    if let system::owner::Answers::Owner(owner) =
+        system::owner::answers_for(&row.host, system::host_identity::machine_id())
     {
         // Forward as-is; the owner sees itself and unmounts, so this terminates
         // in one hop. An owner we cannot reach is an error, never a fallback to
         // releasing something here.
-        return crate::owner::tell_owner::<StorageMountUpdate>(&owner, args.clone(), ctx)
+        return system::owner::tell_owner::<StorageMountUpdate>(&owner, args.clone(), ctx)
             .await
             .map_err(|e| {
                 anyhow::anyhow!("mount placement `{id}` is owned by `{owner}`; unmount {e}")
@@ -2161,7 +2161,7 @@ async fn storage_mount_list(
     args: StorageMountListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Vec<MountView>> {
-    let this_host = crate::host_identity::machine_id();
+    let this_host = system::host_identity::machine_id();
     let mut rows = crate::mounts::endpoint_db::list()?;
     rows.sort_by(|a, b| (&a.host, &a.name).cmp(&(&b.host, &b.name)));
     let rows: Vec<_> = rows
@@ -2230,8 +2230,8 @@ async fn storage_mount_detail(
     // does (#647). An owner that cannot be reached falls through to the local
     // projection below, which reports foreign liveness as `Unknown` rather than
     // as this host's stale copy.
-    if let crate::owner::Answers::Owner(owner) =
-        crate::owner::answers_for(&row.host, crate::host_identity::machine_id())
+    if let system::owner::Answers::Owner(owner) =
+        system::owner::answers_for(&row.host, system::host_identity::machine_id())
     {
         let mut got = authoritative_foreign_views(std::iter::once(owner).collect(), ctx).await;
         if let Some(v) = got.remove(&row.id) {
@@ -2243,8 +2243,8 @@ async fn storage_mount_detail(
         .into_iter()
         .find(|s| s.id == row.share_id);
     let is_local = matches!(
-        crate::owner::answers_for(&row.host, crate::host_identity::machine_id()),
-        crate::owner::Answers::Locally
+        system::owner::answers_for(&row.host, system::host_identity::machine_id()),
+        system::owner::Answers::Locally
     );
     Ok(mount_view(&row, share.as_ref(), is_local))
 }
@@ -2376,7 +2376,7 @@ async fn storage_mount_create(
         .unwrap_or_default()
         .into_iter()
         .find(|s| s.id == row.share_id);
-    let local = row.host == crate::host_identity::machine_id();
+    let local = row.host == system::host_identity::machine_id();
     Ok(mount_view(&row, share.as_ref(), local))
 }
 
@@ -3854,7 +3854,7 @@ mod tests {
         // generated id won't match the seeded `h1`/`h2` hosts, so those rows read
         // as foreign — with no mesh transport on the test ctx they degrade to the
         // Unknown projection, which these tests don't assert on.
-        crate::host_identity::init(dir.path()).ok();
+        system::host_identity::init(dir.path()).ok();
         let path = dir.path().join(name);
         db::with_thread_db_path(&path, || {
             let conn = db::open_default().expect("open temp db");
@@ -4166,7 +4166,7 @@ mod tests {
             id: id.into(),
             name: format!("m-{id}"),
             share_id: share_id.into(),
-            host: crate::host_identity::machine_id().to_owned(),
+            host: system::host_identity::machine_id().to_owned(),
             target: "/mnt/data".into(),
             remount_policy: None,
             health: plugin_toolkit::storage::MountHealth::Ok,
@@ -4736,7 +4736,7 @@ mod tests {
     fn ensure_host_identity() {
         let dir = std::env::temp_dir().join(format!("orca-hostid-{}", std::process::id()));
         std::fs::create_dir_all(&dir).ok();
-        crate::host_identity::init(&dir).ok();
+        system::host_identity::init(&dir).ok();
     }
 
     // ── storage_share_update tool body: Edit + coordinated Resume/Drain ────

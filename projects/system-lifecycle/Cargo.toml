@@ -10,6 +10,7 @@ name = "system_lifecycle"
 path = "src/lib.rs"
 
 [dependencies]
+system-storage = { workspace = true }
 backup = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }

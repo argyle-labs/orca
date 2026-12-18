@@ -221,7 +221,7 @@ async fn config_get(
 /// Nouns with a dedicated, role-gated write tool are not writable through `config.*`.
 fn ensure_generic_writable(noun: &str) -> anyhow::Result<()> {
     let writer = match noun {
-        system::storage_quota::CONFIG_NOUN => "storage.quota.config.upsert",
+        system_storage::storage_quota::CONFIG_NOUN => "storage.quota.config.upsert",
         system::power::policy::CONFIG_NOUN => "system.power.config.upsert",
         _ => return Ok(()),
     };
@@ -601,7 +601,7 @@ mod tests {
                 let ctx = test_ctx(dir.path()).with_auth(caller(role));
                 let set = run(config_set(
                     ConfigSetArgs {
-                        noun: system::storage_quota::CONFIG_NOUN.into(),
+                        noun: system_storage::storage_quota::CONFIG_NOUN.into(),
                         name: "fleet".into(),
                         json: "{}".into(),
                         host: None,
@@ -611,7 +611,7 @@ mod tests {
                 assert!(set.is_err(), "{role}");
                 let del = run(config_delete(
                     ConfigDeleteArgs {
-                        noun: system::storage_quota::CONFIG_NOUN.into(),
+                        noun: system_storage::storage_quota::CONFIG_NOUN.into(),
                         name: "fleet".into(),
                         host: None,
                     },
@@ -621,9 +621,13 @@ mod tests {
             }
             let conn = db::open_default().unwrap();
             assert!(
-                db::config_store::list(&conn, Some(system::storage_quota::CONFIG_NOUN), None)
-                    .unwrap()
-                    .is_empty()
+                db::config_store::list(
+                    &conn,
+                    Some(system_storage::storage_quota::CONFIG_NOUN),
+                    None
+                )
+                .unwrap()
+                .is_empty()
             );
         });
     }

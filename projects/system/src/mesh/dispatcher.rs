@@ -148,57 +148,6 @@ pub(crate) mod tests {
         assert!(err.to_string().contains("ghost.tool") || !err.to_string().is_empty());
     }
 
-    fn identity(name: &str, role: &str) -> contract::CallerIdentity {
-        contract::CallerIdentity {
-            user_id: format!("u_{name}"),
-            username: name.into(),
-            role: role.into(),
-            can_mutate: true,
-        }
-    }
-
-    fn install_host_operator() {
-        let mut host = (*make_ctx()).clone();
-        host.set_caller(Some(identity("host_admin", "admin")));
-        install(Arc::new(host));
-    }
-
-    #[tokio::test]
-    async fn a_relayed_viewer_gets_no_quota_policy() {
-        let _g = test_guard().await;
-        let home = tempfile::tempdir().unwrap();
-        let _home = crate::test_env::pin_home(home.path());
-        crate::host_identity::init(home.path()).ok();
-        dispatch::init().expect("core-verb key claimable in this test process");
-        reset_for_tests();
-        install_host_operator();
-        let out = dispatch(
-            "storage.quota.list",
-            serde_json::json!({}),
-            None,
-            Some(identity("vic", "viewer")),
-            "peer",
-        )
-        .await
-        .unwrap();
-        assert_eq!(out["floorPct"], serde_json::json!(0), "{out}");
-    }
-
-    #[tokio::test]
-    async fn the_host_operator_keeps_quota_policy_off_the_mesh() {
-        let _g = test_guard().await;
-        let home = tempfile::tempdir().unwrap();
-        let _home = crate::test_env::pin_home(home.path());
-        crate::host_identity::init(home.path()).ok();
-        reset_for_tests();
-        let mut host = (*make_ctx()).clone();
-        host.set_caller(Some(identity("host_admin", "admin")));
-        let out = dispatch::dispatch("storage.quota.list", serde_json::json!({}), &host)
-            .await
-            .unwrap();
-        assert_ne!(out["floorPct"], serde_json::json!(0), "{out}");
-    }
-
     #[tokio::test]
     async fn install_is_idempotent() {
         let _g = test_guard().await;

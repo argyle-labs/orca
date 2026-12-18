@@ -47,7 +47,7 @@ Grounded in the current architecture (`CRATE_RESPONSIBILITIES.md`):
 - Persistent state is a table in the `db` crate (`apply_schema()` in
   `projects/db/src/lib.rs`), accessed only through a `db::<table>::*` CRUD module.
 - Desired-state primitives add a **core reconcile loop**: pure `plan(desired ⋈
-  actual → actions)` + async tick, per `projects/system/src/mount_converge.rs`
+  actual → actions)` + async tick, per `projects/system-storage/src/mount_converge.rs`
   and `projects/containers/src/reconciler.rs`.
 - Plugins do **not** declare desired rows in `orca-plugin.toml`. They register
   backends/tools over the plugin seam and **call create-tools** to write desired
@@ -132,7 +132,7 @@ On apply, each plugin bulk-calls `package_create` then `package_reconcile`:
 
 ## Key reference files to model against
 - CRUD primitive: `projects/auth/src/secrets.rs` + `projects/db/src/secrets.rs`
-- Reconcile loop: `projects/system/src/mount_converge.rs`,
+- Reconcile loop: `projects/system-storage/src/mount_converge.rs`,
   `projects/containers/src/reconciler.rs`
 - Multi-backend trait seam: `projects/storage/src/{lib,mount_table}.rs`,
   `projects/plugin-toolkit/src/backend_def.rs`

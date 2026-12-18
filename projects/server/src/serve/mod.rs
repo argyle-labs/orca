@@ -918,7 +918,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Core-owned diagnostics provider that surfaces write-denied (server-side
     // permission-drift) shares through `diagnostics.diagnose`. Native, not a
     // plugin: it reads the daemon's own placement/share tables.
-    system::storage_permissions::register();
+    system_storage::storage_permissions::register();
     // Core-owned diagnostics provider that reports config-parse failures found in
     // orca's own logs — a service running on fallback defaults instead of the
     // config it was given. No capability gate: it only reads `~/.orca/logs`.
@@ -932,7 +932,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // own root filesystem, which measures zero bytes at rest and so is invisible
     // to every level check. Gated on the `proxmox` capability; a host with no
     // `pct` registers nothing rather than reporting an empty audit.
-    system::mount_diagnostics::register();
+    system_storage::mount_diagnostics::register();
     // Core-owned DNS-resolver provider: reports hosts whose resolv.conf has
     // drifted from the internal nameserver/search-domain convention, which
     // capability gate: it only reads /etc/resolv.conf.
@@ -940,7 +940,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Default POSIX permissions provider so the share-permission introspection
     // capability works before any filesystem plugin loads; plugins may register
     // richer providers for their filesystem.
-    system::share_permissions::register_builtin();
+    system_storage::share_permissions::register_builtin();
     // Core-owned in-tree SMTP/email notification backend. Best-effort: registers
     // only when notify.smtp.{host,from,recipients} are configured, otherwise a
     // no-op. Never fails startup.
@@ -1002,7 +1002,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     system::mesh::power_state::spawn_expiry();
     system_lifecycle::maintenance::spawn_periodic();
-    system::storage_quota::spawn_periodic();
+    system_storage::storage_quota::spawn_periodic();
     system::power::idle::spawn();
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
     spawn_mesh_runtime(pki_dir).await;
@@ -1192,7 +1192,7 @@ fn spawn_scheduler_runtime() {
             // option-drift reconcile. One-shot, self-healing for the already-
             // deployed fleet; idempotent (a master with no orca block is a no-op).
             tokio::spawn(async {
-                let out = system::autofs::retire_direct_map().await;
+                let out = system_storage::autofs::retire_direct_map().await;
                 if !out.changed.is_empty() {
                     info!(
                         "[converge] retired legacy autofs direct map (autofs restarted={})",
@@ -1212,11 +1212,11 @@ fn spawn_scheduler_runtime() {
             // reading two config sources produced option drift that never
             // self-healed. The operator-driven autofs `apply`/`recover`
             // imperatives (storage.mount.update) remain available.
-            drop(system::mount_converge::spawn());
+            drop(system_storage::mount_converge::spawn());
             info!(
                 "[converge] native-mount convergence loop armed ({}s tick, confirm×{})",
-                system::mount_converge::INTERVAL_SECS,
-                system::mount_converge::CONFIRM_TICKS
+                system_storage::mount_converge::INTERVAL_SECS,
+                system_storage::mount_converge::CONFIRM_TICKS
             );
             // Container-reconcile driver — schedules the (otherwise dormant)
             // core containers reconciler (auto-start + crashloop breaker) on a

@@ -42,6 +42,7 @@ identities = { workspace = true }
 auth = { workspace = true }
 orca-inventory = { workspace = true }
 system = { workspace = true }
+system-storage = { workspace = true }
 system-ops = { workspace = true }
 system-services = { workspace = true }
 backup = { workspace = true }

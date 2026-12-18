@@ -295,7 +295,7 @@ pub fn runner_home() -> Option<PathBuf> {
 }
 
 inventory::submit! {
-    crate::policy_scope::MemberClassProbe(|orca_home| {
+    system::policy_scope::MemberClassProbe(|orca_home| {
         is_installed(orca_home).then_some(crate::storage_quota::CI_RUNNER_CLASS)
     })
 }
