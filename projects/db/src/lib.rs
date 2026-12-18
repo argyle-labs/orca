@@ -71,11 +71,6 @@ pub mod ports;
 // `plugin_toolkit::endpoint_resource!`.
 pub mod schedule_owners;
 pub mod scheduler_runs;
-/// Foreign-schema introspection and the `schema.*` view (parses TOML config). Gated by the default-on `config` feature so a thin plugin —
-/// which reaches `db` via `notifications` but never reads a config file —
-/// does not link a TOML parser.
-#[cfg(feature = "config")]
-pub mod schema;
 pub mod schema_databases;
 pub mod settings;
 /// Daemon startup: migrations + API key loading (reads TOML config). Gated by the default-on `config` feature so a thin plugin —

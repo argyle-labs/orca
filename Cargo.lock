@@ -3996,12 +3996,10 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "async-trait",
- "clap",
  "getrandom 0.4.4",
  "include_dir",
  "inventory",
  "moka",
- "mysql_async",
  "orca-contract",
  "orca-derive",
  "orca-derive-resource",
@@ -4018,11 +4016,33 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "tokio",
- "tokio-postgres",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "url",
  "wiremock",
+]
+
+[[package]]
+name = "orca-db-remote"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mysql_async",
+ "orca-db",
+ "orca-derive",
+ "orca-macro-runtime",
+ "orca-utils",
+ "orca-workspace-hack",
+ "rusqlite",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-postgres",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]
@@ -4697,6 +4717,7 @@ dependencies = [
  "clap",
  "orca-contract",
  "orca-db",
+ "orca-db-remote",
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",

@@ -1,8 +1,3 @@
-//! Multi-tab schema view — connects to every configured DB (MySQL native,
-//! MySQL-in-docker, Postgres native, SQLite native) and assembles the
-//! `tabs[]` payload that drives the schema UI + the
-//! `namespace.schema.view.detail` OrcaTool.
-
 use std::collections::HashMap;
 
 use utils::path::expand_tilde;
@@ -11,17 +6,13 @@ use mysql_async::Pool;
 use mysql_async::prelude::Queryable;
 use serde::Deserialize;
 
-use crate::schema::types::{
+use crate::types::{
     GetSchemaOutput, SchemaColumn, SchemaDomain, SchemaForeignKey, SchemaTab, SchemaTableInfo,
 };
 
-/// Failure modes for [`build_schema_response`]. The HTTP handler maps these
-/// to specific status codes (404 / 500); CLI/MCP callers see the message.
 #[derive(Debug)]
 pub enum SchemaBuildError {
-    /// No databases configured in orca.db (and orca.toml fallback was empty).
     NoDatabases,
-    /// At least one DB was configured but every connection failed.
     AllFailed(String),
 }
 
@@ -37,8 +28,6 @@ impl std::fmt::Display for SchemaBuildError {
 }
 
 impl std::error::Error for SchemaBuildError {}
-
-// ── Schema database config ──────────────────────────────────────────────────
 
 #[derive(Clone)]
 pub(crate) struct DbConfig {
@@ -70,8 +59,6 @@ impl From<db::schema_databases::SchemaDbRow> for DbConfig {
     }
 }
 
-// ── TOML migration types (used only for one-shot import) ────────────────────
-
 #[derive(Deserialize, Clone)]
 struct TomlDbConfig {
     name: String,
@@ -97,9 +84,14 @@ struct TomlOrcaConfig {
     schema: Option<TomlSchemaSection>,
 }
 
-/// Load schema DB configs from orca.db. If the table is empty, attempt a
-/// one-shot migration from orca.toml (idempotent: INSERT OR IGNORE).
 fn load_db_configs() -> Vec<DbConfig> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let toml_path =
+        std::env::var("ORCA_CONFIG").unwrap_or_else(|_| format!("{home}/.orca/orca.toml"));
+    load_db_configs_from(std::path::Path::new(&toml_path))
+}
+
+fn load_db_configs_from(toml_path: &std::path::Path) -> Vec<DbConfig> {
     let Ok(conn) = db::open_default() else {
         return vec![];
     };
@@ -110,11 +102,7 @@ fn load_db_configs() -> Vec<DbConfig> {
         return rows.into_iter().map(DbConfig::from).collect();
     }
 
-    let home = std::env::var("HOME").unwrap_or_default();
-    let toml_path =
-        std::env::var("ORCA_CONFIG").unwrap_or_else(|_| format!("{home}/.orca/orca.toml"));
-
-    if let Ok(raw) = std::fs::read_to_string(&toml_path)
+    if let Ok(raw) = std::fs::read_to_string(toml_path)
         && let Ok(cfg) = toml::from_str::<TomlOrcaConfig>(&raw)
     {
         let dbs = cfg.schema.map(|s| s.databases).unwrap_or_default();
@@ -135,7 +123,9 @@ fn load_db_configs() -> Vec<DbConfig> {
                 domains_file: d.domains_file.clone(),
                 enabled: true,
             };
-            _ = db::schema_databases::upsert(&conn, &row);
+            if let Err(e) = db::schema_databases::upsert(&conn, &row) {
+                tracing::warn!(name = %row.name, error = %e, "schema database migration from orca.toml failed");
+            }
         }
         if !dbs.is_empty() {
             return dbs
@@ -169,10 +159,11 @@ pub fn load_domains(domains_file: &Option<String>) -> Vec<SchemaDomain> {
         .unwrap_or_default()
 }
 
-/// Pure builder for the multi-tab schema response. Shared by the HTTP
-/// handler and the `namespace.schema.view.detail` OrcaTool.
 pub async fn build_schema_response() -> Result<GetSchemaOutput, SchemaBuildError> {
-    let configs = load_db_configs();
+    schema_response_for(load_db_configs()).await
+}
+
+async fn schema_response_for(configs: Vec<DbConfig>) -> Result<GetSchemaOutput, SchemaBuildError> {
     if configs.is_empty() {
         return Err(SchemaBuildError::NoDatabases);
     }
@@ -204,11 +195,13 @@ pub async fn build_schema_response() -> Result<GetSchemaOutput, SchemaBuildError
     })
 }
 
-/// Pure builder for the flattened schema-domains array.
 pub fn build_schema_domains() -> Vec<SchemaDomain> {
-    let configs = load_db_configs();
+    schema_domains_for(&load_db_configs())
+}
+
+fn schema_domains_for(configs: &[DbConfig]) -> Vec<SchemaDomain> {
     let mut all: Vec<SchemaDomain> = Vec::new();
-    for cfg in &configs {
+    for cfg in configs {
         all.extend(load_domains(&cfg.domains_file));
     }
     all
@@ -762,7 +755,6 @@ mod tests {
 
     #[test]
     fn tsv_rows_extra_fields_are_truncated() {
-        // resize both pads and truncates — a longer row is cut down to ncols.
         let raw = "a\tb\tc\td\n";
         let rows = tsv_rows(raw, 2);
         assert_eq!(rows[0].len(), 2);
@@ -776,8 +768,6 @@ mod tests {
         assert_eq!(rows.len(), 2);
     }
 
-    // ── docker TSV → build_schema_value round-trip (mirrors query_database_docker
-    //    parsing without invoking docker) ─────────────────────────────────────
     #[test]
     fn docker_tsv_parsing_shapes_match_build_schema_value() {
         let cfg = base_cfg();
@@ -807,7 +797,6 @@ mod tests {
 
         let tab = build_schema_value(&cfg, raw_tables, raw_cols, raw_fks);
         assert_eq!(tab.tables.len(), 2);
-        // empty TABLE_COMMENT for orders is filtered → renders as "".
         let orders = tab.tables.iter().find(|t| t.name == "orders").unwrap();
         assert_eq!(orders.comment, "");
         assert_eq!(tab.columns["orders"][0].fk_target.as_deref(), Some("users"));
@@ -832,8 +821,6 @@ mod tests {
 
     #[test]
     fn build_schema_value_fk_only_no_matching_column() {
-        // An FK whose (table,col) never appears in raw_cols still lands in
-        // foreign_keys but leaves no column to annotate.
         let cfg = base_cfg();
         let raw_fks = vec![(
             "orders".into(),
@@ -846,7 +833,6 @@ mod tests {
         assert!(tab.columns.is_empty());
     }
 
-    // ── SchemaTab serialization shape (assert on the wire string) ───────────
     #[test]
     fn schema_tab_serializes_expected_keys() {
         let cfg = base_cfg();
@@ -868,11 +854,9 @@ mod tests {
         assert!(s.contains("\"tables\""));
         assert!(s.contains("\"columns\""));
         assert!(s.contains("\"foreign_keys\"") || s.contains("\"foreignKeys\""));
-        // nullable column with empty key/extra still serializes its column name.
         assert!(s.contains("\"c\""));
     }
 
-    // ── SchemaForeignKey serialization ──────────────────────────────────────
     #[test]
     fn schema_foreign_key_serializes() {
         let fk = SchemaForeignKey {
@@ -886,7 +870,6 @@ mod tests {
         assert!(s.contains("users"));
     }
 
-    // ── TOML config deserialization (aliases, defaults) ─────────────────────
     #[test]
     fn toml_config_parses_aliases_and_defaults() {
         let raw = r#"
@@ -902,10 +885,8 @@ domainsFile = "~/domains.json"
         let dbs = cfg.schema.unwrap().databases;
         assert_eq!(dbs.len(), 1);
         assert_eq!(dbs[0].name, "app");
-        // omitted host/port fall back to serde defaults.
         assert_eq!(dbs[0].host, "");
         assert_eq!(dbs[0].port, 0);
-        // domainsFile alias maps to domains_file.
         assert_eq!(dbs[0].domains_file.as_deref(), Some("~/domains.json"));
         assert!(dbs[0].container.is_none());
     }
@@ -916,7 +897,6 @@ domainsFile = "~/domains.json"
         assert!(cfg.schema.is_none());
     }
 
-    // ── SQLite introspection (fully deterministic against a temp DB file) ────
     fn sqlite_cfg(path: &std::path::Path) -> DbConfig {
         DbConfig {
             name: "sqlite_tab".into(),
@@ -956,17 +936,13 @@ domainsFile = "~/domains.json"
         assert!(tab.tables.iter().any(|t| t.name == "users"));
         assert!(tab.tables.iter().any(|t| t.name == "orders"));
 
-        // users.id is PRIMARY KEY → key "PRI" (PRAGMA pk flag). SQLite reports
-        // notnull=0 for an INTEGER PRIMARY KEY rowid alias, so nullable is true.
         let users_cols = &tab.columns["users"];
         let id = users_cols.iter().find(|c| c.name == "id").unwrap();
         assert_eq!(id.key, "PRI");
-        // name is TEXT NOT NULL → notnull=1 → not nullable.
         let name = users_cols.iter().find(|c| c.name == "name").unwrap();
         assert!(!name.nullable);
         assert_eq!(name.key, "");
 
-        // orders.user_id is a nullable FK targeting users.
         let uid = tab.columns["orders"]
             .iter()
             .find(|c| c.name == "user_id")
@@ -981,10 +957,6 @@ domainsFile = "~/domains.json"
         assert_eq!(fk.ref_table, "users");
         assert_eq!(fk.ref_column, "id");
     }
-
-    // ── Connection-error paths for the network drivers ──────────────────────
-    // Port 1 refuses immediately, so these exercise the driver setup + the `?`
-    // error propagation without needing a live server (fast, deterministic).
 
     fn refused_cfg(driver: &str) -> DbConfig {
         DbConfig {
@@ -1014,7 +986,6 @@ domainsFile = "~/domains.json"
 
     #[tokio::test]
     async fn query_database_dispatches_to_mysql_native_arm() {
-        // driver != postgres/sqlite and container None → mysql-native arm.
         let cfg = refused_cfg("mysql");
         assert!(query_database(&cfg).await.is_err());
     }
@@ -1031,30 +1002,22 @@ domainsFile = "~/domains.json"
         let db_path = dir.path().join("app.sqlite");
         seed_sqlite(&db_path);
         let cfg = sqlite_cfg(&db_path);
-        // Goes through the driver match arm for "sqlite".
         let tab = query_database(&cfg).await.unwrap();
         assert_eq!(tab.tables.len(), 2);
     }
 
-    // ── Live-DB query paths: exercise the dispatch arms + connection-error
-    //    branches by pointing at unreachable endpoints (fast conn-refused). ──
-
     #[tokio::test]
     async fn query_database_postgres_unreachable_errors() {
-        // Dispatches through the "postgres" match arm; tokio_postgres::connect
-        // to a closed loopback port fails, so the ? propagates an Err.
         let mut cfg = base_cfg();
         cfg.driver = "postgres".into();
         cfg.host = "127.0.0.1".into();
-        cfg.port = 1; // no listener → connection refused
+        cfg.port = 1;
         cfg.database = "d".into();
         assert!(query_database(&cfg).await.is_err());
     }
 
     #[tokio::test]
     async fn query_database_mysql_native_unreachable_errors() {
-        // driver is not postgres/sqlite and container is None → mysql native
-        // arm. pool.get_conn to a dead port errors out.
         let mut cfg = base_cfg();
         cfg.driver = "mysql".into();
         cfg.host = "127.0.0.1".into();
@@ -1066,9 +1029,6 @@ domainsFile = "~/domains.json"
 
     #[tokio::test]
     async fn query_database_docker_missing_container_errors() {
-        // container is Some → docker arm. Either docker is absent (spawn io
-        // error) or the container name doesn't exist (nonzero exit → bail);
-        // both surface as Err.
         let mut cfg = base_cfg();
         cfg.driver = "mysql".into();
         cfg.container = Some("orca-nonexistent-test-container".into());
@@ -1079,25 +1039,16 @@ domainsFile = "~/domains.json"
     #[tokio::test]
     async fn query_database_sqlite_missing_file_errors() {
         let cfg = sqlite_cfg(std::path::Path::new("/no/such/dir/missing.sqlite"));
-        // READ_ONLY open of a nonexistent file fails.
         assert!(query_database_sqlite(&cfg).await.is_err());
     }
 
-    // ── load_db_configs / build_schema_* against an isolated orca.db ─────────
-
-    use crate::TEST_ENV_LOCK as ENV_LOCK;
+    const NO_TOML: &str = "/no/such/orca.toml";
 
     #[test]
     fn load_db_configs_reads_rows_from_db() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // Point ORCA_CONFIG at a nonexistent file so the toml fallback is inert.
-        // SAFETY: ENV_LOCK serializes all env mutation in this test module.
-        unsafe {
-            std::env::set_var("ORCA_CONFIG", "/no/such/orca.toml");
-        }
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
-        let configs = crate::with_thread_db_path(&db_path, || {
+        let configs = db::with_thread_db_path(&db_path, || {
             let conn = db::open_default().unwrap();
             let row = db::schema_databases::SchemaDbRow {
                 name: "pg".into(),
@@ -1113,9 +1064,8 @@ domainsFile = "~/domains.json"
             };
             db::schema_databases::upsert(&conn, &row).unwrap();
             drop(conn);
-            load_db_configs()
+            load_db_configs_from(std::path::Path::new(NO_TOML))
         });
-        drop(guard);
         assert_eq!(configs.len(), 1);
         assert_eq!(configs[0].name, "pg");
         assert_eq!(configs[0].driver, "postgres");
@@ -1124,7 +1074,6 @@ domainsFile = "~/domains.json"
 
     #[test]
     fn load_db_configs_migrates_from_toml_when_db_empty() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let toml_path = dir.path().join("orca.toml");
         std::fs::write(
@@ -1141,50 +1090,34 @@ database = "legacydb"
 "#,
         )
         .unwrap();
-        // SAFETY: serialized by ENV_LOCK.
-        unsafe {
-            std::env::set_var("ORCA_CONFIG", &toml_path);
-        }
         let db_path = dir.path().join("orca.db");
-        let (configs, persisted) = crate::with_thread_db_path(&db_path, || {
-            let migrated = load_db_configs();
-            // Second call now reads the freshly-migrated rows straight from db.
+        let (configs, persisted) = db::with_thread_db_path(&db_path, || {
+            let migrated = load_db_configs_from(&toml_path);
             let conn = db::open_default().unwrap();
             let rows = db::schema_databases::list(&conn).unwrap();
             (migrated, rows)
         });
-        drop(guard);
         assert_eq!(configs.len(), 1);
         assert_eq!(configs[0].name, "legacy");
         assert_eq!(configs[0].driver, "mysql");
         assert_eq!(configs[0].host, "db.local");
         assert_eq!(configs[0].port, 3307);
-        // migration persisted the row (INSERT OR IGNORE via upsert).
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].name, "legacy");
     }
 
     #[test]
     fn load_db_configs_empty_when_no_db_rows_and_no_toml() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: serialized by ENV_LOCK.
-        unsafe {
-            std::env::set_var("ORCA_CONFIG", "/no/such/orca.toml");
-        }
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
-        let configs = crate::with_thread_db_path(&db_path, load_db_configs);
-        drop(guard);
+        let configs = db::with_thread_db_path(&db_path, || {
+            load_db_configs_from(std::path::Path::new(NO_TOML))
+        });
         assert!(configs.is_empty());
     }
 
     #[test]
     fn build_schema_domains_flattens_across_configs() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: serialized by ENV_LOCK.
-        unsafe {
-            std::env::set_var("ORCA_CONFIG", "/no/such/orca.toml");
-        }
         let dir = tempfile::tempdir().unwrap();
         let domains_path = dir.path().join("domains.json");
         std::fs::write(
@@ -1193,7 +1126,7 @@ database = "legacydb"
         )
         .unwrap();
         let db_path = dir.path().join("orca.db");
-        let domains = crate::with_thread_db_path(&db_path, || {
+        let domains = db::with_thread_db_path(&db_path, || {
             let conn = db::open_default().unwrap();
             let row = db::schema_databases::SchemaDbRow {
                 name: "d1".into(),
@@ -1209,53 +1142,39 @@ database = "legacydb"
             };
             db::schema_databases::upsert(&conn, &row).unwrap();
             drop(conn);
-            build_schema_domains()
+            schema_domains_for(&load_db_configs_from(std::path::Path::new(NO_TOML)))
         });
-        drop(guard);
         assert_eq!(domains.len(), 1);
         assert_eq!(domains[0].key, "a");
     }
 
     #[test]
     fn build_schema_domains_empty_when_no_configs() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: serialized by ENV_LOCK.
-        unsafe {
-            std::env::set_var("ORCA_CONFIG", "/no/such/orca.toml");
-        }
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
-        let domains = crate::with_thread_db_path(&db_path, build_schema_domains);
-        drop(guard);
+        let domains = db::with_thread_db_path(&db_path, || {
+            schema_domains_for(&load_db_configs_from(std::path::Path::new(NO_TOML)))
+        });
         assert!(domains.is_empty());
     }
 
     #[test]
     fn build_schema_response_no_databases_errors() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: serialized by ENV_LOCK.
-        unsafe {
-            std::env::set_var("ORCA_CONFIG", "/no/such/orca.toml");
-        }
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        // block_on is synchronous — the ENV_LOCK guard never crosses an await.
-        let res = rt.block_on(crate::with_db_path(db_path, build_schema_response()));
-        drop(guard);
+        let res = rt.block_on(db::with_db_path(
+            db_path,
+            schema_response_for(load_db_configs_from(std::path::Path::new(NO_TOML))),
+        ));
         assert!(matches!(res, Err(SchemaBuildError::NoDatabases)));
     }
 
     #[test]
     fn build_schema_response_builds_single_tab_from_sqlite() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: serialized by ENV_LOCK.
-        unsafe {
-            std::env::set_var("ORCA_CONFIG", "/no/such/orca.toml");
-        }
         let dir = tempfile::tempdir().unwrap();
         let sqlite_path = dir.path().join("app.sqlite");
         seed_sqlite(&sqlite_path);
@@ -1266,7 +1185,7 @@ database = "legacydb"
             .enable_all()
             .build()
             .unwrap();
-        let out = rt.block_on(crate::with_db_path(db_path, async {
+        let out = rt.block_on(db::with_db_path(db_path, async {
             let conn = db::open_default().unwrap();
             let row = db::schema_databases::SchemaDbRow {
                 name: "only".into(),
@@ -1282,12 +1201,10 @@ database = "legacydb"
             };
             db::schema_databases::upsert(&conn, &row).unwrap();
             drop(conn);
-            build_schema_response().await
+            schema_response_for(load_db_configs_from(std::path::Path::new(NO_TOML))).await
         }));
-        drop(guard);
 
         let out = out.unwrap();
-        // single configured db → no tab bar, no errors.
         assert!(!out.show_tabs);
         assert!(out.errors.is_none());
         assert_eq!(out.tabs.len(), 1);
@@ -1296,14 +1213,7 @@ database = "legacydb"
 
     #[test]
     fn build_schema_response_multi_tab_sets_show_tabs_and_partial_errors() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: serialized by ENV_LOCK.
-        unsafe {
-            std::env::set_var("ORCA_CONFIG", "/no/such/orca.toml");
-        }
         let dir = tempfile::tempdir().unwrap();
-        // Two healthy sqlite dbs → two tabs → show_tabs true; one broken db →
-        // the errors vector is populated but does not suppress the good tabs.
         let ok1 = dir.path().join("one.sqlite");
         let ok2 = dir.path().join("two.sqlite");
         seed_sqlite(&ok1);
@@ -1315,7 +1225,7 @@ database = "legacydb"
             .enable_all()
             .build()
             .unwrap();
-        let out = rt.block_on(crate::with_db_path(db_path, async {
+        let out = rt.block_on(db::with_db_path(db_path, async {
             let conn = db::open_default().unwrap();
             for (name, path) in [
                 ("first", ok1.to_string_lossy().into_owned()),
@@ -1337,9 +1247,8 @@ database = "legacydb"
                 db::schema_databases::upsert(&conn, &row).unwrap();
             }
             drop(conn);
-            build_schema_response().await
+            schema_response_for(load_db_configs_from(std::path::Path::new(NO_TOML))).await
         }));
-        drop(guard);
 
         let out = out.unwrap();
         assert!(out.show_tabs, "two healthy tabs → tab bar shown");
@@ -1354,11 +1263,6 @@ database = "legacydb"
 
     #[test]
     fn build_schema_response_all_failed_when_connection_fails() {
-        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: serialized by ENV_LOCK.
-        unsafe {
-            std::env::set_var("ORCA_CONFIG", "/no/such/orca.toml");
-        }
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1366,9 +1270,8 @@ database = "legacydb"
             .enable_all()
             .build()
             .unwrap();
-        let res = rt.block_on(crate::with_db_path(db_path, async {
+        let res = rt.block_on(db::with_db_path(db_path, async {
             let conn = db::open_default().unwrap();
-            // sqlite pointed at a nonexistent file → the only tab fails to build.
             let row = db::schema_databases::SchemaDbRow {
                 name: "broken".into(),
                 driver: "sqlite".into(),
@@ -1383,9 +1286,8 @@ database = "legacydb"
             };
             db::schema_databases::upsert(&conn, &row).unwrap();
             drop(conn);
-            build_schema_response().await
+            schema_response_for(load_db_configs_from(std::path::Path::new(NO_TOML))).await
         }));
-        drop(guard);
         match res {
             Err(SchemaBuildError::AllFailed(msg)) => assert!(msg.contains("broken")),
             Err(SchemaBuildError::NoDatabases) => panic!("expected AllFailed, got NoDatabases"),

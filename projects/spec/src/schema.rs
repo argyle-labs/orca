@@ -1,15 +1,13 @@
 //! `schema.*` + `schema.view.*` tools. Schema databases (MySQL/Postgres/SQLite)
 //! are first-class objects registered in orca.db that assign to a namespace.
-//! Tools call into `db::schema` for the heavy introspection +
-//! tabbed view rendering.
 
 use derive_tool::orca_tool;
 
-use db::schema::types::{
+use db_remote::types::{
     AddSchemaArgs, GetSchemaArgs, GetSchemaOutput, ListSchemasArgs, ListSchemasOutput,
     RemoveSchemaArgs, SchemaDbEntry, SchemaMutationResult,
 };
-use db::schema::view;
+use db_remote::view;
 
 #[orca_tool(
     domain = "schema",

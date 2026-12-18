@@ -219,6 +219,7 @@ containers = { path = "projects/containers", version = "=0.2.1-rc.21", registry 
 contract = { path = "projects/contract", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-contract", default-features = false }
 conversation = { path = "projects/conversation", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-conversation" }
 db = { path = "projects/db", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-db", default-features = false }
+db-remote = { path = "projects/db-remote", package = "orca-db-remote" }
 deploy-target = { path = "projects/deploy-target", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-deploy-target", default-features = false }
 derive = { path = "projects/derive", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-derive" }
 derive-resource = { path = "projects/derive-resource", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-derive-resource" }
@@ -262,6 +263,7 @@ utils = { path = "projects/utils", version = "=0.2.1-rc.21", registry = "gitea",
 members = [
     "projects/verb-shape",
     "projects/db",
+    "projects/db-remote",
     "projects/server",
     "projects/contract",
     "projects/dispatch",
@@ -319,6 +321,7 @@ members = [
 ]
 default-members = [
     "projects/db",
+    "projects/db-remote",
     "projects/server",
     "projects/contract",
     "projects/dispatch",
