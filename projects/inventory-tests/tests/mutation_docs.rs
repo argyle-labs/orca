@@ -30,6 +30,7 @@ use plugins as _;
 use spec as _;
 use system as _;
 use system_lifecycle as _;
+use system_ops as _;
 use system_services as _;
 
 const MARKER: &str = "[MUTATES STATE] ";

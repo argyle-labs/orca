@@ -125,7 +125,7 @@ fn finding_for(p: &Projection) -> Option<Finding> {
 /// Points predating the disk fields simply lack them, so an upgraded host fits
 /// over whatever it has and reports `Unknown` until the ring refills — which is
 /// correct, and the reason `Unknown` is distinct from `Stable`.
-fn samples_from(points: &[crate::system_info_types::SystemHistoryPoint]) -> (Vec<Sample>, f64) {
+fn samples_from(points: &[system::system_info_types::SystemHistoryPoint]) -> (Vec<Sample>, f64) {
     let mut quantum: f64 = 0.0;
     let samples = points
         .iter()
@@ -207,7 +207,7 @@ impl DiagnosticsProvider for CapacityDiagnostics {
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         Box::pin(async move {
             let since = utils::time::now().unix_seconds() - WINDOW_SECS;
-            let points = crate::system_info::history::read_since(since);
+            let points = system::system_info::history::read_since(since);
             let (samples, quantum) = samples_from(&points);
             let p = assess(&samples, quantum);
             Ok(finding_for(&p).into_iter().collect())
@@ -233,7 +233,7 @@ pub fn register() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_info_types::SystemHistoryPoint;
+    use system::system_info_types::SystemHistoryPoint;
 
     const DAY: i64 = 86_400;
 

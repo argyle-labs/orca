@@ -12,7 +12,6 @@
 //!
 //! Modules will be filled in by subsequent slices.
 
-pub mod action_items;
 pub mod autofs;
 pub mod capability;
 pub mod capability_tools;
@@ -21,7 +20,6 @@ pub mod fleet;
 pub mod host;
 pub mod host_identity;
 pub mod managed_mounts;
-pub mod media_tools;
 /// The MESH: other systems, reached over mTLS — discovery, pairing, trust,
 /// cert rotation, exec, roster/status replication, and the fleet fan-out.
 /// Folded in from the former `mesh` crate: a peer is not a different kind of
@@ -35,7 +33,6 @@ pub mod power;
 pub mod remediation;
 pub mod replication;
 pub mod root_owned;
-pub mod security;
 pub mod share_permissions;
 #[cfg(test)]
 mod shared_endpoint_tests;
@@ -70,37 +67,24 @@ pub mod periodic;
 pub mod policy_scope;
 pub use periodic::init;
 
-pub mod notify_bridge;
-pub mod notify_ingest;
-pub mod notify_tools;
-
 // Tool surfaces relocated from `db` (db is a primitive, not a tool host —
 // see [[feedback-plugin-toolkit-is-the-gateway]]).
 
 /// Core diagnostics provider reporting config-parse failures found in orca's
 /// own logs — the read side of the `config_format` write guard.
-pub mod config_parse_diagnostics;
 
 /// Core diagnostics provider reporting filesystems trending toward full, judged
 /// by growth rate over the history ring rather than a current-level threshold.
-pub mod capacity_diagnostics;
 pub mod mount_diagnostics;
 
 /// Core diagnostics provider reporting hosts whose `/etc/resolv.conf` has
 /// drifted from the internal nameserver/search-domain convention.
-pub mod dns_diagnostics;
 
 /// Plans guest timezone convergence (orca#570's durable half). Guest TZ does not
-pub mod certs_tools;
-pub mod db_admin;
-pub mod disk_usage_tools;
-pub mod history_tools;
 pub mod journal_tools;
-pub mod logs_tools;
 /// Interactive viewer for the daemon log (`orca logs`). Sits on the same file
 /// `logs_tools` reads; the toggles and copy are the parts `tail -f | jq` has no
 /// answer for.
-pub mod logs_tui;
 /// Root side of `orca admin plugin-apply`, the plugin privileged seam (orca#762).
 #[cfg(unix)]
 pub mod plugin_apply;
@@ -113,10 +97,7 @@ pub mod power_inspect_tools;
 /// `identity.privilege.audit` — who can escalate on this host and how (orca#681).
 /// Read-only sudoers/doas parsing; flags dangling grants and lockout-inducing
 /// sole grants.
-pub mod profile_tool;
-pub mod refusal_tools;
 pub mod release_targets;
-pub mod telemetry_tools;
 
 // Relocated 2026-06-01:
 // - `engine` (LLM backend registry) → `projects/model/src/engine.rs`.

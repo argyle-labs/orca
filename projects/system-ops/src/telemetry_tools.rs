@@ -20,8 +20,8 @@ use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::system_id::SystemId;
-use crate::system_info_types::SystemInfoReport;
+use system::system_id::SystemId;
+use system::system_info_types::SystemInfoReport;
 
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -90,7 +90,7 @@ fn refuse_peer_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>, 
 
 /// This system's id, stamped onto every row it reads.
 fn this_system_id() -> anyhow::Result<&'static str> {
-    crate::host_identity::try_machine_id().ok_or_else(|| {
+    system::host_identity::try_machine_id().ok_or_else(|| {
         contract::OrcaError::unavailable(
             "this system has no id: host identity was not initialized in this process",
         )
@@ -142,7 +142,7 @@ async fn system_telemetry_list(
     // Without a host identity this system cannot be the one `id` names, so
     // the read still forwards rather than failing on the missing identity.
     if let Some(id) = args.id.clone()
-        && !crate::host_identity::try_machine_id().is_some_and(|me| id.eq_ignore_ascii_case(me))
+        && !system::host_identity::try_machine_id().is_some_and(|me| id.eq_ignore_ascii_case(me))
     {
         // Ask with NO id: the target reports on itself, so a hop can never
         // bounce onward.
@@ -204,7 +204,7 @@ mod tests {
     fn me() -> &'static str {
         static HOME: std::sync::LazyLock<tempfile::TempDir> =
             std::sync::LazyLock::new(|| tempfile::tempdir().expect("tempdir"));
-        crate::host_identity::init(HOME.path()).expect("init host identity");
+        system::host_identity::init(HOME.path()).expect("init host identity");
         this_system_id().expect("this system's id")
     }
 
@@ -231,7 +231,7 @@ mod tests {
         let conn = metrics_conn();
         seed(&conn, now());
         let me = me();
-        assert_eq!(me, crate::host_identity::machine_id());
+        assert_eq!(me, system::host_identity::machine_id());
         let out = detail(&conn, None, 256);
         assert!(!out.is_empty());
         assert!(out.iter().all(|r| r.system_id == me), "{me}");

@@ -495,7 +495,7 @@ async fn run() -> Result<()> {
     }
 
     match cli.command {
-        Some(Command::Logs { path, tail_bytes }) => system::logs_tui::run(path, tail_bytes),
+        Some(Command::Logs { path, tail_bytes }) => system_ops::logs_tui::run(path, tail_bytes),
         Some(Command::McpServe) => {
             serve::install_panic_hook();
             mcp::serve(&config).await

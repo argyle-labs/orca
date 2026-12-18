@@ -922,11 +922,11 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Core-owned diagnostics provider that reports config-parse failures found in
     // orca's own logs — a service running on fallback defaults instead of the
     // config it was given. No capability gate: it only reads `~/.orca/logs`.
-    system::config_parse_diagnostics::register();
+    system_ops::config_parse_diagnostics::register();
     // Core-owned capacity provider: reports filesystems trending toward full by
     // fitting the history ring, so "85% and climbing" is distinguishable from
     // "85% for two years". Reads the metrics series only.
-    system::capacity_diagnostics::register();
+    system_ops::capacity_diagnostics::register();
     // Core-owned mount-risk provider: reports provisioned mounts shaped to cause
     // an outage — notably an uncapped writable bind mount backed by the host's
     // own root filesystem, which measures zero bytes at rest and so is invisible
@@ -936,7 +936,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Core-owned DNS-resolver provider: reports hosts whose resolv.conf has
     // drifted from the internal nameserver/search-domain convention, which
     // capability gate: it only reads /etc/resolv.conf.
-    system::dns_diagnostics::register();
+    system_ops::dns_diagnostics::register();
     // Default POSIX permissions provider so the share-permission introspection
     // capability works before any filesystem plugin loads; plugins may register
     // richer providers for their filesystem.
@@ -980,7 +980,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Install the cdylib-plugin fallback into `dispatch` so loaded plugin tools
     // share the one REST/MCP/CLI dispatch entrypoint without dispatch having to
     // depend on plugin-loader (which would be a cycle). The host owns the wiring.
-    system::action_items::install_sink();
+    system_ops::action_items::install_sink();
     dispatch::set_dynamic_dispatch(
         Box::new(plugin_loader::invoke_plugin),
         Box::new(plugin_loader::loaded_tool_defs),

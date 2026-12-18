@@ -41,7 +41,7 @@ fn retention() -> Retention {
 }
 
 fn unit_known(id: &str, this_member: Option<&str>) -> anyhow::Result<bool> {
-    if this_member == Some(id) || crate::unit_identity::exists(id)? {
+    if this_member == Some(id) || system::unit_identity::exists(id)? {
         return Ok(true);
     }
     db::pool::with_read_pooled_or_open(|conn| db::mesh::peerdb::peer_exists(conn, id))
@@ -103,7 +103,7 @@ async fn security_scan(
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ScanSummary> {
     require_verified_dispatch()?;
-    let member = crate::host_identity::try_machine_id().ok_or_else(|| {
+    let member = system::host_identity::try_machine_id().ok_or_else(|| {
         anyhow::anyhow!("security.scan: this system's identity is not initialized")
     })?;
     require_known_unit(args.unit_id.as_str(), Some(member))?;
@@ -243,7 +243,7 @@ mod tests {
     fn known_units_are_minted_ids_this_member_and_peers() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("orca.db"), || {
-            let unit = crate::unit_identity::resolve_or_mint("docker@h/container/web")
+            let unit = system::unit_identity::resolve_or_mint("docker@h/container/web")
                 .unwrap()
                 .to_string();
             let member = utils::id::new();

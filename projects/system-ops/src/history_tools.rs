@@ -7,11 +7,11 @@
 //! It is the template for future `<domain>.history` verbs, all thin projections
 //! over the one generic subsystem.
 
-use crate::system_info::history::SERIES;
-use crate::system_info_types::SystemHistoryPoint;
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use system::system_info::history::SERIES;
+use system::system_info_types::SystemHistoryPoint;
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]

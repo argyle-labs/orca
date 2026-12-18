@@ -259,6 +259,7 @@ storage = { path = "projects/storage", version = "=0.2.1-rc.21", registry = "git
 system-lifecycle = { path = "projects/system-lifecycle", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-lifecycle" }
 backup = { path = "projects/backup", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-backup" }
 system-services = { path = "projects/system-services", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-services" }
+system-ops = { path = "projects/system-ops", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system-ops" }
 system = { path = "projects/system", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system" }
 verb-shape = { path = "projects/verb-shape", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-verb-shape" }
 utils = { path = "projects/utils", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-utils", default-features = false }
@@ -307,6 +308,7 @@ members = [
     "projects/orca-inventory",
     "projects/spec",
     "projects/system",
+    "projects/system-ops",
     "projects/system-services",
     "projects/backup",
     "projects/system-lifecycle",

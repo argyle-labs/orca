@@ -144,7 +144,7 @@ async fn system_disk_usage(
         .unwrap_or(DEFAULT_MAX_SECS)
         .clamp(MIN_MAX_SECS, MAX_MAX_SECS);
 
-    let disk = crate::system_info::probe_disk(&resolved);
+    let disk = system::system_info::probe_disk(&resolved);
     let (entries, truncated) = breakdown(&resolved, limit, max_secs);
 
     Ok(DiskUsageOutput {

@@ -4326,6 +4326,7 @@ dependencies = [
  "orca-spec",
  "orca-system",
  "orca-system-lifecycle",
+ "orca-system-ops",
  "orca-system-services",
  "orca-utils",
  "orca-workspace-hack",
@@ -4727,6 +4728,7 @@ dependencies = [
  "orca-spec",
  "orca-system",
  "orca-system-lifecycle",
+ "orca-system-ops",
  "orca-system-services",
  "orca-utils",
  "orca-workspace-hack",
@@ -4816,9 +4818,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
  "clap",
- "crossterm",
  "ed25519-dalek",
  "futures",
  "glob",
@@ -4847,7 +4847,6 @@ dependencies = [
  "orca-wol",
  "orca-workspace-hack",
  "rand 0.10.5",
- "ratatui",
  "rcgen",
  "rusqlite",
  "rustix",
@@ -4910,6 +4909,39 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "orca-system-ops"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "clap",
+ "crossterm",
+ "orca-contract",
+ "orca-db",
+ "orca-derive",
+ "orca-derive-tool",
+ "orca-dispatch",
+ "orca-hosts",
+ "orca-notifications",
+ "orca-plugin-loader",
+ "orca-plugin-toolkit",
+ "orca-secrets",
+ "orca-system",
+ "orca-utils",
+ "orca-workspace-hack",
+ "ratatui",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

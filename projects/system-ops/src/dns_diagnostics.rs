@@ -150,7 +150,7 @@ impl DiagnosticsProvider for DnsDiagnostics {
             let drift = parse(&text, nameserver.as_deref(), &search_domain);
             Ok(finding_for(
                 &drift,
-                crate::host_identity::hostname(),
+                system::host_identity::hostname(),
                 nameserver.as_deref(),
                 &search_domain,
             )
