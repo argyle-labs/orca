@@ -637,6 +637,7 @@ pub(crate) fn pick_mount(dir: &Path, candidates: &[MountCandidate<'_>]) -> Optio
     longest(true).or_else(|| longest(false))
 }
 
+#[must_use]
 pub fn probe_disk(dir: &Path) -> Option<DiskUsage> {
     let disks = Disks::new_with_refreshed_list();
     let list = disks.list();

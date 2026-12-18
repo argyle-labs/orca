@@ -1847,7 +1847,7 @@ mod tests {
     // Returns a guard that restores the prior HOME on drop. Bind it for the whole
     // test body: `let _home = set_home(dir);`.
     #[must_use]
-    fn set_home(dir: &std::path::Path) -> system::test_env::HomeEnvGuard {
+    fn set_home(dir: &std::path::Path) -> system::test_env::EnvSnapshot {
         system::test_env::pin_home(dir)
     }
 

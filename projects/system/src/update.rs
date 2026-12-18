@@ -182,13 +182,13 @@ pub struct UpdateInfo {
     pub checksum_url: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 pub struct Release {
     pub tag_name: String,
     pub assets: Vec<Asset>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 pub struct Asset {
     pub name: String,
     // The absolute, provider-correct download URL from the release JSON. Both
@@ -605,6 +605,7 @@ fn sign_staged(_path: &std::path::Path, _attempts: &[Vec<String>]) -> Result<()>
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct PostApplyHook(pub fn(&[u8]));
 
 inventory::collect!(PostApplyHook);
@@ -778,6 +779,7 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Falls back to a plain SIGTERM-to-self for daemons not under a supervisor
 /// (e.g. nohup'd dev runs) — they have to be restarted manually, but at
 /// least we don't keep serving a deleted-inode old binary.
+#[must_use]
 pub fn schedule_self_restart() -> &'static str {
     let my_pid = std::process::id();
     let (method, cmd) = restart_command(my_pid);
@@ -1244,6 +1246,7 @@ pub fn write_cached_sha256(version: &str, body: &[u8]) -> Result<PathBuf> {
     Ok(path)
 }
 
+#[must_use]
 pub fn no_peer_message() -> String {
     "no paired mesh member available to delegate the private-asset fetch. Pair a member that \
      holds an `orca.github_token`, or set a local `orca.github_token` secret to fetch the asset \

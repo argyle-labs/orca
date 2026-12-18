@@ -748,6 +748,7 @@ fn build_plugin_list_rows(
 /// Software names of every executable plugin currently present in the install
 /// dir (the filename is the `target_software`). Empty on non-unix, where the
 /// subprocess loader is unavailable.
+#[must_use]
 pub fn installed_software_on_disk() -> Vec<String> {
     #[cfg(not(unix))]
     {
@@ -1421,6 +1422,7 @@ pub struct PluginUpdateOutput {
 /// Whether a plugin update is available: an uninstalled plugin always is (the
 /// `--execute` would install it); an installed one only when `target` is
 /// strictly newer under the shared semver comparator.
+#[must_use]
 pub fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
     match installed {
         Some(cur) => system::update_state::is_update_available(cur, target),

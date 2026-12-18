@@ -2089,6 +2089,43 @@ async fn mesh_delete(
 }
 
 #[cfg(test)]
+#[derive::orca_struct(args)]
+pub struct GateProbeArgs {}
+
+#[cfg(test)]
+#[derive_tool::orca_tool(
+    domain = "test.gate",
+    verb = "probe",
+    role = "admin",
+    remote_admin = true,
+    description = "Role-gate fixture."
+)]
+async fn gate_probe(_args: GateProbeArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<()> {
+    tokio::task::yield_now().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[derive::orca_struct(args)]
+pub struct UpdateRoleProbeArgs {}
+
+#[cfg(test)]
+#[derive_tool::orca_tool(
+    domain = "system",
+    verb = "update",
+    role = "admin",
+    execute_gated = false,
+    description = "Update-verb role fixture."
+)]
+async fn update_role_probe(
+    _args: UpdateRoleProbeArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<()> {
+    tokio::task::yield_now().await;
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn a_relayed_ctx_never_gets_the_host_transport() {
@@ -3746,23 +3783,6 @@ mod mesh_tests {
 #[cfg(test)]
 mod mesh_snapshot_tests {
     use super::*;
-
-    #[derive::orca_struct(args)]
-    pub struct UpdateRoleProbeArgs {}
-
-    #[derive_tool::orca_tool(
-        domain = "system",
-        verb = "update",
-        role = "admin",
-        execute_gated = false,
-        description = "Update-verb role fixture."
-    )]
-    async fn update_role_probe(
-        _args: UpdateRoleProbeArgs,
-        _ctx: &contract::ToolCtx,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
 
     fn joined(peer_id: &str, hostname: &str, status: &str, local: bool) -> MeshMember {
         MeshMember::Joined(Box::new(MeshPeerDto {

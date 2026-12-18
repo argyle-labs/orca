@@ -23,6 +23,7 @@ impl Scope {
         }
     }
 
+    #[must_use]
     pub fn token(&self) -> String {
         match self {
             Self::Fleet => "fleet".to_owned(),
@@ -76,6 +77,7 @@ pub fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> bool {
             .is_some_and(|u| dispatch::tool_roles::satisfies(&u.role, "admin"))
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct MemberClassProbe(pub fn(Option<&Path>) -> Option<&'static str>);
 
 inventory::collect!(MemberClassProbe);

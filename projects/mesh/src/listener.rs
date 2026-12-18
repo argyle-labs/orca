@@ -1231,20 +1231,6 @@ mod tests {
     use super::*;
     use dispatch::tool_roles::role_rank;
 
-    #[derive::orca_struct(args)]
-    pub struct GateProbeArgs {}
-
-    #[derive_tool::orca_tool(
-        domain = "test.gate",
-        verb = "probe",
-        role = "admin",
-        remote_admin = true,
-        description = "Role-gate fixture."
-    )]
-    async fn gate_probe(_args: GateProbeArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<()> {
-        Ok(())
-    }
-
     #[test]
     fn a_relayed_invalid_args_error_stays_invalid_across_the_mesh() {
         let e = anyhow::Error::from(contract::OrcaError::invalid("invalid args for t: id: bad"))

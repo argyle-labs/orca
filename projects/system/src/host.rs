@@ -31,6 +31,7 @@ impl From<db::host_addressing::HostAddressingRow> for HostChannel {
 
 /// Best-effort OS hostname read. Used by `system.detail` to fill
 /// `display_name` when no `display_name` channel has been set.
+#[must_use]
 pub fn os_hostname() -> String {
     std::process::Command::new("hostname")
         .output()
@@ -56,6 +57,7 @@ pub fn register_host_refresh(ctx: &mut contract::ToolCtx, p: &impl ProvideHostRe
     ctx.register_service(p.host_refresh());
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct LocalSummaryWarmer(
     pub for<'a> fn(&'a contract::ToolCtx) -> contract::BoxFuture<'a, anyhow::Result<()>>,
 );

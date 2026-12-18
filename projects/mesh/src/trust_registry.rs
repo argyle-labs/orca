@@ -295,7 +295,7 @@ mod tests {
     }
 
     fn pinned_mesh() -> (
-        system::test_env::HomeEnvGuard,
+        system::test_env::EnvSnapshot,
         tempfile::TempDir,
         std::path::PathBuf,
     ) {

@@ -2,6 +2,7 @@ use anyhow::Result;
 
 pub const LOCAL_PEER: &str = "local";
 
+#[derive(Debug)]
 pub struct Target {
     pub host: String,
     pub peer_id: String,
