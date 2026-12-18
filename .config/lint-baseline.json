@@ -1763,7 +1763,6 @@
         "projects/contract/src/host_facts.rs#c9198a48a7159d50": 1,
         "projects/contract/src/identity_provision.rs#416e6cb3fa698bd3": 1,
         "projects/contract/src/json_any.rs#b02adac92959b5fe": 1,
-        "projects/contract/src/lib.rs#500a360473bd2ebd": 1,
         "projects/contract/src/lib.rs#6a6b37cb0408bfb7": 1,
         "projects/contract/src/lib.rs#8f8b859cd8943ac6": 1,
         "projects/contract/src/lib.rs#af983db1dcc283dd": 1,
@@ -1926,7 +1925,6 @@
         "projects/contract/src/error.rs#6880687501b4ee13": 1,
         "projects/contract/src/fanout.rs#2ded30834adc64ef": 1,
         "projects/contract/src/fanout.rs#b9b8bb2e2dee9995": 4,
-        "projects/contract/src/lib.rs#43b95203503ad706": 1,
         "projects/contract/src/permissions.rs#e31dde92691ea936": 2,
         "projects/contract/src/unit.rs#d576bbecfd613d6b": 2
       }
@@ -3111,6 +3109,9 @@
       }
     },
     "orca-derive-support": {
+      "clippy::disallowed_methods": {
+        "projects/derive-support/src/lib.rs#6a488d6cc451b7a1": 1
+      },
       "clippy::expect_used": {
         "projects/derive-support/src/plugin_error.rs#b8a2ac886dad4b7f": 1
       },
@@ -8681,7 +8682,7 @@
       },
       "clippy::too_many_lines": {
         "projects/server/src/main.rs#a434ad8e0f4c2a28": 1,
-        "projects/server/src/main.rs#c63bedd5231834e2": 1,
+        "projects/server/src/main.rs#ac34a4161bd9c254": 1,
         "projects/server/src/mcp/mod.rs#b52a337591e6f988": 1,
         "projects/server/src/mcp/mod.rs#c8f87c919c12d071": 1,
         "projects/server/src/serve/middleware.rs#8cd49cb27160a748": 1,
@@ -12164,8 +12165,6 @@
         "projects/utils/src/capacity_trend.rs#d555924036a2f07c": 1,
         "projects/utils/src/capacity_trend.rs#da07ef1446632ee5": 1,
         "projects/utils/src/capacity_trend.rs#e684d5f9f44cc6b1": 1,
-        "projects/utils/src/command.rs#455e889302149870": 1,
-        "projects/utils/src/command.rs#f1a7997f964616ca": 3,
         "projects/utils/src/framing.rs#f73c88f11eaeb45a": 1,
         "projects/utils/src/http/mod.rs#36db658315ea0e77": 1,
         "projects/utils/src/http/mod.rs#69569493ad1f14d1": 1,
@@ -12868,7 +12867,6 @@
         "projects/utils/src/json_validate.rs#aa333119856d051d": 1
       },
       "clippy::undocumented_unsafe_blocks": {
-        "projects/utils/src/command.rs#213a28ee829979ed": 1,
         "projects/utils/src/path.rs#6264b1fba88d4610": 1,
         "projects/utils/src/path.rs#88f214e8be305ceb": 2,
         "projects/utils/src/path.rs#d70ee5fff825478f": 2,
@@ -12971,12 +12969,10 @@
         "projects/utils/src/tls_pin.rs#68fc7b1528005e98": 1
       },
       "trivial_numeric_casts": {
-        "projects/utils/src/command.rs#f1a7997f964616ca": 3,
         "projects/utils/src/touch.rs#b19d8be21844bb60": 1,
         "projects/utils/src/user.rs#00267ecf873a9c89": 1
       },
       "unsafe_code": {
-        "projects/utils/src/command.rs#213a28ee829979ed": 1,
         "projects/utils/src/path.rs#0fe6c1ac01ec44c6": 2,
         "projects/utils/src/path.rs#6264b1fba88d4610": 1,
         "projects/utils/src/path.rs#88f214e8be305ceb": 2,
@@ -14892,7 +14888,6 @@
         "projects/contract/src/host_facts.rs#c9198a48a7159d50": 1,
         "projects/contract/src/identity_provision.rs#416e6cb3fa698bd3": 1,
         "projects/contract/src/json_any.rs#b02adac92959b5fe": 1,
-        "projects/contract/src/lib.rs#500a360473bd2ebd": 1,
         "projects/contract/src/lib.rs#6a6b37cb0408bfb7": 1,
         "projects/contract/src/lib.rs#8f8b859cd8943ac6": 1,
         "projects/contract/src/lib.rs#af983db1dcc283dd": 1,
@@ -15055,7 +15050,6 @@
         "projects/contract/src/error.rs#6880687501b4ee13": 1,
         "projects/contract/src/fanout.rs#2ded30834adc64ef": 1,
         "projects/contract/src/fanout.rs#b9b8bb2e2dee9995": 4,
-        "projects/contract/src/lib.rs#43b95203503ad706": 1,
         "projects/contract/src/permissions.rs#e31dde92691ea936": 2,
         "projects/contract/src/unit.rs#d576bbecfd613d6b": 2
       }
@@ -16240,6 +16234,9 @@
       }
     },
     "orca-derive-support": {
+      "clippy::disallowed_methods": {
+        "projects/derive-support/src/lib.rs#6a488d6cc451b7a1": 1
+      },
       "clippy::expect_used": {
         "projects/derive-support/src/plugin_error.rs#b8a2ac886dad4b7f": 1
       },
@@ -21435,9 +21432,6 @@
         "projects/server/src/mcp/mod.rs#cc9c2aa9cde5961c": 1,
         "projects/server/src/serve/pdf_gen.rs#85acc3c709292a2d": 1
       },
-      "clippy::assigning_clones": {
-        "projects/server/src/serve/middleware.rs#0014efcb93c56d05": 1
-      },
       "clippy::clone_on_ref_ptr": {
         "projects/server/src/main.rs#06241994a0c4e782": 5,
         "projects/server/src/mcp/mod.rs#f2106304f5dc732d": 1,
@@ -21472,8 +21466,8 @@
         "projects/server/src/serve/auth_routes.rs#49625cfa2b01a0df": 1,
         "projects/server/src/serve/auth_routes.rs#b2a9138ca3b41656": 1,
         "projects/server/src/serve/auth_routes.rs#bd0682f49a2e1fd7": 1,
-        "projects/server/src/serve/middleware.rs#80c229a4571e9bfa": 3,
-        "projects/server/src/serve/middleware.rs#90631c75b7bcddb8": 3,
+        "projects/server/src/serve/middleware.rs#80c229a4571e9bfa": 1,
+        "projects/server/src/serve/middleware.rs#90631c75b7bcddb8": 1,
         "projects/server/src/serve/mod.rs#27e0cf8c7d8965ed": 1,
         "projects/server/src/serve/mod.rs#4619129de900781a": 1,
         "projects/server/src/serve/mod.rs#6c3c304120e8cd74": 1,
@@ -21745,9 +21739,7 @@
         "projects/server/src/serve/auth_routes.rs#af7523b6e4bd716b": 1,
         "projects/server/src/serve/middleware.rs#0163ee9be1d3bffc": 2,
         "projects/server/src/serve/middleware.rs#09302cc191359b71": 2,
-        "projects/server/src/serve/middleware.rs#0aa3db2e15ba5d57": 1,
         "projects/server/src/serve/middleware.rs#0e30b3cc28c00a84": 3,
-        "projects/server/src/serve/middleware.rs#629d9cde56d3a61b": 1,
         "projects/server/src/serve/middleware.rs#c54aefe64ab67407": 1,
         "projects/server/src/serve/middleware.rs#fc61e20c08ce441c": 1,
         "projects/server/src/serve/mod.rs#0e30b3cc28c00a84": 1,
@@ -21814,7 +21806,7 @@
       },
       "clippy::too_many_lines": {
         "projects/server/src/main.rs#a434ad8e0f4c2a28": 1,
-        "projects/server/src/main.rs#c63bedd5231834e2": 1,
+        "projects/server/src/main.rs#ac34a4161bd9c254": 1,
         "projects/server/src/mcp/mod.rs#b52a337591e6f988": 1,
         "projects/server/src/mcp/mod.rs#c8f87c919c12d071": 1,
         "projects/server/src/serve/middleware.rs#8cd49cb27160a748": 1,
@@ -21887,8 +21879,6 @@
         "projects/server/src/main.rs#d924b5bfb6210874": 1,
         "projects/server/src/serve/auth_routes.rs#1983dd79d21567be": 1,
         "projects/server/src/serve/auth_routes.rs#c6b4242f72c1f78d": 1,
-        "projects/server/src/serve/middleware.rs#47ff73717258e71b": 1,
-        "projects/server/src/serve/middleware.rs#d5f4a1933bf91a83": 1,
         "projects/server/src/serve/middleware.rs#f3ede90bbc014def": 1,
         "projects/server/src/serve/mod.rs#176b73a5c571db57": 1,
         "projects/server/src/serve/mod.rs#1ac6ac1cca1c716b": 1,

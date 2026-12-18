@@ -58,19 +58,69 @@ pub fn lit_str(expr: &Expr) -> syn::Result<LitStr> {
     }
 }
 
+const MACRO_ANCHORS: [(&str, &str); 2] = [
+    ("orca-plugin-toolkit", "plugin_toolkit"),
+    ("orca-macro-runtime", "macro_runtime"),
+];
+
 #[must_use]
 pub fn default_crate_path() -> syn::Path {
-    let found = ["orca-macro-runtime", "orca-plugin-toolkit"]
-        .into_iter()
-        .find_map(|package| proc_macro_crate::crate_name(package).ok());
-    match found {
-        Some(proc_macro_crate::FoundCrate::Name(name)) => {
-            let ident = syn::Ident::new(&name, Span::call_site());
-            syn::parse_quote!(::#ident)
+    let extern_name = calling_manifest()
+        .and_then(|manifest| anchor_extern_name(&manifest))
+        .unwrap_or_else(|| MACRO_ANCHORS[0].1.to_owned());
+    let ident = syn::Ident::new(&extern_name, Span::call_site());
+    syn::parse_quote!(::#ident)
+}
+
+fn calling_manifest() -> Option<toml::Table> {
+    let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
+    let text = std::fs::read_to_string(std::path::Path::new(&dir).join("Cargo.toml")).ok()?;
+    text.parse().ok()
+}
+
+fn anchor_extern_name(manifest: &toml::Table) -> Option<String> {
+    let package = manifest
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(toml::Value::as_str);
+    let dependencies = normal_dependencies(manifest);
+    MACRO_ANCHORS.iter().find_map(|&(anchor, lib)| {
+        if package == Some(anchor) {
+            return Some(lib.to_owned());
         }
-        Some(proc_macro_crate::FoundCrate::Itself) => syn::parse_quote!(crate),
-        None => syn::parse_quote!(::plugin_toolkit),
-    }
+        dependencies
+            .iter()
+            .find(|(key, spec)| depends_on(key, spec, anchor))
+            .map(|(key, _)| {
+                if key.as_str() == anchor {
+                    lib.to_owned()
+                } else {
+                    key.replace('-', "_")
+                }
+            })
+    })
+}
+
+fn normal_dependencies(manifest: &toml::Table) -> Vec<(&String, &toml::Value)> {
+    let targets = manifest
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|targets| targets.values());
+    std::iter::once(manifest.get("dependencies"))
+        .chain(targets.map(|target| target.get("dependencies")))
+        .flatten()
+        .filter_map(toml::Value::as_table)
+        .flat_map(|table| table.iter())
+        .collect()
+}
+
+fn depends_on(key: &str, spec: &toml::Value, anchor: &str) -> bool {
+    let package = spec
+        .get("package")
+        .and_then(toml::Value::as_str)
+        .unwrap_or(key);
+    package == anchor || Some(package) == anchor.strip_prefix("orca-")
 }
 
 pub fn parse_path(expr: &Expr) -> syn::Result<syn::Path> {
@@ -99,6 +149,46 @@ mod tests {
         assert!(is_canonical_uuidv7(&id), "{id}");
         assert_eq!(id, derived_tool_id("nfs.create"));
         assert_ne!(id, derived_tool_id("nfs.update"));
+    }
+
+    fn extern_name_for(manifest: &str) -> Option<String> {
+        anchor_extern_name(&manifest.parse().unwrap())
+    }
+
+    #[test]
+    fn the_toolkit_wins_over_macro_runtime() {
+        let manifest = "[dependencies]\nmacro-runtime = { workspace = true }\nplugin-toolkit = { workspace = true }\n";
+        assert_eq!(extern_name_for(manifest).as_deref(), Some("plugin_toolkit"));
+    }
+
+    #[test]
+    fn a_core_crate_on_macro_runtime_gets_macro_runtime() {
+        let manifest = "[dependencies]\nmacro-runtime = { workspace = true }\n";
+        assert_eq!(extern_name_for(manifest).as_deref(), Some("macro_runtime"));
+    }
+
+    #[test]
+    fn dev_dependencies_are_ignored() {
+        let manifest = "[dependencies]\nmacro-runtime = { workspace = true }\n[dev-dependencies]\nplugin-toolkit = { workspace = true }\n";
+        assert_eq!(extern_name_for(manifest).as_deref(), Some("macro_runtime"));
+    }
+
+    #[test]
+    fn a_published_package_name_maps_to_its_lib_name() {
+        let manifest = "[dependencies]\norca-plugin-toolkit = \"1\"\n";
+        assert_eq!(extern_name_for(manifest).as_deref(), Some("plugin_toolkit"));
+    }
+
+    #[test]
+    fn a_renamed_dependency_keeps_its_key() {
+        let manifest = "[target.'cfg(unix)'.dependencies]\ntk = { package = \"orca-plugin-toolkit\", version = \"1\" }\n";
+        assert_eq!(extern_name_for(manifest).as_deref(), Some("tk"));
+    }
+
+    #[test]
+    fn the_anchor_itself_names_its_own_lib_for_tests_and_doctests() {
+        let manifest = "[package]\nname = \"orca-macro-runtime\"\n";
+        assert_eq!(extern_name_for(manifest).as_deref(), Some("macro_runtime"));
     }
 
     #[test]

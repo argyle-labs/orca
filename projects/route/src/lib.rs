@@ -24,7 +24,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use utils::BoxFuture;
 /// The first-class reachability primitive a realizer acts on.
 pub use utils::route::{Route, Routes};
 

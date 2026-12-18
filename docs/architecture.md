@@ -63,6 +63,7 @@ projects/
   plugin-toolkit/  the plugin authoring surface (no core crates)
   plugin-runtime/  plugin binary entry point: serve(plugin) on tool-registry's INVENTORY_DISPATCHER
   plugin-toolkit-build/  build.rs codegen for typed OpenAPI/GraphQL clients
+  replicate/       mesh table replication: LWW export/merge (package orca-replicate, depends on utils only)
   system/mesh/     mesh: mTLS, mDNS discovery, pairing, dispatch, cert rotation
   runtime/         plugin host (package name `plugins`): registry + KV + install
   server/          thin HTTP+MCP transport layer (binary `orca`)
@@ -117,6 +118,16 @@ domain** (the agents domain lives in core at `projects/agents`; its registration
 machinery is exposed through `plugin_toolkit` — like `db`, `secret`, `storage`,
 `service`, `containers` — so any plugin can contribute agents/hooks/skills/commands/
 prompt-fragments into the core domain, with the base roster supplied by the external `argyle-labs/agents` plugin at runtime).
+
+## Process capabilities
+
+Every orca entrypoint (the `orca` daemon/CLI `main` and `plugin_runtime::serve`)
+calls `utils::capabilities::clear_inherited_ambient()` first, before tokio or
+any other thread starts. Ambient capabilities are per-thread and inherited, so
+clearing them once at startup means no thread and no spawned child inherits
+one, whatever the parent was launched with. A helper that needs a capability
+carries it as a file capability. Kernels before 4.3 have no ambient set; there
+the call fails and is ignored, and there is nothing to clear.
 
 ## Ports
 
@@ -190,6 +201,7 @@ Boundaries:
 ## See also
 
 - [`single-binary.md`](single-binary.md) — why one binary, build sequence
+- [`replication.md`](replication.md) — how replicated tables merge across the mesh
 - [`repo-structure.md`](repo-structure.md) — directory-level map
 - [`planned/`](planned/README.md) "Cross-cutting standing rules" — dev + deploy + hard rules
 - [`install-runbook.md`](install-runbook.md) — fresh-host bootstrap

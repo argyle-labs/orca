@@ -2,7 +2,7 @@ Action: orca-notifications orca-system
 App: orca-dev orca-system
 ApplyOutcome: orca-contract orca-system
 Auth: orca-openapi orca-plugin-toolkit-build
-BoxFuture: orca-contract orca-model orca-route
+BoxFuture: orca-model orca-utils
 Capability: orca-contract orca-media orca-storage orca-utils
 CatalogEntry: orca-contract orca-system
 Client: orca-graphql orca-plugin-toolkit orca-utils

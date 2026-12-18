@@ -28,7 +28,7 @@ path = "src/lib.rs"
 # use `#[derive(Replicated)]` (system, db) enable it. Plugins reach the DB over
 # the capability channel and never link rusqlite. See [[plugins-stay-thin]].
 default = []
-replication = ["dep:replication", "dep:rusqlite", "dep:tracing"]
+replication = ["dep:replicate", "dep:rusqlite", "dep:tracing"]
 
 [dependencies]
 # Workspace crates the macros emit paths into.
@@ -47,7 +47,7 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true }
 inventory = { workspace = true }
-replication = { workspace = true, optional = true }
+replicate = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 schemars = { workspace = true }
 serde = { workspace = true }

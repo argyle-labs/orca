@@ -360,8 +360,13 @@ fn daemon_log_path() -> Option<String> {
     )
 }
 
+fn main() -> Result<()> {
+    utils::capabilities::clear_inherited_ambient();
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
     utils::privileged::ensure_shippable()?;

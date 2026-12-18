@@ -24,8 +24,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
+use ::replicate::ReplicatedRegistration;
 use anyhow::Result;
-use replication::ReplicatedRegistration;
 use rusqlite::Connection;
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -81,8 +81,8 @@ pub fn merge_bundle(conn: &Connection, bundle: BTreeMap<String, Value>) -> Resul
         .values()
         .map(|v| v.as_array().map_or(0, Vec::len))
         .sum();
-    if rows > replication::replicate_table::MAX_BUNDLE_ROWS {
-        replication::replicate_table::audit_reject("*", &rows, "bundle exceeds row cap");
+    if rows > ::replicate::replicate_table::MAX_BUNDLE_ROWS {
+        ::replicate::replicate_table::audit_reject("*", &rows, "bundle exceeds row cap");
         return Ok(0);
     }
     let mut total = 0;
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn bundle_over_row_cap_is_rejected() {
         let a = test_conn();
-        let rows: Vec<Value> = (0..=replication::replicate_table::MAX_BUNDLE_ROWS)
+        let rows: Vec<Value> = (0..=::replicate::replicate_table::MAX_BUNDLE_ROWS)
             .map(|i| serde_json::json!({"id": i.to_string()}))
             .collect();
         let mut bundle = BTreeMap::new();

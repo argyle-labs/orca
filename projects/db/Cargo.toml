@@ -21,7 +21,7 @@ test-util = []
 
 [dependencies]
 macro-runtime = { workspace = true, features = ["replication"] }
-replication = { workspace = true }
+replicate = { workspace = true }
 plugin-abi = { workspace = true }
 # `rt` (for `utils::shutdown`) and `pki` (mesh registry); the rest of what this crate uses —
 # hash/id/path/reachability/route/time/url — is ungated. `utils`' `full` default

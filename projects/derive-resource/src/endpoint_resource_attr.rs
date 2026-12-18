@@ -77,7 +77,7 @@ impl Parse for EndpointResourceAttr {
             plugin: plugin
                 .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `plugin = \"...\"`"))?,
             table,
-            crate_path: crate_path.unwrap_or_else(|| syn::parse_quote!(::plugin_toolkit)),
+            crate_path: crate_path.unwrap_or_else(derive_support::default_crate_path),
             lww,
             skip,
             peer_writable,

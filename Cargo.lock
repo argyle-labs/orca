@@ -4116,10 +4116,10 @@ dependencies = [
 name = "orca-derive-support"
 version = "0.2.1-rc.21"
 dependencies = [
- "proc-macro-crate",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -4521,6 +4521,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "orca-plugin-toolkit",
  "orca-tool-registry",
+ "orca-utils",
 ]
 
 [[package]]
@@ -4890,6 +4891,7 @@ dependencies = [
  "regex-lite",
  "reqwest 0.13.5",
  "roxmltree 0.20.0",
+ "rustix",
  "rustls",
  "rustls-pemfile",
  "schemars 1.2.3",

@@ -78,7 +78,7 @@
   "projects/contract/src/host_facts.rs": 57,
   "projects/contract/src/identity_provision.rs": 3,
   "projects/contract/src/json_any.rs": 8,
-  "projects/contract/src/lib.rs": 41,
+  "projects/contract/src/lib.rs": 38,
   "projects/contract/src/notification_source.rs": 59,
   "projects/contract/src/owner.rs": 25,
   "projects/contract/src/paging.rs": 36,
