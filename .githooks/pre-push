@@ -195,6 +195,8 @@ gate() {
   cargo fmt --all -- --check
   echo "==> test-scope guard"
   ./scripts/check-no-test-scope.sh
+  echo "==> duplicate crate ratchet"
+  ./scripts/check-dup-crates.sh
 
   if [ -f .config/hakari.toml ]; then
     echo "==> workspace-hack (hakari)"
