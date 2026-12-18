@@ -587,7 +587,7 @@ mod tests {
         let allowed = [
             ("db/src/plugin_db_policy.rs", "exec_db_op"),
             ("plugin-toolkit/src/runtime.rs", "exec_db_op_pooled"),
-            ("system/src/plugin_manager.rs", "apply_decl"),
+            ("system-plugins/src/plugin_manager.rs", "apply_decl"),
         ];
         let needles = ["exec_db_op", "exec_db_op_pooled", "apply_decl"];
         let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';

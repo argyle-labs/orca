@@ -114,7 +114,7 @@ run `orca --help` for the build-current list.
 | Host identity / status / system_info collectors (`host.info`, `system.detail`) | `projects/system/src/{host.rs,host_identity.rs,host_status.rs}` |
 | Daemon (HTTP 12000 / HTTPS 12443 / mesh 12002, dual-bind, runtime log levels) | `projects/system-lifecycle/src/daemon.rs` |
 | Config store (SQLite, history, schemas, owner-routing; `config.*`, `schema.*`) | `projects/db/src/config_store.rs` + `projects/db/migrations/` |
-| Mesh: mTLS, mDNS discovery, peer pairing, dispatch, cert rotation (`system.mesh.*`) | `projects/system/src/mesh` |
+| Mesh: mTLS, mDNS discovery, peer pairing, dispatch, cert rotation (`system.mesh.*`) | `projects/mesh/src` |
 | Secrets store (encrypted SQLite; `secrets.*`) + auth (`auth.*`) + PKI (`pki.*`) | `projects/auth/src/{secrets.rs,pki.rs}` |
 | Namespaces — per-user shareable workspaces (`namespace.*`) | `projects/namespace` |
 | Files surface (`files.{list,read,update,delete,stat,search,tree}`) | `projects/files` |
