@@ -182,7 +182,7 @@ fn baseline_plugin_present(name: &str) -> bool {
     plugin_loader::loaded_plugins()
         .iter()
         .any(|p| p.software == name)
-        || system::plugin_manager::installed_software_on_disk()
+        || system_plugins::plugin_manager::installed_software_on_disk()
             .iter()
             .any(|s| s == name)
 }
@@ -203,7 +203,7 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
             return Ok(());
         }
     };
-    match system::plugin_manager::install_from_catalog(
+    match system_plugins::plugin_manager::install_from_catalog(
         BASELINE_PLUGIN_NAME,
         None,
         false,

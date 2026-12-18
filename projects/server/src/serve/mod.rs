@@ -961,7 +961,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // executable. Each plugin handshakes independently; a failed one is logged
     // and skipped, never fatal. It runs inline before serving begins — loaded
     // plugin tools are then routable the moment the listener binds.
-    let (loaded, failed) = system::plugin_manager::scan_and_load();
+    let (loaded, failed) = system_plugins::plugin_manager::scan_and_load();
     if !loaded.is_empty() || !failed.is_empty() {
         tracing::info!(
             loaded = ?loaded,

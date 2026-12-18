@@ -92,7 +92,7 @@ async fn plugin_install_surface_end_to_end() {
         "refusal must cite the compat gate: {msg}"
     );
     // Nothing landed in the install dir under the canonical name.
-    let install_dir = system::plugin_manager::install_dir().unwrap();
+    let install_dir = system_plugins::plugin_manager::install_dir().unwrap();
     assert!(
         !install_dir.join("libjellyfin.dylib").exists(),
         "refused install must not have created a jellyfin artifact"
@@ -155,7 +155,7 @@ async fn plugin_install_surface_end_to_end() {
     let removed = plugin_loader::unload_plugin("jellyfin");
     assert_eq!(removed, 1, "jellyfin should have been loaded");
     assert!(!plugin_loader::is_loaded("jellyfin"));
-    let (loaded, failed) = system::plugin_manager::scan_and_load();
+    let (loaded, failed) = system_plugins::plugin_manager::scan_and_load();
     eprintln!("startup scan: loaded={loaded:?} failed={failed:?}");
     assert!(
         loaded.contains(&"jellyfin".to_owned()),

@@ -822,7 +822,7 @@ async fn run_system_update(
     }
 
     if let Some(raw) = args.plugin_signatures.as_deref() {
-        use system::plugin_fetch::{SIGNATURE_POLICY_KEY, SignaturePolicy};
+        use system_plugins::plugin_fetch::{SIGNATURE_POLICY_KEY, SignaturePolicy};
         match SignaturePolicy::parse(raw) {
             None => errors.push(format!(
                 "plugin_signatures must be `enforce` or `warn`, got `{raw}`"
@@ -1430,7 +1430,7 @@ async fn find_release_by_tag(
     // Resolve across the linux musl/gnu fallback (a static-musl asset also runs
     // on glibc hosts), preferring the versioned name over legacy within each
     // candidate — the same single rule the channel-latest + delegate paths use.
-    let candidates = system::release_targets::linux_asset_candidates(build_target);
+    let candidates = system_plugins::release_targets::linux_asset_candidates(build_target);
     let names: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
     let asset_name =
         resolve_asset_name(&names, APP_NAME, &stripped, &candidates).with_context(|| {
@@ -1760,7 +1760,7 @@ mod tests {
     // matching". The resolver must fall back across the linux musl↔gnu axis.
 
     fn musl_candidates() -> Vec<String> {
-        system::release_targets::linux_asset_candidates("x86_64-unknown-linux-musl")
+        system_plugins::release_targets::linux_asset_candidates("x86_64-unknown-linux-musl")
     }
 
     #[test]

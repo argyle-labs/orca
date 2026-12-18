@@ -10,6 +10,7 @@ name = "system_lifecycle"
 path = "src/lib.rs"
 
 [dependencies]
+system-plugins = { workspace = true }
 system-storage = { workspace = true }
 backup = { workspace = true }
 system = { workspace = true }

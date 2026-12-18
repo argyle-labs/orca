@@ -37,6 +37,7 @@ agents = { workspace = true, default-features = true }
 auth = { workspace = true }
 plugins = { workspace = true }
 system = { workspace = true }
+system-plugins = { workspace = true }
 system-storage = { workspace = true }
 system-ops = { workspace = true }
 system-services = { workspace = true }

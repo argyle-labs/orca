@@ -1277,7 +1277,7 @@ async fn cmd_admin_cron_apply() -> Result<()> {
 /// payload never is.
 async fn cmd_admin_plugin_apply() -> Result<()> {
     use std::io::{Read, Write};
-    use system::plugin_apply::{self, SeamReply};
+    use system_plugins::plugin_apply::{self, SeamReply};
     let caller_uid = std::env::var("SUDO_UID").unwrap_or_else(|_| "direct".into());
     let mut buf = String::new();
     let run = async {
@@ -1338,12 +1338,12 @@ fn cmd_admin_plugin_trust_signed() -> Result<()> {
         .read_to_string(&mut name)
         .context("read plugin name from stdin")?;
     let name = name.trim();
-    system::plugin_apply::validate_plugin_name(name)?;
+    system_plugins::plugin_apply::validate_plugin_name(name)?;
     cmd_admin_plugin_trust(name, false)
 }
 
 fn cmd_admin_plugin_trust(name: &str, unsigned: bool) -> Result<()> {
-    use system::plugin_apply::{self, Signing};
+    use system_plugins::plugin_apply::{self, Signing};
     anyhow::ensure!(
         plugin_apply::is_root(),
         "plugin-trust must run as root (sudo orca admin plugin-trust {name})"
@@ -1354,7 +1354,7 @@ fn cmd_admin_plugin_trust(name: &str, unsigned: bool) -> Result<()> {
         tracing::warn!(plugin = %name, "plugin-trust --unsigned: recording without a signature check");
         Signing::Unsigned
     } else {
-        Signing::Required(system::plugin_sig::trusted_keys())
+        Signing::Required(system_plugins::plugin_sig::trusted_keys())
     };
     let trusted = plugin_apply::trust(
         &home,

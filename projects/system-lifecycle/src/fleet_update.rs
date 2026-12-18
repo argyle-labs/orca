@@ -34,7 +34,7 @@ use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
 use system::mesh::fleet_targets::{LOCAL_PEER, Target, fleet_targets};
 use system::mesh::subscribe::{self, FleetUpdateEvent};
-use system::plugin_manager::{
+use system_plugins::plugin_manager::{
     PluginListArgs, PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput,
 };
 
@@ -462,17 +462,20 @@ async fn run_plugins(
     if !t.is_local && utils::reachability::is_asleep(&t.peer_id) {
         return;
     }
-    let list =
-        match dispatch_at::<system::plugin_manager::PluginList>(t, PluginListArgs::default(), ctx)
-            .await
-        {
-            Ok(l) => l,
-            Err(e) => {
-                out.errors
-                    .push(format!("{}: plugin list failed: {e:#}", t.host));
-                return;
-            }
-        };
+    let list = match dispatch_at::<system_plugins::plugin_manager::PluginList>(
+        t,
+        PluginListArgs::default(),
+        ctx,
+    )
+    .await
+    {
+        Ok(l) => l,
+        Err(e) => {
+            out.errors
+                .push(format!("{}: plugin list failed: {e:#}", t.host));
+            return;
+        }
+    };
 
     // Only rows that are actually present on the host are updatable.
     let installed: Vec<_> = list
@@ -548,7 +551,7 @@ async fn probe_or_apply(
         installed,
         ..Default::default()
     };
-    match dispatch_at::<system::plugin_manager::PluginUpdate>(t, args, ctx).await {
+    match dispatch_at::<system_plugins::plugin_manager::PluginUpdate>(t, args, ctx).await {
         Ok(out) => {
             (row.status, row.reason, row.applied) = plugin_row_outcome(&out);
             row.target = (!out.target_version.is_empty()).then_some(out.target_version);
@@ -1654,7 +1657,9 @@ mod tests {
             name: "peacock".into(),
             installed_version: installed.map(Into::into),
             target_version: target.into(),
-            update_available: system::plugin_manager::plugin_update_available(installed, target),
+            update_available: system_plugins::plugin_manager::plugin_update_available(
+                installed, target,
+            ),
             executed,
             note: "note".into(),
         }

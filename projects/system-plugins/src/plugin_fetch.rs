@@ -31,7 +31,7 @@
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::update;
+use system::update;
 
 /// GitHub REST API version pin (same as `update.rs`).
 const GITHUB_API_VERSION: &str = "2022-11-28";
@@ -1407,7 +1407,7 @@ mod tests {
             // `fetch_file` actually threads through IS the one
             // `update::resolve_github_token()` resolves — not a second,
             // independently-implemented token lookup.
-            let _env = crate::test_env::snapshot();
+            let _env = system::test_env::snapshot();
             let tmp = tempfile::TempDir::new().expect("tempdir");
             let dbp = tmp.path().join("orca.db");
             // SAFETY: sound under nextest's process-per-test; under threaded

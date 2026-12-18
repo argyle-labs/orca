@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::plugin_manager::CatalogEntry;
 use crate::release_targets::{TARGET_TRIPLES, linux_asset_candidates};
-use crate::update;
+use system::update;
 
 pub const PLUGIN_ORG: &str = "argyle-labs";
 pub const PLUGIN_TOPIC: &str = "plugin";

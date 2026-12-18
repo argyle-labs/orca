@@ -1201,7 +1201,7 @@ pub async fn install_from_catalog(
     allow_unsigned: bool,
     ctx: &ToolCtx,
 ) -> Result<PluginInstallOutput> {
-    let prerelease = crate::update_state::prerelease_for_this_host(prerelease);
+    let prerelease = system::update_state::prerelease_for_this_host(prerelease);
     if !crate::plugin_discovery::is_allowed_plugin_id(name) {
         bail!("'{name}' is not a valid plugin name");
     }
@@ -1227,7 +1227,7 @@ pub async fn install_from_catalog(
     .await
     {
         Ok(f) => f,
-        Err(e) if crate::update::resolve_github_token().is_empty() => {
+        Err(e) if system::update::resolve_github_token().is_empty() => {
             delegate_plugin_fetch(&entry, version, prerelease, allow_unsigned, ctx)
                 .await
                 .with_context(|| format!("direct plugin fetch failed ({e}); delegate"))?
@@ -1423,7 +1423,7 @@ pub struct PluginUpdateOutput {
 /// strictly newer under the shared semver comparator.
 pub fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
     match installed {
-        Some(cur) => crate::update_state::is_update_available(cur, target),
+        Some(cur) => system::update_state::is_update_available(cur, target),
         None => true,
     }
 }
@@ -1434,10 +1434,10 @@ pub fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
 /// operator choosing that tag, so a pinned downgrade still applies.
 fn plugin_update_skip(installed: Option<&str>, target: &str, pinned: bool) -> Option<String> {
     let cur = installed?;
-    if crate::update_state::is_update_available(cur, target) {
+    if system::update_state::is_update_available(cur, target) {
         return None;
     }
-    if crate::update_state::is_newer_full(cur, target) {
+    if system::update_state::is_newer_full(cur, target) {
         return (!pinned)
             .then(|| format!("installed {cur} is newer than catalog {target}; not downgrading"));
     }
@@ -1507,7 +1507,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         &entry.target_software,
         &entry.repo_url,
         args.version.as_deref(),
-        crate::update_state::prerelease_for_this_host(args.prerelease),
+        system::update_state::prerelease_for_this_host(args.prerelease),
     )
     .await?;
 
@@ -1666,7 +1666,7 @@ async fn delegate_plugin_fetch(
     allow_unsigned: bool,
     ctx: &ToolCtx,
 ) -> Result<crate::plugin_fetch::FetchedPlugin> {
-    let target = crate::update::build_target().to_owned();
+    let target = system::update::build_target().to_owned();
     if target == "unknown-target" {
         bail!("this daemon has no baked build target; cannot delegate a plugin fetch");
     }
@@ -1678,7 +1678,7 @@ async fn delegate_plugin_fetch(
         .filter(|p| p.departed_at.is_none())
         .collect();
     if candidates.is_empty() {
-        bail!(crate::update::no_peer_message());
+        bail!(system::update::no_peer_message());
     }
 
     // Surface a clear error if no transport is registered, rather than letting
@@ -1712,7 +1712,7 @@ async fn delegate_plugin_fetch(
                 continue;
             }
         };
-        if let Err(e) = crate::update::verify_sha256(&bytes, &out.sha256) {
+        if let Err(e) = system::update::verify_sha256(&bytes, &out.sha256) {
             errs.push(format!("{}: sha256 verify: {e}", peer.peer_hostname));
             continue;
         }
@@ -2295,7 +2295,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn install_dir_derives_from_orca_home() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {
@@ -2309,7 +2309,7 @@ mod tests {
     #[cfg(unix)]
     #[serial_test::serial(env)]
     fn installed_software_on_disk_scans_executables_only() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {
@@ -2337,7 +2337,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn installed_software_on_disk_empty_when_no_dir() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {
@@ -2353,7 +2353,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn scan_and_load_empty_when_dir_absent() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::TempDir::new().unwrap();
         // SAFETY: sound under nextest's process-per-test; under threaded cargo test, env readers outside serial(env) can still race.
         unsafe {
@@ -2558,7 +2558,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn sideload_refuses_reserved_name() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let bin = tmp.path().join("komga-main.bin");
@@ -2578,7 +2578,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn sideload_refuses_malformed_name_before_probe_or_copy() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         // An empty file: reaching a probe/spawn would fail differently.
@@ -2609,7 +2609,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn sideload_refuses_installed_name_without_replace() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let dir = install_dir().unwrap();
@@ -2634,7 +2634,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn install_file_and_name_takes_the_sideload_path() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginInstallArgs {
@@ -2655,7 +2655,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn install_requires_file_or_name() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginInstallArgs::default();
@@ -2669,7 +2669,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn install_rejects_missing_file() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let missing = tmp.path().join("does-not-exist");
@@ -2691,7 +2691,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn create_invoke_requires_tool() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginCreateArgs {
@@ -2716,7 +2716,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn invoke_unknown_verb_is_refused() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         // No loaded plugin owns this verb, so dispatch is refused before any
@@ -2735,7 +2735,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn uninstall_requires_nonempty_name() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginUninstallArgs {
@@ -2752,7 +2752,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn uninstall_reports_not_installed_for_unknown_plugin() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         // Fresh temp ORCA_HOME: nothing on disk, nothing loaded, so an unknown
@@ -2774,7 +2774,7 @@ mod tests {
     #[cfg(unix)]
     #[serial_test::serial(env)]
     async fn uninstall_removes_on_disk_artifact() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // A plugin file present in the install dir (but never loaded live) is
         // removed from disk and the tool reports removed_from_disk=true /
         // unloaded=false. No subprocess is spawned — pure filesystem side effect.
@@ -2805,7 +2805,7 @@ mod tests {
     #[cfg(unix)]
     #[serial_test::serial(env)]
     async fn uninstall_trims_name_before_lookup() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // The name is trimmed: a padded, on-disk plugin name still resolves and
         // is removed (guards the `.trim()` + install_filename join path).
         let tmp = tempfile::tempdir().unwrap();
@@ -2835,7 +2835,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn create_install_file_and_name_takes_the_sideload_path() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // action=install forwards to plugin_install; --file plus --name is a
         // sideload, so a missing file bails before any fetch or subprocess.
         let tmp = tempfile::tempdir().unwrap();
@@ -2862,7 +2862,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn create_install_requires_file_or_name() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // action=install with neither --file nor --name bails before touching
         // the install dir or the network.
         let tmp = tempfile::tempdir().unwrap();
@@ -2889,7 +2889,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn create_install_rejects_missing_file() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // action=install --file <missing> bails at the is_file() guard, before
         // any spawn/handshake.
         let tmp = tempfile::tempdir().unwrap();
@@ -2917,7 +2917,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn create_invoke_unknown_verb_is_refused() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // action=invoke with a tool no loaded plugin owns is refused before any
         // dispatch to a plugin subprocess.
         let tmp = tempfile::tempdir().unwrap();
@@ -3313,7 +3313,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn sideload_refuses_name_matching_undotted_secret() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let dbf = tempfile::NamedTempFile::new().unwrap();
@@ -3350,7 +3350,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn install_from_catalog_refuses_name_matching_undotted_secret() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("collide-xyz", "available")]);
@@ -3377,7 +3377,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn install_from_catalog_refuses_a_reserved_or_invalid_name() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         for bad in ["ui", "github_token", "Bad/Name"] {
@@ -3425,7 +3425,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn serve_asset_ignores_a_caller_supplied_repo() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("sonarr", "available")]);
@@ -3453,7 +3453,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn catalog_resolved_returns_fresh_cache_without_network() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         seed_catalog(vec![entry("cached-only-xyz", "available")]);
         let got = catalog_resolved().await;
         assert!(
@@ -3465,7 +3465,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn plugin_list_projects_cached_catalog_to_rows() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![
@@ -3489,7 +3489,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn plugin_detail_finds_cached_entry() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("gamma", "planned")]);
@@ -3512,7 +3512,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn plugin_detail_errors_for_unknown_name() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("gamma", "planned")]);
@@ -3534,7 +3534,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn install_by_name_invalid_name_is_refused() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![entry("known", "available")]);
@@ -3561,7 +3561,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn install_by_name_is_release_derived_not_status_gated() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // Installability is release-derived: the catalog `status` (here
         // "unreleased") is NOT consulted. Install proceeds to resolve the repo's
         // actual release and fails only because "wip" publishes none — proven by
@@ -3597,7 +3597,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn update_is_release_derived_not_status_gated() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // Mirrors `install_by_name_is_release_derived_not_status_gated`: update must
         // not consult the catalog `status` hint either.
         //
@@ -3636,7 +3636,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn update_sideloaded_plugin_not_in_catalog_skips_cleanly() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // A plugin absent from the catalog is sideloaded: no release source to
         // resolve. `plugin.update` must skip cleanly rather than 404 or error out.
         let tmp = tempfile::tempdir().unwrap();
@@ -3668,7 +3668,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn update_available_plugin_takes_resolve_path() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // An `available` entry is NOT short-circuited: it proceeds to resolve the
         // repo's release and fails only because the fake repo publishes none —
         // proven by the error naming the resolve of that repo, not a skip note.
@@ -3697,7 +3697,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn delegate_plugin_fetch_bails_when_no_paired_peers() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // With a fresh temp ORCA_HOME the peer db is empty, so delegate-on-miss
         // has no member to relay the fetch to and must fail with actionable
         // guidance rather than attempting any RemoteExec dispatch.
@@ -3719,7 +3719,7 @@ mod tests {
     #[cfg(unix)]
     #[serial_test::serial(env)]
     fn scan_and_load_ignores_non_executable_dir_contents() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // The install dir exists but holds only a non-executable file (a stray
         // README). `scan_and_load` must read the dir, skip the non-plugin file,
         // and return empty lists without ever attempting a spawn.
@@ -3746,7 +3746,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn delegate_plugin_fetch_bails_when_no_remote_exec_transport() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // A paired member exists, so delegate-on-miss gets past the no-member
         // guard.
         // The guard_ctx has no RemoteExec service registered, so the function must
@@ -3826,7 +3826,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn apply_plugin_schema_materializes_declared_table() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // A plugin that declares a table has it materialized as a real SQL table
         // in its namespace (`plug__<ns>__<table>`), reachable via the typed db-op
         // surface — a List on the fresh table returns cleanly with no rows.
@@ -3859,7 +3859,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn apply_plugin_schema_refuses_foreign_namespace() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let _ctx = guard_ctx(&tmp);
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
@@ -3887,7 +3887,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn apply_plugin_schema_is_noop_for_empty_declaration() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         // A plugin that declares no tables is a clean no-op: apply touches the db
         // for nothing, so no `plug__%` table is ever created.
         let tmp = tempfile::tempdir().unwrap();
@@ -3919,7 +3919,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn install_by_name_matches_on_target_software_alias() {
-        let _env = crate::test_env::snapshot();
+        let _env = system::test_env::snapshot();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(vec![CatalogEntry {
