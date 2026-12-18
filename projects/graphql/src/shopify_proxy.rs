@@ -34,10 +34,7 @@ fn shopify_admin_version() -> String {
     struct OrcaConfig {
         specs: Option<SpecsSection>,
     }
-    let home = std::env::var("HOME").unwrap_or_default();
-    let toml_path =
-        std::env::var("ORCA_CONFIG").unwrap_or_else(|_| format!("{home}/.orca/orca.toml"));
-    std::fs::read_to_string(&toml_path)
+    std::fs::read_to_string(utils::home::orca_config_path())
         .ok()
         .and_then(|raw| toml::from_str::<OrcaConfig>(&raw).ok())
         .and_then(|cfg| cfg.specs?.shopify_admin_version)
