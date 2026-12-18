@@ -614,7 +614,7 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
 
     let inner_fn = item;
 
-    let cli_block = match attr.cli_mode.as_ref().map(|i| i.to_string()).as_deref() {
+    let cli_block = match attr.cli_mode.as_ref().map(ToString::to_string).as_deref() {
         Some("manual") | Some("skip") => quote! {},
         _ => quote! {
             const _: () = {

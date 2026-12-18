@@ -82,7 +82,7 @@ fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> 
         let key = nv
             .path
             .get_ident()
-            .map(|i| i.to_string())
+            .map(ToString::to_string)
             .unwrap_or_default();
         if key == "crate" {
             crate_path = Some(parse_path(&nv.value)?);
@@ -171,7 +171,7 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
         .iter()
         .map(|f| f.ident.as_ref().expect("named field"))
         .collect();
-    let field_names: Vec<String> = field_idents.iter().map(|i| i.to_string()).collect();
+    let field_names: Vec<String> = field_idents.iter().map(ToString::to_string).collect();
 
     if !field_names.contains(&cfg.pk) {
         return Err(syn::Error::new_spanned(

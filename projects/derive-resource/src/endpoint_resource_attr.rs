@@ -30,7 +30,7 @@ impl Parse for EndpointResourceAttr {
             let key = nv
                 .path
                 .get_ident()
-                .map(|i| i.to_string())
+                .map(ToString::to_string)
                 .unwrap_or_default();
             if key == "crate" {
                 let Expr::Path(p) = &nv.value else {
@@ -97,7 +97,11 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: ItemStruct) -> syn::Resul
     };
 
     let data_fields = named.iter().filter(|f| {
-        let n = f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+        let n = f
+            .ident
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
         n != "name" && n != "routes" && n != "enabled"
     });
 

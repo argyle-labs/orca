@@ -114,7 +114,7 @@ pub async fn exec_gated<T: OrcaToolDef>(
     if dry_run && let Some(obj) = body.as_object_mut() {
         #[allow(clippy::disallowed_types)]
         obj.insert(
-            contract::plan::DRY_RUN_FIELD.to_string(),
+            contract::plan::DRY_RUN_FIELD.to_owned(),
             serde_json::Value::Bool(true),
         );
     }
@@ -125,7 +125,7 @@ pub async fn exec_gated<T: OrcaToolDef>(
         {
             #[allow(clippy::disallowed_types)]
             obj.insert(
-                contract::plan::EXECUTE_FIELD.to_string(),
+                contract::plan::EXECUTE_FIELD.to_owned(),
                 serde_json::Value::Bool(true),
             );
         }
@@ -136,7 +136,7 @@ pub async fn exec_gated<T: OrcaToolDef>(
                 T::NAME,
                 body,
                 ctx.relay_caller(),
-                ctx.correlation_id().map(str::to_string),
+                ctx.correlation_id().map(str::to_owned),
             )
             .await;
     }
@@ -152,13 +152,13 @@ pub async fn exec_gated<T: OrcaToolDef>(
         )
     })?;
     client
-        .post_tool(T::NAME, body, ctx.correlation_id().map(str::to_string))
+        .post_tool(T::NAME, body, ctx.correlation_id().map(str::to_owned))
         .await
 }
 
 pub fn local_daemon_url() -> String {
     if let Ok(url) = std::env::var("ORCA_DAEMON_URL") {
-        let trimmed = url.trim_end_matches('/').to_string();
+        let trimmed = url.trim_end_matches('/').to_owned();
         if !trimmed.is_empty() {
             return trimmed;
         }

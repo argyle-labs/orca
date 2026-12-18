@@ -48,7 +48,7 @@ impl Parse for PluginStructAttr {
                     let key = nv
                         .path
                         .get_ident()
-                        .map(|i| i.to_string())
+                        .map(ToString::to_string)
                         .unwrap_or_default();
                     match key.as_str() {
                         "crate" => match &nv.value {
@@ -146,7 +146,7 @@ pub fn deprecated_plugin_attr_span(item: &DeriveInput) -> Option<proc_macro2::Sp
         attrs
             .iter()
             .find(|a| a.path().is_ident("plugin"))
-            .map(|a| a.span())
+            .map(Spanned::span)
     }
     if let Some(s) = scan(&item.attrs) {
         return Some(s);

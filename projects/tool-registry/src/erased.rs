@@ -1144,7 +1144,7 @@ mod tests {
 
     impl contract::ArgRefusalHint for EchoHint {
         fn hint(&self, _ctx: &ToolCtx, message: &str) -> Option<String> {
-            message.contains("target").then(|| "hinted".to_string())
+            message.contains("target").then(|| "hinted".to_owned())
         }
     }
 

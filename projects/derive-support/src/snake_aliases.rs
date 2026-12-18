@@ -96,7 +96,7 @@ fn serde_attr_leaves_alone(attr: &Attribute, alias: &str) -> bool {
         let key = meta
             .path
             .get_ident()
-            .map(|i| i.to_string())
+            .map(ToString::to_string)
             .unwrap_or_default();
         if meta.input.peek(syn::Token![=]) {
             let value: syn::Expr = meta.value()?.parse()?;
