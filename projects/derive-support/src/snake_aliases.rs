@@ -110,7 +110,7 @@ fn serde_attr_leaves_alone(attr: &Attribute, alias: &str) -> bool {
         } else if meta.input.peek(syn::token::Paren) {
             let content;
             syn::parenthesized!(content in meta.input);
-            let _: TokenStream2 = content.parse()?;
+            drop::<TokenStream2>(content.parse()?);
             if key == "rename" {
                 skip = true;
             }

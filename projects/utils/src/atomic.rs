@@ -307,7 +307,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let p = dir.path().join("a.txt");
         write(&p, b"hello").unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"hello");
+        assert_eq!(fs::read(&p).unwrap(), b"hello");
     }
 
     #[test]
@@ -316,8 +316,8 @@ mod tests {
         let p = dir.path().join("a.txt");
         write(&p, b"first").unwrap();
         write(&p, b"second").unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"second");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(&p).unwrap(), b"second");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
@@ -354,10 +354,10 @@ mod tests {
         let p = dir.path().join("d").join("state.json");
         write_mode(&p, b"1", 0o600).unwrap();
         write_mode(&p, b"2", 0o640).unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"2");
+        assert_eq!(fs::read(&p).unwrap(), b"2");
         let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode, 0o640);
-        assert_eq!(std::fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]

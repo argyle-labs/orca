@@ -10,7 +10,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Fingerprint([u8; 32]);
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
 #[error("certificate pin must be 64 lowercase hex digits")]
 pub struct InvalidFingerprint;
 
@@ -44,7 +44,7 @@ impl fmt::Debug for Fingerprint {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("server certificate sha256 {seen} does not match pin {pin}")]
 pub struct PinMismatch {
     pub seen: Fingerprint,
@@ -64,7 +64,9 @@ impl PinMismatch {
                 return Some(m);
             }
             cur = match err.downcast_ref::<std::io::Error>() {
-                Some(io) => io.get_ref().map(|inner| inner as _),
+                Some(io) => io
+                    .get_ref()
+                    .map(|inner| -> &(dyn std::error::Error + 'static) { inner }),
                 None => err.source(),
             };
         }
@@ -75,7 +77,7 @@ impl PinMismatch {
 /// Accepts the one certificate whose SHA-256 matches the pin, ignoring CA chain
 /// and hostname, but still verifies handshake signatures so the peer must hold
 /// that certificate's private key.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct PinVerifier {
     pin: Fingerprint,
     algs: WebPkiSupportedAlgorithms,

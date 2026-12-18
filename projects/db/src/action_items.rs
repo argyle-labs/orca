@@ -37,6 +37,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<ActionItem> {
 
 /// Insert a pending item, or refresh the pending one with the same key.
 /// Returns the stored item.
+#[derive(Debug)]
 pub struct Raise<'a> {
     pub dedup_key: &'a str,
     pub tool: &'a str,

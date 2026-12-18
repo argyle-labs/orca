@@ -45,7 +45,7 @@ impl<'de> Deserialize<'de> for JsonSchemaNode {
         struct V;
         impl<'de> Visitor<'de> for V {
             type Value = JsonSchemaNode;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a JSON Schema (object or boolean)")
             }
             fn visit_bool<E: de::Error>(self, b: bool) -> Result<Self::Value, E> {
@@ -109,7 +109,7 @@ pub enum Dependency {
     Schema(Box<JsonSchemaNode>),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(
     description = "`exclusiveMinimum`/`exclusiveMaximum`: numeric in draft-06+, boolean in draft-4."
@@ -364,7 +364,7 @@ impl<'de> Deserialize<'de> for SchemaObject {
         struct V;
         impl<'de> Visitor<'de> for V {
             type Value = SchemaObject;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a JSON Schema object")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {

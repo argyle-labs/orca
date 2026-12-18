@@ -836,9 +836,11 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
                 .status()?;
             if let Err(e) = utils::state::wait_for_mode(DaemonMode::Parked, 5).await {
                 // Parking timed out — reclaim immediately so daemon isn't stuck parked
-                _ = Command::new("kill")
-                    .args(["-USR2", &pid.to_string()])
-                    .status();
+                drop(
+                    Command::new("kill")
+                        .args(["-USR2", &pid.to_string()])
+                        .status(),
+                );
                 return Err(e.context("daemon did not park in time; reclaim sent"));
             }
             println!("[orca] daemon parked — dev server taking port {port}");
@@ -851,7 +853,7 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
     if let Some(mut s) = utils::state::read()? {
         s.mode = DaemonMode::Dev;
         s.active_pid = std::process::id();
-        _ = utils::state::write(&s);
+        drop(utils::state::write(&s));
     }
 
     // Run dev server (Ctrl-C will exit)
@@ -887,9 +889,11 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
                 .or(daemon_binary);
             if let Some(bin) = binary {
                 println!("[orca] daemon gone — respawning {bin}");
-                _ = Command::new(&bin)
-                    .args(["daemon", "--port", &port.to_string()])
-                    .spawn();
+                drop(
+                    Command::new(&bin)
+                        .args(["daemon", "--port", &port.to_string()])
+                        .spawn(),
+                );
             }
         }
     }
@@ -1683,7 +1687,7 @@ mod tests {
         // same profile id.
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
-        let _ = db::open(&db_path).unwrap();
+        drop(db::open(&db_path).unwrap());
         let cfg = test_config(db_path, dir.path().to_path_buf());
         bootstrap_default_profile(&cfg).expect("first bootstrap must succeed");
         // Idempotent: a second bootstrap must not error or duplicate.

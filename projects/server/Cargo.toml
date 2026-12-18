@@ -28,7 +28,7 @@ pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-assets"]
 # the bursty JSON/serde churn of periodic drivers (mimalloc held pages far
 # longer here). Config in main.rs via `malloc_conf`.
 tikv-jemallocator = { workspace = true }
-plugin-toolkit = { workspace = true, features = ["tools", "jemalloc-stats"] }
+plugin-toolkit = { workspace = true, features = ["tools"] }
 # Workspace crates
 utils = { workspace = true, default-features = true }
 dispatch = { workspace = true, default-features = true, features = ["server"] }

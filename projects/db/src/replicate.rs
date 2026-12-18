@@ -141,6 +141,7 @@ pub fn merge_bundle(conn: &Connection, bundle: BTreeMap<String, Value>) -> Resul
 
 /// Runs after a merge changed local rows, so a domain can react to replicated
 /// state (e.g. a revocation of this host) without waiting for a restart.
+#[derive(Debug, Clone, Copy)]
 pub struct MergeHook {
     pub name: &'static str,
     pub run: fn(&Connection) -> Result<()>,

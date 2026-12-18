@@ -150,7 +150,8 @@ pub fn is_audit_record(line: &str) -> bool {
         return false;
     };
     json.contains("audit")
-        && serde_json::from_str::<Target>(json).is_ok_and(|t| t.target.as_deref() == Some("audit"))
+        && serde_json::from_str::<Target<'_>>(json)
+            .is_ok_and(|t| t.target.as_deref() == Some("audit"))
 }
 
 /// `logs` with every audit record removed.

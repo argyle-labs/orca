@@ -328,7 +328,7 @@ pub async fn resolve_reachable<F, Fut>(
 ) -> anyhow::Result<String>
 where
     F: Fn(String) -> Fut,
-    Fut: std::future::Future<Output = bool>,
+    Fut: Future<Output = bool>,
 {
     let candidates: Vec<(String, &Route)> = routes
         .iter()
@@ -450,7 +450,7 @@ mod tests {
         assert_eq!(back, routes);
     }
 
-    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    fn block_on<F: Future>(f: F) -> F::Output {
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         let mut f = std::pin::pin!(f);

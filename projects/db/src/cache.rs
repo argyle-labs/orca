@@ -51,7 +51,7 @@ pub static WEB_RESPONSE: LazyLock<Cache<String, WebResponseEntry>> = LazyLock::n
         .build()
 });
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct WebResponseEntry {
     /// Serialized `contract::web::WebResponse` JSON. Kept as a string so `db`
     /// takes no dependency on `contract` — the server (de)serializes at the seam.
@@ -66,13 +66,13 @@ pub fn invalidate_web_provider(provider: &str) {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct HostStatusEntry {
     pub payload_json: String,
     pub snapshot_at_unix: i64,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct RuntimeSpecEntry {
     pub version: Option<String>,
     pub target: Option<String>,

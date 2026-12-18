@@ -7,7 +7,7 @@
 #![allow(clippy::disallowed_types)] // MCP tool-schema JSON blob — dynamic JSON construction required
 use serde_json::{Value, json};
 
-pub fn tool_defs() -> Value {
+pub(super) fn tool_defs() -> Value {
     json!([
         {
             "name": "resolve_library",

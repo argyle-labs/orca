@@ -87,7 +87,7 @@ rusqlite = { version = "0.43", features = [
 
 # Cron expression parser for the in-process scheduler. Pure parser; the
 # loop driver lives in `projects/system/src/scheduler.rs`.
-cron = "0.16.0"
+croner = { version = "5.1", default-features = false, features = ["std", "chrono"] }
 
 # Web framework / API
 axum = { version = "0.8", features = ["macros", "ws"] }
@@ -157,12 +157,11 @@ bytes = "1"
 futures = "0.3"
 futures-core = "0.3"
 getrandom = "0.4"
-git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2", "vendored-openssl"] }
 graphql-parser = "0.4"
 hex = "0.4"
 http = "1"
 http-body-util = "0.1"
-if-addrs = "0.14"
+if-addrs = "0.15"
 include_dir = "0.7"
 indexmap = "2"
 libc = "0.2"
@@ -176,7 +175,7 @@ mdns-sd = "0.19"
 # inactive (near-zero cost) unless activated by MALLOC_CONF, so shipping it by
 # default lets any fleet host be leak-profiled without a bespoke debug build.
 # Symbolizing the dumps still needs debug symbols — see `strip` in profile.release.
-tikv-jemallocator = { version = "0.6", features = ["background_threads", "profiling"] }
+tikv-jemallocator = { version = "0.6", features = ["background_threads", "profiling", "stats"] }
 # Read jemalloc's own stats (allocated/active/resident/retained/mapped) via
 # mallctl — the runtime substrate the plugin auto-diagnostics provider reports.
 # Pairs with `tikv-jemallocator` as the global allocator.
@@ -192,7 +191,7 @@ progenitor = "0.14"
 progenitor-client = "0.14"
 quote = "1"
 rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
-regress = "0.10"
+regress = "0.11"
 rpassword = "7"
 syn = { version = "3", features = ["full"] }
 syn2 = { package = "syn", version = "2", features = ["full"] }
@@ -220,6 +219,7 @@ containers = { path = "projects/containers", version = "=0.2.1-rc.21", registry 
 contract = { path = "projects/contract", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-contract", default-features = false }
 conversation = { path = "projects/conversation", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-conversation" }
 db = { path = "projects/db", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-db", default-features = false }
+db-remote = { path = "projects/db-remote", package = "orca-db-remote" }
 deploy-target = { path = "projects/deploy-target", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-deploy-target", default-features = false }
 derive = { path = "projects/derive", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-derive" }
 derive-resource = { path = "projects/derive-resource", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-derive-resource" }
@@ -263,6 +263,7 @@ utils = { path = "projects/utils", version = "=0.2.1-rc.21", registry = "gitea",
 members = [
     "projects/verb-shape",
     "projects/db",
+    "projects/db-remote",
     "projects/server",
     "projects/contract",
     "projects/dispatch",
@@ -320,6 +321,7 @@ members = [
 ]
 default-members = [
     "projects/db",
+    "projects/db-remote",
     "projects/server",
     "projects/contract",
     "projects/dispatch",
@@ -508,30 +510,6 @@ incremental = true
 
 [profile.dev.package."*"]
 debug = 0
-
-[profile.dev.build-override]
-debug = 0
-opt-level = 1
-
-# Proc-macro crates run AT compile time — optimizing them speeds up every
-# incremental build even after sccache has them cached, because the proc-macro
-# binary still re-executes on each compile that uses it.
-[profile.dev.package.orca-derive]
-opt-level = 2
-[profile.dev.package.syn]
-opt-level = 2
-[profile.dev.package.proc-macro2]
-opt-level = 2
-[profile.dev.package.quote]
-opt-level = 2
-[profile.dev.package.serde_derive]
-opt-level = 2
-[profile.dev.package.utoipa-gen]
-opt-level = 2
-[profile.dev.package.clap_derive]
-opt-level = 2
-[profile.dev.package.async-trait]
-opt-level = 2
 
 # Heavy pure-Rust deps: compile once (cached by sccache), run fast in tests.
 # opt-level=1 = single optimization pass — much better runtime than 0 with

@@ -1221,9 +1221,9 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn test_conn() -> (TempDir, rusqlite::Connection) {
+    fn test_conn() -> (TempDir, Connection) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = db::open_unencrypted(&dir.path().join("orca.db")).expect("open_unencrypted");
+        let conn = crate::open_unencrypted(&dir.path().join("orca.db")).expect("open_unencrypted");
         (dir, conn)
     }
 
@@ -1689,7 +1689,7 @@ mod tests {
     }
 
     fn held(c: &Connection, scope: &str) -> i64 {
-        super::nonce_count(c, scope).unwrap()
+        nonce_count(c, scope).unwrap()
     }
 
     #[test]
@@ -1698,7 +1698,7 @@ mod tests {
         assert!(record_mesh_nonce(&c, "m", "s", &n(1), 160, 100).unwrap());
         assert!(!record_mesh_nonce(&c, "m", "s", &n(1), 160, 100).unwrap());
         drop(c);
-        let c = db::open_unencrypted(&d.path().join("orca.db")).unwrap();
+        let c = crate::open_unencrypted(&d.path().join("orca.db")).unwrap();
         assert!(!record_mesh_nonce(&c, "m", "s", &n(1), 160, 110).unwrap());
     }
 

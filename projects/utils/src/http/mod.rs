@@ -169,6 +169,12 @@ pub struct Client {
     inner: Arc<Inner>,
 }
 
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client").finish_non_exhaustive()
+    }
+}
+
 type PinnedPools =
     HashMap<String, std::collections::VecDeque<(crate::tls_pin::Fingerprint, Arc<Pool>)>>;
 
@@ -248,6 +254,12 @@ impl Default for ClientConfig {
 #[derive(Default)]
 pub struct ClientBuilder {
     config: ClientConfig,
+}
+
+impl std::fmt::Debug for ClientBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientBuilder").finish_non_exhaustive()
+    }
 }
 
 impl ClientBuilder {
@@ -476,29 +488,26 @@ impl Client {
         let sleep = tokio::runtime::Handle::try_current().ok().and_then(|_| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tokio::time::sleep(wait))).ok()
         });
-        let fired: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
-            if let Some(sleep) = sleep {
-                Box::pin(sleep)
-            } else {
-                // No usable `tokio::time`, so time out on a thread.
-                // Dropping `cancel` wakes it early once the build lands or we're dropped.
-                let (cancel, cancel_rx) = std::sync::mpsc::channel::<()>();
-                let (fire, fired) = tokio::sync::oneshot::channel::<()>();
-                std::thread::Builder::new()
-                    .name("http-client-build-wait".into())
-                    .spawn(move || {
-                        if cancel_rx.recv_timeout(wait)
-                            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                        {
-                            _ = fire.send(());
-                        }
-                    })
-                    .map_err(|e| HttpError::Build(format!("spawn build wait timer: {e}")))?;
-                _cancel = Some(cancel);
-                Box::pin(async move {
-                    _ = fired.await;
+        let fired: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> = if let Some(sleep) = sleep {
+            Box::pin(sleep)
+        } else {
+            let (cancel, cancel_rx) = std::sync::mpsc::channel::<()>();
+            let (fire, fired) = tokio::sync::oneshot::channel::<()>();
+            std::thread::Builder::new()
+                .name("http-client-build-wait".into())
+                .spawn(move || {
+                    if cancel_rx.recv_timeout(wait)
+                        == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
+                        _ = fire.send(());
+                    }
                 })
-            };
+                .map_err(|e| HttpError::Build(format!("spawn build wait timer: {e}")))?;
+            _cancel = Some(cancel);
+            Box::pin(async move {
+                _ = fired.await;
+            })
+        };
         let ready = std::pin::pin!(rx.wait_for(Option::is_some));
         let built = match futures_util::future::select(ready, fired).await {
             futures_util::future::Either::Left((ready, _)) => ready
@@ -537,7 +546,7 @@ impl Drop for BuildGuard {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(Built::Client(client)) = &self.built {
-            _ = pool.client.set(client.clone());
+            drop(pool.client.set(client.clone()));
         }
         *building = None;
         if let Some(built) = self.built.take() {
@@ -683,6 +692,14 @@ enum Body {
     /// it (used by the `http.request` capability, which relays a plugin's body
     /// and Content-Type header verbatim).
     Raw(Vec<u8>),
+}
+
+impl std::fmt::Debug for RequestBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestBuilder")
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RequestBuilder {
@@ -1173,6 +1190,14 @@ pub struct StreamResponse {
     inner: reqwest::Response,
 }
 
+impl std::fmt::Debug for StreamResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamResponse")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StreamResponse {
     pub fn status(&self) -> u16 {
         self.status
@@ -1391,7 +1416,7 @@ mod tests {
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    fn block_on<F: Future>(fut: F) -> F::Output {
         struct Unpark(std::thread::Thread);
         impl std::task::Wake for Unpark {
             fn wake(self: Arc<Self>) {
@@ -1688,7 +1713,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status, 200);
-        let v: serde_json::Value = r.json().unwrap();
+        let v: Value = r.json().unwrap();
         assert_eq!(v["ok"], true);
     }
 
@@ -2086,7 +2111,7 @@ mod tests {
                 text: r#"{"n":42}"#.into(),
             },
         };
-        let v: serde_json::Value = r.json().unwrap();
+        let v: Value = r.json().unwrap();
         assert_eq!(v["n"], 42);
     }
 
@@ -2099,7 +2124,7 @@ mod tests {
                 text: "not json".into(),
             },
         };
-        let res: Result<serde_json::Value, _> = r.json();
+        let res: Result<Value, _> = r.json();
         assert!(matches!(res, Err(HttpError::Decode(_))));
     }
 
@@ -2434,13 +2459,14 @@ mod pin_tests {
                         return;
                     };
                     let mut buf = [0u8; 4096];
-                    _ = tls.read(&mut buf).await;
-                    _ = tls
-                        .write_all(
+                    drop(tls.read(&mut buf).await);
+                    drop(
+                        tls.write_all(
                             b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
                         )
-                        .await;
-                    _ = tls.shutdown().await;
+                        .await,
+                    );
+                    drop(tls.shutdown().await);
                 });
             }
         });

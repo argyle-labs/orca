@@ -126,7 +126,7 @@ fn main() {
                     .unwrap();
                 let mut n = 0;
                 for r in rows {
-                    let _ = r.unwrap();
+                    drop(r.unwrap());
                     n += 1;
                 }
                 assert_eq!(n, 1000);
@@ -160,7 +160,7 @@ fn main() {
                 let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
                 let mut n = 0;
                 for r in rows {
-                    let _ = r.unwrap();
+                    drop(r.unwrap());
                     n += 1;
                 }
                 assert_eq!(n, 1000);

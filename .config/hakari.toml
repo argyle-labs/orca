@@ -41,3 +41,8 @@ workspace-members = [
     "orca-utils",
     "orca-verb-shape",
 ]
+
+[traversal-excludes]
+third-party = [
+    { name = "tikv-jemalloc-ctl" },
+]

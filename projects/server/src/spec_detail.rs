@@ -6,7 +6,7 @@ use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SpecDetailReport {
     #[schemars(description = "Orca's own OpenAPI JSON document, pretty-printed.")]
     pub spec: String,
@@ -26,6 +26,7 @@ pub enum SpecDetailFormat {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct SpecDetailArgs {
     #[arg(long, value_enum, default_value = "openapi")]
     #[serde(default)]
@@ -37,7 +38,7 @@ pub struct SpecDetailArgs {
     pub repo: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "`spec.detail` payload — one variant per `format`.")]
 pub enum SpecDetailOutput {

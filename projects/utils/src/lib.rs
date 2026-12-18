@@ -95,9 +95,6 @@ pub mod config_parse_log;
 /// Async framing/shutdown helpers (tokio). Gated by the `rt` feature.
 #[cfg(feature = "rt")]
 pub mod framing;
-/// libgit2 helpers. Gated by the `git` feature (vendored static libgit2).
-#[cfg(feature = "git")]
-pub mod git;
 /// HTTP client + TLS. Gated by the `http` feature (reqwest + rustls stack).
 #[cfg(feature = "http")]
 pub mod http;

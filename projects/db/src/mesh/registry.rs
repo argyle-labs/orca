@@ -77,6 +77,7 @@ impl MeshPolicyEntry {
 
 /// A mesh CA this host trusts: the current CA (rank 1) or the previous one
 /// still inside its rotation overlap (rank 0).
+#[derive(Debug)]
 pub struct MeshCa {
     pub fp: String,
     pub cert: String,

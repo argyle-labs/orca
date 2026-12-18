@@ -145,13 +145,13 @@ pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()
             Some(tls) => {
                 axum_server::bind_rustls(addr, tls)
                     .handle(handle.clone())
-                    .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                    .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                     .await
             }
             None => {
                 axum_server::bind(addr)
                     .handle(handle.clone())
-                    .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                    .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                     .await
             }
         }
@@ -264,11 +264,13 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
                     "[dev] re-parking production daemon (pid {}) before bind",
                     s.daemon_pid
                 );
-                _ = std::process::Command::new("kill")
-                    .args(["-USR1", &s.daemon_pid.to_string()])
-                    .status();
+                drop(
+                    std::process::Command::new("kill")
+                        .args(["-USR1", &s.daemon_pid.to_string()])
+                        .status(),
+                );
                 for _ in 0..30 {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                     if let Ok(Some(s2)) = utils::state::read()
                         && matches!(s2.mode, DaemonMode::Parked)
                     {
@@ -286,7 +288,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
                     {
                         break;
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
             s.active_pid = std::process::id();
@@ -332,11 +334,11 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
             .handle(https_handle.clone())
             .serve(
                 app.clone()
-                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                    .into_make_service_with_connect_info::<SocketAddr>(),
             );
         let http_serve = axum_server::bind(http_addr)
             .handle(http_handle.clone())
-            .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>());
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>());
         tokio::select! {
             result = https_serve => result?,
             result = http_serve => result?,
@@ -398,7 +400,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
                     // them mid-await on return.
                     system::periodic::shutdown();
                     drain_with_timeout().await;
-                    _ = utils::state::clear();
+                    drop(utils::state::clear());
                     return Ok(());
                 }
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {
@@ -432,13 +434,13 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
             .handle(https_handle.clone())
             .serve(
                 app.clone()
-                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                    .into_make_service_with_connect_info::<SocketAddr>(),
             );
         let http_serve = axum_server::bind(http_addr)
             .handle(http_handle.clone())
             .serve(
                 app.clone()
-                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                    .into_make_service_with_connect_info::<SocketAddr>(),
             );
 
         let parked = tokio::select! {
@@ -460,7 +462,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
                 // Drain in-flight tasks BEFORE releasing on-disk state so a
                 // final flush (mesh peer call, DB write) completes first.
                 drain_with_timeout().await;
-                _ = utils::state::clear();
+                drop(utils::state::clear());
                 return Ok(());
             }
             _ = tokio::signal::ctrl_c() => {
@@ -469,7 +471,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
                 https_handle.graceful_shutdown(Some(Duration::from_secs(1)));
                 http_handle.graceful_shutdown(Some(Duration::from_secs(1)));
                 drain_with_timeout().await;
-                _ = utils::state::clear();
+                drop(utils::state::clear());
                 return Ok(());
             }
         };
@@ -499,7 +501,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
                     info!("[orca] daemon shutting down (while parked)");
                     system::periodic::shutdown();
                     drain_with_timeout().await;
-                    _ = utils::state::clear();
+                    drop(utils::state::clear());
                     return Ok(());
                 }
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {
@@ -522,7 +524,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
         // Outer loop: rebind and serve again
     }
 
-    _ = utils::state::clear();
+    drop(utils::state::clear());
     Ok(())
 }
 
@@ -594,7 +596,7 @@ async fn ping_handler() -> axum::Json<Health> {
 /// — but from the running binary, so a stale bridge never lags a self-update.
 async fn mcp_catalog_handler(
     auth: Option<axum::Extension<middleware::AuthIdentity>>,
-) -> impl axum::response::IntoResponse {
+) -> impl IntoResponse {
     let mut tools = crate::mcp::core_tool_catalog();
     openapi::retain_allowed(&mut tools, auth.as_deref());
     axum::Json(serde_json::json!({
@@ -1002,7 +1004,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     system::maintenance::spawn_periodic();
     system::storage_quota::spawn_periodic();
     system::power::idle::spawn();
-    model::backend::member::set_member_opener(std::sync::Arc::new(MemberModelServers));
+    model::backend::member::set_member_opener(Arc::new(MemberModelServers));
     spawn_mesh_runtime(pki_dir).await;
     spawn_scheduler_runtime();
     // Migration: the version-pin feature was removed (hosts always track
@@ -1021,7 +1023,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
 /// binary appears, applies it and self-exits so the service manager
 /// respawns into the new binary.
 async fn dev_source_auto_poll(src: String) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+    let mut interval = tokio::time::interval(Duration::from_secs(10));
     interval.tick().await; // skip immediate tick
     loop {
         interval.tick().await;
@@ -1099,12 +1101,12 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
         Err(e) => tracing::warn!("[mesh] cannot build mDNS advertisement: {e:#}"),
     }
 
-    std::mem::drop(system::mesh::scheduler::spawn());
+    drop(system::mesh::scheduler::spawn());
     info!("[mesh] scheduler armed");
 
     // Background liveness refresher: keeps the mesh roster's reachability/version
     // warm off the read path so `system.list` never dials inline (the 3+s regression).
-    std::mem::drop(system::mesh::exec::spawn_liveness_refresher());
+    drop(system::mesh::exec::spawn_liveness_refresher());
     info!("[mesh] liveness refresher armed");
 
     // Mesh TCP+mTLS accept loop on `db::ports::mesh_port()` (default 12002).
@@ -1120,15 +1122,15 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
     match system::mesh::mesh_listener::spawn(pki_dir).await {
         Ok(handle) => {
             info!("[mesh] mesh listener up on :{}", db::ports::mesh_port());
-            std::mem::drop(handle);
+            drop(handle);
         }
         Err(e) => tracing::warn!("[mesh] mesh listener spawn failed: {e:#}"),
     }
 
-    std::mem::drop(system::mesh::cert_rotation::spawn());
+    drop(system::mesh::cert_rotation::spawn());
     info!("[mesh] cert-rotation scheduler armed (daily)");
 
-    std::mem::drop(system::mesh::roster_sync::spawn());
+    drop(system::mesh::roster_sync::spawn());
     info!("[mesh] roster-sync armed (60s) — auto-fills mesh_peers from any paired peer");
 
     // One-shot: retire any identity this host has shed (migration/wipe) so no
@@ -1140,7 +1142,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
     if let Err(e) = db::replicate_engine::register(system::mesh::transport::MeshTransport::new()) {
         tracing::warn!("[replicate] transport register failed: {e:#}");
     }
-    let _ = db::replicate_engine::spawn();
+    drop(db::replicate_engine::spawn());
 
     // Catch-up on reconnect: when any dial loop observes a peer transition from
     // unreachable/dormant back to reachable, force an unthrottled replicate sync
@@ -1159,7 +1161,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
         });
     });
 
-    std::mem::drop(system::host_identity::spawn_refresh_task());
+    drop(system::host_identity::spawn_refresh_task());
     info!("[host-addressing] refresh task armed (5m)");
 }
 
@@ -1180,7 +1182,7 @@ fn spawn_scheduler_runtime() {
     match db::startup::shared_config() {
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
-            std::mem::drop(system::scheduler::spawn(ctx));
+            drop(system::scheduler::spawn(ctx));
             info!("[scheduler] in-process cron scheduler armed (60s tick)");
             // Retire the legacy autofs direct map on this host. Native
             // convergence below is the sole mount owner, so the
@@ -1210,7 +1212,7 @@ fn spawn_scheduler_runtime() {
             // reading two config sources produced option drift that never
             // self-healed. The operator-driven autofs `apply`/`recover`
             // imperatives (storage.mount.update) remain available.
-            std::mem::drop(system::mount_converge::spawn());
+            drop(system::mount_converge::spawn());
             info!(
                 "[converge] native-mount convergence loop armed ({}s tick, confirm×{})",
                 system::mount_converge::INTERVAL_SECS,
@@ -1222,7 +1224,7 @@ fn spawn_scheduler_runtime() {
             // (`notify`) runs it READ-ONLY: it detects and proposes but never
             // restarts a container until the operator opts a host into an
             // acting policy, so this is safe to arm fleet-wide.
-            std::mem::drop(system::container_reconcile::spawn());
+            drop(system::container_reconcile::spawn());
             info!(
                 "[containers.reconcile] container reconcile driver armed ({}s tick, policy-gated)",
                 system::container_reconcile::INTERVAL_SECS,
@@ -1346,7 +1348,7 @@ fn apply_persisted_web_owners() {
 async fn api_not_found_or<F, Fut>(req: axum::extract::Request, next: F) -> axum::response::Response
 where
     F: FnOnce(axum::extract::Request) -> Fut,
-    Fut: std::future::Future<Output = axum::response::Response>,
+    Fut: Future<Output = axum::response::Response>,
 {
     if req.uri().path() == "/api" || req.uri().path().starts_with("/api/") {
         return axum::http::StatusCode::NOT_FOUND.into_response();
@@ -1420,7 +1422,7 @@ fn declared_csp(route: &contract::web::WebRoute) -> middleware::CspAdditions {
 /// [`contract::web::WebProvider`], applying SPA fallback and a short-TTL cache.
 async fn render_static(
     req: axum::extract::Request,
-    provider: std::sync::Arc<dyn contract::web::WebProvider>,
+    provider: Arc<dyn contract::web::WebProvider>,
 ) -> axum::response::Response {
     use axum::body::Body;
     use axum::http::{Response, header};
@@ -1735,7 +1737,7 @@ async fn proxy_ws(mut browser: axum::extract::ws::WebSocket, path: String, ws_or
     let (mut vite, _) = match connect_async(&url).await {
         Ok(v) => v,
         Err(_) => {
-            _ = browser.close().await;
+            drop(browser.close().await);
             return;
         }
     };
@@ -1743,23 +1745,23 @@ async fn proxy_ws(mut browser: axum::extract::ws::WebSocket, path: String, ws_or
     loop {
         tokio::select! {
             msg = browser.recv() => match msg {
-                Some(Ok(BMsg::Text(t)))   => { _ = vite.send(VMsg::Text(t.as_str().into())).await; }
-                Some(Ok(BMsg::Binary(b))) => { _ = vite.send(VMsg::Binary(b.to_vec().into())).await; }
-                Some(Ok(BMsg::Ping(p)))   => { _ = vite.send(VMsg::Ping(p.to_vec().into())).await; }
-                Some(Ok(BMsg::Pong(p)))   => { _ = vite.send(VMsg::Pong(p.to_vec().into())).await; }
+                Some(Ok(BMsg::Text(t)))   => { drop(vite.send(VMsg::Text(t.as_str().into())).await); }
+                Some(Ok(BMsg::Binary(b))) => { drop(vite.send(VMsg::Binary(b.to_vec().into())).await); }
+                Some(Ok(BMsg::Ping(p)))   => { drop(vite.send(VMsg::Ping(p.to_vec().into())).await); }
+                Some(Ok(BMsg::Pong(p)))   => { drop(vite.send(VMsg::Pong(p.to_vec().into())).await); }
                 _ => break,
             },
             msg = vite.next() => match msg {
-                Some(Ok(VMsg::Text(t)))   => { _ = browser.send(BMsg::Text(t.as_str().into())).await; }
-                Some(Ok(VMsg::Binary(b))) => { _ = browser.send(BMsg::Binary(b.to_vec().into())).await; }
-                Some(Ok(VMsg::Ping(p)))   => { _ = browser.send(BMsg::Ping(p.to_vec().into())).await; }
-                Some(Ok(VMsg::Pong(p)))   => { _ = browser.send(BMsg::Pong(p.to_vec().into())).await; }
+                Some(Ok(VMsg::Text(t)))   => { drop(browser.send(BMsg::Text(t.as_str().into())).await); }
+                Some(Ok(VMsg::Binary(b))) => { drop(browser.send(BMsg::Binary(b.to_vec().into())).await); }
+                Some(Ok(VMsg::Ping(p)))   => { drop(browser.send(BMsg::Ping(p.to_vec().into())).await); }
+                Some(Ok(VMsg::Pong(p)))   => { drop(browser.send(BMsg::Pong(p.to_vec().into())).await); }
                 _ => break,
             },
         }
     }
 
-    _ = browser.close().await;
+    drop(browser.close().await);
 }
 
 /// Push fleet-update progress to a subscribed browser as it happens.
@@ -1803,7 +1805,7 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
             Err(RecvError::Closed) => break,
         }
     }
-    _ = socket.close().await;
+    drop(socket.close().await);
 }
 
 /// Build the axum `Router` — exposed so integration tests can call it directly.
@@ -1949,7 +1951,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
         ))
 }
 
-fn open_router_db(path: &std::path::Path) -> anyhow::Result<db::Conn> {
+fn open_router_db(path: &std::path::Path) -> Result<db::Conn> {
     if std::env::var_os("ORCA_DB_PATH").is_some_and(|p| std::path::Path::new(&p) == path) {
         return db::open_unencrypted(path);
     }
@@ -1983,7 +1985,7 @@ impl model::backend::member::MemberOpener for MemberModelServers {
     fn open<'a>(
         &'a self,
         endpoint: &'a model::backend::member::MemberEndpoint,
-    ) -> model::backend::BoxFuture<'a, anyhow::Result<model::backend::member::MemberLease>> {
+    ) -> model::backend::BoxFuture<'a, Result<model::backend::member::MemberLease>> {
         Box::pin(async move {
             let work = system::power::wake_on_demand::open_model_server(
                 &endpoint.system_id,
@@ -2009,7 +2011,7 @@ mod tests {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "system.update", "arguments": {"scope": "fleet"}}
         });
-        assert_eq!(super::progress_token_probe(&req), Some("absent"));
+        assert_eq!(progress_token_probe(&req), Some("absent"));
     }
 
     #[test]
@@ -2023,7 +2025,7 @@ mod tests {
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": {"name": "system.update", "_meta": {"progressToken": tok}}
             });
-            assert_eq!(super::progress_token_probe(&req), Some(want));
+            assert_eq!(progress_token_probe(&req), Some(want));
         }
     }
 
@@ -2033,9 +2035,9 @@ mod tests {
         // which buries the one answer the probe exists to collect.
         for method in ["initialize", "tools/list", "notifications/initialized"] {
             let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method});
-            assert_eq!(super::progress_token_probe(&req), None, "{method}");
+            assert_eq!(progress_token_probe(&req), None, "{method}");
         }
-        assert_eq!(super::progress_token_probe(&serde_json::json!({})), None);
+        assert_eq!(progress_token_probe(&serde_json::json!({})), None);
     }
 
     use super::*;
@@ -2251,10 +2253,10 @@ mod tests {
             while let Ok((mut sock, _)) = listener.accept().await {
                 counter.fetch_add(1, Ordering::SeqCst);
                 let mut buf = [0u8; 4096];
-                _ = sock.read(&mut buf).await;
-                _ = sock
+                drop(sock.read(&mut buf).await);
+                drop(sock
                     .write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbusy")
-                    .await;
+                    .await);
             }
         });
         let req = axum::extract::Request::builder()
@@ -2621,7 +2623,7 @@ mod tests {
         fn render(
             &self,
             req: contract::web::WebRequest,
-        ) -> contract::BoxFuture<'_, anyhow::Result<contract::web::WebResponse>> {
+        ) -> contract::BoxFuture<'_, Result<contract::web::WebResponse>> {
             use contract::web::WebResponse;
             let resp = match &self.behavior {
                 MockBehavior::Err => {
@@ -2736,9 +2738,13 @@ mod tests {
             docs: Arc::from(system::csp::compose(DOCS_CSP_EXTRA, &relax)),
             relax: Arc::new(relax),
         };
-        let router = axum::Router::new().fallback(static_handler).layer(
-            axum::middleware::from_fn_with_state(csp, middleware::security_headers),
-        );
+        let router =
+            Router::new()
+                .fallback(static_handler)
+                .layer(axum::middleware::from_fn_with_state(
+                    csp,
+                    middleware::security_headers,
+                ));
         let policy_for = |p: &'static str| {
             let router = router.clone();
             async move {
@@ -2865,9 +2871,13 @@ mod tests {
             docs: Arc::from(system::csp::compose(DOCS_CSP_EXTRA, &relax)),
             relax: Arc::new(relax),
         };
-        let router = axum::Router::new().fallback(static_handler).layer(
-            axum::middleware::from_fn_with_state(csp, middleware::security_headers),
-        );
+        let router =
+            Router::new()
+                .fallback(static_handler)
+                .layer(axum::middleware::from_fn_with_state(
+                    csp,
+                    middleware::security_headers,
+                ));
         let policy_for = |p: &'static str| {
             let router = router.clone();
             async move {
@@ -3299,8 +3309,7 @@ mod tests {
     // tokio timeout so a regression that made the drain hang fails loudly here.
     #[tokio::test]
     async fn drain_with_timeout_returns_promptly_when_nothing_tracked() {
-        let res =
-            tokio::time::timeout(std::time::Duration::from_secs(5), drain_with_timeout()).await;
+        let res = tokio::time::timeout(Duration::from_secs(5), drain_with_timeout()).await;
         assert!(
             res.is_ok(),
             "drain must complete promptly when no in-flight work is tracked"

@@ -32,7 +32,7 @@ fn env_lock() -> MutexGuard<'static, ()> {
 
 /// An isolated environment: holds the env lock and a fresh tempdir for the
 /// whole test. Drop releases the lock (and removes the tempdir).
-pub struct IsolatedEnv {
+pub(crate) struct IsolatedEnv {
     _guard: MutexGuard<'static, ()>,
     _dir: tempfile::TempDir,
     pub db_path: PathBuf,
@@ -42,7 +42,7 @@ impl IsolatedEnv {
     /// Build the real router against this env's isolated DB. `dev=true` mounts
     /// the dev fallback (proxy) but that path is never exercised by these tests
     /// — they only hit concrete registered routes.
-    pub fn router(&self) -> Router {
+    pub(crate) fn router(&self) -> Router {
         dispatch::init().unwrap();
         orca::serve::build_router(true, self.db_path.clone())
     }
@@ -51,7 +51,7 @@ impl IsolatedEnv {
 /// Set up an isolated env: hold the env lock for the whole test and pin
 /// ORCA_HOME / HOME / ORCA_DB_PATH to a fresh tempdir. The returned guard must
 /// be kept alive for the duration of the test.
-pub fn with_isolated_env() -> IsolatedEnv {
+pub(crate) fn with_isolated_env() -> IsolatedEnv {
     let guard = env_lock();
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("orca.db");
@@ -73,12 +73,12 @@ pub fn with_isolated_env() -> IsolatedEnv {
 /// return its plaintext. The stored row is `sha256(plaintext)` exactly as the
 /// `auth.token.create` tool would write — so the bearer auth path
 /// (`try_token_auth` → `find_by_hash`) is genuinely exercised.
-pub fn mint_token(env: &IsolatedEnv, role: &str) -> String {
+pub(crate) fn mint_token(env: &IsolatedEnv, role: &str) -> String {
     mint_token_with(env, role, false)
 }
 
 /// [`mint_token`] with the `can_mutate` opt-in set as given.
-pub fn mint_token_with(env: &IsolatedEnv, role: &str, can_mutate: bool) -> String {
+pub(crate) fn mint_token_with(env: &IsolatedEnv, role: &str, can_mutate: bool) -> String {
     // `open_default` reads ORCA_DB_PATH from the env this isolated fixture set.
     // Guard against a mis-ordered call (minting before `with_isolated_env`): the
     // tempdir holding the DB must still be alive.
@@ -128,7 +128,7 @@ pub fn mint_token_with(env: &IsolatedEnv, role: &str, can_mutate: bool) -> Strin
 }
 
 /// Admin-role token convenience wrapper.
-pub fn mint_admin_token(env: &IsolatedEnv) -> String {
+pub(crate) fn mint_admin_token(env: &IsolatedEnv) -> String {
     mint_token(env, "admin")
 }
 
@@ -139,7 +139,7 @@ pub fn mint_admin_token(env: &IsolatedEnv) -> String {
 /// this mirrors how a real non-first self-registered user gets a session
 /// (`auth_routes.rs`'s `signup`) rather than minting a token.
 #[allow(dead_code)]
-pub async fn mint_member_session_cookie(env: &IsolatedEnv) -> String {
+pub(crate) async fn mint_member_session_cookie(env: &IsolatedEnv) -> String {
     let conn = db::open_default().unwrap();
     let username = format!("member-{}", utils::id::new());
     let password = "password1234";
@@ -191,7 +191,7 @@ fn hex_lower(bytes: &[u8]) -> String {
 /// dead-code lint is per-binary, so an unused-here helper that another binary
 /// does use would otherwise fail `-D warnings` on whichever binary skips it.
 #[allow(dead_code)]
-pub async fn oneshot_json(
+pub(crate) async fn oneshot_json(
     router: Router,
     method: &str,
     path: &str,
@@ -210,7 +210,7 @@ pub async fn oneshot_json(
 /// Like [`oneshot_json`] but returns the raw body bytes (for non-JSON routes
 /// such as `/docs`, and for asserting on error text).
 #[allow(dead_code)]
-pub async fn oneshot_raw(
+pub(crate) async fn oneshot_raw(
     router: Router,
     method: &str,
     path: &str,
@@ -221,7 +221,7 @@ pub async fn oneshot_raw(
 }
 
 /// Like [`oneshot_raw`] with extra request headers.
-pub async fn oneshot_raw_with_headers(
+pub(crate) async fn oneshot_raw_with_headers(
     router: Router,
     method: &str,
     path: &str,
