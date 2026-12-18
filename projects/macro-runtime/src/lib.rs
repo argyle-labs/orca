@@ -1,17 +1,3 @@
-//! Macro-emission target-path consolidator AND owner of the macro-target
-//! registration types (`SchemaFragment`, `ReplicatedRegistration`).
-//!
-//! `derive`'s proc macros emit absolute paths like
-//! `::macro_runtime::anyhow::Result` and `::macro_runtime::SchemaFragment`.
-//! A consumer crate only needs ONE dependency — this crate — for those
-//! paths to resolve.
-//!
-//! Previously split as a separate `db-types` crate; folded here since
-//! "macro emission targets live in one foundation crate" is the canonical
-//! shape.
-
-#![allow(clippy::disallowed_types)]
-
 // Workspace re-exports.
 /// Mint a fresh time-ordered uuidv7 (as a String) for generated shared-endpoint
 /// inserts — single-sourced from `utils::id` so the id scheme matches fleet-wide.
@@ -60,26 +46,5 @@ pub struct SharedEndpointProvider {
 
 ::inventory::collect!(SharedEndpointProvider);
 
-/// One entry per `#[derive(Replicated)]` type. Gated behind `replication`
-/// because its export/merge fns take a live `rusqlite::Connection` — a
-/// core-only concern (the daemon owns the connection + drives mesh sync).
 #[cfg(feature = "replication")]
-pub struct ReplicatedRegistration {
-    pub name: &'static str,
-    pub export: fn(&::rusqlite::Connection) -> ::anyhow::Result<::serde_json::Value>,
-    pub merge: fn(&::rusqlite::Connection, ::serde_json::Value) -> ::anyhow::Result<usize>,
-    pub keys: &'static [&'static str],
-    pub peer_delete: Option<fn(&::rusqlite::Connection, &str) -> bool>,
-}
-
-#[cfg(feature = "replication")]
-pub fn allow_peer_delete(_: &::rusqlite::Connection, _: &str) -> bool {
-    true
-}
-
-#[cfg(feature = "replication")]
-::inventory::collect!(ReplicatedRegistration);
-
-// Generic column-list table replication behind `endpoint_resource!(… lww = …)`.
-#[cfg(feature = "replication")]
-pub mod replicate_table;
+pub use ::replicate::{ReplicatedRegistration, allow_peer_delete, replicate_table};

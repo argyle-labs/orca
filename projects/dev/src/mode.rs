@@ -7,11 +7,11 @@
 //! that's a system primitive, not a dev concern.
 
 use anyhow::{Context, Result};
-use files::ops::chmod_dir_owner_only;
 use serde::{Deserialize, Serialize};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use utils::path::chmod_dir_owner_only;
 
 const DEV_REPO_SUBDIR: &str = "dev/orca";
 
@@ -25,11 +25,11 @@ const DEV_INSTANCE_SUBDIR: &str = "dev-instance";
 const DEV_OVERLAY_FILE: &str = "dev-overlay.json";
 
 fn dev_repo_path() -> Option<PathBuf> {
-    Some(files::ops::orca_home()?.join(DEV_REPO_SUBDIR))
+    Some(utils::home::orca_home()?.join(DEV_REPO_SUBDIR))
 }
 
 fn dev_pid_path() -> Option<PathBuf> {
-    Some(files::ops::orca_home()?.join("dev.pid"))
+    Some(utils::home::orca_home()?.join("dev.pid"))
 }
 
 /// Find `cargo` for `dev_enable` — daemon-inherited PATH typically lacks
@@ -968,7 +968,10 @@ mod tests {
             home.path().join(".orca")
         );
         let repo = dev_repo_path().expect("repo path with HOME set");
-        assert_eq!(repo, files::ops::orca_home().unwrap().join(DEV_REPO_SUBDIR));
+        assert_eq!(
+            repo,
+            utils::home::orca_home().unwrap().join(DEV_REPO_SUBDIR)
+        );
         drop(env);
     }
 

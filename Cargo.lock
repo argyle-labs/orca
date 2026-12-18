@@ -3894,8 +3894,8 @@ dependencies = [
  "orca-db",
  "orca-derive",
  "orca-derive-tool",
+ "orca-macro-runtime",
  "orca-namespace",
- "orca-plugin-toolkit",
  "orca-workspace-hack",
  "schemars 1.2.3",
  "serde",
@@ -3913,15 +3913,17 @@ dependencies = [
  "argon2",
  "async-trait",
  "clap",
+ "inventory",
  "orca-contract",
  "orca-db",
  "orca-derive",
  "orca-derive-tool",
  "orca-files",
  "orca-identities",
+ "orca-macro-runtime",
  "orca-model",
- "orca-plugin-toolkit",
  "orca-secrets",
+ "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
  "rand 0.10.5",
@@ -3949,7 +3951,7 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
- "orca-plugin-toolkit",
+ "orca-macro-runtime",
  "orca-workspace-hack",
  "schemars 1.2.3",
  "serde",
@@ -4023,9 +4025,9 @@ dependencies = [
  "orca-db",
  "orca-derive",
  "orca-derive-tool",
+ "orca-macro-runtime",
  "orca-model",
  "orca-namespace",
- "orca-plugin-toolkit",
  "orca-utils",
  "orca-workspace-hack",
  "ratatui",
@@ -4056,6 +4058,7 @@ dependencies = [
  "orca-derive-resource",
  "orca-macro-runtime",
  "orca-plugin-abi",
+ "orca-replicate",
  "orca-utils",
  "reqwest 0.13.5",
  "rusqlite",
@@ -4116,6 +4119,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -4138,7 +4142,6 @@ dependencies = [
  "crossterm",
  "futures-util",
  "orca-contract",
- "orca-files",
  "orca-utils",
  "orca-workspace-hack",
  "ratatui",
@@ -4187,7 +4190,7 @@ dependencies = [
  "orca-db",
  "orca-derive",
  "orca-derive-tool",
- "orca-plugin-toolkit",
+ "orca-macro-runtime",
  "orca-utils",
  "orca-workspace-hack",
  "regex",
@@ -4244,6 +4247,7 @@ dependencies = [
  "orca-db",
  "orca-derive-resource",
  "orca-macro-runtime",
+ "orca-replicate",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4260,8 +4264,9 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
- "orca-plugin-toolkit",
+ "orca-macro-runtime",
  "orca-system",
+ "orca-utils",
  "orca-workspace-hack",
  "schemars 1.2.3",
  "serde",
@@ -4326,6 +4331,7 @@ dependencies = [
  "orca-derive",
  "orca-derive-resource",
  "orca-derive-tool",
+ "orca-replicate",
  "orca-tool-registry",
  "orca-utils",
  "rusqlite",
@@ -4382,7 +4388,7 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-files",
- "orca-plugin-toolkit",
+ "orca-macro-runtime",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4405,7 +4411,7 @@ dependencies = [
  "orca-db",
  "orca-derive",
  "orca-derive-tool",
- "orca-plugin-toolkit",
+ "orca-macro-runtime",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4515,6 +4521,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "orca-plugin-toolkit",
  "orca-tool-registry",
+ "orca-utils",
 ]
 
 [[package]]
@@ -4611,7 +4618,7 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-files",
- "orca-plugin-toolkit",
+ "orca-macro-runtime",
  "orca-workspace-hack",
  "rusqlite",
  "schemars 1.2.3",
@@ -4621,10 +4628,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-replicate"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "inventory",
+ "orca-utils",
+ "rusqlite",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "orca-route"
 version = "0.2.1-rc.21"
 dependencies = [
- "orca-contract",
  "orca-utils",
  "orca-workspace-hack",
  "schemars 1.2.3",
@@ -4734,10 +4752,10 @@ dependencies = [
  "orca-derive-tool",
  "orca-dispatch",
  "orca-graphql",
+ "orca-macro-runtime",
  "orca-mcp",
  "orca-openapi",
  "orca-plugin-abi",
- "orca-plugin-toolkit",
  "orca-secrets",
  "orca-utils",
  "orca-workspace-hack",
@@ -4873,6 +4891,7 @@ dependencies = [
  "regex-lite",
  "reqwest 0.13.5",
  "roxmltree 0.20.0",
+ "rustix",
  "rustls",
  "rustls-pemfile",
  "schemars 1.2.3",

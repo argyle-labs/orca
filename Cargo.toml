@@ -246,6 +246,7 @@ plugin-proto = { path = "projects/plugin-proto", version = "=0.2.1-rc.21", regis
 plugin-runtime = { path = "projects/plugin-runtime", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-runtime" }
 plugin-toolkit = { path = "projects/plugin-toolkit", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-toolkit", default-features = false }
 plugin-toolkit-build = { path = "projects/plugin-toolkit-build", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugin-toolkit-build" }
+replicate = { path = "projects/replicate", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-replicate" }
 plugins = { path = "projects/runtime", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-plugins" }
 route = { path = "projects/route", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-route" }
 secrets = { path = "projects/secrets", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-secrets" }
@@ -271,6 +272,7 @@ members = [
     "projects/derive-tool",
     "projects/tool-registry",
     "projects/macro-runtime",
+    "projects/replicate",
     "projects/plugin-abi",
     "projects/plugin-proto",
     "projects/plugin-loader",

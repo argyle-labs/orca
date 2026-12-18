@@ -402,7 +402,7 @@ pub async fn sync_now(peer_filter: Option<&str>) -> Result<Vec<PeerSyncReport>> 
         let report = match t.fetch(&p).await {
             Ok(bundle) => {
                 match crate::pool::with_pooled_or_open(|conn| {
-                    macro_runtime::replicate_table::with_merge_peer(&p.peer_id, || {
+                    ::replicate::replicate_table::with_merge_peer(&p.peer_id, || {
                         crate::replicate::merge_bundle(conn, bundle)
                     })
                 }) {
@@ -544,7 +544,7 @@ pub async fn push_now() -> Result<()> {
 /// in the transport — engine just owns the persistence step.
 pub fn merge_into_local(peer: &str, bundle: BTreeMap<String, Value>) -> Result<usize> {
     crate::pool::with_pooled_or_open(|conn| {
-        macro_runtime::replicate_table::with_merge_peer(peer, || {
+        ::replicate::replicate_table::with_merge_peer(peer, || {
             crate::replicate::merge_bundle(conn, bundle)
         })
     })
@@ -1026,7 +1026,7 @@ mod tests {
         })
         .await;
         assert!(
-            macro_runtime::replicate_table::rejection_counts().contains_key(&(
+            ::replicate::replicate_table::rejection_counts().contains_key(&(
                 "peer-e2e".into(),
                 "replica_fixture".into(),
                 "lww too far in the future".into()

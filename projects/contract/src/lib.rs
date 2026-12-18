@@ -9,10 +9,7 @@
 
 pub mod config;
 
-/// Canonical hand-desugared async return for capability traits (no `async_trait`
-/// macro, per the workspace rule). One definition here; every domain crate
-/// (`unit`, `service`, …) re-uses it instead of redeclaring the alias.
-pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+pub use utils::BoxFuture;
 
 /// Render an erased-invoke `Err(serde_json::Value)` into a human string for
 /// proxy/host error messages. The erased-invoke boundary (the per-domain

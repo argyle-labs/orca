@@ -7,6 +7,8 @@
 //! moved to the `files` crate (2026-05-29 fs consolidation) — utils only
 //! keeps strictly cross-cutting primitives now.
 
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 // ── Light always-on core ──────────────────────────────────────────────────
 // These modules link only small, self-contained libs (uuid/urlencoding/base64/
 // sha2/chrono/schemars) — no contract/dispatch/tokio/glob. This is the
@@ -72,6 +74,9 @@ pub mod probe_error;
 
 /// Generic caller-facing authorization refusals; specifics go to the audit log.
 pub mod refusal;
+
+pub mod capabilities;
+pub mod command;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod procs;

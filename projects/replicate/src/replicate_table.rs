@@ -1,27 +1,3 @@
-//! Generic, column-list-driven table replication — the runtime behind an
-//! `endpoint_resource!(… lww = "…")` table's mesh sync.
-//!
-//! The `#[derive(Replicated)]` macro emits per-struct `export`/`merge` bodies
-//! bound to a known field set. `endpoint_resource!` tables have a *dynamic*
-//! column set (the PK, the declared fields, the built-in `addresses`/`enabled`/
-//! timestamp columns), so rather than emit all that SQL from the macro, the
-//! macro emits two one-line wrappers that call the functions here with the
-//! table's column list. The heavy row↔JSON logic lives here as ordinary,
-//! unit-tested Rust instead of generated tokens.
-//!
-//! Semantics match the derive exactly: export is `SELECT <cols> ORDER BY <pk>`;
-//! merge is last-write-wins on the `lww` column, upserting on the PK. A row
-//! whose `lww` is not strictly newer than the local copy is skipped, so a peer
-//! can never regress fresher local state.
-//!
-//! Gated behind `replication` — it takes a live `rusqlite::Connection`, a
-//! core-only concern (a thin plugin links no rusqlite).
-#![cfg(feature = "replication")]
-// The replication bundle is a heterogeneous registry of per-table rows with
-// dynamic columns, so the wire payload is genuinely free-form JSON at this
-// boundary — there is no single typed struct to model it against. This is the
-// same contract (and the same justified allow) the `Replicated` derive and
-// `ReplicatedRegistration` already carry.
 #![allow(clippy::disallowed_types)]
 
 use ::std::cell::RefCell;
@@ -160,8 +136,6 @@ fn check_incoming_lww_json(lww: &Value) -> Result<i64, &'static str> {
     }
 }
 
-/// `SELECT <columns> FROM <table> ORDER BY <pk> ASC`, returned as a JSON array
-/// of `{column: value}` objects — the wire shape the merge side consumes.
 pub fn export_table(conn: &Connection, table: &str, columns: &[&str], pk: &str) -> Result<Value> {
     let cols_csv = columns.join(", ");
     let sql = format!("SELECT {cols_csv} FROM {table} ORDER BY {pk} ASC");
@@ -180,11 +154,6 @@ pub fn export_table(conn: &Connection, table: &str, columns: &[&str], pk: &str) 
     Ok(Value::Array(out))
 }
 
-/// Merge a peer's exported rows into `table`, last-write-wins on `lww`. Returns
-/// the number of rows actually written (newer-than-local). Upserts on `pk`; a
-/// row whose `lww` is `<=` the local row's is skipped. Every column except `pk`,
-/// `lww` and the `peer_writable` entries keeps its local value; a
-/// `column.key` entry lets a peer write only that key of a JSON column.
 pub fn merge_table(
     conn: &Connection,
     table: &str,
@@ -197,22 +166,13 @@ pub fn merge_table(
     merge_rows(conn, table, columns, pk, lww, peer_writable, None, rows)
 }
 
-/// Columns only the system that created a row may change. `origin` names the
-/// column holding that system's id; it is set on creation and never rewritten
-/// by a merge.
 pub struct OriginOwned<'a> {
     pub origin: &'a str,
     pub columns: &'a [&'a str],
 }
 
-/// Validates an incoming row before it is merged; `Err` carries the audit reason.
 pub type RowCheck = fn(&Map<String, Value>) -> Result<(), &'static str>;
 
-/// [`merge_table`] for an origin-authoritative table: a peer may introduce a row
-/// only under its own id as origin, and may change the `owned` columns only on
-/// rows it originated. Every row must also pass `check`. Anything else is
-/// dropped with an audit rejection, so a paired member cannot repoint or delete
-/// another system's row.
 #[allow(clippy::too_many_arguments)]
 pub fn merge_table_origin_owned(
     conn: &Connection,
@@ -288,7 +248,6 @@ fn merge_rows(
         }
         let pk_val = json_to_sql(&pk_json);
 
-        // Last-write-wins: skip when the local copy is at least as new.
         let local_lww: Option<SqlValue> = conn
             .query_row(&lww_sql, [&pk_val], |r| r.get::<_, SqlValue>(0))
             .ok();
@@ -332,29 +291,6 @@ fn merge_rows(
     Ok(merged)
 }
 
-/// Like [`merge_table`], but reconciles on a NATURAL KEY (one or more columns)
-/// instead of the PK, with LWW on `lww`. For each incoming row: find the local
-/// row matching the natural key; skip if its `lww` is not strictly newer than
-/// local; otherwise DELETE any local row matching the natural key OR the incoming
-/// PK value (so neither the PK nor a `UNIQUE(natural_key)` index can collide),
-/// then INSERT the incoming row. A row whose PK and natural key match different
-/// local rows is skipped. Use when the table's real identity is a natural
-/// key but the PK is an independently-minted surrogate (e.g. mounts: PK=uuidv7 id,
-/// natural key=(host,name), each host minted its own id). Only `lww` and the
-/// `peer_writable` columns take a peer's value, so the PK converges only when
-/// listed there.
-///
-/// `preserve` lists columns that are host-LOCAL and must NOT be overwritten by a
-/// peer's merge — per-tick runtime values (e.g. mounts' `health`/`active_route`)
-/// that the exporter deliberately omits ([[data-classification-config-syncs-history-local]]).
-/// They are not in `columns`, so the DELETE+INSERT would reset them to their
-/// column defaults; to keep local ownership, the local row's `preserve` values are
-/// read BEFORE the delete and re-applied AFTER the insert. A row with no prior
-/// local copy keeps the CREATE defaults (this host has not yet measured it).
-// The generic column-list replicator is inherently parameterised by table,
-// column set, PK, natural key, LWW clock, and preserved columns — each is an
-// independent axis of the merge, so they are passed positionally rather than
-// bundled into a single-use struct.
 #[allow(clippy::too_many_arguments)]
 pub fn merge_table_natural(
     conn: &Connection,
@@ -439,7 +375,6 @@ pub fn merge_table_natural(
             continue;
         }
 
-        // Last-write-wins: skip when the local copy is at least as new.
         if let Some((_, local)) = targets.first()
             && !json_is_newer_than_sql(&incoming_lww, local)
         {
@@ -507,8 +442,6 @@ enum Verdict {
     Reject(&'static str),
 }
 
-/// Pins `obj`'s origin to the local copy's and refuses an owned-column change
-/// from any peer but the origin; a new row must name the sending peer as origin.
 fn enforce_origin(
     conn: &Connection,
     sql: &str,
@@ -665,8 +598,6 @@ fn merge_json_keys(local: &Value, incoming: Option<&Value>, keys: &[&str]) -> Va
     }
 }
 
-/// Read a SQLite cell as JSON. Endpoint tables are TEXT/INTEGER only; REAL/NULL
-/// are handled for completeness and BLOB is carried losslessly as a byte array.
 fn sql_to_json(v: ValueRef<'_>) -> Value {
     match v {
         ValueRef::Null => Value::Null,
@@ -677,9 +608,6 @@ fn sql_to_json(v: ValueRef<'_>) -> Value {
     }
 }
 
-/// Bind a JSON value back to a SQLite value for upsert. Inverse of [`sql_to_json`]
-/// for the cases endpoint tables use; a nested object/array (e.g. the
-/// `addresses` JSON) round-trips as its compact string form.
 fn json_to_sql(v: &Value) -> SqlValue {
     match v {
         Value::Null => SqlValue::Null,
@@ -698,10 +626,6 @@ fn json_to_sql(v: &Value) -> SqlValue {
     }
 }
 
-/// Is the incoming JSON `lww` strictly newer than the local SQLite `lww`?
-/// Compares as strings when both are text (ISO timestamps sort lexically) and
-/// numerically when both are integers — the two shapes `lww` columns take.
-/// Uncomparable shapes are never newer.
 fn json_is_newer_than_sql(incoming: &Value, local: &SqlValue) -> bool {
     match (incoming, local) {
         (Value::String(i), SqlValue::Text(l)) => lww_str_is_newer(i, l),
@@ -742,7 +666,7 @@ mod tests {
         let v = export_table(&c, "t", COLS, "name").unwrap();
         let arr = v.as_array().unwrap();
         assert_eq!(arr.len(), 2);
-        assert_eq!(arr[0]["name"], "a"); // ordered by pk
+        assert_eq!(arr[0]["name"], "a");
         assert_eq!(arr[1]["val"], "two");
         assert_eq!(arr[0]["enabled"], 1);
     }
@@ -753,8 +677,6 @@ mod tests {
         insert(&dst, "a", "old", "2026-01-01T00:00:00Z");
         insert(&dst, "keep", "fresh", "2026-06-01T00:00:00Z");
 
-        // Peer: 'a' is newer (update), 'new' is unseen (insert), 'keep' is
-        // STALE (must be ignored — local is fresher).
         let bundle = ::serde_json::json!([
             {"name":"a","val":"new","enabled":0,"updated_at":"2026-05-01T00:00:00Z"},
             {"name":"new","val":"n","enabled":1,"updated_at":"2026-05-01T00:00:00Z"},
@@ -791,10 +713,6 @@ mod tests {
 
     #[test]
     fn merge_propagates_tombstone_and_resurrection_by_lww() {
-        // A `deleted` flag is just another replicated column — LWW carries it, so
-        // a fleet-wide DELETE (tombstone) and a later re-create (resurrection)
-        // both converge by the clock. This is the guarantee that makes any
-        // replicated row removable everywhere.
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE t (name TEXT PRIMARY KEY, val TEXT, deleted INTEGER, updated_at TEXT);",
@@ -807,7 +725,6 @@ mod tests {
         .unwrap();
         const COLS: &[&str] = &["name", "val", "deleted", "updated_at"];
 
-        // Peer deletes 'a' (tombstone, newer clock) → local converges to deleted.
         let tomb = ::serde_json::json!([{"name":"a","val":"live","deleted":1,"updated_at":"2026-02-01T00:00:00Z"}]);
         assert_eq!(
             merge_table(
@@ -827,7 +744,6 @@ mod tests {
             .unwrap();
         assert_eq!(d, 1, "tombstone propagated — row is deleted locally");
 
-        // A later re-create (deleted=0, newer clock still) resurrects it.
         let res = ::serde_json::json!([{"name":"a","val":"back","deleted":0,"updated_at":"2026-03-01T00:00:00Z"}]);
         assert_eq!(
             merge_table(
@@ -849,7 +765,6 @@ mod tests {
             .unwrap();
         assert_eq!((d2, v.as_str()), (0, "back"), "newer re-create resurrects");
 
-        // A STALE delete (older clock) must NOT regress a resurrected row.
         let stale = ::serde_json::json!([{"name":"a","val":"live","deleted":1,"updated_at":"2026-02-15T00:00:00Z"}]);
         assert_eq!(
             merge_table(
@@ -874,8 +789,6 @@ mod tests {
     }
 
     fn setup_natural() -> Connection {
-        // Mirrors the mounts table shape: surrogate uuidv7 PK, natural key
-        // (host, name) with a UNIQUE index, unix-millis LWW clock.
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE m (id TEXT PRIMARY KEY, host TEXT, name TEXT, updated_at INTEGER, UNIQUE(host, name));",
@@ -899,7 +812,6 @@ mod tests {
     fn natural_merge_replaces_row_with_different_id_no_unique_violation() {
         let c = setup_natural();
         insert_m(&c, "id-local", "node-11", "data", 100);
-        // Peer sent the SAME (host, name) with a DIFFERENT id and a newer clock.
         let bundle = ::serde_json::json!([
             {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
@@ -921,7 +833,6 @@ mod tests {
     fn natural_merge_lww_protects_fresher_local_row() {
         let c = setup_natural();
         insert_m(&c, "id-local", "node-11", "data", 300);
-        // Older incoming (different id) must be skipped — local is fresher.
         let bundle = ::serde_json::json!([
             {"id":"id-peer","host":"node-11","name":"data","updated_at":200},
         ]);
@@ -960,10 +871,6 @@ mod tests {
 
     #[test]
     fn natural_merge_preserves_host_local_columns_but_updates_config() {
-        // Mounts shape with host-LOCAL runtime columns (`health`, `active_route`)
-        // that must never be replicated: a peer's merge updates CONFIG
-        // (`remount_policy`, `routes`, `enabled`) but must not clobber this host's
-        // freshly-measured liveness — even though the merge is a DELETE+INSERT.
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE m (\
@@ -979,8 +886,6 @@ mod tests {
         )
         .unwrap();
 
-        // Replicated columns exclude the host-local runtime pair; `preserve` names
-        // them so they carry across the merge.
         const REPL: &[&str] = &[
             "id",
             "host",
@@ -991,8 +896,6 @@ mod tests {
             "updated_at",
         ];
         const PRESERVE: &[&str] = &["health", "active_route"];
-        // The peer's export never carries health/active_route (exporter omits them),
-        // and it advances config with a newer clock.
         let bundle = ::serde_json::json!([
             {"id":"id-peer","host":"node-11","name":"data","remount_policy":"{\"new\":2}",
              "routes":"[{\"kind\":\"lan_v4\"}]","enabled":0,"updated_at":200},
@@ -1019,11 +922,9 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .unwrap();
-        // CONFIG converged to the peer's values …
         assert_eq!(rp, "{\"new\":2}", "remount_policy replicated");
         assert!(routes.contains("lan_v4"), "routes replicated");
         assert_eq!(enabled, 0, "enabled replicated");
-        // … but the host-local runtime pair is untouched.
         assert_eq!(health, "ok", "local health preserved across merge");
         assert_eq!(
             active.as_deref(),
