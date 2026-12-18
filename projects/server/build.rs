@@ -7,9 +7,12 @@ fn main() {
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
 
     let release_build = env::var("PROFILE").is_ok_and(|p| p == "release");
-    let version = resolve_version(release_build);
+    let pinned = pinned_release_version();
+    let version = pinned
+        .clone()
+        .unwrap_or_else(|| resolve_version(release_build));
     println!("cargo:rustc-env=ORCA_VERSION={version}");
-    if release_build {
+    if release_build && pinned.is_none() {
         watch_git_head(&Path::new(&manifest).join("../.."));
     }
 
@@ -53,12 +56,14 @@ fn watch_git_head(repo: &Path) {
     }
 }
 
+fn pinned_release_version() -> Option<String> {
+    env::var("ORCA_RELEASE_VERSION")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| v.trim().trim_start_matches('v').to_string())
+}
+
 fn resolve_version(release_build: bool) -> String {
-    if let Ok(v) = env::var("ORCA_RELEASE_VERSION")
-        && !v.trim().is_empty()
-    {
-        return v.trim().trim_start_matches('v').to_string();
-    }
     let cargo_version = env!("CARGO_PKG_VERSION");
     if !release_build {
         return format!("{cargo_version}-dev+local");

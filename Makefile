@@ -35,17 +35,11 @@ TARGET_DIR_ANDROID := target/android
 # only; never lower. Policy + history: docs/coverage-baseline.md.
 COVERAGE_FLOOR := $(shell cat .coverage-floor)
 
-# sccache as the rustc wrapper — shared object cache across surfaces, and
-# across hosts if SCCACHE_DIR is pointed at a mesh-synced path.
-# Local-only: never set in CI (mozilla-actions/sccache-action would compete
-# with Swatinem/rust-cache for the 10 GB GHA cache pool — see CI workflows).
-# Only export when the binary actually exists, otherwise `cargo install sccache`
-# (in `make install`) can't bootstrap itself.
-SCCACHE_BIN := $(shell command -v sccache 2>/dev/null)
-ifneq ($(SCCACHE_BIN),)
-export RUSTC_WRAPPER ?= sccache
-export SCCACHE_DIR   ?= $(HOME)/.cache/sccache
-export SCCACHE_BASEDIRS ?= $(CURDIR)
+SCCACHE_WRAPPER := $(shell bash -c '. scripts/sccache-env.sh; echo "$${RUSTC_WRAPPER:-}"')
+ifneq ($(SCCACHE_WRAPPER),)
+export RUSTC_WRAPPER    ?= $(SCCACHE_WRAPPER)
+export SCCACHE_DIR      ?= $(shell bash -c '. scripts/sccache-env.sh; echo "$$SCCACHE_DIR"')
+export SCCACHE_BASEDIRS ?= $(shell bash -c '. scripts/sccache-env.sh; echo "$$SCCACHE_BASEDIRS"')
 endif
 
 # Build the release binary (one orca-core binary with docs/assets embedded;
@@ -123,7 +117,7 @@ unraid-install:
 # target/debug/orca directly — this target is for the rare case you want the
 # system-installed binary to be the debug build.
 install-dev:
-	cargo build --all-features --manifest-path projects/server/Cargo.toml
+	cargo build --manifest-path projects/server/Cargo.toml
 	bash scripts/install-binary.sh $(CARGO_TARGET)/debug/orca $(INSTALL_PATH)
 
 # Watch for changes and rebuild+install on save (requires cargo-watch).
@@ -131,7 +125,7 @@ install-dev:
 watch: watch-server
 
 watch-server:
-	cargo watch -C projects/server -x 'build --all-features' \
+	cargo watch -C projects/server -x 'build' \
 	  -s 'bash $(CURDIR)/scripts/install-binary.sh $(CARGO_TARGET)/debug/orca $(INSTALL_PATH)'
 
 watch-test:
@@ -328,17 +322,17 @@ test:
 # Both read the floor from .coverage-floor, so they can never drift.
 # Policy + history: docs/coverage-baseline.md.
 coverage:
-	@cargo llvm-cov --workspace --no-fail-fast --fail-under-lines $(COVERAGE_FLOOR)
+	@cargo llvm-cov --workspace --all-features --no-fail-fast --fail-under-lines $(COVERAGE_FLOOR)
 
 coverage-html:
-	@cargo llvm-cov --workspace --no-fail-fast --html
+	@cargo llvm-cov --workspace --all-features --no-fail-fast --html
 	@echo "→ open $(CARGO_TARGET)/llvm-cov/html/index.html"
 
 # Per-file summary filtered to files with uncommitted (or branch-local) Rust
 # changes. Use to verify the HARD RULE: any file touched in a slice reaches
 # 100% line coverage in the same slice.
 coverage-touched:
-	@cargo llvm-cov --workspace --no-fail-fast --summary-only > target/.cov-summary.txt
+	@cargo llvm-cov --workspace --all-features --no-fail-fast --summary-only > target/.cov-summary.txt
 	@files=$$(git diff --name-only origin/main...HEAD -- '*.rs'; \
 	          git status --porcelain | awk '{print $$2}' | grep -E '\.rs$$'); \
 	files=$$(echo "$$files" | sort -u | grep -v '^$$'); \
