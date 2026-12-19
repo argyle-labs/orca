@@ -6,6 +6,7 @@
 use serde_json::Value;
 
 /// A property that names an id: `id`, `*_id` or `*Id`.
+#[must_use]
 pub fn is_id_name(name: &str) -> bool {
     name == "id" || name.ends_with("_id") || name.ends_with("Id")
 }

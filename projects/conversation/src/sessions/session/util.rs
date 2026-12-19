@@ -8,6 +8,7 @@ fn truncate_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
+#[must_use]
 pub fn history_file() -> Option<std::path::PathBuf> {
     // Canonical resolver (honors $ORCA_HOME); was dirs::home_dir().join(".orca").
     let dir = contract::config::orca_home()?;
@@ -15,6 +16,7 @@ pub fn history_file() -> Option<std::path::PathBuf> {
     Some(dir.join("history"))
 }
 
+#[must_use]
 pub fn check_git_changes(dir: &str) -> Option<usize> {
     let output = std::process::Command::new("git")
         .args(["-C", dir, "status", "--short"])
@@ -34,10 +36,12 @@ pub fn check_git_changes(dir: &str) -> Option<usize> {
 /// `emoji:` frontmatter field (supplied by the roster plugin) rather than a
 /// hardcoded roster in core; falls back to a generic wrench when the agent
 /// doesn't declare one (or can't be resolved).
+#[must_use]
 pub fn agent_emoji(name: &str, config: &contract::config::Config) -> String {
-    agents::resolve::load_agent_field(name, config, "emoji").unwrap_or_else(|| "🔧".to_string())
+    agents::resolve::load_agent_field(name, config, "emoji").unwrap_or_else(|| "🔧".to_owned())
 }
 
+#[must_use]
 pub fn find_other_orca_pids() -> Vec<u32> {
     let my_pid = std::process::id();
     let output = std::process::Command::new("pgrep")
@@ -54,6 +58,7 @@ pub fn find_other_orca_pids() -> Vec<u32> {
 }
 
 /// Produce a terminal-friendly summary of a tool result.
+#[must_use]
 pub fn summarize_result(tool: &str, content: &str, is_error: bool) -> String {
     if is_error {
         return truncate_preview(content, 300);
@@ -62,14 +67,14 @@ pub fn summarize_result(tool: &str, content: &str, is_error: bool) -> String {
         "glob" => {
             let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
             if lines.is_empty() {
-                return "(no matches)".to_string();
+                return "(no matches)".to_owned();
             }
             format!("{} file(s) matched", lines.len())
         }
         "grep" => {
             let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
             if lines.is_empty() {
-                return "(no matches)".to_string();
+                return "(no matches)".to_owned();
             }
             let files: std::collections::HashSet<&str> =
                 lines.iter().filter_map(|l| l.split(':').next()).collect();
@@ -79,21 +84,20 @@ pub fn summarize_result(tool: &str, content: &str, is_error: bool) -> String {
             let lines = content.lines().count();
             format!("{lines} lines")
         }
-        "write_file" => content.to_string(),
-        "edit_file" => content.to_string(),
+        "write_file" | "edit_file" => content.to_owned(),
         "bash" => {
             let mut non_empty = content.lines().filter(|l| !l.trim().is_empty());
-            match non_empty.next() {
-                None => "(no output)".to_string(),
-                Some(first) => {
+            non_empty.next().map_or_else(
+                || "(no output)".to_owned(),
+                |first| {
                     let rest = non_empty.count();
                     if rest == 0 {
                         truncate_preview(first, 120)
                     } else {
                         format!("{} (+{rest} more lines)", truncate_preview(first, 80))
                     }
-                }
-            }
+                },
+            )
         }
         _ => truncate_preview(content, 200),
     }

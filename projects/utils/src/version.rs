@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 
+#[must_use]
 pub fn extract(out: &str) -> Option<&str> {
     let tokens = || {
         out.split_whitespace()
@@ -21,15 +22,18 @@ fn core(v: &str) -> &str {
     v.split(['-', '+']).next().unwrap_or("")
 }
 
+#[must_use]
 pub fn parse_triple(v: &str) -> Option<(u64, u64, u64)> {
     let mut it = core(v).split('.').map(|n| n.parse::<u64>().ok());
     Some((it.next()??, it.next()??, it.next()??))
 }
 
+#[must_use]
 pub fn parse_numeric(v: &str) -> Vec<u64> {
     core(v).split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
+#[must_use]
 pub fn below(version: &str, minimum: &str) -> bool {
     let (a, b) = (parse_numeric(version), parse_numeric(minimum));
     for i in 0..a.len().max(b.len()) {

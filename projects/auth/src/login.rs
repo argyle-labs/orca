@@ -40,12 +40,9 @@ pub fn verify_credentials(
         return Ok(VerifyOutcome::Throttled { retry_after_secs });
     }
 
-    let row = match users::find_auth_by_username(conn, username)? {
-        Some(r) => r,
-        None => {
-            throttle::record_failure(ip, username);
-            return Ok(VerifyOutcome::Invalid);
-        }
+    let Some(row) = users::find_auth_by_username(conn, username)? else {
+        throttle::record_failure(ip, username);
+        return Ok(VerifyOutcome::Invalid);
     };
 
     if !password::verify_password(password, &row.password_hash).unwrap_or(false) {

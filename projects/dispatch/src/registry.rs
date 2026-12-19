@@ -165,7 +165,7 @@ pub fn set_dynamic_dispatch(invoke: Box<DynamicInvoker>, defs: Box<DynamicDefs>)
 #[cfg(feature = "in-process")]
 async fn dynamic_dispatch(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Result<Value>> {
     let invoker = DYNAMIC_INVOKER.get()?;
-    let (owned, args, ctx) = (name.to_string(), args.clone(), ctx.clone());
+    let (owned, args, ctx) = (name.to_owned(), args.clone(), ctx.clone());
     let result = run_off_worker(invoke_permits(), plugin_permit_wait(), move || {
         invoker(&owned, &args, &ctx)
     })
@@ -219,16 +219,14 @@ pub fn plugin_max_invoke() -> Duration {
 #[cfg(feature = "in-process")]
 fn invoke_permits() -> Arc<tokio::sync::Semaphore> {
     static PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-    PERMITS
-        .get_or_init(|| {
-            let n = std::env::var("ORCA_PLUGIN_INVOKE_THREADS")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .filter(|n| *n > 0)
-                .unwrap_or(32);
-            Arc::new(tokio::sync::Semaphore::new(n))
-        })
-        .clone()
+    Arc::clone(PERMITS.get_or_init(|| {
+        let n = std::env::var("ORCA_PLUGIN_INVOKE_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(32);
+        Arc::new(tokio::sync::Semaphore::new(n))
+    }))
 }
 
 /// Run blocking `f` on its own thread, holding a permit from `permits` for the
@@ -267,6 +265,7 @@ pub fn dynamic_tool_defs() -> Vec<Value> {
 }
 
 /// True iff a loaded plugin owns `name` (via the installed fallback).
+#[must_use]
 pub fn dynamic_owns(name: &str) -> bool {
     dynamic_tool_defs()
         .iter()
@@ -295,12 +294,12 @@ pub const AMBIENT_PEER_KEY: &str = "peer";
 pub const SYSTEM_ID_KEY: &str = "systemId";
 /// Reserved MCP `arguments` key carrying a correlation id. Mirrors the REST
 /// `x-correlation-id` header.
-pub const AMBIENT_CORRELATION_KEY: &str = "correlation_id";
+pub(crate) const AMBIENT_CORRELATION_KEY: &str = "correlation_id";
 
 /// A caller-supplied peer selector. Absent is `None`; a blank or non-string
 /// value is refused, since reading it as "no peer" would run the call locally
 /// when the caller asked for somewhere else.
-pub fn peer_selector(
+pub(crate) fn peer_selector(
     raw: Option<&Value>,
 ) -> std::result::Result<Option<String>, contract::OrcaError> {
     let Some(raw) = raw else {
@@ -313,7 +312,7 @@ pub fn peer_selector(
         "" => Err(invalid_peer(
             "a blank peer selector does not mean this system; omit it to run here",
         )),
-        s => Ok(Some(s.to_string())),
+        s => Ok(Some(s.to_owned())),
     }
 }
 
@@ -342,7 +341,7 @@ pub fn take_ambient(
 fn take_correlation_id(args: &mut Value) -> Option<String> {
     args.as_object_mut()?
         .remove(AMBIENT_CORRELATION_KEY)
-        .and_then(|v| v.as_str().map(str::trim).map(str::to_string))
+        .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
         .filter(|s| !s.is_empty())
 }
 
@@ -371,7 +370,7 @@ fn advertise_ambient(mut schema: Value, remote_ok: bool) -> Value {
 
 /// Advertise the optional [`SYSTEM_ID_KEY`] target on a plugin/unit op schema.
 /// Never overrides an op's own field of that name.
-pub fn advertise_system(mut schema: Value) -> Value {
+pub(crate) fn advertise_system(mut schema: Value) -> Value {
     let Some(obj) = schema.as_object_mut() else {
         return schema;
     };
@@ -434,7 +433,7 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
         anyhow::bail!("{SYSTEM_ID_KEY}: must be a system UUID; omit it to run here, got {raw}");
     };
     let svc = ctx
-        .service::<std::sync::Arc<dyn contract::RemoteExec>>()
+        .service::<Arc<dyn contract::RemoteExec>>()
         .map_err(|_| anyhow::anyhow!("unknown system `{sel}`: no mesh transport to resolve it"))?;
     let peers = svc.peers().await?;
     match peers.iter().find(|p| p.id.eq_ignore_ascii_case(sel)) {
@@ -447,6 +446,7 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
 /// True when [`dispatch`] can run or route `name` on this host: a static tool,
 /// a loaded plugin, unit/diagnostics/UPS op, or any call carrying a
 /// [`SYSTEM_ID_KEY`] target (the op may be loaded only on that system).
+#[must_use]
 pub fn dispatchable(name: &str, args: &Value) -> bool {
     find(name).is_some()
         || dynamic_owns(name)
@@ -512,6 +512,7 @@ pub fn mcp_definitions() -> Vec<Value> {
 /// internally-linked inventory registry rather than reimplementing schema
 /// emission. Returned as a `String` (not a typed Vec)
 /// so dispatch carries no dependency on the toolkit's abi types.
+#[must_use]
 pub fn tool_manifest_json() -> String {
     tool_registry::registered_manifest_json()
 }
@@ -592,7 +593,7 @@ fn core_verb(
     ctx: &ToolCtx,
 ) -> Option<contract::invocation_scope::CoreVerb> {
     let caller = ctx.verified_caller()?;
-    let execute_gated = find(name).is_some_and(|t| t.execute_gated())
+    let execute_gated = find(name).is_some_and(ErasedTool::execute_gated)
         || crate::tool_roles::plugin_execute_gated(name);
     let dry_run = ctx.dry_run() || tool_registry::dry_run_requested(args).unwrap_or(true);
     let verb = key.verb(
@@ -678,15 +679,15 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
                     .into(),
             );
         }
-        let msg = match ctx.peer() {
-            Some(peer) => format!(
-                "{name} is not on this system, so a dry run can't be verified on {peer}; \
+        let msg = ctx.peer().map_or_else(
+            || format!("{name} is not available on this system; cannot verify dryRun support"),
+            |peer| {
+                format!(
+                    "{name} is not on this system, so a dry run can't be verified on {peer}; \
                  run it on that system directly"
-            ),
-            None => {
-                format!("{name} is not available on this system; cannot verify dryRun support")
-            }
-        };
+                )
+            },
+        );
         return Err(contract::OrcaError::invalid(msg)
             .with_code("args.invalid")
             .into());
@@ -785,7 +786,7 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
 /// genuine unknown-tool error. Strips the ambient `peer` key from the forwarded
 /// args so the recipient runs the tool LOCALLY instead of bouncing it onward.
 async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
-    let Some(peer) = ctx.peer().map(str::to_string) else {
+    let Some(peer) = ctx.peer().map(str::to_owned) else {
         anyhow::bail!("unknown tool: {name}");
     };
     forward_to_peer(&peer, name, args, ctx).await
@@ -822,7 +823,7 @@ pub(crate) async fn forward_to_peer(
     ctx: &ToolCtx,
 ) -> Result<Value> {
     let svc = ctx
-        .service::<std::sync::Arc<dyn contract::RemoteExec>>()
+        .service::<Arc<dyn contract::RemoteExec>>()
         .map_err(|_| {
             anyhow::anyhow!("unknown tool: {name} (no mesh transport to reach peer {peer})")
         })?;
@@ -848,7 +849,7 @@ pub(crate) async fn forward_to_peer(
             name,
             args,
             ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_string),
+            ctx.correlation_id().map(str::to_owned),
         )
         .await?;
     if dry_run && crate::tool_roles::plugin_dry_run_aware(name) {
@@ -929,7 +930,7 @@ async fn http_dispatch(
         .get(PEER_HEADER)
         .map(|v| {
             v.to_str()
-                .map(|s| Value::String(s.to_string()))
+                .map(|s| Value::String(s.to_owned()))
                 .map_err(|_| {
                     orca_error_response(invalid_peer("the X-Orca-Peer header is not valid UTF-8"))
                 })
@@ -1028,7 +1029,7 @@ fn apply_dry_run_query(
             "?{field}={dry_run} and the body {field} {body} disagree"
         ))),
         _ => {
-            obj.insert(field.to_string(), Value::Bool(dry_run));
+            obj.insert(field.to_owned(), Value::Bool(dry_run));
             Ok(())
         }
     }
@@ -1057,12 +1058,14 @@ fn orca_error_response(oe: contract::OrcaError) -> (StatusCode, Json<Value>) {
 // ── Introspection ────────────────────────────────────────────────────────────
 
 /// Returns all registered tool names — used to build CLI help text.
+#[must_use]
 pub fn names() -> Vec<&'static str> {
     cache().ordered.iter().map(|t| t.name()).collect()
 }
 
 /// Names of every registered tool whose `OrcaToolDef::REMOTE_OK` is true.
 /// Used to populate the static allowlist for `mesh/exec` dispatch.
+#[must_use]
 pub fn remote_ok_names() -> Vec<&'static str> {
     cache()
         .ordered
@@ -1076,6 +1079,7 @@ pub fn remote_ok_names() -> Vec<&'static str> {
 /// (`#[orca_tool(local_only = true)]` / `remote_ok = false`). This is the
 /// DENYLIST: everything is REMOTE_OK by default, and only these names are
 /// refused at the mesh-exec gate. Mirror of [`remote_ok_names`], inverted.
+#[must_use]
 pub fn local_only_names() -> Vec<&'static str> {
     cache()
         .ordered
@@ -1088,6 +1092,7 @@ pub fn local_only_names() -> Vec<&'static str> {
 /// `(name, required_role)` pairs for every registered tool. Used to install
 /// the process-global role lookup the REST middleware consults to gate
 /// `/api/v1/*` invocations.
+#[must_use]
 pub fn role_table() -> Vec<(&'static str, &'static str)> {
     cache()
         .ordered
@@ -1097,22 +1102,24 @@ pub fn role_table() -> Vec<(&'static str, &'static str)> {
 }
 
 /// Required role for a single tool, or `None` if no such tool is registered.
+#[must_use]
 pub fn required_role(name: &str) -> Option<&'static str> {
-    find(name).map(|t| t.required_role())
+    find(name).map(ErasedTool::required_role)
 }
 
 pub(crate) fn tool_callable(name: &str) -> bool {
-    find(name).is_some_and(|t| t.tool_callable())
+    find(name).is_some_and(ErasedTool::tool_callable)
 }
 
 pub(crate) fn remote_admin(name: &str) -> bool {
-    find(name).is_some_and(|t| t.remote_admin())
+    find(name).is_some_and(ErasedTool::remote_admin)
 }
 
 /// Names of every registered tool that is a data mutation (write against an
 /// external managed system). Used to install the process-global mutation
 /// lookup the REST middleware consults so a `can_mutate` opt-in identity may
 /// invoke these despite their `admin` required-role.
+#[must_use]
 pub fn data_mutation_names() -> Vec<&'static str> {
     cache()
         .ordered
@@ -1125,6 +1132,7 @@ pub fn data_mutation_names() -> Vec<&'static str> {
 /// Names of every registered tool that requires a verified second factor.
 /// Used to install the process-global lookup `tool_roles::second_factor_ok`
 /// consults, sibling to [`data_mutation_names`].
+#[must_use]
 pub fn second_factor_names() -> Vec<&'static str> {
     cache()
         .ordered
@@ -1137,6 +1145,7 @@ pub fn second_factor_names() -> Vec<&'static str> {
 /// Names of every registered tool that is execute-gated — i.e. executes by
 /// default and plans under `dryRun`. Lets a surface (and the conformance test)
 /// enumerate them without walking the inventory.
+#[must_use]
 pub fn execute_gated_names() -> Vec<&'static str> {
     cache()
         .ordered
@@ -1148,6 +1157,7 @@ pub fn execute_gated_names() -> Vec<&'static str> {
 
 /// Names of every registered ungated tool that honours `dryRun` in its own
 /// body.
+#[must_use]
 pub fn dry_run_aware_names() -> Vec<&'static str> {
     cache()
         .ordered
@@ -1159,6 +1169,7 @@ pub fn dry_run_aware_names() -> Vec<&'static str> {
 
 /// Names of every registered tool that clears its apply opt-ins before a dry
 /// run is forwarded to a peer.
+#[must_use]
 pub fn dry_run_neutralized_names() -> Vec<&'static str> {
     cache()
         .ordered
@@ -1171,6 +1182,7 @@ pub fn dry_run_neutralized_names() -> Vec<&'static str> {
 /// Whether a statically-linked (inventory) tool with this name exists. Used by
 /// the runtime plugin loader to reject a plugin tool that would shadow a
 /// built-in one.
+#[must_use]
 pub fn tool_exists(name: &str) -> bool {
     find(name).is_some()
 }
@@ -1182,6 +1194,7 @@ pub fn tool_exists(name: &str) -> bool {
 /// point used by `orca`'s main binary; this helper exists so embedders
 /// outside the binary can construct the same tree without depending on
 /// the `cli` module directly.
+#[must_use]
 pub fn clap_command() -> clap::Command {
     crate::cli::build_root(clap::Command::new("orca"))
 }
@@ -1211,7 +1224,7 @@ pub async fn cli_dispatch(name: &str, raw_args: CliArgs, ctx: &ToolCtx) -> Resul
                 let (k, v) = pair
                     .split_once('=')
                     .ok_or_else(|| anyhow::anyhow!("expected key=value, got: {pair}"))?;
-                map.insert(k.to_string(), pair_value(schema.as_ref(), k, v));
+                map.insert(k.to_owned(), pair_value(schema.as_ref(), k, v));
             }
             Value::Object(map)
         }
@@ -1219,7 +1232,7 @@ pub async fn cli_dispatch(name: &str, raw_args: CliArgs, ctx: &ToolCtx) -> Resul
     dispatch_text(name, args_json, ctx).await
 }
 
-pub fn pair_value(schema: Option<&Value>, key: &str, raw: &str) -> Value {
+pub(crate) fn pair_value(schema: Option<&Value>, key: &str, raw: &str) -> Value {
     let declared = schema.and_then(|root| {
         let props = resolve_ref(root, root)?.get("properties")?;
         let prop = props
@@ -1233,10 +1246,10 @@ pub fn pair_value(schema: Option<&Value>, key: &str, raw: &str) -> Value {
             return Value::Null;
         }
         if is_string_schema(root, prop) {
-            return Value::String(raw.to_string());
+            return Value::String(raw.to_owned());
         }
     }
-    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
+    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()))
 }
 
 const MAX_REF_DEPTH: usize = 16;
@@ -1844,11 +1857,11 @@ mod tests {
     #[test]
     fn introspection_helpers_dont_panic_on_empty_inventory() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
-        let _ = names();
-        let _ = remote_ok_names();
-        let _ = role_table();
+        _ = names();
+        _ = remote_ok_names();
+        _ = role_table();
         assert!(required_role("ghost.tool").is_none());
-        let _ = mcp_definitions();
+        _ = mcp_definitions();
     }
 
     #[tokio::test]
@@ -1862,8 +1875,8 @@ mod tests {
         let mut map = serde_json::Map::new();
         for pair in p {
             let (k, v) = pair.split_once('=').unwrap();
-            let val: Value = serde_json::from_str(v).unwrap_or(Value::String(v.to_string()));
-            map.insert(k.to_string(), val);
+            let val: Value = serde_json::from_str(v).unwrap_or(Value::String(v.to_owned()));
+            map.insert(k.to_owned(), val);
         }
         assert_eq!(map["a"], serde_json::json!(5));
         assert_eq!(map["b"], serde_json::json!(3));
@@ -1987,11 +2000,11 @@ mod tests {
         // variants enumerate cleanly inside.
         match CliArgs::Json("{}".into()) {
             CliArgs::Json(s) => assert_eq!(s, "{}"),
-            _ => panic!(),
+            CliArgs::Pairs(_) => panic!(),
         }
         match CliArgs::Pairs(vec!["a=1".into()]) {
             CliArgs::Pairs(v) => assert_eq!(v[0], "a=1"),
-            _ => panic!(),
+            CliArgs::Json(_) => panic!(),
         }
     }
 
@@ -2225,7 +2238,7 @@ mod tests {
         // Empty inventory in this test binary: should still be a Vec, not
         // panic.
         let defs = mcp_definitions();
-        assert!(defs.is_empty() || defs.iter().all(|d| d.is_object()));
+        assert!(defs.is_empty() || defs.iter().all(Value::is_object));
     }
 
     #[test]
@@ -2268,7 +2281,7 @@ mod tests {
         assert!(
             manifest
                 .iter()
-                .all(|t| t.get("id").is_none_or(|i| i.is_string()))
+                .all(|t| t.get("id").is_none_or(Value::is_string))
         );
     }
 
@@ -2323,7 +2336,7 @@ mod tests {
         use crate::tool_roles::{PluginToolPolicy, install_plugin_tools, remove_plugin_tools};
         let name = "registry_test_plugin.no_role";
         install_plugin_tools([(
-            name.to_string(),
+            name.to_owned(),
             PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin, false, false),
         )]);
         let caller = |role: &str| contract::CallerIdentity {
@@ -2464,25 +2477,25 @@ mod tests {
                 }),
             );
             crate::tool_roles::install_plugin_tools([(
-                GATED_PLUGIN_TOOL.to_string(),
+                GATED_PLUGIN_TOOL.to_owned(),
                 crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin, true, false),
             )]);
             crate::tool_roles::install_plugin_tools([
                 (
-                    ANY_GATED_PLUGIN_TOOL.to_string(),
+                    ANY_GATED_PLUGIN_TOOL.to_owned(),
                     crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Any, true, false),
                 ),
                 (
-                    ANY_UNGATED_PLUGIN_TOOL.to_string(),
+                    ANY_UNGATED_PLUGIN_TOOL.to_owned(),
                     crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Any, false, true),
                 ),
                 (
-                    ANY_READ_PLUGIN_TOOL.to_string(),
+                    ANY_READ_PLUGIN_TOOL.to_owned(),
                     crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Any, false, false),
                 ),
             ]);
             crate::tool_roles::install_plugin_tools([(
-                AWARE_PLUGIN_TOOL.to_string(),
+                AWARE_PLUGIN_TOOL.to_owned(),
                 crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin, false, false)
                     .dry_run_aware(true),
             )]);
@@ -2605,7 +2618,9 @@ mod tests {
         assert_eq!(out["args"], json!({ "id": "a", "dryRun": true }));
         let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
         let mut ctx = make_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(
+            std::sync::Arc::<RecordingRemote>::clone(&remote),
+        );
         forward_to_peer("peer-a", AWARE_PLUGIN_TOOL, json!({ "id": "a" }), &ctx)
             .await
             .unwrap();
@@ -2744,7 +2759,7 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn dry_run_query_and_body_must_agree() {
-        let q = |v: &str| vec![("dryRun".to_string(), v.to_string())];
+        let q = |v: &str| vec![("dryRun".to_owned(), v.to_owned())];
         let mut args = json!({ "dryRun": true });
         let err = apply_dry_run_query(&q("false"), &mut args).unwrap_err();
         assert_eq!(err.code.as_deref(), Some("args.invalid"));
@@ -2812,7 +2827,9 @@ mod tests {
     async fn a_relayed_call_is_not_relayed_again() {
         let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
         let mut ctx = make_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(
+            std::sync::Arc::<RecordingRemote>::clone(&remote),
+        );
         run_on_system("peer-a", "x.y", json!({}), &ctx)
             .await
             .unwrap();
@@ -2830,7 +2847,9 @@ mod tests {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
         let mut ctx = make_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(
+            std::sync::Arc::<RecordingRemote>::clone(&remote),
+        );
         ctx.set_peer(Some("peer-a".into()));
         let err = dispatch("ghost.tool", json!({ "dryRun": true }), &ctx)
             .await
@@ -2852,7 +2871,9 @@ mod tests {
         install_fake_plugin();
         let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
         let mut ctx = make_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(remote.clone());
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(
+            std::sync::Arc::<RecordingRemote>::clone(&remote),
+        );
         ctx.set_peer(Some("peer-a".into()));
         dispatch("ghost.tool", json!({ "id": "a" }), &ctx)
             .await
@@ -3046,7 +3067,10 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn plugin_invoke_times_out_waiting_for_a_free_permit() {
         let permits = Arc::new(tokio::sync::Semaphore::new(1));
-        let _held = permits.clone().acquire_owned().await.unwrap();
+        let _held = std::sync::Arc::clone(&permits)
+            .acquire_owned()
+            .await
+            .unwrap();
         let err = run_off_worker(permits, Duration::from_millis(50), || ())
             .await
             .unwrap_err();
@@ -3057,9 +3081,13 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn plugin_invoke_returns_the_thread_result_and_frees_the_permit() {
         let permits = Arc::new(tokio::sync::Semaphore::new(1));
-        let out = run_off_worker(permits.clone(), Duration::from_secs(5), || 7)
-            .await
-            .unwrap();
+        let out = run_off_worker(
+            std::sync::Arc::clone(&permits),
+            Duration::from_secs(5),
+            || 7,
+        )
+        .await
+        .unwrap();
         assert_eq!(out, 7);
         // The permit drops with the thread, just after it sends.
         let _permit = tokio::time::timeout(Duration::from_secs(5), permits.acquire())
@@ -3073,7 +3101,7 @@ mod tests {
         let barrier = Arc::new(std::sync::Barrier::new(8));
         let handles: Vec<_> = (0..8)
             .map(|_| {
-                let barrier = barrier.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
                 std::thread::spawn(move || {
                     barrier.wait();
                     init()
@@ -3083,9 +3111,9 @@ mod tests {
         for h in handles {
             assert!(h.join().unwrap().is_ok());
         }
-        let key = CORE_VERB_KEY.get().unwrap() as *const _;
+        let key = std::ptr::from_ref(CORE_VERB_KEY.get().unwrap());
         assert!(contract::invocation_scope::CoreVerbKey::claim().is_none());
-        assert_eq!(CORE_VERB_KEY.get().unwrap() as *const _, key);
+        assert_eq!(std::ptr::from_ref(CORE_VERB_KEY.get().unwrap()), key);
     }
 
     #[test]
@@ -3116,7 +3144,7 @@ mod tests {
     #[tokio::test]
     async fn plugin_invoke_carries_the_verified_caller_never_the_host_operator() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        crate::init().unwrap();
+        init().unwrap();
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
         SEEN.lock().unwrap().clear();
@@ -3147,7 +3175,7 @@ mod tests {
 
     fn refusal_shape(tool: &str, refusal: anyhow::Error) -> String {
         let msg = refusal.to_string().replace(tool, "<tool>");
-        msg.split(" (ref ").next().unwrap_or_default().to_string()
+        msg.split(" (ref ").next().unwrap_or_default().to_owned()
     }
 
     #[test]
@@ -3183,7 +3211,7 @@ mod tests {
     #[tokio::test]
     async fn rest_fallback_never_forwards_the_daemon_identity() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        crate::init().unwrap();
+        init().unwrap();
         use axum::body::Body;
         use axum::http::Request as AxumReq;
         use tower::ServiceExt;

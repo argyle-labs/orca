@@ -27,15 +27,15 @@ pub enum JsonSchemaNode {
 
 impl Default for JsonSchemaNode {
     fn default() -> Self {
-        JsonSchemaNode::Object(Box::default())
+        Self::Object(Box::default())
     }
 }
 
 impl Serialize for JsonSchemaNode {
     fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
         match self {
-            JsonSchemaNode::Bool(b) => ser.serialize_bool(*b),
-            JsonSchemaNode::Object(obj) => obj.serialize(ser),
+            Self::Bool(b) => ser.serialize_bool(*b),
+            Self::Object(obj) => obj.serialize(ser),
         }
     }
 }
@@ -73,7 +73,7 @@ pub enum InstanceType {
     String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(description = "`type` may be a single instance type or an array of them.")]
 pub enum SchemaType {
@@ -132,8 +132,8 @@ pub enum JsonLiteral {
     Bool(bool),
     Number(serde_json::Number),
     String(String),
-    Array(Vec<JsonLiteral>),
-    Object(BTreeMap<String, JsonLiteral>),
+    Array(Vec<Self>),
+    Object(BTreeMap<String, Self>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, JsonSchema)]
@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn known_keys_unique() {
         let mut sorted = KNOWN_KEYS.to_vec();
-        sorted.sort();
+        sorted.sort_unstable();
         let len_before = sorted.len();
         sorted.dedup();
         assert_eq!(len_before, sorted.len(), "duplicate keyword in KNOWN_KEYS");
@@ -489,7 +489,7 @@ mod tests {
             obj.r#type,
             Some(SchemaType::Single(InstanceType::Object))
         ));
-        assert_eq!(obj.required.as_deref(), Some(&["path".to_string()][..]));
+        assert_eq!(obj.required.as_deref(), Some(&["path".to_owned()][..]));
         assert!(matches!(
             obj.additional_properties,
             Some(AdditionalProperties::Bool(false))
@@ -720,7 +720,7 @@ mod tests {
         };
         match &obj.r#type {
             Some(SchemaType::Multi(v)) => {
-                assert_eq!(v, &vec![InstanceType::String, InstanceType::Null])
+                assert_eq!(v, &vec![InstanceType::String, InstanceType::Null]);
             }
             _ => panic!("expected multi type"),
         }

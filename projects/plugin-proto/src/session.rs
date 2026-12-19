@@ -43,7 +43,7 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
             self.stream,
             &Frame::Cap {
                 id,
-                cap: cap.to_string(),
+                cap: cap.to_owned(),
                 args,
                 invoke: Some(self.invoke),
             },
@@ -99,7 +99,7 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
             self.stream,
             &Frame::Cap {
                 id,
-                cap: cap.to_string(),
+                cap: cap.to_owned(),
                 args,
                 invoke: Some(self.invoke),
             },
@@ -145,7 +145,7 @@ impl<S: std::io::Read + std::io::Write> Caps<'_, S> {
 pub fn serve<S, F>(mut stream: S, hello: Frame, mut handler: F) -> Result<(), ProtoError>
 where
     S: std::io::Read + std::io::Write,
-    F: FnMut(&str, Value, &mut Caps<S>) -> Result<Value, String>,
+    F: FnMut(&str, Value, &mut Caps<'_, S>) -> Result<Value, String>,
 {
     if !matches!(hello, Frame::Hello { .. }) {
         return Err(ProtoError::Handshake("first frame must be Hello".into()));
@@ -212,7 +212,7 @@ where
     Ok(())
 }
 
-fn frame_kind(f: &Frame) -> &'static str {
+const fn frame_kind(f: &Frame) -> &'static str {
     match f {
         Frame::Hello { .. } => "Hello",
         Frame::Welcome { .. } => "Welcome",
@@ -277,7 +277,7 @@ mod tests {
                 Ok(())
             }
         }
-        let _ = buf;
+        _ = buf;
         let mock = Mock {
             read: Cursor::new(welcome),
         };

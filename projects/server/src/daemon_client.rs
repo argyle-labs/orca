@@ -24,7 +24,7 @@ pub struct HttpDaemonClient;
 impl HttpDaemonClient {
     /// Install the HTTP daemon client as the process-global transport.
     pub fn install() {
-        dispatch::cli::set_daemon_client(Box::new(HttpDaemonClient));
+        dispatch::cli::set_daemon_client(Box::new(Self));
     }
 }
 
@@ -38,7 +38,7 @@ fn read_session_id() -> Option<String> {
     if trimmed.is_empty() {
         None
     } else {
-        Some(trimmed.to_string())
+        Some(trimmed.to_owned())
     }
 }
 
@@ -53,7 +53,7 @@ fn read_loopback_token() -> Option<String> {
     if trimmed.is_empty() {
         None
     } else {
-        Some(trimmed.to_string())
+        Some(trimmed.to_owned())
     }
 }
 
@@ -129,7 +129,7 @@ impl DaemonClient for HttpDaemonClient {
 }
 
 /// The local daemon never redirects; following one could replay args off-box.
-fn local_request(req: utils::http::RequestBuilder) -> utils::http::RequestBuilder {
+const fn local_request(req: utils::http::RequestBuilder) -> utils::http::RequestBuilder {
     req.follow_redirects(false)
         .no_timeout()
         .max_body(usize::MAX)

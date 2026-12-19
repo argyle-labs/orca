@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow};
 use contract::config::{Config, LOCAL_USER};
 
 fn user_id() -> String {
-    LOCAL_USER.to_string()
+    LOCAL_USER.to_owned()
 }
 
 fn open(cfg: &Config) -> Result<(rusqlite::Connection, NamespaceManager)> {
@@ -27,7 +27,7 @@ fn summary(p: &crate::manager::Namespace, active_id: Option<&str>) -> NamespaceS
     }
 }
 
-pub async fn list(cfg: &Config) -> Result<Vec<NamespaceSummary>> {
+pub(crate) async fn list(cfg: &Config) -> Result<Vec<NamespaceSummary>> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let namespaces = mgr.list_for_user(&conn, &me)?;
@@ -40,7 +40,7 @@ pub async fn list(cfg: &Config) -> Result<Vec<NamespaceSummary>> {
     Ok(summaries)
 }
 
-pub async fn show(cfg: &Config, spec: Option<&str>) -> Result<NamespaceDetail> {
+pub(crate) async fn show(cfg: &Config, spec: Option<&str>) -> Result<NamespaceDetail> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = match spec {
@@ -62,7 +62,7 @@ pub async fn show(cfg: &Config, spec: Option<&str>) -> Result<NamespaceDetail> {
     })
 }
 
-pub async fn create(
+pub(crate) async fn create(
     cfg: &Config,
     name: &str,
     description: Option<&str>,
@@ -80,7 +80,7 @@ pub async fn create(
     })
 }
 
-pub async fn delete(cfg: &Config, spec: &str) -> Result<NamespaceMutationResult> {
+pub(crate) async fn delete(cfg: &Config, spec: &str) -> Result<NamespaceMutationResult> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = mgr
@@ -94,7 +94,7 @@ pub async fn delete(cfg: &Config, spec: &str) -> Result<NamespaceMutationResult>
     })
 }
 
-pub async fn use_namespace(cfg: &Config, spec: &str) -> Result<NamespaceMutationResult> {
+pub(crate) async fn use_namespace(cfg: &Config, spec: &str) -> Result<NamespaceMutationResult> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = mgr
@@ -108,7 +108,7 @@ pub async fn use_namespace(cfg: &Config, spec: &str) -> Result<NamespaceMutation
     })
 }
 
-pub async fn share(
+pub(crate) async fn share(
     cfg: &Config,
     spec: &str,
     user: &str,
@@ -129,7 +129,11 @@ pub async fn share(
     })
 }
 
-pub async fn unshare(cfg: &Config, spec: &str, user: &str) -> Result<NamespaceMutationResult> {
+pub(crate) async fn unshare(
+    cfg: &Config,
+    spec: &str,
+    user: &str,
+) -> Result<NamespaceMutationResult> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = mgr
@@ -143,7 +147,7 @@ pub async fn unshare(cfg: &Config, spec: &str, user: &str) -> Result<NamespaceMu
     })
 }
 
-pub async fn shares(cfg: &Config, spec: &str) -> Result<(String, Vec<NamespaceShareEntry>)> {
+pub(crate) async fn shares(cfg: &Config, spec: &str) -> Result<(String, Vec<NamespaceShareEntry>)> {
     let (conn, mgr) = open(cfg)?;
     let me = user_id();
     let p = mgr
@@ -164,6 +168,7 @@ pub async fn shares(cfg: &Config, spec: &str) -> Result<(String, Vec<NamespaceSh
 #[cfg(test)]
 mod tests {
     use super::*;
+    use contract::config::Ports;
     use std::future::Future;
     use std::path::PathBuf;
     use std::pin::Pin;
@@ -219,7 +224,7 @@ mod tests {
             app_dir: tmp.path().to_path_buf(),
             memory_root: tmp.path().to_path_buf(),
             db_path: tmp.path().join("orca.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         };
         (cfg, tmp)
     }

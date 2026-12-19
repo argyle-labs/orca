@@ -9,7 +9,7 @@ use crate::capsink::cap_route;
 
 pub(crate) const PLANNED_MARKER: &str = "\u{1e}api_call_planned\u{1e}";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Planned {
     pub op: String,
     pub plan: ApiCallPlan,
@@ -39,14 +39,16 @@ pub fn call<T: DeserializeOwned>(op: &str, endpoint: &str, args: Value) -> Resul
     })?;
     match reply {
         Ok(body) => Ok(serde_json::from_str(&body)?),
-        Err(e) => match planned(&e.to_string()) {
-            Some(plan) => Err(Planned {
-                op: op.to_owned(),
-                plan,
-            }
-            .into()),
-            None => Err(e),
-        },
+        Err(e) => planned(&e.to_string()).map_or_else(
+            || Err(e),
+            |plan| {
+                Err(Planned {
+                    op: op.to_owned(),
+                    plan,
+                }
+                .into())
+            },
+        ),
     }
 }
 

@@ -18,8 +18,8 @@ impl ProjectContext {
         let exact = memory_root.join(name).join("MEMORY.md");
         if exact.exists() {
             let content = std::fs::read_to_string(&exact)?;
-            return Ok(ProjectContext {
-                project: Some(name.to_string()),
+            return Ok(Self {
+                project: Some(name.to_owned()),
                 memory_content: Some(content),
             });
         }
@@ -33,7 +33,7 @@ impl ProjectContext {
                     let memory_file = entry.path().join("MEMORY.md");
                     if memory_file.exists() {
                         let content = std::fs::read_to_string(&memory_file)?;
-                        return Ok(ProjectContext {
+                        return Ok(Self {
                             project: Some(dir_name.to_string()),
                             memory_content: Some(content),
                         });
@@ -43,14 +43,15 @@ impl ProjectContext {
         }
 
         // No match — return empty context (general session)
-        Ok(ProjectContext {
-            project: Some(name.to_string()),
+        Ok(Self {
+            project: Some(name.to_owned()),
             ..Default::default()
         })
     }
 
     /// Build the system prompt for this context.
     /// Loads Wolf's agent definition (filesystem first, embedded fallback) + injects memory.
+    #[must_use]
     pub fn build_system_prompt(&self, config: &Config) -> String {
         self.build_system_prompt_for_backend(config, true)
     }
@@ -58,11 +59,12 @@ impl ProjectContext {
     /// Build a system prompt appropriate for the backend capability level.
     /// `full_persona` = true: full Wolf prompt with agent routing (Claude, capable local models).
     /// `full_persona` = false: stripped-down prompt for local models that don't handle complex personas.
+    #[must_use]
     pub fn build_system_prompt_for_backend(&self, config: &Config, full_persona: bool) -> String {
         let base = if full_persona {
             agents::resolve::load_agent_prompt("wolf", config).unwrap_or_else(|| {
                 eprintln!("warning: wolf.md not found — using minimal fallback prompt");
-                "You are an AI assistant. Be precise, efficient, and honest.".to_string()
+                "You are an AI assistant. Be precise, efficient, and honest.".to_owned()
             })
         } else {
             // Local models (LMStudio, Ollama) get a clean minimal prompt — not a stripped Wolf.
@@ -94,13 +96,14 @@ fn local_model_prompt() -> String {
      - Do not repeat yourself.\n\
      - If you do not know something, say so in one sentence.\n\
      - Use tools when they would help answer the question more accurately."
-        .to_string()
+        .to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use contract::config::Model;
+    use contract::config::Ports;
     use std::path::PathBuf;
 
     fn test_config(memory_root: PathBuf) -> Config {
@@ -115,7 +118,7 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root,
             db_path: PathBuf::from("/tmp/test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         }
     }
 

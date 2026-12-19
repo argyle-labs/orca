@@ -26,12 +26,13 @@ pub enum Answers {
 /// answers locally rather than dialing nowhere — a row with no recorded owner
 /// is this host's to speak for, and dialing `""` would fail with a transport
 /// error that says nothing useful.
+#[must_use]
 pub fn answers_for(owner: &str, this_host: &str) -> Answers {
     let owner = owner.trim();
     if owner.is_empty() || owner.eq_ignore_ascii_case(this_host.trim()) {
         Answers::Locally
     } else {
-        Answers::Owner(owner.to_string())
+        Answers::Owner(owner.to_owned())
     }
 }
 

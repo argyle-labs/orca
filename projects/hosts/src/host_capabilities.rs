@@ -21,19 +21,20 @@ pub enum CapabilityState {
 }
 
 impl CapabilityState {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            CapabilityState::Available => "available",
-            CapabilityState::Absent => "absent",
-            CapabilityState::Disabled => "disabled",
+            Self::Available => "available",
+            Self::Absent => "absent",
+            Self::Disabled => "disabled",
         }
     }
 
     pub fn parse(s: &str) -> Result<Self> {
         match s {
-            "available" => Ok(CapabilityState::Available),
-            "absent" => Ok(CapabilityState::Absent),
-            "disabled" => Ok(CapabilityState::Disabled),
+            "available" => Ok(Self::Available),
+            "absent" => Ok(Self::Absent),
+            "disabled" => Ok(Self::Disabled),
             other => Err(anyhow!("unknown capability state `{other}`")),
         }
     }

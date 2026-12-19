@@ -22,7 +22,7 @@ pub async fn proxy_context7(tool: &str, args: &Value, config: &Config) -> Result
         .and_then(|arr| arr.first())
         .and_then(|v| v["text"].as_str())
         .unwrap_or("")
-        .to_string();
+        .to_owned();
 
     Ok(text)
 }

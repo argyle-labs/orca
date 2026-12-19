@@ -133,9 +133,8 @@ fn probe_nspawn() -> Result<bool, std::io::Error> {
 /// isn't guaranteed on minimal Unraid hosts and (b) we don't want to fork
 /// a process just to answer a question we can answer with `stat()`.
 pub(crate) fn binary_on_path(name: &str) -> Result<bool, std::io::Error> {
-    let path = match std::env::var_os("PATH") {
-        Some(p) => p,
-        None => return Ok(false),
+    let Some(path) = std::env::var_os("PATH") else {
+        return Ok(false);
     };
     for dir in std::env::split_paths(&path) {
         let candidate = dir.join(name);
@@ -196,7 +195,7 @@ pub fn registered_adapters() -> Vec<Arc<dyn RuntimeAdapter>> {
         .read()
         .expect("containers adapter registry poisoned")
         .iter()
-        .map(|e| e.adapter.clone())
+        .map(|e| Arc::clone(&e.adapter))
         .collect()
 }
 
@@ -503,7 +502,7 @@ async fn cached_addresses(ctx: &contract::ToolCtx, peer: Option<&str>) -> Vec<st
 }
 
 /// Longest one system may take to answer every page of a fleet fan-out.
-const SYSTEM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+const SYSTEM_DEADLINE: std::time::Duration = std::time::Duration::from_mins(1);
 
 type SystemAnswer = (owner::SystemContainers, Vec<std::net::IpAddr>);
 
@@ -751,7 +750,7 @@ fn exposed_publishes(
                     host: c.host.clone(),
                     container_id: c.id.clone(),
                     container_name: c.name.clone(),
-                    runtime: c.runtime.as_str().to_string(),
+                    runtime: c.runtime.as_str().to_owned(),
                     host_ip: p.host_ip.clone(),
                     host_port: p.host_port,
                     container_port: p.container_port,
@@ -872,7 +871,7 @@ async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<Local
         match adapter.list(&filter).await {
             Ok(mut got) => rows.append(&mut got),
             Err(e) => errors.push(AdapterListError {
-                runtime: kind.as_str().to_string(),
+                runtime: kind.as_str().to_owned(),
                 message: e.to_string(),
             }),
         }
@@ -881,7 +880,7 @@ async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<Local
     rows.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.name.cmp(&b.name)));
     let runtimes = detected
         .into_iter()
-        .map(|k| k.as_str().to_string())
+        .map(|k| k.as_str().to_owned())
         .collect();
     Ok((runtimes, rows, errors))
 }
@@ -1065,7 +1064,7 @@ async fn detail_locally(args: ContainerDetailArgs) -> anyhow::Result<ContainersL
     let logs = adapter.logs(&args.id, tail).await?;
     Ok(ContainersLogsOutput {
         id: args.id,
-        runtime: adapter.kind().as_str().to_string(),
+        runtime: adapter.kind().as_str().to_owned(),
         logs,
     })
 }
@@ -1085,7 +1084,7 @@ async fn exec_detail_at(
             <ContainerDetail as contract::OrcaToolDef>::NAME,
             payload,
             ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_string),
+            ctx.correlation_id().map(str::to_owned),
         )
         .await?;
     #[allow(clippy::disallowed_types)]
@@ -1151,15 +1150,17 @@ async fn container_create(
 
 #[cfg(test)]
 mod tests {
-    fn published(ports: &[(&str, u16)]) -> super::Container {
-        super::Container {
+    use contract::config::Ports;
+
+    fn published(ports: &[(&str, u16)]) -> Container {
+        Container {
             id: "c1".into(),
             name: "ollama".into(),
-            runtime: super::RuntimeKind::Docker,
+            runtime: RuntimeKind::Docker,
             host: "node-11".into(),
-            state: super::ContainerState::Running,
+            state: ContainerState::Running,
             health: contract::health::Health::Unknown,
-            restart_policy: super::RestartPolicy::No,
+            restart_policy: RestartPolicy::No,
             image: None,
             labels: Vec::new(),
             mounts: Vec::new(),
@@ -1189,17 +1190,20 @@ mod tests {
             ("10.0.0.15", 4),
             ("127.0.0.1", 5),
         ])];
-        let flagged: Vec<(u16, super::PublishExposure)> =
-            super::exposed_publishes(&rows, &["".to_string()], &Default::default())
-                .iter()
-                .map(|f| (f.host_port, f.exposure))
-                .collect();
+        let flagged: Vec<(u16, PublishExposure)> = exposed_publishes(
+            &rows,
+            &[String::new()],
+            &std::collections::HashMap::default(),
+        )
+        .iter()
+        .map(|f| (f.host_port, f.exposure))
+        .collect();
         assert_eq!(
             flagged,
             vec![
-                (1, super::PublishExposure::Wildcard),
-                (2, super::PublishExposure::Wildcard),
-                (3, super::PublishExposure::BindUnknown),
+                (1, PublishExposure::Wildcard),
+                (2, PublishExposure::Wildcard),
+                (3, PublishExposure::BindUnknown),
             ]
         );
     }
@@ -1212,20 +1216,21 @@ mod tests {
             ("127.0.0.1", 3),
             ("::ffff:10.0.0.15", 4),
         ])];
-        let systems = ["peer-a".to_string()];
+        let systems = ["peer-a".to_owned()];
         let current: std::collections::HashMap<String, Vec<std::net::IpAddr>> =
-            [("peer-a".to_string(), vec!["10.0.0.15".parse().unwrap()])].into();
-        let flagged: Vec<(u16, super::PublishExposure)> =
-            super::exposed_publishes(&rows, &systems, &current)
-                .iter()
-                .map(|f| (f.host_port, f.exposure))
-                .collect();
-        assert_eq!(flagged, vec![(2, super::PublishExposure::AddressUnknown)]);
+            [("peer-a".to_owned(), vec!["10.0.0.15".parse().unwrap()])].into();
+        let flagged: Vec<(u16, PublishExposure)> = exposed_publishes(&rows, &systems, &current)
+            .iter()
+            .map(|f| (f.host_port, f.exposure))
+            .collect();
+        assert_eq!(flagged, vec![(2, PublishExposure::AddressUnknown)]);
         assert_eq!(
-            serde_json::to_value(super::PublishExposure::AddressUnknown).unwrap(),
+            serde_json::to_value(PublishExposure::AddressUnknown).unwrap(),
             "addressUnknown"
         );
-        assert!(super::exposed_publishes(&rows, &systems, &Default::default()).is_empty());
+        assert!(
+            exposed_publishes(&rows, &systems, &std::collections::HashMap::default()).is_empty()
+        );
     }
 
     #[test]
@@ -1234,13 +1239,13 @@ mod tests {
             published(&[("10.0.0.15", 1)]),
             published(&[("10.0.0.15", 2)]),
         ];
-        let systems = ["peer-a".to_string(), "peer-b".to_string()];
+        let systems = ["peer-a".to_owned(), "peer-b".to_owned()];
         let current: std::collections::HashMap<String, Vec<std::net::IpAddr>> = [
-            ("peer-a".to_string(), vec!["10.0.0.15".parse().unwrap()]),
-            ("peer-b".to_string(), vec!["10.0.0.16".parse().unwrap()]),
+            ("peer-a".to_owned(), vec!["10.0.0.15".parse().unwrap()]),
+            ("peer-b".to_owned(), vec!["10.0.0.16".parse().unwrap()]),
         ]
         .into();
-        let flagged: Vec<u16> = super::exposed_publishes(&rows, &systems, &current)
+        let flagged: Vec<u16> = exposed_publishes(&rows, &systems, &current)
             .iter()
             .map(|f| f.host_port)
             .collect();
@@ -1277,14 +1282,12 @@ mod tests {
         static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
             LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
         let mut ctx = fleet_ctx();
-        ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(std::sync::Arc::new(
-            Silent,
-        ));
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(Silent));
         let args = ContainersListArgs::default();
         let fleet = gather_within(&args, &ctx, std::time::Duration::ZERO, &CACHE)
             .await
             .unwrap();
-        assert_eq!(fleet.system_errors, vec!["alpha: timeout".to_string()]);
+        assert_eq!(fleet.system_errors, vec!["alpha: timeout".to_owned()]);
     }
 
     fn ctx_as(role: &str) -> contract::ToolCtx {
@@ -1361,23 +1364,23 @@ mod tests {
             }
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let first = args["cursor"].is_null();
-            let out = super::ContainersListOutput {
+            let out = ContainersListOutput {
                 containers: vec![published(&[("0.0.0.0", if first { 1 } else { 2 })])],
-                next_cursor: (first || self.endless).then(|| "next".to_string()),
+                next_cursor: (first || self.endless).then(|| "next".to_owned()),
                 ..Default::default()
             };
             Ok(serde_json::to_value(out)?)
         }
     }
 
-    fn paged_ctx(endless: bool) -> (std::sync::Arc<Paged>, contract::ToolCtx) {
-        let remote = std::sync::Arc::new(Paged {
+    fn paged_ctx(endless: bool) -> (Arc<Paged>, contract::ToolCtx) {
+        let remote = Arc::new(Paged {
             endless,
             admin_only: false,
-            calls: Default::default(),
+            calls: std::sync::atomic::AtomicUsize::default(),
         });
         let mut ctx = fleet_ctx();
-        ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(remote.clone());
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::<Paged>::clone(&remote));
         (remote, ctx)
     }
 
@@ -1385,7 +1388,7 @@ mod tests {
     #[serial_test::serial(fleet_cache)]
     async fn the_publish_audit_reads_every_page_of_every_system() {
         let (remote, ctx) = paged_ctx(false);
-        let out = super::container_publish_audit(Default::default(), &ctx)
+        let out = container_publish_audit(ContainerPublishAuditArgs::default(), &ctx)
             .await
             .unwrap();
         assert_eq!(remote.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -1398,15 +1401,15 @@ mod tests {
     #[serial_test::serial(fleet_cache)]
     async fn a_system_that_never_stops_paging_is_marked_truncated() {
         let (remote, ctx) = paged_ctx(true);
-        let out = super::container_publish_audit(Default::default(), &ctx)
+        let out = container_publish_audit(ContainerPublishAuditArgs::default(), &ctx)
             .await
             .unwrap();
         assert_eq!(
             remote.calls.load(std::sync::atomic::Ordering::SeqCst),
-            super::owner::MAX_PAGES_PER_SYSTEM
+            owner::MAX_PAGES_PER_SYSTEM
         );
         assert!(out.truncated);
-        let listed = super::list_every_system(Default::default(), &ctx)
+        let listed = list_every_system(ContainersListArgs::default(), &ctx)
             .await
             .unwrap();
         assert!(listed.truncated);
@@ -1445,7 +1448,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             self.in_flight.fetch_sub(1, SeqCst);
-            let out = super::ContainersListOutput {
+            let out = ContainersListOutput {
                 containers: vec![published(&[("0.0.0.0", 1)])],
                 ..Default::default()
             };
@@ -1456,14 +1459,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[serial_test::serial(fleet_cache)]
     async fn the_fan_out_is_bounded_and_findings_are_paged() {
-        let remote = std::sync::Arc::new(Crowd {
-            in_flight: Default::default(),
-            peak: Default::default(),
+        let remote = Arc::new(Crowd {
+            in_flight: std::sync::atomic::AtomicUsize::default(),
+            peak: std::sync::atomic::AtomicUsize::default(),
         });
         let mut ctx = fleet_ctx();
-        ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(remote.clone());
-        let first = super::container_publish_audit(
-            super::ContainerPublishAuditArgs {
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::<Crowd>::clone(&remote));
+        let first = container_publish_audit(
+            ContainerPublishAuditArgs {
                 limit: Some(20),
                 cursor: None,
             },
@@ -1472,14 +1475,11 @@ mod tests {
         .await
         .unwrap();
         let peak = remote.peak.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            (1..=super::FAN_OUT_CONCURRENCY).contains(&peak),
-            "peak {peak}"
-        );
+        assert!((1..=FAN_OUT_CONCURRENCY).contains(&peak), "peak {peak}");
         assert_eq!(first.findings.len(), 20);
         assert_eq!(first.wildcard_count, 30);
-        let rest = super::container_publish_audit(
-            super::ContainerPublishAuditArgs {
+        let rest = container_publish_audit(
+            ContainerPublishAuditArgs {
                 limit: Some(20),
                 cursor: first.next_cursor,
             },
@@ -1509,7 +1509,7 @@ mod tests {
         }
     }
 
-    fn relayed_ctx(rec: std::sync::Arc<Recording>) -> contract::ToolCtx {
+    fn relayed_ctx(rec: Arc<Recording>) -> contract::ToolCtx {
         let host = contract::CallerIdentity {
             user_id: "u-host".into(),
             username: "host_admin".into(),
@@ -1523,27 +1523,27 @@ mod tests {
             role: "member".into(),
             can_mutate: false,
         }));
-        ctx.register_service::<std::sync::Arc<dyn contract::RemoteExec>>(rec);
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(rec);
         ctx
     }
 
     #[tokio::test]
     async fn container_relays_forward_the_verified_caller_not_the_host_operator() {
-        let rec = std::sync::Arc::new(Recording(Default::default()));
-        let ctx = relayed_ctx(rec.clone());
+        let rec = Arc::new(Recording(std::sync::Mutex::default()));
+        let ctx = relayed_ctx(Arc::clone(&rec));
         let detail: ContainerDetailArgs =
             serde_json::from_value(serde_json::json!({ "id": "c1" })).unwrap();
         assert!(exec_detail_at("peer-a", detail, &ctx).await.is_err());
-        let update: crate::reconciler::ContainerUpdateArgs =
+        let update: reconciler::ContainerUpdateArgs =
             serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(
-            crate::reconciler::tell_owner_update("peer-a", &update, &ctx)
+            reconciler::tell_owner_update("peer-a", &update, &ctx)
                 .await
                 .is_err()
         );
         assert_eq!(
             *rec.0.lock().unwrap(),
-            vec![Some("alice".to_string()), Some("alice".to_string())]
+            vec![Some("alice".to_owned()), Some("alice".to_owned())]
         );
     }
 
@@ -1552,17 +1552,17 @@ mod tests {
 
     fn sample_container(policy: RestartPolicy, labels: Vec<(&str, &str)>) -> Container {
         Container {
-            id: "9c2f4a1b8e7d4c5fa1b2c3d4e5f60718".to_string(),
-            name: "sabnzbd".to_string(),
+            id: "9c2f4a1b8e7d4c5fa1b2c3d4e5f60718".to_owned(),
+            name: "sabnzbd".to_owned(),
             runtime: RuntimeKind::Docker,
-            host: "charlie".to_string(),
+            host: "charlie".to_owned(),
             state: ContainerState::Created,
             health: contract::health::Health::Unknown,
             restart_policy: policy,
-            image: Some("lscr.io/linuxserver/sabnzbd:latest".to_string()),
+            image: Some("lscr.io/linuxserver/sabnzbd:latest".to_owned()),
             labels: labels
                 .into_iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
             mounts: Vec::new(),
             ports: Vec::new(),
@@ -1852,7 +1852,7 @@ mod tests {
             app_dir: std::path::PathBuf::from("/tmp"),
             memory_root: std::path::PathBuf::from("/tmp"),
             db_path: std::path::PathBuf::from("/tmp/orca-containers-lib-test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         }))
     }
 
@@ -1896,7 +1896,7 @@ mod tests {
             self.calls
                 .lock()
                 .expect("spy calls poisoned")
-                .push((peer.to_string(), tool.to_string()));
+                .push((peer.to_owned(), tool.to_owned()));
             let Some(rows) = self.holdings.get(peer) else {
                 anyhow::bail!("unreachable");
             };
@@ -1918,8 +1918,8 @@ mod tests {
 
     fn peer(id: &str, name: &str, is_local: bool) -> contract::PeerRef {
         contract::PeerRef {
-            id: id.to_string(),
-            name: name.to_string(),
+            id: id.to_owned(),
+            name: name.to_owned(),
             is_local,
         }
     }
@@ -1935,9 +1935,9 @@ mod tests {
     fn row(name: &str, host: &str, kind: RuntimeKind) -> Container {
         Container {
             id: format!("id-{name}"),
-            name: name.to_string(),
+            name: name.to_owned(),
             runtime: kind,
-            host: host.to_string(),
+            host: host.to_owned(),
             state: ContainerState::Running,
             health: contract::health::Health::Unknown,
             restart_policy: RestartPolicy::Always,
@@ -2211,7 +2211,7 @@ mod tests {
                 peer(me, "dev-12", true),
                 peer("mid-node-11", "node-11", false),
             ],
-            holdings: Default::default(),
+            holdings: std::collections::BTreeMap::default(),
             calls: Arc::clone(&calls),
         }
         .ctx();
@@ -2247,7 +2247,7 @@ mod tests {
                 peer("", "node-14", true),
                 peer("mid-node-11", "node-11", false),
             ],
-            holdings: Default::default(),
+            holdings: std::collections::BTreeMap::default(),
             calls: Arc::clone(&calls),
         }
         .ctx();

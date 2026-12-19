@@ -155,7 +155,7 @@ mod tests {
     }
 
     fn args(a: &[&str]) -> Vec<String> {
-        a.iter().map(|s| (*s).to_string()).collect()
+        a.iter().map(|s| (*s).to_owned()).collect()
     }
 
     #[test]

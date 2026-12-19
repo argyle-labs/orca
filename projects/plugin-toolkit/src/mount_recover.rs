@@ -92,6 +92,7 @@ pub(crate) fn classify_stat_failure(stderr: &str) -> String {
 
 /// Does a host path fall under one of the watched prefixes? `/foo` matches `/foo`
 /// and `/foo/...` but not `/foobar`. An empty watch set matches everything.
+#[must_use]
 pub fn path_under_watch(path: &str, watch: &[String]) -> bool {
     if watch.is_empty() {
         return true;
@@ -212,8 +213,7 @@ async fn have_binary(bin: &str) -> bool {
         .arg(format!("command -v {bin}"))
         .output()
         .await
-        .map(|o| o.status.success)
-        .unwrap_or(false)
+        .is_ok_and(|o| o.status.success)
 }
 
 /// Detect the container runtimes present on this host, in a stable order. Empty
@@ -541,7 +541,7 @@ struct LedgerGuard {
 
 impl LedgerGuard {
     #[cfg(test)]
-    fn file(&self) -> &std::fs::File {
+    const fn file(&self) -> &std::fs::File {
         &self.lock.file
     }
 }
@@ -627,9 +627,10 @@ fn load_stopped_at(path: &Path, errors: &mut Vec<String>) -> Vec<StoppedConsumer
                 .unwrap_or_default();
             let mut aside = path.as_os_str().to_owned();
             aside.push(format!(".corrupt.{nanos}"));
-            let moved = std::fs::rename(path, &aside)
-                .map(|()| format!("moved to {}", Path::new(&aside).display()))
-                .unwrap_or_else(|re| format!("could not move aside: {re}"));
+            let moved = std::fs::rename(path, &aside).map_or_else(
+                |re| format!("could not move aside: {re}"),
+                |()| format!("moved to {}", Path::new(&aside).display()),
+            );
             errors.push(format!(
                 "corrupt stopped-consumer ledger {}: {e}; {moved}",
                 path.display()
@@ -1052,9 +1053,8 @@ impl ContainerRuntime for PctCli {
         watch: &[String],
         host_healthy: &(dyn Fn(&str) -> bool + Sync),
     ) -> Vec<String> {
-        let guests = match pct_list().await {
-            Ok(g) => g,
-            Err(_) => return Vec::new(),
+        let Ok(guests) = pct_list().await else {
+            return Vec::new();
         };
         let mut started = Vec::new();
         for g in guests.iter().filter(|g| g.status == "stopped") {
@@ -1466,7 +1466,7 @@ mod tests {
     type Started = Arc<Mutex<Vec<String>>>;
 
     fn boxed(rt: StatefulRuntime) -> (Vec<Box<dyn ContainerRuntime>>, Started) {
-        let started = rt.started.clone();
+        let started = Arc::clone(&rt.started);
         (vec![Box::new(rt)], started)
     }
 

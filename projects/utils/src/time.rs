@@ -18,16 +18,14 @@ pub use poll::{Deadline, Polled, Probe, poll_until};
 pub fn now_secs_since_epoch() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 #[must_use]
 pub fn now_millis_since_epoch() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Current time as an RFC3339 string. Single source of truth so
@@ -300,7 +298,7 @@ impl Serialize for Timestamp {
 impl<'de> Deserialize<'de> for Timestamp {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        Timestamp::parse_rfc3339(&s).map_err(serde::de::Error::custom)
+        Self::parse_rfc3339(&s).map_err(serde::de::Error::custom)
     }
 }
 
@@ -353,10 +351,10 @@ mod tests {
     #[test]
     fn arithmetic_and_ordering() {
         let t = Timestamp::from_unix_seconds(1000).unwrap();
-        let later = t.plus(Duration::from_secs(60));
+        let later = t.plus(Duration::from_mins(1));
         assert_eq!(later.unix_seconds(), 1060);
         assert!(later > t);
-        assert_eq!(later.minus(Duration::from_secs(60)), t);
+        assert_eq!(later.minus(Duration::from_mins(1)), t);
     }
 
     #[test]

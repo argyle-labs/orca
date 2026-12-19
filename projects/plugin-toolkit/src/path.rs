@@ -3,17 +3,20 @@
 
 /// Expand a leading `~/` to the user's `$HOME` directory. If `$HOME` is
 /// unset, the tilde is replaced with an empty string.
+#[must_use]
 pub fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        let home = std::env::var("HOME").unwrap_or_default();
-        format!("{home}/{rest}")
-    } else {
-        path.to_owned()
-    }
+    path.strip_prefix("~/").map_or_else(
+        || path.to_owned(),
+        |rest| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            format!("{home}/{rest}")
+        },
+    )
 }
 
 pub use ::utils::path::{is_executable_file, resolve_bin, which};
 
+#[must_use]
 pub fn segments(path: &str) -> Vec<&str> {
     path.split('/')
         .filter(|s| !s.is_empty() && *s != ".")
@@ -25,6 +28,7 @@ fn join(rooted: bool, parts: &[&str]) -> String {
     if rooted { format!("/{joined}") } else { joined }
 }
 
+#[must_use]
 pub fn normalize(path: &str) -> Option<String> {
     let mut out: Vec<&str> = Vec::new();
     for c in segments(path) {
@@ -37,6 +41,7 @@ pub fn normalize(path: &str) -> Option<String> {
     Some(join(path.starts_with('/'), &out))
 }
 
+#[must_use]
 pub fn normalize_saturating(path: &str) -> Option<String> {
     if !path.starts_with('/') {
         return None;
@@ -53,6 +58,7 @@ pub fn normalize_saturating(path: &str) -> Option<String> {
 }
 
 /// False on any `..`; deny-list checks use [`may_be_under`].
+#[must_use]
 pub fn contained_under(path: &str, root: &str) -> bool {
     let rooted = root.starts_with('/');
     if path.starts_with('/') != rooted {
@@ -67,6 +73,7 @@ pub fn contained_under(path: &str, root: &str) -> bool {
 
 /// Lexical only: `..` after a symlink resolves differently on disk, so this is
 /// never a trust boundary; use [`crate::host_paths::canonical_in_roots`].
+#[must_use]
 pub fn contained_under_normalized(path: &str, root: &str) -> bool {
     match (normalize_saturating(path), normalize_saturating(root)) {
         (Some(p), Some(r)) => segments(&p).starts_with(&segments(&r)),
@@ -76,12 +83,14 @@ pub fn contained_under_normalized(path: &str, root: &str) -> bool {
 
 /// True whenever `path` could resolve under `root`: any `..` in either input
 /// counts as a match, so a deny-list fails closed.
+#[must_use]
 pub fn may_be_under(path: &str, root: &str) -> bool {
     let dotdot = |s: &str| segments(s).contains(&"..");
     dotdot(path) || dotdot(root) || contained_under(path, root)
 }
 
 /// False on any `..`; deny-list checks use [`may_be_under`].
+#[must_use]
 pub fn overlaps(a: &str, b: &str) -> bool {
     contained_under(a, b) || contained_under(b, a)
 }

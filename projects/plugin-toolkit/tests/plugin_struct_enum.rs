@@ -36,7 +36,7 @@ mod legacy_alias {
 
     #[plugin_struct]
     #[serde(rename_all = "camelCase")]
-    pub struct LegacyAliasArgs {
+    pub(crate) struct LegacyAliasArgs {
         #[plugin(rename = "renamedField")]
         pub some_field: String,
     }

@@ -15,6 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
 /// Standard base64 (padded) encode.
+#[must_use]
 pub fn base64_encode(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
@@ -25,6 +26,7 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>> {
 }
 
 /// URL-safe base64, no padding — encode.
+#[must_use]
 pub fn base64url_encode(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }

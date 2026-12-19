@@ -57,7 +57,7 @@ async fn add_schema(
 ) -> anyhow::Result<SchemaMutationResult> {
     let row = db::schema_databases::SchemaDbRow {
         name: args.name.clone(),
-        driver: "mysql".to_string(),
+        driver: "mysql".to_owned(),
         host: args.host,
         port: args.port,
         user: args.user,

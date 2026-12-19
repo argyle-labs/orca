@@ -36,7 +36,7 @@ impl Default for BlocklistPolicy {
     fn default() -> Self {
         // Three strikes: enough to distinguish a transient hiccup from a release
         // that will never succeed, without letting a storm build.
-        BlocklistPolicy { max_failures: 3 }
+        Self { max_failures: 3 }
     }
 }
 
@@ -52,6 +52,7 @@ pub struct BlocklistRecommendation {
 /// From a requester's failure history, recommend blocklisting every release
 /// whose failure count meets the policy threshold. Deterministic order (by
 /// identity then release) so output is stable for logging/diffing.
+#[must_use]
 pub fn recommend_blocklist(
     rows: &[FailureRow],
     policy: &BlocklistPolicy,
@@ -69,8 +70,8 @@ pub fn recommend_blocklist(
         .filter(|(_, n)| *n >= threshold)
         .map(
             |((identity_key, release_id), failures)| BlocklistRecommendation {
-                identity_key: identity_key.to_string(),
-                release_id: release_id.to_string(),
+                identity_key: identity_key.to_owned(),
+                release_id: release_id.to_owned(),
                 failures,
             },
         )

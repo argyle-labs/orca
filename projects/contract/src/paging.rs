@@ -22,7 +22,7 @@ pub const DEFAULT_LIMIT: u32 = 50;
 /// Hard upper bound on page size; larger `limit` values are clamped to this.
 pub const MAX_LIMIT: u32 = 200;
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 #[schemars(
     description = "Pagination request, embedded in any `*.list` args struct.\n\nBoth fields are optional: omit-all = first page at [`DEFAULT_LIMIT`]."
@@ -43,6 +43,7 @@ pub struct PageParams {
 impl PageParams {
     /// Effective page size: caller's `limit` clamped to `[1, MAX_LIMIT]`, or
     /// [`DEFAULT_LIMIT`].
+    #[must_use]
     pub fn effective_limit(&self) -> usize {
         self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize
     }
@@ -85,6 +86,7 @@ impl<T> Page<T> {
     ///
     /// Caller MUST pass rows in a stable, deterministic order so offsets are
     /// consistent across pages.
+    #[must_use]
     pub fn from_slice(all: Vec<T>, params: &PageParams) -> Self {
         let total = all.len() as u64;
         let start = params.start_offset().min(all.len());
@@ -92,7 +94,7 @@ impl<T> Page<T> {
         let end = start.saturating_add(limit).min(all.len());
         let has_more = end < all.len();
         let items: Vec<T> = all.into_iter().skip(start).take(limit).collect();
-        Page {
+        Self {
             items,
             next_cursor: has_more.then(|| encode_offset_cursor(end)),
             total: Some(total),
@@ -103,8 +105,9 @@ impl<T> Page<T> {
     /// `next_cursor` should be the opaque token for the row AFTER the last one
     /// returned (or `None` if the source is exhausted). `total` is `None` unless
     /// the source can count cheaply.
-    pub fn keyset(items: Vec<T>, next_cursor: Option<String>, total: Option<u64>) -> Self {
-        Page {
+    #[must_use]
+    pub const fn keyset(items: Vec<T>, next_cursor: Option<String>, total: Option<u64>) -> Self {
+        Self {
             items,
             next_cursor,
             total,
@@ -114,12 +117,14 @@ impl<T> Page<T> {
 
 /// Encode an offset as an opaque cursor. Base64url of `off:<n>` so the wire form
 /// is not an obviously-mutable integer clients might hand-craft.
+#[must_use]
 pub fn encode_offset_cursor(offset: usize) -> String {
     utils::encoding::base64url_encode(format!("off:{offset}").as_bytes())
 }
 
 /// Decode an opaque offset cursor produced by [`encode_offset_cursor`]. Returns
 /// `None` for anything that does not parse (caller treats that as offset 0).
+#[must_use]
 pub fn decode_offset_cursor(cursor: &str) -> Option<usize> {
     let raw = utils::encoding::base64url_decode(cursor).ok()?;
     let s = std::str::from_utf8(&raw).ok()?;

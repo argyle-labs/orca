@@ -32,7 +32,7 @@ const TICK: Duration = Duration::from_millis(120);
 const MIN_COLS: u16 = 40;
 const MIN_ROWS: u16 = 8;
 
-fn usable_size(cols: u16, rows: u16) -> bool {
+const fn usable_size(cols: u16, rows: u16) -> bool {
     cols >= MIN_COLS && rows >= MIN_ROWS
 }
 
@@ -57,42 +57,60 @@ struct App {
     should_quit: bool,
 }
 
-/// Fold one incoming payload into the table/status state. Pure so the
-/// "what does this frame mean" decision is testable without a socket.
+#[derive(serde::Deserialize)]
+struct FleetFrame {
+    #[serde(default)]
+    gap: bool,
+    dropped: Option<u64>,
+    host: Option<String>,
+    status: Option<String>,
+    applied: Option<String>,
+    target: Option<String>,
+    current: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Payload {
+    Frame(FleetFrame),
+    Note(String),
+    Other(serde::de::IgnoredAny),
+}
+
 fn apply_payload(app: &mut App, payload: &str) {
-    #[allow(clippy::disallowed_types)]
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
-        app.last_note = Some(payload.to_string());
-        return;
+    let frame = match serde_json::from_str::<Payload>(payload) {
+        Ok(Payload::Frame(frame)) => frame,
+        Ok(Payload::Note(note)) => {
+            app.last_note = Some(note);
+            return;
+        }
+        Ok(Payload::Other(_)) | Err(_) => {
+            app.last_note = Some(payload.to_owned());
+            return;
+        }
     };
-    if value.get("gap").and_then(|v| v.as_bool()) == Some(true) {
+    if frame.gap {
         app.gap = true;
-        let dropped = value.get("dropped").and_then(|v| v.as_u64()).unwrap_or(0);
+        let dropped = frame.dropped.unwrap_or(0);
         app.last_note = Some(format!(
             "GAP: {dropped} event(s) dropped — view may be stale"
         ));
         return;
     }
-    let Some(host) = value.get("host").and_then(|v| v.as_str()) else {
-        // Not a system row — a daemon-phase note (or an error) narrated verbatim.
-        app.last_note = value
-            .as_str()
-            .map(str::to_string)
-            .or(Some(payload.to_string()));
+    let Some(host) = frame.host else {
+        app.last_note = Some(payload.to_owned());
         return;
     };
-    let field = |k: &str| value.get(k).and_then(|v| v.as_str());
-    let status = field("status").unwrap_or("unknown").to_string();
-    let version = field("applied")
-        .or_else(|| field("target"))
-        .or_else(|| field("current"))
-        .unwrap_or("?")
-        .to_string();
-    app.rows
-        .insert(host.to_string(), HostRow { status, version });
+    let status = frame.status.unwrap_or_else(|| "unknown".to_owned());
+    let version = frame
+        .applied
+        .or(frame.target)
+        .or(frame.current)
+        .unwrap_or_else(|| "?".to_owned());
+    app.rows.insert(host, HostRow { status, version });
 }
 
-fn draw(f: &mut Frame, app: &App) {
+fn draw(f: &mut Frame<'_>, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(3), Constraint::Length(1)])
@@ -176,7 +194,7 @@ async fn read_frames(url: String, token: String, tx: mpsc::UnboundedSender<Incom
             }
         }
     }
-    _ = tx.send(Incoming::Disconnected("socket closed".to_string()));
+    _ = tx.send(Incoming::Disconnected("socket closed".to_owned()));
 }
 
 /// Run the dev TUI against `url` (e.g. `ws://127.0.0.1:12000/api/subscribe/fleet-update`)

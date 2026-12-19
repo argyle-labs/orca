@@ -71,6 +71,7 @@ pub struct UsesSection {
 
 impl McpSection {
     /// Effective URL list — `urls` wins, falling back to the single-`url` shorthand.
+    #[must_use]
     pub fn urls(&self) -> Vec<String> {
         if !self.urls.is_empty() {
             self.urls.clone()
@@ -81,6 +82,7 @@ impl McpSection {
         }
     }
 
+    #[must_use]
     pub fn command_nonempty(&self) -> Option<&str> {
         if self.command.is_empty() {
             None
@@ -94,19 +96,20 @@ impl Manifest {
     /// Canonical HTTP base for this plugin — first `mcp.urls` entry, else an
     /// `http(s)://` `mcp.command`, else an `http(s)://` arg. Trailing slashes
     /// stripped so callers can append paths cleanly. `None` for stdio plugins.
+    #[must_use]
     pub fn resolve_url(&self) -> Option<String> {
         let mcp = self.plugin.mcp.as_ref()?;
         if let Some(u) = mcp.urls().into_iter().next() {
-            return Some(u.trim_end_matches('/').to_string());
+            return Some(u.trim_end_matches('/').to_owned());
         }
         if (mcp.command.starts_with("http://") || mcp.command.starts_with("https://"))
             && !mcp.command.is_empty()
         {
-            return Some(mcp.command.trim_end_matches('/').to_string());
+            return Some(mcp.command.trim_end_matches('/').to_owned());
         }
         for arg in &mcp.args {
             if arg.starts_with("http://") || arg.starts_with("https://") {
-                return Some(arg.trim_end_matches('/').to_string());
+                return Some(arg.trim_end_matches('/').to_owned());
             }
         }
         None

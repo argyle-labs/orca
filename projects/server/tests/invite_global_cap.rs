@@ -26,7 +26,7 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
             created_by: "u_admin",
             created_by_name: "root-admin",
             note: None,
-            grants: &["role:user".to_string()],
+            grants: &["role:user".to_owned()],
             send_to: None,
             device_access: None,
             max_uses: 1,

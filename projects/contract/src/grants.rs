@@ -35,6 +35,7 @@ pub const CATALOG: &[GrantDef] = &[
     },
 ];
 
+#[must_use]
 pub fn lookup(id: &str) -> Option<&'static GrantDef> {
     CATALOG.iter().find(|g| g.id == id)
 }

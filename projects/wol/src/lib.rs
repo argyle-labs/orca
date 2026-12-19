@@ -30,6 +30,7 @@ pub fn parse_mac(raw: &str) -> Result<Mac> {
     Ok(bytes)
 }
 
+#[must_use]
 pub fn format_mac(mac: &Mac) -> String {
     mac.iter()
         .map(|o| format!("{o:02x}"))
@@ -45,13 +46,14 @@ pub struct Ethernet {
 
 /// Physical, wired interfaces: virtual links and Wi-Fi cannot take a magic
 /// packet while the machine sleeps.
+#[must_use]
 pub fn wired_interfaces(sys_class_net: &Path) -> Vec<Ethernet> {
     let Ok(entries) = std::fs::read_dir(sys_class_net) else {
         return Vec::new();
     };
     let read = |dir: &Path, f: &str| {
         std::fs::read_to_string(dir.join(f))
-            .map(|s| s.trim().to_string())
+            .map(|s| s.trim().to_owned())
             .unwrap_or_default()
     };
     let mut out: Vec<Ethernet> = entries
@@ -65,7 +67,7 @@ pub fn wired_interfaces(sys_class_net: &Path) -> Vec<Ethernet> {
         .filter_map(|dir| {
             let mac = parse_mac(&read(&dir, "address")).ok()?;
             Some(Ethernet {
-                iface: dir.file_name()?.to_str()?.to_string(),
+                iface: dir.file_name()?.to_str()?.to_owned(),
                 mac: format_mac(&mac),
             })
         })

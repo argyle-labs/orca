@@ -58,6 +58,7 @@ pub const CALLER_UID_ENV: &str = "ORCA_CALLER_UID";
 
 /// The uid that invoked the privileged seam, or `None` when absent or
 /// malformed. Fail closed on `None`.
+#[must_use]
 pub fn caller_uid() -> Option<u32> {
     parse_caller_uid(std::env::var(CALLER_UID_ENV).ok().as_deref())
 }
@@ -67,7 +68,7 @@ fn parse_caller_uid(raw: Option<&str>) -> Option<u32> {
 }
 
 /// The one reply line of a privileged op, from the plugin or from the seam.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivilegedReply {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +156,7 @@ pub fn parse_reply(success: bool, code: Option<i32>, stdout: &str, stderr: &str)
 }
 
 /// Whether this process was started as `<plugin> --privileged-op`.
+#[must_use]
 pub fn requested() -> bool {
     std::env::args().nth(1).as_deref() == Some(PRIVILEGED_FLAG)
 }
@@ -176,6 +178,7 @@ struct Incoming {
 }
 
 impl PrivilegedOps {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -244,7 +247,7 @@ impl PrivilegedOps {
         let line = serde_json::to_string(&reply)
             .unwrap_or_else(|_| r#"{"ok":false,"error":"could not encode the reply"}"#.to_owned());
         println!("{line}");
-        std::process::exit(if reply.ok { 0 } else { 1 });
+        std::process::exit(i32::from(!reply.ok));
     }
 }
 
@@ -361,7 +364,7 @@ mod tests {
         // SAFETY: no other toolkit test reads or writes ORCA_BIN.
         unsafe { std::env::set_var(ORCA_BIN_ENV, "/usr/local/libexec/orca/orca") };
         let detail = with_exec(
-            rec.clone(),
+            std::sync::Arc::<Recorder>::clone(&rec),
             apply("p", "set_autostart", Some(&serde_json::json!({"on": true}))),
         )
         .await

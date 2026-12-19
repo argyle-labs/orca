@@ -177,7 +177,8 @@ pub struct SweepReport {
 }
 
 impl SweepReport {
-    pub fn total(&self) -> u64 {
+    #[must_use]
+    pub const fn total(&self) -> u64 {
         self.deleted_by_age + self.deleted_by_size + self.deleted_by_count
     }
 }

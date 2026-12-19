@@ -18,7 +18,7 @@ pub enum Message {
 
 impl Message {
     pub fn user(content: impl Into<String>) -> Self {
-        Message::User {
+        Self::User {
             content: content.into(),
         }
     }
@@ -35,7 +35,7 @@ pub struct BackendResponse {
 }
 
 /// Why the model stopped generating.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum StopReason {
     #[default]
     EndTurn,
@@ -56,7 +56,7 @@ mod tests {
     #[test]
     fn message_user_accepts_string_and_str() {
         let from_str = Message::user("str input");
-        let from_string = Message::user("str input".to_string());
+        let from_string = Message::user("str input".to_owned());
         assert!(matches!(from_str, Message::User { .. }));
         assert!(matches!(from_string, Message::User { .. }));
     }

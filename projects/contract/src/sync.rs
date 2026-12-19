@@ -78,7 +78,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn SyncProvider>>>> =
 
 pub fn register_provider(provider: Arc<dyn SyncProvider>) {
     let mut g = GLOBAL.write().expect("sync registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -100,7 +100,7 @@ pub fn deregister_provider(name: &str) -> bool {
 pub async fn reconcile(args: SyncReconcileArgs) -> SyncReconcileOutcome {
     let all = providers();
     let mut out = SyncReconcileOutcome::default();
-    for method in all.iter().map(|p| p.name().to_string()) {
+    for method in all.iter().map(|p| p.name().to_owned()) {
         let targets: Vec<SyncTargetSpec> = args
             .targets
             .iter()
@@ -148,7 +148,7 @@ pub async fn status(args: SyncStatusArgs) -> SyncStatusOutcome {
         match p.status(args.clone()).await {
             Ok(mut health) => out.health.append(&mut health),
             Err(e) => out.errors.push(SyncProviderError {
-                provider: p.name().to_string(),
+                provider: p.name().to_owned(),
                 message: e.to_string(),
             }),
         }
@@ -175,7 +175,7 @@ mod tests {
             &self,
             args: SyncReconcileArgs,
         ) -> BoxFuture<'_, Result<SyncReconcileOutcome>> {
-            let reconciled = self.reconciled.clone();
+            let reconciled = Arc::clone(&self.reconciled);
             let fail = self.fail;
             Box::pin(async move {
                 if fail {
@@ -236,12 +236,12 @@ mod tests {
         let seen_b = Arc::new(Mutex::new(vec![]));
         register_provider(Arc::new(FakeProvider {
             name: "method-a".into(),
-            reconciled: seen_a.clone(),
+            reconciled: Arc::clone(&seen_a),
             fail: false,
         }));
         register_provider(Arc::new(FakeProvider {
             name: "method-b".into(),
-            reconciled: seen_b.clone(),
+            reconciled: Arc::clone(&seen_b),
             fail: false,
         }));
 
@@ -299,7 +299,7 @@ mod tests {
         }));
         register_provider(Arc::new(FakeProvider {
             name: "method-ok".into(),
-            reconciled: seen_ok.clone(),
+            reconciled: Arc::clone(&seen_ok),
             fail: false,
         }));
 

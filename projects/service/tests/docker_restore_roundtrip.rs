@@ -22,7 +22,7 @@ fn sh(args: &[&str]) -> (bool, String) {
     match Command::new(args[0]).args(&args[1..]).output() {
         Ok(o) => (
             o.status.success(),
-            String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            String::from_utf8_lossy(&o.stdout).trim().to_owned(),
         ),
         Err(_) => (false, String::new()),
     }
@@ -43,7 +43,7 @@ async fn a_restore_actually_brings_back_the_backed_up_bytes() {
     }
 
     let name = format!("orca-restore-it-{}", std::process::id());
-    let _ = sh(&["docker", "rm", "-f", &name]);
+    _ = sh(&["docker", "rm", "-f", &name]);
 
     // A container that stays up and has a shell. `sleep` keeps PID 1 alive so
     // stop/start is meaningful rather than a no-op on an already-exited unit.
@@ -57,7 +57,7 @@ async fn a_restore_actually_brings_back_the_backed_up_bytes() {
     struct Cleanup(String);
     impl Drop for Cleanup {
         fn drop(&mut self) {
-            let _ = sh(&["docker", "rm", "-f", &self.0]);
+            _ = sh(&["docker", "rm", "-f", &self.0]);
         }
     }
     let _guard = Cleanup(name.clone());
@@ -77,7 +77,7 @@ async fn a_restore_actually_brings_back_the_backed_up_bytes() {
         );
 
         let method = service::backup_method("tar").expect("tar method registered");
-        let paths = ["/data".to_string()];
+        let paths = ["/data".to_owned()];
         let ctx = || service::BackupContext {
             runtime: service::Runtime::Docker,
             instance: &name,

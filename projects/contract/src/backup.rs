@@ -62,6 +62,7 @@ impl BackupSpec {
     }
 
     /// A tiny-container spec: the rootfs is the state.
+    #[must_use]
     pub fn rootfs() -> Self {
         Self {
             include: Vec::new(),
@@ -72,7 +73,8 @@ impl BackupSpec {
 
     /// True if this spec captures nothing — a provider returning this is opting a
     /// kind out of guarded backups and must be treated as "cannot back up".
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.strategies.is_empty()
     }
 }
@@ -99,16 +101,17 @@ impl BackupSchedule {
     /// The 5-field cron (`min hour dom mon dow`) this cadence runs on, evaluated
     /// in the schedule's resolved timezone. `Manual` has no cron and returns
     /// `None`; `Cron` returns its own expression verbatim.
+    #[must_use]
     pub fn to_cron(&self) -> Option<String> {
         let expr = match self {
-            BackupSchedule::Manual => return None,
-            BackupSchedule::Hourly => "0 * * * *",
-            BackupSchedule::Daily => "0 4 * * *",
-            BackupSchedule::Weekly => "0 4 * * 0",
-            BackupSchedule::Monthly => "0 4 1 * *",
-            BackupSchedule::Cron(c) => return Some(c.clone()),
+            Self::Manual => return None,
+            Self::Hourly => "0 * * * *",
+            Self::Daily => "0 4 * * *",
+            Self::Weekly => "0 4 * * 0",
+            Self::Monthly => "0 4 1 * *",
+            Self::Cron(c) => return Some(c.clone()),
         };
-        Some(expr.to_string())
+        Some(expr.to_owned())
     }
 }
 
@@ -157,7 +160,8 @@ impl Default for Retention {
 
 impl Retention {
     /// A `keep-last N` retention with no size cap.
-    pub fn keep_last(n: u32) -> Self {
+    #[must_use]
+    pub const fn keep_last(n: u32) -> Self {
         Self {
             keep_last: Some(n),
             keep_hourly: None,
@@ -170,7 +174,8 @@ impl Retention {
     }
 
     /// True if no axis is bounded — backups would grow forever.
-    pub fn is_unbounded(&self) -> bool {
+    #[must_use]
+    pub const fn is_unbounded(&self) -> bool {
         self.keep_last.is_none()
             && self.keep_hourly.is_none()
             && self.keep_daily.is_none()
@@ -207,12 +212,12 @@ impl BackupGate {
     ///
     /// Keeps prompting and policy storage out of the contract layer: a caller
     /// maps `None` to its own yes/no prompt, then feeds the answer to the guard.
-    pub fn decide(&self, interactive: bool) -> Option<bool> {
+    #[must_use]
+    pub const fn decide(&self, interactive: bool) -> Option<bool> {
         match self {
-            BackupGate::Always => Some(true),
-            BackupGate::Never => Some(false),
-            BackupGate::Prompt if interactive => None,
-            BackupGate::Prompt => Some(true),
+            Self::Never => Some(false),
+            Self::Prompt if interactive => None,
+            Self::Always | Self::Prompt => Some(true),
         }
     }
 }
@@ -234,8 +239,9 @@ pub enum PolicySource {
 impl PolicySource {
     /// True when the value is the built-in default — the only case a surface
     /// annotates as "using the default".
-    pub fn is_default(&self) -> bool {
-        matches!(self, PolicySource::Default)
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Default)
     }
 }
 
@@ -248,6 +254,7 @@ pub struct Resolved<T> {
 
 /// Resolve retention across the tiers, most specific first: the backup's own
 /// policy, then the storage default, then the built-in [`Retention::default`].
+#[must_use]
 pub fn resolve_retention(
     backup: Option<Retention>,
     storage: Option<Retention>,
@@ -270,6 +277,7 @@ pub fn resolve_retention(
 
 /// Resolve a schedule across the tiers, most specific first: the backup's own
 /// policy, then the storage default, then the built-in [`BackupSchedule::default`].
+#[must_use]
 pub fn resolve_schedule(
     backup: Option<BackupSchedule>,
     storage: Option<BackupSchedule>,
@@ -318,7 +326,7 @@ pub struct BackupPolicy {
     pub targets: Vec<BackupTargetBinding>,
 }
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
@@ -424,7 +432,8 @@ pub struct BackupWriter {
 impl BackupWriter {
     /// Whether two writers are the same host: by machine id when both carry
     /// one, else by hostname.
-    pub fn same_host(&self, other: &BackupWriter) -> bool {
+    #[must_use]
+    pub fn same_host(&self, other: &Self) -> bool {
         if !self.machine_id.is_empty() && !other.machine_id.is_empty() {
             self.machine_id == other.machine_id
         } else {
@@ -437,6 +446,7 @@ impl BackupRecord {
     /// The UTC calendar date (`YYYY-MM-DD`) this backup was taken, derived from
     /// the sortable [`id`](Self::id) stamp. Falls back to the empty string if the
     /// id is not in the expected `YYYYMMDD-HHMMSS` shape.
+    #[must_use]
     pub fn date(&self) -> String {
         // id = "YYYYMMDD-HHMMSS"; slice the date half.
         self.id
@@ -467,12 +477,13 @@ pub enum BackupSelector {
 impl BackupSelector {
     /// Parse a caller-supplied selector string. `""`, `"latest"` (any case) →
     /// [`BackupSelector::Latest`]; anything else is treated as an explicit id.
+    #[must_use]
     pub fn parse(s: &str) -> Self {
         let t = s.trim();
         if t.is_empty() || t.eq_ignore_ascii_case("latest") {
-            BackupSelector::Latest
+            Self::Latest
         } else {
-            BackupSelector::Id(t.to_string())
+            Self::Id(t.to_owned())
         }
     }
 }
@@ -517,11 +528,12 @@ pub struct BackupTargetRef {
 }
 
 fn default_target_name() -> String {
-    "default".to_string()
+    "default".to_owned()
 }
 
 impl BackupTargetRef {
     /// The built-in `local`/`default` target — the always-available fallback.
+    #[must_use]
     pub fn local() -> Self {
         Self::new("local", default_target_name())
     }
@@ -537,6 +549,7 @@ impl BackupTargetRef {
     }
 
     /// True if this is the built-in local file-path target.
+    #[must_use]
     pub fn is_local(&self) -> bool {
         self.kind == "local"
     }
@@ -548,7 +561,8 @@ impl BackupTargetRef {
     /// * a `shared` target without `kinds` receives nothing, so no kind (the
     ///   `host` kind above all) lands in a cross-host pool by default;
     /// * otherwise every kind no other target in `all` lists explicitly.
-    pub fn accepts(&self, kind: &str, all: &[BackupTargetRef]) -> bool {
+    #[must_use]
+    pub fn accepts(&self, kind: &str, all: &[Self]) -> bool {
         match &self.kinds {
             Some(kinds) => kinds.iter().any(|k| k == kind),
             None if self.shared => false,
@@ -588,7 +602,8 @@ pub struct BackupTargetBinding {
 impl BackupTargetBinding {
     /// A binding on the given target that inherits the policy's schedule and
     /// retention.
-    pub fn inherit(target: BackupTargetRef) -> Self {
+    #[must_use]
+    pub const fn inherit(target: BackupTargetRef) -> Self {
         Self {
             target,
             schedule: None,
@@ -597,7 +612,12 @@ impl BackupTargetBinding {
     }
 
     /// A binding on the given target with its own schedule and retention.
-    pub fn new(target: BackupTargetRef, schedule: BackupSchedule, retention: Retention) -> Self {
+    #[must_use]
+    pub const fn new(
+        target: BackupTargetRef,
+        schedule: BackupSchedule,
+        retention: Retention,
+    ) -> Self {
         Self {
             target,
             schedule: Some(schedule),
@@ -625,6 +645,7 @@ pub struct Placement {
 impl Placement {
     /// A placement with no labels — the conservative default (fits everything the
     /// caller doesn't restrict).
+    #[must_use]
     pub fn bare() -> Self {
         Self::default()
     }
@@ -638,6 +659,7 @@ impl Placement {
     }
 
     /// True if this placement carries `label`.
+    #[must_use]
     pub fn has(&self, label: &str) -> bool {
         self.labels.iter().any(|l| l == label)
     }
@@ -663,7 +685,8 @@ pub struct BackupOutcome {
 
 impl BackupOutcome {
     /// The outcome of a backup that found nothing new to capture.
-    pub fn unchanged(note: Option<String>) -> Self {
+    #[must_use]
+    pub const fn unchanged(note: Option<String>) -> Self {
         Self {
             checksum: None,
             note,
@@ -921,7 +944,7 @@ mod tests {
         // Labels are opaque; core assigns no meaning. A plugin's target `fits()`
         // is what checks for a label like this one (used here only as test data).
         assert!(!Placement::bare().has("proxmox"));
-        let p = Placement::with_labels(["proxmox".to_string()]);
+        let p = Placement::with_labels(["proxmox".to_owned()]);
         assert!(p.has("proxmox"));
         assert!(!p.has("bare"));
         let j = serde_json::to_string(&p).unwrap();
@@ -934,7 +957,7 @@ mod tests {
 
     #[test]
     fn paths_spec_is_not_empty_and_rootfs_helper_works() {
-        let s = BackupSpec::paths(["/opt/appdata".to_string()]);
+        let s = BackupSpec::paths(["/opt/appdata".to_owned()]);
         assert!(!s.is_empty());
         assert_eq!(s.strategies, vec![BackupStrategy::Paths]);
         assert_eq!(
@@ -1070,7 +1093,7 @@ mod tests {
         )
         .unwrap();
         assert!(r.shared);
-        assert_eq!(r.kinds.as_deref(), Some(&["game-saves".to_string()][..]));
+        assert_eq!(r.kinds.as_deref(), Some(&["game-saves".to_owned()][..]));
     }
 
     #[test]
@@ -1124,7 +1147,7 @@ mod tests {
     fn ids_sort_chronologically() {
         // The compact stamp is lexically == chronologically ordered.
         let mut ids = ["20260731-041500", "20260101-235959", "20260731-000001"];
-        ids.sort();
+        ids.sort_unstable();
         assert_eq!(
             ids,
             ["20260101-235959", "20260731-000001", "20260731-041500"]

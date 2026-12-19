@@ -51,6 +51,7 @@ pub const API_CALL: &str = "api.call";
 /// Whether `cap` is a STREAMING capability — one the supervisor drives through
 /// [`handle_cap_stream`] (emitting `CapStreamChunk`/`CapStreamEnd`) rather than
 /// the one-shot [`handle_cap`] (`CapResult`).
+#[must_use]
 pub fn is_streaming_cap(cap: &str) -> bool {
     cap == "http.stream"
 }
@@ -75,7 +76,7 @@ pub(crate) fn cap_runtime() -> &'static tokio::runtime::Runtime {
 /// call from an async worker blocks that worker instead of panicking (#798).
 pub(crate) fn run_on_cap_runtime<F>(fut: F) -> Result<F::Output>
 where
-    F: std::future::Future + Send + 'static,
+    F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -109,7 +110,7 @@ pub fn handle_api_call(
         .ok_or_else(|| anyhow!("api.call requires an authenticated caller"))?;
     let call: plugin_proto::ApiCall =
         serde_json::from_value(args).map_err(|e| anyhow!("api.call: bad payload: {e}"))?;
-    let principal = principal.to_string();
+    let principal = principal.to_owned();
     let outcome = run_on_cap_runtime(async move {
         spec::surfaces::call(
             &principal,
@@ -158,7 +159,7 @@ impl From<utils::http::HttpError> for HttpCapError {
         } else {
             None
         };
-        HttpCapError {
+        Self {
             kind,
             message: e.to_string(),
         }
@@ -194,21 +195,20 @@ const PLUGIN_BODY_SHARE_BYTES: u32 = MAX_BODY_CEILING as u32;
 
 fn body_budget() -> Arc<Semaphore> {
     static BUDGET: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    BUDGET
-        .get_or_init(|| Arc::new(Semaphore::new(BODY_BUDGET_BYTES as usize)))
-        .clone()
+    Arc::clone(BUDGET.get_or_init(|| Arc::new(Semaphore::new(BODY_BUDGET_BYTES as usize))))
 }
 
 fn plugin_body_share(principal: &str) -> Arc<Semaphore> {
     static SHARES: OnceLock<std::sync::Mutex<std::collections::HashMap<String, Arc<Semaphore>>>> =
         OnceLock::new();
-    SHARES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(principal.to_string())
-        .or_insert_with(|| Arc::new(Semaphore::new(PLUGIN_BODY_SHARE_BYTES as usize)))
-        .clone()
+    Arc::clone(
+        SHARES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(principal.to_owned())
+            .or_insert_with(|| Arc::new(Semaphore::new(PLUGIN_BODY_SHARE_BYTES as usize))),
+    )
 }
 
 async fn reserve_body_budget(
@@ -262,7 +262,7 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
             let op: SecretOp = serde_json::from_value(args)
                 .map_err(|e| anyhow!("secret.op: bad op payload: {e}"))?;
             let reply = secrets::exec_secret_op_pooled(
-                &secrets::Principal::Plugin(principal.to_string()),
+                &secrets::Principal::Plugin(principal.to_owned()),
                 &op,
             )?;
             Ok(serde_json::to_value(reply)?)
@@ -306,7 +306,7 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
                     retry: req.retry,
                     connect_timeout_ms: req.connect_timeout_ms,
                     pin,
-                    pool_scope: pin.map(|_| principal.to_string()),
+                    pool_scope: pin.map(|_| principal.to_owned()),
                 })
                 .map_err(|e| anyhow!("http.request: {e}"))?;
             if let Some(n) = max_body {
@@ -495,13 +495,15 @@ async fn send_within(
     item: Result<Value>,
     timeout: Duration,
 ) -> bool {
-    match tokio::time::timeout(timeout, tx.send(item)).await {
-        Ok(sent) => sent.is_ok(),
-        Err(_) => {
-            tracing::warn!("http.stream: consumer stalled past {timeout:?}; ending stream");
-            false
-        }
-    }
+    tokio::time::timeout(timeout, tx.send(item))
+        .await
+        .map_or_else(
+            |_| {
+                tracing::warn!("http.stream: consumer stalled past {timeout:?}; ending stream");
+                false
+            },
+            |sent| sent.is_ok(),
+        )
 }
 
 #[cfg(test)]
@@ -1036,10 +1038,10 @@ mod tests {
     fn body_budget_blocks_until_released_then_times_out() {
         let budget = Arc::new(Semaphore::new(100));
         run_on_cap_runtime(async move {
-            let held = reserve_body_budget(budget.clone(), 80, Duration::from_millis(50))
+            let held = reserve_body_budget(Arc::clone(&budget), 80, Duration::from_millis(50))
                 .await
                 .unwrap();
-            let err = reserve_body_budget(budget.clone(), 40, Duration::from_millis(50))
+            let err = reserve_body_budget(Arc::clone(&budget), 40, Duration::from_millis(50))
                 .await
                 .unwrap_err()
                 .to_string();
@@ -1048,7 +1050,7 @@ mod tests {
                 "got: {err}"
             );
             let waiter = tokio::spawn(reserve_body_budget(
-                budget.clone(),
+                Arc::clone(&budget),
                 40,
                 Duration::from_secs(5),
             ));
@@ -1063,8 +1065,8 @@ mod tests {
     fn body_budget_allows_concurrent_reservations_within_total() {
         let budget = Arc::new(Semaphore::new(100));
         run_on_cap_runtime(async move {
-            let a = reserve_body_budget(budget.clone(), 50, Duration::from_millis(50));
-            let b = reserve_body_budget(budget.clone(), 50, Duration::from_millis(50));
+            let a = reserve_body_budget(Arc::clone(&budget), 50, Duration::from_millis(50));
+            let b = reserve_body_budget(Arc::clone(&budget), 50, Duration::from_millis(50));
             let (a, b) = tokio::join!(a, b);
             let (_a, _b) = (a.unwrap(), b.unwrap());
             assert_eq!(budget.available_permits(), 0);
@@ -1079,15 +1081,15 @@ mod tests {
         let other = Arc::new(Semaphore::new(40));
         run_on_cap_runtime(async move {
             let wait = Duration::from_millis(50);
-            let _a = reserve_plugin_body_budget(hog.clone(), global.clone(), 40, wait)
+            let _a = reserve_plugin_body_budget(Arc::clone(&hog), Arc::clone(&global), 40, wait)
                 .await
                 .unwrap();
-            let err = reserve_plugin_body_budget(hog.clone(), global.clone(), 10, wait)
+            let err = reserve_plugin_body_budget(Arc::clone(&hog), Arc::clone(&global), 10, wait)
                 .await
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("exhausted"), "got: {err}");
-            let _b = reserve_plugin_body_budget(other.clone(), global.clone(), 40, wait)
+            let _b = reserve_plugin_body_budget(Arc::clone(&other), Arc::clone(&global), 40, wait)
                 .await
                 .unwrap();
             assert_eq!(global.available_permits(), 20);

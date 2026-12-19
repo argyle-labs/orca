@@ -102,17 +102,18 @@ pub enum RequestState {
 }
 
 impl RequestState {
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            RequestState::Wanted => "wanted",
-            RequestState::Searching => "searching",
-            RequestState::Snatched => "snatched",
-            RequestState::Downloading => "downloading",
-            RequestState::Imported => "imported",
-            RequestState::Failed => "failed",
-            RequestState::Skipped => "skipped",
-            RequestState::Unmonitored => "unmonitored",
-            RequestState::Unknown => "unknown",
+            Self::Wanted => "wanted",
+            Self::Searching => "searching",
+            Self::Snatched => "snatched",
+            Self::Downloading => "downloading",
+            Self::Imported => "imported",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+            Self::Unmonitored => "unmonitored",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -348,7 +349,7 @@ static SERVERS: LazyLock<RwLock<Vec<Arc<dyn LibraryServer>>>> =
 /// the entry so a plugin reload doesn't duplicate providers.
 pub fn register_requester(r: Arc<dyn Requester>) {
     let mut g = REQUESTERS.write().expect("requester registry poisoned");
-    let (name, ty) = (r.name().to_string(), r.media_type());
+    let (name, ty) = (r.name().to_owned(), r.media_type());
     if let Some(slot) = g
         .iter_mut()
         .find(|b| b.name() == name && b.media_type() == ty)
@@ -362,7 +363,7 @@ pub fn register_requester(r: Arc<dyn Requester>) {
 /// Register a library server. Re-registering `(name, media_type)` replaces.
 pub fn register_server(s: Arc<dyn LibraryServer>) {
     let mut g = SERVERS.write().expect("server registry poisoned");
-    let (name, ty) = (s.name().to_string(), s.media_type());
+    let (name, ty) = (s.name().to_owned(), s.media_type());
     if let Some(slot) = g
         .iter_mut()
         .find(|b| b.name() == name && b.media_type() == ty)
@@ -483,7 +484,7 @@ mod tests {
     struct FakeReq;
     #[orca_async]
     impl Requester for FakeReq {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "fake"
         }
         fn media_type(&self) -> MediaType {
@@ -534,7 +535,7 @@ mod tests {
     struct FakeSrv;
     #[orca_async]
     impl LibraryServer for FakeSrv {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "fake-srv"
         }
         fn media_type(&self) -> MediaType {

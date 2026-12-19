@@ -158,7 +158,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TunnelProvider>>>> =
 /// existing entry so a plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn TunnelProvider>) {
     let mut g = GLOBAL.write().expect("tunnel registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -189,11 +189,11 @@ pub async fn list(query: TunnelQuery) -> TunnelList {
         match p.list(query.clone()).await {
             Ok(tunnels) => out.tunnels.extend(tunnels.into_iter().map(|mut t| {
                 // The registry name is the routing key; a plugin's self-report can't override it.
-                t.provider = p.name().to_string();
+                p.name().clone_into(&mut t.provider);
                 t
             })),
             Err(e) => out.errors.push(TunnelListError {
-                provider: p.name().to_string(),
+                provider: p.name().to_owned(),
                 error: format!("{e:#}"),
             }),
         }
@@ -308,7 +308,7 @@ impl TunnelProxy {
         op: &'static str,
         args: serde_json::Value,
     ) -> BoxFuture<'_, Result<T>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("tunnel", &name);
@@ -433,7 +433,7 @@ mod tests {
             .await
             .expect("routes");
         assert!(out.changed);
-        assert_eq!(out.applied, vec!["local_address=10.0.9.2/32".to_string()]);
+        assert_eq!(out.applied, vec!["local_address=10.0.9.2/32".to_owned()]);
 
         let out = port_alias_set(PortAliasSetArgs {
             provider: "tunnel-test".into(),
@@ -452,7 +452,7 @@ mod tests {
     async fn apply_hits_only_the_named_provider_when_ids_collide() {
         let a = fake("tunnel-dup-a");
         let b = fake("tunnel-dup-b");
-        let (a_hits, b_hits) = (a.applied.clone(), b.applied.clone());
+        let (a_hits, b_hits) = (Arc::clone(&a.applied), Arc::clone(&b.applied));
         register_provider(Arc::new(a));
         register_provider(Arc::new(b));
 
@@ -460,7 +460,7 @@ mod tests {
             .await
             .expect("routes");
         assert!(a_hits.lock().unwrap().is_empty());
-        assert_eq!(*b_hits.lock().unwrap(), vec!["wg0".to_string()]);
+        assert_eq!(*b_hits.lock().unwrap(), vec!["wg0".to_owned()]);
 
         assert!(deregister_provider("tunnel-dup-a"));
         assert!(deregister_provider("tunnel-dup-b"));
@@ -514,7 +514,7 @@ mod tests {
     #[tokio::test]
     async fn subprocess_round_trip_covers_every_op() {
         let backend = fake("tunnel-rt-backend");
-        let hits = backend.applied.clone();
+        let hits = Arc::clone(&backend.applied);
         register_from_def("tunnel-rt".into(), bridge(Arc::new(backend))).unwrap();
         let proxy = provider_named("tunnel-rt").expect("proxy registered");
 
@@ -527,7 +527,7 @@ mod tests {
             .await
             .expect("apply");
         assert!(out.changed);
-        assert_eq!(*hits.lock().unwrap(), vec!["wg7".to_string()]);
+        assert_eq!(*hits.lock().unwrap(), vec!["wg7".to_owned()]);
 
         let out = proxy
             .port_alias_set(PortAliasSet {

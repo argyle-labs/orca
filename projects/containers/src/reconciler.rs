@@ -61,6 +61,7 @@ use crate::{
 use notifications::{Dispatcher, EmitOutcome, Event, EventClass, Severity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -659,7 +660,6 @@ async fn handle_wedge_observation(
                 emit_wedge_event(dispatcher, ev).await;
             }
             match follow.next_action {
-                NextAction::Noop => {}
                 NextAction::Delete => {
                     if let Err(e) = store.delete(&container.host, container.runtime, &container.id)
                     {
@@ -687,7 +687,7 @@ async fn handle_wedge_observation(
                 // Delete — but pattern-match exhaustively rather than
                 // unreachable!() so the build stays clean if the enum
                 // gains variants.
-                NextAction::AttemptRecovery(_) => {}
+                NextAction::Noop | NextAction::AttemptRecovery(_) => {}
             }
         }
     }
@@ -858,15 +858,14 @@ fn render_wedge_body(ev: &crate::wedge::WedgeEvent) -> String {
 /// [`crate::wedge::FileStore::default_path`] resolves, otherwise a
 /// process-local `MemoryStore`. Mirrors [`default_breaker_store`].
 fn default_wedge_store() -> Box<dyn crate::wedge::WedgeStore> {
-    match crate::wedge::FileStore::default_path() {
-        Some(dir) => Box::new(crate::wedge::FileStore::new(dir)),
-        None => {
-            tracing::warn!(
-                target: "containers::wedge",
-                "neither ORCA_HOME nor HOME set; using in-memory wedge store (state lost on restart)"
-            );
-            Box::new(crate::wedge::MemoryStore::new())
-        }
+    if let Some(dir) = crate::wedge::FileStore::default_path() {
+        Box::new(crate::wedge::FileStore::new(dir))
+    } else {
+        tracing::warn!(
+            target: "containers::wedge",
+            "neither ORCA_HOME nor HOME set; using in-memory wedge store (state lost on restart)"
+        );
+        Box::new(crate::wedge::MemoryStore::new())
     }
 }
 
@@ -950,11 +949,8 @@ fn classify(c: &Container) -> ReconcileRow {
         ContainerState::Running
         | ContainerState::Starting
         | ContainerState::Paused
-        | ContainerState::Stopping => header(
-            ReconcileAction::NoOp,
-            ReconcileReason::NotACandidate { state: c.state },
-        ),
-        ContainerState::Unknown => header(
+        | ContainerState::Stopping
+        | ContainerState::Unknown => header(
             ReconcileAction::NoOp,
             ReconcileReason::NotACandidate { state: c.state },
         ),
@@ -992,7 +988,7 @@ async fn run_start_pipeline(
 ) -> ReconcileRow {
     let mut blocked_sources: Vec<PathBuf> = Vec::new();
     for m in &container.mounts {
-        if let MountProbeResult::Stale = probe.probe(&m.source) {
+        if probe.probe(&m.source) == MountProbeResult::Stale {
             blocked_sources.push(m.source.clone());
         }
     }
@@ -1216,19 +1212,14 @@ async fn emit_skipped_label(
     row: &ReconcileRow,
 ) {
     let Some(d) = dispatcher else { return };
-    let reason = match &row.reason {
-        ReconcileReason::LabelOverride { reason } => *reason,
-        // Defensive — classify() guarantees this branch alignment but
-        // a future caller-side mistake should not silently emit the
-        // wrong event. We pick Skip as the conservative default and
-        // log a tracing event so the discrepancy is visible.
-        _ => {
-            tracing::warn!(
-                container = %container.name,
-                "emit_skipped_label called with non-LabelOverride reason"
-            );
-            SkipLabelReason::Skip
-        }
+    let reason = if let ReconcileReason::LabelOverride { reason } = &row.reason {
+        *reason
+    } else {
+        tracing::warn!(
+            container = %container.name,
+            "emit_skipped_label called with non-LabelOverride reason"
+        );
+        SkipLabelReason::Skip
     };
     let payload = SkippedLabelPayload {
         host: container.host.clone(),
@@ -1322,7 +1313,7 @@ fn render_started_body(p: &StartedPayload) -> String {
     if p.tentative {
         s.push_str(", tentative restart after non-zero exit");
         if let Some(code) = p.exit_code {
-            s.push_str(&format!(" (exit code {code})"));
+            _ = write!(s, " (exit code {code})");
         }
     }
     s
@@ -1370,8 +1361,7 @@ fn render_stale_mount_blocked_body(p: &StaleMountBlockedPayload) -> String {
 fn render_held_pending_breaker_body(p: &HeldPendingBreakerPayload) -> String {
     let code = p
         .exit_code
-        .map(|c| c.to_string())
-        .unwrap_or_else(|| "?".to_string());
+        .map_or_else(|| "?".to_owned(), |c| c.to_string());
     let reason = match &p.hold_reason {
         HoldReason::RestartStormIn5Min { count, .. } => {
             format!("restart storm: {count} starts in 5 min")
@@ -1487,9 +1477,9 @@ async fn container_update(
             let record = breaker::unhold(store.as_ref(), host, runtime, container_id)?;
             Ok(ContainerUpdateOutput::Unhold(ContainersUnholdOutput {
                 host: record.host,
-                runtime: record.runtime.as_str().to_string(),
+                runtime: record.runtime.as_str().to_owned(),
                 container_id: record.container_id,
-                status: "watching".to_string(),
+                status: "watching".to_owned(),
                 previously_held_since: record.held_since.map(|t| t.to_rfc3339()),
             }))
         }
@@ -1522,12 +1512,12 @@ async fn container_update(
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(ContainerUpdateOutput::Unwedge(ContainersUnwedgeOutput {
-                host: host.to_string(),
-                runtime: runtime.as_str().to_string(),
-                container_id: container_id.to_string(),
+                host: host.to_owned(),
+                runtime: runtime.as_str().to_owned(),
+                container_id: container_id.to_owned(),
                 recovered: outcome.recovered,
                 attempt_duration_secs: outcome.attempt_duration_secs,
-                post_probe: outcome.post_probe.as_str().to_string(),
+                post_probe: outcome.post_probe.as_str().to_owned(),
                 error: outcome.error,
             }))
         }
@@ -1561,7 +1551,7 @@ pub(crate) async fn tell_owner_update(
             <ContainerUpdate as contract::OrcaToolDef>::NAME,
             payload,
             ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_string),
+            ctx.correlation_id().map(str::to_owned),
         )
         .await
         .map_err(|e| {
@@ -1661,15 +1651,14 @@ fn parse_runtime_kind(s: &str) -> anyhow::Result<RuntimeKind> {
 /// Db-backed persistence is queued behind the plugin-namespaced db
 /// primitive — until then, FileStore is the durable substrate.
 pub fn default_breaker_store() -> Box<dyn BreakerStore> {
-    match breaker::FileStore::default_path() {
-        Some(dir) => Box::new(breaker::FileStore::new(dir)),
-        None => {
-            tracing::warn!(
-                target: "containers::breaker",
-                "neither ORCA_HOME nor HOME set; using in-memory breaker store (state lost on restart)"
-            );
-            Box::new(MemoryStore::new())
-        }
+    if let Some(dir) = breaker::FileStore::default_path() {
+        Box::new(breaker::FileStore::new(dir))
+    } else {
+        tracing::warn!(
+            target: "containers::breaker",
+            "neither ORCA_HOME nor HOME set; using in-memory breaker store (state lost on restart)"
+        );
+        Box::new(MemoryStore::new())
     }
 }
 
@@ -1695,6 +1684,7 @@ mod tests {
         AdapterError, ContainerMount, ContainerPort, ContainerState, LogTail, RestartPolicy,
         RuntimeKind,
     };
+    use contract::config::Ports;
     use derive::orca_async;
     use std::collections::HashMap;
     use std::path::Path;
@@ -1734,7 +1724,7 @@ mod tests {
             self.start_err
                 .lock()
                 .expect("mutex poisoned")
-                .insert(id.to_string(), err);
+                .insert(id.to_owned(), err);
         }
         /// Test hook — swap the next-tick state observed by `list()` for
         /// `id`. Lets the LXC every-tick observation tests simulate
@@ -1775,7 +1765,7 @@ mod tests {
             self.started
                 .lock()
                 .expect("mutex poisoned")
-                .push(id.to_string());
+                .push(id.to_owned());
             Ok(())
         }
         async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
@@ -1832,16 +1822,16 @@ mod tests {
     ) -> Container {
         Container {
             id: format!("id-{name}"),
-            name: name.to_string(),
+            name: name.to_owned(),
             runtime: RuntimeKind::Docker,
-            host: "testhost".to_string(),
+            host: "testhost".to_owned(),
             state,
             health: contract::health::Health::Unknown,
             restart_policy: policy,
             image: Some(format!("img/{name}")),
             labels: labels
                 .into_iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
             mounts: mounts
                 .into_iter()
@@ -1900,7 +1890,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
         assert_eq!(one_row(&out).reason, ReconcileReason::StartedClean);
         assert_eq!(a.started_ids(), vec!["id-c1"]);
@@ -1940,7 +1930,7 @@ mod tests {
     #[tokio::test]
     async fn always_dead_starts() {
         let a = always_dead_adapter();
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
         assert_eq!(a.started_ids(), vec!["id-c1"]);
     }
@@ -1958,7 +1948,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
         assert_eq!(one_row(&out).reason, ReconcileReason::StartedClean);
         assert_eq!(a.started_ids(), vec!["id-c1"]);
@@ -1977,7 +1967,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         let row = one_row(&out);
         assert_eq!(row.action, ReconcileAction::Started);
         assert_eq!(
@@ -2005,7 +1995,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(one_row(&out).reason, ReconcileReason::StartedClean);
     }
 
@@ -2022,7 +2012,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         let row = one_row(&out);
         assert_eq!(row.action, ReconcileAction::SkippedPolicy);
         assert_eq!(
@@ -2047,7 +2037,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::SkippedPolicy);
         assert!(a.started_ids().is_empty());
     }
@@ -2075,7 +2065,7 @@ mod tests {
                 ),
             ],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         for row in &out.rows {
             assert_eq!(row.action, ReconcileAction::NoOp, "row: {row:?}");
         }
@@ -2095,7 +2085,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::NoOp);
         assert!(a.started_ids().is_empty());
     }
@@ -2131,7 +2121,7 @@ mod tests {
                 ),
             ],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         for row in &out.rows {
             assert_eq!(row.action, ReconcileAction::NoOp);
         }
@@ -2160,7 +2150,7 @@ mod tests {
                     vec![],
                 )],
             ));
-            let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+            let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
             let row = one_row(&out);
             assert_eq!(row.action, ReconcileAction::SkippedLabel);
             assert_eq!(
@@ -2186,7 +2176,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         let row = one_row(&out);
         assert_eq!(row.action, ReconcileAction::SkippedLabel);
         assert_eq!(
@@ -2212,7 +2202,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(
             one_row(&out).reason,
             ReconcileReason::LabelOverride {
@@ -2235,7 +2225,7 @@ mod tests {
                 vec![],
             )],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
     }
 
@@ -2257,7 +2247,7 @@ mod tests {
             )],
         ));
         let probe = FakeMountProbe::with(vec![(bad.clone(), MountProbeResult::Stale)]);
-        let out = run(a.clone(), &probe, false).await;
+        let out = run(Arc::clone(&a), &probe, false).await;
         let row = one_row(&out);
         assert_eq!(row.action, ReconcileAction::BlockedStaleMount);
         match &row.reason {
@@ -2288,7 +2278,7 @@ mod tests {
             (bad1.clone(), MountProbeResult::Stale),
             (bad2.clone(), MountProbeResult::Stale),
         ]);
-        let out = run(a.clone(), &probe, false).await;
+        let out = run(Arc::clone(&a), &probe, false).await;
         match &one_row(&out).reason {
             ReconcileReason::StaleMount { blocked_sources } => {
                 assert_eq!(blocked_sources.len(), 2);
@@ -2317,7 +2307,7 @@ mod tests {
             weird,
             MountProbeResult::OtherError { os_error: Some(13) },
         )]);
-        let out = run(a.clone(), &probe, false).await;
+        let out = run(Arc::clone(&a), &probe, false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
         assert_eq!(a.started_ids(), vec!["id-c1"]);
     }
@@ -2343,7 +2333,7 @@ mod tests {
                 MountProbeResult::Stale
             }
         }
-        let out = run(a.clone(), &EverythingStale, false).await;
+        let out = run(Arc::clone(&a), &EverythingStale, false).await;
         assert_eq!(one_row(&out).action, ReconcileAction::Started);
     }
 
@@ -2362,7 +2352,9 @@ mod tests {
                 assert!(os_error.is_some());
                 assert_ne!(os_error, Some(ESTALE_RAW));
             }
-            other => panic!("expected OtherError, got {other:?}"),
+            other @ (MountProbeResult::Ok | MountProbeResult::Stale) => {
+                panic!("expected OtherError, got {other:?}")
+            }
         }
     }
 
@@ -2457,7 +2449,7 @@ mod tests {
                 ),
             ],
         ));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), true).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), true).await;
         assert!(out.dry_run);
         assert_eq!(out.rows.len(), 3);
         // No starts attempted in dry mode.
@@ -2488,7 +2480,7 @@ mod tests {
             )],
         ));
         let probe = FakeMountProbe::with(vec![(bad.clone(), MountProbeResult::Stale)]);
-        let out = run(a.clone(), &probe, true).await;
+        let out = run(Arc::clone(&a), &probe, true).await;
         assert_eq!(one_row(&out).action, ReconcileAction::BlockedStaleMount);
         assert!(a.started_ids().is_empty());
     }
@@ -2511,7 +2503,8 @@ mod tests {
         let lxc = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![]));
         lxc.set_list_error(AdapterError::Unavailable("pct not on PATH".into()));
 
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![docker.clone() as _, lxc.clone() as _];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> =
+            vec![Arc::clone(&docker) as _, Arc::clone(&lxc) as _];
         let breaker_store = MemoryStore::new();
         let out = reconcile(ReconcileInput {
             adapters,
@@ -2551,7 +2544,7 @@ mod tests {
             ],
         ));
         a.set_start_error("id-bad", AdapterError::Refused("locked".into()));
-        let out = run(a.clone(), &FakeMountProbe::all_ok(), false).await;
+        let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(out.rows.len(), 2);
         assert_eq!(out.start_errors.len(), 1);
         assert_eq!(out.start_errors[0].id, "id-bad");
@@ -2566,19 +2559,16 @@ mod tests {
     }
 
     #[orca_async]
-    impl notifications::Backend for RecordingBackend {
-        fn name(&self) -> &str {
+    impl Backend for RecordingBackend {
+        fn name(&self) -> &'static str {
             "recording"
         }
-        async fn emit(
-            &self,
-            event: &notifications::Event,
-        ) -> Result<notifications::MessageRef, notifications::BackendError> {
+        async fn emit(&self, event: &notifications::Event) -> Result<MessageRef, BackendError> {
             self.captured
                 .lock()
                 .expect("mutex poisoned")
                 .push(event.clone());
-            Ok(notifications::MessageRef::new("recording", "msg"))
+            Ok(MessageRef::new("recording", "msg"))
         }
     }
 
@@ -2615,19 +2605,17 @@ mod tests {
         });
         struct Forward(Arc<RecordingBackend>);
         #[orca_async]
-        impl notifications::Backend for Forward {
+        impl Backend for Forward {
             fn name(&self) -> &str {
                 self.0.name()
             }
-            async fn emit(
-                &self,
-                e: &notifications::Event,
-            ) -> Result<notifications::MessageRef, notifications::BackendError> {
+            async fn emit(&self, e: &notifications::Event) -> Result<MessageRef, BackendError> {
                 self.0.emit(e).await
             }
         }
-        let dispatcher = Dispatcher::new().with_backend(Box::new(Forward(backend.clone())));
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![a.clone() as Arc<dyn RuntimeAdapter>];
+        let dispatcher = Dispatcher::new().with_backend(Box::new(Forward(Arc::clone(&backend))));
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> =
+            vec![Arc::clone(&a) as Arc<dyn RuntimeAdapter>];
         let breaker_store = MemoryStore::new();
         let out = reconcile(ReconcileInput {
             adapters,
@@ -2652,7 +2640,7 @@ mod tests {
         // Exactly one started notification — for the container that started.
         assert_eq!(
             started,
-            vec!["containers.started: good".to_string()],
+            vec!["containers.started: good".to_owned()],
             "only the successful start should notify"
         );
     }
@@ -2669,7 +2657,7 @@ mod tests {
             vec![],
             vec![],
         );
-        bravo.host = "beta".to_string();
+        bravo.host = "beta".to_owned();
         let mut alpha = mk(
             "alpha",
             RestartPolicy::Always,
@@ -2678,7 +2666,7 @@ mod tests {
             vec![],
             vec![],
         );
-        alpha.host = "alpha".to_string();
+        alpha.host = "alpha".to_owned();
         let mut zulu = mk(
             "zulu",
             RestartPolicy::Always,
@@ -2687,7 +2675,7 @@ mod tests {
             vec![],
             vec![],
         );
-        zulu.host = "alpha".to_string();
+        zulu.host = "alpha".to_owned();
         let a = Arc::new(FakeAdapter::new(
             RuntimeKind::Docker,
             vec![bravo, zulu, alpha],
@@ -2701,9 +2689,9 @@ mod tests {
         assert_eq!(
             order,
             vec![
-                ("alpha".to_string(), "alpha".to_string()),
-                ("alpha".to_string(), "zulu".to_string()),
-                ("beta".to_string(), "bravo".to_string()),
+                ("alpha".to_owned(), "alpha".to_owned()),
+                ("alpha".to_owned(), "zulu".to_owned()),
+                ("beta".to_owned(), "bravo".to_owned()),
             ]
         );
     }
@@ -2727,7 +2715,7 @@ mod tests {
 
     #[orca_async]
     impl Backend for CapturingBackend {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "capturing"
         }
         async fn emit(&self, event: &Event) -> Result<MessageRef, BackendError> {
@@ -2775,7 +2763,7 @@ mod tests {
             },
         );
 
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(&adapter) as _];
         let out = reconcile(ReconcileInput {
             adapters,
             probe: &probe,
@@ -2816,7 +2804,7 @@ mod tests {
         ));
         let probe = FakeMountProbe::all_ok();
         let breaker_store = MemoryStore::new();
-        let window_start = utils::time::now().minus(std::time::Duration::from_secs(3 * 60));
+        let window_start = utils::time::now().minus(std::time::Duration::from_mins(3));
         seed_held(
             &breaker_store,
             &container,
@@ -2873,7 +2861,7 @@ mod tests {
     struct FailingBackend;
     #[orca_async]
     impl Backend for FailingBackend {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "failing"
         }
         async fn emit(&self, _event: &Event) -> Result<MessageRef, BackendError> {
@@ -2917,8 +2905,8 @@ mod tests {
         dispatcher: Option<&Dispatcher>,
     ) {
         let probe = FakeMountProbe::all_ok();
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
-        let _ = reconcile(ReconcileInput {
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(adapter) as _];
+        _ = reconcile(ReconcileInput {
             adapters,
             probe: &probe,
             dispatcher,
@@ -2962,8 +2950,7 @@ mod tests {
         assert_eq!(captured.lock().expect("mutex").len(), 1);
 
         // Operator clears the hold.
-        crate::breaker::unhold(&store, &container.host, container.runtime, &container.id)
-            .expect("unhold");
+        breaker::unhold(&store, &container.host, container.runtime, &container.id).expect("unhold");
 
         // Re-seed the same trip — emulates the next reconciler tick
         // tripping the breaker again.
@@ -3076,9 +3063,9 @@ mod tests {
     fn mk_lxc(name: &str, state: ContainerState, policy: RestartPolicy) -> Container {
         Container {
             id: format!("id-{name}"),
-            name: name.to_string(),
+            name: name.to_owned(),
             runtime: RuntimeKind::Lxc,
-            host: "host-a".to_string(),
+            host: "host-a".to_owned(),
             state,
             health: contract::health::Health::Unknown,
             restart_policy: policy,
@@ -3101,7 +3088,7 @@ mod tests {
         store: &MemoryStore,
         probe: &dyn MountProbe,
     ) -> ReconcileOutput {
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(adapter) as _];
         reconcile(ReconcileInput {
             adapters,
             probe,
@@ -3173,8 +3160,8 @@ mod tests {
         let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
-        let _ = reconcile(ReconcileInput {
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(&adapter) as _];
+        _ = reconcile(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
             dispatcher: None,
@@ -3206,7 +3193,7 @@ mod tests {
             &c,
             HoldReason::LxcFlappingIn5Min {
                 transitions: 9,
-                window_start: utils::time::now().minus(std::time::Duration::from_secs(120)),
+                window_start: utils::time::now().minus(std::time::Duration::from_mins(2)),
             },
         );
 
@@ -3216,8 +3203,8 @@ mod tests {
         }));
 
         // Tick 1: emit + stamp.
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![adapter.clone() as _];
-        let _ = reconcile(ReconcileInput {
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::clone(&adapter) as _];
+        _ = reconcile(ReconcileInput {
             adapters: adapters.clone(),
             probe: &FakeMountProbe::all_ok(),
             dispatcher: Some(&dispatcher),
@@ -3226,7 +3213,7 @@ mod tests {
         })
         .await;
         // Tick 2: suppress.
-        let _ = reconcile(ReconcileInput {
+        _ = reconcile(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
             dispatcher: Some(&dispatcher),
@@ -3262,7 +3249,7 @@ mod tests {
         let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
-        let _ = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
+        _ = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
         let r1 = store
             .load(&c.host, c.runtime, &c.id)
             .expect("load")
@@ -3275,7 +3262,7 @@ mod tests {
         assert_eq!(r1.last_observed_state, Some(ContainerState::Exited));
 
         adapter.set_state(&c.id, ContainerState::Running);
-        let _ = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
+        _ = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
         let r2 = store
             .load(&c.host, c.runtime, &c.id)
             .expect("load")
@@ -3299,12 +3286,12 @@ mod tests {
         let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
-        let mut seed = breaker::BreakerRecord::fresh(&c.host, c.runtime, &c.id);
-        let anchor = utils::time::now().minus(std::time::Duration::from_secs(120));
+        let mut seed = BreakerRecord::fresh(&c.host, c.runtime, &c.id);
+        let anchor = utils::time::now().minus(std::time::Duration::from_mins(2));
         seed.last_orca_start_at = Some(anchor);
         store.save(&seed).expect("seed");
 
-        let _ = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
+        _ = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
         let r = store
             .load(&c.host, c.runtime, &c.id)
             .expect("load")
@@ -3406,7 +3393,7 @@ mod tests {
             }
         }
         fn key(host: &str, runtime: RuntimeKind, id: &str) -> (String, RuntimeKind, String) {
-            (host.to_string(), runtime, id.to_string())
+            (host.to_owned(), runtime, id.to_owned())
         }
         fn count(&self) -> usize {
             self.records.lock().expect("mutex poisoned").len()
@@ -3858,7 +3845,7 @@ mod tests {
                 Severity::Warn => matches!(events[0].severity, Severity::Warn),
                 Severity::Info => matches!(events[0].severity, Severity::Info),
                 Severity::Error => matches!(events[0].severity, Severity::Error),
-                _ => false,
+                Severity::Critical => false,
             };
             assert!(ok, "severity mismatch for {title_sub}");
         }
@@ -4427,10 +4414,10 @@ mod tests {
                 id: String::new(),
                 url: String::new(),
             },
-            app_dir: std::path::PathBuf::from("/tmp"),
-            memory_root: std::path::PathBuf::from("/tmp"),
-            db_path: std::path::PathBuf::from("/tmp/orca-containers-reconciler-test.db"),
-            ports: Default::default(),
+            app_dir: PathBuf::from("/tmp"),
+            memory_root: PathBuf::from("/tmp"),
+            db_path: PathBuf::from("/tmp/orca-containers-reconciler-test.db"),
+            ports: Ports::default(),
         }))
     }
 
@@ -4471,7 +4458,9 @@ mod tests {
                 assert!(r.adapter_errors.is_empty());
                 assert!(r.start_errors.is_empty());
             }
-            _ => panic!("expected Reconcile output, got a different variant"),
+            ContainerUpdateOutput::Unhold(_) | ContainerUpdateOutput::Unwedge(_) => {
+                panic!("expected Reconcile output, got a different variant")
+            }
         }
     }
 
@@ -4490,7 +4479,9 @@ mod tests {
         .expect("reconcile_dry ok");
         match out {
             ContainerUpdateOutput::Reconcile(r) => assert!(r.rows.is_empty()),
-            _ => panic!("expected Reconcile output"),
+            ContainerUpdateOutput::Unhold(_) | ContainerUpdateOutput::Unwedge(_) => {
+                panic!("expected Reconcile output")
+            }
         }
     }
 

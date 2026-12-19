@@ -18,9 +18,9 @@ fn augmented_path() -> String {
         format!("{home}/.local/bin"),
         format!("{home}/.volta/bin"),
         format!("{home}/.fnm/current/bin"),
-        "/opt/homebrew/bin".to_string(),
-        "/opt/homebrew/sbin".to_string(),
-        "/usr/local/bin".to_string(),
+        "/opt/homebrew/bin".to_owned(),
+        "/opt/homebrew/sbin".to_owned(),
+        "/usr/local/bin".to_owned(),
     ];
 
     // Add bin dirs for ALL installed nvm node versions. This avoids having to
@@ -46,7 +46,7 @@ fn augmented_path() -> String {
 
 fn resolve_command(command: &str) -> String {
     if command.starts_with('/') {
-        return command.to_string();
+        return command.to_owned();
     }
     // which works when PATH is rich (interactive shell, dev mode)
     if let Some(resolved) = utils::path::which(command)
@@ -65,7 +65,7 @@ fn resolve_command(command: &str) -> String {
         // nvm: read the default alias to find the active version
         let nvm_default = format!("{home}/.nvm/alias/default");
         if let Ok(ver) = std::fs::read_to_string(&nvm_default) {
-            let ver = ver.trim().to_string();
+            let ver = ver.trim().to_owned();
             candidates.push(format!("{home}/.nvm/versions/node/{ver}/bin/{command}"));
             if !ver.starts_with('v') {
                 candidates.push(format!("{home}/.nvm/versions/node/v{ver}/bin/{command}"));
@@ -83,7 +83,7 @@ fn resolve_command(command: &str) -> String {
     tracing::warn!(
         "could not resolve '{command}' to an absolute path; using as-is (may fail in daemon mode)"
     );
-    command.to_string()
+    command.to_owned()
 }
 
 use anyhow::{Context, Result};
@@ -98,7 +98,7 @@ pub struct McpServerConfig {
     pub command: String,
     pub args: Vec<String>,
     #[serde(default)]
-    pub env: std::collections::HashMap<String, String>,
+    pub env: HashMap<String, String>,
     /// Bearer token for HTTP/SSE transport (resolved from token_env at config load time).
     pub token: Option<String>,
     /// Additional SSE URLs tried in order if `command` is an http URL that fails.
@@ -122,7 +122,7 @@ enum Transport {
     Sse { base_url: String, http: SseHttp },
 }
 
-const SSE_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const SSE_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 
 struct SseHttp {
     client: utils::http::Client,
@@ -179,11 +179,11 @@ impl McpClient {
         if cfg.command.starts_with("http://") || cfg.command.starts_with("https://") {
             // Try each URL in priority order, returning the first that succeeds.
             let all_urls = std::iter::once(cfg.command.as_str())
-                .chain(cfg.fallback_urls.iter().map(|s| s.as_str()));
+                .chain(cfg.fallback_urls.iter().map(String::as_str));
             let mut last_err = anyhow::anyhow!("no URLs configured");
             for url in all_urls {
                 let mut candidate = cfg.clone();
-                candidate.command = url.to_string();
+                candidate.command = url.to_owned();
                 candidate.fallback_urls = vec![];
                 match Self::connect_sse(&candidate).await {
                     Ok(client) => return Ok(client),
@@ -240,7 +240,7 @@ impl McpClient {
                 .context("MCP child process missing stdout pipe")?,
         );
 
-        let mut client = McpClient {
+        let mut client = Self {
             transport: Transport::Stdio {
                 stdin: Mutex::new(stdin),
                 stdout: Mutex::new(stdout),
@@ -256,7 +256,7 @@ impl McpClient {
     }
 
     async fn connect_sse(cfg: &McpServerConfig) -> Result<Self> {
-        let base_url = cfg.command.trim_end_matches('/').to_string();
+        let base_url = cfg.command.trim_end_matches('/').to_owned();
 
         let http = SseHttp {
             client: utils::http::Client::builder()
@@ -275,7 +275,7 @@ impl McpClient {
             anyhow::bail!("SSE server health check failed: HTTP {}", health.status);
         }
 
-        let mut client = McpClient {
+        let mut client = Self {
             transport: Transport::Sse { base_url, http },
             request_lock: Mutex::new(()),
             next_id: Mutex::new(0),
@@ -307,8 +307,8 @@ impl McpClient {
             .unwrap_or(&vec![])
             .iter()
             .map(|t| McpTool {
-                name: t["name"].as_str().unwrap_or("").to_string(),
-                description: t["description"].as_str().unwrap_or("").to_string(),
+                name: t["name"].as_str().unwrap_or("").to_owned(),
+                description: t["description"].as_str().unwrap_or("").to_owned(),
                 input_schema: serde_json::from_value(t["inputSchema"].clone()).unwrap_or_default(),
             })
             .collect();
@@ -390,7 +390,7 @@ impl McpClient {
                             buf.push_str(&String::from_utf8_lossy(&chunk));
                             for line in buf.lines() {
                                 if let Some(data) = line.strip_prefix("data: ") {
-                                    return Ok::<_, anyhow::Error>(data.trim().to_string());
+                                    return Ok::<_, anyhow::Error>(data.trim().to_owned());
                                 }
                             }
                         }
@@ -463,7 +463,7 @@ impl McpClient {
                             buf.push_str(&String::from_utf8_lossy(&chunk));
                             for line in buf.lines() {
                                 if let Some(data) = line.strip_prefix("data: ") {
-                                    session_post = data.trim().to_string();
+                                    data.trim().clone_into(&mut session_post);
                                     return;
                                 }
                             }
@@ -546,16 +546,18 @@ impl Default for McpPool {
 }
 
 impl McpPool {
+    #[must_use]
     pub fn new() -> Self {
-        McpPool {
+        Self {
             clients: Mutex::new(HashMap::new()),
             db_path: None,
             fed_timeout: DEFAULT_FEDERATION_TIMEOUT,
         }
     }
 
+    #[must_use]
     pub fn new_with_db(db_path: std::path::PathBuf) -> Self {
-        McpPool {
+        Self {
             clients: Mutex::new(HashMap::new()),
             db_path: Some(db_path),
             fed_timeout: DEFAULT_FEDERATION_TIMEOUT,
@@ -565,7 +567,7 @@ impl McpPool {
     /// Override the per-server federation deadline. Tests that federate a real
     /// subprocess server use a generous window so a cold-start handshake under
     /// heavy parallel/coverage load can't be mistaken for an unreachable server.
-    pub fn with_fed_timeout(mut self, timeout: std::time::Duration) -> Self {
+    pub const fn with_fed_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.fed_timeout = timeout;
         self
     }
@@ -615,7 +617,7 @@ impl McpPool {
                         let primary = it.next().unwrap();
                         (primary, it.collect::<Vec<_>>())
                     } else if let Some(c) = mcp.command_nonempty() {
-                        (c.to_string(), vec![])
+                        (c.to_owned(), vec![])
                     } else {
                         continue;
                     };
@@ -661,18 +663,18 @@ impl McpPool {
         servers
             .iter()
             .filter_map(|(k, v)| {
-                let command = v["command"].as_str()?.to_string();
+                let command = v["command"].as_str()?.to_owned();
                 let args = v["args"]
                     .as_array()
                     .unwrap_or(&vec![])
                     .iter()
-                    .filter_map(|a| a.as_str().map(|s| s.to_string()))
+                    .filter_map(|a| a.as_str().map(ToOwned::to_owned))
                     .collect();
                 let env = v["env"]
                     .as_object()
                     .map(|m| {
                         m.iter()
-                            .filter_map(|(ek, ev)| ev.as_str().map(|s| (ek.clone(), s.to_string())))
+                            .filter_map(|(ek, ev)| ev.as_str().map(|s| (ek.clone(), s.to_owned())))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -693,14 +695,14 @@ impl McpPool {
     pub async fn get_or_connect(&self, server_name: &str) -> Result<Arc<McpClient>> {
         let mut clients = self.clients.lock().await;
         if let Some(c) = clients.get(server_name) {
-            return Ok(c.clone());
+            return Ok(Arc::clone(c));
         }
         let configs = self.read_configs();
         let cfg = configs
             .get(server_name)
             .ok_or_else(|| anyhow::anyhow!("unknown MCP server: {server_name}"))?;
         let client = Arc::new(McpClient::connect(cfg).await?);
-        clients.insert(server_name.to_string(), client.clone());
+        clients.insert(server_name.to_owned(), Arc::clone(&client));
         drop(clients);
         Ok(client)
     }
@@ -791,7 +793,7 @@ impl McpPool {
                             explicit.clone()
                         } else if let Some(stripped) = tool.name.strip_prefix(&m.prefix) {
                             // Auto-strip plugin id prefix
-                            stripped.to_string()
+                            stripped.to_owned()
                         } else {
                             // No prefix match — pass through as-is
                             tool.name.clone()
@@ -1015,8 +1017,8 @@ mod tests {
     #[test]
     fn mcp_tool_round_trips_with_input_schema_rename() {
         let tool = McpTool {
-            name: "echo".to_string(),
-            description: "echoes input".to_string(),
+            name: "echo".to_owned(),
+            description: "echoes input".to_owned(),
             input_schema: serde_json::from_value(json!({
                 "type": "object",
                 "properties": { "msg": { "type": "string" } }
@@ -1060,12 +1062,11 @@ mod tests {
         let pool = McpPool::new_with_db(std::path::PathBuf::from(
             "/nonexistent/orca-test-db-xyz/orca.db",
         ));
-        let err = match pool
+        let Err(err) = pool
             .get_or_connect("zzz-server-that-cannot-exist-999")
             .await
-        {
-            Ok(_) => panic!("unknown server should error"),
-            Err(e) => e,
+        else {
+            panic!("unknown server should error")
         };
         assert!(
             err.to_string().contains("unknown MCP server"),
@@ -1141,9 +1142,9 @@ for line in sys.stdin:
     async fn stdio_connect_handshake_and_call_tool() {
         let script = write_fake_server();
         let cfg = McpServerConfig {
-            command: "python3".to_string(),
+            command: "python3".to_owned(),
             args: vec![script.to_string_lossy().into_owned()],
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             token: None,
             fallback_urls: vec![],
         };
@@ -1205,9 +1206,9 @@ for line in sys.stdin:
         // without going through a full request cycle.
         let script = write_fake_server();
         let cfg = McpServerConfig {
-            command: "python3".to_string(),
+            command: "python3".to_owned(),
             args: vec![script.to_string_lossy().into_owned()],
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             token: None,
             fallback_urls: vec![],
         };
@@ -1232,11 +1233,9 @@ for line in sys.stdin:
         // Point it at the fake server and confirm a working client comes back.
         let script = write_fake_server();
         let cfg = McpServerConfig {
-            command: "python3".to_string(),
+            command: "python3".to_owned(),
             args: vec![script.to_string_lossy().into_owned()],
-            env: [("ORCA_TEST_ENV".to_string(), "1".to_string())]
-                .into_iter()
-                .collect(),
+            env: std::iter::once(("ORCA_TEST_ENV".to_owned(), "1".to_owned())).collect(),
             token: None,
             fallback_urls: vec![],
         };
@@ -1272,9 +1271,9 @@ for line in sys.stdin:
     #[cfg(unix)]
     fn cfg_for(script: &std::path::Path) -> McpServerConfig {
         McpServerConfig {
-            command: "python3".to_string(),
+            command: "python3".to_owned(),
             args: vec![script.to_string_lossy().into_owned()],
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             token: None,
             fallback_urls: vec![],
         }
@@ -1303,7 +1302,7 @@ def handshake(msg, mid, method):
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_times_out_when_server_silent() {
-        let body = HANDSHAKE_PREAMBLE.to_string()
+        let body = HANDSHAKE_PREAMBLE.to_owned()
             + r#"
 for line in sys.stdin:
     line = line.strip()
@@ -1340,7 +1339,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_errors_when_server_closes_stdout() {
-        let body = HANDSHAKE_PREAMBLE.to_string()
+        let body = HANDSHAKE_PREAMBLE.to_owned()
             + r#"
 for line in sys.stdin:
     line = line.strip()
@@ -1380,7 +1379,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_skips_noise_and_mismatched_ids() {
-        let body = HANDSHAKE_PREAMBLE.to_string()
+        let body = HANDSHAKE_PREAMBLE.to_owned()
             + r#"
 for line in sys.stdin:
     line = line.strip()
@@ -1552,7 +1551,7 @@ for line in sys.stdin:
         pool.clients
             .lock()
             .await
-            .insert("cached".to_string(), client.clone());
+            .insert("cached".to_owned(), Arc::clone(&client));
 
         // Cache hit: same Arc back, no reconnection (no config lookup needed).
         let got = pool.get_or_connect("cached").await.expect("cached client");
@@ -1601,7 +1600,9 @@ for line in sys.stdin:
     /// serialized under `HOME_LOCK` and restored before returning so a panic in
     /// the caller's assertions can't leak the override.
     fn configs_with_home(dir: &std::path::Path) -> HashMap<String, McpServerConfig> {
-        let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved = std::env::var_os("HOME");
         // SAFETY: serialized by HOME_LOCK.
         unsafe { std::env::set_var("HOME", dir) };
@@ -1687,7 +1688,7 @@ for line in sys.stdin:
         pool.clients
             .lock()
             .await
-            .insert("fake".to_string(), client.clone());
+            .insert("fake".to_owned(), Arc::clone(&client));
 
         // The fake server advertises `resolve-library-id`, but find_ctx7_server
         // iterates read_configs() keys (which won't include the manually-seeded
@@ -1724,7 +1725,7 @@ for line in sys.stdin:
 
     impl HomeEnvGuard {
         fn pin(home: &std::path::Path, orca_home: &std::path::Path) -> Self {
-            let g = HomeEnvGuard(std::env::var_os("HOME"), std::env::var_os("ORCA_HOME"));
+            let g = Self(std::env::var_os("HOME"), std::env::var_os("ORCA_HOME"));
             // SAFETY: serialized by HOME_LOCK held by the caller.
             unsafe {
                 std::env::set_var("HOME", home);
@@ -1747,7 +1748,9 @@ for line in sys.stdin:
 
     #[test]
     fn read_configs_merges_db_servers_over_claude_json() {
-        let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // A ~/.claude.json with a "shared" (collides with DB) + "claudeonly".
         let home = unique_tmpdir();
@@ -1772,7 +1775,7 @@ for line in sys.stdin:
                     name: "shared".into(),
                     command: "db-cmd".into(),
                     args: vec!["srv.js".into()],
-                    env: [("K".to_string(), "V".to_string())].into_iter().collect(),
+                    env: std::iter::once(("K".to_owned(), "V".to_owned())).collect(),
                     enabled: true,
                 },
             )
@@ -1783,7 +1786,7 @@ for line in sys.stdin:
                     name: "dbonly".into(),
                     command: "db-only".into(),
                     args: vec![],
-                    env: std::collections::HashMap::new(),
+                    env: HashMap::new(),
                     enabled: true,
                 },
             )
@@ -1824,7 +1827,9 @@ for line in sys.stdin:
     // a current-thread runtime, so the guard never crosses a worker-thread hop.
     #[allow(clippy::await_holding_lock)]
     async fn all_tools_and_find_ctx7_over_db_configured_server() {
-        let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let script = write_fake_server();
 
         // Empty HOME so ~/.claude.json contributes no (unreachable) servers.
@@ -1845,7 +1850,7 @@ for line in sys.stdin:
                     name: "fakedb".into(),
                     command: "python3".into(),
                     args: vec![script.to_string_lossy().into_owned()],
-                    env: std::collections::HashMap::new(),
+                    env: HashMap::new(),
                     enabled: true,
                 },
             )
@@ -1889,7 +1894,9 @@ for line in sys.stdin:
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn all_tools_filtered_federates_and_passes_names_through() {
-        let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let script = write_fake_server();
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
@@ -1903,7 +1910,7 @@ for line in sys.stdin:
                     name: "fedsrv".into(),
                     command: "python3".into(),
                     args: vec![script.to_string_lossy().into_owned()],
-                    env: std::collections::HashMap::new(),
+                    env: HashMap::new(),
                     enabled: true,
                 },
             )
@@ -1976,7 +1983,9 @@ for line in sys.stdin:
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn all_tools_filtered_applies_plugin_command_map_and_prefix_strip() {
-        let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let script = write_prefixed_tools_server();
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
@@ -1992,7 +2001,7 @@ for line in sys.stdin:
                     name: "fedp".into(),
                     command: "python3".into(),
                     args: vec![script.to_string_lossy().into_owned()],
-                    env: std::collections::HashMap::new(),
+                    env: HashMap::new(),
                     enabled: true,
                 },
             )
@@ -2009,8 +2018,7 @@ for line in sys.stdin:
                     tier: "official".into(),
                     context_injection: "never".into(),
                     enabled: true,
-                    command_map: [("aliased_echo".to_string(), "echo".to_string())]
-                        .into_iter()
+                    command_map: std::iter::once(("aliased_echo".to_owned(), "echo".to_owned()))
                         .collect(),
                     nav_links: vec![],
                     search_tools: vec![],
@@ -2059,7 +2067,9 @@ for line in sys.stdin:
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn all_tools_filtered_honors_skip_list() {
-        let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = HOME_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let script = write_fake_server();
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
@@ -2073,7 +2083,7 @@ for line in sys.stdin:
                     name: "skipme".into(),
                     command: "python3".into(),
                     args: vec![script.to_string_lossy().into_owned()],
-                    env: std::collections::HashMap::new(),
+                    env: HashMap::new(),
                     enabled: true,
                 },
             )
@@ -2124,9 +2134,8 @@ for line in sys.stdin:
             token: None,
             open_timeout: std::time::Duration::from_millis(200),
         };
-        let err = match http.open_sse(&format!("http://{addr}")).await {
-            Ok(_) => panic!("open_sse should time out"),
-            Err(e) => e,
+        let Err(err) = http.open_sse(&format!("http://{addr}")).await else {
+            panic!("open_sse should time out")
         };
         assert!(err.to_string().contains("timed out"), "{err}");
         held.abort();
@@ -2150,12 +2159,11 @@ for line in sys.stdin:
 
         let handle = tokio::spawn(async move {
             loop {
-                let (sock, _) = match listener.accept().await {
-                    Ok(s) => s,
-                    Err(_) => break,
+                let Ok((sock, _)) = listener.accept().await else {
+                    break;
                 };
-                let sessions = sessions.clone();
-                let seq = seq.clone();
+                let sessions = Arc::clone(&sessions);
+                let seq = Arc::clone(&seq);
                 tokio::spawn(async move {
                     let (rd, mut wr) = sock.into_split();
                     let mut reader = BufReader::new(rd);
@@ -2167,7 +2175,7 @@ for line in sys.stdin:
                     }
                     let mut it = req_line.split_whitespace();
                     let _method = it.next().unwrap_or("");
-                    let path = it.next().unwrap_or("").to_string();
+                    let path = it.next().unwrap_or("").to_owned();
 
                     // Headers (case-insensitive Content-Length).
                     let mut content_length = 0usize;
@@ -2233,7 +2241,7 @@ for line in sys.stdin:
                         }
                         let sid = path
                             .split_once("sessionId=")
-                            .map(|(_, s)| s.to_string())
+                            .map(|(_, s)| s.to_owned())
                             .unwrap_or_default();
                         if let Ok(msg) = serde_json::from_slice::<Value>(&body)
                             && let Some(id) = msg.get("id").cloned()
@@ -2294,8 +2302,8 @@ for line in sys.stdin:
         let cfg = McpServerConfig {
             command: base.clone(),
             args: vec![],
-            env: std::collections::HashMap::new(),
-            token: Some("tok-123".to_string()),
+            env: HashMap::new(),
+            token: Some("tok-123".to_owned()),
             fallback_urls: vec![],
         };
 
@@ -2341,13 +2349,12 @@ for line in sys.stdin:
         let cfg = McpServerConfig {
             command: base,
             args: vec![],
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             token: None,
             fallback_urls: vec![],
         };
-        let err = match McpClient::connect(&cfg).await {
-            Ok(_) => panic!("unhealthy server must fail connect"),
-            Err(e) => e,
+        let Err(err) = McpClient::connect(&cfg).await else {
+            panic!("unhealthy server must fail connect")
         };
         assert!(
             err.to_string().contains("health check failed"),
@@ -2366,9 +2373,9 @@ for line in sys.stdin:
         let (good, handle) = spawn_sse_server(true).await;
         // A port we never bind — connection refused, so the primary candidate errors.
         let cfg = McpServerConfig {
-            command: "http://127.0.0.1:1".to_string(),
+            command: "http://127.0.0.1:1".to_owned(),
             args: vec![],
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             token: None,
             fallback_urls: vec![good.clone()],
         };
@@ -2387,15 +2394,14 @@ for line in sys.stdin:
     async fn connect_returns_last_error_when_all_urls_fail() {
         ensure_crypto_provider();
         let cfg = McpServerConfig {
-            command: "http://127.0.0.1:1".to_string(),
+            command: "http://127.0.0.1:1".to_owned(),
             args: vec![],
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             token: None,
-            fallback_urls: vec!["http://127.0.0.1:2".to_string()],
+            fallback_urls: vec!["http://127.0.0.1:2".to_owned()],
         };
-        let err = match McpClient::connect(&cfg).await {
-            Ok(_) => panic!("all URLs unreachable must error"),
-            Err(e) => e,
+        let Err(err) = McpClient::connect(&cfg).await else {
+            panic!("all URLs unreachable must error")
         };
         // Both candidates refuse; connect surfaces the final connection error.
         assert!(!err.to_string().is_empty(), "error should be non-empty");

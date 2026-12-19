@@ -34,6 +34,7 @@
 #![allow(clippy::disallowed_types)]
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -119,14 +120,11 @@ pub fn generate(out_dir: &Path, queries_dir: &Path, plugin_name: &str) -> Result
             continue;
         }
         let mod_qualifier = format!("{qualifier}::{module}");
-        let var_fields = match variables_fields(items, &qualifier, &mod_qualifier) {
-            Some(f) => f,
-            None => {
-                println!(
-                    "cargo:warning=surface[{plugin_name}]: skipped `{module}` — unrenderable Variables shape"
-                );
-                continue;
-            }
+        let Some(var_fields) = variables_fields(items, &qualifier, &mod_qualifier) else {
+            println!(
+                "cargo:warning=surface[{plugin_name}]: skipped `{module}` — unrenderable Variables shape"
+            );
+            continue;
         };
         anchored += anchor_module(items);
         ops.push(Op {
@@ -217,7 +215,7 @@ fn document_operation_names(text: &str) -> Result<Vec<String>> {
             continue;
         };
         match op_name(o) {
-            Some(n) => names.push(n.to_string()),
+            Some(n) => names.push(n.to_owned()),
             None => bail!("anonymous operation"),
         }
     }
@@ -328,7 +326,7 @@ fn classify(doc: &str, name: &str) -> Result<bool> {
     }
 }
 
-fn op_name<'a>(o: &OperationDefinition<'a, &'a str>) -> Option<&'a str> {
+const fn op_name<'a>(o: &OperationDefinition<'a, &'a str>) -> Option<&'a str> {
     match o {
         OperationDefinition::SelectionSet(_) => None,
         OperationDefinition::Query(q) => q.name,
@@ -398,7 +396,7 @@ fn render_type(ty: &syn2::Type, version_qualifier: &str, mod_qualifier: &str) ->
         return Some(ident);
     }
     if let Some(prim) = scalar_primitive(&ident) {
-        return Some(prim.to_string());
+        return Some(prim.to_owned());
     }
     if VERSION_SCALARS.contains(&ident.as_str()) {
         return Some(format!("{version_qualifier}::{ident}"));
@@ -489,7 +487,7 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
          pub insecure: Option<bool>,\n"
     );
     for (name, ty) in var_fields {
-        fields.push_str(&format!("    pub {name}: {ty},\n"));
+        _ = writeln!(fields, "    pub {name}: {ty},");
     }
 
     let vars_expr = if var_fields.is_empty() {
@@ -822,7 +820,7 @@ mod tests {
             is_mutation,
             var_fields: vars
                 .into_iter()
-                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
                 .collect(),
         }
     }

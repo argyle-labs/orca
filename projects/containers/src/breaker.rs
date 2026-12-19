@@ -56,13 +56,13 @@ use crate::{Container, ContainerState, HostObservation, RuntimeKind};
 
 /// Sliding window the breaker uses for restart-count / transition / journal
 /// classification. 5 minutes.
-pub const OBSERVATION_WINDOW: Duration = Duration::from_secs(5 * 60);
+pub const OBSERVATION_WINDOW: Duration = Duration::from_mins(5);
 
 /// Restart-count threshold for docker `RestartStormIn5Min`.
 pub const DOCKER_RESTART_THRESHOLD: u64 = 3;
 
 /// Window for "fast re-exit after orca-issued start" classification.
-pub const FAST_REEXIT_WITHIN: Duration = Duration::from_secs(60);
+pub const FAST_REEXIT_WITHIN: Duration = Duration::from_mins(1);
 
 /// LXC transition threshold for `LxcFlappingIn5Min`.
 pub const LXC_TRANSITION_THRESHOLD: u32 = 3;
@@ -109,11 +109,12 @@ pub struct BreakerRecord {
 impl BreakerRecord {
     /// Fresh record for a never-seen container. Status = Watching, no
     /// hold history.
+    #[must_use]
     pub fn fresh(host: &str, runtime: RuntimeKind, container_id: &str) -> Self {
         Self {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime,
-            container_id: container_id.to_string(),
+            container_id: container_id.to_owned(),
             last_orca_start_at: None,
             restart_count_snapshot: None,
             recent_starts: Vec::new(),
@@ -301,6 +302,7 @@ struct FileLayout {
 impl FileStore {
     /// Construct a store rooted at `dir`. The directory is created on
     /// first save if it doesn't exist; load is lazy.
+    #[must_use]
     pub fn new(dir: PathBuf) -> Self {
         let path = dir.join("breaker_state.json");
         Self {
@@ -370,9 +372,9 @@ impl BreakerStore for FileStore {
         container_id: &str,
     ) -> Result<Option<BreakerRecord>, BreakerError> {
         let key = RecordKey {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime,
-            container_id: container_id.to_string(),
+            container_id: container_id.to_owned(),
         };
         let mut guard = self
             .inner
@@ -444,6 +446,7 @@ impl Default for MemoryStore {
 }
 
 impl MemoryStore {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
@@ -459,9 +462,9 @@ impl BreakerStore for MemoryStore {
         container_id: &str,
     ) -> Result<Option<BreakerRecord>, BreakerError> {
         let key = RecordKey {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime,
-            container_id: container_id.to_string(),
+            container_id: container_id.to_owned(),
         };
         Ok(self
             .inner
@@ -551,13 +554,10 @@ pub struct ArmRequest<'a> {
 ///   keeping the refresh unconditional keeps the bookkeeping uniform.
 pub fn arm(req: ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
     let container = req.container;
-    let mut record = match req
+    let mut record = req
         .store
         .load(&container.host, container.runtime, &container.id)?
-    {
-        Some(r) => r,
-        None => BreakerRecord::fresh(&container.host, container.runtime, &container.id),
-    };
+        .unwrap_or_else(|| BreakerRecord::fresh(&container.host, container.runtime, &container.id));
 
     // If we already tripped on a previous tick, short-circuit: the
     // reconciler's job is to no-op until unhold clears us. The hold is
@@ -602,46 +602,23 @@ pub fn arm(req: ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
     fold_observation(&mut record, container, observation, req.now);
 
     // Classify against the updated record.
-    let decision = match classify(&record, container, observation, req.now) {
-        Some(reason) => {
-            record.status = BreakerStatus::Held;
-            record.held_reason = Some(reason.clone());
-            record.held_since = Some(req.now);
-            // notified_at left None; the caller stamps it after the
-            // first successful notification dispatch.
-            // Fresh trip — caller stamps `notified_at` via `mark_notified`
-            // after the first successful dispatch, so it's `None` here.
-            BreakerDecision::Hold {
-                reason,
-                notified_at: None,
-            }
+    let decision = if let Some(reason) = classify(&record, container, observation, req.now) {
+        record.status = BreakerStatus::Held;
+        record.held_reason = Some(reason.clone());
+        record.held_since = Some(req.now);
+        BreakerDecision::Hold {
+            reason,
+            notified_at: None,
         }
-        None => {
-            // No trip. Three things may need to happen, on different
-            // conditions:
-            //
-            // 1. `recent_starts.push` — captures "we minted a start." Only
-            //    on `initiating_start`, and only for runtimes whose fold
-            //    *doesn't* already derive starts from observed state. LXC
-            //    is excluded because `fold_lxc` will detect the next-tick
-            //    `Exited → Running` transition and push then; pushing here
-            //    would double-count. Docker keeps the push: `fold_docker`
-            //    relies on `restart_count` delta which lags an orca-issued
-            //    start by a tick.
-            // 2. `last_orca_start_at` — only on `initiating_start`. This
-            //    timestamp is the anchor for the fast-reexit classifier;
-            //    observe-only ticks must not move it.
-            // 3. `restart_count_snapshot` — refreshed every tick so docker
-            //    deltas are computed against the freshest baseline.
-            if req.initiating_start && !fold_owns_start_count(container.runtime) {
-                record.recent_starts.push(req.now);
-            }
-            if req.initiating_start {
-                record.last_orca_start_at = Some(req.now);
-            }
-            record.restart_count_snapshot = Some(u64::from(container.restart_count));
-            BreakerDecision::Proceed
+    } else {
+        if req.initiating_start && !fold_owns_start_count(container.runtime) {
+            record.recent_starts.push(req.now);
         }
+        if req.initiating_start {
+            record.last_orca_start_at = Some(req.now);
+        }
+        record.restart_count_snapshot = Some(u64::from(container.restart_count));
+        BreakerDecision::Proceed
     };
 
     // Stamp the current state for the next tick's prev-state lookup.
@@ -665,9 +642,9 @@ pub fn mark_notified(
 ) -> Result<(), BreakerError> {
     let Some(mut record) = store.load(host, runtime, container_id)? else {
         return Err(BreakerError::NotFound {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime,
-            container_id: container_id.to_string(),
+            container_id: container_id.to_owned(),
         });
     };
     record.notified_at = Some(when);
@@ -684,9 +661,9 @@ pub fn unhold(
 ) -> Result<BreakerRecord, BreakerError> {
     let Some(mut record) = store.load(host, runtime, container_id)? else {
         return Err(BreakerError::NotFound {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime,
-            container_id: container_id.to_string(),
+            container_id: container_id.to_owned(),
         });
     };
     if record.status != BreakerStatus::Held {
@@ -735,14 +712,15 @@ pub fn unhold(
 /// Whether `arm()` should fire on every tick this runtime presents
 /// for arming, not just on the docker-style tentative gate. See module
 /// comment above this function.
-pub fn arm_on_every_start(runtime: RuntimeKind) -> bool {
+#[must_use]
+pub const fn arm_on_every_start(runtime: RuntimeKind) -> bool {
     matches!(runtime, RuntimeKind::Lxc)
 }
 
 /// Whether the runtime's fold derives `recent_starts` from observed
 /// state. If true, `arm()` must not push on `initiating_start` (the
 /// next tick's fold will catch the transition). See module comment.
-fn fold_owns_start_count(runtime: RuntimeKind) -> bool {
+const fn fold_owns_start_count(runtime: RuntimeKind) -> bool {
     matches!(runtime, RuntimeKind::Lxc)
 }
 
@@ -832,6 +810,7 @@ fn fold_lxc(
 ///   five-minute tail of `journalctl -u
 ///   pve-container@<vmid>.service --since "5 min ago" --no-pager -o
 ///   cat`.
+#[must_use]
 pub fn classify(
     record: &BreakerRecord,
     container: &Container,
@@ -857,7 +836,7 @@ fn classify_docker(
             .iter()
             .min()
             .copied()
-            .unwrap_or(now.minus(OBSERVATION_WINDOW));
+            .unwrap_or_else(|| now.minus(OBSERVATION_WINDOW));
         return Some(HoldReason::RestartStormIn5Min {
             count: record.recent_starts.len() as u32,
             window_start,
@@ -895,7 +874,7 @@ fn classify_lxc(
             .iter()
             .min()
             .copied()
-            .unwrap_or(now.minus(OBSERVATION_WINDOW));
+            .unwrap_or_else(|| now.minus(OBSERVATION_WINDOW));
         return Some(HoldReason::LxcFlappingIn5Min {
             transitions: record.recent_starts.len() as u32,
             window_start,
@@ -1045,10 +1024,10 @@ mod tests {
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
         // Simulate 4 starts inside the window (threshold = 3, so 4 trips).
         record.recent_starts = vec![
-            now.minus(std::time::Duration::from_secs(120)),
-            now.minus(std::time::Duration::from_secs(90)),
-            now.minus(std::time::Duration::from_secs(60)),
-            now.minus(std::time::Duration::from_secs(30)),
+            now.minus(Duration::from_mins(2)),
+            now.minus(Duration::from_secs(90)),
+            now.minus(Duration::from_mins(1)),
+            now.minus(Duration::from_secs(30)),
         ];
         let container = mk_docker(ContainerState::Exited, Some(0), 4);
         let obs = HostObservation::default();
@@ -1065,9 +1044,9 @@ mod tests {
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
         // 3 starts == threshold; > is the trip condition, so 3 must not.
         record.recent_starts = vec![
-            now.minus(std::time::Duration::from_secs(120)),
-            now.minus(std::time::Duration::from_secs(60)),
-            now.minus(std::time::Duration::from_secs(10)),
+            now.minus(Duration::from_mins(2)),
+            now.minus(Duration::from_mins(1)),
+            now.minus(Duration::from_secs(10)),
         ];
         let container = mk_docker(ContainerState::Running, None, 3);
         let obs = HostObservation::default();
@@ -1080,7 +1059,7 @@ mod tests {
     fn classify_docker_fast_reexit_trips() {
         let now = now();
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
-        record.last_orca_start_at = Some(now.minus(std::time::Duration::from_secs(15)));
+        record.last_orca_start_at = Some(now.minus(Duration::from_secs(15)));
         let container = mk_docker(ContainerState::Exited, Some(137), 1);
         let obs = HostObservation::default();
         let reason = classify(&record, &container, &obs, now).expect("should trip");
@@ -1101,7 +1080,7 @@ mod tests {
         let now = now();
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
         // 90s ago — well outside the 60s fast-reexit window.
-        record.last_orca_start_at = Some(now.minus(std::time::Duration::from_secs(90)));
+        record.last_orca_start_at = Some(now.minus(Duration::from_secs(90)));
         let container = mk_docker(ContainerState::Exited, Some(137), 1);
         let obs = HostObservation::default();
         assert!(classify(&record, &container, &obs, now).is_none());
@@ -1111,7 +1090,7 @@ mod tests {
     fn classify_docker_clean_exit_after_start_no_trip() {
         let now = now();
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
-        record.last_orca_start_at = Some(now.minus(std::time::Duration::from_secs(10)));
+        record.last_orca_start_at = Some(now.minus(Duration::from_secs(10)));
         let container = mk_docker(ContainerState::Exited, Some(0), 1);
         let obs = HostObservation::default();
         assert!(classify(&record, &container, &obs, now).is_none());
@@ -1124,10 +1103,10 @@ mod tests {
         let now = now();
         let mut record = BreakerRecord::fresh("media-a", RuntimeKind::Lxc, "200");
         record.recent_starts = vec![
-            now.minus(std::time::Duration::from_secs(240)),
-            now.minus(std::time::Duration::from_secs(180)),
-            now.minus(std::time::Duration::from_secs(120)),
-            now.minus(std::time::Duration::from_secs(60)),
+            now.minus(Duration::from_mins(4)),
+            now.minus(Duration::from_mins(3)),
+            now.minus(Duration::from_mins(2)),
+            now.minus(Duration::from_mins(1)),
         ];
         let container = mk_lxc(ContainerState::Running);
         let obs = HostObservation::default();
@@ -1152,7 +1131,7 @@ Jun 12 18:28 media-a systemd[1]: pve-container@200.service: Main process EXITED 
 unrelated line
 ";
         let obs = HostObservation {
-            lxc_journal_tail: Some(tail.to_string()),
+            lxc_journal_tail: Some(tail.to_owned()),
             lxc_previous_state: None,
         };
         let container = mk_lxc(ContainerState::Exited);
@@ -1174,7 +1153,7 @@ failed to start again
 unrelated chatter
 ";
         let obs = HostObservation {
-            lxc_journal_tail: Some(tail.to_string()),
+            lxc_journal_tail: Some(tail.to_owned()),
             lxc_previous_state: None,
         };
         let container = mk_lxc(ContainerState::Exited);
@@ -1198,10 +1177,10 @@ unrelated chatter
         let now = now();
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
         record.recent_starts = vec![
-            now.minus(std::time::Duration::from_secs(600)), // out
-            now.minus(std::time::Duration::from_secs(400)), // out
-            now.minus(std::time::Duration::from_secs(200)), // in
-            now.minus(std::time::Duration::from_secs(10)),  // in
+            now.minus(Duration::from_mins(10)),
+            now.minus(Duration::from_secs(400)),
+            now.minus(Duration::from_secs(200)),
+            now.minus(Duration::from_secs(10)),
         ];
         record.prune_window(now);
         assert_eq!(record.recent_starts.len(), 2);
@@ -1252,7 +1231,7 @@ unrelated chatter
         // (delta 4 trips because the seed start also lives in
         // recent_starts).
         for delta in 1..=4u32 {
-            t = t.plus(std::time::Duration::from_secs(30));
+            t = t.plus(Duration::from_secs(30));
             let _ = arm(ArmRequest {
                 container: &mk_docker(ContainerState::Running, None, delta),
                 observation: &obs,
@@ -1292,7 +1271,7 @@ unrelated chatter
         let decision = arm(ArmRequest {
             container: &container,
             observation: &obs,
-            now: now().plus(std::time::Duration::from_secs(30)),
+            now: now().plus(Duration::from_secs(30)),
             store: &store,
             initiating_start: true,
         })
@@ -1351,7 +1330,7 @@ unrelated chatter
             "charlie",
             RuntimeKind::Docker,
             "id-docker-1",
-            now().plus(std::time::Duration::from_secs(1)),
+            now().plus(Duration::from_secs(1)),
         )
         .expect("mark again");
         let r = store
@@ -1394,7 +1373,7 @@ unrelated chatter
         let decision = arm(ArmRequest {
             container: &container,
             observation: &obs,
-            now: now().plus(std::time::Duration::from_secs(120)),
+            now: now().plus(Duration::from_mins(2)),
             store: &b,
             initiating_start: true,
         })

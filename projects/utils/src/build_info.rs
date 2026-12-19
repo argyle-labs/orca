@@ -10,6 +10,7 @@ pub fn version() -> &'static str {
     VERSION.get().copied().unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+#[must_use]
 pub fn base_version() -> &'static str {
     strip_build_metadata(version())
 }

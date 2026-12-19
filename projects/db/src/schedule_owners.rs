@@ -17,6 +17,7 @@ pub struct ScheduleOwner {
     pub custody_cleared: bool,
 }
 
+#[must_use]
 pub fn digest(host_owner: &str, name: &str, json: &str) -> String {
     utils::hash::sha256_hex(format!("{host_owner}\0schedule\0{name}\0{json}").as_bytes())
 }

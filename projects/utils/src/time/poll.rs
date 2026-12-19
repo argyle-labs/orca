@@ -5,18 +5,21 @@ use std::time::{Duration, Instant};
 pub struct Deadline(Instant);
 
 impl Deadline {
+    #[must_use]
     pub fn after(dur: Duration) -> Self {
         let now = now_instant();
         Self(
             now.checked_add(dur)
-                .unwrap_or_else(|| now + Duration::from_secs(100 * 365 * 24 * 60 * 60)),
+                .unwrap_or_else(|| now + Duration::from_hours(876_000)),
         )
     }
 
+    #[must_use]
     pub fn reached(&self) -> bool {
         now_instant() >= self.0
     }
 
+    #[must_use]
     pub fn remaining(&self) -> Duration {
         self.0.saturating_duration_since(now_instant())
     }
@@ -84,7 +87,7 @@ mod tests {
 
     #[test]
     fn deadline_works_outside_a_runtime() {
-        let d = Deadline::after(Duration::from_secs(3600));
+        let d = Deadline::after(Duration::from_hours(1));
         assert!(!d.reached());
         assert!(d.remaining() > Duration::ZERO);
         assert!(Deadline::after(Duration::ZERO).reached());
@@ -94,7 +97,7 @@ mod tests {
     fn deadline_after_an_unrepresentable_duration_saturates() {
         let d = Deadline::after(Duration::MAX);
         assert!(!d.reached());
-        assert!(d.remaining() > Duration::from_secs(3600));
+        assert!(d.remaining() > Duration::from_hours(1));
     }
 
     #[test]
@@ -107,7 +110,7 @@ mod tests {
     }
 
     fn never() -> Deadline {
-        Deadline::after(Duration::from_secs(3600))
+        Deadline::after(Duration::from_hours(1))
     }
 
     #[tokio::test(start_paused = true)]

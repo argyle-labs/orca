@@ -34,7 +34,7 @@ mod daemon_signal_tests {
     // sub-second; the only failure mode this large window allows through is a genuine
     // hang (handler never fires), not load jitter. 15s was too tight and flaked at
     // exactly the deadline under a saturated box.
-    const TIMEOUT: Duration = Duration::from_secs(60);
+    const TIMEOUT: Duration = Duration::from_mins(1);
     // Tight poll: the daemon reacts to a signal in well under a millisecond, so
     // a coarse interval only adds detection latency. With four waits, 150ms put a
     // needless ~0.6s floor under this test. The loops below check before
@@ -86,9 +86,10 @@ mod daemon_signal_tests {
             if let Ok(Some(status)) = child.try_wait() {
                 panic!("daemon exited ({status}) before reaching mode={target:?}");
             }
-            if Instant::now() > deadline {
-                panic!("timed out waiting for mode={target:?}");
-            }
+            assert!(
+                Instant::now() <= deadline,
+                "timed out waiting for mode={target:?}"
+            );
             std::thread::sleep(POLL);
         }
     }

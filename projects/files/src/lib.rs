@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 const EMBEDDED_ROOT: &str = "docs";
 
-fn to_kind(t: &NodeType) -> FsNodeKind {
+const fn to_kind(t: &NodeType) -> FsNodeKind {
     match t {
         NodeType::File => FsNodeKind::File,
         NodeType::Dir => FsNodeKind::Dir,
@@ -72,20 +72,17 @@ struct Confined {
 /// outside every root or into key material.
 fn open_confined(config: &Config, root: Option<&str>, path: &str) -> Result<Confined> {
     let rs = roots::file_roots(config);
-    let (r, rel) = match root {
-        Some(name) => {
-            let r = rs
-                .into_iter()
-                .find(|r| r.name == name)
-                .ok_or_else(|| anyhow!("unknown root: {name}"))?;
-            (r, PathBuf::from(path))
-        }
-        None => {
-            let abs = resolve_absolute(path)?;
-            rs.into_iter()
-                .find_map(|r| confine::relative_to_root(&r.path, &abs).map(|rel| (r, rel)))
-                .ok_or_else(|| confine::outside_roots(&abs))?
-        }
+    let (r, rel) = if let Some(name) = root {
+        let r = rs
+            .into_iter()
+            .find(|r| r.name == name)
+            .ok_or_else(|| anyhow!("unknown root: {name}"))?;
+        (r, PathBuf::from(path))
+    } else {
+        let abs = resolve_absolute(path)?;
+        rs.into_iter()
+            .find_map(|r| confine::relative_to_root(&r.path, &abs).map(|rel| (r, rel)))
+            .ok_or_else(|| confine::outside_roots(&abs))?
     };
     let full = r.path.join(&rel);
     // A root may contain a key dir (e.g. a root at `~`).
@@ -132,9 +129,9 @@ pub async fn roots_list(config: &Config) -> Result<Vec<FsRootEntry>> {
         })
         .collect();
     out.push(FsRootEntry {
-        name: EMBEDDED_ROOT.to_string(),
-        path: "(embedded in binary)".to_string(),
-        description: Some("embedded in binary".to_string()),
+        name: EMBEDDED_ROOT.to_owned(),
+        path: "(embedded in binary)".to_owned(),
+        description: Some("embedded in binary".to_owned()),
         enabled: true,
         exists: true,
         file_count: embedded_file_count() as u32,
@@ -266,7 +263,7 @@ pub async fn search(config: &Config, query: &str, filter: &str) -> Result<Vec<Fs
                 .take(5)
                 .map(|(i, l)| FsSearchMatch {
                     line: (i + 1) as u32,
-                    text: l.trim().to_string(),
+                    text: l.trim().to_owned(),
                 })
                 .collect();
             if !matches.is_empty() {
@@ -290,7 +287,7 @@ pub async fn search(config: &Config, query: &str, filter: &str) -> Result<Vec<Fs
                 })
                 .collect();
             hits.push(FsSearchHit {
-                root: EMBEDDED_ROOT.to_string(),
+                root: EMBEDDED_ROOT.to_owned(),
                 path,
                 matches,
             });
@@ -308,7 +305,7 @@ pub async fn stat(config: &Config, root: Option<&str>, path: &str) -> Result<FsS
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            path: path.to_string(),
+            path: path.to_owned(),
             kind: FsNodeKind::File,
             size: 0,
             exists,
@@ -343,20 +340,23 @@ pub async fn stat(config: &Config, root: Option<&str>, path: &str) -> Result<FsS
 /// Display path for a not-found `stat`; containment was already checked by
 /// the `open_confined` that reported not-found.
 fn resolve_unguarded_path(config: &Config, root: Option<&str>, path: &str) -> Result<PathBuf> {
-    match root {
-        Some(name) => roots::file_roots(config)
-            .into_iter()
-            .find(|r| r.name == name)
-            .map(|r| r.path.join(path))
-            .ok_or_else(|| anyhow!("unknown root: {name}")),
-        None => resolve_absolute(path),
-    }
+    root.map_or_else(
+        || resolve_absolute(path),
+        |name| {
+            roots::file_roots(config)
+                .into_iter()
+                .find(|r| r.name == name)
+                .map(|r| r.path.join(path))
+                .ok_or_else(|| anyhow!("unknown root: {name}"))
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tree::{NodeType, TreeNode};
+    use contract::config::Ports;
     use contract::config::{Config, Model};
     use std::fs;
     use std::path::PathBuf;
@@ -375,7 +375,7 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-files-test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         }
     }
 
@@ -398,9 +398,9 @@ mod tests {
     fn register_root(dir: &Path) {
         db::set_thread_db_path(Some(&format!("{}.db", dir.display())));
         let conn = db::open_default().unwrap();
-        crate::docs::upsert_root(
+        docs::upsert_root(
             &conn,
-            &crate::docs::RootRow {
+            &docs::RootRow {
                 name: dir.file_name().unwrap().to_string_lossy().into_owned(),
                 path: dir.to_string_lossy().into_owned(),
                 description: None,

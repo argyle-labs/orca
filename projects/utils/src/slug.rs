@@ -1,3 +1,4 @@
+#[must_use]
 pub fn slug(s: &str) -> String {
     let s: String = s
         .chars()
@@ -14,9 +15,10 @@ pub fn slug(s: &str) -> String {
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("_");
-    if s.is_empty() { "root".to_string() } else { s }
+    if s.is_empty() { "root".to_owned() } else { s }
 }
 
+#[must_use]
 pub fn slug_hex(s: &str) -> String {
     s.trim_start_matches('/')
         .bytes()

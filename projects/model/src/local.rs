@@ -18,7 +18,7 @@ pub struct LocalLlm {
     pub kind: LocalLlmKind,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalLlmKind {
     LmStudio,
     Ollama,
@@ -90,9 +90,9 @@ pub async fn discover_local_llm() -> Option<LocalLlm> {
 
     // 2. Env-var defaults
     let lms_url =
-        std::env::var("LMSTUDIO_URL").unwrap_or_else(|_| "http://localhost:1234".to_string());
+        std::env::var("LMSTUDIO_URL").unwrap_or_else(|_| "http://localhost:1234".to_owned());
     let ollama_url =
-        std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://localhost:11434".to_string());
+        std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://localhost:11434".to_owned());
 
     let (lms, ollama) = tokio::join!(probe_lmstudio(&lms_url), probe_ollama(&ollama_url),);
 
@@ -132,13 +132,10 @@ async fn probe_lmstudio(base_url: &str) -> bool {
     let Ok(val) = resp.json::<Value>() else {
         return false;
     };
-    val["data"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .any(|m| !m["id"].as_str().unwrap_or("").contains("embed"))
-        })
-        .unwrap_or(false)
+    val["data"].as_array().is_some_and(|arr| {
+        arr.iter()
+            .any(|m| !m["id"].as_str().unwrap_or("").contains("embed"))
+    })
 }
 
 async fn probe_ollama(base_url: &str) -> bool {
@@ -249,8 +246,7 @@ fn extract_json_array(text: &str) -> Option<Vec<Value>> {
     let inner = text
         .strip_prefix("```json")
         .or_else(|| text.strip_prefix("```"))
-        .map(|s| s.trim_start_matches('\n'))
-        .unwrap_or(text)
+        .map_or(text, |s| s.trim_start_matches('\n'))
         .trim_end_matches("```")
         .trim();
 

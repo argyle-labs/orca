@@ -267,9 +267,8 @@ pub fn list_provider_instances(
     let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for row in rows {
         let (name, backend) = row?;
-        let rest = match name.strip_prefix(&prefix) {
-            Some(r) => r,
-            None => continue,
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            continue;
         };
         let (instance, field) = match rest.split_once('.') {
             Some((i, f)) if !i.is_empty() && !f.is_empty() => (i, f),
@@ -285,9 +284,9 @@ pub fn list_provider_instances(
         let Some(value) = settings::secret_get(conn, &name)? else {
             continue;
         };
-        out.entry(instance.to_string())
+        out.entry(instance.to_owned())
             .or_default()
-            .insert(field.to_string(), value);
+            .insert(field.to_owned(), value);
     }
     Ok(out.into_iter().collect())
 }
@@ -372,7 +371,7 @@ fn authorize(conn: &Connection, principal: &Principal, op: &plugin_abi::SecretOp
         tracing::warn!(plugin = %plugin, secret = %name, op = op.kind(), "secret access denied: invalid principal");
         return Err(SecretAccessDenied {
             plugin: plugin.clone(),
-            name: name.to_string(),
+            name: name.to_owned(),
             op: op.kind(),
         }
         .into());
@@ -387,7 +386,7 @@ fn authorize(conn: &Connection, principal: &Principal, op: &plugin_abi::SecretOp
     tracing::warn!(plugin = %plugin, secret = %name, op = op.kind(), "secret access denied");
     Err(SecretAccessDenied {
         plugin: plugin.clone(),
-        name: name.to_string(),
+        name: name.to_owned(),
         op: op.kind(),
     }
     .into())
@@ -548,13 +547,13 @@ pub fn ensure_backend_registered(backend: &str) -> Result<()> {
     }
     let mut registered: Vec<String> = contract::secrets_backend::providers()
         .iter()
-        .map(|p| p.name().to_string())
+        .map(|p| p.name().to_owned())
         .collect();
     if registered.iter().any(|n| n == backend) {
         return Ok(());
     }
     registered.sort();
-    registered.insert(0, BACKEND_INLINE.to_string());
+    registered.insert(0, BACKEND_INLINE.to_owned());
     Err(anyhow::anyhow!(
         "secrets backend '{backend}' is not registered on this host; registered: {}",
         registered.join(", ")
@@ -576,7 +575,7 @@ mod tests {
     fn join_with_tier(conn: &Connection, secure: bool) {
         conn.execute(
             "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, ?1, 0)",
-            rusqlite::params![secure as i64],
+            rusqlite::params![i64::from(secure)],
         )
         .unwrap();
     }
@@ -806,7 +805,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl contract::secrets_backend::SecretsBackend for FakeBackend {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "fake-959"
         }
 
@@ -910,7 +909,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl contract::secrets_backend::SecretsBackend for CallsBackIntoDb {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "callback-db"
         }
 
@@ -1069,7 +1068,7 @@ mod tests {
     }
 
     fn plugin(name: &str) -> Principal {
-        Principal::Plugin(name.to_string())
+        Principal::Plugin(name.to_owned())
     }
 
     fn seed(conn: &Connection, name: &str, value: &str) {
@@ -1079,7 +1078,7 @@ mod tests {
 
     fn get_op(name: &str) -> plugin_abi::SecretOp {
         plugin_abi::SecretOp::Get {
-            name: name.to_string(),
+            name: name.to_owned(),
         }
     }
 
@@ -1105,7 +1104,7 @@ mod tests {
         let r = exec_secret_op(&conn, &plugin("zot"), &get_op("gitea.token")).unwrap();
         assert_eq!(r.value.as_deref(), Some("t"));
         let del = plugin_abi::SecretOp::Delete {
-            name: "gitea.token".to_string(),
+            name: "gitea.token".to_owned(),
         };
         assert!(denied(exec_secret_op(&conn, &plugin("zot"), &del)));
     }
@@ -1183,13 +1182,13 @@ mod tests {
         seed(&conn, "gitea.token", "t");
         grant(&conn, "zot", "gitea.token", "operator").unwrap();
         let set = plugin_abi::SecretOp::Set {
-            name: "gitea.token".to_string(),
-            value: "x".to_string(),
+            name: "gitea.token".to_owned(),
+            value: "x".to_owned(),
             description: None,
         };
         assert!(denied(exec_secret_op(&conn, &plugin("zot"), &set)));
         let exists = plugin_abi::SecretOp::Exists {
-            name: "gitea.other".to_string(),
+            name: "gitea.other".to_owned(),
         };
         assert!(denied(exec_secret_op(&conn, &plugin("zot"), &exists)));
         assert!(denied(exec_secret_op(

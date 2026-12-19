@@ -176,7 +176,7 @@ const RULES: &[Rule] = &[
 /// Characters that can legally sit inside a config path we would report. Used to
 /// bound path extraction — a log line is prose around a path, so the path ends
 /// at the first character prose would use.
-fn is_path_char(c: char) -> bool {
+const fn is_path_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~' | '+' | '@')
 }
 
@@ -187,6 +187,7 @@ fn is_path_char(c: char) -> bool {
 /// name, a URL path, a namespace). Returns `None` rather than guessing — a
 /// finding with no path but a real log line is still actionable; a finding
 /// pointing at the wrong file is worse than one pointing at none.
+#[must_use]
 pub fn extract_path(line: &str) -> Option<String> {
     let mut best: Option<String> = None;
     for (i, _) in line.char_indices() {
@@ -209,7 +210,7 @@ pub fn extract_path(line: &str) -> Option<String> {
             && !tok.starts_with('.')
             && best.is_none()
         {
-            best = Some(tok.to_string());
+            best = Some(tok.to_owned());
         }
     }
     best
@@ -221,6 +222,7 @@ pub fn extract_path(line: &str) -> Option<String> {
 /// carrying the parser message, not for each frame. Order follows the input so a
 /// caller can show the earliest occurrence — which is the one that says how long
 /// the service has been running on a config it could not read.
+#[must_use]
 pub fn scan(log: &str) -> Vec<ParseFailure> {
     let mut out = Vec::new();
     for raw in log.lines() {
@@ -237,7 +239,7 @@ pub fn scan(log: &str) -> Vec<ParseFailure> {
                 signature: rule.signature,
                 format: rule.format,
                 path: extract_path(line),
-                line: line.to_string(),
+                line: line.to_owned(),
             });
         }
     }
@@ -249,6 +251,7 @@ pub fn scan(log: &str) -> Vec<ParseFailure> {
 /// A service that cannot parse its config logs that on *every* restart and often
 /// every reload, so a raw scan of a long log reports the same defect hundreds of
 /// times. An operator needs the set of broken files, not the repetition count.
+#[must_use]
 pub fn distinct(failures: &[ParseFailure]) -> Vec<ParseFailure> {
     let mut seen: Vec<(&str, Option<&str>)> = Vec::new();
     let mut out = Vec::new();

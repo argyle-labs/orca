@@ -4,6 +4,7 @@
 /// Rank of a role in the tier order `read-only` < `user` < `admin` <
 /// `super-admin`. `read` is `read-only` and `member` is `user`; `any` and
 /// unknown roles rank lowest.
+#[must_use]
 pub fn role_rank(role: &str) -> u8 {
     match role {
         "super-admin" => 4,
@@ -18,6 +19,7 @@ pub fn role_rank(role: &str) -> u8 {
 /// ranked by [`role_rank`]. `"read"` exists so sensitive read-only surfaces
 /// (e.g. `fs.*`) can be gated above `"any"` without requiring admin. Unknown
 /// required values fail closed, so a typo in `role = "..."` never falls open.
+#[must_use]
 pub fn satisfies(caller_role: &str, required: &str) -> bool {
     let need = role_rank(required);
     (need > 0 || required == "any") && role_rank(caller_role) >= need
@@ -25,6 +27,7 @@ pub fn satisfies(caller_role: &str, required: &str) -> bool {
 
 /// The lower-ranked of a user's current role and the role of the token they
 /// presented, so a token never outranks its user.
+#[must_use]
 pub fn effective_role<'a>(user_role: &'a str, token_role: &'a str) -> &'a str {
     if role_rank(token_role) < role_rank(user_role) {
         token_role

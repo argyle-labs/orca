@@ -66,7 +66,8 @@ pub enum Auth<'a> {
 
 impl<'a> Auth<'a> {
     /// Convenience constructor for [`Auth::Header`].
-    pub fn header(name: &'a str, value_template: &'a str) -> Self {
+    #[must_use]
+    pub const fn header(name: &'a str, value_template: &'a str) -> Self {
         Auth::Header {
             name,
             value_template,
@@ -79,8 +80,8 @@ impl<'a> Auth<'a> {
     fn header_wiring(&self) -> Option<(String, String)> {
         match self {
             Auth::Bearer => Some((
-                "authorization".to_string(),
-                "format!(\"Bearer {}\", row.token)".to_string(),
+                "authorization".to_owned(),
+                "format!(\"Bearer {}\", row.token)".to_owned(),
             )),
             Auth::Header {
                 name,
@@ -155,7 +156,7 @@ fn emit_wiring(domain: &str, auth: &Auth<'_>) -> String {
         ),
         None => "    let http = plugin_toolkit::api_client::ApiClientBuilder::new().build()?;\n\
                  \x20   Ok(crate::generated::Client::new_with_client(&row.base_url, http))"
-            .to_string(),
+            .to_owned(),
     };
 
     format!(

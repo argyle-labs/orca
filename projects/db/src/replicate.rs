@@ -31,6 +31,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 /// Every registered entity, in stable name order.
+#[must_use]
 pub fn registrations() -> Vec<&'static ReplicatedRegistration> {
     let mut v: Vec<_> = inventory::iter::<ReplicatedRegistration>().collect();
     v.sort_by_key(|r| r.name);
@@ -41,6 +42,7 @@ pub fn registrations() -> Vec<&'static ReplicatedRegistration> {
 /// their entity name (empty namespace), so core's `exec_db_op` uses this to
 /// decide whether a `DbOp` delete/write against a table should record a
 /// command-log op ([`crate::replication_ops`]).
+#[must_use]
 pub fn is_registered(name: &str) -> bool {
     inventory::iter::<ReplicatedRegistration>().any(|r| r.name == name)
 }
@@ -49,6 +51,7 @@ pub fn is_registered(name: &str) -> bool {
 /// is registered. Lets the generic plugin/endpoint CRUD path — which only knows
 /// the table name as a runtime `String` — reuse [`notify_write`] (invalidate the
 /// content-root memo + wake push-on-write) with the correct static entity name.
+#[must_use]
 pub fn registered_entity(name: &str) -> Option<&'static str> {
     inventory::iter::<ReplicatedRegistration>()
         .find(|r| r.name == name)
@@ -59,7 +62,7 @@ pub fn registered_entity(name: &str) -> Option<&'static str> {
 pub fn export_all(conn: &Connection) -> Result<BTreeMap<String, Value>> {
     let mut out = BTreeMap::new();
     for reg in registrations() {
-        out.insert(reg.name.to_string(), (reg.export)(conn)?);
+        out.insert(reg.name.to_owned(), (reg.export)(conn)?);
     }
     Ok(out)
 }
@@ -183,6 +186,7 @@ pub fn notify_write(entity: &'static str) {
 /// Subscribe to origin write notifications. Returns a broadcast receiver
 /// that yields the entity name of each origin write. Used by mesh's
 /// push-on-write task.
+#[must_use]
 pub fn subscribe() -> broadcast::Receiver<&'static str> {
     write_notify_sender().subscribe()
 }
@@ -216,7 +220,7 @@ fn roots_cache() -> &'static Mutex<std::collections::HashMap<String, RootMap>> {
 /// A file-backed connection's cache key, or `None` for in-memory (bypass).
 fn cache_key(conn: &Connection) -> Option<String> {
     match conn.path() {
-        Some(p) if !p.is_empty() && p != ":memory:" => Some(p.to_string()),
+        Some(p) if !p.is_empty() && p != ":memory:" => Some(p.to_owned()),
         _ => None,
     }
 }
@@ -257,22 +261,21 @@ pub fn roots(conn: &Connection) -> Result<BTreeMap<String, String>> {
                 .get(k)
                 .and_then(|m| m.get(reg.name).cloned())
         });
-        let hex = match cached {
-            Some(h) => h,
-            None => {
-                let h = compute_root(conn, reg)?;
-                if let Some(k) = key.as_ref() {
-                    roots_cache()
-                        .lock()
-                        .unwrap()
-                        .entry(k.clone())
-                        .or_default()
-                        .insert(reg.name, h.clone());
-                }
-                h
+        let hex = if let Some(h) = cached {
+            h
+        } else {
+            let h = compute_root(conn, reg)?;
+            if let Some(k) = key.as_ref() {
+                roots_cache()
+                    .lock()
+                    .unwrap()
+                    .entry(k.clone())
+                    .or_default()
+                    .insert(reg.name, h.clone());
             }
+            h
         };
-        out.insert(reg.name.to_string(), hex);
+        out.insert(reg.name.to_owned(), hex);
     }
     Ok(out)
 }
@@ -314,8 +317,8 @@ mod tests {
         fx_insert(&a, "u1", "scott", "old-hash", "2026-01-01T00:00:00Z");
 
         // Peer sends scott under a DIFFERENT id "u2", NEWER, different payload.
-        let bundle: BTreeMap<String, Value> = [(
-            "replica_fixture".to_string(),
+        let bundle: BTreeMap<String, Value> = std::iter::once((
+            "replica_fixture".to_owned(),
             serde_json::json!([{
                 "id": "u2",
                 "name": "scott",
@@ -323,8 +326,7 @@ mod tests {
                 "payload": "new-hash",
                 "updated_at": "2026-02-01T00:00:00Z"
             }]),
-        )]
-        .into_iter()
+        ))
         .collect();
 
         // Must NOT error (no UNIQUE-constraint failure).
@@ -350,8 +352,8 @@ mod tests {
     fn merge_skips_older_peer_row_on_natural_key_collision() {
         let a = test_conn();
         fx_insert(&a, "u1", "scott", "keep-hash", "2026-03-01T00:00:00Z");
-        let bundle: BTreeMap<String, Value> = [(
-            "replica_fixture".to_string(),
+        let bundle: BTreeMap<String, Value> = std::iter::once((
+            "replica_fixture".to_owned(),
             serde_json::json!([{
                 "id": "u2",
                 "name": "scott",
@@ -359,8 +361,7 @@ mod tests {
                 "payload": "stale-hash",
                 "updated_at": "2026-01-01T00:00:00Z"
             }]),
-        )]
-        .into_iter()
+        ))
         .collect();
         let merged = merge_bundle(&a, bundle).unwrap();
         assert_eq!(merged, 0, "older peer row must be skipped");
@@ -493,7 +494,7 @@ mod tests {
             .map(|i| serde_json::json!({"id": i.to_string()}))
             .collect();
         let mut bundle = BTreeMap::new();
-        bundle.insert("replica_fixture".to_string(), Value::Array(rows));
+        bundle.insert("replica_fixture".to_owned(), Value::Array(rows));
         assert_eq!(merge_bundle(&a, bundle).unwrap(), 0);
     }
 }

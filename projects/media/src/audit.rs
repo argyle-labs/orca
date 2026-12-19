@@ -7,6 +7,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use thiserror::Error;
 
+#[must_use]
 pub fn decimal(s: &str) -> Option<f64> {
     let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
     let unsigned = s.strip_prefix(['-', '+']).unwrap_or(s);
@@ -17,16 +18,17 @@ pub fn decimal(s: &str) -> Option<f64> {
     ok.then(|| s.parse().ok()).flatten()
 }
 
+#[must_use]
 pub fn parse_number(s: &str) -> Option<SeqNumber> {
     let s = s.trim();
     if matches!(s, "½" | "1/2") {
         return Some(SeqNumber::Fraction(0.5));
     }
     if let Some(n) = decimal(s) {
-        return Some(match s.parse::<i64>() {
-            Ok(w) => SeqNumber::whole(w),
-            Err(_) => SeqNumber::Fraction(n),
-        });
+        return Some(
+            s.parse::<i64>()
+                .map_or(SeqNumber::Fraction(n), SeqNumber::whole),
+        );
     }
     let (a, b) = s.split_once(['-', '–'])?;
     let (from, to) = (a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?);
@@ -56,7 +58,7 @@ impl Bounds {
             v.map(|s| {
                 decimal(s.trim()).ok_or_else(|| BoundError::NotANumber {
                     what,
-                    value: s.to_string(),
+                    value: s.to_owned(),
                 })
             })
             .transpose()
@@ -67,11 +69,12 @@ impl Bounds {
         })
     }
 
-    pub fn ranged(&self) -> bool {
+    #[must_use]
+    pub const fn ranged(&self) -> bool {
         self.from.is_some() || self.to.is_some()
     }
 
-    fn span(n: SeqNumber) -> (f64, f64) {
+    const fn span(n: SeqNumber) -> (f64, f64) {
         match n {
             SeqNumber::Whole(r) => (r.from as f64, r.to as f64),
             SeqNumber::Fraction(f) => (f, f),
@@ -95,19 +98,26 @@ pub struct Include {
     pub skipped: bool,
 }
 
-fn in_flight(state: RequestState) -> bool {
+const fn in_flight(state: RequestState) -> bool {
     matches!(
         state,
         RequestState::Searching | RequestState::Snatched | RequestState::Downloading
     )
 }
 
-pub fn wantable(state: RequestState, include: Include) -> bool {
+#[must_use]
+pub const fn wantable(state: RequestState, include: Include) -> bool {
     match state {
         RequestState::Imported => false,
         RequestState::Skipped => include.skipped,
         s if in_flight(s) => include.in_flight,
-        _ => true,
+        _s @ (RequestState::Wanted
+        | RequestState::Searching
+        | RequestState::Snatched
+        | RequestState::Downloading
+        | RequestState::Failed
+        | RequestState::Unmonitored
+        | RequestState::Unknown) => true,
     }
 }
 
@@ -125,12 +135,12 @@ pub struct Selection<'a, S> {
     pub unranged: Vec<&'a SeriesEntry<S>>,
 }
 
-pub fn select<'a, S>(
-    entries: &'a [SeriesEntry<S>],
+pub fn select<S>(
+    entries: &[SeriesEntry<S>],
     bounds: Bounds,
     include: Include,
     state: impl Fn(&S) -> RequestState,
-) -> Selection<'a, S> {
+) -> Selection<'_, S> {
     let mut out = Selection {
         picked: Vec::new(),
         unranged: Vec::new(),
@@ -596,7 +606,7 @@ mod tests {
             start: GapStart::FromOneWithin(5),
             ..GapPolicy::default()
         };
-        let present = |_: &()| RequestState::Imported;
+        let present = |(): &()| RequestState::Imported;
         let a = SeriesAudit::build(
             "s1",
             None,

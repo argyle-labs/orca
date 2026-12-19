@@ -25,7 +25,10 @@ pub fn touch_nofollow(root: &Path, rel: &Path) -> io::Result<Touched> {
         .components()
         .map(|c| match c {
             Component::Normal(n) => Ok(n),
-            _ => Err(invalid(format!(
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::CurDir
+            | Component::ParentDir => Err(invalid(format!(
                 "{} has a non-plain component",
                 rel.display()
             ))),
@@ -60,7 +63,7 @@ pub fn touch_nofollow(root: &Path, rel: &Path) -> io::Result<Touched> {
 
 fn refresh(dirfd: libc::c_int, name: &CStr) -> io::Result<()> {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatat(dirfd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+    if unsafe { libc::fstatat(dirfd, name.as_ptr(), &raw mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
         return Err(io::Error::last_os_error());
     }
     if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
@@ -119,7 +122,7 @@ mod tests {
     }
 
     fn age(p: &Path) -> SystemTime {
-        let old = SystemTime::now() - Duration::from_secs(3600);
+        let old = SystemTime::now() - Duration::from_hours(1);
         std::fs::File::open(p).unwrap().set_modified(old).unwrap();
         old
     }
@@ -137,7 +140,7 @@ mod tests {
         );
         let old = age(&p);
         assert_eq!(touch_nofollow(d.path(), rel).unwrap(), Touched::Refreshed);
-        assert!(stamp(&p) > old + Duration::from_secs(3000));
+        assert!(stamp(&p) > old + Duration::from_mins(50));
     }
 
     fn errno(r: io::Result<Touched>) -> i32 {
@@ -168,7 +171,7 @@ mod tests {
         assert_eq!(m.ino(), ino);
         assert_eq!(m.permissions().mode() & 0o777, 0o444);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "keep");
-        assert!(stamp(&p) > old + Duration::from_secs(3000));
+        assert!(stamp(&p) > old + Duration::from_mins(50));
     }
 
     #[test]

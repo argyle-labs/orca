@@ -435,9 +435,10 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
 
     let description = &attr.description;
 
-    let title_tokens = match attr.title.as_ref() {
-        Some(s) => quote! { ::core::option::Option::Some(#s) },
-        None => quote! { ::core::option::Option::None },
+    let title_tokens = if let Some(s) = attr.title.as_ref() {
+        quote! { ::core::option::Option::Some(#s) }
+    } else {
+        quote! { ::core::option::Option::None }
     };
 
     let domain = attr.domain;
@@ -453,21 +454,21 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
     let tool_callable_lit = attr.tool_callable;
     let remote_admin_lit = attr.remote_admin;
     let second_factor_lit = attr.second_factor;
-    let id_tokens = match &attr.id {
-        Some(id) => quote! { ::core::option::Option::Some(#id) },
-        None => quote! { ::core::option::Option::None },
+    let id_tokens = if let Some(id) = &attr.id {
+        quote! { ::core::option::Option::Some(#id) }
+    } else {
+        quote! { ::core::option::Option::None }
     };
     let risk_variant = Ident::new(
         attr.risk
             .unwrap_or(if read_shaped { "Low" } else { "Medium" }),
         Span::call_site(),
     );
-    let role_const = match attr.role.as_ref() {
-        Some(s) => quote! { const REQUIRED_ROLE: &'static str = #s; },
-        None => {
-            let derived = if read_shaped { "any" } else { "admin" };
-            quote! { const REQUIRED_ROLE: &'static str = #derived; }
-        }
+    let role_const = if let Some(s) = attr.role.as_ref() {
+        quote! { const REQUIRED_ROLE: &'static str = #s; }
+    } else {
+        let derived = if read_shaped { "any" } else { "admin" };
+        quote! { const REQUIRED_ROLE: &'static str = #derived; }
     };
 
     let needs_args_binding = match &*args_pat {
@@ -480,12 +481,11 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
         quote! { _args: #args_ty }
     };
     let args_forward = if needs_args_binding {
-        match &*args_pat {
-            Pat::Ident(p) => {
-                let id = &p.ident;
-                quote! { #id }
-            }
-            _ => quote! { __orca_args },
+        if let Pat::Ident(p) = &*args_pat {
+            let id = &p.ident;
+            quote! { #id }
+        } else {
+            quote! { __orca_args }
         }
     } else {
         quote! { _args }
@@ -523,7 +523,9 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
     } else {
         quote! {}
     };
-    let local_only_reject_stanza = if !emit_peer_dispatch {
+    let local_only_reject_stanza = if emit_peer_dispatch {
+        quote! {}
+    } else {
         quote! {
             if let ::core::option::Option::Some(__peer) = #ctx_param_name.peer() {
                 return ::core::result::Result::Err(#crate_path::anyhow::anyhow!(
@@ -532,8 +534,6 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
                 ));
             }
         }
-    } else {
-        quote! {}
     };
     let forward_dry_run_stanza = if execute_gated_lit || dry_run_aware_lit {
         quote! {
@@ -568,15 +568,17 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
     } else {
         quote! {}
     };
-    let neutralize_fn = match attr.dry_run_neutralize.as_ref() {
-        Some(path) => quote! {
-            const DRY_RUN_NEUTRALIZES: bool = true;
-            fn neutralize_for_dry_run(args: &mut Self::Args) {
-                #path(args)
+    let neutralize_fn = attr.dry_run_neutralize.as_ref().map_or_else(
+        || quote! {},
+        |path| {
+            quote! {
+                const DRY_RUN_NEUTRALIZES: bool = true;
+                fn neutralize_for_dry_run(args: &mut Self::Args) {
+                    #path(args)
+                }
             }
         },
-        None => quote! {},
-    };
+    );
     let peer_dispatch_stanza = if emit_peer_dispatch {
         quote! {
             if let ::core::option::Option::Some(__peer_id) =
@@ -614,9 +616,12 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
 
     let inner_fn = item;
 
-    let cli_block = match attr.cli_mode.as_ref().map(ToString::to_string).as_deref() {
-        Some("manual") | Some("skip") => quote! {},
-        _ => quote! {
+    let cli_block = if let Some("manual" | "skip") =
+        attr.cli_mode.as_ref().map(ToString::to_string).as_deref()
+    {
+        quote! {}
+    } else {
+        quote! {
             const _: () = {
                 #crate_path::tool_registry::register_op! {
                     crate_path: #crate_path,
@@ -626,7 +631,7 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
                     summary: <#zst_ident as #crate_path::contract::OrcaToolDef>::DESCRIPTION,
                 }
             };
-        },
+        }
     };
 
     let openapi_block = quote! {
@@ -691,9 +696,8 @@ fn expand(attr: ToolAttr, item: ItemFn) -> syn::Result<TokenStream2> {
 }
 
 fn extract_ok_ty(ret: &ReturnType) -> Option<Type> {
-    let ty = match ret {
-        ReturnType::Type(_, t) => t,
-        _ => return None,
+    let ReturnType::Type(_, ty) = ret else {
+        return None;
     };
     let path = match &**ty {
         Type::Path(tp) => &tp.path,
@@ -703,9 +707,8 @@ fn extract_ok_ty(ret: &ReturnType) -> Option<Type> {
     if last.ident != "Result" {
         return None;
     }
-    let args = match &last.arguments {
-        syn::PathArguments::AngleBracketed(a) => a,
-        _ => return None,
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
     };
     args.args.iter().find_map(|a| match a {
         syn::GenericArgument::Type(t) => Some(t.clone()),

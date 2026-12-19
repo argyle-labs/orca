@@ -13,6 +13,7 @@
 /// A fresh, time-ordered unique ID as a lowercase-hyphenated string.
 /// This is the default — use it anywhere you need a new identifier, nonce,
 /// session id, or correlation id.
+#[must_use]
 pub fn new() -> String {
     uuid::Uuid::now_v7().to_string()
 }
@@ -20,12 +21,14 @@ pub fn new() -> String {
 /// The first 8 characters of a fresh ID — a short, human-friendly handle for
 /// logs and display where global uniqueness is not required. Not collision-safe
 /// at scale; use [`new`] for anything persisted or keyed.
+#[must_use]
 pub fn new_short() -> String {
     new()[..8].to_string()
 }
 
 /// True if `s` is a syntactically valid orca ID (parses as a UUID). Use to
 /// validate externally-supplied identifiers without naming the UUID library.
+#[must_use]
 pub fn is_valid(s: &str) -> bool {
     uuid::Uuid::parse_str(s).is_ok()
 }
@@ -36,10 +39,9 @@ pub fn is_valid(s: &str) -> bool {
 /// `IOPlatformUUID`), which [`uuid::Uuid::parse_str`] happily accepts as a
 /// non-v7 UUID but which is *not* time-ordered and breaks id-based targeting.
 /// Use this to validate a persisted identity before trusting it.
+#[must_use]
 pub fn is_uuidv7(s: &str) -> bool {
-    uuid::Uuid::parse_str(s)
-        .map(|u| u.get_version_num() == 7)
-        .unwrap_or(false)
+    uuid::Uuid::parse_str(s).is_ok_and(|u| u.get_version_num() == 7)
 }
 
 /// An externally-supplied identifier that is known to be a UUID — the type for
@@ -57,10 +59,12 @@ pub fn is_uuidv7(s: &str) -> bool {
 pub struct Id(String);
 
 impl Id {
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
+    #[must_use]
     pub fn into_string(self) -> String {
         self.0
     }
@@ -90,9 +94,9 @@ impl std::str::FromStr for Id {
         match (parsed, trimmed.len()) {
             (Some(u), 36) => Ok(Self(u.hyphenated().to_string())),
             (Some(_), 32) if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) => {
-                Ok(Self(trimmed.to_string()))
+                Ok(Self(trimmed.to_owned()))
             }
-            _ => Err(InvalidId(s.to_string())),
+            _ => Err(InvalidId(s.to_owned())),
         }
     }
 }
@@ -132,6 +136,7 @@ impl<'de> serde::Deserialize<'de> for Id {
 
 /// The schema every UUID-typed id shares, inlined so each id-named property
 /// carries `format: uuid` directly rather than behind a `$ref`.
+#[must_use]
 pub fn uuid_schema() -> schemars::Schema {
     schemars::json_schema!({
         "type": "string",
@@ -231,7 +236,7 @@ mod tests {
             "urn:uuid:019f9f7b-1176-7e40-9e30-4987d8d12dcb",
             "DD7A73CDA6222DDFAAE8FBFF692F27F6",
         ] {
-            assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_string()));
+            assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_owned()));
         }
     }
 
@@ -244,7 +249,7 @@ mod tests {
             "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
             "ffffffffffffffffffffffffffffffff",
         ] {
-            assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_string()));
+            assert_eq!(bad.parse::<Id>().unwrap_err(), InvalidId(bad.to_owned()));
         }
     }
 
@@ -252,7 +257,7 @@ mod tests {
     fn id_rejects_names_and_addresses() {
         for bad in ["dev-12", "192.0.2.5", "", "  ", "peer.c56ccc7c2039"] {
             let err = bad.parse::<Id>().unwrap_err();
-            assert_eq!(err, InvalidId(bad.to_string()));
+            assert_eq!(err, InvalidId(bad.to_owned()));
         }
     }
 

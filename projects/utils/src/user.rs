@@ -36,7 +36,7 @@ fn lookup(
         // SAFETY: passwd is plain C data; all-zero is a valid value.
         let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
         let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = call(&mut pwd, buf.as_mut_ptr(), buf.len(), &mut result);
+        let rc = call(&raw mut pwd, buf.as_mut_ptr(), buf.len(), &raw mut result);
         if rc == libc::ERANGE && len < MAX_BUF {
             len = (len * 2).min(MAX_BUF);
             continue;
@@ -88,7 +88,7 @@ pub fn name_for_uid(uid: u32) -> Result<Option<String>> {
     };
     // SAFETY: `pw_name` is a NUL-terminated string inside `entry`'s buffer, still alive.
     let name = unsafe { CStr::from_ptr(entry.pwd.pw_name) };
-    Ok(name.to_str().ok().map(str::to_string))
+    Ok(name.to_str().ok().map(str::to_owned))
 }
 
 pub fn uid_for_name(name: &str) -> Result<Option<u32>> {

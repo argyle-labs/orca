@@ -111,7 +111,7 @@ impl Backing {
         inv: Option<spec::surfaces::Invocation>,
     ) -> Result<sj::Value> {
         match self {
-            Backing::Process(proc) => proc.invoke(tool, args, inv),
+            Self::Process(proc) => proc.invoke(tool, args, inv),
         }
     }
 
@@ -190,7 +190,7 @@ pub fn register_domain_constructor(
     EXTRA_DOMAINS
         .write()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(domain.to_string(), (register, deregister, scope));
+        .insert(domain.to_owned(), (register, deregister, scope));
 }
 
 /// Domain dispatch table: `domain` → constructor. Domain-agnostic loader seam.
@@ -290,7 +290,7 @@ fn register_web_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
 /// The exact path a web backend mounts at; an empty `endpoint` is `/`.
 fn web_path(def: &BackendDef) -> String {
     if def.endpoint.is_empty() {
-        "/".to_string()
+        "/".to_owned()
     } else {
         def.endpoint.clone()
     }
@@ -706,7 +706,7 @@ fn domain_deregister(domain: &str, name: &str) {
             match injected {
                 Some(deregister) => deregister(name),
                 None => {
-                    tracing::warn!(domain = %other, %name, "deregister for unknown domain ignored")
+                    tracing::warn!(domain = %other, %name, "deregister for unknown domain ignored");
                 }
             }
         }
@@ -750,6 +750,7 @@ impl std::error::Error for HandshakeReason {}
 
 impl HandshakeReason {
     /// Tag `e` with this reason, keeping its text as the top message.
+    #[must_use]
     pub fn tag(self, e: anyhow::Error) -> anyhow::Error {
         anyhow::Error::new(self).context(format!("{e:#}"))
     }
@@ -843,7 +844,9 @@ fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
             "plugin '{software}' may not register {domain} backend '{name}'; the name must be '{software}/<name>'"
         ),
         NameScope::Claimed => {
-            let claims = BACKEND_CLAIMS.read().unwrap_or_else(|e| e.into_inner());
+            let claims = BACKEND_CLAIMS
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(owner) = claims.get(&claim_key(domain, name))
                 && owner != software
             {
@@ -852,7 +855,7 @@ fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
                 );
             }
         }
-        _ => {}
+        NameScope::Own | NameScope::Agent | NameScope::Namespaced => {}
     }
     if domain == "web" {
         let path = web_path(def);
@@ -883,8 +886,8 @@ fn claim_backend(software: &str, domain: &str, name: &str) {
     if name_scope(domain) == NameScope::Claimed {
         BACKEND_CLAIMS
             .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(claim_key(domain, name), software.to_string());
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(claim_key(domain, name), software.to_owned());
     }
 }
 
@@ -892,13 +895,15 @@ fn claim_key(domain: &str, name: &str) -> (String, String) {
     let name = if domain == "deploy_target" {
         plugin_toolkit::deploy_target::normalize_host(name)
     } else {
-        name.to_string()
+        name.to_owned()
     };
-    (domain.to_string(), name)
+    (domain.to_owned(), name)
 }
 
 fn release_backend_claim(software: &str, domain: &str, name: &str) {
-    let mut claims = BACKEND_CLAIMS.write().unwrap_or_else(|e| e.into_inner());
+    let mut claims = BACKEND_CLAIMS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = claim_key(domain, name);
     if claims.get(&key).is_some_and(|owner| owner == software) {
         claims.remove(&key);
@@ -1037,6 +1042,7 @@ pub struct LoadReport {
 
 pub type ToolCallPins = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
 
+#[must_use]
 pub fn tool_call_pins_path(exe: &Path) -> std::path::PathBuf {
     let name = exe
         .file_name()
@@ -1055,6 +1061,7 @@ pub fn read_tool_call_pins(exe: &Path) -> Result<ToolCallPins> {
     }
 }
 
+#[must_use]
 pub fn staged_tool_call_pins_path(exe: &Path) -> std::path::PathBuf {
     tool_call_pins_path(exe).with_extension("json.incoming")
 }
@@ -1209,7 +1216,9 @@ fn spawn_plugin_with(
     // Reload: detach any plugin already loaded under this id so its tool routes
     // and backend names free up, all under one write lock so nothing else can
     // claim them in between. If the new load fails, the previous one is restored.
-    let mut reg = registry().write().unwrap_or_else(|e| e.into_inner());
+    let mut reg = registry()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let previous = detach_plugins(&mut reg, &software);
     if !previous.is_empty() {
         tracing::info!(plugin = %software, "reloading plugin (same software already loaded)");
@@ -1294,41 +1303,40 @@ fn load_surfaces(
                 r.format
             );
         }
-        let key = (software.to_string(), r.sha256.to_ascii_lowercase());
+        let key = (software.to_owned(), r.sha256.to_ascii_lowercase());
         let cached = SURFACE_CACHE
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&key)
             .cloned();
-        let surface = match cached {
-            Some(hit) => hit,
-            None => {
-                let body = fetch(&r.name)?;
-                if body.len() > plugin_proto::MAX_API_SURFACE_BYTES {
-                    bail!(
-                        "plugin '{software}' api surface '{}' exceeds {} bytes",
-                        r.name,
-                        plugin_proto::MAX_API_SURFACE_BYTES
-                    );
-                }
-                let got = utils::hash::sha256_hex(body.as_bytes());
-                if got != key.1 {
-                    bail!(
-                        "plugin '{software}' api surface '{}' sha256 mismatch: declared {}, got {got}",
-                        r.name,
-                        key.1
-                    );
-                }
-                let parsed =
-                    Arc::new(openapi::surface::ApiSurface::parse(&body).with_context(|| {
-                        format!("plugin '{software}' api surface '{}'", r.name)
-                    })?);
-                SURFACE_CACHE
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key, parsed.clone());
-                parsed
+        let surface = if let Some(hit) = cached {
+            hit
+        } else {
+            let body = fetch(&r.name)?;
+            if body.len() > plugin_proto::MAX_API_SURFACE_BYTES {
+                bail!(
+                    "plugin '{software}' api surface '{}' exceeds {} bytes",
+                    r.name,
+                    plugin_proto::MAX_API_SURFACE_BYTES
+                );
             }
+            let got = utils::hash::sha256_hex(body.as_bytes());
+            if got != key.1 {
+                bail!(
+                    "plugin '{software}' api surface '{}' sha256 mismatch: declared {}, got {got}",
+                    r.name,
+                    key.1
+                );
+            }
+            let parsed = Arc::new(
+                openapi::surface::ApiSurface::parse(&body)
+                    .with_context(|| format!("plugin '{software}' api surface '{}'", r.name))?,
+            );
+            SURFACE_CACHE
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key, Arc::clone(&parsed));
+            parsed
         };
         if surface.surface != r.name {
             bail!(
@@ -1341,7 +1349,7 @@ fn load_surfaces(
     }
     SURFACE_CACHE
         .write()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .retain(|(s, sha), _| {
             s != software || refs.iter().any(|r| r.sha256.eq_ignore_ascii_case(sha))
         });
@@ -1430,7 +1438,7 @@ fn check_reach_list(
 fn evict_surfaces(software: &str) {
     SURFACE_CACHE
         .write()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .retain(|(s, _), _| s != software);
 }
 
@@ -1551,7 +1559,7 @@ fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>, derived:
         } else {
             "general"
         }
-        .to_string()
+        .to_owned()
     };
     let declared = tools.values().map(|d| {
         let schema = serde_json::to_string(&d.input_schema).unwrap_or_else(|_| "{}".into());
@@ -1590,8 +1598,11 @@ fn wire_caller(c: &contract::CallerIdentity) -> plugin_proto::VerifiedCaller {
     }
 }
 
+#[must_use]
 pub fn loaded_tool_defs() -> Vec<sj::Value> {
-    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+    let reg = registry()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     reg.plugins
         .iter()
         .flat_map(|p| {
@@ -1637,12 +1648,15 @@ pub struct LoadedPluginInfo {
 
 /// Summaries of every currently-loaded plugin, in load order. Drives
 /// `plugin.list`'s "loaded" column.
+#[must_use]
 pub fn loaded_plugins() -> Vec<LoadedPluginInfo> {
-    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+    let reg = registry()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     reg.plugins
         .iter()
         .map(|p| {
-            let mut tools: Vec<String> = p.tool_names().map(str::to_string).collect();
+            let mut tools: Vec<String> = p.tool_names().map(str::to_owned).collect();
             tools.sort();
             let tool_ids = p
                 .tools
@@ -1673,8 +1687,11 @@ pub fn probe_plugin(exe: &Path) -> Result<(String, String)> {
 
 /// Whether a plugin reporting `software` as its `target_software` is currently
 /// loaded in the runtime registry.
+#[must_use]
 pub fn is_loaded(software: &str) -> bool {
-    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+    let reg = registry()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     reg.plugins.iter().any(|p| p.software == software)
 }
 
@@ -1686,7 +1703,9 @@ pub fn is_loaded(software: &str) -> bool {
 /// process. A reinstall under the same name re-registers cleanly. Returns the
 /// number of plugins removed.
 pub fn unload_plugin(software: &str) -> usize {
-    let mut reg = registry().write().unwrap_or_else(|e| e.into_inner());
+    let mut reg = registry()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     evict_surfaces(software);
     detach_plugins(&mut reg, software).len()
 }
@@ -1695,7 +1714,9 @@ pub fn unload_plugin(software: &str) -> usize {
 /// so a stale process never unloads the plugin that replaced it.
 #[cfg(unix)]
 pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
-    let mut reg = registry().write().unwrap_or_else(|e| e.into_inner());
+    let mut reg = registry()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let current = reg.plugins.iter().any(|p| {
         p.software == software
             && match &p.backing {
@@ -1736,7 +1757,7 @@ fn rebuild_tool_index(reg: &mut Registry) {
         .plugins
         .iter()
         .enumerate()
-        .flat_map(|(idx, p)| p.tool_names().map(move |n| (n.to_string(), idx)))
+        .flat_map(|(idx, p)| p.tool_names().map(move |n| (n.to_owned(), idx)))
         .collect();
 }
 
@@ -1771,7 +1792,7 @@ fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
     );
     let idx = reg.plugins.len();
     for name in plugin.tool_names() {
-        reg.by_tool.insert(name.to_string(), idx);
+        reg.by_tool.insert(name.to_owned(), idx);
     }
     reg.plugins.push(plugin);
 }
@@ -1798,7 +1819,9 @@ fn restore_plugin(reg: &mut Registry, mut plugin: LoadedPlugin) {
 /// before returning, so a slow plugin invoke — a subprocess socket round-trip —
 /// never holds the lock or blocks other dispatch.
 fn backing_for(name: &str) -> Option<(Backing, String)> {
-    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+    let reg = registry()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let idx = *reg.by_tool.get(name)?;
     let plugin = &reg.plugins[idx];
     let owned = (plugin.backing.clone(), plugin.software.clone());
@@ -1807,7 +1830,9 @@ fn backing_for(name: &str) -> Option<(Backing, String)> {
 }
 
 fn surface_owner(name: &str) -> Option<String> {
-    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+    let reg = registry()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let plugin = &reg.plugins[*reg.by_tool.get(name)?];
     let owner = plugin
         .surface_tools
@@ -1819,7 +1844,9 @@ fn surface_owner(name: &str) -> Option<String> {
 }
 
 fn tool_reaches(name: &str) -> Vec<String> {
-    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+    let reg = registry()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     reg.by_tool
         .get(name)
         .and_then(|idx| reg.plugins[*idx].tools.get(name))
@@ -1828,7 +1855,9 @@ fn tool_reaches(name: &str) -> Vec<String> {
 }
 
 fn tool_tool_calls(name: &str) -> Vec<String> {
-    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+    let reg = registry()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     reg.by_tool
         .get(name)
         .and_then(|idx| reg.plugins[*idx].tools.get(name))
@@ -1961,7 +1990,7 @@ pub async fn dispatch(name: &str, args: sj::Value, ctx: &ToolCtx) -> Result<sj::
     }
     if let Some((backing, software)) = backing_for(name) {
         refuse_reentry(ctx, &software, name)?;
-        let owned = name.to_string();
+        let owned = name.to_owned();
         let inv = invocation_for(ctx, name, &args);
         let dry_run = dry_run_args(&args);
         let result = tokio::task::spawn_blocking(move || backing.invoke(&owned, args, inv))
@@ -1980,6 +2009,7 @@ pub async fn dispatch(name: &str, args: sj::Value, ctx: &ToolCtx) -> Result<sj::
 /// This blocks the calling thread on the plugin's socket I/O, so it must not
 /// run on an async worker. As the `dispatch` dynamic fallback it is already
 /// moved onto a bounded invoke thread there; prefer async [`dispatch`] elsewhere.
+#[must_use]
 pub fn invoke_plugin(name: &str, args: &sj::Value, ctx: &ToolCtx) -> Option<Result<sj::Value>> {
     if let Some(software) = surface_owner(name) {
         return Some(utils::reactor::block_on(execute_surface(
@@ -2118,7 +2148,7 @@ mod surface_tests {
         );
 
         let manifest = HashMap::from([(
-            "floorp.get".to_string(),
+            "floorp.get".to_owned(),
             test_tool_def("floorp.get", sj::json!({})),
         )]);
         assert!(surface_tools("floorp", std::slice::from_ref(&surface), &manifest).is_err());
@@ -2186,7 +2216,7 @@ mod surface_tests {
         let def = |reaches: &[&str]| BackendDef {
             domain: "unit".into(),
             name: "breach".into(),
-            reaches: reaches.iter().map(|r| r.to_string()).collect(),
+            reaches: reaches.iter().map(ToString::to_string).collect(),
             ..Default::default()
         };
         let surfaces = std::slice::from_ref(&surface);
@@ -2208,7 +2238,7 @@ mod surface_tests {
             domain: "security".into(),
             name: "os-pkg".into(),
             invoke_prefix: "security.__backend.os-pkg".into(),
-            tool_calls: tool_calls.iter().map(|s| s.to_string()).collect(),
+            tool_calls: tool_calls.iter().map(ToString::to_string).collect(),
             ..Default::default()
         }
     }
@@ -2269,7 +2299,7 @@ mod surface_tests {
 
     #[test]
     fn backend_invocations_carry_the_declared_tool_calls() {
-        let calls = vec!["guest.read_packages".to_string()];
+        let calls = vec!["guest.read_packages".to_owned()];
         let inv = with_declared_tool_calls(Some(spec::surfaces::Invocation::system()), &calls);
         assert_eq!(inv.unwrap().tool_calls(), calls.as_slice());
         assert!(with_declared_tool_calls(None, &calls).is_none());
@@ -2327,7 +2357,7 @@ mod surface_tests {
                 false,
             )
         };
-        let reaches = vec!["bkv.make".to_string()];
+        let reaches = vec!["bkv.make".to_owned()];
         let api = |op: &str,
                    call: Option<contract::invocation_scope::BackendCall>,
                    reaches: &[String]| {
@@ -2570,7 +2600,7 @@ mod extra_domain_tests {
         let invoke: BackendInvoke =
             Arc::new(|_op: &str, _args: sj::Value, _call| Ok(sj::json!({})));
         let def = BackendDef {
-            domain: domain.to_string(),
+            domain: domain.to_owned(),
             ..Default::default()
         };
         ctor(&def, invoke).unwrap();
@@ -2620,7 +2650,7 @@ mod loader_tests {
             let ctor = domain_register(domain).expect("builtin resolves");
             let name = format!("loader-test-{domain}");
             let def = BackendDef {
-                domain: (*domain).to_string(),
+                domain: (*domain).to_owned(),
                 name: name.clone(),
                 invoke_prefix: name.clone(),
                 ..Default::default()
@@ -2637,9 +2667,9 @@ mod loader_tests {
     fn template_kind_domain_registers_and_deregisters() {
         let name = "loader-test-template-kind-roundtrip";
         let def = BackendDef {
-            domain: "template_kind".to_string(),
-            name: name.to_string(),
-            invoke_prefix: name.to_string(),
+            domain: "template_kind".to_owned(),
+            name: name.to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         };
         let ctor = domain_register("template_kind").expect("template_kind resolves");
@@ -2662,9 +2692,9 @@ mod loader_tests {
     fn account_domain_registers_and_deregisters() {
         let name = "loader-test-account-roundtrip";
         let def = BackendDef {
-            domain: "account".to_string(),
-            name: name.to_string(),
-            invoke_prefix: name.to_string(),
+            domain: "account".to_owned(),
+            name: name.to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         };
         let ctor = domain_register("account").expect("account resolves");
@@ -2688,9 +2718,9 @@ mod loader_tests {
         let name = "loader-test-tunnel-roundtrip";
         for domain in ["tunnel", "vpn"] {
             let def = BackendDef {
-                domain: domain.to_string(),
-                name: name.to_string(),
-                invoke_prefix: name.to_string(),
+                domain: domain.to_owned(),
+                name: name.to_owned(),
+                invoke_prefix: name.to_owned(),
                 ..Default::default()
             };
             let ctor = domain_register(domain).expect("tunnel domain resolves");
@@ -2724,25 +2754,25 @@ mod loader_tests {
     fn web_backend_parses_route_from_descriptor() {
         // Empty endpoint → root prefix; capabilities carry spa_fallback + dev_upstream.
         let def = BackendDef {
-            domain: "web".to_string(),
-            name: "loader-web-root".to_string(),
+            domain: "web".to_owned(),
+            name: "loader-web-root".to_owned(),
             endpoint: String::new(),
             capabilities: vec![
-                contract::web::CAP_SPA_FALLBACK.to_string(),
+                contract::web::CAP_SPA_FALLBACK.to_owned(),
                 format!("{}http://localhost:5173", contract::web::CAP_DEV_UPSTREAM),
             ],
-            invoke_prefix: "loader-web-root".to_string(),
+            invoke_prefix: "loader-web-root".to_owned(),
             ..Default::default()
         };
         register_web_backend(&def, noop_invoke()).expect("web registers");
 
         // Non-empty endpoint → explicit prefix, no spa fallback.
         let def2 = BackendDef {
-            domain: "web".to_string(),
-            name: "loader-web-app".to_string(),
-            endpoint: "/app".to_string(),
+            domain: "web".to_owned(),
+            name: "loader-web-app".to_owned(),
+            endpoint: "/app".to_owned(),
             capabilities: vec![],
-            invoke_prefix: "loader-web-app".to_string(),
+            invoke_prefix: "loader-web-app".to_owned(),
             ..Default::default()
         };
         register_web_backend(&def2, noop_invoke()).expect("web registers");
@@ -2753,10 +2783,10 @@ mod loader_tests {
 
     fn web_def(name: &str, endpoint: &str) -> BackendDef {
         BackendDef {
-            domain: "web".to_string(),
-            name: name.to_string(),
-            endpoint: endpoint.to_string(),
-            invoke_prefix: name.to_string(),
+            domain: "web".to_owned(),
+            name: name.to_owned(),
+            endpoint: endpoint.to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         }
     }
@@ -2809,8 +2839,8 @@ mod loader_tests {
     fn rollback_domain_backends_reverses_every_pair() {
         // Register two backends, then roll them both back. No panic, safe reverse.
         let pairs = vec![
-            ("agents".to_string(), "loader-rollback-agents".to_string()),
-            ("topology".to_string(), "loader-rollback-topo".to_string()),
+            ("agents".to_owned(), "loader-rollback-agents".to_owned()),
+            ("topology".to_owned(), "loader-rollback-topo".to_owned()),
         ];
         for (domain, name) in &pairs {
             let ctor = domain_register(domain).expect("resolves");
@@ -2827,9 +2857,9 @@ mod loader_tests {
 
     fn def(domain: &str, name: &str) -> BackendDef {
         BackendDef {
-            domain: domain.to_string(),
-            name: name.to_string(),
-            invoke_prefix: name.to_string(),
+            domain: domain.to_owned(),
+            name: name.to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         }
     }
@@ -2896,9 +2926,9 @@ mod loader_tests {
     fn no_two_plugins_share_a_domain_name_pair() {
         for domain in BUILTIN_DOMAINS {
             let names = match name_scope(domain) {
-                NameScope::Agent => vec!["dup-a".to_string(), "acme/dup-a".to_string()],
-                NameScope::Namespaced => vec!["dup-a/item".to_string()],
-                _ => vec!["dup-a".to_string()],
+                NameScope::Agent => vec!["dup-a".to_owned(), "acme/dup-a".to_owned()],
+                NameScope::Namespaced => vec!["dup-a/item".to_owned()],
+                NameScope::Own | NameScope::Claimed => vec!["dup-a".to_owned()],
             };
             for name in names {
                 let mut d = def(domain, &name);
@@ -2987,7 +3017,7 @@ mod loader_tests {
         rollback_domain_backends("owner-own-a", &a);
         let names: Vec<String> = contract::host_facts::providers()
             .iter()
-            .map(|p| p.name().to_string())
+            .map(|p| p.name().to_owned())
             .collect();
         assert!(names.iter().any(|n| n == "owner-own-b"));
         assert!(!names.iter().any(|n| n == "owner-own-a"));
@@ -3181,8 +3211,8 @@ mod loader_tests {
     fn registry_accessors_do_not_panic() {
         // These read the process-global registry; they may see plugins loaded by
         // other tests but must always return without panicking.
-        let _ = loaded_tool_defs();
-        let _ = loaded_plugins();
+        std::hint::black_box(loaded_tool_defs());
+        std::hint::black_box(loaded_plugins());
     }
 
     #[test]
@@ -3190,7 +3220,7 @@ mod loader_tests {
         let pins = |entries: &[(&str, &[&str])]| -> ToolCallPins {
             entries
                 .iter()
-                .map(|(t, e)| (t.to_string(), e.iter().map(|s| s.to_string()).collect()))
+                .map(|(t, e)| (t.to_string(), e.iter().map(ToString::to_string).collect()))
                 .collect()
         };
         let pinned = pins(&[("p.deploy", &["service.create", "deploy.list"])]);
@@ -3223,7 +3253,7 @@ mod loader_tests {
         let exe = dir.path().join("orca-plugin-p");
         assert!(read_tool_call_pins(&exe).unwrap().is_empty());
         let mut pins = ToolCallPins::new();
-        pins.insert("p.deploy".into(), ["service.create".to_string()].into());
+        pins.insert("p.deploy".into(), ["service.create".to_owned()].into());
         write_tool_call_pins(&exe, &pins).unwrap();
         assert_eq!(read_tool_call_pins(&exe).unwrap(), pins);
         assert_eq!(
@@ -3235,15 +3265,15 @@ mod loader_tests {
     #[test]
     fn load_report_is_debug_and_clone() {
         let report = LoadReport {
-            software: "jellyfin".to_string(),
-            semver: "0.1.0".to_string(),
-            tools: vec!["a".to_string(), "b".to_string()],
+            software: "jellyfin".to_owned(),
+            semver: "0.1.0".to_owned(),
+            tools: vec!["a".to_owned(), "b".to_owned()],
             declared_schema: None,
             tool_calls: ToolCallPins::new(),
         };
         let cloned = report.clone();
         assert_eq!(cloned.software, "jellyfin");
-        assert_eq!(cloned.tools, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(cloned.tools, vec!["a".to_owned(), "b".to_owned()]);
         assert!(format!("{report:?}").contains("jellyfin"));
     }
 
@@ -3268,16 +3298,16 @@ mod loader_tests {
         use plugin_toolkit::notify::{self, Event, EventClass, Severity};
         let name = "loader-notify-ok";
         let invoke: BackendInvoke = {
-            let n = name.to_string();
+            let n = name.to_owned();
             Arc::new(move |op: &str, _args: sj::Value, _call| {
                 assert_eq!(op, "emit", "notify backend proxies the emit op");
                 Ok(sj::json!({ "backend": n, "id": "msg-42" }))
             })
         };
         let def = BackendDef {
-            domain: "notifications".to_string(),
-            name: name.to_string(),
-            invoke_prefix: name.to_string(),
+            domain: "notifications".to_owned(),
+            name: name.to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         };
         register_notify_backend(&def, invoke).expect("notify register");
@@ -3305,9 +3335,9 @@ mod loader_tests {
             Err(sj::Value::String("emit-exploded".into()))
         });
         let def = BackendDef {
-            domain: "notifications".to_string(),
-            name: name.to_string(),
-            invoke_prefix: name.to_string(),
+            domain: "notifications".to_owned(),
+            name: name.to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         };
         register_notify_backend(&def, invoke).expect("notify register");
@@ -3337,10 +3367,10 @@ mod loader_tests {
             Ok(sj::json!([]))
         });
         let def = BackendDef {
-            domain: "storage".to_string(),
-            name: name.to_string(),
-            kind: "network_share".to_string(),
-            invoke_prefix: name.to_string(),
+            domain: "storage".to_owned(),
+            name: name.to_owned(),
+            kind: "network_share".to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         };
         register_storage_backend(&def, invoke).expect("storage register");
@@ -3366,10 +3396,10 @@ mod loader_tests {
             Err(sj::Value::String("disk-gone".into()))
         });
         let def = BackendDef {
-            domain: "storage".to_string(),
-            name: name.to_string(),
-            kind: "network_share".to_string(),
-            invoke_prefix: name.to_string(),
+            domain: "storage".to_owned(),
+            name: name.to_owned(),
+            kind: "network_share".to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         };
         register_storage_backend(&def, invoke).expect("storage register");
@@ -3398,9 +3428,9 @@ mod loader_tests {
             Ok(sj::json!("resolved-secret"))
         });
         let def = BackendDef {
-            domain: "secrets_backend".to_string(),
-            name: kind.to_string(),
-            invoke_prefix: kind.to_string(),
+            domain: "secrets_backend".to_owned(),
+            name: kind.to_owned(),
+            invoke_prefix: kind.to_owned(),
             ..Default::default()
         };
         register_secrets_backend(&def, invoke).expect("secrets register");
@@ -3425,9 +3455,9 @@ mod loader_tests {
             Err(sj::Value::String("vault-locked".into()))
         });
         let def = BackendDef {
-            domain: "secrets_backend".to_string(),
-            name: kind.to_string(),
-            invoke_prefix: kind.to_string(),
+            domain: "secrets_backend".to_owned(),
+            name: kind.to_owned(),
+            invoke_prefix: kind.to_owned(),
             ..Default::default()
         };
         register_secrets_backend(&def, invoke).expect("secrets register");
@@ -3457,13 +3487,13 @@ mod loader_tests {
             Ok(sj::json!({ "healthy": true, "detail": "all-green" }))
         });
         let def = BackendDef {
-            domain: "service".to_string(),
-            name: name.to_string(),
+            domain: "service".to_owned(),
+            name: name.to_owned(),
             // `kind` is the default port; `runtime` is the modality CSV. Both
             // must parse for registration to succeed and build the proxy.
-            kind: "8080".to_string(),
-            runtime: "docker".to_string(),
-            invoke_prefix: name.to_string(),
+            kind: "8080".to_owned(),
+            runtime: "docker".to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         };
         register_service_backend(&def, invoke).expect("service register");
@@ -3494,11 +3524,11 @@ mod loader_tests {
             Err(sj::Value::String("svc-down".into()))
         });
         let def = BackendDef {
-            domain: "service".to_string(),
-            name: name.to_string(),
-            kind: "8080".to_string(),
-            runtime: "docker".to_string(),
-            invoke_prefix: name.to_string(),
+            domain: "service".to_owned(),
+            name: name.to_owned(),
+            kind: "8080".to_owned(),
+            runtime: "docker".to_owned(),
+            invoke_prefix: name.to_owned(),
             ..Default::default()
         };
         register_service_backend(&def, invoke).expect("service register");
@@ -3522,11 +3552,11 @@ mod loader_tests {
     #[test]
     fn service_backend_rejects_bad_default_port() {
         let def = BackendDef {
-            domain: "service".to_string(),
-            name: "loader-service-badport".to_string(),
-            kind: "not-a-port".to_string(),
-            runtime: "docker".to_string(),
-            invoke_prefix: "loader-service-badport".to_string(),
+            domain: "service".to_owned(),
+            name: "loader-service-badport".to_owned(),
+            kind: "not-a-port".to_owned(),
+            runtime: "docker".to_owned(),
+            invoke_prefix: "loader-service-badport".to_owned(),
             ..Default::default()
         };
         let err = register_service_backend(&def, noop_invoke())
@@ -3546,14 +3576,14 @@ mod loader_tests {
 
         struct StubMethod;
         impl BackupMethod for StubMethod {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "loader-stub-fallback"
             }
             fn backup<'a>(
                 &'a self,
                 ctx: BackupContext<'a>,
             ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
-                let instance = ctx.instance.to_string();
+                let instance = ctx.instance.to_owned();
                 Box::pin(async move {
                     Ok(BackupArtifact {
                         service: "fallback".into(),
@@ -3579,13 +3609,13 @@ mod loader_tests {
             Err(sj::Value::String(format!("`{op}` not yet implemented")))
         });
         let def = BackendDef {
-            domain: "service".to_string(),
-            name: name.to_string(),
-            kind: "8080".to_string(),
-            runtime: "docker".to_string(),
-            capabilities: vec!["backup".to_string()],
-            invoke_prefix: name.to_string(),
-            backup_include: vec!["/config".to_string()],
+            domain: "service".to_owned(),
+            name: name.to_owned(),
+            kind: "8080".to_owned(),
+            runtime: "docker".to_owned(),
+            capabilities: vec!["backup".to_owned()],
+            invoke_prefix: name.to_owned(),
+            backup_include: vec!["/config".to_owned()],
             ..Default::default()
         };
         register_service_backend(&def, invoke).expect("service register");
@@ -3613,17 +3643,17 @@ mod loader_tests {
             Ok(sj::json!({ "workload": "ct-100", "state": "stopped" }))
         });
         let def = BackendDef {
-            domain: "deploy_target".to_string(),
-            name: host.to_string(), // host axis
-            runtime: "docker".to_string(),
-            kind: "cli".to_string(),
-            invoke_prefix: host.to_string(),
+            domain: "deploy_target".to_owned(),
+            name: host.to_owned(),
+            runtime: "docker".to_owned(),
+            kind: "cli".to_owned(),
+            invoke_prefix: host.to_owned(),
             ..Default::default()
         };
         register_deploy_target_backend(&def, invoke).expect("deploy-target register");
 
         let id = TargetId {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime: Runtime::Docker,
             kind: TargetKind::Cli,
         };
@@ -3691,17 +3721,17 @@ mod loader_tests {
             Err(sj::Value::String("node-offline".into()))
         });
         let def = BackendDef {
-            domain: "deploy_target".to_string(),
-            name: host.to_string(),
-            runtime: "docker".to_string(),
-            kind: "cli".to_string(),
-            invoke_prefix: host.to_string(),
+            domain: "deploy_target".to_owned(),
+            name: host.to_owned(),
+            runtime: "docker".to_owned(),
+            kind: "cli".to_owned(),
+            invoke_prefix: host.to_owned(),
             ..Default::default()
         };
         register_deploy_target_backend(&def, invoke).expect("deploy-target register");
 
         let id = TargetId {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime: Runtime::Docker,
             kind: TargetKind::Cli,
         };
@@ -3723,11 +3753,11 @@ mod loader_tests {
     #[test]
     fn deploy_target_backend_rejects_unknown_runtime() {
         let def = BackendDef {
-            domain: "deploy_target".to_string(),
-            name: "loader-deploy-badrt".to_string(),
-            runtime: "not-a-runtime".to_string(),
-            kind: "cli".to_string(),
-            invoke_prefix: "loader-deploy-badrt".to_string(),
+            domain: "deploy_target".to_owned(),
+            name: "loader-deploy-badrt".to_owned(),
+            runtime: "not-a-runtime".to_owned(),
+            kind: "cli".to_owned(),
+            invoke_prefix: "loader-deploy-badrt".to_owned(),
             ..Default::default()
         };
         let err = register_deploy_target_backend(&def, noop_invoke())
@@ -3903,7 +3933,7 @@ mod loader_tests {
         assert_eq!(report.software, "loaderfakeplugin");
         assert_eq!(report.semver, "9.9.9");
         assert!(
-            report.tools.contains(&"loaderfakeplugin.ping".to_string()),
+            report.tools.contains(&"loaderfakeplugin.ping".to_owned()),
             "tool registered: {:?}",
             report.tools
         );
@@ -3966,10 +3996,7 @@ mod loader_tests {
         let url = oneshot_http_ok();
         let fetched = dispatch::dispatch(
             "loaderfakeplugin.fetch",
-            crate::capability::complete_args(
-                "http.request",
-                sj::json!({ "method": "GET", "url": url }),
-            ),
+            capability::complete_args("http.request", sj::json!({ "method": "GET", "url": url })),
             &ctx,
         )
         .await
@@ -4029,11 +4056,13 @@ mod loader_tests {
         // Another plugin owning one of its tool names makes the reload fail
         // after the previous load was detached.
         {
-            let mut reg = registry().write().unwrap_or_else(|e| e.into_inner());
+            let mut reg = registry()
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let owner = &reg.plugins[reg.by_tool["loaderfakeplugin.ping"]];
             let backing = owner.backing.clone();
             let tools = HashMap::from([(
-                "loaderfakeplugin.ping".to_string(),
+                "loaderfakeplugin.ping".to_owned(),
                 owner.tools["loaderfakeplugin.ping"].clone(),
             )]);
             attach_plugin(
@@ -4159,11 +4188,11 @@ mod loader_tests {
     #[test]
     fn loaded_plugin_info_is_debug_and_clone() {
         let info = LoadedPluginInfo {
-            software: "unraid".to_string(),
-            semver: "1.2.3".to_string(),
-            target_compat: "6.12".to_string(),
-            orca_compat: ">=0.1".to_string(),
-            tools: vec!["x".to_string()],
+            software: "unraid".to_owned(),
+            semver: "1.2.3".to_owned(),
+            target_compat: "6.12".to_owned(),
+            orca_compat: ">=0.1".to_owned(),
+            tools: vec!["x".to_owned()],
             tool_ids: HashMap::new(),
         };
         let cloned = info.clone();

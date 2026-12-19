@@ -23,7 +23,7 @@ use serde_json::Value;
 
 /// A config row parsed out of the meerkat checkout (`config/<host>/*.toml`).
 /// `host_owner` is the directory name — the sole ownership authority.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoRow {
     pub host_owner: String,
     pub noun: String,
@@ -33,7 +33,7 @@ pub struct RepoRow {
 
 /// A row already present in the live config store (`config_list`). `is_replica`
 /// marks a mesh replica — never locally git-applied, so never delete-planned.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveRow {
     pub host_owner: String,
     pub noun: String,
@@ -51,6 +51,7 @@ pub struct SchemaIndex {
 }
 
 impl SchemaIndex {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -59,14 +60,17 @@ impl SchemaIndex {
         self.by_noun.insert(noun.into(), schema);
     }
 
+    #[must_use]
     pub fn get(&self, noun: &str) -> Option<&Value> {
         self.by_noun.get(noun)
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.by_noun.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.by_noun.is_empty()
     }
@@ -75,7 +79,7 @@ impl SchemaIndex {
 // ── Output shapes ────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RowRef {
     pub host_owner: String,
@@ -84,7 +88,7 @@ pub struct RowRef {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SchemaInvalid {
     pub host_owner: String,
@@ -95,7 +99,7 @@ pub struct SchemaInvalid {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "The read-only reconcile plan. Nothing here is executed tonight.")]
 pub struct DiffPlan {
@@ -152,10 +156,10 @@ pub fn parse_host_config(host_owner: &str, toml_src: &str) -> anyhow::Result<Vec
                         "config for host `{host_owner}`: `{noun}[{idx}]` is missing a string `name`"
                     )
                 })?
-                .to_string();
+                .to_owned();
             let json = toml_table_to_json(row_table)?;
             rows.push(RepoRow {
-                host_owner: host_owner.to_string(),
+                host_owner: host_owner.to_owned(),
                 noun: noun.clone(),
                 name,
                 json,
@@ -183,6 +187,7 @@ fn toml_table_to_json(table: toml::Table) -> anyhow::Result<Value> {
 /// NOT reject rows we cannot check (that would be the cold-schema failure mode).
 /// The `tools` layer asserts daemon-liveness up front so the index is never
 /// silently empty.
+#[must_use]
 pub fn validate_row(index: &SchemaIndex, row: &RepoRow) -> Vec<String> {
     let Some(schema) = index.get(&row.noun) else {
         return Vec::new();
@@ -207,6 +212,7 @@ pub fn validate_row(index: &SchemaIndex, row: &RepoRow) -> Vec<String> {
 /// Ownership: only repo rows whose `host_owner == host` and live rows that are
 /// owned (`host_owner == host`) AND non-replica are authoritative. Replicas are
 /// never delete-planned.
+#[must_use]
 pub fn compute_diff(
     host: &str,
     repo_rows: &[RepoRow],

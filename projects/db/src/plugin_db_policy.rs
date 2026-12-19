@@ -77,9 +77,9 @@ fn existing_rows_owned(
         conn,
         &DbOp::Get {
             namespace: String::new(),
-            table: table.to_string(),
-            key_col: key_col.to_string(),
-            key: key.to_string(),
+            table: table.to_owned(),
+            key_col: key_col.to_owned(),
+            key: key.to_owned(),
         },
     )?;
     Ok(existing.rows.iter().all(|r| row_provider_is(r, principal)))
