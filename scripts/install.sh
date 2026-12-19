@@ -238,6 +238,16 @@ if [ "${ORCA_DEV_SETUP_ONLY:-0}" = "1" ]; then
 fi
 
 # ── detect target triple ────────────────────────────────────────────────────
+has_libcrypto3() {
+  if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q 'libcrypto\.so\.3'; then
+    return 0
+  fi
+  for dir in /lib /lib64 /usr/lib /usr/lib64 /lib/*-linux-gnu /usr/lib/*-linux-gnu; do
+    [ -e "${dir}/libcrypto.so.3" ] && return 0
+  done
+  return 1
+}
+
 detect_target() {
   os="$(uname -s)"
   arch="$(uname -m)"
@@ -261,6 +271,8 @@ detect_target() {
       elif command -v getconf >/dev/null 2>&1 \
            && ! getconf GNU_LIBC_VERSION >/dev/null 2>&1 \
            && ! ldd --version 2>&1 | grep -qi 'glibc\|gnu'; then
+        libc=musl
+      elif ! has_libcrypto3; then
         libc=musl
       fi
       echo "${arch}-unknown-linux-${libc}"
