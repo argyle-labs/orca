@@ -60,7 +60,7 @@ impl Session {
     pub(super) fn warn_phantom_processes(&self) {
         let others = util::find_other_orca_pids();
         if !others.is_empty() {
-            let pids: Vec<String> = others.iter().map(|p| p.to_string()).collect();
+            let pids: Vec<String> = others.iter().map(ToString::to_string).collect();
             self.out_fmt(
                 format!(
                     "  {} other orca process(es) running: {}",

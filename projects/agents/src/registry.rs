@@ -147,7 +147,7 @@ static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn AgentProvider>>>> =
 /// Register (or replace, by provider name) an agent/hook/prompt provider.
 pub fn register_provider(provider: Arc<dyn AgentProvider>) {
     let mut g = PROVIDERS.write().expect("agent registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -204,13 +204,15 @@ struct FfiAgentProvider {
 
 impl FfiAgentProvider {
     fn fetch<T: for<'de> Deserialize<'de> + Originated>(&self, op: &str) -> Vec<T> {
-        match (self.invoke)(op, serde_json::json!({}), None) {
-            Ok(value) => stamp_origin(
-                serde_json::from_value(value).unwrap_or_default(),
-                &self.name,
-            ),
-            Err(_) => Vec::new(),
-        }
+        (self.invoke)(op, serde_json::json!({}), None).map_or_else(
+            |_| Vec::new(),
+            |value| {
+                stamp_origin(
+                    serde_json::from_value(value).unwrap_or_default(),
+                    &self.name,
+                )
+            },
+        )
     }
 }
 
@@ -253,7 +255,7 @@ fn valid_hooks(hooks: Vec<HookDef>) -> Vec<HookDef> {
 }
 
 /// Unicode general category Cf (format characters).
-fn is_format_char(c: char) -> bool {
+const fn is_format_char(c: char) -> bool {
     matches!(
         c as u32,
         0x00AD
@@ -371,6 +373,7 @@ pub fn register_from_json(
 /// Compose the full agent roster across all registered providers. Registration
 /// order is precedence: a later provider overrides an earlier one on name
 /// collision (that's how an external plugin overrides a base-roster default).
+#[must_use]
 pub fn compose_agents() -> Vec<AgentDef> {
     let mut by_name: BTreeMap<String, AgentDef> = BTreeMap::new();
     for provider in providers() {
@@ -386,6 +389,7 @@ pub fn compose_agents() -> Vec<AgentDef> {
 /// writing settings). A hook runs an arbitrary shell command in the operator's
 /// Claude session, so only `(origin, hash)` pairs approved via
 /// `agent_hook.approve` are returned; see [`crate::hook_approval`].
+#[must_use]
 pub fn compose_hooks() -> Vec<HookDef> {
     let approved = crate::hook_approval::load();
     all_hooks()
@@ -410,6 +414,7 @@ pub(crate) fn all_hooks() -> Vec<HookDef> {
 
 /// Compose all skills across registered providers. Registration order is
 /// precedence: a later provider overrides an earlier one on skill-name collision.
+#[must_use]
 pub fn compose_skills() -> Vec<SkillDef> {
     let mut by_name: BTreeMap<String, SkillDef> = BTreeMap::new();
     for provider in providers() {
@@ -422,6 +427,7 @@ pub fn compose_skills() -> Vec<SkillDef> {
 
 /// Compose all slash commands across registered providers (later provider wins
 /// on name collision).
+#[must_use]
 pub fn compose_commands() -> Vec<CommandDef> {
     let mut by_name: BTreeMap<String, CommandDef> = BTreeMap::new();
     for provider in providers() {
@@ -433,6 +439,7 @@ pub fn compose_commands() -> Vec<CommandDef> {
 }
 
 /// Compose all CLAUDE.md fragments across registered providers.
+#[must_use]
 pub fn compose_prompt_fragments() -> Vec<PromptFragment> {
     providers()
         .iter()
@@ -459,9 +466,9 @@ mod tests {
 
     fn agent(name: &str, origin: &str) -> AgentDef {
         AgentDef {
-            name: name.to_string(),
+            name: name.to_owned(),
             body: format!("---\nname: {name}\n---\nbody"),
-            origin: origin.to_string(),
+            origin: origin.to_owned(),
         }
     }
 
@@ -475,7 +482,7 @@ mod tests {
             }])),
             _ => Ok(serde_json::json!([])),
         });
-        register_from_def("ext-plugin-xyz".to_string(), invoke);
+        register_from_def("ext-plugin-xyz".to_owned(), invoke);
 
         let roster = compose_agents();
         let owl = roster.iter().find(|a| a.name == "ffi-owl-xyz").unwrap();
@@ -488,7 +495,7 @@ mod tests {
     fn ffi_provider_transport_error_composes_to_nothing() {
         let invoke: InvokeThunk =
             Arc::new(|_op: &str, _args: serde_json::Value, _call| Err(serde_json::json!("boom")));
-        register_from_def("broken-xyz".to_string(), invoke);
+        register_from_def("broken-xyz".to_owned(), invoke);
         assert!(compose_agents().iter().all(|a| a.origin != "broken-xyz"));
         deregister_provider("broken-xyz");
     }
@@ -521,7 +528,7 @@ mod tests {
         let commands_json = r#"[{"name":"j-cmd-1","body":"c","origin":"jp"}]"#;
         let frags_json = r#"[{"heading":"H","body":"f","origin":"jp"}]"#;
         register_from_json(
-            "json-plugin-xyz".to_string(),
+            "json-plugin-xyz".to_owned(),
             agents_json,
             hooks_json,
             skills_json,
@@ -566,7 +573,7 @@ mod tests {
     #[test]
     fn register_from_json_malformed_degrades_to_empty() {
         register_from_json(
-            "json-broken-xyz".to_string(),
+            "json-broken-xyz".to_owned(),
             "not json",
             "not json",
             "not json",
@@ -652,7 +659,7 @@ mod tests {
             }])),
             _ => Ok(serde_json::json!([])),
         });
-        register_from_def("ffi-all-xyz".to_string(), invoke);
+        register_from_def("ffi-all-xyz".to_owned(), invoke);
 
         assert!(compose_agents().iter().any(|a| a.name == "fa"));
         let hook = compose_unapproved_hooks()
@@ -676,7 +683,7 @@ mod tests {
         let invoke: InvokeThunk = Arc::new(|_op: &str, _args: serde_json::Value, _call| {
             Ok(serde_json::json!({"not":"an array"}))
         });
-        register_from_def("ffi-baddecode-xyz".to_string(), invoke);
+        register_from_def("ffi-baddecode-xyz".to_owned(), invoke);
         assert!(
             compose_agents()
                 .iter()
@@ -689,7 +696,7 @@ mod tests {
     fn default_provider_accessors_are_empty() {
         struct MinimalProvider;
         impl AgentProvider for MinimalProvider {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "minimal"
             }
         }

@@ -401,7 +401,11 @@ fn serve_session<S: Read + Write + 'static>(
                             return res.map_err(|e| {
                                 let msg = match &e {
                                     Value::String(s) => s.clone(),
-                                    other => other.to_string(),
+                                    other @ (Value::Null
+                                    | Value::Bool(_)
+                                    | Value::Number(_)
+                                    | Value::Array(_)
+                                    | Value::Object(_)) => other.to_string(),
                                 };
                                 anyhow::anyhow!("instrumentation diag '{tool}' failed: {msg}")
                             });
@@ -463,7 +467,11 @@ fn backend_error(tool: &str, e: &Value) -> anyhow::Error {
     }
     let msg = match e {
         Value::String(s) => s.clone(),
-        other => other.to_string(),
+        other @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::Array(_)
+        | Value::Object(_)) => other.to_string(),
     };
     anyhow::anyhow!("backend '{tool}' failed: {msg}")
 }

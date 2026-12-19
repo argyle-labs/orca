@@ -72,7 +72,7 @@ mod tests {
         let mut s = UserTwoFactor {
             enrolled: true,
             step_up_from_risk: Some(Risk::High),
-            step_up_tools: ["garage.bucket_delete".to_string()].into(),
+            step_up_tools: ["garage.bucket_delete".to_owned()].into(),
         };
         put(&conn, &uid, &s).unwrap();
         assert_eq!(get(&conn, &uid).unwrap(), s);

@@ -9,6 +9,7 @@ pub use utils::path::expand_tilde;
 /// Thin re-export of the canonical resolver in `contract::config::paths` — the
 /// single source of truth for orca state-dir resolution. Kept here for the many
 /// call sites that already import `files::ops::orca_home`.
+#[must_use]
 pub fn orca_home() -> Option<PathBuf> {
     contract::config::orca_home()
 }
@@ -48,6 +49,7 @@ pub fn write_file(path: &str, content: &str, allow_unparseable: bool) -> Result<
 }
 
 /// `true` iff `path` exists. Symlinks resolve to their target.
+#[must_use]
 pub fn exists(path: &Path) -> bool {
     path.exists()
 }
@@ -103,7 +105,7 @@ mod tests {
     fn edit_file_rejects_missing_string() {
         let mut f = tempfile::NamedTempFile::new().unwrap();
         write!(f, "hello world").unwrap();
-        let path = f.path().to_str().unwrap().to_string();
+        let path = f.path().to_str().unwrap().to_owned();
         let err = edit_file(&path, "nonexistent", "replacement").unwrap_err();
         assert!(err.to_string().contains("not found"), "got: {err}");
     }
@@ -112,7 +114,7 @@ mod tests {
     fn edit_file_rejects_duplicate_match() {
         let mut f = tempfile::NamedTempFile::new().unwrap();
         write!(f, "foo foo").unwrap();
-        let path = f.path().to_str().unwrap().to_string();
+        let path = f.path().to_str().unwrap().to_owned();
         let err = edit_file(&path, "foo", "bar").unwrap_err();
         assert!(err.to_string().contains("matches 2"), "got: {err}");
     }
@@ -122,7 +124,7 @@ mod tests {
         let mut f = tempfile::NamedTempFile::new().unwrap();
         write!(f, "hello world").unwrap();
         f.flush().unwrap();
-        let path = f.path().to_str().unwrap().to_string();
+        let path = f.path().to_str().unwrap().to_owned();
         edit_file(&path, "world", "rust").unwrap();
         assert_eq!(read_file(&path).unwrap(), "hello rust");
     }
@@ -136,7 +138,7 @@ mod tests {
     #[test]
     fn write_file_creates_and_reads_back() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.txt").to_str().unwrap().to_string();
+        let path = dir.path().join("test.txt").to_str().unwrap().to_owned();
         write_file(&path, "brain content", false).unwrap();
         assert_eq!(read_file(&path).unwrap(), "brain content");
     }
@@ -149,7 +151,7 @@ mod tests {
     #[test]
     fn an_unparseable_config_is_refused_and_the_old_file_survives() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("network.xml").to_str().unwrap().to_string();
+        let path = dir.path().join("network.xml").to_str().unwrap().to_owned();
         write_file(&path, "<Net><A>1</A></Net>", false).expect("good xml");
 
         let err = write_file(&path, MANGLED_XML, false).expect_err("must refuse");
@@ -167,7 +169,7 @@ mod tests {
     #[test]
     fn forcing_an_unparseable_config_works_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("network.xml").to_str().unwrap().to_string();
+        let path = dir.path().join("network.xml").to_str().unwrap().to_owned();
         let msg = write_file(&path, MANGLED_XML, true).expect("forced");
         // Reported where the operator is looking, not only in a log they are not
         // reading. Repairing a broken file is legitimate; doing it unknowingly
@@ -182,7 +184,7 @@ mod tests {
         // blob write. Unknown extensions pass through untouched.
         let dir = tempfile::tempdir().unwrap();
         for name in ["notes.txt", "key.pem", "blob", "script.sh"] {
-            let path = dir.path().join(name).to_str().unwrap().to_string();
+            let path = dir.path().join(name).to_str().unwrap().to_owned();
             write_file(&path, MANGLED_XML, false)
                 .unwrap_or_else(|e| panic!("{name} must not be guarded: {e:#}"));
         }
@@ -198,7 +200,7 @@ mod tests {
             ("c.toml", "key = "),
             ("d.xml", MANGLED_XML),
         ] {
-            let path = dir.path().join(name).to_str().unwrap().to_string();
+            let path = dir.path().join(name).to_str().unwrap().to_owned();
             assert!(
                 write_file(&path, bad, false).is_err(),
                 "{name} must be refused"
@@ -210,7 +212,7 @@ mod tests {
     fn an_edit_cannot_break_a_config_that_parsed() {
         // The #563 mechanism exactly: an in-place edit of a working config.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("network.xml").to_str().unwrap().to_string();
+        let path = dir.path().join("network.xml").to_str().unwrap().to_owned();
         write_file(&path, "<Net><A>1</A></Net>", false).unwrap();
         let err = edit_file(&path, "<A>1</A>", "<A>1</A").expect_err("broken xml");
         assert!(format!("{err:#}").contains("xml"), "{err:#}");
@@ -221,7 +223,7 @@ mod tests {
     #[test]
     fn a_valid_edit_still_applies() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("network.xml").to_str().unwrap().to_string();
+        let path = dir.path().join("network.xml").to_str().unwrap().to_owned();
         write_file(&path, "<Net><A>1</A></Net>", false).unwrap();
         edit_file(&path, "<A>1</A>", "<A>2</A>").expect("valid edit");
         assert_eq!(read_file(&path).unwrap(), "<Net><A>2</A></Net>");
@@ -235,7 +237,7 @@ mod tests {
             .join("sub/dir/file.txt")
             .to_str()
             .unwrap()
-            .to_string();
+            .to_owned();
         write_file(&path, "nested", false).unwrap();
         assert_eq!(read_file(&path).unwrap(), "nested");
     }

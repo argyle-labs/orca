@@ -154,9 +154,9 @@ mod tests {
 
     fn bind(id: &str, source: &str, target: &str) -> MountSpec {
         MountSpec {
-            id: id.to_string(),
-            source: source.to_string(),
-            target: target.to_string(),
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
             kind: MountKind::Bind,
             size_limit_bytes: None,
             read_only: false,

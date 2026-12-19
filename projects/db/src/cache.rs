@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn host_status_roundtrips_then_evicts() {
-        let key = "test-roundtrip".to_string();
+        let key = "test-roundtrip".to_owned();
         HOST_STATUS_LATEST.insert(
             key.clone(),
             HostStatusEntry {
@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn runtime_spec_invalidation_clears_entry() {
-        let key = "test-runtime".to_string();
+        let key = "test-runtime".to_owned();
         PEER_RUNTIME_SPEC.insert(
             key.clone(),
             RuntimeSpecEntry {

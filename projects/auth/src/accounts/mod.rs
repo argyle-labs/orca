@@ -13,7 +13,7 @@ pub use rotate::{AccountRotateReport, AccountVerifyReport, Scrub};
 pub use store::{Account, AccountHolder, AccountState, Rotation};
 
 fn parse_kind(s: &str) -> Result<AccountKind, String> {
-    match serde_json::from_value(serde_json::Value::String(s.to_string())) {
+    match serde_json::from_value(serde_json::Value::String(s.to_owned())) {
         Ok(AccountKind::Unknown) | Err(_) => Err(format!(
             "unknown account kind '{s}' (os_user, app_user, api_key, service_token, ssh_key)"
         )),
@@ -111,7 +111,7 @@ pub struct AccountRotateArgs {
     pub preview: bool,
 }
 
-fn neutralize_rotate(args: &mut AccountRotateArgs) {
+const fn neutralize_rotate(args: &mut AccountRotateArgs) {
     args.preview = true;
 }
 
@@ -367,13 +367,16 @@ async fn update(args: AccountUpdateArgs) -> Result<Account> {
     account.updated_at = now();
     db::pool::Db::process()
         .write(|c| store::update(c, &account))
-        .map_err(|e| match applied_on_unit {
-            true => anyhow!(
-                "unit {} was updated but the orca record for account {} was not: {e:#}",
-                account.unit_id,
-                account.id
-            ),
-            false => e,
+        .map_err(|e| {
+            if applied_on_unit {
+                anyhow!(
+                    "unit {} was updated but the orca record for account {} was not: {e:#}",
+                    account.unit_id,
+                    account.id
+                )
+            } else {
+                e
+            }
         })?;
     Ok(account)
 }
@@ -437,13 +440,16 @@ async fn delete(id: &Id) -> Result<AccountDeleteOutput> {
     }
     let deleted = db::pool::Db::process()
         .write(|c| store::delete(c, &account.id))
-        .map_err(|e| match account.managed {
-            true => anyhow!(
-                "account {} was deleted from unit {} but its orca record remains: {e:#}",
-                account.id,
-                account.unit_id
-            ),
-            false => e,
+        .map_err(|e| {
+            if account.managed {
+                anyhow!(
+                    "account {} was deleted from unit {} but its orca record remains: {e:#}",
+                    account.id,
+                    account.unit_id
+                )
+            } else {
+                e
+            }
         })?;
     let secret_exists = db::pool::Db::process()
         .read(|c| secrets::get(c, &account.secret_ref))?

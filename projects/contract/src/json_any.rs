@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[allow(clippy::disallowed_types)]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 #[schemars(
     description = "Opaque JSON passthrough wrapper for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent). Using `Value` here is intentional — the upstream schema is not owned by orca."
@@ -48,7 +48,7 @@ mod tests {
 
     #[test]
     fn default_is_null() {
-        let v: JsonAny = Default::default();
+        let v: JsonAny = JsonAny::default();
         assert_eq!(v.0, Value::Null);
     }
 

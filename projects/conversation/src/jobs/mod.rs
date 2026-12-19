@@ -26,17 +26,18 @@ pub struct BackgroundJob {
 
 impl BackgroundJob {
     /// Check if the background task has finished.
+    #[must_use]
     pub fn is_finished(&self) -> bool {
         self.handle.is_finished()
     }
 
     /// Read the buffered output as a string.
+    #[must_use]
     pub fn output(&self) -> String {
-        if let Ok(buf) = self.buffer.lock() {
-            String::from_utf8_lossy(&buf).to_string()
-        } else {
-            "(buffer locked)".to_string()
-        }
+        self.buffer.lock().map_or_else(
+            |_| "(buffer locked)".to_owned(),
+            |buf| String::from_utf8_lossy(&buf).to_string(),
+        )
     }
 }
 
@@ -58,8 +59,9 @@ impl Default for JobManager {
 }
 
 impl JobManager {
-    pub fn new() -> Self {
-        JobManager {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
             jobs: Vec::new(),
             next_id: 1,
         }
@@ -147,6 +149,7 @@ impl JobManager {
     }
 
     /// List all jobs with their status.
+    #[must_use]
     pub fn list(&self) -> Vec<String> {
         if self.jobs.is_empty() {
             return vec!["no background jobs.".dimmed().to_string()];
@@ -170,8 +173,12 @@ impl JobManager {
     }
 
     /// Get the output of a specific job.
+    #[must_use]
     pub fn get_output(&self, id: usize) -> Option<String> {
-        self.jobs.iter().find(|j| j.id == id).map(|j| j.output())
+        self.jobs
+            .iter()
+            .find(|j| j.id == id)
+            .map(BackgroundJob::output)
     }
 
     /// Cancel a running job.
@@ -199,7 +206,7 @@ async fn run_background_chat(
 ) -> Result<()> {
     let mut messages = vec![Message::user(&prompt)];
     let mut tools = ToolRegistry {
-        output: output.clone(),
+        output: Arc::clone(&output),
         permissions: {
             let mut p = ::model::tools::bash::BashPermissions::default();
             p.auto_approve = true;
@@ -289,7 +296,7 @@ mod tests {
         let handle = tokio::spawn(async { Ok(()) });
         BackgroundJob {
             id,
-            prompt: prompt.to_string(),
+            prompt: prompt.to_owned(),
             buffer,
             handle,
             cancel: CancellationToken::new(),
@@ -300,12 +307,12 @@ mod tests {
     fn make_running_job(id: usize, prompt: &str) -> BackgroundJob {
         let (_, buffer) = buffer_sink();
         let handle = tokio::spawn(async {
-            tokio::time::sleep(tokio::time::Duration::from_secs(60)).await;
+            tokio::time::sleep(tokio::time::Duration::from_mins(1)).await;
             Ok(())
         });
         BackgroundJob {
             id,
-            prompt: prompt.to_string(),
+            prompt: prompt.to_owned(),
             buffer,
             handle,
             cancel: CancellationToken::new(),
@@ -620,26 +627,26 @@ mod tests {
                     Ok(::model::BackendResponse {
                         text: String::new(),
                         tool_calls: vec![ToolCall {
-                            id: "call-1".to_string(),
-                            name: "nonexistent_tool".to_string(),
+                            id: "call-1".to_owned(),
+                            name: "nonexistent_tool".to_owned(),
                             input: ::serde_json::json!({}),
                         }],
                         ..Default::default()
                     })
                 } else {
                     Ok(::model::BackendResponse {
-                        text: "final answer".to_string(),
+                        text: "final answer".to_owned(),
                         ..Default::default()
                     })
                 }
             })
         }
 
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "mock"
         }
 
-        fn model_id(&self) -> &str {
+        fn model_id(&self) -> &'static str {
             "mock-1"
         }
     }
@@ -654,7 +661,7 @@ mod tests {
         let (sink, _buffer) = buffer_sink();
         let cancel = CancellationToken::new();
         let res =
-            run_background_chat(backend, "sys".to_string(), "hi".to_string(), sink, cancel).await;
+            run_background_chat(backend, "sys".to_owned(), "hi".to_owned(), sink, cancel).await;
         assert!(res.is_ok(), "plain response should complete Ok");
     }
 
@@ -666,7 +673,7 @@ mod tests {
         let (sink, buffer) = buffer_sink();
         let cancel = CancellationToken::new();
         let res =
-            run_background_chat(backend, "sys".to_string(), "go".to_string(), sink, cancel).await;
+            run_background_chat(backend, "sys".to_owned(), "go".to_owned(), sink, cancel).await;
         assert!(res.is_ok());
         let out = String::from_utf8_lossy(&buffer.lock().unwrap()).to_string();
         // The tool call is echoed to the sink before execution.
@@ -685,7 +692,7 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
         let res =
-            run_background_chat(backend, "sys".to_string(), "x".to_string(), sink, cancel).await;
+            run_background_chat(backend, "sys".to_owned(), "x".to_owned(), sink, cancel).await;
         assert!(res.is_ok());
         let out = String::from_utf8_lossy(&buffer.lock().unwrap()).to_string();
         assert!(

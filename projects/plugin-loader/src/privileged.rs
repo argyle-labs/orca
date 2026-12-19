@@ -4,6 +4,7 @@ use plugin_toolkit::serde_json::{self, Value};
 
 pub const PRIVILEGED_CAPS: &[&str] = &[LXC_EXEC, LXC_PUSH, PRIVILEGED_APPLY];
 
+#[must_use]
 pub fn is_privileged_cap(cap: &str) -> bool {
     PRIVILEGED_CAPS.contains(&cap)
 }
@@ -22,7 +23,7 @@ pub(crate) fn helper_payload(cap: &str, args: Value, principal: &str) -> Result<
         return Err(anyhow!("{cap}: payload must be an object"));
     };
     if cap == PRIVILEGED_APPLY {
-        map.insert("plugin".into(), Value::String(principal.to_string()));
+        map.insert("plugin".into(), Value::String(principal.to_owned()));
     }
     Ok(serde_json::to_vec(&map)?)
 }
@@ -75,9 +76,12 @@ mod tests {
             stdout: b"{}".to_vec(),
             ..Default::default()
         });
-        let out = with_exec(rec.clone(), run_helper("lxc-exec", b"op".to_vec()))
-            .await
-            .unwrap();
+        let out = with_exec(
+            std::sync::Arc::<Recorder>::clone(&rec),
+            run_helper("lxc-exec", b"op".to_vec()),
+        )
+        .await
+        .unwrap();
         assert!(out.success);
         let calls = rec.calls();
         assert_eq!(
@@ -103,7 +107,7 @@ mod tests {
             role: role.into(),
             can_mutate: true,
         }));
-        let reaches: Vec<String> = reaches.iter().map(|r| r.to_string()).collect();
+        let reaches: Vec<String> = reaches.iter().map(ToString::to_string).collect();
         let args = if dry_run {
             json!({ contract::plan::DRY_RUN_FIELD: true })
         } else {

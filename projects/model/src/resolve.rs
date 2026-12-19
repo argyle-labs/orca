@@ -33,10 +33,10 @@ fn agent_pin_key(agent: &str) -> String {
 pub fn set_agent_model(agent: &str, model_id: Option<&str>) -> Result<()> {
     let conn = db::open_default()?;
     let key = agent_pin_key(agent);
-    match model_id {
-        Some(id) => db::settings::set(&conn, &key, id),
-        None => db::settings::delete(&conn, &key).map(|_| ()),
-    }
+    model_id.map_or_else(
+        || db::settings::delete(&conn, &key).map(|_| ()),
+        |id| db::settings::set(&conn, &key, id),
+    )
 }
 
 pub fn get_agent_model(agent: &str) -> Result<Option<String>> {
@@ -158,6 +158,7 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
 }
 
 /// Estimate the context window in tokens for a model.
+#[must_use]
 pub fn estimate_context_window(model: &Model) -> usize {
     use crate::discovery::classify_model;
     match model {
@@ -175,7 +176,7 @@ mod tests {
         db::models::Model {
             id: "test".into(),
             provider: provider.into(),
-            endpoint: endpoint.map(str::to_string),
+            endpoint: endpoint.map(str::to_owned),
             model_name: name.into(),
             is_default: true,
             enabled: true,

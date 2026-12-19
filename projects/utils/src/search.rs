@@ -1,16 +1,14 @@
 use anyhow::{Result, bail};
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// Find files matching a glob pattern under an optional base directory.
 pub fn glob_files(pattern: &str, base: Option<&str>) -> Result<String> {
-    let full_pattern = match base {
-        Some(b) => format!("{b}/{pattern}"),
-        None => pattern.to_string(),
-    };
+    let full_pattern = base.map_or_else(|| pattern.to_owned(), |b| format!("{b}/{pattern}"));
 
     let paths: Vec<String> = glob::glob(&full_pattern)
         .map_err(|e| anyhow::anyhow!("invalid glob pattern: {e}"))?
-        .filter_map(|entry| entry.ok())
+        .filter_map(std::result::Result::ok)
         .map(|p| p.to_string_lossy().to_string())
         .collect();
 
@@ -46,7 +44,7 @@ pub fn grep_content(pattern: &str, path: &str, case_insensitive: bool) -> Result
     results.truncate(200);
     let mut out = results.join("\n");
     if total > 200 {
-        out.push_str(&format!("\n... ({} more lines truncated)", total - 200));
+        _ = write!(out, "\n... ({} more lines truncated)", total - 200);
     }
     Ok(out)
 }
@@ -63,22 +61,21 @@ fn search_file(
         return Ok(());
     }
 
-    let content = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return Ok(()), // skip binary files
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return Ok(());
     };
 
     let search_pattern = if case_insensitive {
         pattern.to_lowercase()
     } else {
-        pattern.to_string()
+        pattern.to_owned()
     };
 
     for (line_no, line) in content.lines().enumerate() {
         let haystack = if case_insensitive {
             line.to_lowercase()
         } else {
-            line.to_string()
+            line.to_owned()
         };
         if haystack.contains(&search_pattern) {
             results.push(format!("{}:{}: {}", path.display(), line_no + 1, line));
@@ -95,7 +92,7 @@ fn search_dir(
     results: &mut Vec<String>,
 ) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.flatten().collect();
-    entries.sort_by_key(|e| e.path());
+    entries.sort_by_key(std::fs::DirEntry::path);
     for entry in entries {
         let path = entry.path();
         // Skip hidden dirs and common noise dirs

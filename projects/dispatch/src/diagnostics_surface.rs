@@ -35,6 +35,7 @@ fn schema_value<T: schemars::JsonSchema>() -> Value {
 }
 
 /// True iff `name` is one of the fixed diagnostics ops.
+#[must_use]
 pub fn diagnostics_owns(name: &str) -> bool {
     name == DIAGNOSE_TOOL || name == REPAIR_TOOL
 }
@@ -49,6 +50,7 @@ pub fn diagnostics_owns(name: &str) -> bool {
 /// with [`diagnostics_mutation_names`] it becomes a data mutation, so a
 /// `can_mutate` token may also opt in (the admin-by-default + per-token model).
 /// `diagnostics.diagnose` is read-only and stays `any` (omitted here).
+#[must_use]
 pub fn diagnostics_role_pairs() -> Vec<(&'static str, &'static str)> {
     vec![(REPAIR_TOOL, "admin")]
 }
@@ -56,12 +58,14 @@ pub fn diagnostics_role_pairs() -> Vec<(&'static str, &'static str)> {
 /// The diagnostics ops that are data mutations (write against a managed system),
 /// merged into the process-global mutation set alongside
 /// [`crate::data_mutation_names`]. Only `diagnostics.repair` mutates.
+#[must_use]
 pub fn diagnostics_mutation_names() -> Vec<&'static str> {
     vec![REPAIR_TOOL]
 }
 
 /// The two diagnostics ops as MCP `tools/list` entries, merged by
 /// [`crate::registry::mcp_definitions`].
+#[must_use]
 pub fn diagnostics_mcp_defs() -> Vec<Value> {
     vec![
         json!({
@@ -72,7 +76,7 @@ pub fn diagnostics_mcp_defs() -> Vec<Value> {
             // result schemas must be objects. Mirrors [`run_diagnose`].
             "outputSchema": json!({
                 "type": "object",
-                "properties": { "findings": { "type": "array", "items": schema_value::<contract::diagnostics::Finding>() } },
+                "properties": { "findings": { "type": "array", "items": schema_value::<diagnostics::Finding>() } },
                 "required": ["findings"],
             }),
         }),
@@ -116,6 +120,7 @@ async fn run_repair(args: &Value) -> Result<Value> {
 }
 
 /// The top-level `orca diagnostics` clap command (static — two subcommands).
+#[must_use]
 pub fn diagnostics_cli_command() -> clap::Command {
     let json_arg = |name: &'static str| {
         clap::Arg::new(name)
@@ -245,7 +250,7 @@ mod tests {
         .expect("is a diagnostics op")
         .expect("ok");
         assert_eq!(r["ok"], true);
-        assert!(contract::diagnostics::deregister_provider("dsurf-test"));
+        assert!(diagnostics::deregister_provider("dsurf-test"));
     }
 
     #[tokio::test]

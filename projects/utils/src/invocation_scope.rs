@@ -52,7 +52,8 @@ impl CoreVerbKey {
         (!CORE_VERB_KEY_CLAIMED.swap(true, Ordering::SeqCst)).then_some(Self(()))
     }
 
-    pub fn verb(
+    #[must_use]
+    pub const fn verb(
         &self,
         caller: VerbCaller,
         role: &'static str,
@@ -64,6 +65,7 @@ impl CoreVerbKey {
         CoreVerb::new(caller, role, execute_gated, dry_run, local, second_factor)
     }
 
+    #[must_use]
     pub fn chained(
         &self,
         verb: CoreVerb,
@@ -91,7 +93,7 @@ impl DaemonKey {
 }
 
 impl CoreVerb {
-    fn new(
+    const fn new(
         caller: VerbCaller,
         role: &'static str,
         execute_gated: bool,
@@ -117,35 +119,43 @@ impl CoreVerb {
         self
     }
 
+    #[must_use]
     pub fn call_chain(&self) -> &[String] {
         &self.call_chain
     }
 
-    pub fn call_budget(&self) -> Option<&Arc<AtomicUsize>> {
+    #[must_use]
+    pub const fn call_budget(&self) -> Option<&Arc<AtomicUsize>> {
         self.call_budget.as_ref()
     }
 
-    pub fn caller(&self) -> &VerbCaller {
+    #[must_use]
+    pub const fn caller(&self) -> &VerbCaller {
         &self.caller
     }
 
-    pub fn role(&self) -> &'static str {
+    #[must_use]
+    pub const fn role(&self) -> &'static str {
         self.role
     }
 
-    pub fn execute_gated(&self) -> bool {
+    #[must_use]
+    pub const fn execute_gated(&self) -> bool {
         self.execute_gated
     }
 
-    pub fn dry_run(&self) -> bool {
+    #[must_use]
+    pub const fn dry_run(&self) -> bool {
         self.dry_run
     }
 
-    pub fn local(&self) -> bool {
+    #[must_use]
+    pub const fn local(&self) -> bool {
         self.local
     }
 
-    pub fn second_factor(&self) -> bool {
+    #[must_use]
+    pub const fn second_factor(&self) -> bool {
         self.second_factor
     }
 }
@@ -163,7 +173,8 @@ enum Call {
 
 impl BackendCall {
     #[cfg(feature = "reactor")]
-    pub fn targeted(&self) -> bool {
+    #[must_use]
+    pub const fn targeted(&self) -> bool {
         matches!(self.0, Call::Verb { targeted: true, .. })
     }
 
@@ -173,7 +184,8 @@ impl BackendCall {
     }
 
     #[cfg(feature = "reactor")]
-    pub fn verb(&self) -> Option<&CoreVerb> {
+    #[must_use]
+    pub const fn verb(&self) -> Option<&CoreVerb> {
         match &self.0 {
             Call::Verb { verb, .. } => Some(verb),
             Call::Daemon => None,
@@ -186,7 +198,8 @@ impl BackendCall {
     }
 
     #[cfg(feature = "reactor")]
-    pub fn is_daemon(&self) -> bool {
+    #[must_use]
+    pub const fn is_daemon(&self) -> bool {
         matches!(self.0, Call::Daemon)
     }
 
@@ -196,6 +209,7 @@ impl BackendCall {
     }
 }
 
+#[must_use]
 pub fn backend_key(domain: &str, name: &str) -> String {
     format!("{domain}/{name}")
 }
@@ -218,6 +232,7 @@ pub async fn targeting<F: Future>(domain: &str, name: &str, f: F) -> F::Output {
 }
 
 #[cfg(feature = "reactor")]
+#[must_use]
 pub fn capture(domain: &str, name: &str) -> Option<BackendCall> {
     let Some(verb) = current_core_verb() else {
         return in_daemon_task().then_some(BackendCall(Call::Daemon));
@@ -233,8 +248,9 @@ pub(crate) async fn daemon_task<F: Future>(f: F) -> F::Output {
 }
 
 #[cfg(feature = "reactor")]
+#[must_use]
 pub fn in_daemon_task() -> bool {
-    DAEMON_TASK.try_with(|_| ()).is_ok()
+    DAEMON_TASK.try_with(|()| ()).is_ok()
 }
 
 #[cfg(feature = "reactor")]
@@ -254,6 +270,7 @@ pub mod testing {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
 
+    #[must_use]
     pub fn chained(
         verb: CoreVerb,
         call_chain: Vec<String>,
@@ -262,7 +279,8 @@ pub mod testing {
         verb.with_call(call_chain, call_budget)
     }
 
-    pub fn verb(
+    #[must_use]
+    pub const fn verb(
         caller: VerbCaller,
         role: &'static str,
         execute_gated: bool,

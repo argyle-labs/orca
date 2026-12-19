@@ -68,10 +68,7 @@ fn opt_real(row: &DbRow, col: &str) -> Option<f64> {
 /// Decode a JSON TEXT column into `T`, treating `Null`/absent/parse-failure as
 /// `T::default()`.
 fn json_col<T: serde::de::DeserializeOwned + Default>(row: &DbRow, col: &str) -> T {
-    match opt_text(row, col) {
-        Some(s) => serde_json::from_str(&s).unwrap_or_default(),
-        None => T::default(),
-    }
+    opt_text(row, col).map_or_else(T::default, |s| serde_json::from_str(&s).unwrap_or_default())
 }
 
 /// Build an empty-namespace `List` op for a core table.
@@ -115,7 +112,10 @@ fn delete_op(table: &str, key_col: &str, key: &str) -> DbOp {
 
 /// Configured MCP servers. Original SQL keyed on `name`; `args`/`env` are JSON.
 pub mod mcp_servers {
-    use super::*;
+    use super::{
+        BTreeMap, DbRow, DbValue, HashMap, Result, bool_col, db_op, delete_op, json_col, list_op,
+        text, upsert_op,
+    };
 
     #[derive(Debug, Clone)]
     pub struct ServerRow {
@@ -178,7 +178,10 @@ pub mod mcp_servers {
 
 /// Orca-tool → external-tool mappings per MCP server.
 pub mod tool_mappings {
-    use super::*;
+    use super::{
+        BTreeMap, DbRow, DbValue, Result, bool_col, db_op, delete_op, get_op, list_op, opt_real,
+        text, upsert_op,
+    };
 
     #[derive(Debug, Clone)]
     pub struct MappingRow {
@@ -257,10 +260,7 @@ pub mod tool_mappings {
         );
         row.insert(
             "confidence".into(),
-            match mapping.confidence {
-                Some(c) => DbValue::Real(c),
-                None => DbValue::Null,
-            },
+            mapping.confidence.map_or(DbValue::Null, DbValue::Real),
         );
         row.insert("enabled".into(), DbValue::Bool(mapping.enabled));
         db_op(&upsert_op("mcp_tool_mappings", row))?;
@@ -277,7 +277,10 @@ pub mod tool_mappings {
 
 /// Cached OpenAPI specs keyed on `name`.
 pub mod openapi_specs {
-    use super::*;
+    use super::{
+        BTreeMap, DbRow, DbValue, Result, bool_col, db_op, get_op, list_op, opt_text, text,
+        upsert_op,
+    };
 
     #[derive(Debug, Clone)]
     pub struct OpenApiSpecRow {
@@ -330,10 +333,8 @@ pub mod openapi_specs {
     }
 
     fn opt(v: &Option<String>) -> DbValue {
-        match v {
-            Some(s) => DbValue::Text(s.clone()),
-            None => DbValue::Null,
-        }
+        v.as_ref()
+            .map_or(DbValue::Null, |s| DbValue::Text(s.clone()))
     }
 }
 
@@ -342,7 +343,7 @@ pub mod openapi_specs {
 /// Registered plugins. `command_map` is a JSON object; `context_injection` and
 /// `specs_dir` may be NULL.
 pub mod plugins {
-    use super::*;
+    use super::{DbRow, HashMap, Result, bool_col, db_op, json_col, list_op, opt_text, text};
 
     #[derive(Debug, Clone)]
     pub struct PluginRow {
@@ -380,7 +381,7 @@ pub mod plugins {
 
 /// Per-plugin credentials.
 pub mod plugin_creds {
-    use super::*;
+    use super::{DbRow, Result, db_op, list_op, opt_text, text};
 
     #[derive(Debug, Clone)]
     pub struct CredentialRow {
@@ -668,13 +669,7 @@ mod tests {
             ("mcp_name", DbValue::Text(mcp_name.into())),
             ("external_tool", DbValue::Text("ext".into())),
             ("match_type", DbValue::Text("exact".into())),
-            (
-                "confidence",
-                match conf {
-                    Some(c) => DbValue::Real(c),
-                    None => DbValue::Null,
-                },
-            ),
+            ("confidence", conf.map_or(DbValue::Null, DbValue::Real)),
             ("enabled", DbValue::Bool(enabled)),
         ])
     }
@@ -764,10 +759,7 @@ mod tests {
             ("name", DbValue::Text(name.into())),
             (
                 "url",
-                match url {
-                    Some(u) => DbValue::Text(u.into()),
-                    None => DbValue::Null,
-                },
+                url.map_or(DbValue::Null, |u| DbValue::Text(u.into())),
             ),
             ("source_mcp", DbValue::Null),
             ("spec_json", DbValue::Text("{}".into())),
@@ -860,10 +852,7 @@ mod tests {
             ("value", DbValue::Text("secret".into())),
             (
                 "synced_at",
-                match synced {
-                    Some(s) => DbValue::Text(s.into()),
-                    None => DbValue::Null,
-                },
+                synced.map_or(DbValue::Null, |s| DbValue::Text(s.into())),
             ),
             ("updated_at", DbValue::Text("now".into())),
         ])

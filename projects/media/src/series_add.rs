@@ -83,8 +83,8 @@ pub struct SeriesRow {
 }
 
 impl SeriesRow {
-    fn new(id: String, already_listed: bool) -> Self {
-        SeriesRow {
+    const fn new(id: String, already_listed: bool) -> Self {
+        Self {
             id,
             already_listed,
             added: false,
@@ -104,7 +104,7 @@ impl SeriesRow {
 
     fn record(&mut self, view: &SeriesView, settled: bool, requested: Requested) {
         self.settled = Some(settled);
-        self.series = view.name.clone();
+        self.series.clone_from(&view.name);
         self.expected = view.expected;
         self.loaded = Some(view.items.len());
         self.wantable = Some(requested.selected + requested.remaining);
@@ -142,9 +142,9 @@ impl SeriesAddReport {
         dry_run: bool,
     ) -> Self {
         let sent = || series.iter().flat_map(|s| &s.actions).filter(|a| a.sent);
-        SeriesAddReport {
-            manager: manager.to_string(),
-            requester: requester.to_string(),
+        Self {
+            manager: manager.to_owned(),
+            requester: requester.to_owned(),
             dry_run,
             want,
             added: series.iter().filter(|s| s.added).count(),
@@ -307,7 +307,7 @@ async fn add_and_want(
 fn run_bounded<T>(polled: Polled<T>, budget: &Budget) -> Polled<T> {
     match polled {
         Polled::Expired(v) if budget.deadline().is_none() => Polled::Exhausted(v),
-        p => p,
+        p @ (Polled::Settled(_) | Polled::Exhausted(_) | Polled::Expired(_)) => p,
     }
 }
 
@@ -406,7 +406,7 @@ mod tests {
         fn lists(self, lists: &[&[&str]]) -> Self {
             *self.lists.lock().unwrap() = lists
                 .iter()
-                .map(|l| l.iter().map(|s| s.to_string()).collect())
+                .map(|l| l.iter().map(ToString::to_string).collect())
                 .collect();
             self
         }
@@ -440,7 +440,7 @@ mod tests {
 
     #[orca_async]
     impl SeriesManager for Mgr {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "mylar3"
         }
         async fn listed(&self) -> Result<Vec<String>, MediaError> {
@@ -483,7 +483,7 @@ mod tests {
 
     #[orca_async]
     impl Requester for Req {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "mylar3"
         }
         fn media_type(&self) -> MediaType {
@@ -537,7 +537,7 @@ mod tests {
     }
 
     fn ids(ids: &[&str]) -> Vec<String> {
-        ids.iter().map(|s| s.to_string()).collect()
+        ids.iter().map(ToString::to_string).collect()
     }
 
     async fn run(mgr: &Mgr, req: &Req, which: &[&str], plan: &SeriesAddPlan) -> SeriesAddReport {
@@ -647,7 +647,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(r.queued, 3);
-        assert_eq!(start.elapsed(), Duration::from_secs(60));
+        assert_eq!(start.elapsed(), Duration::from_mins(1));
     }
 
     #[tokio::test(start_paused = true)]
@@ -893,7 +893,7 @@ mod tests {
             .views("2", vec![numbered("i", 2, None)]);
         let plan = SeriesAddPlan {
             poll: Poll {
-                interval: Duration::from_secs(3600),
+                interval: Duration::from_hours(1),
                 attempts: 5,
             },
             ..plan(true)
@@ -902,7 +902,7 @@ mod tests {
         let r = run(&mgr, &Req::default(), &["2"], &plan).await;
         assert_eq!((r.queued, r.series_failed), (2, 0));
         assert_eq!(mgr.calls(), vec!["listed", "series"]);
-        assert!(start.elapsed() < Duration::from_secs(3600));
+        assert!(start.elapsed() < Duration::from_hours(1));
     }
 
     #[tokio::test(start_paused = true)]

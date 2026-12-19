@@ -11,7 +11,7 @@ use std::time::Duration;
 
 // ── DB token helpers ──────────────────────────────────────────────────────────
 
-fn open_db() -> anyhow::Result<rusqlite::Connection> {
+fn open_db() -> Result<rusqlite::Connection> {
     db::open_default()
 }
 
@@ -20,9 +20,9 @@ fn store_oauth(service: &str, access_token: &str, refresh_token: Option<&str>) -
     crate::oauth_store::upsert(
         &conn,
         &crate::oauth_store::TokenRow {
-            service: service.to_string(),
-            access_token: access_token.to_string(),
-            refresh_token: refresh_token.map(str::to_string),
+            service: service.to_owned(),
+            access_token: access_token.to_owned(),
+            refresh_token: refresh_token.map(str::to_owned),
             expires_at: None,
         },
     )?;
@@ -43,6 +43,7 @@ fn delete_oauth(service: &str) {
 
 /// Drop a stored OAuth token without printing. Used by the unified
 /// `AuthService::logout` impl. Returns `true` if a row was removed.
+#[must_use]
 pub fn delete_oauth_silent(service: &str) -> bool {
     let Ok(conn) = open_db() else {
         return false;
@@ -53,14 +54,17 @@ pub fn delete_oauth_silent(service: &str) -> bool {
 }
 
 // Public aliases used across the codebase
+#[must_use]
 pub fn load_github_token() -> Option<String> {
     load_oauth("github").map(|r| r.access_token)
 }
 
+#[must_use]
 pub fn load_atlassian_access_token() -> Option<String> {
     load_oauth("atlassian").map(|r| r.access_token)
 }
 
+#[must_use]
 pub fn load_atlassian_refresh_token() -> Option<String> {
     load_oauth("atlassian").and_then(|r| r.refresh_token)
 }
@@ -279,15 +283,15 @@ fn receive_callback(listener: TcpListener, expected_state: &str) -> Result<Strin
 
     let first_line = request.lines().next().unwrap_or("");
     let path = first_line.split_whitespace().nth(1).unwrap_or("");
-    let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let query = path.split_once('?').map_or("", |(_, q)| q);
 
     let mut code = None;
     let mut state = None;
     for pair in query.split('&') {
         if let Some(v) = pair.strip_prefix("code=") {
-            code = Some(v.to_string());
+            code = Some(v.to_owned());
         } else if let Some(v) = pair.strip_prefix("state=") {
-            state = Some(v.to_string());
+            state = Some(v.to_owned());
         }
     }
 

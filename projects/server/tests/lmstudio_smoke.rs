@@ -3,6 +3,9 @@
 // Serializes concurrent test execution with a std::Mutex held across await — intentional.
 #![allow(clippy::await_holding_lock)]
 
+use ::model::backend::{LMStudioBackend, ModelBackend, buffer_sink};
+use ::model::{Message, StopReason};
+use contract::ToolDef;
 /// LM Studio smoke tests — validate end-to-end communication with local models.
 ///
 /// Each test owns the model lifecycle: unload everything, load its model, run,
@@ -13,9 +16,7 @@
 ///
 /// Requirements: LM Studio running on localhost:1234, `lms` CLI on PATH,
 /// and the models referenced below available on disk.
-use ::model::backend::{LMStudioBackend, ModelBackend, buffer_sink};
-use ::model::{Message, StopReason};
-use contract::ToolDef;
+use contract::config::Ports;
 use serde_json::json;
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -29,7 +30,7 @@ fn acquire_lms() -> MutexGuard<'static, ()> {
     LMS_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 // ── Model identifiers ─────────────────────────────────────────────────────────
@@ -300,7 +301,7 @@ async fn lmstudio_thinking_model() {
 
     teardown();
 
-    let text = response.text.trim().to_string();
+    let text = response.text.trim().to_owned();
     assert!(
         !text.is_empty(),
         "expected non-empty answer from thinking model"
@@ -554,9 +555,9 @@ async fn lmstudio_system_prompt_respected() {
 
     teardown();
 
-    let text = response.text.trim().to_string();
+    let text = response.text.trim().to_owned();
     assert!(
-        text.contains("4"),
+        text.contains('4'),
         "expected '4' in response; got: {text:?}"
     );
 }
@@ -665,16 +666,16 @@ async fn lmstudio_mcp_run_agent_offload() {
     let home = std::env::var("HOME").expect("HOME not set");
     let config = contract::config::Config {
         anthropic_api_key: None,
-        lmstudio_url: LMS_URL.to_string(),
+        lmstudio_url: LMS_URL.to_owned(),
         ollama_url: String::new(),
         default_model: contract::config::Model::LMStudio {
-            id: FAST_MODEL.to_string(),
+            id: FAST_MODEL.to_owned(),
             url: String::new(),
         },
         app_dir: std::path::PathBuf::from(format!("{home}/.orca")),
         memory_root: std::path::PathBuf::from(format!("{home}/.orca/memory")),
         db_path: std::path::PathBuf::from(format!("{home}/.orca/orca.db")),
-        ports: Default::default(),
+        ports: Ports::default(),
     };
 
     let (sink, buf) = buffer_sink();
@@ -685,7 +686,7 @@ async fn lmstudio_mcp_run_agent_offload() {
 
     // Run a one-shot task through the full session pipeline
     session
-        .one_shot("Reply with exactly the number 42 and nothing else.".to_string())
+        .one_shot("Reply with exactly the number 42 and nothing else.".to_owned())
         .await
         .expect("one_shot failed");
 

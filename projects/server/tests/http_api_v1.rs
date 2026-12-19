@@ -84,11 +84,8 @@ async fn system_health_by_id_returns_one_bare_report() {
     )
     .await;
     let local = &sweep["systems"][0]["health"];
-    let machine_id = local["machineId"].as_str().unwrap_or_default().to_string();
-    let display_name = local["displayName"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    let machine_id = local["machineId"].as_str().unwrap_or_default().to_owned();
+    let display_name = local["displayName"].as_str().unwrap_or_default().to_owned();
     assert!(
         !machine_id.is_empty() && !display_name.is_empty(),
         "sweep must identify the system: {sweep}"
@@ -513,7 +510,7 @@ fn install_fake_plugin() {
     });
     dispatch::tool_roles::install_plugin_tools([
         (
-            PLUGIN_ANY_TOOL.to_string(),
+            PLUGIN_ANY_TOOL.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Any,
                 true,
@@ -521,7 +518,7 @@ fn install_fake_plugin() {
             ),
         ),
         (
-            PLUGIN_ADMIN_TOOL.to_string(),
+            PLUGIN_ADMIN_TOOL.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
                 false,
@@ -674,7 +671,7 @@ async fn read_role_cannot_tell_unknown_from_forbidden() {
             .split(" (ref ")
             .next()
             .unwrap()
-            .to_string();
+            .to_owned();
         seen.push((status, body));
     }
     assert_eq!(seen[0].0, StatusCode::FORBIDDEN);

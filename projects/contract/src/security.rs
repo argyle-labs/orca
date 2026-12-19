@@ -25,21 +25,22 @@ pub enum Severity {
 }
 
 impl Severity {
-    pub const ALL: [Severity; 5] = [
-        Severity::Unknown,
-        Severity::Low,
-        Severity::Medium,
-        Severity::High,
-        Severity::Critical,
+    pub const ALL: [Self; 5] = [
+        Self::Unknown,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Critical,
     ];
 
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Severity::Unknown => "unknown",
-            Severity::Low => "low",
-            Severity::Medium => "medium",
-            Severity::High => "high",
-            Severity::Critical => "critical",
+            Self::Unknown => "unknown",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
         }
     }
 }
@@ -48,7 +49,7 @@ impl std::str::FromStr for Severity {
     type Err = String;
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
-        Severity::ALL
+        Self::ALL
             .into_iter()
             .find(|v| v.as_str().eq_ignore_ascii_case(s))
             .ok_or_else(|| format!("unknown severity `{s}`"))
@@ -108,7 +109,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn SecurityScanner>>>> =
 /// id, so a different plugin cannot take over an existing name through it.
 pub fn register_scanner(scanner: Arc<dyn SecurityScanner>) {
     let mut g = GLOBAL.write().expect("security registry poisoned");
-    let name = scanner.name().to_string();
+    let name = scanner.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|s| s.name() == name) {
         tracing::warn!(scanner = %name, "security scanner re-registered; replacing");
         *slot = scanner;
@@ -219,7 +220,7 @@ impl SecurityScanner for ScannerProxy {
     }
 
     fn scan(&self, request: ScanRequest) -> BoxFuture<'_, Result<ScanReport>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         Box::pin(async move {
             let args = serde_json::to_value(&request)?;
@@ -276,7 +277,7 @@ mod tests {
     struct Fake;
 
     impl SecurityScanner for Fake {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "sec-contract-fake"
         }
         fn scan(&self, request: ScanRequest) -> BoxFuture<'_, Result<ScanReport>> {

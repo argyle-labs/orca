@@ -127,11 +127,11 @@ pub fn list(
     let mut args: Vec<String> = Vec::new();
     if let Some(n) = noun {
         sql.push_str(" AND noun = ?");
-        args.push(n.to_string());
+        args.push(n.to_owned());
     }
     if let Some(h) = host_owner {
         sql.push_str(" AND host_owner = ?");
-        args.push(h.to_string());
+        args.push(h.to_owned());
     }
     sql.push_str(" ORDER BY noun, name, host_owner");
 
@@ -362,7 +362,7 @@ pub fn upsert_mesh_row(
     let row_id = if uuidv7.is_empty() {
         get_owned(conn, host_owner, noun, name)?.map_or_else(utils::id::new, |p| p.id)
     } else {
-        uuidv7.to_string()
+        uuidv7.to_owned()
     };
     let local_updated: Option<String> = conn
         .query_row(
@@ -460,7 +460,7 @@ fn replicate_merge(conn: &Connection, rows: serde_json::Value) -> Result<usize> 
             row.get(k)
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
-                .to_string()
+                .to_owned()
         };
         let host_owner = field("host_owner");
         let noun = field("noun");
@@ -490,7 +490,7 @@ fn replicate_merge(conn: &Connection, rows: serde_json::Value) -> Result<usize> 
         let updated_at = field("updated_at");
         let updated_by = {
             let u = field("updated_by");
-            if u.is_empty() { "mesh".to_string() } else { u }
+            if u.is_empty() { "mesh".to_owned() } else { u }
         };
         let uuidv7 = field("uuidv7");
         let is_replica = local.is_empty() || host_owner != local;

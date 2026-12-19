@@ -71,6 +71,7 @@ pub async fn fetch(url: &str) -> Result<Spec> {
 
 /// Flatten a spec into a list of `(method, path, operationId, summary, tags)`.
 /// Operations are emitted in spec order; the registry/UI groups by tag.
+#[must_use]
 pub fn operations(spec: &Spec) -> Vec<OperationSummary> {
     let mut out = Vec::new();
     let Some(paths) = spec.paths.as_ref() else {
@@ -89,7 +90,7 @@ pub fn operations(spec: &Spec) -> Vec<OperationSummary> {
         ] {
             if let Some(op) = op {
                 out.push(OperationSummary {
-                    method: method.to_string(),
+                    method: method.to_owned(),
                     path: path.clone(),
                     operation_id: op.operation_id.clone(),
                     summary: op.summary.clone(),

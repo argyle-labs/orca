@@ -71,7 +71,7 @@ static DAEMON_USED: AtomicUsize = AtomicUsize::new(0);
 
 /// Close codes a plugin may send (RFC 6455 §7.4; 1004-1006 and 1015 are
 /// reserved for the endpoint, never sent on the wire).
-fn valid_close_code(code: u16) -> bool {
+const fn valid_close_code(code: u16) -> bool {
     matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999)
 }
 
@@ -154,7 +154,7 @@ fn fits(used: &AtomicUsize, limit: usize, need: usize) -> bool {
     limit.saturating_sub(used.load(Ordering::Relaxed)) >= need
 }
 
-fn chunk_len(chunk: &WsChunk) -> usize {
+const fn chunk_len(chunk: &WsChunk) -> usize {
     match chunk {
         WsChunk::Text { text } => text.len(),
         WsChunk::Binary { bytes } => bytes.len(),
@@ -186,7 +186,9 @@ fn sessions() -> &'static Mutex<HashMap<String, Owned>> {
 }
 
 fn table() -> std::sync::MutexGuard<'static, HashMap<String, Owned>> {
-    sessions().lock().unwrap_or_else(|p| p.into_inner())
+    sessions()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 thread_local! {
@@ -222,10 +224,9 @@ fn wait_limit(requested_ms: Option<u64>) -> Duration {
     let wait = requested_ms
         .map_or(DEFAULT_TIMEOUT, Duration::from_millis)
         .min(MAX_WAIT);
-    match INVOKE_DEADLINE.get() {
-        Some(deadline) => wait.min(deadline.saturating_duration_since(Instant::now())),
-        None => wait,
-    }
+    INVOKE_DEADLINE.get().map_or(wait, |deadline| {
+        wait.min(deadline.saturating_duration_since(Instant::now()))
+    })
 }
 
 fn message_limit(requested: Option<u64>) -> usize {
@@ -244,7 +245,7 @@ pub(crate) fn open(mut req: WsOpen, principal: &str) -> Result<WsChunk> {
     let max_message = message_limit(req.max_message_bytes);
     let budget = {
         let mut table = table();
-        let owned = table.entry(principal.to_string()).or_default();
+        let owned = table.entry(principal.to_owned()).or_default();
         if owned.sessions.len() >= MAX_SESSIONS {
             return Err(session_limit(principal));
         }
@@ -279,7 +280,7 @@ pub(crate) fn open(mut req: WsOpen, principal: &str) -> Result<WsChunk> {
     };
 
     let mut table = table();
-    let owned = table.entry(principal.to_string()).or_default();
+    let owned = table.entry(principal.to_owned()).or_default();
     if owned.sessions.len() >= MAX_SESSIONS {
         drop(table);
         session.pump.abort();
@@ -295,7 +296,7 @@ pub(crate) fn open(mut req: WsOpen, principal: &str) -> Result<WsChunk> {
     #[cfg(test)]
     let done = REVOKE_DONE.with_borrow(Clone::clone);
     if let Some(url) = watch {
-        let revoke = revoke_when_unmarked(principal.to_string(), id, url, db_path);
+        let revoke = revoke_when_unmarked(principal.to_owned(), id, url, db_path);
         cap_runtime().spawn(async move {
             revoke.await;
             #[cfg(test)]
@@ -323,10 +324,7 @@ async fn revoke_when_unmarked(
         let (p, u, path) = (principal.clone(), url.clone(), db_path.clone());
         let allowed = tokio::task::spawn_blocking(move || {
             let check = || crate::tls_policy::effective_insecure(&p, &u, true).is_ok();
-            match path {
-                Some(path) => db::with_thread_db_path(&path, check),
-                None => check(),
-            }
+            path.map_or_else(check, |path| db::with_thread_db_path(&path, check))
         })
         .await
         .unwrap_or(true);
@@ -418,7 +416,7 @@ pub(crate) fn close(req: WsClose, principal: &str) -> Result<()> {
 }
 
 /// Drop every session `principal` holds; called when its process exits.
-pub fn drop_sessions(principal: &str) {
+pub(crate) fn drop_sessions(principal: &str) {
     let Some(owned) = table().remove(principal) else {
         return;
     };
@@ -460,7 +458,7 @@ pub(crate) fn insert_idle_session(principal: &str) -> IdleSession {
     let (_, in_rx) = mpsc::unbounded_channel();
     let pump = cap_runtime().spawn(std::future::pending());
     let mut table = table();
-    let owned = table.entry(principal.to_string()).or_default();
+    let owned = table.entry(principal.to_owned()).or_default();
     owned.next += 1;
     let id = owned.next;
     let backlog = Arc::new(Backlog::new(DEFAULT_MESSAGE, Arc::clone(&owned.budget)));
@@ -632,17 +630,14 @@ async fn pump(
     loop {
         tokio::select! {
             cmd = cmds.recv() => match cmd {
-                Some(Cmd::Send(msg, ack)) => match timeout(WRITE_TIMEOUT, ws.send(msg)).await {
-                    Ok(sent) => {
-                        _ = ack.send(sent.map_err(|e| anyhow!("ws.send: {e}")));
-                    }
-                    Err(_) => {
-                        let ended = || anyhow!("ws.send: peer stalled for {WRITE_TIMEOUT:?}; session ended");
-                        cmds.close();
-                        _ = inbound.send(Err(ended()));
-                        _ = ack.send(Err(ended()));
-                        return;
-                    }
+                Some(Cmd::Send(msg, ack)) => if let Ok(sent) = timeout(WRITE_TIMEOUT, ws.send(msg)).await {
+                    _ = ack.send(sent.map_err(|e| anyhow!("ws.send: {e}")));
+                } else {
+                    let ended = || anyhow!("ws.send: peer stalled for {WRITE_TIMEOUT:?}; session ended");
+                    cmds.close();
+                    _ = inbound.send(Err(ended()));
+                    _ = ack.send(Err(ended()));
+                    return;
                 },
                 Some(Cmd::Close(code, ack)) => {
                     let frame = CloseFrame {
@@ -765,7 +760,7 @@ mod tests {
             &self,
             _: rustls::server::ClientHello<'_>,
         ) -> Option<Arc<rustls::sign::CertifiedKey>> {
-            Some(self.0.clone())
+            Some(Arc::clone(&self.0))
         }
     }
 

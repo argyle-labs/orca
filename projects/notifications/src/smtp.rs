@@ -5,6 +5,7 @@
 //! degrade to `- {label}` lines and `click` becomes a trailing `Open: {url}`
 //! line, per the crate's rendering guidance.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use db::pool::Db;
@@ -30,7 +31,7 @@ pub struct SmtpBackend {
 
 #[orca_async]
 impl Backend for SmtpBackend {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "smtp"
     }
 
@@ -83,9 +84,9 @@ impl Backend for SmtpBackend {
         let id = response
             .message()
             .last()
-            .map(|s| s.trim().to_string())
+            .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "sent".to_string());
+            .unwrap_or_else(|| "sent".to_owned());
         Ok(MessageRef::new("smtp", id))
     }
 }
@@ -96,6 +97,7 @@ fn passes_floor(sev: Severity, floor: Severity) -> bool {
 }
 
 /// Single-line subject: `[SEVERITY] title`, with newlines stripped.
+#[must_use]
 pub fn render_subject(event: &Event) -> String {
     let word = match event.severity {
         Severity::Info => "INFO",
@@ -110,6 +112,7 @@ pub fn render_subject(event: &Event) -> String {
 /// Plain-text body: title, blank line, body; then Host/Source lines when set;
 /// then each field as `key: value`; actions degrade to `- label` lines; a set
 /// `click` becomes a trailing `Open: url` line.
+#[must_use]
 pub fn render_body(event: &Event) -> String {
     let mut out = String::new();
     out.push_str(&event.title);
@@ -119,31 +122,33 @@ pub fn render_body(event: &Event) -> String {
         out.push('\n');
     }
     if let Some(host) = &event.host {
-        out.push_str(&format!("Host: {host}\n"));
+        _ = writeln!(out, "Host: {host}");
     }
-    out.push_str(&format!("Source: {}\n", event.source));
+    _ = writeln!(out, "Source: {}", event.source);
     for f in &event.fields {
-        out.push_str(&format!("{}: {}\n", f.key, f.value));
+        _ = writeln!(out, "{}: {}", f.key, f.value);
     }
     for a in &event.actions {
-        out.push_str(&format!("- {}\n", a.label));
+        _ = writeln!(out, "- {}", a.label);
     }
     if let Some(click) = &event.click {
-        out.push_str(&format!("Open: {click}\n"));
+        _ = writeln!(out, "Open: {click}");
     }
     out
 }
 
 /// Split a recipients setting on commas/whitespace, trimming and dropping empties.
+#[must_use]
 pub fn parse_recipients(raw: &str) -> Vec<String> {
     raw.split([',', ' ', '\t', '\n', '\r'])
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+        .map(ToOwned::to_owned)
         .collect()
 }
 
 /// Parse a severity name (case-insensitive), defaulting to `Warn` on unknown.
+#[must_use]
 pub fn parse_severity(raw: &str) -> Severity {
     match raw.trim().to_ascii_lowercase().as_str() {
         "info" => Severity::Info,
@@ -203,12 +208,10 @@ pub fn register_from_settings() {
         .and_then(|p| p.trim().parse::<u16>().ok())
         .unwrap_or(587);
     let starttls = starttls
-        .map(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
-        .unwrap_or(true);
+        .is_none_or(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"));
     let min_severity = min_severity
         .as_deref()
-        .map(parse_severity)
-        .unwrap_or(Severity::Warn);
+        .map_or(Severity::Warn, parse_severity);
     let username = username.filter(|s| !s.trim().is_empty());
 
     crate::register_backend(Arc::new(SmtpBackend {

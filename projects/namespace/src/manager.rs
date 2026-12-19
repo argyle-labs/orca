@@ -25,17 +25,19 @@ pub enum Role {
 }
 
 impl Role {
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            Role::Viewer => "viewer",
-            Role::Collaborator => "collaborator",
+            Self::Viewer => "viewer",
+            Self::Collaborator => "collaborator",
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "viewer" => Some(Role::Viewer),
-            "collaborator" => Some(Role::Collaborator),
+            "viewer" => Some(Self::Viewer),
+            "collaborator" => Some(Self::Collaborator),
             _ => None,
         }
     }
@@ -52,16 +54,19 @@ pub enum Access {
 
 impl Access {
     /// Is read access permitted?
-    pub fn can_read(self) -> bool {
-        !matches!(self, Access::None)
+    #[must_use]
+    pub const fn can_read(self) -> bool {
+        !matches!(self, Self::None)
     }
     /// Is write access permitted?
-    pub fn can_write(self) -> bool {
-        matches!(self, Access::Owner | Access::Collaborator)
+    #[must_use]
+    pub const fn can_write(self) -> bool {
+        matches!(self, Self::Owner | Self::Collaborator)
     }
     /// Is admin (delete, share-management, ownership) permitted?
-    pub fn can_admin(self) -> bool {
-        matches!(self, Access::Owner)
+    #[must_use]
+    pub const fn can_admin(self) -> bool {
+        matches!(self, Self::Owner)
     }
 }
 
@@ -90,18 +95,23 @@ pub struct Namespace {
 }
 
 impl Namespace {
+    #[must_use]
     pub fn agents_dir(&self) -> PathBuf {
         self.root.join("agents")
     }
+    #[must_use]
     pub fn plugins_toml(&self) -> PathBuf {
         self.root.join("plugins.toml")
     }
+    #[must_use]
     pub fn hosts_toml(&self) -> PathBuf {
         self.root.join("hosts.toml")
     }
+    #[must_use]
     pub fn contexts_dir(&self) -> PathBuf {
         self.root.join("contexts")
     }
+    #[must_use]
     pub fn dashboards_dir(&self) -> PathBuf {
         self.root.join("dashboards")
     }
@@ -135,14 +145,17 @@ pub struct NamespaceManager {
 }
 
 impl NamespaceManager {
-    pub fn new(namespaces_root: PathBuf) -> Self {
+    #[must_use]
+    pub const fn new(namespaces_root: PathBuf) -> Self {
         Self { namespaces_root }
     }
 
+    #[must_use]
     pub fn from_config(cfg: &contract::config::Config) -> Self {
         Self::new(cfg.profiles_dir())
     }
 
+    #[must_use]
     pub fn namespaces_root(&self) -> &Path {
         &self.namespaces_root
     }
@@ -159,7 +172,7 @@ impl NamespaceManager {
         if let Some(_existing) = crate::profiles::get_by_owner_and_name(conn, owner_user_id, name)
             .map_err(NamespaceError::Other)?
         {
-            return Err(NamespaceError::NameTaken(name.to_string()));
+            return Err(NamespaceError::NameTaken(name.to_owned()));
         }
         let id = utils::id::new();
         let row = crate::profiles::create(conn, &id, name, owner_user_id, description)
@@ -181,13 +194,13 @@ impl NamespaceManager {
         let access = self.access(conn, namespace_id, requesting_user_id)?;
         if !access.can_read() {
             return Err(NamespaceError::PermissionDenied {
-                user: requesting_user_id.to_string(),
-                namespace: namespace_id.to_string(),
+                user: requesting_user_id.to_owned(),
+                namespace: namespace_id.to_owned(),
             });
         }
         let row = crate::profiles::get(conn, namespace_id)
             .map_err(NamespaceError::Other)?
-            .ok_or_else(|| NamespaceError::NotFound(namespace_id.to_string()))?;
+            .ok_or_else(|| NamespaceError::NotFound(namespace_id.to_owned()))?;
         Ok(Namespace::from_row(row, &self.namespaces_root))
     }
 
@@ -247,14 +260,14 @@ impl NamespaceManager {
         let access = self.access(conn, namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
-                user: requesting_user_id.to_string(),
-                namespace: namespace_id.to_string(),
+                user: requesting_user_id.to_owned(),
+                namespace: namespace_id.to_owned(),
             });
         }
         if !crate::profiles::update(conn, namespace_id, name, description)
             .map_err(NamespaceError::Other)?
         {
-            return Err(NamespaceError::NotFound(namespace_id.to_string()));
+            return Err(NamespaceError::NotFound(namespace_id.to_owned()));
         }
         Ok(())
     }
@@ -269,12 +282,12 @@ impl NamespaceManager {
         let access = self.access(conn, namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
-                user: requesting_user_id.to_string(),
-                namespace: namespace_id.to_string(),
+                user: requesting_user_id.to_owned(),
+                namespace: namespace_id.to_owned(),
             });
         }
         if !crate::profiles::delete(conn, namespace_id).map_err(NamespaceError::Other)? {
-            return Err(NamespaceError::NotFound(namespace_id.to_string()));
+            return Err(NamespaceError::NotFound(namespace_id.to_owned()));
         }
         let dir = self.namespaces_root.join(namespace_id);
         if dir.exists() {
@@ -295,8 +308,8 @@ impl NamespaceManager {
         let access = self.access(conn, namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
-                user: requesting_user_id.to_string(),
-                namespace: namespace_id.to_string(),
+                user: requesting_user_id.to_owned(),
+                namespace: namespace_id.to_owned(),
             });
         }
         if requesting_user_id == with_user_id {
@@ -320,8 +333,8 @@ impl NamespaceManager {
         let access = self.access(conn, namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
-                user: requesting_user_id.to_string(),
-                namespace: namespace_id.to_string(),
+                user: requesting_user_id.to_owned(),
+                namespace: namespace_id.to_owned(),
             });
         }
         crate::profiles::unshare(conn, namespace_id, with_user_id).map_err(NamespaceError::Other)
@@ -337,8 +350,8 @@ impl NamespaceManager {
         let access = self.access(conn, namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
-                user: requesting_user_id.to_string(),
-                namespace: namespace_id.to_string(),
+                user: requesting_user_id.to_owned(),
+                namespace: namespace_id.to_owned(),
             });
         }
         let rows =
@@ -362,8 +375,8 @@ impl NamespaceManager {
         let access = self.access(conn, namespace_id, user_id)?;
         if !access.can_read() {
             return Err(NamespaceError::PermissionDenied {
-                user: user_id.to_string(),
-                namespace: namespace_id.to_string(),
+                user: user_id.to_owned(),
+                namespace: namespace_id.to_owned(),
             });
         }
         crate::profiles::set_active(conn, user_id, namespace_id).map_err(NamespaceError::Other)?;
@@ -447,8 +460,8 @@ impl NamespaceManager {
         let access = self.access(conn, namespace_id, requesting_user_id)?;
         if !access.can_write() {
             return Err(NamespaceError::PermissionDenied {
-                user: requesting_user_id.to_string(),
-                namespace: namespace_id.to_string(),
+                user: requesting_user_id.to_owned(),
+                namespace: namespace_id.to_owned(),
             });
         }
         crate::profile_creds::set(conn, namespace_id, key, value).map_err(NamespaceError::Other)?;
@@ -466,8 +479,8 @@ impl NamespaceManager {
         let access = self.access(conn, namespace_id, requesting_user_id)?;
         if !access.can_read() {
             return Err(NamespaceError::PermissionDenied {
-                user: requesting_user_id.to_string(),
-                namespace: namespace_id.to_string(),
+                user: requesting_user_id.to_owned(),
+                namespace: namespace_id.to_owned(),
             });
         }
         crate::profile_creds::get(conn, namespace_id, key).map_err(NamespaceError::Other)
@@ -568,8 +581,8 @@ mod tests {
 
         let bob_list = mgr.list_for_user(&conn, "bob").unwrap();
         let names: Vec<_> = bob_list.iter().map(|p| p.name.clone()).collect();
-        assert!(names.contains(&"work".to_string()));
-        assert!(names.contains(&"homelab".to_string()));
+        assert!(names.contains(&"work".to_owned()));
+        assert!(names.contains(&"homelab".to_owned()));
         assert_eq!(bob_list.len(), 2);
     }
 
@@ -645,14 +658,14 @@ mod tests {
         assert_eq!(
             mgr.get_credential(&conn, &p.id, "alice", "api_token")
                 .unwrap(),
-            Some("abc".to_string())
+            Some("abc".to_owned())
         );
 
         // Viewer can read
         assert_eq!(
             mgr.get_credential(&conn, &p.id, "bob", "api_token")
                 .unwrap(),
-            Some("abc".to_string())
+            Some("abc".to_owned())
         );
 
         // Viewer cannot write

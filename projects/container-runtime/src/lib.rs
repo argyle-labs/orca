@@ -28,12 +28,13 @@ pub enum RuntimeKind {
 
 impl RuntimeKind {
     /// Stable short string used in tool output, log lines, and route matchers.
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            RuntimeKind::Docker => "docker",
-            RuntimeKind::Lxc => "lxc",
-            RuntimeKind::Podman => "podman",
-            RuntimeKind::Nspawn => "nspawn",
+            Self::Docker => "docker",
+            Self::Lxc => "lxc",
+            Self::Podman => "podman",
+            Self::Nspawn => "nspawn",
         }
     }
 
@@ -43,12 +44,13 @@ impl RuntimeKind {
     // Inherent constructor mirroring `as_str`; returns `Option` (not `Result`),
     // so the `FromStr` trait is a poor fit — keep the symmetric inherent name.
     #[allow(clippy::should_implement_trait)]
+    #[must_use]
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
-            "docker" => Some(RuntimeKind::Docker),
-            "lxc" => Some(RuntimeKind::Lxc),
-            "podman" => Some(RuntimeKind::Podman),
-            "nspawn" => Some(RuntimeKind::Nspawn),
+            "docker" => Some(Self::Docker),
+            "lxc" => Some(Self::Lxc),
+            "podman" => Some(Self::Podman),
+            "nspawn" => Some(Self::Nspawn),
             _ => None,
         }
     }
@@ -75,8 +77,9 @@ pub enum RestartPolicy {
 impl RestartPolicy {
     /// True when the operator has declared "this should be running" via the
     /// runtime's own policy field — the primary source of truth for §2.1.
-    pub fn desires_running(self) -> bool {
-        matches!(self, RestartPolicy::UnlessStopped | RestartPolicy::Always)
+    #[must_use]
+    pub const fn desires_running(self) -> bool {
+        matches!(self, Self::UnlessStopped | Self::Always)
     }
 }
 
@@ -166,7 +169,8 @@ pub struct StartupOrdering {
 
 impl StartupOrdering {
     /// True when none of the ordering hints are populated.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.order.is_none() && self.up_delay_secs.is_none() && self.down_delay_secs.is_none()
     }
 }
@@ -219,6 +223,7 @@ impl Container {
     /// gates the action, not the desire. The reconciler still treats the
     /// container as desired-running for alerting purposes, it just won't
     /// auto-restart.
+    #[must_use]
     pub fn desires_running(&self) -> bool {
         if self.has_label("orca.skip", "true") {
             return false;
@@ -227,11 +232,13 @@ impl Container {
     }
 
     /// True when `key` is present with value `value`.
+    #[must_use]
     pub fn has_label(&self, key: &str, value: &str) -> bool {
         self.labels.iter().any(|(k, v)| k == key && v == value)
     }
 
     /// Lookup label value by key.
+    #[must_use]
     pub fn label(&self, key: &str) -> Option<&str> {
         self.labels
             .iter()
@@ -474,7 +481,8 @@ impl Liveness {
     /// Stable short string used in tool output, log lines, and route
     /// matchers. Mirrors [`RuntimeKind::as_str`] / [`ContainerState`]
     /// shape.
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::NotApplicable => "not_applicable",
             Self::Live => "live",
@@ -517,9 +525,9 @@ pub fn local_hostname() -> &'static str {
             .output()
             .ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.trim().to_string())
+            .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "unknown".to_string());
+            .unwrap_or_else(|| "unknown".to_owned());
         // macOS appends `-2`, `-3`, ... on mDNS name collisions. Strip the
         // numeric suffix so the display name stays stable across flaps.
         let trimmed = raw.trim_end_matches('.');
@@ -527,10 +535,10 @@ pub fn local_hostname() -> &'static str {
             let (head, tail) = trimmed.split_at(idx);
             let tail_digits = &tail[1..];
             if !tail_digits.is_empty() && tail_digits.chars().all(|c| c.is_ascii_digit()) {
-                return head.to_string();
+                return head.to_owned();
             }
         }
-        trimmed.to_string()
+        trimmed.to_owned()
     });
     HOSTNAME.as_str()
 }

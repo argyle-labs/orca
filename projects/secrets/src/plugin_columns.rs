@@ -157,7 +157,7 @@ mod tests {
         let conn = seeded();
         let r = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
         assert_eq!(r.moved, 1);
-        assert_eq!(r.names, vec!["acme.a.token".to_string()]);
+        assert_eq!(r.names, vec!["acme.a.token".to_owned()]);
         assert_eq!(
             crate::read_inline_value(&conn, "acme.a.token")
                 .unwrap()
@@ -233,7 +233,7 @@ mod tests {
         let conn = seeded();
         let r = migrate_secret_columns(&conn, "acme", &decl(), true).unwrap();
         assert_eq!(r.moved, 1);
-        assert_eq!(r.names, vec!["acme.a.token".to_string()]);
+        assert_eq!(r.names, vec!["acme.a.token".to_owned()]);
         assert!(crate::get(&conn, "acme.a.token").unwrap().is_none());
         assert_eq!(column(&conn, "a").as_deref(), Some("tok-a"));
     }

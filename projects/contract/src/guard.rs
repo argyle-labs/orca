@@ -85,33 +85,30 @@ impl GuardViolation {
     /// (raise CPU/memory) versus requiring out-of-band operator action (a missing
     /// console or update command can't be conjured by editing the unit spec).
     /// Guides §4.4: auto-remediate the remediable, refuse on the rest.
-    pub fn is_auto_remediable(&self) -> bool {
-        matches!(
-            self,
-            GuardViolation::UnderCpu { .. } | GuardViolation::UnderMem { .. }
-        )
+    #[must_use]
+    pub const fn is_auto_remediable(&self) -> bool {
+        matches!(self, Self::UnderCpu { .. } | Self::UnderMem { .. })
     }
 
     /// A one-line human reason, for prompts and refusal messages.
+    #[must_use]
     pub fn reason(&self) -> String {
         match self {
-            GuardViolation::UnderCpu { min, actual } => {
+            Self::UnderCpu { min, actual } => {
                 format!("cpu {} below minimum {min}", fmt_opt(actual))
             }
-            GuardViolation::UnderMem { min, actual } => {
+            Self::UnderMem { min, actual } => {
                 format!("memory {}MiB below minimum {min}MiB", fmt_opt(actual))
             }
-            GuardViolation::NoRootConsole => "no reachable root console".to_string(),
-            GuardViolation::NoUpdateCommand => "no working update command".to_string(),
+            Self::NoRootConsole => "no reachable root console".to_owned(),
+            Self::NoUpdateCommand => "no working update command".to_owned(),
         }
     }
 }
 
 fn fmt_opt<T: std::fmt::Display>(v: &Option<T>) -> String {
-    match v {
-        Some(v) => v.to_string(),
-        None => "unknown".to_string(),
-    }
+    v.as_ref()
+        .map_or_else(|| "unknown".to_owned(), ToString::to_string)
 }
 
 impl UnitGuard {
@@ -130,6 +127,7 @@ impl UnitGuard {
     /// Every way `facts` fails this guard, empty when the unit is compliant.
     /// Fails closed: an unset (`None`) fact never satisfies a declared floor, so a
     /// probe that couldn't read a value is reported rather than silently passed.
+    #[must_use]
     pub fn check(&self, facts: &UnitFacts) -> Vec<GuardViolation> {
         let mut out = Vec::new();
         if let Some(min) = self.min_cpu
@@ -158,6 +156,7 @@ impl UnitGuard {
     }
 
     /// True when `facts` satisfies every declared invariant.
+    #[must_use]
     pub fn is_satisfied(&self, facts: &UnitFacts) -> bool {
         self.check(facts).is_empty()
     }

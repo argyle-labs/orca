@@ -26,6 +26,7 @@ pub type PluginToolDecl = (String, String, String, String, Option<String>);
 /// already declared by a *different* `plugin_id`. The reject-on-collision
 /// policy means two plugins sharing a namespace cannot declare the same
 /// tool — ops must rename or pick distinct namespaces.
+#[must_use]
 pub fn is_namespace_collision(err: &anyhow::Error) -> Option<(String, String)> {
     err.downcast_ref::<NamespaceCollision>()
         .map(|c| (c.fq_name.clone(), c.owner_plugin_id.clone()))
@@ -218,10 +219,10 @@ mod tests {
 
     fn tool(fq_name: &str) -> PluginToolDecl {
         (
-            fq_name.to_string(),
+            fq_name.to_owned(),
             format!("desc {fq_name}"),
-            "{}".to_string(),
-            "general".to_string(),
+            "{}".to_owned(),
+            "general".to_owned(),
             None,
         )
     }
@@ -230,7 +231,7 @@ mod tests {
     fn id_round_trips_and_is_null_for_plugins_without_ids() {
         let mut conn = test_conn();
         let mut with_id = tool("arr.shows");
-        with_id.4 = Some(TOOL_ID.to_string());
+        with_id.4 = Some(TOOL_ID.to_owned());
         replace(&mut conn, "p", &[with_id, tool("arr.movies")]).unwrap();
         assert_eq!(
             get(&conn, "arr.shows").unwrap().unwrap().tool_id.as_deref(),

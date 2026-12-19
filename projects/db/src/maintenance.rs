@@ -140,6 +140,7 @@ pub struct DbSize {
 
 impl DbSize {
     /// Fraction of the file that is reclaimable free space (0.0–1.0).
+    #[must_use]
     pub fn free_ratio(&self) -> f64 {
         if self.total_bytes <= 0 {
             return 0.0;
@@ -181,7 +182,9 @@ pub fn db_size(conn: &Connection) -> Result<DbSize> {
                 .trim()
                 .parse::<i64>()
                 .with_context(|| format!("parse {what} pragma value {s:?}")),
-            other => anyhow::bail!("unexpected {what} pragma value type: {other:?}"),
+            other @ (Value::Null | Value::Real(_) | Value::Blob(_)) => {
+                anyhow::bail!("unexpected {what} pragma value type: {other:?}")
+            }
         }
     };
     let page_size = coerce(&v0, "page_size")?;

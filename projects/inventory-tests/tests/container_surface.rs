@@ -16,7 +16,7 @@ use system as _;
 struct Dockerman;
 
 impl UnitProvider for Dockerman {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "csurf-unraid"
     }
     fn declarations(&self) -> Vec<KindDeclaration> {
@@ -73,12 +73,15 @@ async fn reconcile_actions_and_provider_verbs_share_one_container_surface() {
     let root = dispatch::cli::build_root(clap::Command::new("orca"));
     let (root, routes) = dispatch::unit_surface::register_unit_commands(root, ops);
     let container = root.find_subcommand("container").expect("container");
-    let leaves: Vec<&str> = container.get_subcommands().map(|c| c.get_name()).collect();
+    let leaves: Vec<&str> = container
+        .get_subcommands()
+        .map(clap::Command::get_name)
+        .collect();
     for leaf in ["list", "detail", "update", "start", "stop", "delete"] {
         assert!(leaves.contains(&leaf), "{leaf} missing: {leaves:?}");
     }
-    assert!(routes.contains(&"container.start".to_string()));
-    assert!(!routes.contains(&"container.update".to_string()));
+    assert!(routes.contains(&"container.start".to_owned()));
+    assert!(!routes.contains(&"container.update".to_owned()));
 
     let cfg = Arc::new(contract::config::Config::load().expect("config"));
     let ctx = contract::ToolCtx::new(cfg);

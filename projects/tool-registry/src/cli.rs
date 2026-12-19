@@ -34,7 +34,7 @@ pub fn set_daemon_client(client: Box<dyn DaemonClient>) {
 }
 
 pub fn daemon_client() -> Option<&'static dyn DaemonClient> {
-    DAEMON_CLIENT.get().map(|b| b.as_ref())
+    DAEMON_CLIENT.get().map(AsRef::as_ref)
 }
 
 pub type CliRunFn = fn(&ArgMatches, Arc<ToolCtx>, &'static ToolDispatcher) -> CliRunFuture;
@@ -156,6 +156,7 @@ pub async fn exec_gated<T: OrcaToolDef>(
         .await
 }
 
+#[must_use]
 pub fn local_daemon_url() -> String {
     if let Ok(url) = std::env::var("ORCA_DAEMON_URL") {
         let trimmed = url.trim_end_matches('/').to_owned();
@@ -182,6 +183,7 @@ pub fn local_http_port() -> u16 {
     contract::config::APP_REST_HTTP_PORT
 }
 
+#[must_use]
 pub fn local_daemon_reachable() -> bool {
     use std::net::ToSocketAddrs;
     use std::time::Duration;
@@ -190,13 +192,12 @@ pub fn local_daemon_reachable() -> bool {
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))
         .unwrap_or(&url);
-    let addr = match host_port
+    let Some(addr) = host_port
         .to_socket_addrs()
         .ok()
         .and_then(|mut it| it.next())
-    {
-        Some(a) => a,
-        None => return false,
+    else {
+        return false;
     };
     std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
 }

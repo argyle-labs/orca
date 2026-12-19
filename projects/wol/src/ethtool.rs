@@ -41,6 +41,7 @@ pub struct WolModes {
 }
 
 /// ethtool's letters: `g` is magic packet; an empty string is `d`, disabled.
+#[must_use]
 pub fn letters(bits: u32) -> String {
     let s: String = WAKE_LETTERS
         .iter()
@@ -48,7 +49,7 @@ pub fn letters(bits: u32) -> String {
         .filter(|(i, _)| bits & (1 << i) != 0)
         .map(|(_, c)| *c)
         .collect();
-    if s.is_empty() { "d".to_string() } else { s }
+    if s.is_empty() { "d".to_owned() } else { s }
 }
 
 fn attr(kind: u16, payload: &[u8]) -> Vec<u8> {
@@ -98,6 +99,7 @@ fn header(iface: &str) -> Vec<u8> {
     )
 }
 
+#[must_use]
 pub fn family_request(seq: u32) -> Vec<u8> {
     message(
         GENL_ID_CTRL,
@@ -107,12 +109,14 @@ pub fn family_request(seq: u32) -> Vec<u8> {
     )
 }
 
+#[must_use]
 pub fn wol_get_request(family: u16, iface: &str, seq: u32) -> Vec<u8> {
     message(family, ETHTOOL_MSG_WOL_GET, seq, &[header(iface)])
 }
 
 /// `NOMASK` makes the value the whole mode set, so every other wake source is
 /// cleared: unicast, ARP or multicast traffic can no longer wake the machine.
+#[must_use]
 pub fn wol_set_magic_only_request(family: u16, iface: &str, seq: u32) -> Vec<u8> {
     let modes = nested(
         ETHTOOL_A_WOL_MODES,

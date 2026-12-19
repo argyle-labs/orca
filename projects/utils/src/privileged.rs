@@ -25,14 +25,14 @@ pub trait PrivilegedExec: Send + Sync {
 }
 
 /// Bounded so a hung `pct exec` never piles up in D-state and starves the host watchdog.
-pub const LXC_EXEC_TIMEOUT: Duration = Duration::from_secs(300);
+pub const LXC_EXEC_TIMEOUT: Duration = Duration::from_mins(5);
 pub const LXC_EXEC_HELPER_GRACE: Duration = Duration::from_secs(30);
 pub const LXC_EXEC_HELPER_TIMEOUT: Duration =
     Duration::from_secs(LXC_EXEC_TIMEOUT.as_secs() + LXC_EXEC_HELPER_GRACE.as_secs());
-pub const PLUGIN_OP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub const PLUGIN_OP_TIMEOUT: Duration = Duration::from_mins(30);
 /// Outlasts the root side's [`PLUGIN_OP_TIMEOUT`] so the caller never kills a run root still allows.
 pub const PLUGIN_APPLY_TIMEOUT: Duration = Duration::from_secs(PLUGIN_OP_TIMEOUT.as_secs() + 60);
-pub const PLUGIN_HELPER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub const PLUGIN_HELPER_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// Declares a (root-side, caller-side) timeout pair in one place and folds it
 /// into [`TIMEOUT_PAIRS`] at the same time, so a new pair can never be added
@@ -55,17 +55,17 @@ macro_rules! privileged_timeouts {
 
 privileged_timeouts! {
     ROOT_STORAGE_APPLY_TIMEOUT / STORAGE_APPLY_TIMEOUT =>
-        "storage-apply", root = Duration::from_secs(4 * 60 + 30), caller = Duration::from_secs(5 * 60);
+        "storage-apply", root = Duration::from_secs(4 * 60 + 30), caller = Duration::from_mins(5);
     ROOT_CRON_APPLY_TIMEOUT / CRON_APPLY_TIMEOUT =>
         "cron-apply", root = Duration::from_secs(40), caller = Duration::from_secs(45);
     ROOT_LXC_PUSH_TIMEOUT / LXC_PUSH_HELPER_TIMEOUT =>
-        "lxc-push", root = Duration::from_secs(9 * 60), caller = Duration::from_secs(10 * 60);
+        "lxc-push", root = Duration::from_mins(9), caller = Duration::from_mins(10);
     ROOT_LXC_DEV_PASSTHROUGH_TIMEOUT / LXC_DEV_PASSTHROUGH_HELPER_TIMEOUT =>
         "lxc-dev-passthrough", root = Duration::from_secs(40), caller = Duration::from_secs(45);
     ROOT_PLUGIN_TRUST_TIMEOUT / PLUGIN_TRUST_TIMEOUT =>
         "plugin-trust-signed", root = Duration::from_secs(25), caller = Duration::from_secs(30);
     ROOT_UNIT_MIGRATE_TIMEOUT / UNIT_MIGRATE_TIMEOUT =>
-        "unit-migrate", root = Duration::from_secs(100), caller = Duration::from_secs(2 * 60);
+        "unit-migrate", root = Duration::from_secs(100), caller = Duration::from_mins(2);
 }
 
 /// How long a timed-out helper gets after SIGTERM (which sudo relays) before SIGKILL.
@@ -79,6 +79,7 @@ pub struct RootDeadlineGuard {
     _cancel: std::sync::mpsc::Sender<()>,
 }
 
+#[must_use]
 pub fn arm_root_deadline(operation: &'static str, limit: Duration) -> RootDeadlineGuard {
     arm_root_deadline_with(operation, limit, || std::process::exit(124))
 }
@@ -90,7 +91,7 @@ fn arm_root_deadline_with(
 ) -> RootDeadlineGuard {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
-        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+        if rx.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
             eprintln!("orca admin {operation}: exceeded its root-side limit of {limit:?}; exiting");
             on_expired();
         }
@@ -176,6 +177,7 @@ pub async fn run(call: PrivilegedCall) -> std::io::Result<PrivilegedOutput> {
     }
 }
 
+#[must_use]
 pub fn under_test_harness() -> bool {
     harness_reason().is_some()
 }
@@ -224,19 +226,18 @@ fn is_cargo_deps_binary(exe: &std::path::Path) -> bool {
 
 pub fn refuse_host_mutation(program: &str) -> std::io::Result<()> {
     let reason = if cfg!(any(test, feature = "test-scope")) {
-        Some("this is a test build".to_string())
+        Some("this is a test build".to_owned())
     } else if std::env::var_os(REFUSE_ENV).is_some() {
         Some(format!("{REFUSE_ENV} is set"))
     } else {
         harness_reason()
     };
-    match reason {
-        Some(r) => Err(std::io::Error::new(
+    reason.map_or(Ok(()), |r| {
+        Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("refusing to run host-mutating `{program}`: {r}"),
-        )),
-        None => Ok(()),
-    }
+        ))
+    })
 }
 
 pub fn host_command_sync(program: &str) -> std::io::Result<std::process::Command> {
@@ -390,7 +391,7 @@ async fn spawn_sudo(call: PrivilegedCall) -> std::io::Result<PrivilegedOutput> {
 /// A plain `--features test-scope` build with no `cfg(test)` has no caller
 /// (the mock `spawn_sudo` above never calls it, and `mod tests` isn't
 /// compiled), so it's allowed dead in exactly that combination.
-#[cfg_attr(all(feature = "test-scope", not(test)), allow(dead_code))]
+#[cfg_attr(all(feature = "test-scope", not(test)), expect(dead_code))]
 async fn run_child(
     mut child: tokio::process::Child,
     timeout: Duration,
@@ -421,9 +422,10 @@ async fn run_child(
         // instant — `tokio::time::timeout` then picks a branch essentially at
         // random, so `Err` here does NOT mean the child is still running.
         // `try_wait` catches the case where it had, in fact, already exited.
-        Err(_) => match child.try_wait()? {
-            Some(status) => status,
-            None => {
+        Err(_) => {
+            if let Some(status) = child.try_wait()? {
+                status
+            } else {
                 // Reaps the child one way or another (SIGTERM, then SIGKILL
                 // after TERM_GRACE) — its exit status is ignored for the
                 // marker case below: a process killed by a signal always
@@ -448,7 +450,7 @@ async fn run_child(
                 }
                 return Err(timed_out(operation, timeout));
             }
-        },
+        }
     };
     Ok(finish(
         status,
@@ -457,7 +459,6 @@ async fn run_child(
     ))
 }
 
-#[cfg_attr(all(feature = "test-scope", not(test)), allow(dead_code))]
 fn finish(
     status: std::process::ExitStatus,
     mut stdout: Vec<u8>,
@@ -533,6 +534,7 @@ pub mod testing {
     }
 
     impl Recorder {
+        #[must_use]
         pub fn new(reply: PrivilegedOutput) -> Arc<Self> {
             Arc::new(Self {
                 calls: Mutex::new(Vec::new()),
@@ -541,7 +543,10 @@ pub mod testing {
         }
 
         pub fn calls(&self) -> Vec<PrivilegedCall> {
-            self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            self.calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
         }
     }
 
@@ -549,7 +554,7 @@ pub mod testing {
         fn exec(&self, call: PrivilegedCall) -> PrivilegedFuture {
             self.calls
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(call);
             let reply = self.reply.clone();
             Box::pin(async move { Ok(reply) })
@@ -833,7 +838,7 @@ mod tests {
     /// exact path the fix adds — checking the marker even after a kill.
     #[tokio::test]
     async fn a_child_that_wrote_its_done_marker_before_being_terminated_is_success() {
-        let script = format!("printf ok; printf '\\{:03o}'; sleep 5", DONE_MARKER);
+        let script = format!("printf ok; printf '\\{DONE_MARKER:03o}'; sleep 5");
         let child = piped_child(&script);
         let out = run_child(child, Duration::from_millis(50), "test-op")
             .await
@@ -855,7 +860,7 @@ mod tests {
     #[test]
     fn dropping_the_guard_before_the_deadline_cancels_the_watchdog() {
         let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let f = fired.clone();
+        let f = std::sync::Arc::clone(&fired);
         {
             let _guard = arm_root_deadline_with("test-op", Duration::from_millis(60), move || {
                 f.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -873,7 +878,7 @@ mod tests {
     #[test]
     fn an_unfinished_op_past_its_deadline_fires_the_watchdog() {
         let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let f = fired.clone();
+        let f = std::sync::Arc::clone(&fired);
         let guard = arm_root_deadline_with("test-op", Duration::from_millis(20), move || {
             f.store(true, std::sync::atomic::Ordering::SeqCst);
         });
@@ -943,7 +948,7 @@ mod tests {
             ..Default::default()
         });
         let out = with_exec(
-            rec.clone(),
+            std::sync::Arc::<Recorder>::clone(&rec),
             run(PrivilegedCall::new(
                 ["orca", "admin", "x"],
                 b"in".to_vec(),

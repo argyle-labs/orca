@@ -115,9 +115,9 @@ mod tests {
     fn ignore_patterns_seeded_by_migration() {
         let conn = test_conn();
         let patterns = list_ignore_patterns(&conn).unwrap();
-        assert!(patterns.contains(&"node_modules".to_string()));
-        assert!(patterns.contains(&".git".to_string()));
-        assert!(patterns.contains(&"target".to_string()));
+        assert!(patterns.contains(&"node_modules".to_owned()));
+        assert!(patterns.contains(&".git".to_owned()));
+        assert!(patterns.contains(&"target".to_owned()));
     }
 
     #[test]
@@ -130,7 +130,7 @@ mod tests {
         );
 
         let patterns = list_ignore_patterns(&conn).unwrap();
-        assert!(patterns.contains(&"my_custom_dir".to_string()));
+        assert!(patterns.contains(&"my_custom_dir".to_owned()));
 
         assert!(remove_ignore_pattern(&conn, "my_custom_dir").unwrap());
         assert!(!remove_ignore_pattern(&conn, "my_custom_dir").unwrap());

@@ -15,6 +15,7 @@ use crate::registry::AgentDef;
 use std::path::{Path, PathBuf};
 
 /// Load an agent prompt: try filesystem first (hot-reload during dev), fall back to embedded.
+#[must_use]
 pub fn load_agent_prompt(name: &str, agents_dir: &Path) -> Option<String> {
     load_agent_prompt_from_dirs(name, &[agents_dir])
 }
@@ -40,7 +41,8 @@ pub fn load_agent_prompt_from_dirs(name: &str, dirs: &[&Path]) -> Option<String>
 
 /// Read raw embedded agent content (frontmatter intact) for a known agent name.
 /// Used by migrators that need to seed a profile from the embedded baseline.
-pub fn embedded_agent_raw(name: &str) -> Option<&'static str> {
+#[must_use]
+pub const fn embedded_agent_raw(name: &str) -> Option<&'static str> {
     embedded_agent(name)
 }
 
@@ -48,6 +50,7 @@ pub fn embedded_agent_raw(name: &str) -> Option<&'static str> {
 /// directories as [`load_agent_prompt_from_dirs`], falling back to the embedded
 /// copy. Callers that need a frontmatter field (emoji, description, …) read it
 /// off the result with [`frontmatter_field_from_str`] — core stays name-agnostic.
+#[must_use]
 pub fn load_agent_raw_from_dirs(name: &str, dirs: &[&Path]) -> Option<String> {
     for dir in dirs {
         let path = dir.join(format!("{name}.md"));
@@ -57,10 +60,11 @@ pub fn load_agent_raw_from_dirs(name: &str, dirs: &[&Path]) -> Option<String> {
             return Some(raw);
         }
     }
-    embedded_agent(name).map(|s| s.to_string())
+    embedded_agent(name).map(ToOwned::to_owned)
 }
 
 /// All embedded agents with their name and description (parsed from frontmatter).
+#[must_use]
 pub fn list_embedded_agents() -> Vec<(String, String)> {
     embedded_agent_names()
         .iter()
@@ -72,21 +76,23 @@ pub fn list_embedded_agents() -> Vec<(String, String)> {
         .collect()
 }
 
+#[must_use]
 pub fn frontmatter_field_from_str(content: &str, field: &str) -> Option<String> {
     let prefix = format!("{field}:");
     content
         .lines()
-        .find_map(|l| l.strip_prefix(&prefix).map(|v| v.trim().to_string()))
+        .find_map(|l| l.strip_prefix(&prefix).map(|v| v.trim().to_owned()))
 }
 
+#[must_use]
 pub fn strip_frontmatter(content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
     if lines.first().map(|l| l.trim()) == Some("---")
         && let Some(end) = lines[1..].iter().position(|l| l.trim() == "---")
     {
-        return lines[end + 2..].join("\n").trim().to_string();
+        return lines[end + 2..].join("\n").trim().to_owned();
     }
-    content.trim().to_string()
+    content.trim().to_owned()
 }
 
 // ── Provider bridges ──────────────────────────────────────────────────────────
@@ -110,7 +116,7 @@ pub struct FsRosterProvider {
 
 impl FsRosterProvider {
     pub fn new(origin: impl Into<String>, dir: impl Into<PathBuf>) -> Self {
-        FsRosterProvider {
+        Self {
             origin: origin.into(),
             dir: dir.into(),
         }
@@ -136,7 +142,7 @@ impl AgentProvider for FsRosterProvider {
                     .and_then(|s| s.strip_suffix(".md"))?;
                 let body = std::fs::read_to_string(&path).ok()?;
                 Some(AgentDef {
-                    name: name.to_string(),
+                    name: name.to_owned(),
                     body,
                     origin: self.origin.clone(),
                 })

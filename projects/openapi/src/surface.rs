@@ -12,7 +12,7 @@ pub use plugin_proto::API_SURFACE_FORMAT as FORMAT;
 
 const MAX_DEPTH: usize = 128;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiSurface {
     pub format: String,
@@ -38,7 +38,7 @@ pub enum SurfaceKind {
     Graphql,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Base {
     #[serde(default)]
@@ -75,11 +75,11 @@ impl Default for EndpointBinding {
 }
 
 fn default_endpoint_table() -> String {
-    "endpoints".to_string()
+    "endpoints".to_owned()
 }
 
 fn default_endpoint_key() -> String {
-    "name".to_string()
+    "name".to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,15 +104,15 @@ impl Default for EndpointFields {
 }
 
 fn default_routes_field() -> String {
-    "routes".to_string()
+    "routes".to_owned()
 }
 
 fn default_insecure_field() -> String {
-    "insecure".to_string()
+    "insecure".to_owned()
 }
 
 fn default_enabled_field() -> String {
-    "enabled".to_string()
+    "enabled".to_owned()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +122,7 @@ pub enum AuthScheme {
     Query,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Auth {
     pub scheme: AuthScheme,
@@ -146,10 +146,10 @@ where
 }
 
 fn default_template() -> String {
-    "{secret}".to_string()
+    "{secret}".to_owned()
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResponseRules {
     #[serde(
@@ -166,7 +166,7 @@ pub struct ResponseRules {
     pub lenient_number: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiOp {
     pub tool: String,
@@ -194,7 +194,7 @@ pub enum ParamIn {
     Body,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Param {
     pub name: String,
@@ -209,6 +209,7 @@ pub struct Param {
 }
 
 impl Param {
+    #[must_use]
     pub fn wire_name(&self) -> &str {
         self.wire.as_deref().unwrap_or(&self.name)
     }
@@ -218,7 +219,7 @@ fn open_schema() -> Value {
     Value::Object(Map::new())
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpBody {
     #[serde(default = "open_schema")]
@@ -230,10 +231,10 @@ pub struct OpBody {
 }
 
 fn default_content_type() -> String {
-    "application/json".to_string()
+    "application/json".to_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpOutput {
     pub schema: Value,
@@ -251,8 +252,9 @@ pub enum ResponseKind {
 }
 
 impl ResponseKind {
+    #[must_use]
     pub fn is_json(&self) -> bool {
-        *self == ResponseKind::Json
+        *self == Self::Json
     }
 }
 
@@ -274,6 +276,7 @@ pub struct BuiltRequest {
 }
 
 impl ApiOp {
+    #[must_use]
     pub fn input_schema(&self) -> Value {
         let properties: Map<String, Value> = self
             .params
@@ -369,6 +372,7 @@ impl ApiSurface {
         Ok(out)
     }
 
+    #[must_use]
     pub fn is_public_column(&self, col: &str) -> bool {
         self.endpoint.public_columns.iter().any(|c| c == col)
     }
@@ -426,6 +430,7 @@ impl ApiSurface {
         Ok(())
     }
 
+    #[must_use]
     pub fn is_write(&self, op: &ApiOp) -> bool {
         match self.kind {
             SurfaceKind::Openapi => !op.method.eq_ignore_ascii_case("GET"),
@@ -436,10 +441,12 @@ impl ApiSurface {
         }
     }
 
+    #[must_use]
     pub fn execute_gated(&self, op: &ApiOp) -> bool {
         op.policy.execute_gated || self.is_write(op)
     }
 
+    #[must_use]
     pub fn find(&self, tool: &str) -> Option<&ApiOp> {
         self.ops.iter().find(|op| op.tool == tool)
     }
@@ -469,7 +476,7 @@ impl ApiSurface {
         columns: &BTreeMap<String, String>,
     ) -> Result<BuiltRequest> {
         let root = if self.base.api_root.is_empty() {
-            base_url.trim_end_matches('/').to_string()
+            base_url.trim_end_matches('/').to_owned()
         } else {
             utils::url::join(base_url, &self.base.api_root)
         };
@@ -506,13 +513,13 @@ impl ApiSurface {
                         }
                         ParamIn::Query => push_query(&mut query, p.wire_name(), v),
                         ParamIn::Header => {
-                            headers.push((p.wire_name().to_string(), wire_string(v)))
+                            headers.push((p.wire_name().to_owned(), wire_string(v)));
                         }
                         ParamIn::Body if whole_body_param == Some(p.name.as_str()) => {
                             whole = Some(v.clone());
                         }
                         ParamIn::Body => {
-                            fields.insert(p.wire_name().to_string(), v.clone());
+                            fields.insert(p.wire_name().to_owned(), v.clone());
                         }
                     }
                 }
@@ -527,7 +534,7 @@ impl ApiSurface {
                 for p in &op.params {
                     match args.get(&p.name).filter(|v| !v.is_null()) {
                         Some(v) => {
-                            fields.insert(p.wire_name().to_string(), v.clone());
+                            fields.insert(p.wire_name().to_owned(), v.clone());
                         }
                         None if p.required => {
                             bail!("{}: missing required `{}`", op.tool, p.name)
@@ -536,7 +543,7 @@ impl ApiSurface {
                     }
                 }
                 let gql = self.base.graphql_path.as_deref().unwrap_or("/graphql");
-                ("POST".to_string(), gql.to_string())
+                ("POST".to_owned(), gql.to_owned())
             }
         };
 
@@ -591,9 +598,8 @@ impl ApiSurface {
                 let content_type = op
                     .body
                     .as_ref()
-                    .map(|b| b.content_type.as_str())
-                    .unwrap_or("application/json");
-                headers.push(("content-type".into(), content_type.to_string()));
+                    .map_or("application/json", |b| b.content_type.as_str());
+                headers.push(("content-type".into(), content_type.to_owned()));
                 let payload = match whole {
                     Some(Value::Object(mut map)) => {
                         map.extend(fields);
@@ -769,7 +775,7 @@ fn coerce_at(
                 }
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -956,7 +962,7 @@ mod tests {
         .unwrap();
         assert_eq!(s.auth_columns().unwrap(), vec!["token_id"]);
         let op = s.find("s.get").unwrap();
-        let cols = BTreeMap::from([("token_id".to_string(), "root@pam!t".to_string())]);
+        let cols = BTreeMap::from([("token_id".to_owned(), "root@pam!t".to_owned())]);
         let req = s
             .build_request_with(
                 op,
@@ -978,7 +984,7 @@ mod tests {
                 .is_err()
         );
         for bad in ["a\r\nX-Evil: 1", "a\tb", "a\u{0}b", "a\u{7f}b"] {
-            let cols = BTreeMap::from([("token_id".to_string(), bad.to_string())]);
+            let cols = BTreeMap::from([("token_id".to_owned(), bad.to_owned())]);
             assert!(
                 s.build_request_with(op, "https://h", &Map::new(), Some("k"), &cols)
                     .is_err(),
@@ -1001,7 +1007,7 @@ mod tests {
     }
 
     fn cols_ok() -> BTreeMap<String, String> {
-        BTreeMap::from([("token_id".to_string(), "t".to_string())])
+        BTreeMap::from([("token_id".to_owned(), "t".to_owned())])
     }
 
     #[test]
@@ -1030,7 +1036,7 @@ mod tests {
         let s = column_surface("{endpoint.tokenId}={secret}", json!(["tokenId"])).unwrap();
         assert_eq!(s.auth_columns().unwrap(), vec!["tokenId"]);
         let op = s.find("s.get").unwrap();
-        let cols = BTreeMap::from([("tokenId".to_string(), "root@pam!t".to_string())]);
+        let cols = BTreeMap::from([("tokenId".to_owned(), "root@pam!t".to_owned())]);
         let req = s
             .build_request_with(op, "https://h", &Map::new(), Some("k"), &cols)
             .unwrap();

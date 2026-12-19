@@ -1,5 +1,6 @@
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{ToTokens, format_ident, quote};
+use std::fmt::Write as _;
 use syn::{
     Attribute, Ident, LitStr, Token, Type,
     parse::{Parse, ParseStream},
@@ -67,7 +68,7 @@ pub(crate) fn parse_skip(raw: &str) -> std::collections::HashSet<String> {
     raw.split([',', ' '])
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -124,7 +125,7 @@ impl Parse for EndpointResource {
             .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `fields: { ... }`"))?;
         let shared = table.is_none();
         let table = if shared {
-            "endpoints".to_string()
+            "endpoints".to_owned()
         } else {
             table.expect("explicit table set when !shared")
         };
@@ -171,8 +172,7 @@ fn sql_type_for(ty: &Type) -> syn::Result<&'static str> {
         .ok_or_else(|| syn::Error::new_spanned(ty, "endpoint_resource!: empty type path"))?;
     Ok(match last.ident.to_string().as_str() {
         "String" => "TEXT NOT NULL",
-        "bool" => "INTEGER NOT NULL DEFAULT 0",
-        "i64" | "u64" | "u32" | "i32" => "INTEGER NOT NULL DEFAULT 0",
+        "bool" | "i64" | "u64" | "u32" | "i32" => "INTEGER NOT NULL DEFAULT 0",
         other => {
             return Err(syn::Error::new_spanned(
                 ty,
@@ -393,16 +393,17 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         } else {
             base
         };
-        create_columns.push_str(&format!("    {} {},\n", f.name, col_type));
+        _ = writeln!(create_columns, "    {} {},", f.name, col_type);
     }
     create_columns.push_str("    routes TEXT NOT NULL DEFAULT '[]',\n");
     create_columns.push_str("    enabled INTEGER NOT NULL DEFAULT 1,\n");
     let created_at_tail = if input.lww.is_some() { ",\n" } else { "\n" };
-    create_columns.push_str(&format!(
+    _ = write!(
+        create_columns,
         "    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')){created_at_tail}"
-    ));
+    );
     if let Some(lww) = &input.lww {
-        create_columns.push_str(&format!("    {lww} INTEGER NOT NULL DEFAULT 0\n"));
+        _ = writeln!(create_columns, "    {lww} INTEGER NOT NULL DEFAULT 0");
     }
     let create_table_sql = format!("CREATE TABLE IF NOT EXISTS {table} (\n    {create_columns});");
 
@@ -448,24 +449,25 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
     let crate_path = &input.crate_path;
 
     let now_millis = quote! { #crate_path::now_millis_since_epoch() };
-    let lww_stamp = if let Some(lww) = &input.lww {
-        let lww_lit = LitStr::new(lww, Span::call_site());
-        quote! {
-            m.insert(
-                ::std::string::String::from(#lww_lit),
-                #crate_path::abi::DbValue::Int(#now_millis),
-            );
-        }
-    } else {
-        quote! {}
-    };
+    let lww_stamp = input.lww.as_ref().map_or_else(
+        || quote! {},
+        |lww| {
+            let lww_lit = LitStr::new(lww, Span::call_site());
+            quote! {
+                m.insert(
+                    ::std::string::String::from(#lww_lit),
+                    #crate_path::abi::DbValue::Int(#now_millis),
+                );
+            }
+        },
+    );
 
     let replication = if let (false, Some(lww)) = (shared, &input.lww) {
-        let mut cols: Vec<String> = vec!["name".to_string()];
+        let mut cols: Vec<String> = vec!["name".to_owned()];
         cols.extend(input.fields.iter().map(|f| f.name.to_string()));
-        cols.push("routes".to_string());
-        cols.push("enabled".to_string());
-        cols.push("created_at".to_string());
+        cols.push("routes".to_owned());
+        cols.push("enabled".to_owned());
+        cols.push("created_at".to_owned());
         cols.push(lww.clone());
         let col_literals: Vec<LitStr> = cols
             .iter()
@@ -543,110 +545,7 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
         }
     };
 
-    let endpoint_db_mod = if !shared {
-        quote! {
-            pub mod endpoint_db {
-                use super::#row_ident;
-                use #crate_path::anyhow::Result;
-                use #crate_path::abi::{DbOp, DbRow, DbValue};
-                use #crate_path::runtime::{db_op, field_from_row, ToDbValue};
-
-                const TABLE: &str = #table;
-
-                fn to_dbrow(ep: &#row_ident) -> DbRow {
-                    let mut m = DbRow::new();
-                    m.insert(::std::string::String::from("name"), DbValue::Text(ep.name.clone()));
-                    #( m.insert(
-                        ::std::string::String::from(#field_names),
-                        ToDbValue::to_dbvalue(&ep.#field_idents),
-                    ); )*
-                    m.insert(
-                        ::std::string::String::from("routes"),
-                        DbValue::Text(
-                            #crate_path::serde_json::to_string(&ep.routes)
-                                .unwrap_or_else(|_| ::std::string::String::from("[]")),
-                        ),
-                    );
-                    m.insert(::std::string::String::from("enabled"), DbValue::Bool(ep.enabled));
-                    #lww_stamp
-                    m
-                }
-
-                fn from_dbrow(m: &DbRow) -> Result<#row_ident> {
-                    Ok(#row_ident {
-                        name: field_from_row(m, "name")?,
-                        #( #field_idents: field_from_row(m, #field_names)?, )*
-                        routes: {
-                            let __json: ::std::string::String = field_from_row(m, "routes")?;
-                            #crate_path::serde_json::from_str(&__json).unwrap_or_default()
-                        },
-                        enabled: field_from_row::<bool>(m, "enabled")?,
-                    })
-                }
-
-                pub fn list() -> Result<::std::vec::Vec<#row_ident>> {
-                    let reply = db_op(&DbOp::List {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                    })?;
-                    reply.rows.iter().map(from_dbrow).collect()
-                }
-
-                pub fn get(name: &str) -> Result<::std::option::Option<#row_ident>> {
-                    let reply = db_op(&DbOp::Get {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        key_col: ::std::string::String::from("name"),
-                        key: ::std::string::String::from(name),
-                    })?;
-                    match reply.rows.first() {
-                        ::std::option::Option::Some(r) => Ok(::std::option::Option::Some(from_dbrow(r)?)),
-                        ::std::option::Option::None => Ok(::std::option::Option::None),
-                    }
-                }
-
-                #require_fn
-
-                pub fn insert(ep: &#row_ident) -> Result<()> {
-                    db_op(&DbOp::Insert {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        row: to_dbrow(ep),
-                    })?;
-                    Ok(())
-                }
-
-                pub fn update(ep: &#row_ident) -> Result<bool> {
-                    let reply = db_op(&DbOp::Update {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        key_col: ::std::string::String::from("name"),
-                        row: to_dbrow(ep),
-                    })?;
-                    Ok(reply.affected > 0)
-                }
-
-                pub fn upsert(ep: &#row_ident) -> Result<()> {
-                    db_op(&DbOp::Upsert {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        row: to_dbrow(ep),
-                    })?;
-                    Ok(())
-                }
-
-                pub fn remove(name: &str) -> Result<bool> {
-                    let reply = db_op(&DbOp::Delete {
-                        namespace: ::std::string::String::new(),
-                        table: ::std::string::String::from(TABLE),
-                        key_col: ::std::string::String::from("name"),
-                        key: ::std::string::String::from(name),
-                    })?;
-                    Ok(reply.affected > 0)
-                }
-            }
-        }
-    } else {
+    let endpoint_db_mod = if shared {
         let auth_principal_write = if has_token_id {
             quote! { ToDbValue::to_dbvalue(&ep.token_id) }
         } else {
@@ -978,6 +877,109 @@ pub(crate) fn expand(input: EndpointResource) -> syn::Result<TokenStream2> {
                 }
 
                 #secret_fns
+            }
+        }
+    } else {
+        quote! {
+            pub mod endpoint_db {
+                use super::#row_ident;
+                use #crate_path::anyhow::Result;
+                use #crate_path::abi::{DbOp, DbRow, DbValue};
+                use #crate_path::runtime::{db_op, field_from_row, ToDbValue};
+
+                const TABLE: &str = #table;
+
+                fn to_dbrow(ep: &#row_ident) -> DbRow {
+                    let mut m = DbRow::new();
+                    m.insert(::std::string::String::from("name"), DbValue::Text(ep.name.clone()));
+                    #( m.insert(
+                        ::std::string::String::from(#field_names),
+                        ToDbValue::to_dbvalue(&ep.#field_idents),
+                    ); )*
+                    m.insert(
+                        ::std::string::String::from("routes"),
+                        DbValue::Text(
+                            #crate_path::serde_json::to_string(&ep.routes)
+                                .unwrap_or_else(|_| ::std::string::String::from("[]")),
+                        ),
+                    );
+                    m.insert(::std::string::String::from("enabled"), DbValue::Bool(ep.enabled));
+                    #lww_stamp
+                    m
+                }
+
+                fn from_dbrow(m: &DbRow) -> Result<#row_ident> {
+                    Ok(#row_ident {
+                        name: field_from_row(m, "name")?,
+                        #( #field_idents: field_from_row(m, #field_names)?, )*
+                        routes: {
+                            let __json: ::std::string::String = field_from_row(m, "routes")?;
+                            #crate_path::serde_json::from_str(&__json).unwrap_or_default()
+                        },
+                        enabled: field_from_row::<bool>(m, "enabled")?,
+                    })
+                }
+
+                pub fn list() -> Result<::std::vec::Vec<#row_ident>> {
+                    let reply = db_op(&DbOp::List {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                    })?;
+                    reply.rows.iter().map(from_dbrow).collect()
+                }
+
+                pub fn get(name: &str) -> Result<::std::option::Option<#row_ident>> {
+                    let reply = db_op(&DbOp::Get {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                        key_col: ::std::string::String::from("name"),
+                        key: ::std::string::String::from(name),
+                    })?;
+                    match reply.rows.first() {
+                        ::std::option::Option::Some(r) => Ok(::std::option::Option::Some(from_dbrow(r)?)),
+                        ::std::option::Option::None => Ok(::std::option::Option::None),
+                    }
+                }
+
+                #require_fn
+
+                pub fn insert(ep: &#row_ident) -> Result<()> {
+                    db_op(&DbOp::Insert {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                        row: to_dbrow(ep),
+                    })?;
+                    Ok(())
+                }
+
+                pub fn update(ep: &#row_ident) -> Result<bool> {
+                    let reply = db_op(&DbOp::Update {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                        key_col: ::std::string::String::from("name"),
+                        row: to_dbrow(ep),
+                    })?;
+                    Ok(reply.affected > 0)
+                }
+
+                pub fn upsert(ep: &#row_ident) -> Result<()> {
+                    db_op(&DbOp::Upsert {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                        row: to_dbrow(ep),
+                    })?;
+                    Ok(())
+                }
+
+                pub fn remove(name: &str) -> Result<bool> {
+                    let reply = db_op(&DbOp::Delete {
+                        namespace: ::std::string::String::new(),
+                        table: ::std::string::String::from(TABLE),
+                        key_col: ::std::string::String::from("name"),
+                        key: ::std::string::String::from(name),
+                    })?;
+                    Ok(reply.affected > 0)
+                }
             }
         }
     };

@@ -83,11 +83,11 @@ impl ExecutionPlan {
     /// `secrets.upsert.value`, `spec.update.token`, `model.create.apiKey` and
     /// friends straight to stdout and into anything that logged the plan; a
     /// per-verb fix would have leaked again on the next verb added.
-    #[allow(clippy::disallowed_types)]
+    #[must_use]
     pub fn generic(tool: &str, inputs: JsonAny) -> Self {
         Self {
             dry_run: true,
-            tool: tool.to_string(),
+            tool: tool.to_owned(),
             summary: format!("{tool} would run with the inputs below; nothing was changed"),
             changes: Vec::new(),
             detailed: false,

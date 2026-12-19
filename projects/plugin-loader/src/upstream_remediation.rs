@@ -30,7 +30,7 @@ pub const NEVER_STRIPPED: &[&str] = &["unprivileged", "firewall", "protection", 
 /// Arg names that route a call; a passed-back value never fills one.
 pub const ROUTING_KEYS: &[&str] = &["endpoint", "node", "system", "execute"];
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct UpstreamAction {
     pub code: String,
     pub detail: String,
@@ -43,8 +43,8 @@ pub struct UpstreamAction {
 pub fn parse_reply(reply: &Value) -> Option<UpstreamAction> {
     let action = reply.get("action").filter(|a| !a.is_null())?;
     Some(UpstreamAction {
-        code: action.get("code")?.as_str()?.to_string(),
-        detail: action.get("detail")?.as_str()?.to_string(),
+        code: action.get("code")?.as_str()?.to_owned(),
+        detail: action.get("detail")?.as_str()?.to_owned(),
         steps: serde_json::from_value(action.get("steps")?.clone()).ok()?,
         strip_args: action
             .get("stripArgs")
@@ -52,7 +52,7 @@ pub fn parse_reply(reply: &Value) -> Option<UpstreamAction> {
             .map(|a| {
                 a.iter()
                     .filter_map(Value::as_str)
-                    .map(str::to_string)
+                    .map(str::to_owned)
                     .collect()
             })
             .unwrap_or_default(),
@@ -137,6 +137,7 @@ fn pinned(args: &Value) -> Vec<(String, Value)> {
 
 /// `args` with the action's strips and replacements applied, or `None` when
 /// the rerun is not allowed or changes nothing.
+#[must_use]
 pub fn rerun_args(args: &Value, action: &UpstreamAction) -> Option<Value> {
     let paths: Vec<&String> = action
         .strip_args
@@ -183,13 +184,13 @@ pub fn set_path(v: &mut Value, path: &str, value: Value) {
     };
     match path.split_once('.') {
         Some((head, rest)) => set_path(
-            obj.entry(head.to_string())
+            obj.entry(head.to_owned())
                 .or_insert_with(|| Value::Object(Map::new())),
             rest,
             value,
         ),
         None => {
-            obj.insert(path.to_string(), value);
+            obj.insert(path.to_owned(), value);
         }
     }
 }
@@ -244,7 +245,7 @@ pub fn with_retry(mut steps: ManualSteps, tool: &str, args: &Value) -> ManualSte
         })
         .collect();
     completion.retry = Some(FollowUpCall {
-        tool: tool.to_string(),
+        tool: tool.to_owned(),
         args: kept.into(),
     });
     steps
@@ -257,6 +258,7 @@ fn without_retry(mut steps: ManualSteps) -> ManualSteps {
     steps
 }
 
+#[must_use]
 pub fn blocked(action: UpstreamAction, tool: &str, args: &Value) -> anyhow::Error {
     let steps = if action.retry {
         with_retry(action.steps, tool, args)
@@ -266,6 +268,7 @@ pub fn blocked(action: UpstreamAction, tool: &str, args: &Value) -> anyhow::Erro
     OrcaError::blocked(action.code, action.detail, steps).into()
 }
 
+#[must_use]
 pub fn is_surface_tool(tool: &str) -> bool {
     spec::surfaces::is_surface_tool(tool)
 }
@@ -282,23 +285,20 @@ fn follow_up_key(steps: &ManualSteps) -> String {
 /// read). An api-surface op's output is otherwise the upstream reply, which
 /// must never raise an action item.
 pub fn take_core_follow_up(tool: &str, steps: &ManualSteps) -> bool {
-    let key = (tool.to_string(), follow_up_key(steps));
+    let key = (tool.to_owned(), follow_up_key(steps));
     let Ok(mut marks) = CORE_FOLLOW_UPS.lock() else {
         return false;
     };
-    match marks.iter().position(|m| *m == key) {
-        Some(i) => {
-            marks.remove(i);
-            true
-        }
-        None => false,
-    }
+    marks.iter().position(|m| *m == key).is_some_and(|i| {
+        marks.remove(i);
+        true
+    })
 }
 
 pub fn follow_up(tool: &str, result: Value, steps: ManualSteps) -> Result<Value> {
     let steps = without_retry(steps);
     if let Ok(mut marks) = CORE_FOLLOW_UPS.lock() {
-        marks.push((tool.to_string(), follow_up_key(&steps)));
+        marks.push((tool.to_owned(), follow_up_key(&steps)));
     }
     Ok(json!({
         "result": result,
@@ -390,7 +390,7 @@ mod tests {
         }
         assert_eq!(retry.args.0.get("execute"), Some(&json!(true)));
         let mut paths: Vec<&str> = c.inputs.iter().filter_map(|i| i.arg.as_deref()).collect();
-        paths.sort();
+        paths.sort_unstable();
         assert_eq!(
             paths,
             ["body.cipassword", "body.nested.api_token", "password"]

@@ -310,7 +310,7 @@ async fn plugin_update(
 
     if args.cred_sync {
         db::plugin_creds::sync(&args.id).await?;
-        out.applied.push("cred-sync".to_string());
+        out.applied.push("cred-sync".to_owned());
     }
 
     match (args.data_key.as_deref(), args.data_value.clone()) {
@@ -464,7 +464,7 @@ mod tests {
                 tier: tier.into(),
                 context_injection: "minimal".into(),
                 enabled: true,
-                command_map: Default::default(),
+                command_map: std::collections::HashMap::default(),
                 nav_links: Vec::new(),
                 search_tools: Vec::new(),
                 specs_dir: None,
@@ -509,7 +509,7 @@ mod tests {
         assert_eq!(row.credentials[0].key, "API_KEY");
         // Credential was never synced to the runtime.
         assert!(!row.credentials[0].synced);
-        assert_eq!(row.data_keys, vec!["cfg".to_string()]);
+        assert_eq!(row.data_keys, vec!["cfg".to_owned()]);
     }
 
     // ── plugin_list ─────────────────────────────────────────────────────────

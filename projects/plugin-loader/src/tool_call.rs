@@ -43,13 +43,16 @@ fn semaphore(principal: &str, user: Option<&str>) -> Arc<Semaphore> {
             PER_PLUGIN_CONCURRENCY
         }
     };
-    let mut map = semaphores().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = semaphores()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     map.retain(|key, sem| Arc::strong_count(sem) > 1 || sem.available_permits() < permits(key));
-    let key = (principal.to_string(), user.map(str::to_string));
+    let key = (principal.to_owned(), user.map(str::to_owned));
     let full = permits(&key);
-    map.entry(key)
-        .or_insert_with(|| Arc::new(Semaphore::new(full)))
-        .clone()
+    Arc::clone(
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Semaphore::new(full))),
+    )
 }
 
 fn acquire(
@@ -66,7 +69,7 @@ fn acquire(
         .try_acquire_owned()
         .map_err(|_| busy())?;
     let per_user = semaphore(principal, Some(user));
-    let user_permit = match per_user.clone().try_acquire_owned() {
+    let user_permit = match Arc::clone(&per_user).try_acquire_owned() {
         Ok(p) => p,
         Err(_) => crate::capability::run_on_cap_runtime(async move {
             tokio::time::timeout(wait, per_user.acquire_owned()).await
@@ -126,14 +129,15 @@ fn run(
 }
 
 fn declared(tool: &str, tool_calls: &[String]) -> bool {
-    tool_calls
-        .iter()
-        .any(|entry| match entry.strip_suffix(".*") {
-            Some(stem) => tool
-                .strip_prefix(stem)
-                .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1),
-            None => entry == tool,
-        })
+    tool_calls.iter().any(|entry| {
+        entry.strip_suffix(".*").map_or_else(
+            || entry == tool,
+            |stem| {
+                tool.strip_prefix(stem)
+                    .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1)
+            },
+        )
+    })
 }
 
 fn forbidden(principal: &str, tool: &str, why: &str) -> anyhow::Error {
@@ -159,7 +163,7 @@ pub(crate) fn prepare(
         );
     };
     let mut chain = inv.call_chain().to_vec();
-    chain.push(principal.to_string());
+    chain.push(principal.to_owned());
     refuse_loop(&call.tool, &chain, owner(&call.tool).as_deref())?;
     if !declared(&call.tool, inv.tool_calls()) {
         return Err(forbidden(
@@ -237,7 +241,7 @@ pub(crate) fn prepare(
     ctx.set_peer(None);
     ctx.set_correlation_id(correlation_id);
     ctx.set_call_chain(chain);
-    ctx.set_call_budget(Some(inv.call_budget().clone()));
+    ctx.set_call_budget(Some(Arc::clone(inv.call_budget())));
     if let Some(relay) = inv.relay() {
         relay.apply(&mut ctx);
     }
@@ -307,8 +311,8 @@ mod tests {
             role: role.into(),
             can_mutate: false,
         }));
-        c.set_call_chain(chain.iter().map(|s| s.to_string()).collect());
-        let tool_calls: Vec<String> = tool_calls.iter().map(|s| s.to_string()).collect();
+        c.set_call_chain(chain.iter().map(ToString::to_string).collect());
+        let tool_calls: Vec<String> = tool_calls.iter().map(ToString::to_string).collect();
         spec::surfaces::Invocation::from_ctx(&c)
             .unwrap()
             .for_plugin_invoke(gated, role, &[], args)
@@ -328,7 +332,7 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    struct Sink(Arc<Mutex<Vec<u8>>>);
 
     impl std::io::Write for Sink {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -385,7 +389,7 @@ mod tests {
             use dispatch::tool_roles::ToolRole;
             let policy = |name: &str, role: ToolRole, callable: bool| {
                 (
-                    name.to_string(),
+                    name.to_owned(),
                     dispatch::tool_roles::PluginToolPolicy::from_manifest(role, true, true)
                         .tool_callable(callable),
                 )
@@ -433,14 +437,14 @@ mod tests {
         spec::surfaces::Invocation::from_ctx(&c)
             .unwrap()
             .for_plugin_invoke(true, "admin", &[], &args)
-            .with_tool_calls(&["service.create".to_string(), "tcall.safe".to_string()])
+            .with_tool_calls(&["service.create".to_owned(), "tcall.safe".to_owned()])
     }
 
     #[test]
     fn a_mesh_relayed_tool_call_into_a_custody_tool_without_a_proof_is_refused() {
         dispatch::tool_roles::install_plugin_tools([
             (
-                "service.create".to_string(),
+                "service.create".to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Admin,
                     false,
@@ -449,7 +453,7 @@ mod tests {
                 .tool_callable(true),
             ),
             (
-                "tcall.safe".to_string(),
+                "tcall.safe".to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Read,
                     false,
@@ -508,7 +512,7 @@ mod tests {
         assert_eq!(who.username, "alice");
         assert_eq!(who.role, "admin");
         assert_eq!(ctx.caller().unwrap().username, "alice");
-        assert_eq!(ctx.call_chain(), ["mylar3".to_string()]);
+        assert_eq!(ctx.call_chain(), ["mylar3".to_owned()]);
     }
 
     #[test]
@@ -575,7 +579,7 @@ mod tests {
 
     #[test]
     fn globs_match_only_their_prefix() {
-        let globs = vec!["tcall.*".to_string()];
+        let globs = vec!["tcall.*".to_owned()];
         assert!(declared("tcall.detail", &globs));
         assert!(declared("tcall.a.b", &globs));
         assert!(!declared("tcall", &globs));
@@ -715,7 +719,7 @@ mod tests {
 
     #[test]
     fn a_plugin_cannot_call_into_its_own_chain() {
-        let chain: Vec<String> = ["a", "b"].iter().map(|s| s.to_string()).collect();
+        let chain: Vec<String> = ["a", "b"].iter().map(ToString::to_string).collect();
         assert!(refuse_loop("c.x", &chain, Some("c")).is_ok());
         assert!(refuse_loop("core.x", &chain, None).is_ok());
         for owner in ["a", "b"] {
@@ -787,10 +791,10 @@ mod tests {
         assert!(started.elapsed() < wait * 2, "{:?}", started.elapsed());
         drop(held);
         drop(acquire("idle", "u-z", wait).unwrap());
-        let _ = semaphore("other", None);
+        _ = semaphore("other", None);
         let map = semaphores().lock().unwrap();
-        assert!(!map.contains_key(&("idle".to_string(), Some("u-z".to_string()))));
-        assert!(!map.contains_key(&("deadline".to_string(), Some("u-a".to_string()))));
+        assert!(!map.contains_key(&("idle".to_owned(), Some("u-z".to_owned()))));
+        assert!(!map.contains_key(&("deadline".to_owned(), Some("u-a".to_owned()))));
         drop(map);
     }
 

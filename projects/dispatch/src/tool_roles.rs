@@ -31,6 +31,7 @@ pub struct PluginToolPolicy {
 }
 
 impl PluginToolPolicy {
+    #[must_use]
     pub fn from_manifest(role: ToolRole, execute_gated: bool, data_mutation: bool) -> Self {
         Self {
             role: role.as_str(),
@@ -44,21 +45,25 @@ impl PluginToolPolicy {
         }
     }
 
-    pub fn local_only(mut self, local_only: bool) -> Self {
+    #[must_use]
+    pub const fn local_only(mut self, local_only: bool) -> Self {
         self.local_only = local_only;
         self
     }
 
-    pub fn tool_callable(mut self, tool_callable: bool) -> Self {
+    #[must_use]
+    pub const fn tool_callable(mut self, tool_callable: bool) -> Self {
         self.tool_callable = tool_callable;
         self
     }
 
-    pub fn remote_admin(mut self, remote_admin: bool) -> Self {
+    #[must_use]
+    pub const fn remote_admin(mut self, remote_admin: bool) -> Self {
         self.remote_admin = remote_admin;
         self
     }
 
+    #[must_use]
     pub fn dry_run_aware(mut self, dry_run_aware: bool) -> Self {
         self.dry_run_aware = dry_run_aware;
         if dry_run_aware {
@@ -74,13 +79,17 @@ impl PluginToolPolicy {
 /// Install the policies of one plugin's tools, replacing any previous entry
 /// under the same name.
 pub fn install_plugin_tools(entries: impl IntoIterator<Item = (String, PluginToolPolicy)>) {
-    let mut guard = PLUGIN_TOOLS.write().unwrap_or_else(|e| e.into_inner());
+    let mut guard = PLUGIN_TOOLS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.get_or_insert_with(HashMap::new).extend(entries);
 }
 
 /// Drop the policies of unloaded plugin tools.
 pub fn remove_plugin_tools<'a>(names: impl IntoIterator<Item = &'a str>) {
-    let mut guard = PLUGIN_TOOLS.write().unwrap_or_else(|e| e.into_inner());
+    let mut guard = PLUGIN_TOOLS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(map) = guard.as_mut() {
         for n in names {
             map.remove(n);
@@ -89,6 +98,7 @@ pub fn remove_plugin_tools<'a>(names: impl IntoIterator<Item = &'a str>) {
 }
 
 /// True if a loaded plugin declared `tool` local-only.
+#[must_use]
 pub fn is_plugin_local_only(tool: &str) -> bool {
     plugin_policy(tool).is_some_and(|p| p.local_only)
 }
@@ -96,30 +106,35 @@ pub fn is_plugin_local_only(tool: &str) -> bool {
 fn plugin_policy(tool: &str) -> Option<PluginToolPolicy> {
     PLUGIN_TOOLS
         .read()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|m| m.get(tool).copied())
 }
 
 /// Whether a loaded plugin declared `tool` execute-gated, i.e. its own gate
 /// plans on `dryRun` instead of applying.
+#[must_use]
 pub fn plugin_execute_gated(tool: &str) -> bool {
     plugin_policy(tool).is_some_and(|p| p.execute_gated)
 }
 
+#[must_use]
 pub fn plugin_dry_run_aware(tool: &str) -> bool {
     plugin_policy(tool).is_some_and(|p| p.dry_run_aware)
 }
 
+#[must_use]
 pub fn plugin_dry_run_ok(tool: &str) -> bool {
     plugin_policy(tool).is_some_and(|p| p.execute_gated || p.dry_run_aware)
 }
 
+#[must_use]
 pub fn is_tool_callable(tool: &str) -> bool {
     crate::registry::tool_callable(tool) || plugin_policy(tool).is_some_and(|p| p.tool_callable)
 }
 
 /// Whether a loaded plugin's `any` tool lacks an explicit read declaration.
+#[must_use]
 pub fn plugin_read_unconfirmed(tool: &str) -> bool {
     plugin_policy(tool).is_some_and(|p| p.read_unconfirmed)
 }
@@ -168,6 +183,7 @@ pub fn requires_fresh_second_factor(tool: &str) -> bool {
 /// for unknown tools and for tools registered before `install` ran — the
 /// registry's own 404 path will reject unknown tool names downstream, so
 /// fall-open here keeps the gate from double-handling missing-tool errors.
+#[must_use]
 pub fn required_role(tool: &str) -> &'static str {
     known_role(tool).unwrap_or("any")
 }
@@ -220,10 +236,12 @@ fn fixed_surface_role(tool: &str) -> Option<&'static str> {
     )
 }
 
+#[must_use]
 pub fn is_remote_admin_safe(tool: &str) -> bool {
     crate::registry::remote_admin(tool) || plugin_policy(tool).is_some_and(|p| p.remote_admin)
 }
 
+#[must_use]
 pub fn is_custody(tool: &str) -> bool {
     !is_remote_admin_safe(tool)
 }
@@ -412,7 +430,7 @@ mod tests {
         let policy = PluginToolPolicy::from_manifest(ToolRole::Admin, false, false);
         assert!(!policy.local_only);
         assert!(!policy.local_only(false).local_only);
-        install_plugin_tools([(name.to_string(), policy.local_only(true))]);
+        install_plugin_tools([(name.to_owned(), policy.local_only(true))]);
         assert!(is_plugin_local_only(name));
         assert!(!crate::remote_ok::is_allowed(name));
         remove_plugin_tools([name]);
@@ -425,7 +443,7 @@ mod tests {
         let name = "tool_roles_test_plugin.adopt";
         assert_eq!(required_role(name), "any");
         install_plugin_tools([(
-            name.to_string(),
+            name.to_owned(),
             PluginToolPolicy::from_manifest(ToolRole::Admin, true, true),
         )]);
         assert_eq!(required_role(name), "admin");
@@ -441,7 +459,7 @@ mod tests {
     fn super_admin_plugin_tool_refuses_admin() {
         let name = "tool_roles_test_plugin.root";
         install_plugin_tools([(
-            name.to_string(),
+            name.to_owned(),
             PluginToolPolicy::from_manifest(ToolRole::SuperAdmin, false, false),
         )]);
         assert_eq!(required_role(name), "super-admin");
@@ -454,7 +472,7 @@ mod tests {
     fn declared_read_plugin_tool_admits_read_caller() {
         let name = "tool_roles_test_plugin.read_role";
         install_plugin_tools([(
-            name.to_string(),
+            name.to_owned(),
             PluginToolPolicy::from_manifest(ToolRole::Read, false, false),
         )]);
         assert!(authorize("read", false, required_role(name), false));

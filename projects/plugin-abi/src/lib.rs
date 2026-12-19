@@ -50,12 +50,13 @@ pub enum ToolRole {
 }
 
 impl ToolRole {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            ToolRole::Any => "any",
-            ToolRole::Read => "read",
-            ToolRole::Admin => "admin",
-            ToolRole::SuperAdmin => "super-admin",
+            Self::Any => "any",
+            Self::Read => "read",
+            Self::Admin => "admin",
+            Self::SuperAdmin => "super-admin",
         }
     }
 }
@@ -309,26 +310,28 @@ impl DbOp {
     /// The `namespace` this op targets. Every variant carries one; the loader
     /// checks it against the calling plugin's principal so a plugin can only
     /// reach its own `plug__<namespace>__*` tables.
+    #[must_use]
     pub fn namespace(&self) -> &str {
         match self {
-            DbOp::List { namespace, .. }
-            | DbOp::Get { namespace, .. }
-            | DbOp::Insert { namespace, .. }
-            | DbOp::Update { namespace, .. }
-            | DbOp::Upsert { namespace, .. }
-            | DbOp::Delete { namespace, .. } => namespace,
+            Self::List { namespace, .. }
+            | Self::Get { namespace, .. }
+            | Self::Insert { namespace, .. }
+            | Self::Update { namespace, .. }
+            | Self::Upsert { namespace, .. }
+            | Self::Delete { namespace, .. } => namespace,
         }
     }
 
     /// Static op-kind label for diagnostics (e.g. cross-namespace warnings).
-    pub fn kind(&self) -> &'static str {
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
         match self {
-            DbOp::List { .. } => "list",
-            DbOp::Get { .. } => "get",
-            DbOp::Insert { .. } => "insert",
-            DbOp::Update { .. } => "update",
-            DbOp::Upsert { .. } => "upsert",
-            DbOp::Delete { .. } => "delete",
+            Self::List { .. } => "list",
+            Self::Get { .. } => "get",
+            Self::Insert { .. } => "insert",
+            Self::Update { .. } => "update",
+            Self::Upsert { .. } => "upsert",
+            Self::Delete { .. } => "delete",
         }
     }
 }
@@ -373,22 +376,24 @@ impl SecretOp {
     /// The secret `name` this op targets. The loader checks it is scoped to the
     /// calling plugin's principal (prefixed `<principal>.`) so a plugin can only
     /// reach its own secrets, never another plugin's or a core secret.
+    #[must_use]
     pub fn name(&self) -> &str {
         match self {
-            SecretOp::Get { name }
-            | SecretOp::Set { name, .. }
-            | SecretOp::Exists { name }
-            | SecretOp::Delete { name } => name,
+            Self::Get { name }
+            | Self::Set { name, .. }
+            | Self::Exists { name }
+            | Self::Delete { name } => name,
         }
     }
 
     /// Static op-kind label for diagnostics.
-    pub fn kind(&self) -> &'static str {
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
         match self {
-            SecretOp::Get { .. } => "get",
-            SecretOp::Set { .. } => "set",
-            SecretOp::Exists { .. } => "exists",
-            SecretOp::Delete { .. } => "delete",
+            Self::Get { .. } => "get",
+            Self::Set { .. } => "set",
+            Self::Exists { .. } => "exists",
+            Self::Delete { .. } => "delete",
         }
     }
 }
@@ -620,7 +625,7 @@ mod b64 {
         t
     };
 
-    pub fn serialize<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
         let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
         for chunk in bytes.chunks(3) {
             let n = chunk
@@ -638,7 +643,7 @@ mod b64 {
         s.serialize_str(&out)
     }
 
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+    pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
         let text: String = serde::Deserialize::deserialize(d)?;
         decode(&text).ok_or_else(|| serde::de::Error::custom("invalid base64"))
     }

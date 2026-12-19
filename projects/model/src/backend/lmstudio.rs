@@ -17,7 +17,7 @@ use utils::http::{Client, StreamResponse};
 /// CLI from hanging forever when the server is genuinely stuck (model crashed,
 /// runtime deadlocked) without penalizing legitimate slow generation —
 /// chunks normally arrive ≪1s apart even on heavily-loaded local hardware.
-const STREAM_INACTIVITY: Duration = Duration::from_secs(60);
+const STREAM_INACTIVITY: Duration = Duration::from_mins(1);
 
 /// First-chunk hint — emit a dimmed status line if no token has streamed yet
 /// after this delay. Reassures the user the CLI is alive while a reasoning
@@ -33,7 +33,7 @@ pub struct LMStudioBackend {
 impl LMStudioBackend {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         crate::ensure_crypto_provider();
-        LMStudioBackend {
+        Self {
             // The shared pooled client applies a 10s connect timeout but no
             // total-request timeout, so slow local models can stream for as
             // long as they need.
@@ -60,7 +60,7 @@ impl LMStudioBackend {
             .as_array()
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                    .filter_map(|m| m["id"].as_str().map(ToOwned::to_owned))
                     .collect()
             })
             .unwrap_or_default();
@@ -70,7 +70,7 @@ impl LMStudioBackend {
 }
 
 impl ModelBackend for LMStudioBackend {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "lmstudio"
     }
 
@@ -160,14 +160,14 @@ async fn parse_lmstudio_stream(
 
     loop {
         let chunk = tokio::select! {
-            _ = cancel.cancelled() => {
+            () = cancel.cancelled() => {
                 sink_writeln(output, &format!("{}", "\n[interrupted]".yellow()));
                 break;
             }
             // First-chunk hint — fires at most once, only while we're still waiting
             // on the very first byte. Keeps the user informed without polluting
             // mid-stream output.
-            _ = tokio::time::sleep(FIRST_CHUNK_HINT_AFTER), if !got_first_chunk && !hinted_first_chunk_wait => {
+            () = tokio::time::sleep(FIRST_CHUNK_HINT_AFTER), if !got_first_chunk && !hinted_first_chunk_wait => {
                 sink_writeln(
                     output,
                     &format!("{}", format!("  … waiting for first token from {model_id}").dimmed()),
@@ -193,7 +193,7 @@ async fn parse_lmstudio_stream(
         buffer.push_str(&String::from_utf8_lossy(&chunk));
 
         while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_string();
+            let line = buffer[..pos].trim().to_owned();
             buffer.drain(..=pos);
 
             if !line.starts_with("data: ") {
@@ -218,13 +218,13 @@ async fn parse_lmstudio_stream(
             if let Some(usage) = event["usage"].as_object() {
                 result.input_tokens = usage
                     .get("prompt_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(result.input_tokens as u64)
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| u64::from(result.input_tokens))
                     as u32;
                 result.output_tokens = usage
                     .get("completion_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(result.output_tokens as u64)
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| u64::from(result.output_tokens))
                     as u32;
             }
 
@@ -252,11 +252,11 @@ async fn parse_lmstudio_stream(
                 for tc_delta in tool_calls {
                     let idx = tc_delta["index"].as_u64().unwrap_or(0) as usize;
                     let entry = tool_accum.entry(idx).or_insert_with(|| {
-                        let id = tc_delta["id"].as_str().unwrap_or("").to_string();
+                        let id = tc_delta["id"].as_str().unwrap_or("").to_owned();
                         let name = tc_delta["function"]["name"]
                             .as_str()
                             .unwrap_or("")
-                            .to_string();
+                            .to_owned();
                         if !name.is_empty() {
                             sink_write(output, &format!("\n{}", format!("⚙ {name}").cyan()));
                         }
@@ -358,7 +358,7 @@ mod tests {
 
     fn user_msg(s: &str) -> Message {
         Message::User {
-            content: s.to_string(),
+            content: s.to_owned(),
         }
     }
 
@@ -387,8 +387,8 @@ mod tests {
     #[test]
     fn chat_body_with_tools_adds_tools_and_auto_choice() {
         let tools = [ToolDef {
-            name: "bash".to_string(),
-            description: "run a command".to_string(),
+            name: "bash".to_owned(),
+            description: "run a command".to_owned(),
             input_schema: json!({ "type": "object", "properties": {}, "required": [] }),
         }];
         let mut body = json!({ "model": "m" });
@@ -443,12 +443,12 @@ mod tests {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
-                let handler = handler.clone();
+                let handler = Arc::clone(&handler);
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 8192];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
-                    let path = req.lines().next().unwrap_or("").to_string();
+                    let path = req.lines().next().unwrap_or("").to_owned();
                     let (status, body) = handler(&path);
                     sock.write_all(http_response(status, &body).as_bytes())
                         .await
@@ -476,18 +476,18 @@ mod tests {
         let url = spawn_server(|_p| {
             (
                 200,
-                r#"{"data":[{"id":"gpt-oss"},{"id":"phi"}]}"#.to_string(),
+                r#"{"data":[{"id":"gpt-oss"},{"id":"phi"}]}"#.to_owned(),
             )
         })
         .await;
         let b = LMStudioBackend::new(url, "m");
         let models = b.list_models().await.unwrap();
-        assert_eq!(models, vec!["gpt-oss".to_string(), "phi".to_string()]);
+        assert_eq!(models, vec!["gpt-oss".to_owned(), "phi".to_owned()]);
     }
 
     #[tokio::test]
     async fn list_models_empty_when_data_not_array() {
-        let url = spawn_server(|_p| (200, r#"{"data":"nope"}"#.to_string())).await;
+        let url = spawn_server(|_p| (200, r#"{"data":"nope"}"#.to_owned())).await;
         let b = LMStudioBackend::new(url, "m");
         let models = b.list_models().await.unwrap();
         assert!(models.is_empty());
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn chat_errors_on_non_success_status() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| (500, "boom".to_string())));
+        let url = rt.block_on(spawn_server(|_p| (500, "boom".to_owned())));
         let err = run_chat(url).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("LM Studio error 500"), "got: {msg}");
@@ -612,7 +612,7 @@ mod tests {
     fn chat_model_load_failure_gives_specific_error() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let url = rt.block_on(spawn_server(|_p| {
-            (400, "Failed to load model: out of memory".to_string())
+            (400, "Failed to load model: out of memory".to_owned())
         }));
         let err = run_chat(url).unwrap_err();
         let msg = format!("{err}");
@@ -623,7 +623,7 @@ mod tests {
     fn chat_insufficient_resources_gives_specific_error() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let url = rt.block_on(spawn_server(|_p| {
-            (400, "insufficient system resources available".to_string())
+            (400, "insufficient system resources available".to_owned())
         }));
         let err = run_chat(url).unwrap_err();
         assert!(format!("{err}").contains("model not available"));
@@ -632,7 +632,7 @@ mod tests {
     #[test]
     fn chat_empty_stream_bails() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| (200, "data: [DONE]\n".to_string())));
+        let url = rt.block_on(spawn_server(|_p| (200, "data: [DONE]\n".to_owned())));
         let err = run_chat(url).unwrap_err();
         assert!(format!("{err}").contains("empty response"));
     }

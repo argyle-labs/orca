@@ -91,7 +91,9 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
 /// modules (e.g. `host_status`) can run their own SQL against the same encrypted
 /// store without re-opening it.
 pub fn with_conn<T>(f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-    let mut guard = CONN.lock().unwrap_or_else(|p| p.into_inner());
+    let mut guard = CONN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.is_none() {
         let conn = crate::open_encrypted(&metrics_path()?)?;
         init_schema(&conn)?;

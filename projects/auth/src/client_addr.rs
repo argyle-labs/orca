@@ -16,7 +16,7 @@ enum ProxyEntry {
     V6 { base: u128, prefix: u8 },
 }
 
-fn v4_mask(prefix: u8) -> u32 {
+const fn v4_mask(prefix: u8) -> u32 {
     if prefix == 0 {
         0
     } else {
@@ -24,7 +24,7 @@ fn v4_mask(prefix: u8) -> u32 {
     }
 }
 
-fn v6_mask(prefix: u8) -> u128 {
+const fn v6_mask(prefix: u8) -> u128 {
     if prefix == 0 {
         0
     } else {
@@ -83,7 +83,7 @@ impl ProxyEntry {
                     None if prefix < MIN_V6_PREFIX => {
                         bail!("'{raw}' is wider than /{MIN_V6_PREFIX}")
                     }
-                    None => Ok(ProxyEntry::V6 {
+                    None => Ok(Self::V6 {
                         base: u128::from(v6) & v6_mask(prefix),
                         prefix,
                     }),
@@ -99,7 +99,7 @@ impl ProxyEntry {
         if prefix < MIN_V4_PREFIX {
             bail!("'{raw}' is wider than /{MIN_V4_PREFIX}");
         }
-        Ok(ProxyEntry::V4 {
+        Ok(Self::V4 {
             base: u32::from(v4) & v4_mask(prefix),
             prefix,
         })
@@ -107,10 +107,10 @@ impl ProxyEntry {
 
     fn is_private(&self) -> bool {
         match *self {
-            ProxyEntry::V4 { base, prefix } => PRIVATE_V4
+            Self::V4 { base, prefix } => PRIVATE_V4
                 .iter()
                 .any(|&(net, len)| prefix >= len && base & v4_mask(len) == net),
-            ProxyEntry::V6 { base, prefix } => PRIVATE_V6
+            Self::V6 { base, prefix } => PRIVATE_V6
                 .iter()
                 .any(|&(net, len)| prefix >= len && base & v6_mask(len) == net),
         }
@@ -118,10 +118,10 @@ impl ProxyEntry {
 
     fn contains(&self, ip: IpAddr) -> bool {
         match (self, ip.to_canonical()) {
-            (ProxyEntry::V4 { base, prefix }, IpAddr::V4(v4)) => {
+            (Self::V4 { base, prefix }, IpAddr::V4(v4)) => {
                 u32::from(v4) & v4_mask(*prefix) == *base
             }
-            (ProxyEntry::V6 { base, prefix }, IpAddr::V6(v6)) => {
+            (Self::V6 { base, prefix }, IpAddr::V6(v6)) => {
                 u128::from(v6) & v6_mask(*prefix) == *base
             }
             _ => false,
@@ -158,10 +158,12 @@ impl TrustedProxies {
     }
 
     /// Whether any entry reaches outside private, loopback or link-local space.
+    #[must_use]
     pub fn covers_public_space(&self) -> bool {
         self.0.iter().any(|e| !e.is_private())
     }
 
+    #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
         self.0.iter().any(|e| e.contains(ip))
     }
@@ -169,6 +171,7 @@ impl TrustedProxies {
 
 /// The throttle bucket for one client: an IPv4 address, or the /64 an IPv6
 /// client sits in, since one host commonly holds a whole /64.
+#[must_use]
 pub fn throttle_key(ip: IpAddr) -> String {
     match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_string(),
@@ -266,7 +269,7 @@ fn normalized(value: &str) -> String {
 async fn auth_trusted_proxies_detail(
     _args: TrustedProxiesDetailArgs,
     _ctx: &contract::ToolCtx,
-) -> anyhow::Result<TrustedProxiesReport> {
+) -> Result<TrustedProxiesReport> {
     let conn = db::open_default()?;
     Ok(TrustedProxiesReport {
         value: db::settings::get(&conn, TRUSTED_PROXIES_SETTING)?.unwrap_or_default(),
@@ -285,7 +288,7 @@ async fn auth_trusted_proxies_detail(
 async fn auth_trusted_proxies_update(
     args: TrustedProxiesUpdateArgs,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<TrustedProxiesReport> {
+) -> Result<TrustedProxiesReport> {
     let parsed = TrustedProxies::parse(&args.value)?;
     if parsed.covers_public_space() && !args.allow_public {
         bail!("an entry covers public address space; pass allow_public to trust it");
@@ -344,16 +347,16 @@ mod tests {
 
     #[test]
     fn public_space_is_detected() {
-        let rfc1918_192 = std::net::Ipv4Addr::new(192, 168, 1, 0);
+        let rfc1918_192 = Ipv4Addr::new(192, 168, 1, 0);
         for private in [
-            "10.0.0.0/8".to_string(),
-            "172.17.0.0/16".to_string(),
+            "10.0.0.0/8".to_owned(),
+            "172.17.0.0/16".to_owned(),
             format!("{rfc1918_192}/24"),
-            "127.0.0.1".to_string(),
-            "100.64.0.0/10".to_string(),
-            "fd00:1::/32".to_string(),
-            "fe80::/64".to_string(),
-            "::1".to_string(),
+            "127.0.0.1".to_owned(),
+            "100.64.0.0/10".to_owned(),
+            "fd00:1::/32".to_owned(),
+            "fe80::/64".to_owned(),
+            "::1".to_owned(),
             format!("::ffff:{rfc1918_192}"),
         ] {
             assert!(!proxies(&private).covers_public_space(), "{private}");
@@ -366,9 +369,7 @@ mod tests {
             "fc00::/6",
         ] {
             assert!(
-                TrustedProxies::parse(public)
-                    .map(|t| t.covers_public_space())
-                    .unwrap_or(true),
+                TrustedProxies::parse(public).map_or(true, |t| t.covers_public_space()),
                 "{public}"
             );
         }

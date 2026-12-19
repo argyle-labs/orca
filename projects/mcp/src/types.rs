@@ -127,7 +127,7 @@ pub struct ListToolMappingsOutput {
 // ── MCP federation types (opaque MCP protocol blobs) ────────────────────────
 
 mod mcp_fed {
-    use super::*;
+    use super::{Deserialize, JsonSchema, Serialize};
     use ::utils::json_schema::JsonSchemaNode;
     use serde_json::Value;
 

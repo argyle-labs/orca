@@ -111,17 +111,17 @@ pub fn build(
             let mut single = vec![def.clone()];
             single.extend(fragments.iter().cloned());
             let (role, data_mutation, internal) = policy(name, is_mutation);
-            let tool = match opts.renames.get(&tail) {
-                Some(to) => {
+            let tool = opts.renames.get(&tail).map_or_else(
+                || tail.clone(),
+                |to| {
                     renamed.insert(tail.clone());
                     to.clone()
-                }
-                None => tail.clone(),
-            };
+                },
+            );
             ops.push(ApiOp {
                 policy: super::derived_policy(&tool, is_mutation, role, data_mutation),
                 tool,
-                method: "POST".to_string(),
+                method: "POST".to_owned(),
                 path: Document {
                     definitions: single,
                 }
@@ -156,8 +156,8 @@ pub fn build(
     }
     ops.sort_by(|a, b| a.tool.cmp(&b.tool));
     Ok(ApiSurface {
-        format: FORMAT.to_string(),
-        surface: surface.to_string(),
+        format: FORMAT.to_owned(),
+        surface: surface.to_owned(),
         kind: SurfaceKind::Graphql,
         base: Base {
             api_root: opts.api_root.clone(),
@@ -188,7 +188,7 @@ fn schema_types(schema: &Value) -> Result<BTreeMap<String, Value>> {
         .context("introspection has no __schema.types")?;
     Ok(list
         .iter()
-        .filter_map(|t| Some((t.get("name")?.as_str()?.to_string(), t.clone())))
+        .filter_map(|t| Some((t.get("name")?.as_str()?.to_owned(), t.clone())))
         .collect())
 }
 
@@ -199,7 +199,7 @@ fn variable_param<'a>(
 ) -> Result<Param> {
     let name = rust_field_name(var.name);
     Ok(Param {
-        wire: (name != var.name).then(|| var.name.to_string()),
+        wire: (name != var.name).then(|| var.name.to_owned()),
         name,
         location: ParamIn::Body,
         required: matches!(var.var_type, Type::NonNullType(_)),
@@ -214,7 +214,9 @@ fn ast_schema<'a>(
 ) -> Result<Value> {
     match ty {
         Type::NonNullType(inner) => ast_schema_nonnull(inner, types, pending),
-        other => Ok(nullable(ast_schema_nonnull(other, types, pending)?)),
+        other @ (Type::NamedType(_) | Type::ListType(_)) => {
+            Ok(nullable(ast_schema_nonnull(other, types, pending)?))
+        }
     }
 }
 
@@ -280,7 +282,7 @@ fn named_schema(
         {
             Some("SCALAR") => json!({}),
             Some("ENUM" | "INPUT_OBJECT") => {
-                pending.push(name.to_string());
+                pending.push(name.to_owned());
                 json!({"$ref": format!("#/$defs/{name}")})
             }
             other => bail!("input type `{name}` has unsupported kind {other:?}"),
@@ -295,7 +297,12 @@ fn nullable(schema: Value) -> Value {
             Value::Object(m)
         }
         Value::Object(m) if m.is_empty() => Value::Object(m),
-        other => json!({"anyOf": [other, {"type": "null"}]}),
+        other @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Array(_)
+        | Value::Object(_)) => json!({"anyOf": [other, {"type": "null"}]}),
     }
 }
 
@@ -333,12 +340,9 @@ fn named_def(
         if fty.get("kind").and_then(Value::as_str) == Some("NON_NULL")
             && field.get("defaultValue").is_none_or(Value::is_null)
         {
-            required.push(Value::String(fname.to_string()));
+            required.push(Value::String(fname.to_owned()));
         }
-        properties.insert(
-            fname.to_string(),
-            introspection_schema(fty, types, pending)?,
-        );
+        properties.insert(fname.to_owned(), introspection_schema(fty, types, pending)?);
     }
     Ok(json!({"type": "object", "properties": properties, "required": required}))
 }

@@ -1,6 +1,7 @@
 #![allow(clippy::disallowed_types)]
 
 use anyhow::Result;
+use contract::config::Ports;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use std::marker::PhantomData;
@@ -19,15 +20,14 @@ fn accepted_keys<T: OrcaTool>() -> std::sync::Arc<AcceptedKeys> {
     static CACHE: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<&'static str, std::sync::Arc<AcceptedKeys>>>,
     > = std::sync::LazyLock::new(Default::default);
-    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    cache
-        .entry(T::NAME)
-        .or_insert_with(|| {
-            let schema = schemars::schema_for!(T::Args).to_value();
-            let mut keys = std::collections::HashSet::new();
-            std::sync::Arc::new(collect_keys(&schema, &schema, &mut keys).then_some(keys))
-        })
-        .clone()
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::sync::Arc::clone(cache.entry(T::NAME).or_insert_with(|| {
+        let schema = schemars::schema_for!(T::Args).to_value();
+        let mut keys = std::collections::HashSet::new();
+        std::sync::Arc::new(collect_keys(&schema, &schema, &mut keys).then_some(keys))
+    }))
 }
 
 fn collect_keys(root: &Value, node: &Value, keys: &mut std::collections::HashSet<String>) -> bool {
@@ -140,7 +140,7 @@ pub fn test_ctx() -> ToolCtx {
         app_dir: PathBuf::from("/tmp"),
         memory_root: PathBuf::from("/tmp"),
         db_path: PathBuf::from("/tmp/test.db"),
-        ports: Default::default(),
+        ports: Ports::default(),
     }))
 }
 
@@ -343,6 +343,7 @@ pub fn dry_run_requested(args: &Value) -> Result<bool> {
     }
 }
 
+#[must_use]
 pub fn dry_run_marked(result: &Value) -> bool {
     result.get(contract::plan::DRY_RUN_FIELD) == Some(&Value::Bool(true))
 }
@@ -445,7 +446,7 @@ fn coerce_untyped(prop: &mut Value) {
             .iter()
             .any(|k| m.contains_key(*k)),
         Value::Bool(_) => false,
-        _ => true,
+        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => true,
     };
     if has_type {
         return;
@@ -453,17 +454,24 @@ fn coerce_untyped(prop: &mut Value) {
 
     let mut m = match prop.take() {
         Value::Object(m) => m,
-        _ => serde_json::Map::new(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            serde_json::Map::new()
+        }
     };
     m.insert("type".into(), Value::String("object".into()));
     m.insert("additionalProperties".into(), Value::Bool(true));
     *prop = Value::Object(m);
 }
 
+#[must_use]
 pub fn value_to_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
-        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+        other @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::Array(_)
+        | Value::Object(_)) => serde_json::to_string_pretty(other).unwrap_or_default(),
     }
 }
 
@@ -935,7 +943,7 @@ mod tests {
     #[test]
     fn schema_for_handles_non_object_root_without_panicking() {
         let s = schema_for::<bool>();
-        let _ = s;
+        _ = s;
     }
 
     #[test]

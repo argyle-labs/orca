@@ -101,43 +101,43 @@ pub enum HttpError {
 impl From<reqwest::Error> for HttpError {
     fn from(e: reqwest::Error) -> Self {
         if let Some(m) = crate::tls_pin::PinMismatch::find(&e) {
-            HttpError::PinMismatch(m.to_string())
+            Self::PinMismatch(m.to_string())
         } else if e.is_timeout() {
-            HttpError::Timeout {
+            Self::Timeout {
                 connect: e.is_connect(),
                 after_ms: None,
             }
         } else if e.is_connect() {
-            HttpError::Connect(e.without_url())
+            Self::Connect(e.without_url())
         } else {
-            HttpError::Request(e.without_url())
+            Self::Request(e.without_url())
         }
     }
 }
 
 impl HttpError {
-    pub fn is_timeout(&self) -> bool {
-        matches!(self, HttpError::Timeout { .. })
+    #[must_use]
+    pub const fn is_timeout(&self) -> bool {
+        matches!(self, Self::Timeout { .. })
     }
 
-    pub fn is_pin_mismatch(&self) -> bool {
-        matches!(self, HttpError::PinMismatch(_))
+    #[must_use]
+    pub const fn is_pin_mismatch(&self) -> bool {
+        matches!(self, Self::PinMismatch(_))
     }
 
-    pub fn is_connect(&self) -> bool {
-        matches!(
-            self,
-            HttpError::Connect(_) | HttpError::Timeout { connect: true, .. }
-        )
+    #[must_use]
+    pub const fn is_connect(&self) -> bool {
+        matches!(self, Self::Connect(_) | Self::Timeout { connect: true, .. })
     }
 }
 
 fn timed_out(connect: bool, after_ms: Option<u64>) -> String {
     let what = if connect { "connect" } else { "request" };
-    match after_ms {
-        Some(ms) => format!("{what} timed out after {ms}ms"),
-        None => format!("{what} timed out"),
-    }
+    after_ms.map_or_else(
+        || format!("{what} timed out"),
+        |ms| format!("{what} timed out after {ms}ms"),
+    )
 }
 
 // reqwest's own Display is a generic "error sending request"; the refused /
@@ -266,33 +266,37 @@ impl ClientBuilder {
     /// Cap connection establishment. Bounds a dead endpoint to a fast failure
     /// without capping the (possibly streaming) request body; use a short
     /// value such as `Duration::from_millis(500)` for reachability probes.
-    pub fn connect_timeout(mut self, d: Duration) -> Self {
+    #[must_use]
+    pub const fn connect_timeout(mut self, d: Duration) -> Self {
         self.config.connect_timeout = d;
         self
     }
 
     /// Max idle connections retained per host in the pool.
-    pub fn pool_max_idle_per_host(mut self, n: usize) -> Self {
+    #[must_use]
+    pub const fn pool_max_idle_per_host(mut self, n: usize) -> Self {
         self.config.pool_max_idle_per_host = n;
         self
     }
 
     /// How long an idle pooled connection is kept before being dropped.
-    pub fn pool_idle_timeout(mut self, d: Duration) -> Self {
+    #[must_use]
+    pub const fn pool_idle_timeout(mut self, d: Duration) -> Self {
         self.config.pool_idle_timeout = d;
         self
     }
 
+    #[must_use]
     pub fn build(self) -> Client {
         ensure_crypto_provider();
         Client {
             inner: Arc::new(Inner {
                 config: self.config,
-                secure: Default::default(),
-                insecure: Default::default(),
-                pinned: Default::default(),
+                secure: Arc::default(),
+                insecure: Arc::default(),
+                pinned: std::sync::Mutex::default(),
                 #[cfg(test)]
-                attempts: Default::default(),
+                attempts: std::sync::atomic::AtomicUsize::default(),
                 #[cfg(test)]
                 retry_delays: None,
                 #[cfg(test)]
@@ -300,7 +304,7 @@ impl ClientBuilder {
                 #[cfg(test)]
                 hop_timeouts: None,
                 #[cfg(test)]
-                skew: Default::default(),
+                skew: std::sync::Mutex::default(),
             }),
         }
     }
@@ -327,6 +331,7 @@ pub fn shared() -> &'static Client {
 }
 
 impl Client {
+    #[must_use]
     pub fn new() -> Self {
         ensure_crypto_provider();
         Self::default()
@@ -334,6 +339,7 @@ impl Client {
 
     /// Compose a client with non-default transport settings (see
     /// [`ClientBuilder`]). For everything else, prefer [`Client::new`].
+    #[must_use]
     pub fn builder() -> ClientBuilder {
         ClientBuilder::default()
     }
@@ -452,31 +458,26 @@ impl Client {
             if let Some(client) = pool.client.get() {
                 return Ok(client.clone());
             }
-            match &*building {
-                Some(rx) => rx.clone(),
-                None => {
-                    let (tx, rx) = tokio::sync::watch::channel(None);
-                    let inner = Arc::clone(&self.inner);
-                    let pool = Arc::clone(&pool);
-                    // A plain thread, not `spawn_blocking`: `build` reads the
-                    // system proxy config synchronously (configd on macOS) and
-                    // can stall for seconds, and this must work with or without
-                    // a tokio runtime and survive its shutdown.
-                    std::thread::Builder::new()
-                        .name("http-client-build".into())
-                        .spawn(move || {
-                            let mut guard = BuildGuard {
-                                inner,
-                                pool,
-                                tx,
-                                built: None,
-                            };
-                            guard.built = Some(guard.inner.build_pool(&guard.pool, tls));
-                        })
-                        .map_err(|e| HttpError::Build(format!("spawn build thread: {e}")))?;
-                    *building = Some(rx.clone());
-                    rx
-                }
+            if let Some(rx) = &*building {
+                rx.clone()
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                let inner = Arc::clone(&self.inner);
+                let pool = Arc::clone(&pool);
+                std::thread::Builder::new()
+                    .name("http-client-build".into())
+                    .spawn(move || {
+                        let mut guard = BuildGuard {
+                            inner,
+                            pool,
+                            tx,
+                            built: None,
+                        };
+                        guard.built = Some(guard.inner.build_pool(&guard.pool, tls));
+                    })
+                    .map_err(|e| HttpError::Build(format!("spawn build thread: {e}")))?;
+                *building = Some(rx.clone());
+                rx
             }
         };
         let wait = timeout.map_or(self.inner.config.build_wait, |t| {
@@ -581,7 +582,7 @@ impl Inner {
                     .pinned
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let pinned = guard.entry(scope.to_string()).or_default();
+                let pinned = guard.entry(scope.to_owned()).or_default();
                 let hit = pinned
                     .iter()
                     .position(|(k, _)| *k == fp)
@@ -658,7 +659,7 @@ impl Inner {
             Err(payload) => Built::Panicked(
                 payload
                     .downcast_ref::<&str>()
-                    .map(|s| (*s).to_string())
+                    .map(|s| (*s).to_owned())
                     .or_else(|| payload.downcast_ref::<String>().cloned())
                     .unwrap_or_default(),
             ),
@@ -734,10 +735,12 @@ impl RequestBuilder {
         ));
         self
     }
+    #[must_use]
     pub fn form(mut self, fields: Vec<(String, String)>) -> Self {
         self.body = Some(Body::Form(fields));
         self
     }
+    #[must_use]
     pub fn bytes(mut self, b: Vec<u8>, content_type: &'static str) -> Self {
         self.body = Some(Body::Bytes(b, content_type));
         self
@@ -745,17 +748,20 @@ impl RequestBuilder {
     /// Set a raw body with no implied `Content-Type` (the caller's headers carry
     /// it). Used by the `http.request` capability to relay a plugin's body
     /// verbatim.
+    #[must_use]
     pub fn raw_body(mut self, b: Vec<u8>) -> Self {
         self.body = Some(Body::Raw(b));
         self
     }
-    pub fn insecure(mut self, on: bool) -> Self {
+    #[must_use]
+    pub const fn insecure(mut self, on: bool) -> Self {
         self.insecure = on;
         self
     }
     /// Trust only the certificate with this fingerprint. Requires an https URL;
     /// combining with [`insecure`](Self::insecure) fails with [`HttpError::Build`].
-    pub fn pin(mut self, fp: crate::tls_pin::Fingerprint) -> Self {
+    #[must_use]
+    pub const fn pin(mut self, fp: crate::tls_pin::Fingerprint) -> Self {
         self.pin = Some(fp);
         self
     }
@@ -765,27 +771,33 @@ impl RequestBuilder {
         self.pool_scope = Some(scope.into());
         self
     }
-    pub fn timeout(mut self, t: Duration) -> Self {
+    #[must_use]
+    pub const fn timeout(mut self, t: Duration) -> Self {
         self.timeout = t;
         self
     }
-    pub fn no_timeout(self) -> Self {
+    #[must_use]
+    pub const fn no_timeout(self) -> Self {
         self.timeout(Duration::MAX)
     }
     /// Override the default 8 MiB response cap. Use for legitimate large
     /// payloads (binary releases, container images, backup archives).
-    pub fn max_body(mut self, n: usize) -> Self {
+    #[must_use]
+    pub const fn max_body(mut self, n: usize) -> Self {
         self.max_body = Some(n);
         self
     }
-    pub fn follow_redirects(mut self, on: bool) -> Self {
+    #[must_use]
+    pub const fn follow_redirects(mut self, on: bool) -> Self {
         self.follow_redirects = on;
         self
     }
-    pub fn retry(mut self, on: bool) -> Self {
+    #[must_use]
+    pub const fn retry(mut self, on: bool) -> Self {
         self.retry = Some(on);
         self
     }
+    #[must_use]
     pub fn max_attempts(mut self, n: u32) -> Self {
         self.max_attempts = n.max(1);
         self
@@ -959,7 +971,7 @@ impl RequestBuilder {
         let mut headers = self.headers.clone();
         let mut raw_headers = self.raw_headers.clone();
         for (k, v) in extra_headers {
-            headers.insert((*k).to_string(), (*v).to_string());
+            headers.insert((*k).to_owned(), (*v).to_owned());
         }
         let mut method = self.method.clone();
         let mut with_body = true;
@@ -1199,10 +1211,12 @@ impl std::fmt::Debug for StreamResponse {
 }
 
 impl StreamResponse {
-    pub fn status(&self) -> u16 {
+    #[must_use]
+    pub const fn status(&self) -> u16 {
         self.status
     }
 
+    #[must_use]
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
@@ -1243,9 +1257,9 @@ impl ResponseBody {
         if !b.is_empty()
             && let Ok(v) = serde_json::from_slice::<Value>(b)
         {
-            return ResponseBody::Json { json: v };
+            return Self::Json { json: v };
         }
-        ResponseBody::Text {
+        Self::Text {
             text: String::from_utf8_lossy(b).into_owned(),
         }
     }
@@ -1262,6 +1276,7 @@ impl Response {
             }
         }
     }
+    #[must_use]
     pub fn text(&self) -> String {
         match &self.body {
             ResponseBody::Json { json } => json.to_string(),
@@ -1283,18 +1298,19 @@ fn error_summary(body: &str) -> String {
     }
 }
 
+#[must_use]
 pub fn redact_url(raw: &str) -> String {
-    match url::Url::parse(raw) {
-        Ok(mut u) => {
+    url::Url::parse(raw).map_or_else(
+        |_| raw.split(['?', '#']).next().unwrap_or_default().to_owned(),
+        |mut u| {
             u.set_query(None);
             u.set_fragment(None);
             u.set_username("")
                 .and_then(|()| u.set_password(None))
                 .unwrap_or_default();
             u.to_string()
-        }
-        Err(_) => raw.split(['?', '#']).next().unwrap_or_default().to_string(),
-    }
+        },
+    )
 }
 
 fn with_connect_timeout(ms: u64) -> Client {
@@ -1371,15 +1387,15 @@ async fn read_capped(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8
 
 fn header_pairs(h: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
     h.iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+        .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
         .collect()
 }
 
 fn flatten_headers(h: &reqwest::header::HeaderMap) -> HashMap<String, String> {
     let mut out = HashMap::with_capacity(h.len());
     for (k, v) in h {
-        let v = v.to_str().unwrap_or("").to_string();
-        out.entry(k.as_str().to_string())
+        let v = v.to_str().unwrap_or("").to_owned();
+        out.entry(k.as_str().to_owned())
             .and_modify(|prev: &mut String| {
                 prev.push_str(", ");
                 prev.push_str(&v);
@@ -1413,6 +1429,7 @@ pub(crate) fn gated_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1571,7 +1588,7 @@ mod tests {
         .await;
         let client = Client {
             inner: Arc::new(Inner {
-                retry_delays: Some(Default::default()),
+                retry_delays: Some(std::sync::Mutex::default()),
                 ..Default::default()
             }),
         };
@@ -1636,13 +1653,13 @@ mod tests {
             .await;
         let client = Client {
             inner: Arc::new(Inner {
-                retry_delays: Some(Default::default()),
+                retry_delays: Some(std::sync::Mutex::default()),
                 ..Default::default()
             }),
         };
         let err = client
             .get(server.uri())
-            .timeout(Duration::from_secs(60))
+            .timeout(Duration::from_mins(1))
             .max_attempts(10)
             .send()
             .await
@@ -1673,13 +1690,13 @@ mod tests {
             .port();
         let client = Client {
             inner: Arc::new(Inner {
-                retry_delays: Some(Default::default()),
+                retry_delays: Some(std::sync::Mutex::default()),
                 ..Default::default()
             }),
         };
         let err = client
             .get(format!("http://127.0.0.1:{port}/"))
-            .timeout(Duration::from_secs(60))
+            .timeout(Duration::from_mins(1))
             .send()
             .await
             .unwrap_err();
@@ -2016,7 +2033,7 @@ mod tests {
                 let mut reply =
                     String::from("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
                 for _ in 0..4 {
-                    reply.push_str(&format!("40\r\n{}\r\n", "y".repeat(64)));
+                    _ = write!(reply, "40\r\n{}\r\n", "y".repeat(64));
                 }
                 reply.push_str("0\r\n\r\n");
                 if sock.read(&mut buf).is_ok() && sock.write_all(reply.as_bytes()).is_ok() {
@@ -2323,7 +2340,7 @@ mod tests {
         let client = Client {
             inner: Arc::new(Inner {
                 hop_cost: Some(Duration::from_secs(40)),
-                hop_timeouts: Some(Default::default()),
+                hop_timeouts: Some(std::sync::Mutex::default()),
                 ..Default::default()
             }),
         };

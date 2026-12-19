@@ -48,12 +48,12 @@ use std::time::{Duration, Instant};
 pub struct Redacted<T: Zeroize>(T);
 
 impl<T: Zeroize> Redacted<T> {
-    pub fn new(value: T) -> Self {
+    pub const fn new(value: T) -> Self {
         Self(value)
     }
 
     /// Plaintext access. Use sparingly and only at the wire layer.
-    pub fn expose(&self) -> &T {
+    pub const fn expose(&self) -> &T {
         &self.0
     }
 }
@@ -105,6 +105,7 @@ impl Zeroize for String {
 /// sensitive-keyword list live in `utils` so `contract::plan`'s structured
 /// redactor and this log sink decide "is this a secret?" from ONE list — a
 /// second copy here is how one of them ends up missing a field.
+#[must_use]
 pub fn scrub(line: &str) -> Cow<'_, str> {
     utils::scrub::scrub_line(line)
 }
@@ -267,6 +268,7 @@ pub const DEFAULT_TEE_KEEP: u8 = 5;
 ///
 /// Pure so the ordering is testable: performed newest-first would clobber,
 /// so the pairs MUST be applied in the order returned (oldest first).
+#[must_use]
 pub fn rotation_plan(
     path: &std::path::Path,
     keep: u8,
@@ -289,6 +291,7 @@ pub fn rotation_plan(
 }
 
 /// Oldest generation, removed before the shuffle so `keep` is a hard cap.
+#[must_use]
 pub fn oldest_generation(path: &std::path::Path, keep: u8) -> Option<std::path::PathBuf> {
     if keep == 0 {
         return None;
@@ -324,7 +327,8 @@ fn rotate(path: &std::path::Path, keep: u8) -> io::Result<std::fs::File> {
 /// and watching it. Silencing that would be a worse bug than the duplication.
 ///
 /// Pure in its input so the rule is testable without a tty.
-pub fn stderr_wanted(tee_active: bool, stderr_is_terminal: bool) -> bool {
+#[must_use]
+pub const fn stderr_wanted(tee_active: bool, stderr_is_terminal: bool) -> bool {
     !tee_active || stderr_is_terminal
 }
 
@@ -360,8 +364,10 @@ pub fn init(opts: LogInit<'_>) -> Result<()> {
         let writer: Box<dyn Write + Send> = match (&tee_file, want_stderr) {
             // Supervised with a tee: the tee is the only structured sink, and
             // the supervisor's stderr file stays small enough to be useful.
-            (Some(file), false) => Box::new(SharedFile(file.clone())),
-            (Some(file), true) => Box::new(Tee(Box::new(io::stderr()), SharedFile(file.clone()))),
+            (Some(file), false) => Box::new(SharedFile(Arc::clone(file))),
+            (Some(file), true) => {
+                Box::new(Tee(Box::new(io::stderr()), SharedFile(Arc::clone(file))))
+            }
             // No tee — stderr is the only sink there is, terminal or not.
             (None, _) => Box::new(io::stderr()),
         };
@@ -406,7 +412,7 @@ impl RotatingFile {
             .open(&path)?;
         // Seed from the existing length: a daemon restarting onto an already
         // oversized file must rotate on its first write, not append forever.
-        let written = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let written = file.metadata().map_or(0, |m| m.len());
         Ok(Self {
             path,
             file,
@@ -418,7 +424,7 @@ impl RotatingFile {
 
     /// True once the live file has passed the cap. `max_bytes == 0` disables
     /// rotation entirely, for callers that manage the file themselves.
-    fn should_rotate(&self) -> bool {
+    const fn should_rotate(&self) -> bool {
         self.max_bytes > 0 && self.written >= self.max_bytes
     }
 }
@@ -682,7 +688,7 @@ mod tests {
 
     #[test]
     fn scrub_pve_api_token_full_credential() {
-        let line = r#"calling PVEAPIToken=user@pve!auto=deadbeef-1111-2222-3333-444444444444"#;
+        let line = r"calling PVEAPIToken=user@pve!auto=deadbeef-1111-2222-3333-444444444444";
         let out = scrub(line);
         assert!(out.contains("PVEAPIToken=***"));
         assert!(!out.contains("deadbeef"));
@@ -701,7 +707,7 @@ mod tests {
 
     #[test]
     fn scrub_x_api_key_header() {
-        let line = r#"sending X-Api-Key: abc-123-xyz to upstream"#;
+        let line = r"sending X-Api-Key: abc-123-xyz to upstream";
         let out = scrub(line);
         assert!(out.contains("X-Api-Key:"));
         assert!(out.contains("***"));
@@ -770,9 +776,9 @@ mod tests {
     fn should_warn_throttled_suppresses_within_interval_and_allows_after() {
         let key = "test:throttle:within";
         // First call for a key always fires.
-        assert!(should_warn_throttled(key, Duration::from_secs(300)));
+        assert!(should_warn_throttled(key, Duration::from_mins(5)));
         // Immediate repeat within the interval is suppressed.
-        assert!(!should_warn_throttled(key, Duration::from_secs(300)));
+        assert!(!should_warn_throttled(key, Duration::from_mins(5)));
         // A zero interval always re-allows (the elapsed time is never < 0).
         assert!(should_warn_throttled(key, Duration::from_secs(0)));
     }
@@ -789,7 +795,7 @@ mod tests {
             let _ = should_warn_throttled(&format!("leak:regression:{i}"), Duration::from_secs(0));
         }
         // One more call sweeps the last expired zero-interval entry.
-        let _ = should_warn_throttled("leak:regression:final", Duration::from_secs(300));
+        let _ = should_warn_throttled("leak:regression:final", Duration::from_mins(5));
         let live = throttle_key_count();
         assert!(
             live < 50,

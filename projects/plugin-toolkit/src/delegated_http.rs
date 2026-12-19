@@ -36,9 +36,11 @@ pub mod reqwest {
         pub fn new(message: impl Into<String>) -> Self {
             Self(message.into(), None)
         }
+        #[must_use]
         pub fn is_timeout(&self) -> bool {
             self.1 == Some(TransportKind::Timeout)
         }
+        #[must_use]
         pub fn is_connect(&self) -> bool {
             self.1 == Some(TransportKind::Connect)
         }
@@ -74,9 +76,11 @@ pub mod reqwest {
     pub struct StatusCode(pub u16);
     impl StatusCode {
         pub const SWITCHING_PROTOCOLS: Self = Self(101);
-        pub fn as_u16(&self) -> u16 {
+        #[must_use]
+        pub const fn as_u16(&self) -> u16 {
             self.0
         }
+        #[must_use]
         pub fn is_success(&self) -> bool {
             (200..300).contains(&self.0)
         }
@@ -106,10 +110,12 @@ pub mod reqwest {
         pub(crate) body: Vec<u8>,
     }
     impl Response {
-        pub fn status(&self) -> StatusCode {
+        #[must_use]
+        pub const fn status(&self) -> StatusCode {
             self.status
         }
-        pub fn headers(&self) -> &HeaderMap {
+        #[must_use]
+        pub const fn headers(&self) -> &HeaderMap {
             &self.headers
         }
         pub fn bytes(self) -> impl ::std::future::Future<Output = Result<Vec<u8>>> {
@@ -124,11 +130,13 @@ pub mod reqwest {
             (self.status, self.headers, self.body)
         }
         /// Same, public for the `api_client` submodule's envelope rewrite.
+        #[must_use]
         pub fn into_parts_pub(self) -> (StatusCode, HeaderMap, Vec<u8>) {
             (self.status, self.headers, self.body)
         }
         /// Rebuild a response from parts (envelope rewrite in `api_client`).
-        pub fn from_parts(status: StatusCode, headers: HeaderMap, body: Vec<u8>) -> Self {
+        #[must_use]
+        pub const fn from_parts(status: StatusCode, headers: HeaderMap, body: Vec<u8>) -> Self {
             Self {
                 status,
                 headers,
@@ -148,6 +156,7 @@ pub mod reqwest {
         pub(crate) connect_timeout: Option<::std::time::Duration>,
     }
     impl Client {
+        #[must_use]
         pub fn new() -> Self {
             Self::default()
         }
@@ -242,23 +251,28 @@ pub mod reqwest {
         connect_timeout: Option<::std::time::Duration>,
     }
     impl ClientBuilder {
+        #[must_use]
         pub fn new() -> Self {
             Self::default()
         }
-        pub fn danger_accept_invalid_certs(mut self, on: bool) -> Self {
+        #[must_use]
+        pub const fn danger_accept_invalid_certs(mut self, on: bool) -> Self {
             self.insecure = on;
             self
         }
         /// Default headers sent on every request built from this client.
+        #[must_use]
         pub fn default_headers(mut self, headers: HeaderMap) -> Self {
             self.default_headers = headers;
             self
         }
-        pub fn connect_timeout(mut self, dur: ::std::time::Duration) -> Self {
+        #[must_use]
+        pub const fn connect_timeout(mut self, dur: ::std::time::Duration) -> Self {
             self.connect_timeout = Some(dur);
             self
         }
-        pub fn timeout(mut self, dur: ::std::time::Duration) -> Self {
+        #[must_use]
+        pub const fn timeout(mut self, dur: ::std::time::Duration) -> Self {
             self.timeout = Some(dur);
             self
         }
@@ -294,13 +308,15 @@ pub mod reqwest {
             self.headers.append_value(name.as_header_name(), value);
             self
         }
+        #[must_use]
         pub fn headers(mut self, map: HeaderMap) -> Self {
             for (k, v) in map.iter() {
                 self.headers.append_value(k, v.clone());
             }
             self
         }
-        pub fn timeout(mut self, dur: ::std::time::Duration) -> Self {
+        #[must_use]
+        pub const fn timeout(mut self, dur: ::std::time::Duration) -> Self {
             self.timeout = Some(dur);
             self
         }
@@ -329,11 +345,13 @@ pub mod reqwest {
             self.body = body.into();
             self
         }
-        pub fn max_body(mut self, bytes: u64) -> Self {
+        #[must_use]
+        pub const fn max_body(mut self, bytes: u64) -> Self {
             self.max_body_bytes = Some(bytes);
             self
         }
-        pub fn follow_redirects(mut self, on: bool) -> Self {
+        #[must_use]
+        pub const fn follow_redirects(mut self, on: bool) -> Self {
             self.follow_redirects = on;
             self
         }
@@ -364,7 +382,8 @@ pub mod reqwest {
             })
         }
         #[doc(hidden)]
-        pub fn insecure(&self) -> bool {
+        #[must_use]
+        pub const fn insecure(&self) -> bool {
             self.insecure
         }
         /// Build + execute over the `http.request` capability. Mirrors reqwest's
@@ -418,9 +437,11 @@ pub mod header {
     #[derive(Debug, Clone, Default)]
     pub struct HeaderMap(Vec<(String, HeaderValue)>);
     impl HeaderMap {
-        pub fn new() -> Self {
+        #[must_use]
+        pub const fn new() -> Self {
             Self(Vec::new())
         }
+        #[must_use]
         pub fn with_capacity(n: usize) -> Self {
             Self(Vec::with_capacity(n))
         }
@@ -458,6 +479,7 @@ pub mod header {
     #[derive(Debug, Clone)]
     pub struct HeaderName(pub(crate) String);
     impl HeaderName {
+        #[must_use]
         pub fn from_static(s: &'static str) -> Self {
             Self(s.to_ascii_lowercase())
         }
@@ -467,6 +489,7 @@ pub mod header {
             let s = std::str::from_utf8(b).map_err(|_| InvalidHeaderValue)?;
             Ok(Self(s.to_ascii_lowercase()))
         }
+        #[must_use]
         pub fn as_str(&self) -> &str {
             &self.0
         }
@@ -477,6 +500,7 @@ pub mod header {
     #[derive(Clone)]
     pub struct HeaderValue(pub(crate) String, pub(crate) bool);
     impl HeaderValue {
+        #[must_use]
         pub fn from_static(s: &'static str) -> Self {
             Self(s.to_owned(), false)
         }
@@ -487,10 +511,11 @@ pub mod header {
         pub fn to_str(&self) -> Result<&str, InvalidHeaderValue> {
             Ok(&self.0)
         }
-        pub fn set_sensitive(&mut self, on: bool) {
+        pub const fn set_sensitive(&mut self, on: bool) {
             self.1 = on;
         }
-        pub fn is_sensitive(&self) -> bool {
+        #[must_use]
+        pub const fn is_sensitive(&self) -> bool {
             self.1
         }
     }
@@ -552,6 +577,7 @@ pub mod progenitor_client {
     #[derive(Debug)]
     pub struct ByteStream(pub Vec<u8>);
     impl ByteStream {
+        #[must_use]
         pub fn into_inner(self) -> Vec<u8> {
             self.0
         }
@@ -596,7 +622,9 @@ pub mod progenitor_client {
                 .filter(|(_, f)| !f.is_null())
                 .map(|(k, f)| scalar(&k, f).map(|s| (k, s)))
                 .collect(),
-            v => scalar(name, v).map(|s| vec![(name.to_owned(), s)]),
+            v @ (Value::Bool(_) | Value::Number(_) | Value::String(_)) => {
+                scalar(name, v).map(|s| vec![(name.to_owned(), s)])
+            }
         }
     }
 
@@ -606,7 +634,9 @@ pub mod progenitor_client {
             Value::String(s) => Ok(s),
             Value::Bool(b) => Ok(b.to_string()),
             Value::Number(n) => Ok(n.to_string()),
-            other => Err(format!("unsupported nested value for `{name}`: {other}")),
+            other @ (Value::Null | Value::Array(_) | Value::Object(_)) => {
+                Err(format!("unsupported nested value for `{name}`: {other}"))
+            }
         }
     }
 
@@ -648,6 +678,7 @@ pub mod progenitor_client {
 
     /// Client identity hooks progenitor generates an impl of.
     pub trait ClientInfo<Inner> {
+        #[must_use]
         fn api_version() -> &'static str {
             "1"
         }
@@ -730,6 +761,7 @@ pub mod progenitor_client {
         }
     }
     impl ResponseValue<()> {
+        #[must_use]
         pub fn empty(response: Response) -> Self {
             let (status, headers, _) = response.into_parts();
             Self {
@@ -740,6 +772,7 @@ pub mod progenitor_client {
         }
     }
     impl ResponseValue<ByteStream> {
+        #[must_use]
         pub fn stream(response: Response) -> Self {
             let (status, headers, body) = response.into_parts();
             Self {
@@ -750,7 +783,7 @@ pub mod progenitor_client {
         }
     }
     impl<T> ResponseValue<T> {
-        pub fn new(inner: T, status: StatusCode, headers: HeaderMap) -> Self {
+        pub const fn new(inner: T, status: StatusCode, headers: HeaderMap) -> Self {
             Self {
                 inner,
                 status,
@@ -760,10 +793,10 @@ pub mod progenitor_client {
         pub fn into_inner(self) -> T {
             self.inner
         }
-        pub fn status(&self) -> StatusCode {
+        pub const fn status(&self) -> StatusCode {
             self.status
         }
-        pub fn headers(&self) -> &HeaderMap {
+        pub const fn headers(&self) -> &HeaderMap {
             &self.headers
         }
     }
@@ -783,11 +816,11 @@ pub mod progenitor_client {
         ErrorResponse(ResponseValue<E>),
     }
     impl<E> Error<E> {
-        pub fn status(&self) -> Option<StatusCode> {
+        pub const fn status(&self) -> Option<StatusCode> {
             match self {
                 Self::UnexpectedResponse(r) => Some(r.status()),
                 Self::ErrorResponse(rv) => Some(rv.status()),
-                _ => None,
+                Self::CommunicationError(_) | Self::InvalidResponsePayload(..) => None,
             }
         }
     }
@@ -814,6 +847,7 @@ pub mod progenitor_client {
     impl<E> std::error::Error for Error<E> {}
 
     /// Percent-encode a path segment (progenitor's `encode_path`).
+    #[must_use]
     pub fn encode_path(pc: &str) -> String {
         crate::url::encode(pc)
     }
@@ -848,6 +882,7 @@ pub mod api_client {
     }
 
     impl ApiClientBuilder {
+        #[must_use]
         pub fn new() -> Self {
             Self::default()
         }
@@ -890,18 +925,21 @@ pub mod api_client {
 
         /// Skip TLS verification (self-signed homelab endpoints). Forwarded to
         /// the capability's `insecure` flag so orca's client honors it.
-        pub fn insecure(mut self, on: bool) -> Self {
+        #[must_use]
+        pub const fn insecure(mut self, on: bool) -> Self {
             self.insecure = on;
             self
         }
 
-        pub fn timeout(mut self, dur: ::std::time::Duration) -> Self {
+        #[must_use]
+        pub const fn timeout(mut self, dur: ::std::time::Duration) -> Self {
             self.timeout = Some(dur);
             self
         }
 
         /// Accepted for parity; no-op (orca's client owns the cookie jar).
-        pub fn cookie_store(self, _on: bool) -> Self {
+        #[must_use]
+        pub const fn cookie_store(self, _on: bool) -> Self {
             self
         }
 

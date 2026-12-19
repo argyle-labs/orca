@@ -69,6 +69,7 @@ const PERMANENT_MARKERS: &[&str] = &[
 /// the gate on a healthy host and can strand a mid-roll fleet; misjudging a
 /// permanent one as transient costs the gate timeout, which is what already
 /// happens today. So unknown retries, and only a named marker fails fast.
+#[must_use]
 pub fn classify(err: &str) -> ProbeOutcome {
     let lower = err.to_ascii_lowercase();
     if PERMANENT_MARKERS.iter().any(|m| lower.contains(m)) {

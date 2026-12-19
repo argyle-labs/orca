@@ -81,7 +81,7 @@ pub fn to_paths(spec: &mut Value, keep_paths: &[&str]) -> Result<Vec<String>> {
         for section in &referenced_sections {
             if let Some(members) = components.get_mut(*section).and_then(Value::as_object_mut) {
                 members
-                    .retain(|name, _| reachable.contains(&((*section).to_string(), name.clone())));
+                    .retain(|name, _| reachable.contains(&((*section).to_owned(), name.clone())));
             }
         }
     }
@@ -126,7 +126,7 @@ fn collect_refs(value: &Value, out: &mut Vec<CompRef>) -> Result<()> {
                 // `<section>/<name>` — section is the first segment, name the
                 // remainder (component names are flat, so this is one segment).
                 if let Some((section, name)) = rest.split_once('/') {
-                    out.push((section.to_string(), name.to_string()));
+                    out.push((section.to_owned(), name.to_owned()));
                 } else {
                     bail!("openapi prune: malformed component $ref {r:?}");
                 }
@@ -140,7 +140,7 @@ fn collect_refs(value: &Value, out: &mut Vec<CompRef>) -> Result<()> {
                 collect_refs(v, out)?;
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
     Ok(())
 }
@@ -211,7 +211,7 @@ mod tests {
     fn keeps_transitively_referenced_schemas_only() {
         let mut v = doc();
         let kept = to_paths(&mut v, &["/keep"]).unwrap();
-        assert_eq!(kept, vec!["Child".to_string(), "Used".to_string()]);
+        assert_eq!(kept, vec!["Child".to_owned(), "Used".to_owned()]);
         let schemas = v["components"]["schemas"].as_object().unwrap();
         assert!(schemas.contains_key("Used"));
         assert!(schemas.contains_key("Child"));
@@ -254,7 +254,7 @@ mod tests {
             }
         });
         let kept_schemas = to_paths(&mut v, &["/x"]).unwrap();
-        assert_eq!(kept_schemas, vec!["PSchema".to_string()]);
+        assert_eq!(kept_schemas, vec!["PSchema".to_owned()]);
         let params = v["components"]["parameters"].as_object().unwrap();
         assert!(params.contains_key("Used"));
         assert!(!params.contains_key("Unused"));

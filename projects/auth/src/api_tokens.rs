@@ -58,13 +58,13 @@ pub fn insert(
         params![id, name, token_hash, role, created_at, expires_at, user_id, can_mutate],
     )?;
     Ok(ApiToken {
-        id: id.to_string(),
-        name: name.to_string(),
-        role: role.to_string(),
-        created_at: created_at.to_string(),
+        id: id.to_owned(),
+        name: name.to_owned(),
+        role: role.to_owned(),
+        created_at: created_at.to_owned(),
         last_used_at: None,
-        expires_at: expires_at.map(|s| s.to_string()),
-        user_id: user_id.map(|s| s.to_string()),
+        expires_at: expires_at.map(ToOwned::to_owned),
+        user_id: user_id.map(ToOwned::to_owned),
         can_mutate,
     })
 }

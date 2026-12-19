@@ -754,6 +754,7 @@ impl Plugin {
     /// Build the [`PluginSpec`] without serving — the composed dispatch + merged
     /// backends. Split out so a test can drive facet routing over an in-memory
     /// socket pair (see [`crate::serve::serve_on`]).
+    #[must_use]
     pub fn into_spec(self, dispatcher: &'static tool_registry::ToolDispatcher) -> PluginSpec {
         let prefixes = if self.prefixes.is_empty() {
             vec![format!("{}.", self.name)]
@@ -801,7 +802,7 @@ mod tests {
     }
     #[crate::orca_async]
     impl MediaBackend for DemoMedia {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "audiobookshelf"
         }
         fn media_type(&self) -> MediaType {
@@ -823,7 +824,7 @@ mod tests {
 
     struct DemoService;
     impl ServiceBackend for DemoService {
-        fn provider(&self) -> &str {
+        fn provider(&self) -> &'static str {
             "audiobookshelf"
         }
         fn runtimes(&self) -> Vec<Runtime> {
@@ -1135,7 +1136,7 @@ mod tests {
 
     struct DemoAccount;
     impl contract::account::AccountProvider for DemoAccount {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "prowlarr"
         }
         fn decl(&self) -> contract::BoxFuture<'_, anyhow::Result<contract::account::AccountDecl>> {
@@ -1212,7 +1213,7 @@ mod tests {
 
     struct DemoTemplateKind;
     impl contract::template_kind::TemplateKindProvider for DemoTemplateKind {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "compose"
         }
         fn decl(

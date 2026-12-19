@@ -39,10 +39,10 @@ use std::time::{Duration, Instant};
 /// Base backoff after a peer first fails. Matches the old roster-sync /
 /// replicate.pull unreachable base so behaviour is unchanged for a briefly-down
 /// peer; the win is that all three loops now share one streak.
-pub const BACKOFF_BASE: Duration = Duration::from_secs(60);
+pub const BACKOFF_BASE: Duration = Duration::from_mins(1);
 /// Ceiling on the backoff window. Also the slow-heartbeat cadence for a Dormant
 /// `AlwaysOn` peer — one dial every 15 min is enough to notice recovery.
-pub const BACKOFF_MAX: Duration = Duration::from_secs(900);
+pub const BACKOFF_MAX: Duration = Duration::from_mins(15);
 /// Fail streak at which a peer graduates from Backoff to Dormant. With a 60s
 /// base doubling to the 900s cap, streak 5 is ~15 min of continuous
 /// unreachability (60+120+240+480+900 ≈ 30 min of windows, saturating the cap),
@@ -155,11 +155,13 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// Whether the fast loops treat this peer as suppressed (not Reachable).
-    pub fn suppressed(&self) -> bool {
+    #[must_use]
+    pub const fn suppressed(&self) -> bool {
         !matches!(self.state, ReachState::Reachable)
     }
     /// Whether this peer is Dormant.
-    pub fn dormant(&self) -> bool {
+    #[must_use]
+    pub const fn dormant(&self) -> bool {
         matches!(self.state, ReachState::Dormant)
     }
 }
@@ -174,7 +176,7 @@ fn backoff_delay(streak: u32) -> Duration {
 /// this as it loads `power: always_on | wakeable`.
 pub fn set_class(peer_id: &str, class: PeerClass, now: Instant) {
     if let Ok(mut g) = table().write() {
-        g.entry(peer_id.to_string())
+        g.entry(peer_id.to_owned())
             .or_insert_with(|| PeerReach::new(now))
             .class = class;
     }
@@ -187,23 +189,18 @@ pub fn set_class(peer_id: &str, class: PeerClass, now: Instant) {
 /// * `Dormant` `AlwaysOn` → only on the slow heartbeat ([`BACKOFF_MAX`] cadence).
 /// * `Dormant` `Wakeable` → never (Phase 3 wakes it explicitly).
 /// * `Waking` → never (the wake path drives it).
+#[must_use]
 pub fn should_dial(peer_id: &str, now: Instant) -> bool {
-    let g = match table().read() {
-        Ok(g) => g,
-        Err(_) => return true,
-    };
-    match g.get(peer_id) {
-        None => true,
-        Some(p) => match p.state {
-            ReachState::Reachable => true,
-            ReachState::Backoff { until, .. } => now >= until,
-            ReachState::Dormant => {
-                p.class == PeerClass::AlwaysOn
-                    && now.saturating_duration_since(p.last_change) >= BACKOFF_MAX
-            }
-            ReachState::Waking | ReachState::Asleep => false,
-        },
-    }
+    let Ok(g) = table().read() else { return true };
+    g.get(peer_id).is_none_or(|p| match p.state {
+        ReachState::Reachable => true,
+        ReachState::Backoff { until, .. } => now >= until,
+        ReachState::Dormant => {
+            p.class == PeerClass::AlwaysOn
+                && now.saturating_duration_since(p.last_change) >= BACKOFF_MAX
+        }
+        ReachState::Waking | ReachState::Asleep => false,
+    })
 }
 
 /// The outcome of recording a probe result.
@@ -228,7 +225,7 @@ pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ProbeOutcome {
         return ProbeOutcome::default();
     };
     let outcome = g
-        .entry(peer_id.to_string())
+        .entry(peer_id.to_owned())
         .or_insert_with(|| PeerReach::new(now))
         .record_probe(ok, now);
     drop(g);
@@ -239,7 +236,7 @@ pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ProbeOutcome {
 pub fn mark_waking(peer_id: &str, now: Instant) {
     if let Ok(mut g) = table().write() {
         let p = g
-            .entry(peer_id.to_string())
+            .entry(peer_id.to_owned())
             .or_insert_with(|| PeerReach::new(now));
         p.state = ReachState::Waking;
         p.last_change = now;
@@ -250,7 +247,7 @@ pub fn mark_waking(peer_id: &str, now: Instant) {
 pub fn mark_dormant(peer_id: &str, now: Instant) {
     if let Ok(mut g) = table().write() {
         let p = g
-            .entry(peer_id.to_string())
+            .entry(peer_id.to_owned())
             .or_insert_with(|| PeerReach::new(now));
         p.state = ReachState::Dormant;
         p.last_change = now;
@@ -262,7 +259,7 @@ pub fn mark_dormant(peer_id: &str, now: Instant) {
 pub fn mark_asleep(peer_id: &str, now: Instant) {
     if let Ok(mut g) = table().write() {
         let p = g
-            .entry(peer_id.to_string())
+            .entry(peer_id.to_owned())
             .or_insert_with(|| PeerReach::new(now));
         p.state = ReachState::Asleep;
         p.consecutive_failures = 0;
@@ -285,12 +282,14 @@ pub fn mark_awake(peer_id: &str, now: Instant) -> bool {
     true
 }
 
+#[must_use]
 pub fn is_asleep(peer_id: &str) -> bool {
     reachability(peer_id).is_some_and(|s| s.state == ReachState::Asleep)
 }
 
 /// Cheap, non-dialing read of a peer's reachability. `None` when we've never
 /// recorded a probe for it (caller treats as unknown → dialable).
+#[must_use]
 pub fn reachability(peer_id: &str) -> Option<Snapshot> {
     let g = table().read().ok()?;
     g.get(peer_id).map(|p| Snapshot {
@@ -364,7 +363,7 @@ mod tests {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn key(base: &str, line: u32) -> String {
@@ -424,10 +423,10 @@ mod tests {
     #[test]
     fn backoff_widens_exponentially_capped() {
         let _g = guard();
-        assert_eq!(backoff_delay(1), Duration::from_secs(60));
-        assert_eq!(backoff_delay(2), Duration::from_secs(120));
-        assert_eq!(backoff_delay(3), Duration::from_secs(240));
-        assert_eq!(backoff_delay(4), Duration::from_secs(480));
+        assert_eq!(backoff_delay(1), Duration::from_mins(1));
+        assert_eq!(backoff_delay(2), Duration::from_mins(2));
+        assert_eq!(backoff_delay(3), Duration::from_mins(4));
+        assert_eq!(backoff_delay(4), Duration::from_mins(8));
         assert_eq!(backoff_delay(5), BACKOFF_MAX); // 960 capped to 900
         assert_eq!(backoff_delay(50), BACKOFF_MAX);
     }
@@ -459,7 +458,7 @@ mod tests {
         let now = Instant::now();
         set_class(&p, PeerClass::Wakeable, now);
         for _ in 0..DORMANT_STREAK {
-            record_probe(&p, false, now);
+            let _outcome = record_probe(&p, false, now);
         }
         assert!(reachability(&p).unwrap().dormant());
         // Even long after BACKOFF_MAX, a Wakeable dormant peer is left alone.
@@ -471,7 +470,7 @@ mod tests {
         let _g = guard();
         let p = key("recover", line!());
         let now = Instant::now();
-        record_probe(&p, false, now);
+        let _outcome = record_probe(&p, false, now);
         let out = record_probe(&p, true, now + Duration::from_secs(5));
         assert!(
             out.became_reachable,
@@ -489,7 +488,7 @@ mod tests {
         let p = key("dormant-recover", line!());
         let now = Instant::now();
         for _ in 0..DORMANT_STREAK {
-            record_probe(&p, false, now);
+            let _outcome = record_probe(&p, false, now);
         }
         assert!(reachability(&p).unwrap().dormant());
         let out = record_probe(&p, true, now + BACKOFF_MAX);
@@ -503,8 +502,8 @@ mod tests {
         let keep = key("keep", line!());
         let drop_it = key("drop", line!());
         let now = Instant::now();
-        record_probe(&keep, false, now);
-        record_probe(&drop_it, false, now);
+        let _outcome = record_probe(&keep, false, now);
+        let _outcome = record_probe(&drop_it, false, now);
         remove(&drop_it);
         assert!(reachability(&drop_it).is_none());
         assert!(reachability(&keep).is_some());
@@ -521,7 +520,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let hits = Arc::new(AtomicUsize::new(0));
-        let h = hits.clone();
+        let h = Arc::clone(&hits);
         set_on_peer_reachable(move |_peer| {
             h.fetch_add(1, Ordering::SeqCst);
         });

@@ -43,12 +43,13 @@ impl Drop for PeerGuard {
 
 pub fn with_merge_peer<R>(peer: &str, f: impl FnOnce() -> R) -> R {
     let _guard = PeerGuard {
-        prev: MERGE_PEER.with(|p| p.replace(Some(peer.to_string()))),
-        prev_pending: PENDING.with(|p| p.take()),
+        prev: MERGE_PEER.with(|p| p.replace(Some(peer.to_owned()))),
+        prev_pending: PENDING.with(RefCell::take),
     };
     f()
 }
 
+#[must_use]
 pub fn current_merge_peer() -> Option<String> {
     MERGE_PEER.with(|p| p.borrow().clone())
 }
@@ -70,12 +71,14 @@ pub fn audit_reject(table: &str, key: &dyn Debug, reason: &str) {
     let key = truncated_key(key);
     let peer = current_merge_peer();
     {
-        let mut counts = REJECTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut counts = REJECTIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *counts
             .entry((
                 peer.clone().unwrap_or_else(|| "unknown".into()),
-                table.to_string(),
-                reason.to_string(),
+                table.to_owned(),
+                reason.to_owned(),
             ))
             .or_default() += 1;
     }
@@ -85,14 +88,17 @@ pub fn audit_reject(table: &str, key: &dyn Debug, reason: &str) {
     }
     PENDING.with(|p| {
         p.borrow_mut()
-            .entry((table.to_string(), reason.to_string()))
+            .entry((table.to_owned(), reason.to_owned()))
             .or_insert((0, key))
             .0 += 1;
     });
 }
 
 pub fn rejection_counts() -> BTreeMap<(String, String, String), u64> {
-    REJECTIONS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    REJECTIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 fn canonical_rfc3339_millis(s: &str) -> Option<i64> {
@@ -118,6 +124,7 @@ pub fn check_incoming_lww(lww: &str) -> Result<i64, &'static str> {
     check_lww_millis(canonical_rfc3339_millis(lww))
 }
 
+#[must_use]
 pub fn lww_str_is_newer(incoming: &str, local: &str) -> bool {
     match (
         canonical_rfc3339_millis(incoming),
@@ -132,7 +139,9 @@ fn check_incoming_lww_json(lww: &Value) -> Result<i64, &'static str> {
     match lww {
         Value::String(s) => check_incoming_lww(s),
         Value::Number(n) => check_lww_millis(n.as_i64()),
-        _ => Err("uncomparable lww"),
+        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => {
+            Err("uncomparable lww")
+        }
     }
 }
 
@@ -147,7 +156,7 @@ pub fn export_table(conn: &Connection, table: &str, columns: &[&str], pk: &str) 
     while let Some(row) = rows.next()? {
         let mut obj = Map::with_capacity(columns.len());
         for (i, col) in columns.iter().enumerate() {
-            obj.insert((*col).to_string(), sql_to_json(row.get_ref(i)?));
+            obj.insert((*col).to_owned(), sql_to_json(row.get_ref(i)?));
         }
         out.push(Value::Object(obj));
     }
@@ -483,7 +492,7 @@ fn enforce_origin(
             ));
         }
     }
-    obj.insert(owned.origin.to_string(), origin.clone());
+    obj.insert(owned.origin.to_owned(), origin.clone());
     Ok(Verdict::Accept)
 }
 
@@ -562,7 +571,7 @@ impl<'a> Protection<'a> {
             };
             if obj.get(*col) != Some(&merged) {
                 changed = true;
-                obj.insert((*col).to_string(), merged);
+                obj.insert((*col).to_owned(), merged);
             }
         }
         if changed {
@@ -586,7 +595,7 @@ fn merge_json_keys(local: &Value, incoming: Option<&Value>, keys: &[&str]) -> Va
         if out.get(*k) != inc.get(*k) {
             changed = true;
             match inc.get(*k) {
-                Some(v) => out.insert((*k).to_string(), v.clone()),
+                Some(v) => out.insert((*k).to_owned(), v.clone()),
                 None => out.remove(*k),
             };
         }
@@ -611,18 +620,15 @@ fn sql_to_json(v: ValueRef<'_>) -> Value {
 fn json_to_sql(v: &Value) -> SqlValue {
     match v {
         Value::Null => SqlValue::Null,
-        Value::Bool(b) => SqlValue::Integer(*b as i64),
+        Value::Bool(b) => SqlValue::Integer(i64::from(*b)),
         Value::Number(n) if n.is_i64() => SqlValue::Integer(n.as_i64().unwrap()),
         Value::Number(n) if n.is_u64() => SqlValue::Integer(n.as_u64().unwrap() as i64),
         Value::Number(n) => SqlValue::Real(n.as_f64().unwrap_or(0.0)),
         Value::String(s) => SqlValue::Text(s.clone()),
-        Value::Array(a)
-            if a.iter()
-                .all(|e| e.as_u64().map(|n| n <= 255).unwrap_or(false)) =>
-        {
+        Value::Array(a) if a.iter().all(|e| e.as_u64().is_some_and(|n| n <= 255)) => {
             SqlValue::Blob(a.iter().map(|e| e.as_u64().unwrap() as u8).collect())
         }
-        other => SqlValue::Text(other.to_string()),
+        other @ (Value::Array(_) | Value::Object(_)) => SqlValue::Text(other.to_string()),
     }
 }
 
@@ -1226,7 +1232,7 @@ mod tests {
                 audit_reject("t", &"k".repeat(500), "r");
             }
             let pending = PENDING.with(|p| p.borrow().clone());
-            let (count, sample) = &pending[&("t".to_string(), "r".to_string())];
+            let (count, sample) = &pending[&("t".to_owned(), "r".to_owned())];
             assert_eq!(*count, 3);
             assert!(sample.chars().count() <= AUDIT_KEY_MAX + 1);
         });

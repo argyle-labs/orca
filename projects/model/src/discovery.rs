@@ -35,23 +35,25 @@ pub enum TaskKind {
 }
 
 impl TaskKind {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            TaskKind::Coding => "coding",
-            TaskKind::Reasoning => "reasoning",
-            TaskKind::ToolUse => "tool_use",
-            TaskKind::Analysis => "analysis",
-            TaskKind::Chat => "chat",
+            Self::Coding => "coding",
+            Self::Reasoning => "reasoning",
+            Self::ToolUse => "tool_use",
+            Self::Analysis => "analysis",
+            Self::Chat => "chat",
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "coding" => Some(TaskKind::Coding),
-            "reasoning" => Some(TaskKind::Reasoning),
-            "tool_use" => Some(TaskKind::ToolUse),
-            "analysis" => Some(TaskKind::Analysis),
-            "chat" => Some(TaskKind::Chat),
+            "coding" => Some(Self::Coding),
+            "reasoning" => Some(Self::Reasoning),
+            "tool_use" => Some(Self::ToolUse),
+            "analysis" => Some(Self::Analysis),
+            "chat" => Some(Self::Chat),
             _ => None,
         }
     }
@@ -83,6 +85,7 @@ pub struct ModelCapabilities {
 /// The heuristics here should be updated as new model families become
 /// common. The goal is to avoid selecting a reasoning-only model for
 /// tool-calling tasks, and to prefer code-specialized models for coding.
+#[must_use]
 pub fn classify_model(id: &str, backend: &str) -> ModelCapabilities {
     let id_lower = id.to_ascii_lowercase();
 
@@ -234,8 +237,8 @@ impl std::error::Error for ProbeError {}
 impl std::fmt::Display for ProbeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ProbeError::Timeout(deadline) => write!(f, "no answer within {deadline:?}"),
-            ProbeError::Listing(cause) => f.write_str(cause),
+            Self::Timeout(deadline) => write!(f, "no answer within {deadline:?}"),
+            Self::Listing(cause) => f.write_str(cause),
         }
     }
 }
@@ -277,26 +280,27 @@ async fn probe_endpoint(kind: String, url: String, deadline: Duration) -> Endpoi
             _ => LMStudioBackend::new(&url, "").list_models().await,
         }
     };
-    let models = match tokio::time::timeout(deadline, list).await {
-        Ok(listed) => listed.map_err(|e| ProbeError::Listing(format!("{e:#}"))),
-        Err(_) => Err(ProbeError::Timeout(deadline)),
-    }
-    .map(|ids| {
-        ids.into_iter()
-            .filter_map(|id| {
-                let caps = classify_model(&id, &kind);
-                if caps.preferred_tasks.is_empty() {
-                    return None;
-                }
-                Some(DiscoveredModel {
-                    id,
-                    backend: kind.clone(),
-                    url: url.clone(),
-                    capabilities: caps,
+    let models = tokio::time::timeout(deadline, list)
+        .await
+        .map_or(Err(ProbeError::Timeout(deadline)), |listed| {
+            listed.map_err(|e| ProbeError::Listing(format!("{e:#}")))
+        })
+        .map(|ids| {
+            ids.into_iter()
+                .filter_map(|id| {
+                    let caps = classify_model(&id, &kind);
+                    if caps.preferred_tasks.is_empty() {
+                        return None;
+                    }
+                    Some(DiscoveredModel {
+                        id,
+                        backend: kind.clone(),
+                        url: url.clone(),
+                        capabilities: caps,
+                    })
                 })
-            })
-            .collect()
-    });
+                .collect()
+        });
     EndpointProbe {
         backend: kind,
         url,
@@ -304,6 +308,7 @@ async fn probe_endpoint(kind: String, url: String, deadline: Duration) -> Endpoi
     }
 }
 
+#[must_use]
 pub fn claude_models(config: &Config) -> Vec<DiscoveredModel> {
     if config.anthropic_api_key.is_none() {
         return Vec::new();
@@ -327,6 +332,7 @@ pub fn claude_models(config: &Config) -> Vec<DiscoveredModel> {
 ///   1. Tool-capable models rank above non-capable when task is ToolUse.
 ///   2. Models with the task in their preferred list rank above those without.
 ///   3. Within the same tier, rank (lower = preferred hardware/family) breaks ties.
+#[must_use]
 pub fn select_for_task(models: &[DiscoveredModel], task: TaskKind) -> Option<&DiscoveredModel> {
     if models.is_empty() {
         return None;
@@ -345,7 +351,7 @@ pub fn select_for_task(models: &[DiscoveredModel], task: TaskKind) -> Option<&Di
             100
         };
         // Tiebreaker: family/hardware rank.
-        let rank: u16 = m.capabilities.rank as u16;
+        let rank: u16 = u16::from(m.capabilities.rank);
 
         tools_penalty + task_match + rank
     })
@@ -355,6 +361,7 @@ pub fn select_for_task(models: &[DiscoveredModel], task: TaskKind) -> Option<&Di
 
 /// Convert a DiscoveredModel back into the contract::config::Model enum so it can be
 /// passed to `build_backend`.
+#[must_use]
 pub fn to_config_model(discovered: &DiscoveredModel) -> contract::config::Model {
     match discovered.backend.as_str() {
         "claude" => contract::config::Model::Claude(discovered.id.clone()),
@@ -468,8 +475,8 @@ mod tests {
 
     fn make_model(id: &str, backend: &str) -> DiscoveredModel {
         DiscoveredModel {
-            id: id.to_string(),
-            backend: backend.to_string(),
+            id: id.to_owned(),
+            backend: backend.to_owned(),
             url: String::new(),
             capabilities: classify_model(id, backend),
         }

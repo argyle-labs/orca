@@ -39,7 +39,7 @@ pub struct HostFacts {
 
 impl HostFacts {
     /// Fold `other` into `self`, keeping the first non-empty value per field.
-    pub fn merge(&mut self, other: HostFacts) {
+    pub fn merge(&mut self, other: Self) {
         if self.cluster.is_none() {
             self.cluster = other.cluster;
         }
@@ -68,7 +68,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn HostFactsProvider>>>> =
 /// rebuild / plugin reload doesn't duplicate providers.
 pub fn register_provider(provider: Arc<dyn HostFactsProvider>) {
     let mut g = GLOBAL.write().expect("host_facts registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -186,7 +186,7 @@ impl HostFactsProvider for HostFactsProxy {
     }
 
     async fn get_facts(&self) -> Result<HostFacts> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("host_facts", &name);
         let out =

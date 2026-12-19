@@ -60,6 +60,7 @@ const CLI_ALIASES: &[(&str, &str, &str)] = &[("update", "system", "update")];
 const ALIAS_ARG_DEFAULTS: &[(&str, &str, &str)] = &[];
 
 /// Resolve a top-level command name to the aliased `(domain, verb)`.
+#[must_use]
 pub fn alias_target(name: &str) -> Option<(&'static str, &'static str)> {
     CLI_ALIASES
         .iter()
@@ -67,12 +68,13 @@ pub fn alias_target(name: &str) -> Option<(&'static str, &'static str)> {
         .map(|(_, domain, verb)| (*domain, *verb))
 }
 
+#[must_use]
 pub fn build_root(mut root: Command) -> Command {
     use std::collections::BTreeMap;
 
     #[derive(Default)]
     struct Node {
-        children: BTreeMap<&'static str, Node>,
+        children: BTreeMap<&'static str, Self>,
         ops: Vec<&'static CliOp>,
     }
 
@@ -170,7 +172,7 @@ pub(crate) fn post_local_daemon<'a>(
         let client = daemon_client().ok_or_else(|| {
             anyhow::anyhow!("no daemon client installed for local dispatch of {name}")
         })?;
-        let cid = ctx.correlation_id().map(str::to_string);
+        let cid = ctx.correlation_id().map(str::to_owned);
         let started = std::time::SystemTime::now();
         let _tail = spawn_progress_tail(name, started);
         let out_value = match client.post_tool(name, body.0, cid).await {
@@ -238,7 +240,7 @@ fn recover_severed_output(
 /// A plain OS thread, not a task: `dispatch` deliberately carries no tokio, and
 /// a one-off 2-second poll is not worth handing a runtime to every crate that
 /// depends on the dispatcher.
-struct StopOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
@@ -256,11 +258,12 @@ fn newest_run_record(prefix: &str, started: std::time::SystemTime) -> Option<std
     let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
-        if !path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(prefix) && n.ends_with(".json"))
-        {
+        if !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.starts_with(prefix)
+                && std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        }) {
             continue;
         }
         let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
@@ -325,10 +328,10 @@ fn system_progress_line(row: &serde_json::Value) -> String {
             field("current").unwrap_or("?"),
             field("target").unwrap_or("?")
         ),
-        status => match reason {
-            Some(r) => format!("{host}: {status} ({r})"),
-            None => format!("{host}: {status}"),
-        },
+        status => reason.map_or_else(
+            || format!("{host}: {status}"),
+            |r| format!("{host}: {status} ({r})"),
+        ),
     }
 }
 
@@ -352,8 +355,8 @@ fn spawn_progress_tail(name: &str, started: std::time::SystemTime) -> Option<Sto
         return None;
     }
     let prefix = prefix.to_string();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = stop.clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
     std::thread::spawn(move || {
         let mut seen = ProgressSeen::default();
         while !flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -464,12 +467,13 @@ pub async fn fetch_unit_ops() -> Vec<crate::unit_surface::UnitOp> {
     let Some(client) = daemon_client() else {
         return crate::unit_surface::unit_ops();
     };
-    match client.get_json("/api/catalog").await {
-        #[allow(clippy::disallowed_types)]
-        Ok(v) => serde_json::from_value::<Vec<crate::unit_surface::UnitOp>>(v)
-            .unwrap_or_else(|_| crate::unit_surface::unit_ops()),
-        Err(_) => crate::unit_surface::unit_ops(),
-    }
+    client.get_json("/api/catalog").await.map_or_else(
+        |_| crate::unit_surface::unit_ops(),
+        |v| {
+            serde_json::from_value::<Vec<crate::unit_surface::UnitOp>>(v)
+                .unwrap_or_else(|_| crate::unit_surface::unit_ops())
+        },
+    )
 }
 
 /// Dispatch an `orca <kind> <op> [--json '{…}' | key=value …]` invocation, where
@@ -627,7 +631,7 @@ pub async fn dispatch_tunnel(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<
     if let Ok(Some(id)) = op_sub.try_get_one::<String>("id") {
         map.insert("id".into(), Value::String(id.clone()));
     }
-    if let Ok(Some(true)) = op_sub.try_get_one::<bool>("dry-run") {
+    if matches!(op_sub.try_get_one::<bool>("dry-run"), Ok(Some(true))) {
         map.insert(contract::plan::DRY_RUN_FIELD.into(), Value::Bool(true));
     }
     Some(run_diag(name, Value::Object(map), &ctx).await)
@@ -695,7 +699,7 @@ pub async fn fetch_plugin_verb_ops() -> Vec<PluginVerbOp> {
             .get("description")
             .and_then(|d| d.as_str())
             .unwrap_or_default()
-            .to_string();
+            .to_owned();
         let input_schema = t
             .get("inputSchema")
             .or_else(|| t.get("input_schema"))
@@ -703,11 +707,11 @@ pub async fn fetch_plugin_verb_ops() -> Vec<PluginVerbOp> {
             .unwrap_or_else(|| serde_json::json!({}));
         let execute_gated = t
             .get("execute_gated")
-            .and_then(|g| g.as_bool())
+            .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         ops.push(PluginVerbOp {
-            domain: domain.to_string(),
-            verb: verb.to_string(),
+            domain: domain.to_owned(),
+            verb: verb.to_owned(),
             description,
             input_schema,
             execute_gated,
@@ -743,12 +747,13 @@ pub async fn is_dynamic_domain(domain: &str) -> bool {
 /// Unique top-level plugin domains from a set of verb ops — the FIRST segment of
 /// each (possibly dotted) domain, since that is the `orca <domain>` command a
 /// dotted domain nests beneath.
+#[must_use]
 pub fn plugin_verb_domains_from(ops: &[PluginVerbOp]) -> Vec<String> {
     let mut domains: Vec<String> = Vec::new();
     for op in ops {
         let top = op.domain.split('.').next().unwrap_or(&op.domain);
         if !domains.iter().any(|d| d == top) {
-            domains.push(top.to_string());
+            domains.push(top.to_owned());
         }
     }
     domains
@@ -759,7 +764,8 @@ pub fn plugin_verb_domains_from(ops: &[PluginVerbOp]) -> Vec<String> {
 /// `orca systems backups schedules <verb>`, mirroring the static [`build_root`]
 /// dot-trie. Each verb leaf accepts the same generic args as the unit surface
 /// (`--json '{…}'` or trailing `key=value` pairs), consumed by [`build_unit_args`].
-pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<clap::Command> {
+#[must_use]
+pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<Command> {
     use std::collections::BTreeMap;
 
     // clap interns command names as `&'static str`. The CLI tree is built once per
@@ -773,7 +779,7 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<clap::Comman
     // nested subcommands; `ops` are the verb leaves that terminate at this node.
     #[derive(Default)]
     struct Node {
-        children: BTreeMap<String, Node>,
+        children: BTreeMap<String, Self>,
         ops: Vec<PluginVerbOp>,
     }
 
@@ -781,12 +787,12 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<clap::Comman
     for op in ops {
         let mut cur = &mut tree;
         for seg in op.domain.split('.') {
-            cur = cur.children.entry(seg.to_string()).or_default();
+            cur = cur.children.entry(seg.to_owned()).or_default();
         }
         cur.ops.push(op);
     }
 
-    fn verb_leaf(op: &PluginVerbOp) -> clap::Command {
+    fn verb_leaf(op: &PluginVerbOp) -> Command {
         let help = format!(
             "{}\n\nInput schema:\n{}",
             op.description,
@@ -798,7 +804,7 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<clap::Comman
             .next()
             .unwrap_or_default()
             .to_owned();
-        let mut leaf = clap::Command::new(leak(op.verb.clone()))
+        let mut leaf = Command::new(leak(op.verb.clone()))
             .about(summary)
             .long_about(help);
         if op.execute_gated {
@@ -827,8 +833,8 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<clap::Comman
         .arg(system_id_flag())
     }
 
-    fn materialize(name: String, mut node: Node) -> clap::Command {
-        let mut cmd = clap::Command::new(leak(name.clone()))
+    fn materialize(name: String, mut node: Node) -> Command {
+        let mut cmd = Command::new(leak(name.clone()))
             .about(format!("{name} plugin verbs (live, plugin-driven)"))
             .subcommand_required(true)
             .arg_required_else_help(true);
@@ -864,7 +870,7 @@ fn plugin_verb_args(
         let obj = args
             .as_object_mut()
             .ok_or_else(|| anyhow::anyhow!("--dry-run needs a JSON object payload"))?;
-        obj.insert(contract::plan::DRY_RUN_FIELD.to_string(), true.into());
+        obj.insert(contract::plan::DRY_RUN_FIELD.to_owned(), true.into());
     }
     Ok(args)
 }
@@ -913,7 +919,7 @@ async fn run_diag(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
                 name,
                 args,
                 ctx.relay_caller(),
-                ctx.correlation_id().map(str::to_string),
+                ctx.correlation_id().map(str::to_owned),
             )
             .await?
     } else if local_daemon_reachable() {
@@ -957,7 +963,7 @@ fn build_unit_args(
             .as_object_mut()
             .ok_or_else(|| anyhow::anyhow!("--system-id needs a JSON object payload"))?;
         obj.insert(
-            crate::registry::SYSTEM_ID_KEY.to_string(),
+            crate::registry::SYSTEM_ID_KEY.to_owned(),
             Value::String(id.clone()),
         );
     }
@@ -979,7 +985,7 @@ fn build_unit_payload(
             let (k, v) = pair
                 .split_once('=')
                 .ok_or_else(|| anyhow::anyhow!("expected key=value, got: {pair}"))?;
-            map.insert(k.to_string(), crate::registry::pair_value(schema, k, v));
+            map.insert(k.to_owned(), crate::registry::pair_value(schema, k, v));
         }
     }
     Ok(Value::Object(map))
@@ -1021,7 +1027,7 @@ async fn post_daemon_raw(
 ) -> Result<serde_json::Value> {
     let client =
         daemon_client().ok_or_else(|| anyhow::anyhow!("no daemon client installed for {name}"))?;
-    let cid = ctx.correlation_id().map(str::to_string);
+    let cid = ctx.correlation_id().map(str::to_owned);
     client.post_tool(name, body.clone(), cid).await
 }
 
@@ -1100,8 +1106,8 @@ mod tests {
 
     fn plugin_op(domain: &str, verb: &str) -> PluginVerbOp {
         PluginVerbOp {
-            domain: domain.to_string(),
-            verb: verb.to_string(),
+            domain: domain.to_owned(),
+            verb: verb.to_owned(),
             description: format!("{domain}.{verb}"),
             input_schema: serde_json::json!({}),
             execute_gated: false,
@@ -1118,7 +1124,7 @@ mod tests {
         // Top-level domains collapse to first segments (systems appears once).
         let mut tops = plugin_verb_domains_from(&ops);
         tops.sort();
-        assert_eq!(tops, vec!["agents".to_string(), "systems".to_string()]);
+        assert_eq!(tops, vec!["agents".to_owned(), "systems".to_owned()]);
 
         let cmds = plugin_verb_cli_commands_from(ops);
         let mut root = Command::new("orca");
@@ -1213,16 +1219,16 @@ mod tests {
                 .subcommand(Command::new("nope")),
         );
         let m = cmd.get_matches_from(["orca", "__orca_unregistered_domain_xyz", "nope"]);
-        let cfg = std::sync::Arc::new(contract::config::Config::load().unwrap());
-        let ctx = std::sync::Arc::new(contract::ToolCtx::new(cfg));
+        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let ctx = Arc::new(ToolCtx::new(cfg));
         assert!(try_dispatch(&m, ctx).await.is_none());
     }
 
     #[tokio::test]
     async fn try_dispatch_returns_none_when_no_subcommand_selected() {
         let m = Command::new("orca").get_matches_from(["orca"]);
-        let cfg = std::sync::Arc::new(contract::config::Config::load().unwrap());
-        let ctx = std::sync::Arc::new(contract::ToolCtx::new(cfg));
+        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let ctx = Arc::new(ToolCtx::new(cfg));
         assert!(try_dispatch(&m, ctx).await.is_none());
     }
 
@@ -1261,7 +1267,7 @@ mod tests {
                 args: serde_json::Value,
                 _caller: Option<CallerIdentity>,
                 _correlation_id: Option<String>,
-            ) -> anyhow::Result<serde_json::Value> {
+            ) -> Result<serde_json::Value> {
                 assert_eq!(peer, "host-x");
                 assert_eq!(tool, "example.echo");
                 let x = args["x"].as_u64().unwrap() as u32;
@@ -1270,7 +1276,7 @@ mod tests {
         }
 
         let cfg = Arc::new(contract::config::Config::load().unwrap());
-        let mut ctx = contract::ToolCtx::new(cfg);
+        let mut ctx = ToolCtx::new(cfg);
         let svc: Arc<dyn RemoteExec> = Arc::new(DoubleExec);
         ctx.register_service(svc);
         let out = exec_remote::<ExampleTool>("host-x", Args { x: 21 }, &ctx)
@@ -1314,14 +1320,14 @@ mod tests {
                 args: serde_json::Value,
                 _caller: Option<CallerIdentity>,
                 _correlation_id: Option<String>,
-            ) -> anyhow::Result<serde_json::Value> {
+            ) -> Result<serde_json::Value> {
                 self.0.lock().unwrap().push(args);
                 Ok(serde_json::Value::Null)
             }
         }
 
         let cfg = Arc::new(contract::config::Config::load().unwrap());
-        let mut ctx = contract::ToolCtx::new(cfg);
+        let mut ctx = ToolCtx::new(cfg);
         let spy = Arc::new(Spy(Mutex::new(Vec::new())));
         ctx.register_service::<Arc<dyn RemoteExec>>(spy.clone());
 
@@ -1380,8 +1386,8 @@ mod tests {
             const DESCRIPTION: &'static str = "t2";
         }
 
-        let cfg = std::sync::Arc::new(contract::config::Config::load().unwrap());
-        let ctx = contract::ToolCtx::new(cfg);
+        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        let ctx = ToolCtx::new(cfg);
         assert!(exec_remote::<T2>("h", A, &ctx).await.is_err());
     }
 
@@ -1542,7 +1548,9 @@ mod tests {
         // crate-wide ENV_LOCK — this test transiently resolves to the DEFAULT
         // port, where a real dev daemon may be listening, so a concurrent
         // reachability probe would flip true and break its caller.
-        let _lock = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = crate::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved: Vec<(&str, Option<String>)> = ["ORCA_DAEMON_URL", "ORCA_HTTP_PORT", "ORCA_HOME"]
             .iter()
             .map(|k| (*k, std::env::var(k).ok()))
@@ -1575,8 +1583,7 @@ mod tests {
         // falls back to the compile-time default.
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos());
         let empty_home =
             std::env::temp_dir().join(format!("orca-cli-test-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&empty_home).unwrap();
@@ -1593,9 +1600,9 @@ mod tests {
 
     // ── shared ctx helper for the async dispatch tests ──────────────────────
 
-    fn test_ctx() -> std::sync::Arc<contract::ToolCtx> {
-        let cfg = std::sync::Arc::new(contract::config::Config::load().unwrap());
-        std::sync::Arc::new(contract::ToolCtx::new(cfg))
+    fn test_ctx() -> Arc<ToolCtx> {
+        let cfg = Arc::new(contract::config::Config::load().unwrap());
+        Arc::new(ToolCtx::new(cfg))
     }
 
     // ── dispatch_unit ───────────────────────────────────────────────────────
@@ -1609,14 +1616,14 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "vm", "create"]);
         // routes do not include "vm.create" → fall through to the static tree.
-        let out = dispatch_unit(&m, test_ctx(), &["lxc.create".to_string()], &HashMap::new()).await;
+        let out = dispatch_unit(&m, test_ctx(), &["lxc.create".to_owned()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
     #[tokio::test]
     async fn dispatch_unit_returns_none_when_no_top_subcommand() {
         let m = Command::new("orca").get_matches_from(["orca"]);
-        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()], &HashMap::new()).await;
+        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_owned()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
@@ -1624,7 +1631,7 @@ mod tests {
     async fn dispatch_unit_missing_op_falls_through() {
         let cmd = Command::new("orca").subcommand(Command::new("vm"));
         let m = cmd.get_matches_from(["orca", "vm"]);
-        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()], &HashMap::new()).await;
+        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_owned()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
@@ -1636,7 +1643,7 @@ mod tests {
                 .subcommand(Command::new("start")),
         );
         let m = cmd.get_matches_from(["orca", "container", "update"]);
-        let routes = ["container.start".to_string()];
+        let routes = ["container.start".to_owned()];
         assert!(
             dispatch_unit(&m, test_ctx(), &routes, &HashMap::new())
                 .await
@@ -1654,7 +1661,7 @@ mod tests {
                 .subcommand(Command::new("create").arg(clap::Arg::new("json").long("json"))),
         );
         let m = cmd.get_matches_from(["orca", "vm", "create", "--json", "{not json"]);
-        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_string()], &HashMap::new())
+        let out = dispatch_unit(&m, test_ctx(), &["vm.create".to_owned()], &HashMap::new())
             .await
             .expect("kind matched → Some")
             .unwrap_err();
@@ -1754,7 +1761,7 @@ mod tests {
         let m = cmd.get_matches_from(["orca", "agents", "install"]);
         // domains list doesn't include "agents".
         let out =
-            dispatch_plugin_verb(&m, test_ctx(), &["dockge".to_string()], &HashMap::new()).await;
+            dispatch_plugin_verb(&m, test_ctx(), &["dockge".to_owned()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
@@ -1762,7 +1769,7 @@ mod tests {
     async fn dispatch_plugin_verb_returns_none_when_no_top_subcommand() {
         let m = Command::new("orca").get_matches_from(["orca"]);
         let out =
-            dispatch_plugin_verb(&m, test_ctx(), &["agents".to_string()], &HashMap::new()).await;
+            dispatch_plugin_verb(&m, test_ctx(), &["agents".to_owned()], &HashMap::new()).await;
         assert!(out.is_none());
     }
 
@@ -1776,7 +1783,7 @@ mod tests {
                 .subcommand(Command::new("install").arg(clap::Arg::new("json").long("json"))),
         );
         let m = cmd.get_matches_from(["orca", "agents", "install", "--json", "{bad"]);
-        let out = dispatch_plugin_verb(&m, test_ctx(), &["agents".to_string()], &HashMap::new())
+        let out = dispatch_plugin_verb(&m, test_ctx(), &["agents".to_owned()], &HashMap::new())
             .await
             .expect("domain matched → Some")
             .unwrap_err();
@@ -1817,7 +1824,7 @@ mod tests {
         ];
         assert_eq!(
             plugin_verb_domains_from(&ops),
-            vec!["dockge".to_string(), "agents".to_string()]
+            vec!["dockge".to_owned(), "agents".to_owned()]
         );
     }
 
@@ -1960,7 +1967,7 @@ mod tests {
         F: FnOnce() -> Fut,
         Fut: Future,
     {
-        with_daemon_url("http://127.0.0.1:1".to_string(), body)
+        with_daemon_url("http://127.0.0.1:1".to_owned(), body)
     }
 
     /// Same serialization as `with_unreachable_daemon`, for an arbitrary URL.
@@ -1989,7 +1996,9 @@ mod tests {
     /// Take the crate-wide env lock for `body`. Poison is ignored so one failing
     /// test can't cascade into failures in every other env-touching test.
     fn with_env_lock<T>(body: impl FnOnce() -> T) -> T {
-        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         body()
     }
 
@@ -2139,7 +2148,7 @@ mod tests {
 
     struct RecordingExec(std::sync::Mutex<Vec<(String, String)>>);
     #[async_trait::async_trait]
-    impl contract::RemoteExec for RecordingExec {
+    impl RemoteExec for RecordingExec {
         #[allow(clippy::disallowed_types)]
         async fn exec(
             &self,
@@ -2148,11 +2157,11 @@ mod tests {
             _args: serde_json::Value,
             _caller: Option<contract::CallerIdentity>,
             _correlation_id: Option<String>,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> Result<serde_json::Value> {
             self.0
                 .lock()
                 .unwrap()
-                .push((peer.to_string(), tool.to_string()));
+                .push((peer.to_owned(), tool.to_owned()));
             Ok(serde_json::json!({}))
         }
     }
@@ -2227,7 +2236,7 @@ mod tests {
     fn peer_ctx() -> (Arc<RecordingExec>, Arc<ToolCtx>) {
         let rec = Arc::new(RecordingExec(std::sync::Mutex::new(Vec::new())));
         let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
-        let svc: Arc<dyn contract::RemoteExec> = rec.clone();
+        let svc: Arc<dyn RemoteExec> = Arc::<RecordingExec>::clone(&rec);
         ctx.register_service(svc);
         (rec, Arc::new(ctx))
     }
@@ -2266,7 +2275,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             *rec.0.lock().unwrap(),
-            vec![("host-x".to_string(), "diagnostics.repair".to_string())]
+            vec![("host-x".to_owned(), "diagnostics.repair".to_owned())]
         );
     }
 
@@ -2280,7 +2289,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             *rec.0.lock().unwrap(),
-            vec![("host-y".to_string(), "ups.state".to_string())]
+            vec![("host-y".to_owned(), "ups.state".to_owned())]
         );
     }
 
@@ -2307,7 +2316,7 @@ mod tests {
     // so comparing catalog SIZES across two reads is inherently racy.
     struct CatalogProbe;
     impl contract::unit::UnitProvider for CatalogProbe {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "cli-fetch-unit-ops-probe"
         }
         fn declarations(&self) -> Vec<contract::unit::KindDeclaration> {
@@ -2333,7 +2342,7 @@ mod tests {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
         // Unreachable daemon → the in-process unit catalog is returned, so this
         // provider's op must appear without any daemon round-trip.
-        contract::unit::register_provider(std::sync::Arc::new(CatalogProbe));
+        contract::unit::register_provider(Arc::new(CatalogProbe));
         let fetched = with_unreachable_daemon(fetch_unit_ops);
         let names: Vec<&str> = fetched.iter().map(|o| o.name.as_str()).collect();
         let found = names.contains(&"zzz_fetchprobe.list");
@@ -2469,7 +2478,7 @@ mod tests {
         );
         let m = cmd.get_matches_from(["orca", "vm", "create"]);
         set_daemon_client(Box::new(MockDaemon));
-        let kinds = ["vm.create".to_string()];
+        let kinds = ["vm.create".to_owned()];
         let schemas = HashMap::new();
         with_reachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds, &schemas))
             .expect("kind matched → Some")
@@ -2486,7 +2495,7 @@ mod tests {
                 .subcommand(unit_op_leaf("create")),
         );
         let m = cmd.get_matches_from(["orca", "zzznotreal", "create"]);
-        let kinds = ["zzznotreal.create".to_string()];
+        let kinds = ["zzznotreal.create".to_owned()];
         let schemas = HashMap::new();
         let err = with_unreachable_daemon(|| dispatch_unit(&m, test_ctx(), &kinds, &schemas))
             .expect("kind matched → Some")
@@ -2510,7 +2519,7 @@ mod tests {
                 .subcommand(unit_op_leaf("go")),
         );
         let m = cmd.get_matches_from(["orca", "zzzplugin", "go"]);
-        let domains = ["zzzplugin".to_string()];
+        let domains = ["zzzplugin".to_owned()];
         let schemas = HashMap::new();
         let err =
             with_unreachable_daemon(|| dispatch_plugin_verb(&m, test_ctx(), &domains, &schemas))

@@ -72,7 +72,7 @@ pub fn install_at_startup() -> Result<()> {
 
 /// Active loopback token, if `install_at_startup` has run.
 pub fn get() -> Option<&'static str> {
-    TOKEN.get().map(|s| s.as_str())
+    TOKEN.get().map(String::as_str)
 }
 
 /// Start a `method` request with cert verification disabled — but ONLY after
@@ -80,20 +80,14 @@ pub fn get() -> Option<&'static str> {
 /// than returning Err) so a mis-configured URL is caught immediately at the
 /// call site and can never silently talk to a non-loopback host with cert
 /// verification disabled.
-pub fn loopback_only_request(
-    method: &str,
-    url: &str,
-) -> anyhow::Result<utils::http::RequestBuilder> {
+pub fn loopback_only_request(method: &str, url: &str) -> Result<utils::http::RequestBuilder> {
     let after_scheme = url
         .trim_start_matches("https://")
         .trim_start_matches("http://");
     let authority = after_scheme.split('/').next().unwrap_or("");
     let host = if authority.starts_with('[') {
         // IPv6 literal: [::1]:port or [::1]
-        &authority[..authority
-            .find(']')
-            .map(|i| i + 1)
-            .unwrap_or(authority.len())]
+        &authority[..authority.find(']').map_or(authority.len(), |i| i + 1)]
     } else {
         // hostname or hostname:port — drop port
         authority.split(':').next().unwrap_or("")
@@ -122,6 +116,7 @@ pub fn set_for_tests(s: String) {
 /// daemon itself (e.g. a CLI subcommand re-entering the API). Returns `None`
 /// if the file is missing — caller should fall back to whatever they did
 /// before tokens existed (typically: error out).
+#[must_use]
 pub fn read_from_disk() -> Option<String> {
     let path = token_path().ok()?;
     let s = std::fs::read_to_string(path).ok()?;
@@ -129,7 +124,7 @@ pub fn read_from_disk() -> Option<String> {
     if trimmed.is_empty() {
         None
     } else {
-        Some(trimmed.to_string())
+        Some(trimmed.to_owned())
     }
 }
 
@@ -164,7 +159,9 @@ mod tests {
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn env_guard() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[test]
@@ -177,7 +174,7 @@ mod tests {
     #[test]
     fn set_for_tests_then_get() {
         // If TOKEN is not yet set, set_for_tests populates it.
-        set_for_tests("test_loopback_token_abc".to_string());
+        set_for_tests("test_loopback_token_abc".to_owned());
         // get() must return Some value (either ours or a prior call's value)
         assert!(get().is_some());
     }
@@ -189,7 +186,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("HOME", dir.path()) };
         // May return Some if the file somehow exists, None if absent
-        let _ = read_from_disk(); // must not panic
+        std::hint::black_box(read_from_disk());
     }
 
     #[test]
@@ -207,7 +204,7 @@ mod tests {
             std::env::set_var("HOME", dir.path());
         }
         let got = read_from_disk();
-        assert_eq!(got, Some("orca_loopback_abcdef".to_string()));
+        assert_eq!(got, Some("orca_loopback_abcdef".to_owned()));
     }
 
     /// Regression: the token path MUST follow `$ORCA_HOME` (the canonical
@@ -231,7 +228,7 @@ mod tests {
         unsafe { std::env::remove_var("ORCA_HOME") };
         assert_eq!(
             got,
-            Some("orca_loopback_via_env".to_string()),
+            Some("orca_loopback_via_env".to_owned()),
             "read_from_disk must resolve under $ORCA_HOME, not $HOME/.orca"
         );
     }

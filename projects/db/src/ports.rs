@@ -118,7 +118,7 @@ pub fn write_row(conn: &Connection, local_host: &str, ports: PortsRow) -> Result
 /// Writers must call this after every persist; tests use it between
 /// fixtures. The cache is process-wide so this is a no-op across
 /// processes (a daemon restart picks up new values anyway).
-pub fn invalidate_cache() {
+pub const fn invalidate_cache() {
     // OnceLock doesn't expose a public reset, so we cheat with a take
     // when available. On stable Rust there's no `OnceLock::take`, so
     // tests use `resolve_uncached` directly when they need a fresh read.
@@ -136,16 +136,19 @@ pub fn invalidate_cache() {
 // place.
 
 /// Current HTTP port (env > DB > const).
+#[must_use]
 pub fn http_port() -> u16 {
     current().http
 }
 
 /// Current HTTPS port (env > DB > const).
+#[must_use]
 pub fn https_port() -> u16 {
     current().https
 }
 
 /// Current mesh-mesh mTLS port (env > DB > const).
+#[must_use]
 pub fn mesh_port() -> u16 {
     current().mesh
 }

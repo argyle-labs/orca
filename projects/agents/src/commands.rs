@@ -5,6 +5,7 @@
 include!(concat!(env!("OUT_DIR"), "/embedded_commands.rs"));
 
 /// List embedded slash commands as `/name` strings.
+#[must_use]
 pub fn list_embedded_commands() -> Vec<String> {
     embedded_command_names()
         .iter()

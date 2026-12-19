@@ -127,7 +127,7 @@ pub async fn wait_for_mode(target: DaemonMode, timeout_secs: u64) -> Result<()> 
             return Ok(());
         }
         if Instant::now() >= deadline {
-            anyhow::bail!("timed out waiting for daemon mode {:?}", target);
+            anyhow::bail!("timed out waiting for daemon mode {target:?}");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -147,8 +147,8 @@ mod tests {
             active_pid: 1234,
             port: 12000,
             mode: DaemonMode::Daemon,
-            binary: "/usr/local/bin/orca".to_string(),
-            version: "0.1.0".to_string(),
+            binary: "/usr/local/bin/orca".to_owned(),
+            version: "0.1.0".to_owned(),
             started_at: crate::time::now(),
         }
     }
@@ -188,7 +188,7 @@ mod tests {
         let path = dir.path().join("state.json");
         // File does not exist — should be Ok(None), not an error.
         let result = read_from(&path);
-        assert!(result.is_ok(), "expected Ok, got: {:?}", result);
+        assert!(result.is_ok(), "expected Ok, got: {result:?}");
         assert!(result.unwrap().is_none());
     }
 
@@ -248,8 +248,7 @@ mod tests {
         let result = write_to(&path, &state);
         assert!(
             result.is_ok(),
-            "write_to should create parent dirs: {:?}",
-            result
+            "write_to should create parent dirs: {result:?}"
         );
         assert!(path.exists(), "state file should exist after write_to");
     }

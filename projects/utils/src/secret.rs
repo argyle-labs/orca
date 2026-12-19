@@ -30,10 +30,12 @@ impl SecretRef {
         }
     }
 
+    #[must_use]
     pub fn is_canonical(&self) -> bool {
         is_canonical(&self.0)
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -80,11 +82,11 @@ fn is_legacy(s: &str) -> bool {
 pub struct Secret<T: Zeroize>(T);
 
 impl<T: Zeroize> Secret<T> {
-    pub fn new(value: T) -> Self {
+    pub const fn new(value: T) -> Self {
         Self(value)
     }
 
-    pub fn expose_secret(&self) -> &T {
+    pub const fn expose_secret(&self) -> &T {
         &self.0
     }
 
@@ -144,7 +146,7 @@ mod tests {
 
     #[test]
     fn formatting_redacts() {
-        let s = Secret::new("hunter2".to_string());
+        let s = Secret::new("hunter2".to_owned());
         assert_eq!(format!("{s:?}"), "<redacted>");
         assert_eq!(s.expose_secret(), "hunter2");
     }

@@ -47,9 +47,9 @@ where
     let daemon = crate::invocation_scope::in_daemon_task();
     drop(shared_runtime().spawn(async move {
         if daemon {
-            crate::invocation_scope::daemon_task(fut).await
+            crate::invocation_scope::daemon_task(fut).await;
         } else {
-            fut.await
+            fut.await;
         }
     }));
 }

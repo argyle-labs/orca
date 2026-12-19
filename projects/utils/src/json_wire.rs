@@ -2,13 +2,14 @@
 
 use serde_json::Value;
 
+#[must_use]
 pub fn wire_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
         Value::Null => String::new(),
-        other => other.to_string(),
+        other @ (Value::Array(_) | Value::Object(_)) => other.to_string(),
     }
 }
 
@@ -16,13 +17,18 @@ pub fn push_query(out: &mut Vec<(String, String)>, key: &str, v: &Value) {
     match v {
         Value::Array(items) => {
             for it in items {
-                out.push((key.to_string(), wire_string(it)));
+                out.push((key.to_owned(), wire_string(it)));
             }
         }
-        other => out.push((key.to_string(), wire_string(other))),
+        other @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Object(_)) => out.push((key.to_owned(), wire_string(other))),
     }
 }
 
+#[must_use]
 pub fn bool_ish(v: &Value) -> Option<bool> {
     match v {
         Value::Bool(b) => Some(*b),
@@ -32,24 +38,30 @@ pub fn bool_ish(v: &Value) -> Option<bool> {
             "0" | "false" | "no" | "off" => Some(false),
             _ => None,
         },
-        _ => None,
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
     }
 }
 
 /// Whether a loosely typed flag is on: `true`, any non-zero number, or
 /// `1`/`true`/`yes`/`on` in any case.
+#[must_use]
 pub fn truthy(v: &Value) -> bool {
     match v {
         Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        other => bool_ish(other) == Some(true),
+        other @ (Value::Null
+        | Value::Bool(_)
+        | Value::String(_)
+        | Value::Array(_)
+        | Value::Object(_)) => bool_ish(other) == Some(true),
     }
 }
 
+#[must_use]
 pub fn number_ish(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse::<f64>().ok(),
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
     }
 }
 

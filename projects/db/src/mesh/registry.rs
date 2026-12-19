@@ -32,6 +32,7 @@ pub struct SecureRegistryEntry {
 }
 
 impl SecureRegistryEntry {
+    #[must_use]
     pub fn signed_fields(&self) -> [String; 5] {
         [
             "orca-secure-registry-v1".into(),
@@ -64,6 +65,7 @@ pub struct MeshPolicyEntry {
 }
 
 impl MeshPolicyEntry {
+    #[must_use]
     pub fn signed_fields(&self) -> [String; 5] {
         [
             "orca-mesh-policy-v1".into(),
@@ -84,10 +86,12 @@ pub struct MeshCa {
     pub rank: u8,
 }
 
+#[must_use]
 pub fn ca_fp(cert_pem: &str) -> String {
     utils::hash::sha256_hex(cert_pem.trim().as_bytes())
 }
 
+#[must_use]
 pub fn known_cas(pki: &Path) -> Vec<MeshCa> {
     [
         (utils::pki::mesh_ca_previous_cert_path(pki), 0),
@@ -259,7 +263,7 @@ mod tests {
         assert!(advertises_bound_envelopes(&c, "019f0000-0000-7000-8000-000000000001").unwrap());
         assert_eq!(
             members_without_bound_envelopes(&c).unwrap(),
-            vec!["019f0000-0000-7000-8000-000000000002".to_string()]
+            vec!["019f0000-0000-7000-8000-000000000002".to_owned()]
         );
     }
 }
