@@ -22,10 +22,14 @@ step 2 it is a full mesh member. Pairing itself is documented end-to-end in
 ## Step 1 — Install
 
 `scripts/install.sh` downloads the release binary for the host's target triple,
-sha256-verifies it, and installs it. On Linux it selects
-`x86_64-unknown-linux-gnu` only on glibc hosts that provide `libcrypto.so.3`
-(OpenSSL 3), which that binary links at runtime; every other Linux host gets the
-statically linked `x86_64-unknown-linux-musl` binary. Run against a release tag:
+sha256-verifies it, and installs it. Linux releases are x86_64 only. On Linux it
+selects `x86_64-unknown-linux-gnu` only on glibc hosts that provide
+OpenSSL 3 (`libssl.so.3` + `libcrypto.so.3`), which that binary links at runtime; every
+other Linux host gets the statically linked `x86_64-unknown-linux-musl` binary.
+The musl binary ignores `/etc/nsswitch.conf`: it resolves names only from
+`/etc/hosts` and `/etc/resolv.conf`, so nss-mdns `.local` lookups, nss-resolve
+and LDAP are unavailable, and `search`/`ndots` handling differs from glibc.
+Run against a release tag:
 
 ```sh
 sh scripts/install.sh --version vX.Y.Z

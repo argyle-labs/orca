@@ -99,7 +99,7 @@ mod platform {
     pub(super) struct Scratch(Vec<u8>);
 
     impl Scratch {
-        pub(super) fn new() -> Self {
+        pub(super) const fn new() -> Self {
             Self(Vec::new())
         }
     }

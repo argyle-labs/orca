@@ -1875,7 +1875,8 @@ mod tests {
         let mut map = serde_json::Map::new();
         for pair in p {
             let (k, v) = pair.split_once('=').unwrap();
-            let val: Value = serde_json::from_str(v).unwrap_or(Value::String(v.to_owned()));
+            let val: Value =
+                serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.to_owned()));
             map.insert(k.to_owned(), val);
         }
         assert_eq!(map["a"], serde_json::json!(5));

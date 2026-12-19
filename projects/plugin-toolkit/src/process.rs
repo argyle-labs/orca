@@ -98,6 +98,7 @@ impl Command {
     /// exits in time leaves the group alone, so processes it backgrounded keep
     /// running. Opt-in because a separate group leaves the tty foreground group.
     /// Unix only; elsewhere only the direct child is killed.
+    #[must_use]
     pub fn kill_process_group_on_timeout(mut self) -> Self {
         #[cfg(unix)]
         self.inner.process_group(0);
@@ -105,13 +106,15 @@ impl Command {
         self
     }
 
+    #[must_use]
     pub fn kill_process_group_on_exit(mut self) -> Self {
         self = self.kill_process_group_on_timeout();
         self.kill_on_exit = true;
         self
     }
 
-    pub fn drain_budget(mut self, budget: Duration) -> Self {
+    #[must_use]
+    pub const fn drain_budget(mut self, budget: Duration) -> Self {
         self.drain_budget = Some(budget);
         self
     }
@@ -171,6 +174,7 @@ impl Command {
         self
     }
 
+    #[must_use]
     pub fn env_clear(mut self) -> Self {
         self.inner.env_clear();
         self
@@ -244,26 +248,23 @@ impl Command {
             result = guard.wait_leader(&mut child) => Some(result),
             () = &mut cancel => None,
         };
-        match finished {
-            Some(result) => {
-                result?;
-                if self.kill_on_exit {
-                    guard.kill();
-                }
-                writer_result(writer, &mut cancel).await?;
-                guard.disarm();
-                let st = child.wait().await?;
-                Ok(Some(ExitStatus {
-                    success: st.success(),
-                    code: st.code(),
-                }))
+        if let Some(result) = finished {
+            result?;
+            if self.kill_on_exit {
+                guard.kill();
             }
-            None => {
-                guard.kill_on_timeout(&mut child);
-                child.wait().await?;
-                guard.disarm();
-                Ok(None)
-            }
+            writer_result(writer, &mut cancel).await?;
+            guard.disarm();
+            let st = child.wait().await?;
+            Ok(Some(ExitStatus {
+                success: st.success(),
+                code: st.code(),
+            }))
+        } else {
+            guard.kill_on_timeout(&mut child);
+            child.wait().await?;
+            guard.disarm();
+            Ok(None)
         }
     }
 
@@ -304,8 +305,8 @@ impl Command {
         let mut reader = AbortOnDrop(tokio::spawn(read_pipes(
             stdout,
             stderr,
-            out_buf.clone(),
-            err_buf.clone(),
+            std::sync::Arc::clone(&out_buf),
+            std::sync::Arc::clone(&err_buf),
         )));
         let mut cancel = std::pin::pin!(cancel);
         let finished = tokio::select! {
@@ -313,21 +314,17 @@ impl Command {
             result = guard.wait_leader(&mut child) => Some(result),
             () = &mut cancel => None,
         };
-        match finished {
-            // Guard stays armed so its drop kills an opted-in group.
-            Some(result) => {
-                result?;
-                if self.kill_on_exit {
-                    guard.kill();
-                }
+        if let Some(result) = finished {
+            result?;
+            if self.kill_on_exit {
+                guard.kill();
             }
-            None => {
-                reader.abort();
-                guard.kill_on_timeout(&mut child);
-                child.wait().await?;
-                guard.disarm();
-                return Ok(None);
-            }
+        } else {
+            reader.abort();
+            guard.kill_on_timeout(&mut child);
+            child.wait().await?;
+            guard.disarm();
+            return Ok(None);
         }
         let drain_end = async {
             match self.drain_budget {
@@ -336,11 +333,11 @@ impl Command {
             }
         };
         let eof = drain_pipes(&mut reader, drain_end).await?;
-        if !eof {
+        if eof {
+            writer_result(writer, &mut cancel).await?;
+        } else {
             reader.abort();
             guard.kill();
-        } else {
-            writer_result(writer, &mut cancel).await?;
         }
         let status = child.wait().await?;
         guard.disarm();
@@ -350,10 +347,9 @@ impl Command {
         };
         if !eof {
             let held = PipeHeldOpen::new(status);
-            let held = match self.drain_budget {
-                Some(budget) => held.with_drain_budget(budget),
-                None => held,
-            };
+            let held = self
+                .drain_budget
+                .map_or(held, |budget| held.with_drain_budget(budget));
             return Err(std::io::Error::other(held));
         }
         Ok(Some(Output {
@@ -421,14 +417,16 @@ pub struct PipeHeldOpen {
 }
 
 impl PipeHeldOpen {
-    pub fn new(status: ExitStatus) -> Self {
+    #[must_use]
+    pub const fn new(status: ExitStatus) -> Self {
         Self {
             status,
             drain_budget: None,
         }
     }
 
-    pub fn with_drain_budget(mut self, budget: Duration) -> Self {
+    #[must_use]
+    pub const fn with_drain_budget(mut self, budget: Duration) -> Self {
         self.drain_budget = Some(budget);
         self
     }
@@ -602,7 +600,7 @@ impl GroupGuard {
         }
     }
 
-    fn disarm(&mut self) {
+    const fn disarm(&mut self) {
         self.pgid = None;
     }
 
@@ -751,10 +749,9 @@ impl Child {
             reply
         };
 
-        match tokio::time::timeout(timeout, fut).await {
-            Ok(res) => res,
-            Err(_) => Err(anyhow!("request id {id} timed out after {timeout:?}")),
-        }
+        tokio::time::timeout(timeout, fut)
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("request id {id} timed out after {timeout:?}")))
     }
 
     /// Send a JSON-RPC notification — a message with no `id` and no response to
@@ -882,7 +879,7 @@ mod tests {
     /// leader writes to. The group kill leaves fd 6 silent; a holder that
     /// outlives the leader sees EOF and reports it there.
     #[cfg(unix)]
-    const SURVIVOR_REPORTER: &str = r#"exec perl -MPOSIX -e 'pipe(R, W) or die; my $k = fork; die unless defined $k; if (!$k) { close W; POSIX::close(4); sysread(R, my $b, 1); POSIX::write(6, qq(survived\n), 9); exit } close R; POSIX::close(6); POSIX::write(4, qq($k\n), length qq($k\n)); POSIX::close(4); select(undef, undef, undef, undef)'"#;
+    const SURVIVOR_REPORTER: &str = r"exec perl -MPOSIX -e 'pipe(R, W) or die; my $k = fork; die unless defined $k; if (!$k) { close W; POSIX::close(4); sysread(R, my $b, 1); POSIX::write(6, qq(survived\n), 9); exit } close R; POSIX::close(6); POSIX::write(4, qq($k\n), length qq($k\n)); POSIX::close(4); select(undef, undef, undef, undef)'";
 
     /// Run under a paused clock: the pending blocking pid read inhibits
     /// auto-advance, so the budget only elapses once the child reported ready.
@@ -991,7 +988,7 @@ mod tests {
         grandchild_dies_after_timeout(async |cmd| {
             tokio::time::timeout(
                 Duration::from_millis(300),
-                cmd.status_within(Duration::from_secs(60)),
+                cmd.status_within(Duration::from_mins(1)),
             )
             .await
             .is_err()
@@ -1217,7 +1214,7 @@ mod tests {
     async fn output_within_waits_for_holder_outside_group_to_close_pipe() -> Result<()> {
         let dir = HolderDir::new("pghold");
         let (out, ()) = tokio::join!(
-            detached_holder(&dir, false).output_within(Duration::from_secs(600)),
+            detached_holder(&dir, false).output_within(Duration::from_mins(10)),
             kill_holder_once_ready(&dir),
         );
         let out = out?.expect("leader exited in time");
@@ -1235,7 +1232,7 @@ mod tests {
             cmd = cmd.kill_process_group_on_timeout();
         }
         let (out, ()) = tokio::join!(
-            cmd.output_within(Duration::from_secs(600)),
+            cmd.output_within(Duration::from_mins(10)),
             kill_holder_once_ready(&dir),
         );
         let out = out.unwrap().expect("leader exited in time");
@@ -1263,7 +1260,7 @@ mod tests {
         let cmd = dir
             .command("echo hi; sleep 3600 4>&- & echo $! >&4")
             .kill_process_group_on_exit();
-        let (out, _) = tokio::join!(cmd.output_within(Duration::from_secs(600)), dir.pid());
+        let (out, _) = tokio::join!(cmd.output_within(Duration::from_mins(10)), dir.pid());
         let out = out?.expect("leader exited in time");
         assert!(out.status.success);
         assert_eq!(out.stdout, b"hi\n");
@@ -1283,7 +1280,7 @@ mod tests {
         let cmd = dir
             .command("sleep 3600 4>&- & echo $! >&4")
             .kill_process_group_on_exit();
-        let (st, _) = tokio::join!(cmd.status_within(Duration::from_secs(600)), dir.pid());
+        let (st, _) = tokio::join!(cmd.status_within(Duration::from_mins(10)), dir.pid());
         assert!(st?.expect("leader exited in time").success);
         assert_eq!(
             read_to_eof(dead).await,
@@ -1313,10 +1310,7 @@ mod tests {
         let cmd = detached_holder(&dir, false)
             .kill_process_group_on_exit()
             .drain_budget(Duration::from_millis(50));
-        let (out, _) = tokio::join!(
-            cmd.output_within(Duration::from_secs(10 * 365 * 24 * 3600)),
-            dir.pid()
-        );
+        let (out, _) = tokio::join!(cmd.output_within(Duration::from_hours(87600)), dir.pid());
         let err = out.unwrap_err();
         let held = err
             .get_ref()
@@ -1332,8 +1326,8 @@ mod tests {
         let cmd = dir
             .command("echo $$ >&4; echo hi; sleep 3600 4>&- & echo $! >&4")
             .kill_process_group_on_timeout()
-            .drain_budget(Duration::from_secs(3600));
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+            .drain_budget(Duration::from_hours(1));
+        let deadline = tokio::time::Instant::now() + Duration::from_mins(1);
         let run = cmd.output_until(deadline);
         let mut run = std::pin::pin!(run);
         let leader = tokio::select! {
@@ -1529,7 +1523,7 @@ mod tests {
     ) {
         let (writer, pipe) = tokio::io::duplex(64);
         let buf = SharedBuf::default();
-        let reader = AbortOnDrop(tokio::spawn(read_pipe(pipe, buf.clone())));
+        let reader = AbortOnDrop(tokio::spawn(read_pipe(pipe, std::sync::Arc::clone(&buf))));
         (writer, reader, buf)
     }
 
@@ -1552,7 +1546,7 @@ mod tests {
         let (mut writer, mut reader, buf) = pipe_reader();
         writer.write_all(b"all").await?;
         drop(writer);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+        let deadline = tokio::time::Instant::now() + Duration::from_mins(10);
         assert!(drain_pipes(&mut reader, tokio::time::sleep_until(deadline)).await?);
         assert_eq!(take_buf(&buf), b"all");
         Ok(())
@@ -1592,7 +1586,7 @@ mod tests {
     async fn cancelling_output_within_aborts_the_pipe_reader() {
         let dir = HolderDir::new("pgcancel");
         let started = tokio::select! {
-            _ = detached_holder(&dir, true).output_within(Duration::from_secs(60)) => false,
+            _ = detached_holder(&dir, true).output_within(Duration::from_mins(1)) => false,
             _ = dir.pid() => true,
         };
         assert!(started, "expected the holder to start, then the cancel");
@@ -1690,7 +1684,7 @@ mod tests {
     async fn run_checked_within_returns_stdout_on_success() {
         let out = Command::new("printf")
             .arg("hello")
-            .run_checked_within(Duration::from_secs(600))
+            .run_checked_within(Duration::from_mins(10))
             .await
             .expect("run printf");
         assert_eq!(out, b"hello");
@@ -1701,7 +1695,7 @@ mod tests {
         let err = Command::new("sh")
             .arg("-c")
             .arg("echo boom >&2; exit 3")
-            .run_checked_within(Duration::from_secs(600))
+            .run_checked_within(Duration::from_mins(10))
             .await
             .expect_err("expected non-zero exit");
         assert_eq!(err.code, Some(3));

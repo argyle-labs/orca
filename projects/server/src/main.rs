@@ -520,7 +520,7 @@ async fn run() -> Result<()> {
             MeshAction::Init => {
                 let pki = system::mesh::pki_dir();
                 // CN = stable machine_id (display hostname is held separately).
-                let host = system::host_identity::machine_id().to_string();
+                let host = system::host_identity::machine_id().to_owned();
                 utils::pki::init_mesh_ca(&pki, &host)?;
                 // Ensure the bootstrap identity (Ed25519 key + self-signed
                 // cert) is present from the moment this host can join a mesh.
@@ -763,8 +763,7 @@ async fn cmd_dev_action(
                 let rev = s.git_rev.unwrap_or_else(|| "?".into());
                 let dirty = match s.dirty {
                     Some(true) => " (dirty)",
-                    Some(false) => "",
-                    None => "",
+                    Some(false) | None => "",
                 };
                 println!("  checkout : {c} @ {rev}{dirty}");
             }
@@ -873,7 +872,7 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
                     .args(["-USR2", &pid.to_string()])
                     .status()
                     .ok()
-                    .filter(|s| s.success())
+                    .filter(std::process::ExitStatus::success)
                     .map(|_| pid)
             })
             .is_some();
@@ -926,7 +925,7 @@ fn command_tree(
     let mut plugin_domains = Vec::new();
     for cmd in op_cli::plugin_verb_cli_commands_from(plugin_ops) {
         if root.find_subcommand(cmd.get_name()).is_none() {
-            plugin_domains.push(cmd.get_name().to_string());
+            plugin_domains.push(cmd.get_name().to_owned());
             root = root.subcommand(cmd);
         }
     }
@@ -943,7 +942,7 @@ fn parse_op(
     if tree.find_subcommand(&argv[0]).is_none() {
         return Err(unknown_command(&argv[0]));
     }
-    let full = std::iter::once("orca".to_string()).chain(argv.iter().cloned());
+    let full = std::iter::once("orca".to_owned()).chain(argv.iter().cloned());
     Ok(tree.try_get_matches_from(full))
 }
 
@@ -980,25 +979,30 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
 
     // The managed-unit kinds route through the daemon's REST path, not the CliOp
     // inventory, so try them first (only claims `<kind>.<op>` names in `unit_routes`).
-    if let Some(r) =
-        op_cli::dispatch_unit(&matches, ctx.clone(), &unit_routes, &unit_input_schemas).await
+    if let Some(r) = op_cli::dispatch_unit(
+        &matches,
+        Arc::clone(&ctx),
+        &unit_routes,
+        &unit_input_schemas,
+    )
+    .await
     {
         return r;
     }
-    if let Some(r) = op_cli::dispatch_diagnostics(&matches, ctx.clone()).await {
+    if let Some(r) = op_cli::dispatch_diagnostics(&matches, Arc::clone(&ctx)).await {
         return r;
     }
-    if let Some(r) = op_cli::dispatch_ups(&matches, ctx.clone()).await {
+    if let Some(r) = op_cli::dispatch_ups(&matches, Arc::clone(&ctx)).await {
         return r;
     }
-    if let Some(r) = op_cli::dispatch_tunnel(&matches, ctx.clone()).await {
+    if let Some(r) = op_cli::dispatch_tunnel(&matches, Arc::clone(&ctx)).await {
         return r;
     }
     // Live plugin verbs (`orca <domain> <verb>`) route through the daemon's REST
     // path, like unit ops; only claims top-level names in `plugin_domains`.
     if let Some(r) = op_cli::dispatch_plugin_verb(
         &matches,
-        ctx.clone(),
+        Arc::clone(&ctx),
         &plugin_domains,
         &plugin_input_schemas,
     )
@@ -1007,10 +1011,9 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
         return r;
     }
 
-    match op_cli::try_dispatch(&matches, ctx).await {
-        Some(r) => r,
-        None => Err(unknown_command(&argv[0])),
-    }
+    op_cli::try_dispatch(&matches, ctx)
+        .await
+        .unwrap_or_else(|| Err(unknown_command(&argv[0])))
 }
 
 async fn cmd_admin(action: AdminAction) -> Result<()> {
@@ -1057,7 +1060,7 @@ async fn cmd_admin(action: AdminAction) -> Result<()> {
     result
 }
 
-fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time::Duration)> {
+const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time::Duration)> {
     use utils::privileged as p;
     match action {
         AdminAction::StorageApply => Some(("storage-apply", p::ROOT_STORAGE_APPLY_TIMEOUT)),
@@ -1232,19 +1235,19 @@ async fn cmd_admin_cron_apply() -> Result<()> {
         .context("read CronOp from stdin")?;
     let (op_name, user, result) = if buf.len() >= CRON_OP_MAX_BYTES {
         (
-            "?".to_string(),
-            "?".to_string(),
+            "?".to_owned(),
+            "?".to_owned(),
             CronOpResult::refused(format!("request exceeds {CRON_OP_MAX_BYTES} bytes")),
         )
     } else {
         match serde_json::from_str::<CronOp>(&buf) {
             Ok(op) => {
-                let (name, user) = (op.name().to_string(), op.user().to_string());
+                let (name, user) = (op.name().to_owned(), op.user().to_owned());
                 (name, user, system::cron::execute_privileged_cron(op).await)
             }
             Err(e) => (
-                "?".to_string(),
-                "?".to_string(),
+                "?".to_owned(),
+                "?".to_owned(),
                 CronOpResult::refused(format!("parse CronOp JSON: {e}")),
             ),
         }
@@ -1311,8 +1314,7 @@ async fn cmd_admin_plugin_apply() -> Result<()> {
             // The raw request may carry the payload, so only its validated
             // identity fields are logged, and only when they parse.
             let (plugin, op) = plugin_apply::parse_request(&buf)
-                .map(|r| (r.plugin, r.op))
-                .unwrap_or_else(|_| ("?".into(), "?".into()));
+                .map_or_else(|_| ("?".into(), "?".into()), |r| (r.plugin, r.op));
             tracing::warn!(
                 plugin = %plugin,
                 op = %op,
@@ -1391,7 +1393,7 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
         }
     } else {
         std::io::stdin().read_to_string(&mut new_pw)?;
-        new_pw = new_pw.trim_end_matches(['\r', '\n']).to_string();
+        new_pw = new_pw.trim_end_matches(['\r', '\n']).to_owned();
     }
     if new_pw.len() < 8 {
         anyhow::bail!("password must be at least 8 characters");
@@ -1498,7 +1500,7 @@ mod tests {
     }
 
     fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
+        words.iter().map(ToString::to_string).collect()
     }
 
     #[test]
