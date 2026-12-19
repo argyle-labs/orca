@@ -27,6 +27,7 @@ impl Fingerprint {
         Ok(Self(out))
     }
 
+    #[must_use]
     pub fn of_der(der: &[u8]) -> Self {
         Self(crate::hash::sha256(der))
     }
@@ -54,21 +55,22 @@ pub struct PinMismatch {
 impl PinMismatch {
     /// `io::Error::source` skips its wrapped error, so the TLS layer's rustls
     /// error is reached through `get_ref`.
-    pub fn find<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a PinMismatch> {
+    pub fn find<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a Self> {
         let mut cur = Some(e);
         while let Some(err) = cur {
             if let Some(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other))) =
                 err.downcast_ref::<rustls::Error>()
-                && let Some(m) = other.0.downcast_ref::<PinMismatch>()
+                && let Some(m) = other.0.downcast_ref::<Self>()
             {
                 return Some(m);
             }
-            cur = match err.downcast_ref::<std::io::Error>() {
-                Some(io) => io
-                    .get_ref()
-                    .map(|inner| -> &(dyn std::error::Error + 'static) { inner }),
-                None => err.source(),
-            };
+            cur = err.downcast_ref::<std::io::Error>().map_or_else(
+                || err.source(),
+                |io| {
+                    io.get_ref()
+                        .map(|inner| -> &(dyn std::error::Error + 'static) { inner })
+                },
+            );
         }
         None
     }
@@ -84,7 +86,8 @@ pub struct PinVerifier {
 }
 
 impl PinVerifier {
-    pub fn new(pin: Fingerprint, provider: &CryptoProvider) -> Self {
+    #[must_use]
+    pub const fn new(pin: Fingerprint, provider: &CryptoProvider) -> Self {
         Self {
             pin,
             algs: provider.signature_verification_algorithms,

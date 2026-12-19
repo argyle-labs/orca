@@ -47,7 +47,7 @@ pub struct InventoryCluster {
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 pub struct InventoryNode {
     pub source: NodeSource,
-    pub children: Vec<InventoryNode>,
+    pub children: Vec<Self>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -131,7 +131,7 @@ pub struct ClaimNode {
     #[schemars(
         description = "Container claims nested under a synthesized `stack` node. Empty on leaf (container/vm/lxc) nodes; populated only on `kind == \"stack\"` nodes, which group the container claims that share a `service_identity`."
     )]
-    pub children: Vec<ClaimNode>,
+    pub children: Vec<Self>,
 }
 
 #[derive::snake_aliases]
@@ -151,6 +151,7 @@ pub struct Controller {
 
 impl InventoryNode {
     /// Stable identifier regardless of node kind (peer_id or synthetic claim id).
+    #[must_use]
     pub fn id(&self) -> &str {
         match &self.source {
             NodeSource::Peer(p) => p.peer_id.as_str(),
@@ -159,6 +160,7 @@ impl InventoryNode {
     }
 
     /// The peer, if this node is an orca peer.
+    #[must_use]
     pub fn peer(&self) -> Option<&MeshInstance> {
         match &self.source {
             NodeSource::Peer(p) => Some(p),
@@ -167,6 +169,7 @@ impl InventoryNode {
     }
 
     /// The claim, if this node is a synthesized non-peer entity.
+    #[must_use]
     pub fn claim(&self) -> Option<&ClaimNode> {
         match &self.source {
             NodeSource::Claim(c) => Some(c.as_ref()),
@@ -253,7 +256,7 @@ fn augment_clusters_from_system(
         {
             cluster_by_peer
                 .entry(inst.peer_id.clone())
-                .or_insert_with(|| c.to_string());
+                .or_insert_with(|| c.to_owned());
         }
     }
 }
@@ -271,7 +274,7 @@ fn build_cluster_summaries(clusters: &[contract::ClusterEntry]) -> HashMap<Strin
             .filter(|n| n.online == Some(true))
             .count() as u32;
         let summary = ClusterSummary {
-            name: cname.to_string(),
+            name: cname.to_owned(),
             quorate: entry.quorate,
             online,
             total,
@@ -279,7 +282,7 @@ fn build_cluster_summaries(clusters: &[contract::ClusterEntry]) -> HashMap<Strin
         match out.get(cname) {
             Some(prev) if prev.online >= summary.online => {}
             _ => {
-                out.insert(cname.to_string(), summary);
+                out.insert(cname.to_owned(), summary);
             }
         }
     }
@@ -312,18 +315,18 @@ fn canonicalize_instances(instances: &[MeshInstance]) -> Vec<MeshInstance> {
     let mut out = Vec::new();
     for inst in instances {
         let mut c = inst.clone();
-        c.peer_id = canonical_peer_id(&c.peer_id).to_string();
-        c.id = canonical_peer_id(&c.id).to_string();
+        canonical_peer_id(&inst.peer_id).clone_into(&mut c.peer_id);
+        canonical_peer_id(&inst.id).clone_into(&mut c.id);
         if let Some(sys) = c.system.as_mut()
             && let Some(p) = sys.parent_peer_id.as_mut()
         {
-            *p = canonical_peer_id(p).to_string();
+            *p = canonical_peer_id(p).to_owned();
         }
         if let Some(sys) = c.system.as_mut() {
             for claim in sys.claims.iter_mut().flatten() {
-                for (k, v) in claim.labels.iter_mut() {
+                for (k, v) in &mut claim.labels {
                     if utils::scrub::is_secret(k, v) {
-                        *v = utils::scrub::REDACTED.to_string();
+                        utils::scrub::REDACTED.clone_into(v);
                     }
                 }
             }
@@ -364,7 +367,7 @@ fn build_forest(
                 && server_parent != inst.peer_id
                 && by_peer.contains_key(server_parent)
             {
-                return Some(server_parent.to_string());
+                return Some(server_parent.to_owned());
             }
             for mac in &sys.macs {
                 if mac.is_empty() {
@@ -684,7 +687,7 @@ fn group_stacks(nodes: &mut Vec<ClaimNode>) {
         out.push(ClaimNode {
             id: stack_id,
             label,
-            kind: "stack".to_string(),
+            kind: "stack".to_owned(),
             provider,
             provider_instance,
             native_id: sid.clone(),
@@ -719,7 +722,7 @@ fn stack_label(service_identity: &str) -> String {
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or(signal)
-        .to_string()
+        .to_owned()
 }
 
 /// Container names compared for cross-provider identity: case-folded, with the
@@ -748,10 +751,10 @@ fn entity_merge_key(n: &ClaimNode) -> Option<String> {
     match n.kind.as_str() {
         "container" => Some(format!("container\u{1}{}", norm_container_name(&n.label))),
         "vm" | "lxc" => {
-            let ident = if !n.native_id.is_empty() {
-                n.native_id.to_lowercase()
-            } else {
+            let ident = if n.native_id.is_empty() {
                 norm_container_name(&n.label)
+            } else {
+                n.native_id.to_lowercase()
             };
             // Group vm+lxc together under one guest namespace: a single PVE vmid
             // is one guest regardless of how a reader typed it.
@@ -796,7 +799,7 @@ fn consolidate_controllers(nodes: &mut Vec<ClaimNode>) {
                 }
             }
             if rep.service.is_none() && m.service.is_some() {
-                rep.service = m.service.clone();
+                rep.service.clone_from(&m.service);
                 rep.service_role = m.service_role.clone().or_else(|| rep.service_role.clone());
             }
             // Run-state: a live reader (`running`) wins over a config-only
@@ -807,13 +810,13 @@ fn consolidate_controllers(nodes: &mut Vec<ClaimNode>) {
                 rep.state = Some(s);
             }
             if rep.image.is_none() && m.image.is_some() {
-                rep.image = m.image.clone();
+                rep.image.clone_from(&m.image);
             }
             if rep.service_identity.is_none() && m.service_identity.is_some() {
-                rep.service_identity = m.service_identity.clone();
+                rep.service_identity.clone_from(&m.service_identity);
             }
             if rep.runs_on.is_none() && m.runs_on.is_some() {
-                rep.runs_on = m.runs_on.clone();
+                rep.runs_on.clone_from(&m.runs_on);
             }
             // Union list facets so one provider's routes and another's
             // ports/labels/icons all survive on the single unified node.
@@ -927,9 +930,9 @@ fn bucket_roots(
         buckets.entry(cname).or_default().push(node);
     }
 
-    let mut named: Vec<String> = seen_keys.iter().filter_map(|c| c.clone()).collect();
+    let mut named: Vec<String> = seen_keys.iter().filter_map(Clone::clone).collect();
     named.sort();
-    let has_ungrouped = seen_keys.iter().any(|c| c.is_none());
+    let has_ungrouped = seen_keys.iter().any(Option::is_none);
 
     let mut out: Vec<InventoryCluster> = Vec::new();
     for n in named {
@@ -966,9 +969,9 @@ fn index_tree(
     by_id: &mut HashMap<String, InventoryNode>,
     parent_of: &mut HashMap<String, String>,
 ) {
-    let id = node.id().to_string();
+    let id = node.id().to_owned();
     if let Some(p) = parent {
-        parent_of.insert(id.clone(), p.to_string());
+        parent_of.insert(id.clone(), p.to_owned());
     }
     for child in &node.children {
         index_tree(child, Some(&id), by_id, parent_of);
@@ -1009,14 +1012,14 @@ mod tests {
 
     fn inst(peer_id: &str, role: &str, hostname: &str) -> MeshInstance {
         let mut sys = empty_sys();
-        sys.hostname = Some(hostname.to_string());
+        sys.hostname = Some(hostname.to_owned());
         MeshInstance {
-            id: peer_id.to_string(),
-            peer_id: peer_id.to_string(),
-            label: hostname.to_string(),
+            id: peer_id.to_owned(),
+            peer_id: peer_id.to_owned(),
+            label: hostname.to_owned(),
             origin: String::new(),
             port: 12000,
-            role: role.to_string(),
+            role: role.to_owned(),
             version: None,
             target: None,
             mode: None,
@@ -1025,7 +1028,7 @@ mod tests {
             update_available: false,
             update_latest: None,
             update_checked_secs: None,
-            health: "up".to_string(),
+            health: "up".to_owned(),
             error: None,
             last_checked: Some(1_760_000_000),
             status: None,
@@ -1044,7 +1047,7 @@ mod tests {
     }
 
     fn with_iface_mac(mut i: MeshInstance, mac: &str) -> MeshInstance {
-        i.system.as_mut().unwrap().macs.push(mac.to_string());
+        i.system.as_mut().unwrap().macs.push(mac.to_owned());
         i
     }
 
@@ -1054,7 +1057,7 @@ mod tests {
             kind: "guest".into(),
             id: "1".into(),
             name: "guest".into(),
-            macs: vec![mac.to_string()],
+            macs: vec![mac.to_owned()],
             provider: "test".into(),
             provider_instance: "local".into(),
             runs_on: None,
@@ -1081,7 +1084,7 @@ mod tests {
             macs: vec![],
             provider: provider.into(),
             provider_instance: instance.into(),
-            runs_on: runs_on.map(|s| s.to_string()),
+            runs_on: runs_on.map(ToString::to_string),
             ..Default::default()
         });
         i
@@ -1250,14 +1253,14 @@ mod tests {
             8080,
         );
         host.system.as_mut().unwrap().claims.as_mut().unwrap()[0].labels = BTreeMap::from([
-            ("app".to_string(), "media".to_string()),
+            ("app".to_owned(), "media".to_owned()),
             (
-                "traefik.http.middlewares.a.basicauth.users".to_string(),
-                "admin:$apr1$hash".to_string(),
+                "traefik.http.middlewares.a.basicauth.users".to_owned(),
+                "admin:$apr1$hash".to_owned(),
             ),
             (
-                "notify.url".to_string(),
-                "https://discord.com/api/webhooks/1/abc".to_string(),
+                "notify.url".to_owned(),
+                "https://discord.com/api/webhooks/1/abc".to_owned(),
             ),
         ]);
         let (roots, _, claims) = build_forest(&[host], &[]);
@@ -1438,7 +1441,7 @@ mod tests {
             name: name.into(),
             provider: provider.into(),
             provider_instance: instance.into(),
-            service_identity: service_identity.map(|s| s.to_string()),
+            service_identity: service_identity.map(ToString::to_string),
             ..Default::default()
         });
         i
@@ -1552,7 +1555,7 @@ mod tests {
     /// Set `state` on the most recently pushed claim of a peer.
     fn with_claim_state(mut i: MeshInstance, state: &str) -> MeshInstance {
         let claims = i.system.as_mut().unwrap().claims.as_mut().unwrap();
-        claims.last_mut().unwrap().state = Some(state.to_string());
+        claims.last_mut().unwrap().state = Some(state.to_owned());
         i
     }
 
@@ -1721,12 +1724,12 @@ mod tests {
     }
 
     fn with_system_type(mut i: MeshInstance, t: &str) -> MeshInstance {
-        i.system.as_mut().unwrap().system_type = Some(t.to_string());
+        i.system.as_mut().unwrap().system_type = Some(t.to_owned());
         i
     }
 
     fn with_cluster(mut i: MeshInstance, name: &str) -> MeshInstance {
-        i.system.as_mut().unwrap().cluster = Some(name.to_string());
+        i.system.as_mut().unwrap().cluster = Some(name.to_owned());
         i
     }
 
@@ -1759,7 +1762,7 @@ mod tests {
         // When both exist, the roster mapping takes precedence.
         let insts = vec![with_cluster(inst("a", "local", "alpha"), "self-name")];
         let mut cbp = BTreeMap::new();
-        cbp.insert("a".to_string(), "roster-name".to_string());
+        cbp.insert("a".to_owned(), "roster-name".to_owned());
         augment_clusters_from_system(&insts, &mut cbp);
         assert_eq!(cbp.get("a").map(String::as_str), Some("roster-name"));
     }
@@ -1835,11 +1838,11 @@ mod tests {
         let b = inst("b", "system", "b"); // cluster "zeta"
         let c = inst("c", "system", "c"); // cluster "alpha"
         let mut cluster_by_peer = BTreeMap::new();
-        cluster_by_peer.insert("b".to_string(), "zeta".to_string());
-        cluster_by_peer.insert("c".to_string(), "alpha".to_string());
+        cluster_by_peer.insert("b".to_owned(), "zeta".to_owned());
+        cluster_by_peer.insert("c".to_owned(), "alpha".to_owned());
         let mut summaries = HashMap::new();
         summaries.insert(
-            "alpha".to_string(),
+            "alpha".to_owned(),
             ClusterSummary {
                 name: "alpha".into(),
                 quorate: Some(true),
@@ -1848,7 +1851,7 @@ mod tests {
             },
         );
         summaries.insert(
-            "zeta".to_string(),
+            "zeta".to_owned(),
             ClusterSummary {
                 name: "zeta".into(),
                 quorate: Some(true),

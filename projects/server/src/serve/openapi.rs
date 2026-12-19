@@ -52,13 +52,13 @@ pub(super) fn openapi_router() -> OpenApiRouter<std::sync::Arc<McpPool>> {
 }
 
 pub(super) fn install_spec(mut spec: utoipa::openapi::OpenApi) {
-    spec.info.version = utils::build_info::version().to_string();
+    utils::build_info::version().clone_into(&mut spec.info.version);
     drop(SPEC.set(spec));
 }
 
 fn build_spec() -> utoipa::openapi::OpenApi {
     let (_, mut spec) = openapi_router().split_for_parts();
-    spec.info.version = utils::build_info::version().to_string();
+    utils::build_info::version().clone_into(&mut spec.info.version);
     spec
 }
 

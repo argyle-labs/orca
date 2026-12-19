@@ -58,11 +58,10 @@ pub async fn log_requests(req: Request, next: Next) -> Response {
         .headers()
         .get(CORRELATION_ID_HEADER)
         .and_then(|v| v.to_str().ok())
-        .map(String::from)
-        .unwrap_or_else(utils::id::new);
+        .map_or_else(utils::id::new, String::from);
 
     let method = req.method().to_string();
-    let path = req.uri().path().to_string();
+    let path = req.uri().path().to_owned();
     let at_trace = tracing::enabled!(tracing::Level::TRACE);
     let no_body = skip_body(&path);
     let no_log = skip_log(&path);
@@ -70,12 +69,11 @@ pub async fn log_requests(req: Request, next: Next) -> Response {
     let mut req = if at_trace && !no_log {
         let (parts, body) = req.into_parts();
         let bytes = collect_body(body).await;
-        if !no_body {
+        if no_body {
             tracing::trace!(
                 correlation_id = %cid,
                 method = %method,
                 path = %path,
-                body = %format_body(&bytes),
                 "→ request"
             );
         } else {
@@ -83,6 +81,7 @@ pub async fn log_requests(req: Request, next: Next) -> Response {
                 correlation_id = %cid,
                 method = %method,
                 path = %path,
+                body = %format_body(&bytes),
                 "→ request"
             );
         }
@@ -113,18 +112,18 @@ pub async fn log_requests(req: Request, next: Next) -> Response {
 
     if at_trace && !no_log {
         let bytes = collect_body(body).await;
-        if !no_body {
+        if no_body {
             tracing::trace!(
                 correlation_id = %cid,
                 status = %status,
-                body = %format_body(&bytes),
-                "← response"
+                "← response (body omitted)"
             );
         } else {
             tracing::trace!(
                 correlation_id = %cid,
                 status = %status,
-                "← response (body omitted)"
+                body = %format_body(&bytes),
+                "← response"
             );
         }
         Response::from_parts(parts, Body::from(bytes))
@@ -139,7 +138,7 @@ pub async fn log_requests(req: Request, next: Next) -> Response {
 async fn collect_body(body: Body) -> Bytes {
     body.collect()
         .await
-        .map(|c| c.to_bytes())
+        .map(http_body_util::Collected::to_bytes)
         .unwrap_or_default()
 }
 
@@ -152,7 +151,7 @@ fn format_body(bytes: &Bytes) -> String {
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(s) {
-            let compact = serde_json::to_string(&val).unwrap_or_else(|_| s.to_string());
+            let compact = serde_json::to_string(&val).unwrap_or_else(|_| s.to_owned());
             if compact.len() > MAX_RAW {
                 return format!("{}…[{} bytes]", &compact[..MAX_RAW], bytes.len());
             }
@@ -162,7 +161,7 @@ fn format_body(bytes: &Bytes) -> String {
         if s.len() > MAX_RAW {
             return format!("{}…[{} bytes total]", &s[..MAX_RAW], bytes.len());
         }
-        return s.to_string();
+        return s.to_owned();
     }
     format!("[{} bytes binary]", bytes.len())
 }
@@ -281,7 +280,7 @@ pub async fn security_headers(
 pub const SESSION_COOKIE: &str = "orca_session";
 
 /// 30 days, the sliding-expiry horizon refreshed on every authenticated request.
-pub const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
+pub const SESSION_TTL: std::time::Duration = std::time::Duration::from_hours(720);
 
 /// Routes reachable without auth, matched exactly. Keep this list short.
 const AUTH_OPEN_PATHS: &[&str] = &[
@@ -605,8 +604,7 @@ pub const LOCAL_LOGIN_SETTING: &str = "auth.local_login_enabled";
 fn local_login_enabled() -> bool {
     db::open_default()
         .ok()
-        .map(|c| local_login_enabled_with(&c))
-        .unwrap_or(true)
+        .is_none_or(|c| local_login_enabled_with(&c))
 }
 
 /// Pure read of the toggle from a connection (testable). Any value other than
@@ -615,8 +613,7 @@ fn local_login_enabled_with(conn: &db::Conn) -> bool {
     db::settings::get(conn, LOCAL_LOGIN_SETTING)
         .ok()
         .flatten()
-        .map(|v| v != "false")
-        .unwrap_or(true)
+        .is_none_or(|v| v != "false")
 }
 
 /// Pure path/peer predicate: is this the login tool over loopback? Split from
@@ -638,9 +635,8 @@ fn bootstrap_allowed(path: &str, peer: SocketAddr) -> bool {
     if !peer.ip().is_loopback() || path != BOOTSTRAP_ALLOWED_TOOL {
         return false;
     }
-    let conn = match db::open_default() {
-        Ok(c) => c,
-        Err(_) => return false,
+    let Ok(conn) = db::open_default() else {
+        return false;
     };
     bootstrap_allowed_with(&conn, path, peer)
 }
@@ -651,9 +647,7 @@ fn bootstrap_allowed_with(conn: &db::Conn, path: &str, peer: SocketAddr) -> bool
     if !peer.ip().is_loopback() || path != BOOTSTRAP_ALLOWED_TOOL {
         return false;
     }
-    auth::api_tokens::count(conn)
-        .map(|n| n == 0)
-        .unwrap_or(false)
+    auth::api_tokens::count(conn).is_ok_and(|n| n == 0)
 }
 
 /// Auth gate for `/api/*`. Order:
@@ -663,7 +657,7 @@ fn bootstrap_allowed_with(conn: &db::Conn, path: &str, peer: SocketAddr) -> bool
 ///      pass, identity = Bootstrap/admin. Closes as soon as any token exists.
 ///   4. Otherwise 401.
 pub async fn require_auth(req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_string();
+    let path = req.uri().path().to_owned();
 
     if !is_api_path(&path) || is_open_path(&path) {
         return next.run(req).await;
@@ -815,7 +809,7 @@ fn tool_name_from_path(path: &str) -> Option<&str> {
 /// tool exactly as the router will decode it; anything else is a 404 here
 /// (see [`check_tool_role`]).
 pub async fn require_tool_role(req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_string();
+    let path = req.uri().path().to_owned();
     let header_peer = req.headers().contains_key(dispatch::PEER_HEADER);
     let unbound = req.extensions().get::<dispatch::UnboundCaller>().is_some();
     let (caller_role, can_mutate) = req
@@ -932,7 +926,7 @@ pub(crate) fn check_tool_role(
     };
     let Ok(tool) = utils::url::decode(raw) else {
         return ToolRoleCheck::NotFound {
-            tool: raw.to_string(),
+            tool: raw.to_owned(),
         };
     };
     match dispatch::tool_roles::known_role(&tool) {
@@ -988,7 +982,7 @@ fn role_decision(
         return ToolRoleCheck::Pass;
     }
     ToolRoleCheck::Forbidden {
-        tool: tool.to_string(),
+        tool: tool.to_owned(),
         required,
     }
 }
@@ -1559,7 +1553,7 @@ mod tests {
         let (_d, c) = test_db();
         let uid = insert_user(&c, "admin");
         let expires = utils::time::now()
-            .plus(std::time::Duration::from_secs(3600))
+            .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         let sid = insert_session(&c, &uid, &expires);
         let ident = session_ident(&c, &sid, utils::time::now()).unwrap();
@@ -1576,7 +1570,7 @@ mod tests {
         let uid = insert_user(&c, "member");
         // Past expiry — now > expires_at.
         let past = utils::time::now()
-            .minus(std::time::Duration::from_secs(3600))
+            .minus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         let sid = insert_session(&c, &uid, &past);
         assert!(session_ident(&c, &sid, utils::time::now()).is_none());
@@ -1723,7 +1717,7 @@ mod tests {
         let token = "expiring_token";
         let hash = sha256_hex(token.as_bytes());
         let past = utils::time::now()
-            .minus(std::time::Duration::from_secs(3600))
+            .minus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         insert_token(&c, "read", &hash, Some(&past));
         assert!(token_ident(&c, token, utils::time::now()).is_none());
@@ -1746,7 +1740,7 @@ mod tests {
         let token = "future_expiry_token";
         let hash = sha256_hex(token.as_bytes());
         let future = utils::time::now()
-            .plus(std::time::Duration::from_secs(3600))
+            .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         insert_token(&c, "admin", &hash, Some(&future));
         assert!(token_ident(&c, token, utils::time::now()).is_some());
@@ -1895,7 +1889,7 @@ mod tests {
             .unwrap();
         let text = String::from_utf8_lossy(&bytes);
         let generic = text.split_once(": ").map_or(&*text, |(_, rest)| rest);
-        (status, generic.split(" (ref ").next().unwrap().to_string())
+        (status, generic.split(" (ref ").next().unwrap().to_owned())
     }
 
     #[tokio::test]
@@ -2117,13 +2111,13 @@ mod tests {
         let conn = db::open_unencrypted(&_db_guard).unwrap();
         let uid = insert_user(&conn, "admin");
         let expires = utils::time::now()
-            .plus(std::time::Duration::from_secs(3600))
+            .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         let sid = insert_session(&conn, &uid, &expires);
 
         let req = AxumReq::builder()
             .uri("/api/agents")
-            .header("cookie", format!("{}={}", SESSION_COOKIE, sid))
+            .header("cookie", format!("{SESSION_COOKIE}={sid}"))
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
@@ -2138,7 +2132,7 @@ mod tests {
         // no bearer → no loopback peer → 401.
         let req = AxumReq::builder()
             .uri("/api/agents")
-            .header("cookie", format!("{}=ghost", SESSION_COOKIE))
+            .header("cookie", format!("{SESSION_COOKIE}=ghost"))
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
@@ -2172,7 +2166,7 @@ mod tests {
         let token = "token_of_a_deleted_user";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
         let expires = utils::time::now()
-            .plus(std::time::Duration::from_secs(3600))
+            .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         let sid = insert_session(&conn, &uid, &expires);
         assert!(identities::users::delete_by_id(&conn, &uid).unwrap());
@@ -2245,7 +2239,7 @@ mod tests {
         let token = "token_of_a_recreated_user";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
         let expires = utils::time::now()
-            .plus(std::time::Duration::from_secs(3600))
+            .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         let sid = insert_session(&conn, &uid, &expires);
         assert!(identities::users::delete_by_id(&conn, &uid).unwrap());
@@ -2357,7 +2351,7 @@ mod tests {
     fn plugin_tool_declared_admin_is_refused_for_non_admin_rest_and_mcp_callers() {
         let tool = "check_tool_role_plugin_test.adopt";
         dispatch::tool_roles::install_plugin_tools([(
-            tool.to_string(),
+            tool.to_owned(),
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
                 true,
@@ -2389,7 +2383,7 @@ mod tests {
     struct StackProvider;
 
     impl contract::unit::UnitProvider for StackProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "check-tool-role-unit"
         }
         fn declarations(&self) -> Vec<contract::unit::KindDeclaration> {

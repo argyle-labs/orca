@@ -27,13 +27,13 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$HOST" ]; then
-  echo "usage: $0 <host> [--arch x86_64]" >&2
+  echo "usage: $0 <host> [--arch x86_64] [--binary <path>]" >&2
   exit 2
 fi
 
 case "$ARCH" in
   x86_64) TRIPLE="x86_64-unknown-linux-musl" ;;
-  *) echo "unsupported arch: $ARCH (release builds Linux binaries for x86_64 only)" >&2; exit 2 ;;
+  *) echo "unsupported arch: $ARCH (Unraid is x86_64-only)" >&2; exit 2 ;;
 esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
