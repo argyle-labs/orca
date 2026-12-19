@@ -597,5 +597,5 @@
   "scripts/setup.sh": 26,
   "scripts/test-changed.sh": 22,
   "scripts/test-codesign-orca.sh": 1,
-  "scripts/unraid-install-plg.sh": 27
+  "scripts/unraid-install-plg.sh": 25
 }

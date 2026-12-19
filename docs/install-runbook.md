@@ -22,7 +22,10 @@ step 2 it is a full mesh member. Pairing itself is documented end-to-end in
 ## Step 1 — Install
 
 `scripts/install.sh` downloads the release binary for the host's target triple,
-sha256-verifies it, and installs it. Run against a release tag:
+sha256-verifies it, and installs it. On Linux it selects
+`x86_64-unknown-linux-gnu` only on glibc hosts that provide `libcrypto.so.3`
+(OpenSSL 3), which that binary links at runtime; every other Linux host gets the
+statically linked `x86_64-unknown-linux-musl` binary. Run against a release tag:
 
 ```sh
 sh scripts/install.sh --version vX.Y.Z
