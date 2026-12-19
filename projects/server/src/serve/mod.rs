@@ -1237,7 +1237,7 @@ fn spawn_scheduler_runtime() {
 /// `ORCA_DEV_PARENT_PID` env-var convention (the daemon's immediate parent
 /// is usually `sh` from `cargo watch -x run -- daemon start`, so we have to
 /// walk up). Returns false on non-Linux and on any /proc read error.
-const fn spawned_by_cargo_watch() -> bool {
+fn spawned_by_cargo_watch() -> bool {
     #[cfg(not(target_os = "linux"))]
     {
         false
