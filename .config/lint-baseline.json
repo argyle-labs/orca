@@ -13215,7 +13215,6 @@
         "projects/server/src/mcp/mod.rs#69cf87bb73bb55b2": 1,
         "projects/server/src/serve/middleware.rs#69cf87bb73bb55b2": 1,
         "projects/server/src/serve/mod.rs#69cf87bb73bb55b2": 2,
-        "projects/server/tests/common/mod.rs#69cf87bb73bb55b2": 3,
         "projects/server/tests/tools_test.rs#69cf87bb73bb55b2": 3
       },
       "clippy::allow_attributes_without_reason": {
@@ -13228,8 +13227,7 @@
         "projects/server/src/serve/middleware.rs#e0b7f97fb0b4cd02": 1,
         "projects/server/src/serve/mod.rs#ef5667a9609fd4c1": 2,
         "projects/server/src/serve/openapi.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/common/mod.rs#05a7d8e12e191390": 1,
-        "projects/server/tests/common/mod.rs#e855b90cd517df60": 3,
+        "projects/server/tests/http/mod.rs#05a7d8e12e191390": 1,
         "projects/server/tests/http_api_v1.rs#05a7d8e12e191390": 1,
         "projects/server/tests/http_open_endpoints.rs#05a7d8e12e191390": 1,
         "projects/server/tests/lmstudio_smoke.rs#05a7d8e12e191390": 1,
@@ -13314,10 +13312,10 @@
         "projects/server/src/serve/mod.rs#8ab9a3e2952616bb": 1,
         "projects/server/src/serve/mod.rs#beba1ae1613764f2": 1,
         "projects/server/src/serve/mod.rs#e2bfa805cd119a42": 1,
-        "projects/server/tests/common/mod.rs#99a4658c1dfa8080": 1,
         "projects/server/tests/common/mod.rs#d839bce0a5d5147f": 1,
         "projects/server/tests/lmstudio_smoke.rs#8633db1a53a7df73": 1,
-        "projects/server/tests/lmstudio_smoke.rs#ea200d0a64b60a3b": 1
+        "projects/server/tests/lmstudio_smoke.rs#ea200d0a64b60a3b": 1,
+        "projects/server/tests/member_session/mod.rs#99a4658c1dfa8080": 1
       },
       "clippy::fn_params_excessive_bools": {
         "projects/server/src/mcp/mod.rs#6dc72d80e1904369": 1,
@@ -13446,7 +13444,7 @@
       },
       "clippy::too_many_arguments": {
         "projects/server/src/serve/auth_routes.rs#028bea23a8aa22f2": 1,
-        "projects/server/tests/common/mod.rs#72a16bf39fd91321": 1
+        "projects/server/tests/common/mod.rs#15e74eb52a5f9f41": 1
       },
       "clippy::too_many_lines": {
         "projects/server/src/main.rs#a434ad8e0f4c2a28": 1,
@@ -13474,21 +13472,22 @@
         "projects/server/src/serve/mod.rs#5785b11ad2b7f215": 1,
         "projects/server/tests/common/mod.rs#217eca74a0985299": 1,
         "projects/server/tests/common/mod.rs#3fab89d0302efb45": 1,
-        "projects/server/tests/common/mod.rs#4c3a0c29b21994c1": 1,
-        "projects/server/tests/common/mod.rs#57765af8030c4adc": 1,
         "projects/server/tests/common/mod.rs#61c20d8e2368878a": 1,
-        "projects/server/tests/common/mod.rs#6b90fc3cbcbd40c4": 2,
+        "projects/server/tests/common/mod.rs#6b90fc3cbcbd40c4": 1,
+        "projects/server/tests/common/mod.rs#790c6316a6230148": 1,
         "projects/server/tests/common/mod.rs#8ac221db1285e5fc": 1,
-        "projects/server/tests/common/mod.rs#a99c9faf046c3f12": 1,
-        "projects/server/tests/common/mod.rs#b06658da524017f8": 1,
-        "projects/server/tests/common/mod.rs#c598446e22d7142c": 1,
-        "projects/server/tests/common/mod.rs#ea96be16047444de": 1,
-        "projects/server/tests/common/mod.rs#f666d41f4d6795f2": 2,
+        "projects/server/tests/common/mod.rs#f666d41f4d6795f2": 1,
         "projects/server/tests/common/mod.rs#f716844e5c511e8a": 1,
         "projects/server/tests/http_open_endpoints.rs#06f21b88f21a2253": 1,
         "projects/server/tests/http_open_endpoints.rs#31ed0ca9e68aecd9": 1,
         "projects/server/tests/http_open_endpoints.rs#5aef311a69df70c5": 1,
-        "projects/server/tests/http_open_endpoints.rs#5ebe732b61ba622e": 1
+        "projects/server/tests/http_open_endpoints.rs#5ebe732b61ba622e": 1,
+        "projects/server/tests/member_session/mod.rs#4c3a0c29b21994c1": 1,
+        "projects/server/tests/member_session/mod.rs#57765af8030c4adc": 1,
+        "projects/server/tests/member_session/mod.rs#6b90fc3cbcbd40c4": 1,
+        "projects/server/tests/member_session/mod.rs#a99c9faf046c3f12": 1,
+        "projects/server/tests/member_session/mod.rs#b06658da524017f8": 1,
+        "projects/server/tests/member_session/mod.rs#f666d41f4d6795f2": 1
       },
       "clippy::used_underscore_binding": {
         "projects/server/src/serve/middleware.rs#8c8b96b5a97a8aea": 5,

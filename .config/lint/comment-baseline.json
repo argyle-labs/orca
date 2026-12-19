@@ -363,7 +363,7 @@
   "projects/server/src/serve/openapi.rs": 16,
   "projects/server/src/serve/pdf_gen.rs": 14,
   "projects/server/src/spec_detail.rs": 3,
-  "projects/server/tests/common/mod.rs": 57,
+  "projects/server/tests/common/mod.rs": 34,
   "projects/server/tests/daemon_test.rs": 56,
   "projects/server/tests/http_api_v1.rs": 50,
   "projects/server/tests/http_open_endpoints.rs": 17,

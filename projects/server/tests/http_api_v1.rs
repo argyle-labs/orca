@@ -10,12 +10,13 @@
 //! → 401, wrong-role → 403 (exercises `require_auth` + `require_tool_role`).
 
 mod common;
+mod http;
 
 use axum::http::{HeaderValue, StatusCode};
 use common::{
-    mint_admin_token, mint_token, mint_token_with, oneshot_json, oneshot_raw,
-    oneshot_raw_with_headers, with_isolated_env,
+    mint_admin_token, mint_token, mint_token_with, oneshot_with_headers, with_isolated_env,
 };
+use http::{oneshot_json, oneshot_raw};
 
 // ── successful authenticated dispatch ───────────────────────────────────────
 
@@ -404,12 +405,12 @@ async fn oneshot_with_peer_header(
     peer: HeaderValue,
     body: serde_json::Value,
 ) -> (StatusCode, String) {
-    let (status, bytes) = oneshot_raw_with_headers(
+    let (status, bytes) = oneshot_with_headers(
         router,
         "POST",
         "/api/v1/system.health",
         Some(token),
-        Some(body),
+        Some(body.to_string().into_bytes()),
         &[("x-orca-peer", peer)],
     )
     .await;
