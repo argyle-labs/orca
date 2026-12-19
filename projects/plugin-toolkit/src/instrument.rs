@@ -626,7 +626,7 @@ pub mod diag {
             DIAGNOSE_OP => {
                 // Args are a DiagnoseArgs filter; we ignore the provider filter
                 // (core already routes to us) and always return our findings.
-                let _unused: DiagnoseArgs = serde_json::from_value(_args).unwrap_or_default();
+                drop(serde_json::from_value::<DiagnoseArgs>(_args));
                 let findings = findings(plugin, &JemallocSource);
                 serde_json::to_value(findings).map_err(|e| Value::String(e.to_string()))
             }

@@ -107,7 +107,7 @@ impl Invocation {
             call_chain: ctx.call_chain().to_vec(),
             tool_calls: Vec::new(),
             call_budget: match ctx.call_budget() {
-                Some(budget) => budget.clone(),
+                Some(budget) => Arc::clone(budget),
                 None if !ctx.call_chain().is_empty() => {
                     Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX / 2))
                 }
@@ -117,6 +117,7 @@ impl Invocation {
         })
     }
 
+    #[must_use]
     pub fn system() -> Self {
         Self {
             caller: CallerIdentity {
@@ -139,39 +140,48 @@ impl Invocation {
         }
     }
 
-    pub fn is_system(&self) -> bool {
+    #[must_use]
+    pub const fn is_system(&self) -> bool {
         self.system
     }
 
-    pub fn caller(&self) -> &CallerIdentity {
+    #[must_use]
+    pub const fn caller(&self) -> &CallerIdentity {
         &self.caller
     }
 
-    pub fn child_may_execute(&self) -> bool {
+    #[must_use]
+    pub const fn child_may_execute(&self) -> bool {
         self.execute_gated && self.execute_confirmed && !self.dry_run
     }
 
+    #[must_use]
     pub fn call_chain(&self) -> &[String] {
         &self.call_chain
     }
 
-    pub fn call_budget(&self) -> &Arc<std::sync::atomic::AtomicUsize> {
+    #[must_use]
+    pub const fn call_budget(&self) -> &Arc<std::sync::atomic::AtomicUsize> {
         &self.call_budget
     }
 
+    #[must_use]
     pub fn tool_calls(&self) -> &[String] {
         &self.tool_calls
     }
 
-    pub fn relay(&self) -> Option<&contract::mesh_relay::RelayState> {
+    #[must_use]
+    pub const fn relay(&self) -> Option<&contract::mesh_relay::RelayState> {
         self.relay.as_ref()
     }
 
+    #[must_use]
     pub fn with_tool_calls(mut self, tool_calls: &[String]) -> Self {
         self.tool_calls = tool_calls.to_vec();
         self
     }
 
+    #[must_use]
     pub fn for_plugin_invoke(
         mut self,
         outer_execute_gated: bool,
@@ -189,6 +199,7 @@ impl Invocation {
         self
     }
 
+    #[must_use]
     pub fn for_backend(
         verb: &contract::invocation_scope::CoreVerb,
         targeted: bool,
@@ -201,7 +212,7 @@ impl Invocation {
             verb.role()
         };
         let role = if rank(floor) < rank(&verb.caller().role) {
-            floor.to_string()
+            floor.to_owned()
         } else {
             verb.caller().role.clone()
         };
@@ -222,7 +233,7 @@ impl Invocation {
             call_chain: verb.call_chain().to_vec(),
             tool_calls: Vec::new(),
             call_budget: match verb.call_budget() {
-                Some(budget) => budget.clone(),
+                Some(budget) => Arc::clone(budget),
                 None if !verb.call_chain().is_empty() => {
                     Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX / 2))
                 }
@@ -237,12 +248,14 @@ impl Invocation {
         }
     }
 
+    #[must_use]
     pub fn unconfirmed(mut self) -> Self {
         self.execute_confirmed = false;
         self.reaches = Vec::new();
         self
     }
 
+    #[must_use]
     pub fn with_reaches(mut self, reaches: &[String]) -> Self {
         self.reaches = reaches.to_vec();
         self
@@ -272,7 +285,7 @@ pub fn register(plugin: &str, surface: ApiSurface) -> Result<()> {
     let mut reg = SURFACES
         .write()
         .map_err(|_| anyhow!("surface registry poisoned"))?;
-    let owned = reg.entry(plugin.to_string()).or_default();
+    let owned = reg.entry(plugin.to_owned()).or_default();
     for (name, other) in owned.iter() {
         if *name == surface.surface {
             continue;
@@ -292,7 +305,7 @@ pub fn deregister(plugin: &str) -> Vec<String> {
     };
     reg.remove(plugin)
         .into_iter()
-        .flat_map(|s| s.into_values())
+        .flat_map(BTreeMap::into_values)
         .flat_map(|s| s.ops.iter().map(|o| o.tool.clone()).collect::<Vec<_>>())
         .collect()
 }
@@ -323,11 +336,12 @@ fn lookup_in(plugin: &str, surface: Option<&str>, tool: &str) -> Result<(Arc<Api
             s.ops
                 .iter()
                 .position(|o| o.tool == tool)
-                .map(|i| (s.clone(), i))
+                .map(|i| (Arc::clone(s), i))
         })
         .ok_or_else(|| anyhow!("plugin `{plugin}` has no api-surface tool `{tool}`"))
 }
 
+#[must_use]
 pub fn required_role(kind: SurfaceKind, op: &ApiOp) -> ToolRole {
     let declared = op.policy.role;
     if kind == SurfaceKind::Openapi && op.method.eq_ignore_ascii_case("GET") {
@@ -376,8 +390,8 @@ fn gate(
 pub fn authorize_capability(cap: &str, inv: &Invocation) -> Result<()> {
     let deny = |reason: &str| -> Result<()> {
         Err(Forbidden {
-            tool: cap.to_string(),
-            reason: reason.to_string(),
+            tool: cap.to_owned(),
+            reason: reason.to_owned(),
         }
         .into())
     };
@@ -435,7 +449,7 @@ pub async fn call(
             bail!("{op}: `{reserved}` is set by core, not the caller");
         }
     }
-    args.insert(ENDPOINT_ARG.into(), Value::String(endpoint.to_string()));
+    args.insert(ENDPOINT_ARG.into(), Value::String(endpoint.to_owned()));
     if inv.execute_confirmed {
         args.insert(contract::plan::EXECUTE_FIELD.into(), Value::Bool(true));
     }
@@ -456,9 +470,8 @@ async fn run(
         inv.dry_run || args.remove(contract::plan::DRY_RUN_FIELD) == Some(Value::Bool(true));
     gate(surface, op, inv, dry_run, execute_confirmed)?;
 
-    let endpoint = match args.remove(ENDPOINT_ARG) {
-        Some(Value::String(e)) => e,
-        _ => bail!("{tool}: missing `{ENDPOINT_ARG}`"),
+    let Some(Value::String(endpoint)) = args.remove(ENDPOINT_ARG) else {
+        bail!("{tool}: missing `{ENDPOINT_ARG}`")
     };
     db::plugin_tables::validate_segment(ENDPOINT_ARG, &endpoint)?;
     surface.validate_args(op, &Value::Object(args.clone()))?;
@@ -497,7 +510,7 @@ async fn run(
                 } else {
                     REDACTED
                 };
-                (k.clone(), v.to_string())
+                (k.clone(), v.to_owned())
             })
             .collect();
         let req = surface.build_request_with(op, &base, &args, secret, &shown)?;
@@ -550,11 +563,11 @@ fn endpoint_row(plugin: &str, binding: &EndpointBinding, endpoint: &str) -> Resu
         namespace: if binding.table == SHARED_ENDPOINTS {
             String::new()
         } else {
-            plugin.to_string()
+            plugin.to_owned()
         },
         table: binding.table.clone(),
         key_col: binding.key.clone(),
-        key: endpoint.to_string(),
+        key: endpoint.to_owned(),
     };
     db::pool::with_pooled_or_open(|conn| {
         db::plugin_db_policy::exec_db_op_policed(conn, &op, plugin)
@@ -578,7 +591,7 @@ fn auth_columns(surface: &ApiSurface, row: &DbRow) -> Result<BTreeMap<String, St
                     None => bail!("no `{col}` column"),
                 },
             };
-            Ok((col.to_string(), value))
+            Ok((col.to_owned(), value))
         })
         .collect()
 }
@@ -623,12 +636,12 @@ fn routes_of(row: &DbRow, column: &str) -> Result<Vec<Route>> {
 }
 
 fn secret_op(plugin: &str, op: &SecretOp) -> Result<plugin_abi::SecretReply> {
-    secrets::exec_secret_op_pooled(&secrets::Principal::Plugin(plugin.to_string()), op)
+    secrets::exec_secret_op_pooled(&secrets::Principal::Plugin(plugin.to_owned()), op)
 }
 
 fn plan(req: openapi::surface::BuiltRequest, endpoint: String, base: &str) -> Plan {
     let (url, query) = match req.url.split_once('?') {
-        Some((u, q)) => (u.to_string(), parse_query(q)),
+        Some((u, q)) => (u.to_owned(), parse_query(q)),
         None => (req.url.clone(), Vec::new()),
     };
     let body = if req.body.is_empty() {
@@ -652,7 +665,7 @@ fn parse_query(q: &str) -> Vec<(String, String)> {
         .filter(|p| !p.is_empty())
         .map(|p| {
             let (k, v) = p.split_once('=').unwrap_or((p, ""));
-            let decode = |s: &str| utils::url::decode(s).unwrap_or_else(|_| s.to_string());
+            let decode = |s: &str| utils::url::decode(s).unwrap_or_else(|_| s.to_owned());
             (decode(k), decode(v))
         })
         .collect()
@@ -660,13 +673,13 @@ fn parse_query(q: &str) -> Vec<(String, String)> {
 
 fn strip_userinfo(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_string();
+        return url.to_owned();
     };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    match rest[..authority_end].rfind('@') {
-        Some(at) => format!("{scheme}://{REDACTED}@{}", &rest[at + 1..]),
-        None => url.to_string(),
-    }
+    rest[..authority_end].rfind('@').map_or_else(
+        || url.to_string(),
+        |at| format!("{scheme}://{REDACTED}@{}", &rest[at + 1..]),
+    )
 }
 
 fn scrub_body(body: &[u8], secret: Option<&str>) -> String {
@@ -675,18 +688,18 @@ fn scrub_body(body: &[u8], secret: Option<&str>) -> String {
         let b64 = utils::encoding::base64_encode(s.as_bytes());
         let b64url = utils::encoding::base64url_encode(s.as_bytes());
         for form in [
-            s.to_string(),
+            s.to_owned(),
             utils::url::encode(s),
-            b64.trim_end_matches('=').to_string(),
-            b64url.trim_end_matches('=').to_string(),
+            b64.trim_end_matches('=').to_owned(),
+            b64url.trim_end_matches('=').to_owned(),
         ] {
             text = text.replace(&form, REDACTED);
         }
     }
-    let text = match serde_json::from_str::<Value>(&text) {
-        Ok(v) => utils::scrub::redact_json(v).to_string(),
-        Err(_) => utils::scrub::scrub_line(&text).into_owned(),
-    };
+    let text = serde_json::from_str::<Value>(&text).map_or_else(
+        |_| utils::scrub::scrub_line(&text).into_owned(),
+        |v| utils::scrub::redact_json(v).to_string(),
+    );
     match text.char_indices().nth(MAX_ERROR_BODY) {
         Some((i, _)) => format!("{}…", &text[..i]),
         None => text,
@@ -873,7 +886,7 @@ mod tests {
         let above = op("POST", "super-admin", false);
         let shape = |op: &ApiOp| {
             let msg = gate(&s, op, &remote, false, false).unwrap_err().to_string();
-            msg.split(" (ref ").next().unwrap().to_string()
+            msg.split(" (ref ").next().unwrap().to_owned()
         };
         assert_eq!(shape(&local), shape(&above));
         assert!(!shape(&local).contains("local"));
@@ -894,14 +907,14 @@ mod tests {
         for method in ["POST", "PUT", "DELETE"] {
             assert!(gate(&s, &op(method, "read", true), &sys, false, true).is_err());
         }
-        let reached = Invocation::system().with_reaches(&["vm.exec".to_string()]);
+        let reached = Invocation::system().with_reaches(&["vm.exec".to_owned()]);
         assert!(authorize_capability("vm.exec", &reached).is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn system_caller_api_call_refused_on_writes() {
         register("sysc", surface("sysc", "sysc.{endpoint}.token")).unwrap();
-        let sys = Invocation::system().with_reaches(&["sysc.create".to_string()]);
+        let sys = Invocation::system().with_reaches(&["sysc.create".to_owned()]);
         let err = call(
             "sysc",
             None,
@@ -1053,7 +1066,7 @@ mod tests {
     #[test]
     fn shared_row_auth_principal_satisfies_token_id() {
         let row = DbRow::from([(
-            "auth_principal".to_string(),
+            "auth_principal".to_owned(),
             DbValue::Text("root@pam!orca".into()),
         )]);
         let cols = auth_columns(&token_id_surface(), &row).unwrap();
@@ -1066,8 +1079,8 @@ mod tests {
     #[test]
     fn literal_column_wins_over_shared_mapping() {
         let row = DbRow::from([
-            ("token_id".to_string(), DbValue::Text("lit".into())),
-            ("auth_principal".to_string(), DbValue::Text("shared".into())),
+            ("token_id".to_owned(), DbValue::Text("lit".into())),
+            ("auth_principal".to_owned(), DbValue::Text("shared".into())),
         ]);
         let cols = auth_columns(&token_id_surface(), &row).unwrap();
         assert_eq!(cols.get("token_id").map(String::as_str), Some("lit"));
@@ -1080,7 +1093,7 @@ mod tests {
         value["endpoint"]["columns"] = json!(["realm"]);
         let surface = ApiSurface::parse(&value.to_string()).unwrap();
         let row = DbRow::from([(
-            "config".to_string(),
+            "config".to_owned(),
             DbValue::Text(json!({"realm": "pve"}).to_string()),
         )]);
         let cols = auth_columns(&surface, &row).unwrap();
@@ -1104,7 +1117,7 @@ mod tests {
         surface.endpoint.columns = vec!["token".into()];
         surface.auth.as_mut().unwrap().template = "Tok={endpoint.token}={secret}".into();
         let row = DbRow::from([(
-            "config".to_string(),
+            "config".to_owned(),
             DbValue::Text(json!({"token": "leaked"}).to_string()),
         )]);
         let err = format!("{:#}", auth_columns(&surface, &row).unwrap_err());
@@ -1410,7 +1423,7 @@ mod tests {
         let admin = caller("admin", false);
         let args = || json!({"name": "n"});
         let executing = json!({"execute": true});
-        let reach = vec!["gatep.create".to_string()];
+        let reach = vec!["gatep.create".to_owned()];
 
         let plain = inv(&admin, false).for_plugin_invoke(false, "admin", &reach, &executing);
         let err = call("gatep", None, "gatep.create", "main", args(), &plain)
@@ -1438,7 +1451,7 @@ mod tests {
         );
         assert!(dry.dry_run && !dry.execute_confirmed);
 
-        let outside = vec!["gatep.item".to_string()];
+        let outside = vec!["gatep.item".to_owned()];
         let unreached = inv(&admin, false).for_plugin_invoke(true, "admin", &outside, &executing);
         let err = call("gatep", None, "gatep.create", "main", args(), &unreached)
             .await
@@ -1651,11 +1664,11 @@ mod tests {
         };
         let budget = Arc::new(AtomicUsize::new(5));
         let hop = Invocation::for_backend(
-            &verb(vec!["a".into(), "b".into()], Some(budget.clone())),
+            &verb(vec!["a".into(), "b".into()], Some(Arc::clone(&budget))),
             true,
             &[],
         );
-        assert_eq!(hop.call_chain(), ["a".to_string(), "b".to_string()]);
+        assert_eq!(hop.call_chain(), ["a".to_owned(), "b".to_owned()]);
         assert_eq!(hop.call_budget().load(Ordering::SeqCst), 5);
         hop.call_budget().fetch_add(1, Ordering::SeqCst);
         assert_eq!(budget.load(Ordering::SeqCst), 6);

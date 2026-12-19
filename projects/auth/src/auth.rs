@@ -623,7 +623,7 @@ fn prompt_login_credentials() -> anyhow::Result<(String, String)> {
     std::io::stdin()
         .read_line(&mut username)
         .map_err(|e| anyhow::anyhow!("read username: {e}"))?;
-    let username = username.trim().to_string();
+    let username = username.trim().to_owned();
     if username.is_empty() {
         anyhow::bail!("username required");
     }
@@ -651,7 +651,7 @@ async fn browser_login_flow() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no ORCA_HOME/HOME — cannot persist session"))?;
     let prior = std::fs::read_to_string(&session_path)
         .ok()
-        .map(|s| s.trim().to_string());
+        .map(|s| s.trim().to_owned());
 
     let url = format!("{}/signin", local_daemon_url());
     println!("Opening {url} in your browser …");
@@ -667,7 +667,7 @@ async fn browser_login_flow() -> anyhow::Result<()> {
     }
 
     println!("Waiting for sign-in …");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_mins(5);
     loop {
         if std::time::Instant::now() >= deadline {
             anyhow::bail!("timed out waiting for sign-in after 5 minutes");
@@ -676,7 +676,7 @@ async fn browser_login_flow() -> anyhow::Result<()> {
         let Ok(cur) = std::fs::read_to_string(&session_path) else {
             continue;
         };
-        let cur = cur.trim().to_string();
+        let cur = cur.trim().to_owned();
         if cur.is_empty() {
             continue;
         }
@@ -730,7 +730,7 @@ async fn auth_logout(_args: LogoutArgs, _ctx: &contract::ToolCtx) -> anyhow::Res
 mod tests {
     #[test]
     fn user_caller_cannot_mint_admin_token() {
-        let err = super::check_role_within_caller("admin", "user")
+        let err = check_role_within_caller("admin", "user")
             .unwrap_err()
             .to_string();
         assert!(err.contains("permission denied (ref "), "{err}");
@@ -739,8 +739,8 @@ mod tests {
 
     #[test]
     fn admin_caller_can_mint_admin_and_user_tokens() {
-        super::check_role_within_caller("admin", "admin").unwrap();
-        super::check_role_within_caller("user", "admin").unwrap();
+        check_role_within_caller("admin", "admin").unwrap();
+        check_role_within_caller("user", "admin").unwrap();
     }
 
     use super::*;
@@ -1435,8 +1435,8 @@ mod tests {
             let row = listed.tokens.iter().find(|t| t.id == created.id).unwrap();
             let exp = row.expires_at.as_deref().expect("expiry stored");
             // Parseable RFC3339 and strictly after creation.
-            let exp_ts = utils::time::Timestamp::parse_rfc3339(exp).unwrap();
-            let created_ts = utils::time::Timestamp::parse_rfc3339(&row.created_at).unwrap();
+            let exp_ts = Timestamp::parse_rfc3339(exp).unwrap();
+            let created_ts = Timestamp::parse_rfc3339(&row.created_at).unwrap();
             assert!(exp_ts.unix_seconds() > created_ts.unix_seconds());
         })
         .await;

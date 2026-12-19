@@ -13,7 +13,7 @@ pub fn expand(mut input: DeriveInput, case: Case) -> TokenStream2 {
     match &mut input.data {
         Data::Struct(data) => add_aliases(&mut data.fields, case),
         Data::Enum(data) => {
-            for variant in data.variants.iter_mut() {
+            for variant in &mut data.variants {
                 add_aliases(&mut variant.fields, case);
             }
         }
@@ -32,7 +32,7 @@ fn add_aliases(fields: &mut Fields, case: Case) {
     let Fields::Named(named) = fields else {
         return;
     };
-    for field in named.named.iter_mut() {
+    for field in &mut named.named {
         let Some(ident) = field.ident.clone() else {
             continue;
         };
@@ -71,7 +71,7 @@ fn camel_name(snake: &str) -> String {
 
 fn snake_name(ident: &Ident) -> String {
     let name = ident.to_string();
-    name.strip_prefix("r#").unwrap_or(&name).to_string()
+    name.strip_prefix("r#").unwrap_or(&name).to_owned()
 }
 
 #[must_use]
