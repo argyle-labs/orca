@@ -10,8 +10,6 @@
 # Once Slice B / public-release path lands, the URL-driven plugin manager flow
 # replaces this; until then this is how alpha + echo get .plg coverage.
 #
-# Usage: scripts/unraid-install-plg.sh <host> [--arch x86_64|aarch64]
-#
 # Required env: nothing. Assumes ssh root@<host> works (standard Unraid).
 
 set -euo pipefail
@@ -29,14 +27,13 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$HOST" ]; then
-  echo "usage: $0 <host> [--arch x86_64|aarch64]" >&2
+  echo "usage: $0 <host> [--arch x86_64] [--binary <path>]" >&2
   exit 2
 fi
 
 case "$ARCH" in
-  x86_64)  TRIPLE="x86_64-unknown-linux-gnu" ;;
-  aarch64) TRIPLE="aarch64-unknown-linux-gnu" ;;
-  *) echo "unsupported arch: $ARCH (expect x86_64|aarch64)" >&2; exit 2 ;;
+  x86_64) TRIPLE="x86_64-unknown-linux-musl" ;;
+  *) echo "unsupported arch: $ARCH (Unraid is x86_64-only)" >&2; exit 2 ;;
 esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

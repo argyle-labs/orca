@@ -43,6 +43,7 @@ pub mod replication_ops;
 pub mod schema_fragments;
 pub mod service_endpoints;
 
+mod cron_dow;
 pub mod ports;
 // `proxmox` endpoint registry now lives in the proxmox plugin via
 // `plugin_toolkit::endpoint_resource!`.
@@ -190,6 +191,7 @@ fn register_sql_functions(conn: &Connection) -> Result<()> {
         |_ctx| Ok(utils::id::new()),
     )
     .context("failed to register uuidv7() SQL function")?;
+    cron_dow::register(conn).context("failed to register cron day-of-week SQL functions")?;
     Ok(())
 }
 

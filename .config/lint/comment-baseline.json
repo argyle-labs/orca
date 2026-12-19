@@ -482,7 +482,7 @@
   "projects/system/src/replication.rs": 39,
   "projects/system/src/retention_tools.rs": 45,
   "projects/system/src/schedule_tools.rs": 27,
-  "projects/system/src/scheduler.rs": 68,
+  "projects/system/src/scheduler.rs": 66,
   "projects/system/src/service_endpoint.rs": 17,
   "projects/system/src/service_instance.rs": 46,
   "projects/system/src/service_tools.rs": 115,
@@ -585,5 +585,5 @@
   "scripts/setup.sh": 26,
   "scripts/test-changed.sh": 22,
   "scripts/test-codesign-orca.sh": 1,
-  "scripts/unraid-install-plg.sh": 27
+  "scripts/unraid-install-plg.sh": 25
 }
