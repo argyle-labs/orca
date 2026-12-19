@@ -1808,6 +1808,70 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
     drop(socket.close().await);
 }
 
+const ROSTER_PUSH_TICK: std::time::Duration = std::time::Duration::from_secs(2);
+
+async fn systems_ws_handler(
+    ws: axum::extract::ws::WebSocketUpgrade,
+    caller: Option<axum::Extension<contract::CallerIdentity>>,
+    unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
+) -> axum::response::Response {
+    let cfg = match db::startup::shared_config() {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("config load failed: {e}"),
+            )
+                .into_response();
+        }
+    };
+    let mut ctx = crate::mcp::build_tool_ctx(cfg);
+    ctx.set_local_transport(false);
+    ctx.set_second_factor(false);
+    if unbound.is_some() {
+        ctx.set_caller(None);
+        ctx.set_unbound(true);
+    }
+    if let Some(axum::Extension(c)) = caller {
+        ctx.set_verified_caller(Some(c.clone()));
+        ctx = ctx.with_auth(c);
+    }
+    ws.on_upgrade(move |socket| systems_ws(socket, ctx))
+}
+
+async fn systems_ws(mut socket: axum::extract::ws::WebSocket, ctx: contract::ToolCtx) {
+    use axum::extract::ws::Message;
+    use futures_util::SinkExt;
+
+    let mut tick = tokio::time::interval(ROSTER_PUSH_TICK);
+    let mut last = String::new();
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            incoming = socket.recv() => match incoming {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                _ => continue,
+            },
+        }
+        let frame = match system::mesh::systems_roster(&ctx).await {
+            Ok(roster) => serde_json::to_string(&roster).unwrap_or_default(),
+            Err(e) => serde_json::json!({"error": format!("{e:#}")}).to_string(),
+        };
+        if frame.is_empty() || frame == last {
+            continue;
+        }
+        if socket
+            .send(Message::Text(frame.clone().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+        last = frame;
+    }
+    drop(socket.close().await);
+}
+
 /// Build the axum `Router` — exposed so integration tests can call it directly.
 pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
     use std::sync::Arc;
@@ -1872,6 +1936,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
         // the same data as `system.update.status`, so `require_tool_role` gates
         // it to `admin` via `EXTRA_PATH_ROLES`, not just `require_auth`.
         .route("/api/subscribe/fleet-update", get(fleet_update_ws_handler))
+        .route("/api/subscribe/systems", get(systems_ws_handler))
         .route("/docs", get(docs_handler))
         .route("/docs/auth.js", get(docs_auth_js_handler))
         // Open probe: lets the browser TokenGate decide which UI to show

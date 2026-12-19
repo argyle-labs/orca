@@ -1033,6 +1033,13 @@ mod tests {
             system: Some(sys),
             reachable_addrs: vec![],
             available_versions: vec![],
+            state: Default::default(),
+            last_seen_at: None,
+            route: String::new(),
+            disk: None,
+            alerts: None,
+            running: None,
+            uptime_secs: None,
         }
     }
 

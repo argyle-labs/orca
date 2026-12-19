@@ -239,6 +239,10 @@ pub(crate) async fn detail_as_node(
     .await
 }
 
+pub(crate) fn cached_detail(peer_id: &str) -> Option<SystemStatusReport> {
+    DETAIL_AS_NODE.peek(peer_id)?.value.as_deref().cloned()
+}
+
 pub(crate) async fn update_as_node(
     peer_id: &str,
     force: bool,
