@@ -441,6 +441,7 @@ async fn service_create(
                     spec.ports.extend(twins);
                 }
                 spec.validate_for_target(&target.data_roots())?;
+                spec.validate_for_runtime(target.runtime())?;
                 let key = deploy_target::target_key(&target.id());
                 let mut launched =
                     utils::invocation_scope::targeting("deploy_target", &key, target.launch(&spec))

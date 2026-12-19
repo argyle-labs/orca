@@ -273,6 +273,101 @@ pub struct WorkloadSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "GPUs to pass through to the workload. Absent means none.")]
     pub gpu: Option<GpuRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Host character devices to pass through (USB serial radios and the like). Container runtimes only."
+    )]
+    pub devices: Vec<Device>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Numeric `uid:gid` to run as. Absent leaves the image's own user. Container runtimes only."
+    )]
+    pub user: Option<RunAs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Hard memory cap in bytes. Absent means uncapped. Container runtimes only; an LXC/VM is sized by its provisioning profile."
+    )]
+    pub memory_limit: Option<std::num::NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "How the runtime probes the workload's health. Absent leaves the image's own. Container runtimes only."
+    )]
+    pub healthcheck: Option<Healthcheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Signal sent to stop the workload (`SIGINT`, `SIGQUIT`, `15`). Absent leaves the image's own. Container runtimes only."
+    )]
+    pub stop_signal: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Device {
+    #[schemars(
+        description = "Host character device under `/dev`. A stable `/dev/serial/by-id/…` link is preferred over `/dev/ttyUSB0`, whose number can move across reboots."
+    )]
+    pub source: String,
+    #[schemars(description = "Path the device appears at inside the workload.")]
+    pub target: String,
+}
+
+impl Device {
+    pub fn new(source: impl Into<String>, target: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+            target: target.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn validation_error(&self) -> Option<String> {
+        device_path(&self.source)
+            .err()
+            .map(|why| format!("device {}: {why}", self.source))
+            .or_else(|| {
+                container_path_error(&self.target)
+                    .map(|why| format!("device {} target {}: {why}", self.source, self.target))
+            })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunAs {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl std::fmt::Display for RunAs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.uid, self.gid)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Healthcheck {
+    #[schemars(
+        description = "Probe argv, executed directly without a shell. Exit status 0 means healthy."
+    )]
+    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_secs: Option<std::num::NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<std::num::NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Consecutive failures before the workload is unhealthy.")]
+    pub retries: Option<std::num::NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Grace period after start during which failures do not count.")]
+    pub start_period_secs: Option<std::num::NonZeroU32>,
+}
+
+impl Healthcheck {
+    #[must_use]
+    pub fn validation_error(&self) -> Option<String> {
+        self.command
+            .first()
+            .is_none_or(|program| program.trim().is_empty())
+            .then(|| "healthcheck command is empty".into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -550,6 +645,92 @@ impl Mount {
             }
         }
     }
+}
+
+const DENIED_DEVICES: &[&str] = &["/dev/mem", "/dev/kmem", "/dev/port", "/dev/kmsg"];
+
+#[cfg(target_os = "linux")]
+const LINUX_MEMORY_DEVICE_MAJOR: u64 = 1;
+
+fn device_path(source: &str) -> Result<PathBuf, String> {
+    if source.split('/').any(|seg| seg == "..") {
+        return Err("`..` is not allowed".into());
+    }
+    if !Path::new(source).is_absolute() {
+        return Err("must be an absolute path under /dev".into());
+    }
+    let path = normalize_absolute(source)?;
+    device_location_error(&path).map_or(Ok(path), Err)
+}
+
+fn device_location_error(path: &Path) -> Option<String> {
+    let segs = lowered(path);
+    if segs.len() < 2 || segs.first().is_none_or(|root| root != "dev") {
+        return Some("is not a node under /dev".into());
+    }
+    DENIED_DEVICES
+        .iter()
+        .any(|denied| starts_with_ci(path, Path::new(denied)))
+        .then(|| "exposes host memory or the kernel log".into())
+}
+
+fn container_path_error(target: &str) -> Option<String> {
+    if !Path::new(target).is_absolute() {
+        return Some("must be an absolute path".into());
+    }
+    target
+        .split('/')
+        .any(|seg| seg == "..")
+        .then(|| "`..` is not allowed".into())
+}
+
+fn device_on_host_check(source: &str) -> Result<(), String> {
+    let resolved = device_path(source)?
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve on this host: {e}"))?;
+    if let Some(why) = device_location_error(&resolved) {
+        return Err(format!("resolves to {}, which {why}", resolved.display()));
+    }
+    let meta = resolved
+        .metadata()
+        .map_err(|e| format!("cannot inspect: {e}"))?;
+    device_node_error(&meta).map_or(Ok(()), Err)
+}
+
+#[cfg(unix)]
+fn device_node_error(meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::FileTypeExt;
+    let file_type = meta.file_type();
+    if file_type.is_block_device() {
+        return Some("is a block device; only character devices may be passed through".into());
+    }
+    if !file_type.is_char_device() {
+        return Some("is not a character device".into());
+    }
+    #[cfg(target_os = "linux")]
+    if linux_device_major(std::os::unix::fs::MetadataExt::rdev(meta)) == LINUX_MEMORY_DEVICE_MAJOR {
+        return Some("is a memory-class device".into());
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn device_node_error(_meta: &std::fs::Metadata) -> Option<String> {
+    Some("device passthrough needs a unix host".into())
+}
+
+#[cfg(target_os = "linux")]
+const fn linux_device_major(rdev: u64) -> u64 {
+    ((rdev >> 8) & 0xfff) | ((rdev >> 32) & !0xfff)
+}
+
+fn stop_signal_error(signal: &str) -> Option<String> {
+    let well_formed = !signal.is_empty()
+        && signal.len() <= 32
+        && signal
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-'));
+    (!well_formed).then(|| format!("stop_signal `{signal}` is not a signal name or number"))
 }
 
 const DENIED_BIND_ROOTS: &[&str] = &[
@@ -999,9 +1180,40 @@ impl WorkloadSpec {
         self
     }
 
+    #[must_use]
+    pub fn with_devices(mut self, devices: Vec<Device>) -> Self {
+        self.devices = devices;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_user(mut self, user: RunAs) -> Self {
+        self.user = Some(user);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_memory_limit(mut self, bytes: std::num::NonZeroU64) -> Self {
+        self.memory_limit = Some(bytes);
+        self
+    }
+
+    #[must_use]
+    pub fn with_healthcheck(mut self, healthcheck: Healthcheck) -> Self {
+        self.healthcheck = Some(healthcheck);
+        self
+    }
+
+    #[must_use]
+    pub fn with_stop_signal(mut self, signal: impl Into<String>) -> Self {
+        self.stop_signal = Some(signal.into());
+        self
+    }
+
     pub fn validate(&self) -> Result<(), DeployError> {
         let mut errs = self.mount_errors();
         errs.extend(self.publish_errors());
+        errs.extend(self.container_option_errors());
         if errs.is_empty() {
             Ok(())
         } else {
@@ -1011,6 +1223,42 @@ impl WorkloadSpec {
                 errs.join("; ")
             )))
         }
+    }
+
+    pub fn validate_for_runtime(&self, runtime: Runtime) -> Result<(), DeployError> {
+        let errs = self.fields_unsupported_on(runtime);
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(DeployError::Other(format!(
+                "refusing workload {}: {}",
+                self.name,
+                errs.join("; ")
+            )))
+        }
+    }
+
+    #[must_use]
+    fn fields_unsupported_on(&self, runtime: Runtime) -> Vec<String> {
+        if matches!(runtime, Runtime::Docker | Runtime::Podman) {
+            return Vec::new();
+        }
+        [
+            ("devices", !self.devices.is_empty()),
+            ("user", self.user.is_some()),
+            ("memory_limit", self.memory_limit.is_some()),
+            ("healthcheck", self.healthcheck.is_some()),
+            ("stop_signal", self.stop_signal.is_some()),
+        ]
+        .into_iter()
+        .filter(|(_, set)| *set)
+        .map(|(field, _)| {
+            format!(
+                "`{field}` applies only to container runtimes; a {} target cannot honour it",
+                runtime.as_str()
+            )
+        })
+        .collect()
     }
 
     pub fn validate_for_target(&self, data_roots: &[String]) -> Result<(), DeployError> {
@@ -1054,6 +1302,13 @@ impl WorkloadSpec {
                 )),
             }
         }
+        if on_host {
+            errs.extend(canonical.devices.iter().filter_map(|d| {
+                device_on_host_check(&d.source)
+                    .err()
+                    .map(|why| format!("device {}: {why}", d.source))
+            }));
+        }
         if errs.is_empty() {
             Ok(canonical)
         } else {
@@ -1077,6 +1332,20 @@ impl WorkloadSpec {
         self.mounts
             .iter()
             .filter_map(Mount::validation_error)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn container_option_errors(&self) -> Vec<String> {
+        self.devices
+            .iter()
+            .filter_map(Device::validation_error)
+            .chain(
+                self.healthcheck
+                    .as_ref()
+                    .and_then(Healthcheck::validation_error),
+            )
+            .chain(self.stop_signal.as_deref().and_then(stop_signal_error))
             .collect()
     }
 }
@@ -1592,6 +1861,7 @@ impl DeployTarget for DeployProxy {
 
     async fn launch(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
         spec.validate_for_target(&self.data_roots)?;
+        spec.validate_for_runtime(self.runtime)?;
         self.call(OP_LAUNCH, LaunchArgs { spec: spec.clone() })
             .await
     }
@@ -1618,6 +1888,7 @@ impl DeployTarget for DeployProxy {
 
     async fn provision(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
         spec.validate_for_target(&self.data_roots)?;
+        spec.validate_for_runtime(self.runtime)?;
         self.call(OP_PROVISION, ProvisionArgs { spec: spec.clone() })
             .await
     }
@@ -2891,5 +3162,168 @@ mod tests {
         };
         assert!(!status.exists);
         assert_eq!(status.state, "unknown");
+    }
+
+    fn with_devices(sources: &[&str]) -> WorkloadSpec {
+        WorkloadSpec::new("radio").with_devices(
+            sources
+                .iter()
+                .map(|s| Device::new(*s, "/dev/ttyUSB0"))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn runtime_options_default_to_absent_and_stay_off_the_wire() {
+        let spec = WorkloadSpec::new("x");
+        assert!(spec.devices.is_empty());
+        assert!(spec.user.is_none());
+        assert!(spec.memory_limit.is_none());
+        assert!(spec.healthcheck.is_none());
+        assert!(spec.stop_signal.is_none());
+        assert_eq!(
+            serde_json::to_string(&spec).unwrap(),
+            r#"{"name":"x","image":null,"env":[],"mounts":[],"ports":[]}"#
+        );
+        let wire: WorkloadSpec = serde_json::from_str(r#"{"name":"x"}"#).unwrap();
+        assert!(wire.devices.is_empty() && wire.user.is_none() && wire.healthcheck.is_none());
+    }
+
+    #[test]
+    fn runtime_options_round_trip() {
+        let spec = WorkloadSpec::new("broker")
+            .with_devices(vec![Device::new(
+                "/dev/serial/by-id/usb-zigbee",
+                "/dev/ttyUSB0",
+            )])
+            .with_user(RunAs {
+                uid: 1883,
+                gid: 1883,
+            })
+            .with_memory_limit(std::num::NonZeroU64::new(256 * 1024 * 1024).unwrap())
+            .with_healthcheck(Healthcheck {
+                command: vec!["/bin/probe".into(), "--ready".into()],
+                interval_secs: std::num::NonZeroU32::new(30),
+                timeout_secs: std::num::NonZeroU32::new(5),
+                retries: std::num::NonZeroU32::new(3),
+                start_period_secs: std::num::NonZeroU32::new(10),
+            })
+            .with_stop_signal("SIGINT");
+        let json = serde_json::to_string(&spec).unwrap();
+        let back: WorkloadSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        assert_eq!(back.devices, spec.devices);
+        assert_eq!(
+            back.user,
+            Some(RunAs {
+                uid: 1883,
+                gid: 1883
+            })
+        );
+        assert_eq!(back.memory_limit, spec.memory_limit);
+        assert_eq!(back.healthcheck, spec.healthcheck);
+        assert_eq!(back.stop_signal.as_deref(), Some("SIGINT"));
+        assert_eq!(
+            RunAs {
+                uid: 1883,
+                gid: 1883
+            }
+            .to_string(),
+            "1883:1883"
+        );
+        assert!(spec.validate().is_ok());
+    }
+
+    #[test]
+    fn character_devices_under_dev_are_accepted() {
+        for source in [
+            "/dev/ttyUSB0",
+            "/dev/ttyACM0",
+            "/dev/serial/by-id/usb-Silicon_Labs_CP2102N-if00-port0",
+        ] {
+            assert!(with_devices(&[source]).validate().is_ok(), "{source}");
+        }
+    }
+
+    #[test]
+    fn devices_outside_dev_or_exposing_memory_are_refused() {
+        for source in [
+            "ttyUSB0",
+            "/dev",
+            "/dev/",
+            "/dev/../etc/shadow",
+            "/dev/serial/../mem",
+            "/etc/shadow",
+            "/tmp/ttyUSB0",
+            "/dev/mem",
+            "/dev/kmem",
+            "/dev/port",
+            "/dev/kmsg",
+            "/DEV/MEM",
+        ] {
+            let err = with_devices(&[source]).validate().unwrap_err().to_string();
+            assert!(err.contains(&format!("device {source}")), "{source}: {err}");
+        }
+        let bad_target =
+            WorkloadSpec::new("radio").with_devices(vec![Device::new("/dev/ttyUSB0", "ttyUSB0")]);
+        assert!(bad_target.validate().is_err());
+    }
+
+    #[test]
+    fn devices_on_host_must_exist_as_character_devices() {
+        let err = host_err(&with_devices(&["/dev/orca-no-such-radio"]), &[], None);
+        assert!(err.contains("cannot resolve"), "{err}");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let meta = file.path().metadata().unwrap();
+        assert_eq!(
+            device_node_error(&meta).as_deref(),
+            Some("is not a character device")
+        );
+    }
+
+    #[test]
+    fn malformed_healthcheck_and_stop_signal_are_refused() {
+        let empty = WorkloadSpec::new("x").with_healthcheck(Healthcheck::default());
+        assert!(
+            empty
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("healthcheck")
+        );
+        for good in ["SIGTERM", "INT", "15", "SIGRTMIN+3"] {
+            assert!(
+                WorkloadSpec::new("x")
+                    .with_stop_signal(good)
+                    .validate()
+                    .is_ok(),
+                "{good}"
+            );
+        }
+        for bad in ["", "SIG TERM", "TERM;reboot", "$(x)"] {
+            assert!(
+                WorkloadSpec::new("x")
+                    .with_stop_signal(bad)
+                    .validate()
+                    .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_container_runtimes_refuse_container_only_fields() {
+        let spec = with_devices(&["/dev/ttyACM0"]).with_user(RunAs { uid: 1, gid: 1 });
+        assert!(spec.validate_for_runtime(Runtime::Docker).is_ok());
+        assert!(spec.validate_for_runtime(Runtime::Podman).is_ok());
+        for runtime in [Runtime::Lxc, Runtime::Vm] {
+            let err = spec.validate_for_runtime(runtime).unwrap_err().to_string();
+            assert!(err.contains("`devices`") && err.contains("`user`"), "{err}");
+        }
+        assert!(
+            WorkloadSpec::new("ct")
+                .validate_for_runtime(Runtime::Lxc)
+                .is_ok()
+        );
     }
 }

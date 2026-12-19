@@ -536,6 +536,7 @@ pub use ::utils::mount_audit;
 /// Process table inspection — see [`utils::procs`].
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use ::utils::procs;
+pub use ::utils::publish;
 #[cfg(feature = "xml")]
 pub use ::utils::roxmltree;
 pub use ::utils::scrub;
@@ -592,5 +593,16 @@ mod gateway_reexport_tests {
         let p = capacity_trend::project(&samples, 7.0);
         assert_eq!(p.trend, capacity_trend::Trend::FillingFast);
         assert!((p.days_to_full().expect("filling") - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn publish_rules_are_reachable_through_the_gateway() {
+        use crate::publish::{PublishError, check_publish};
+
+        assert_eq!(check_publish("10.0.0.15:1883:1883"), Ok(()));
+        assert!(matches!(
+            check_publish("1883:1883"),
+            Err(PublishError::Unbound(_))
+        ));
     }
 }
