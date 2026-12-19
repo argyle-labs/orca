@@ -92,15 +92,15 @@ pub enum WebRegistryError {
 impl fmt::Display for WebRegistryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            WebRegistryError::RegistryPoisoned => {
+            Self::RegistryPoisoned => {
                 write!(f, "web provider registry lock is poisoned")
             }
-            WebRegistryError::NoSuchOwner { path, provider } => write!(
+            Self::NoSuchOwner { path, provider } => write!(
                 f,
                 "cannot assign path '{path}' to provider '{provider}': \
                  no provider by that name is registered for that path"
             ),
-            WebRegistryError::PathTaken {
+            Self::PathTaken {
                 path,
                 provider,
                 owner,
@@ -160,17 +160,17 @@ impl WebRoute {
     /// Read a route off a `BackendDef`'s shared axes: `endpoint` is the prefix
     /// (empty → `"/"`), `capabilities` carry `spa_fallback` / `dev_upstream=…`.
     pub fn from_def_axes(endpoint: &str, capabilities: &[String]) -> Self {
-        WebRoute {
+        Self {
             prefix: if endpoint.is_empty() {
-                "/".to_string()
+                "/".to_owned()
             } else {
-                endpoint.to_string()
+                endpoint.to_owned()
             },
             spa_fallback: capabilities.iter().any(|c| c == CAP_SPA_FALLBACK),
             dev_upstream: capabilities
                 .iter()
                 .find_map(|c| c.strip_prefix(CAP_DEV_UPSTREAM))
-                .map(str::to_string),
+                .map(str::to_owned),
             csp_script_hashes: csp_hashes(capabilities, CAP_CSP_SCRIPT_HASH),
             csp_style_hashes: csp_hashes(capabilities, CAP_CSP_STYLE_HASH),
             csp_style_attr_hashes: csp_hashes(capabilities, CAP_CSP_STYLE_ATTR_HASH),
@@ -183,10 +183,11 @@ fn csp_hashes(capabilities: &[String], prefix: &str) -> Vec<String> {
         .iter()
         .filter_map(|c| c.strip_prefix(prefix))
         .filter(|h| is_csp_hash(h))
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
+#[must_use]
 pub fn is_csp_hash(s: &str) -> bool {
     let Some(inner) = s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) else {
         return false;
@@ -248,7 +249,7 @@ pub struct WebRequest {
 }
 
 fn default_method() -> String {
-    "GET".to_string()
+    "GET".to_owned()
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -269,8 +270,9 @@ pub struct WebResponse {
 impl WebResponse {
     /// A bare 404 with no body — the signal the server uses to decide whether to
     /// apply SPA fallback.
-    pub fn not_found() -> Self {
-        WebResponse {
+    #[must_use]
+    pub const fn not_found() -> Self {
+        Self {
             status: 404,
             headers: Vec::new(),
             body_b64: String::new(),
@@ -300,6 +302,7 @@ pub const ROOT_PATH_PLUGINS: &[&str] = &["peacock"];
 
 /// Whether plugin `plugin` may register the exact web `path`: `/plugins/<plugin>`
 /// or anything beneath it, or `/` for an id in [`ROOT_PATH_PLUGINS`].
+#[must_use]
 pub fn path_in_scope(plugin: &str, path: &str) -> bool {
     if path == "/" {
         return ROOT_PATH_PLUGINS.contains(&plugin);
@@ -334,8 +337,8 @@ pub fn register_provider(
         Some(slot) => {
             return Err(WebRegistryError::PathTaken {
                 path: path.clone(),
-                provider: provider.name().to_string(),
-                owner: slot.name().to_string(),
+                provider: provider.name().to_owned(),
+                owner: slot.name().to_owned(),
             });
         }
         None => g.push(provider),
@@ -355,7 +358,8 @@ pub fn providers() -> Vec<Arc<dyn WebProvider>> {
 
 /// Every currently-contested path. Always empty: a taken path is refused at
 /// registration, so no path has more than one claimant.
-pub fn conflicts() -> Vec<WebConflict> {
+#[must_use]
+pub const fn conflicts() -> Vec<WebConflict> {
     Vec::new()
 }
 
@@ -371,8 +375,8 @@ pub fn set_owner(path: &str, provider: &str) -> std::result::Result<(), WebRegis
         Ok(())
     } else {
         Err(WebRegistryError::NoSuchOwner {
-            path: path.to_string(),
-            provider: provider.to_string(),
+            path: path.to_owned(),
+            provider: provider.to_owned(),
         })
     }
 }
@@ -382,7 +386,7 @@ pub fn active_owner(path: &str) -> Option<String> {
     let g = GLOBAL.read().ok()?;
     g.iter()
         .find(|p| p.route().prefix == path)
-        .map(|p| p.name().to_string())
+        .map(|p| p.name().to_owned())
 }
 
 /// Deregister the provider named `name` wherever it appears; its paths become
@@ -417,7 +421,7 @@ pub fn resolve(path: &str) -> Option<Arc<dyn WebProvider>> {
     };
     // Exact match first — literal key, no prefix subsumption.
     if let Some(p) = g.iter().find(|p| p.route().prefix == path) {
-        return Some(p.clone());
+        return Some(Arc::clone(p));
     }
     // Miss → root SPA catch-all, but only if it opted into spa_fallback.
     g.iter()
@@ -494,7 +498,7 @@ impl WebProvider for WebProxy {
     }
 
     fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let args = serde_json::to_value(&req).unwrap_or_else(|_| serde_json::json!({}));
         Box::pin(async move {
@@ -583,7 +587,7 @@ mod tests {
 
     fn route(prefix: &str, spa: bool) -> WebRoute {
         WebRoute {
-            prefix: prefix.to_string(),
+            prefix: prefix.to_owned(),
             spa_fallback: spa,
             dev_upstream: None,
             csp_script_hashes: Vec::new(),
@@ -598,7 +602,9 @@ mod tests {
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn guard() -> std::sync::MutexGuard<'static, ()> {
-        let g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let g = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Ok(mut reg) = GLOBAL.write() {
             reg.clear();
         }
@@ -654,9 +660,9 @@ mod tests {
                 route: route("/", true),
             })),
             Err(WebRegistryError::PathTaken {
-                path: "/".to_string(),
-                provider: "otherui".to_string(),
-                owner: "peacock".to_string(),
+                path: "/".to_owned(),
+                provider: "otherui".to_owned(),
+                owner: "peacock".to_owned(),
             })
         );
         assert_eq!(resolve("/").unwrap().name(), "peacock");
@@ -665,8 +671,8 @@ mod tests {
         assert_eq!(
             set_owner("/", "otherui"),
             Err(WebRegistryError::NoSuchOwner {
-                path: "/".to_string(),
-                provider: "otherui".to_string(),
+                path: "/".to_owned(),
+                provider: "otherui".to_owned(),
             })
         );
     }
@@ -741,8 +747,8 @@ mod tests {
         assert_eq!(
             set_owner("/missing", "whoever"),
             Err(WebRegistryError::NoSuchOwner {
-                path: "/missing".to_string(),
-                provider: "whoever".to_string(),
+                path: "/missing".to_owned(),
+                provider: "whoever".to_owned(),
             })
         );
     }
@@ -775,9 +781,9 @@ mod tests {
         }))
         .unwrap();
 
-        let mut names: Vec<String> = providers().iter().map(|p| p.name().to_string()).collect();
+        let mut names: Vec<String> = providers().iter().map(|p| p.name().to_owned()).collect();
         names.sort();
-        assert_eq!(names, vec!["assets".to_string(), "root".to_string()]);
+        assert_eq!(names, vec!["assets".to_owned(), "root".to_owned()]);
     }
 
     #[test]
@@ -830,9 +836,9 @@ mod tests {
         assert!(json.contains("spa_fallback"));
 
         let with = WebRoute {
-            prefix: "/".to_string(),
+            prefix: "/".to_owned(),
             spa_fallback: false,
-            dev_upstream: Some("http://127.0.0.1:12004".to_string()),
+            dev_upstream: Some("http://127.0.0.1:12004".to_owned()),
             csp_script_hashes: Vec::new(),
             csp_style_hashes: Vec::new(),
             csp_style_attr_hashes: Vec::new(),
@@ -852,8 +858,8 @@ mod tests {
         );
 
         let no_owner = WebRegistryError::NoSuchOwner {
-            path: "/".to_string(),
-            provider: "ghost".to_string(),
+            path: "/".to_owned(),
+            provider: "ghost".to_owned(),
         };
         let msg = no_owner.to_string();
         assert!(msg.contains("cannot assign path '/'"));
@@ -861,9 +867,9 @@ mod tests {
 
         // Usable as a boxed std::error::Error.
         let taken = WebRegistryError::PathTaken {
-            path: "/".to_string(),
-            provider: "evil".to_string(),
-            owner: "peacock".to_string(),
+            path: "/".to_owned(),
+            provider: "evil".to_owned(),
+            owner: "peacock".to_owned(),
         }
         .to_string();
         assert!(taken.contains("'evil'") && taken.contains("'/'") && taken.contains("'peacock'"));
@@ -875,9 +881,9 @@ mod tests {
     #[test]
     fn web_conflict_round_trips_through_serde() {
         let c = WebConflict {
-            path: "/".to_string(),
-            active_owner: "peacock".to_string(),
-            contenders: vec!["otherui".to_string()],
+            path: "/".to_owned(),
+            active_owner: "peacock".to_owned(),
+            contenders: vec!["otherui".to_owned()],
         };
         let json = serde_json::to_string(&c).unwrap();
         let back: WebConflict = serde_json::from_str(&json).unwrap();
@@ -898,7 +904,7 @@ mod tests {
                 "body_b64": "aGk="
             }))
         });
-        register_from_def("peacock".to_string(), route("/", true), invoke).unwrap();
+        register_from_def("peacock".to_owned(), route("/", true), invoke).unwrap();
 
         let provider = resolve("/").unwrap();
         assert_eq!(provider.name(), "peacock");
@@ -909,7 +915,7 @@ mod tests {
 
         let resp = provider
             .render(WebRequest {
-                path: "/hello".to_string(),
+                path: "/hello".to_owned(),
                 ..Default::default()
             })
             .await
@@ -924,7 +930,7 @@ mod tests {
         let _g = guard();
         let invoke: InvokeThunk =
             Arc::new(|_op, _args, _call| Err(serde_json::json!({"message": "boom"})));
-        register_from_def("peacock".to_string(), route("/", true), invoke).unwrap();
+        register_from_def("peacock".to_owned(), route("/", true), invoke).unwrap();
 
         let provider = resolve("/").unwrap();
         drop(_g);
@@ -940,7 +946,7 @@ mod tests {
         // `status` is a required u16 — a string cannot deserialize into WebResponse.
         let invoke: InvokeThunk =
             Arc::new(|_op, _args, _call| Ok(serde_json::json!({"status": "not-a-number"})));
-        register_from_def("peacock".to_string(), route("/", true), invoke).unwrap();
+        register_from_def("peacock".to_owned(), route("/", true), invoke).unwrap();
 
         let provider = resolve("/").unwrap();
         drop(_g);

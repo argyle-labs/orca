@@ -55,26 +55,28 @@ pub enum IdSource {
 
 impl IdSource {
     /// The one canonical wire string for this source. Aliases collapse to it.
-    pub fn canonical(self) -> &'static str {
+    #[must_use]
+    pub const fn canonical(self) -> &'static str {
         match self {
-            IdSource::Tmdb => "tmdb",
-            IdSource::Imdb => "imdb",
-            IdSource::Tvdb => "tvdb",
-            IdSource::MusicBrainz => "musicbrainz",
-            IdSource::Isbn => "isbn",
-            IdSource::Asin => "asin",
-            IdSource::Goodreads => "goodreads",
-            IdSource::Hardcover => "hardcover",
-            IdSource::OpenLibrary => "openlibrary",
-            IdSource::ComicVineVolume => "comicvine",
-            IdSource::PodcastIndex => "podcastindex",
+            Self::Tmdb => "tmdb",
+            Self::Imdb => "imdb",
+            Self::Tvdb => "tvdb",
+            Self::MusicBrainz => "musicbrainz",
+            Self::Isbn => "isbn",
+            Self::Asin => "asin",
+            Self::Goodreads => "goodreads",
+            Self::Hardcover => "hardcover",
+            Self::OpenLibrary => "openlibrary",
+            Self::ComicVineVolume => "comicvine",
+            Self::PodcastIndex => "podcastindex",
         }
     }
 
     /// Parse a raw source string (case-insensitive, alias-aware) into a known
     /// namespace. Returns `None` for sources we don't model — callers keep the
     /// raw string as a passthrough key rather than dropping the id.
-    pub fn parse(raw: &str) -> Option<IdSource> {
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
         // Lowercase + strip a trailing `id`/`_id` and any `://` scheme tail so
         // `TMDB`, `tmdbId`, and `tmdb://` all land on the same namespace.
         let s = raw.trim().to_ascii_lowercase();
@@ -85,61 +87,63 @@ impl IdSource {
             .unwrap_or(s)
             .trim_matches(['_', '-', ' ']);
         match s {
-            "tmdb" | "themoviedb" | "moviedb" => Some(IdSource::Tmdb),
-            "imdb" => Some(IdSource::Imdb),
-            "tvdb" | "thetvdb" => Some(IdSource::Tvdb),
+            "tmdb" | "themoviedb" | "moviedb" => Some(Self::Tmdb),
+            "imdb" => Some(Self::Imdb),
+            "tvdb" | "thetvdb" => Some(Self::Tvdb),
             "musicbrainz" | "mbid" | "mb" | "musicbrainz_album" | "musicbrainzalbum" => {
-                Some(IdSource::MusicBrainz)
+                Some(Self::MusicBrainz)
             }
-            "isbn" | "isbn13" | "isbn10" => Some(IdSource::Isbn),
-            "asin" | "audible" | "audible_asin" | "kindle" | "amazon" => Some(IdSource::Asin),
-            "goodreads" | "gr" => Some(IdSource::Goodreads),
-            "hardcover" => Some(IdSource::Hardcover),
-            "openlibrary" | "olid" | "ol" => Some(IdSource::OpenLibrary),
-            "comicvine" | "cv" | "cvid" => Some(IdSource::ComicVineVolume),
-            "podcastindex" | "podcast_index" | "pi" => Some(IdSource::PodcastIndex),
+            "isbn" | "isbn13" | "isbn10" => Some(Self::Isbn),
+            "asin" | "audible" | "audible_asin" | "kindle" | "amazon" => Some(Self::Asin),
+            "goodreads" | "gr" => Some(Self::Goodreads),
+            "hardcover" => Some(Self::Hardcover),
+            "openlibrary" | "olid" | "ol" => Some(Self::OpenLibrary),
+            "comicvine" | "cv" | "cvid" => Some(Self::ComicVineVolume),
+            "podcastindex" | "podcast_index" | "pi" => Some(Self::PodcastIndex),
             _ => None,
         }
     }
 
     /// Whether this namespace is meaningful for `ty`. Used to reject a scraped id
     /// attached to the wrong type (an ISBN on a movie is a bug, not a match key).
-    pub fn valid_for(self, ty: MediaType) -> bool {
-        use MediaType::*;
+    #[must_use]
+    pub const fn valid_for(self, ty: MediaType) -> bool {
+        use MediaType::{Audiobooks, Comics, Ebooks, Movies, Music, Podcasts, Tv};
         match self {
-            IdSource::Tmdb => matches!(ty, Movies | Tv),
-            IdSource::Imdb => matches!(ty, Movies | Tv),
-            IdSource::Tvdb => matches!(ty, Tv | Movies),
-            IdSource::MusicBrainz => matches!(ty, Music),
-            IdSource::Isbn | IdSource::Goodreads | IdSource::Hardcover => {
+            Self::Tmdb => matches!(ty, Movies | Tv),
+            Self::Imdb => matches!(ty, Movies | Tv),
+            Self::Tvdb => matches!(ty, Tv | Movies),
+            Self::MusicBrainz => matches!(ty, Music),
+            Self::Isbn | Self::Goodreads | Self::Hardcover => {
                 matches!(ty, Ebooks | Audiobooks)
             }
             // Audible ASINs are audiobooks; Kindle ASINs are ebooks.
-            IdSource::Asin => matches!(ty, Audiobooks | Ebooks),
-            IdSource::OpenLibrary => matches!(ty, Ebooks | Audiobooks),
-            IdSource::ComicVineVolume => matches!(ty, Comics),
-            IdSource::PodcastIndex => matches!(ty, Podcasts),
+            Self::Asin => matches!(ty, Audiobooks | Ebooks),
+            Self::OpenLibrary => matches!(ty, Ebooks | Audiobooks),
+            Self::ComicVineVolume => matches!(ty, Comics),
+            Self::PodcastIndex => matches!(ty, Podcasts),
         }
     }
 
     /// Merge-priority for this source within `ty` — lower is more authoritative,
     /// so [`MediaIdentity::primary_external_id`] and the matrix pick a stable
     /// canonical key. Unlisted sources sort last.
-    pub fn priority_for(self, ty: MediaType) -> u8 {
-        use MediaType::*;
+    #[must_use]
+    pub const fn priority_for(self, ty: MediaType) -> u8 {
+        use MediaType::{Audiobooks, Comics, Ebooks, Movies, Music, Podcasts, Tv};
         match (ty, self) {
-            (Movies, IdSource::Tmdb) => 0,
-            (Movies, IdSource::Imdb) => 1,
-            (Tv, IdSource::Tvdb) => 0,
-            (Tv, IdSource::Tmdb) => 1,
-            (Tv, IdSource::Imdb) => 2,
-            (Music, IdSource::MusicBrainz) => 0,
-            (Audiobooks, IdSource::Asin) => 0,
-            (Audiobooks, IdSource::Isbn) => 1,
-            (Ebooks, IdSource::Isbn) => 0,
-            (Ebooks, IdSource::Asin) => 1,
-            (Comics, IdSource::ComicVineVolume) => 0,
-            (Podcasts, IdSource::PodcastIndex) => 0,
+            (Movies, Self::Imdb)
+            | (Tv, Self::Tmdb)
+            | (Audiobooks, Self::Isbn)
+            | (Ebooks, Self::Asin) => 1,
+            (Tv, Self::Imdb) => 2,
+            (Movies, Self::Tmdb)
+            | (Tv, Self::Tvdb)
+            | (Music, Self::MusicBrainz)
+            | (Audiobooks, Self::Asin)
+            | (Ebooks, Self::Isbn)
+            | (Comics, Self::ComicVineVolume)
+            | (Podcasts, Self::PodcastIndex) => 0,
             _ => u8::MAX,
         }
     }
@@ -147,12 +151,13 @@ impl IdSource {
 
 /// Normalize an id *value* for a known source so equal works produce equal
 /// strings. Unknown sources are lowercased/trimmed as a best effort.
+#[must_use]
 pub fn normalize_id(source: Option<IdSource>, raw: &str) -> String {
     let raw = raw.trim();
     match source {
         Some(IdSource::Imdb) => {
             // Bare digits or `tt`-prefixed → canonical `tt` + digits.
-            let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+            let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
             if digits.is_empty() {
                 raw.to_ascii_lowercase()
             } else {
@@ -163,7 +168,7 @@ pub fn normalize_id(source: Option<IdSource>, raw: &str) -> String {
         // ASIN / OpenLibrary are case-sensitive alphanumerics — uppercase ASIN,
         // keep OpenLibrary as-is but stripped.
         Some(IdSource::Asin) => raw.to_ascii_uppercase(),
-        Some(IdSource::OpenLibrary) => raw.trim().to_string(),
+        Some(IdSource::OpenLibrary) => raw.trim().to_owned(),
         Some(IdSource::ComicVineVolume) if let Ok(id) = comicvine_volume_id(raw) => id,
         // Numeric/opaque ids: strip surrounding noise, drop a trailing query.
         Some(_) => raw
@@ -180,6 +185,7 @@ pub fn normalize_id(source: Option<IdSource>, raw: &str) -> String {
 /// `None` if the id is empty. Unknown sources pass through with a normalized id
 /// so they can still act as a (weaker) match key. When `ty` is given, an id
 /// attached to a source invalid for that type is rejected (`None`).
+#[must_use]
 pub fn canonical_external_id(source: &str, id: &str, ty: Option<MediaType>) -> Option<ExternalId> {
     if id.trim().is_empty() {
         return None;
@@ -192,7 +198,7 @@ pub fn canonical_external_id(source: &str, id: &str, ty: Option<MediaType>) -> O
     }
     let canonical_source = parsed.map_or_else(
         || source.trim().to_ascii_lowercase(),
-        |s| s.canonical().to_string(),
+        |s| s.canonical().to_owned(),
     );
     let norm = normalize_id(parsed, id);
     if norm.is_empty() {
@@ -213,6 +219,7 @@ pub fn canonical_external_id(source: &str, id: &str, ty: Option<MediaType>) -> O
 ///
 /// Returns `None` for guids we can't attribute (e.g. `plex://movie/5d…`, a
 /// server-local surrogate that is not a cross-backend key).
+#[must_use]
 pub fn parse_guid(guid: &str) -> Option<ExternalId> {
     let g = guid.trim();
     if g.is_empty() {
@@ -269,13 +276,13 @@ pub fn comicvine_volume_id(raw: &str) -> Result<String, ComicVineIdError> {
         let path = token.split(['?', '#']).next().unwrap_or(token);
         path.split('/')
             .find(|seg| seg.starts_with(COMICVINE_VOLUME))
-            .ok_or_else(|| ComicVineIdError::NotAVolumeUrl(token.to_string()))?
+            .ok_or_else(|| ComicVineIdError::NotAVolumeUrl(token.to_owned()))?
     } else {
         token
     };
     let digits = id.strip_prefix(COMICVINE_VOLUME).unwrap_or(id).trim();
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(ComicVineIdError::NotAnId(token.to_string()));
+        return Err(ComicVineIdError::NotAnId(token.to_owned()));
     }
     let digits = match digits.trim_start_matches('0') {
         "" => "0",
@@ -344,8 +351,8 @@ fn split_comicvine_list(s: &str) -> Result<Vec<&str>, ComicVineIdError> {
             let digits = tail.strip_prefix(COMICVINE_VOLUME).unwrap_or(tail);
             if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(ComicVineIdError::Ambiguous {
-                    token: tok.to_string(),
-                    tail: tail.to_string(),
+                    token: tok.to_owned(),
+                    tail: tail.to_owned(),
                 });
             }
         }
@@ -396,12 +403,8 @@ impl MediaIdentity {
     /// The builder backends use while assembling their partial unit view — it
     /// keeps every id matchable without each backend re-implementing
     /// normalization. Ids invalid for `media_type` are silently skipped.
-    pub fn with_external_id(
-        mut self,
-        source: &str,
-        id: &str,
-        media_type: MediaType,
-    ) -> MediaIdentity {
+    #[must_use]
+    pub fn with_external_id(mut self, source: &str, id: &str, media_type: MediaType) -> Self {
         if let Some(ext) = canonical_external_id(source, id, Some(media_type))
             && !self.external_ids.contains(&ext)
         {
@@ -413,6 +416,7 @@ impl MediaIdentity {
     /// The most authoritative external id for `media_type`, by source priority
     /// (see [`IdSource::priority_for`]). A stable display/merge key when several
     /// ids are present. `None` when the identity carries no external ids.
+    #[must_use]
     pub fn primary_external_id(&self, media_type: MediaType) -> Option<&ExternalId> {
         self.external_ids.iter().min_by_key(|e| {
             IdSource::parse(&e.source).map_or(u8::MAX, |s| s.priority_for(media_type))
@@ -426,6 +430,7 @@ impl MediaIdentity {
 /// emitted. Unknown sources are lowercased and pass through. Public so the
 /// `media.unit.detail` tool can key a user-supplied `--id source:id` on the same
 /// canonical form the merge indexed on.
+#[must_use]
 pub fn canonicalize(ext: &ExternalId) -> ExternalId {
     canonical_external_id(&ext.source, &ext.id, None).unwrap_or_else(|| ExternalId {
         source: ext.source.trim().to_ascii_lowercase(),

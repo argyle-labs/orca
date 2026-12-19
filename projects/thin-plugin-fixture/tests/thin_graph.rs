@@ -50,7 +50,7 @@ fn forbidden_in(selector: &[&str]) -> Vec<String> {
         .lines()
         .filter_map(|l| l.split_whitespace().next())
         .filter(|name| FORBIDDEN.contains(name))
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 

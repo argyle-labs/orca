@@ -132,6 +132,7 @@ pub fn secret_restore_marker_delete(conn: &Connection, name: &str) -> Result<boo
 }
 
 /// Mask an API key for display: first 8 chars + ellipsis + last 4. Short keys (≤12) are fully masked.
+#[must_use]
 pub fn mask_key(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     if chars.len() > 12 {
@@ -139,11 +140,12 @@ pub fn mask_key(key: &str) -> String {
         let suffix: String = chars[chars.len() - 4..].iter().collect();
         format!("{prefix}…{suffix}")
     } else {
-        "****".to_string()
+        "****".to_owned()
     }
 }
 
 /// Returns true if the key looks like an Anthropic key (starts with `sk-ant-`).
+#[must_use]
 pub fn looks_like_anthropic_key(key: &str) -> bool {
     key.starts_with("sk-ant-")
 }

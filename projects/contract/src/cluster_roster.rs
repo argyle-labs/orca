@@ -64,7 +64,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ClusterRoster>>>> =
 /// rebuild / plugin reload doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn ClusterRoster>) {
     let mut g = GLOBAL.write().expect("cluster_roster registry poisoned");
-    let name = backend.name().to_string();
+    let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
     } else {
@@ -147,7 +147,7 @@ impl ClusterRoster for ClusterRosterProxy {
     }
 
     async fn list_clusters(&self) -> Result<Vec<ClusterEntry>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("cluster_roster", &name);
         let out =
@@ -175,7 +175,7 @@ pub struct AggregateClusterRoster;
 
 #[async_trait::async_trait]
 impl ClusterRoster for AggregateClusterRoster {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "aggregate"
     }
 

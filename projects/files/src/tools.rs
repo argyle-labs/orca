@@ -42,7 +42,7 @@ pub struct FsTreeNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub children: Option<Vec<FsTreeNode>>,
+    pub children: Option<Vec<Self>>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -461,6 +461,7 @@ async fn fs_delete(args: FsDeleteArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use contract::config::Ports;
     use contract::config::{Config, Model};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -496,7 +497,7 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/orca-files-tools-test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         }))
     }
 
@@ -563,9 +564,8 @@ mod tests {
             limit: None,
             cursor: None,
         };
-        let err = match fs_list(args, &ctx()).await {
-            Ok(_) => panic!("expected error"),
-            Err(e) => e,
+        let Err(err) = fs_list(args, &ctx()).await else {
+            panic!("expected error")
         };
         assert!(err.to_string().contains("must be absolute"), "got: {err}");
     }
@@ -832,18 +832,16 @@ mod tests {
             content: None,
             ..Default::default()
         };
-        let err = match fs_update(args, &ctx()).await {
-            Ok(_) => panic!("expected error"),
-            Err(e) => e,
+        let Err(err) = fs_update(args, &ctx()).await else {
+            panic!("expected error")
         };
         assert!(err.to_string().contains("needs both"), "got: {err}");
     }
 
     #[tokio::test]
     async fn fs_update_no_op_errors() {
-        let err = match fs_update(FsUpdateArgs::default(), &ctx()).await {
-            Ok(_) => panic!("expected error"),
-            Err(e) => e,
+        let Err(err) = fs_update(FsUpdateArgs::default(), &ctx()).await else {
+            panic!("expected error")
         };
         assert!(
             err.to_string().contains("no files.update operation"),
@@ -870,9 +868,8 @@ mod tests {
 
     #[tokio::test]
     async fn fs_delete_no_op_errors() {
-        let err = match fs_delete(FsDeleteArgs::default(), &ctx()).await {
-            Ok(_) => panic!("expected error"),
-            Err(e) => e,
+        let Err(err) = fs_delete(FsDeleteArgs::default(), &ctx()).await else {
+            panic!("expected error")
         };
         assert!(
             err.to_string().contains("no files.delete operation"),

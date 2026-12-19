@@ -72,7 +72,7 @@ pub struct Route {
     pub last_seen_at: Option<i64>,
 }
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
@@ -138,6 +138,7 @@ impl Route {
     /// route has no scheme (a schemeless mesh entry that is not URL-addressable).
     /// An IPv6 literal `value` is bracketed. No trailing slash, no path — the
     /// caller appends any plugin-specific suffix.
+    #[must_use]
     pub fn base_url(&self) -> Option<String> {
         let scheme = self.scheme.as_ref()?;
         let host = if self.value.contains(':') && !self.value.starts_with('[') {
@@ -146,10 +147,10 @@ impl Route {
         } else {
             self.value.clone()
         };
-        Some(match self.port {
-            Some(p) => format!("{scheme}://{host}:{p}"),
-            None => format!("{scheme}://{host}"),
-        })
+        Some(self.port.map_or_else(
+            || format!("{scheme}://{host}"),
+            |p| format!("{scheme}://{host}:{p}"),
+        ))
     }
 }
 
@@ -162,7 +163,8 @@ pub struct Routes(Vec<Route>);
 
 impl Routes {
     /// An empty set.
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self(Vec::new())
     }
 
@@ -182,19 +184,22 @@ impl Routes {
     }
 
     /// Number of routes in the set (enabled or not).
-    pub fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.0.len()
     }
 
     /// True when the set holds no routes. Named inherently (not only via the
     /// `Deref` slice method) so it is reachable as a `Routes::is_empty` path in
     /// `#[serde(skip_serializing_if = "Routes::is_empty")]`.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The primary reachable path: the first enabled route. `None` when the set
     /// is empty or every route is disabled.
+    #[must_use]
     pub fn primary(&self) -> Option<&Route> {
         self.0.iter().find(|r| r.enabled)
     }
@@ -205,6 +210,7 @@ impl Routes {
     }
 
     /// The highest-priority route of a given `kind` (`"lan_v4"`, `"fqdn"`, …).
+    #[must_use]
     pub fn find_kind(&self, kind: &str) -> Option<&Route> {
         self.0.iter().find(|r| r.kind == kind)
     }
@@ -217,10 +223,9 @@ impl Routes {
     /// caller that wants failover walks [`Routes::enabled`] in priority order
     /// itself. There is no scalar `base_url` anywhere — reachability IS the
     /// ordered set, and this only reconstructs a URL from it.
+    #[must_use]
     pub fn primary_url(&self) -> String {
-        self.enabled()
-            .find_map(|r| r.base_url())
-            .unwrap_or_default()
+        self.enabled().find_map(Route::base_url).unwrap_or_default()
     }
 
     /// The host port a workload should publish on. Taken from the dedicated
@@ -230,12 +235,14 @@ impl Routes {
     ///
     /// This is what lets N instances of one provider coexist on a host: each
     /// binds its own port.
+    #[must_use]
     pub fn publish_port(&self, default: u16) -> u16 {
         self.find_kind("lan_v4")
             .and_then(|r| r.port)
             .unwrap_or(default)
     }
 
+    #[must_use]
     pub fn into_vec(self) -> Vec<Route> {
         self.0
     }
@@ -259,7 +266,7 @@ impl From<Vec<Route>> for Routes {
 impl FromIterator<Route> for Routes {
     /// Collect with dedup-on-insert via [`Routes::push`], preserving priority.
     fn from_iter<I: IntoIterator<Item = Route>>(iter: I) -> Self {
-        let mut routes = Routes::new();
+        let mut routes = Self::new();
         for r in iter {
             routes.push(r);
         }
@@ -362,7 +369,7 @@ where
     for (url, route) in order {
         if probe(url.clone()).await {
             if let Ok(mut m) = last_good().lock() {
-                m.insert(key.to_string(), url.clone());
+                m.insert(key.to_owned(), url.clone());
             }
             return Ok(url.clone());
         }

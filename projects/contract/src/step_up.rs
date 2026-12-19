@@ -21,21 +21,23 @@ pub enum Factor {
 }
 
 impl Factor {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Factor::None => "none",
-            Factor::Totp => "totp",
-            Factor::Webauthn => "webauthn",
-            Factor::Oidc => "oidc",
+            Self::None => "none",
+            Self::Totp => "totp",
+            Self::Webauthn => "webauthn",
+            Self::Oidc => "oidc",
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "none" => Some(Factor::None),
-            "totp" => Some(Factor::Totp),
-            "webauthn" => Some(Factor::Webauthn),
-            "oidc" => Some(Factor::Oidc),
+            "none" => Some(Self::None),
+            "totp" => Some(Self::Totp),
+            "webauthn" => Some(Self::Webauthn),
+            "oidc" => Some(Self::Oidc),
             _ => None,
         }
     }
@@ -79,6 +81,7 @@ pub enum StepUpRequirement {
     StepUp,
 }
 
+#[must_use]
 pub fn requirement(
     risk: Risk,
     tool: &str,
@@ -91,10 +94,12 @@ pub fn requirement(
         StepUpRequirement::None
     };
     let from_org = match org {
-        RequireTwoFactor::Off | RequireTwoFactor::Enroll => StepUpRequirement::None,
         RequireTwoFactor::StepUpHigh if risk >= Risk::High => StepUpRequirement::StepUp,
         RequireTwoFactor::StepUpAll if risk >= Risk::Medium => StepUpRequirement::StepUp,
-        RequireTwoFactor::StepUpHigh | RequireTwoFactor::StepUpAll => StepUpRequirement::None,
+        RequireTwoFactor::Off
+        | RequireTwoFactor::Enroll
+        | RequireTwoFactor::StepUpHigh
+        | RequireTwoFactor::StepUpAll => StepUpRequirement::None,
     };
     let from_user = if user.enrolled
         && (user.step_up_from_risk.is_some_and(|min| risk >= min)
@@ -131,11 +136,9 @@ pub enum StepUpRefusal {
 impl std::fmt::Display for StepUpRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            StepUpRefusal::CallerNotPermitted => "caller may not decide this approval",
-            StepUpRefusal::FactorUnavailable => {
-                "no second factor provider can satisfy this step-up"
-            }
-            StepUpRefusal::ProofRejected => "second factor proof rejected",
+            Self::CallerNotPermitted => "caller may not decide this approval",
+            Self::FactorUnavailable => "no second factor provider can satisfy this step-up",
+            Self::ProofRejected => "second factor proof rejected",
         })
     }
 }
@@ -147,8 +150,10 @@ impl ApprovalCaller {
     /// tokens, unbound tokens and system callers never qualify.
     pub fn approver(&self) -> Result<&str, StepUpRefusal> {
         match self {
-            ApprovalCaller::User { user_id } => Ok(user_id),
-            _ => Err(StepUpRefusal::CallerNotPermitted),
+            Self::User { user_id } => Ok(user_id),
+            Self::ServiceToken | Self::UnboundToken | Self::System => {
+                Err(StepUpRefusal::CallerNotPermitted)
+            }
         }
     }
 }
@@ -175,7 +180,7 @@ pub fn verify(
     }
     match provider.check(user_id, proof)? {
         Factor::None => Err(StepUpRefusal::FactorUnavailable),
-        factor => Ok(factor),
+        factor @ (Factor::Totp | Factor::Webauthn | Factor::Oidc) => Ok(factor),
     }
 }
 
@@ -218,8 +223,8 @@ mod tests {
         use StepUpRequirement::*;
         let u = UserTwoFactor::default();
         let expect = |org, risk| match (org, risk) {
-            (RequireTwoFactor::StepUpHigh, Risk::High) => StepUp,
-            (RequireTwoFactor::StepUpAll, Risk::Medium | Risk::High) => StepUp,
+            (RequireTwoFactor::StepUpHigh, Risk::High)
+            | (RequireTwoFactor::StepUpAll, Risk::Medium | Risk::High) => StepUp,
             (_, Risk::High) => Approval,
             _ => None,
         };

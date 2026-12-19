@@ -35,24 +35,28 @@ fn schema_value<T: schemars::JsonSchema>() -> Value {
 }
 
 /// True iff `name` is one of the fixed UPS ops.
+#[must_use]
 pub fn ups_owns(name: &str) -> bool {
     name == STATE_TOOL || name == CONFIG_TOOL || name == CONFIGURE_TOOL
 }
 
 /// Static `(tool, required_role)` gating. `ups.configure` mutates a managed
 /// system (thresholds, kill-power) so it requires `admin`; the reads stay `any`.
+#[must_use]
 pub fn ups_role_pairs() -> Vec<(&'static str, &'static str)> {
     vec![(CONFIGURE_TOOL, "admin")]
 }
 
 /// The UPS ops that are data mutations (write against a managed system). Only
 /// `ups.configure` mutates.
+#[must_use]
 pub fn ups_mutation_names() -> Vec<&'static str> {
     vec![CONFIGURE_TOOL]
 }
 
 /// The three UPS ops as MCP `tools/list` entries, merged by
 /// [`crate::registry::mcp_definitions`].
+#[must_use]
 pub fn ups_mcp_defs() -> Vec<Value> {
     vec![
         json!({
@@ -107,6 +111,7 @@ async fn run_configure(args: &Value) -> Result<Value> {
 }
 
 /// The top-level `orca ups` clap command (static — three subcommands).
+#[must_use]
 pub fn ups_cli_command() -> clap::Command {
     let provider_arg = clap::Arg::new("provider")
         .long("provider")
@@ -168,7 +173,7 @@ mod tests {
 
     struct TestUps;
     impl UpsProvider for TestUps {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "usurf-test"
         }
         fn state(&self, _a: UpsQueryArgs) -> BoxFuture<'_, Result<Vec<UpsState>>> {
@@ -228,7 +233,7 @@ mod tests {
         .expect("is a ups op")
         .expect("ok");
         assert_eq!(r["ok"], true);
-        assert!(contract::ups::deregister_provider("usurf-test"));
+        assert!(ups::deregister_provider("usurf-test"));
     }
 
     #[tokio::test]

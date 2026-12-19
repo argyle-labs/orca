@@ -51,7 +51,7 @@ pub fn watch(
                 EventKind::Modify(notify::event::ModifyKind::Name(_)) => WatchEventKind::Renamed,
                 EventKind::Modify(_) => WatchEventKind::Modified,
                 EventKind::Remove(_) => WatchEventKind::Removed,
-                _ => WatchEventKind::Other,
+                EventKind::Any | EventKind::Access(_) | EventKind::Other => WatchEventKind::Other,
             };
             // try_send drops on full buffer; that matches the documented
             // "oldest first" coalescing for fast-changing trees.

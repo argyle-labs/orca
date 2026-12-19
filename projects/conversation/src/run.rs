@@ -43,7 +43,7 @@ pub struct AgentRunArgs {
 }
 
 fn default_agent() -> String {
-    "wolf".to_string()
+    "wolf".to_owned()
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -72,7 +72,7 @@ async fn agent_run(args: AgentRunArgs, ctx: &ToolCtx) -> Result<AgentRunOutput> 
     let full_prompt = if agent != "wolf" && agent != "orca" {
         format!("Delegate this to @{agent}: {prompt}")
     } else {
-        prompt.to_string()
+        prompt.to_owned()
     };
 
     let resolution = resolve::resolve(agent, config)?;
@@ -108,8 +108,10 @@ async fn run_session(
     let pctx = ProjectContext::default();
     let mut session =
         Session::new_with_output_and_model(config.clone(), pctx, sink, forced_model).await?;
-    session.one_shot(full_prompt.to_string()).await?;
-    let bytes = buf.lock().unwrap_or_else(|e| e.into_inner());
+    session.one_shot(full_prompt.to_owned()).await?;
+    let bytes = buf
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 

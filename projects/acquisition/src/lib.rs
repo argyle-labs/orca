@@ -20,7 +20,8 @@ pub enum IndexerProtocol {
 }
 
 impl IndexerProtocol {
-    pub fn protocol(self) -> Protocol {
+    #[must_use]
+    pub const fn protocol(self) -> Protocol {
         match self {
             Self::Newznab => Protocol::Usenet,
             Self::Torznab => Protocol::Torrent,
@@ -55,7 +56,7 @@ pub struct ClientConnection {
     pub verify_tls: bool,
 }
 
-fn verify_tls_default() -> bool {
+const fn verify_tls_default() -> bool {
     true
 }
 
@@ -87,6 +88,7 @@ impl DownloadClient {
         Ok(())
     }
 
+    #[must_use]
     pub fn resolve(self, secret: Option<String>) -> ResolvedDownloadClient {
         ResolvedDownloadClient {
             id: self.id,
@@ -136,6 +138,7 @@ impl Indexer {
         Ok(())
     }
 
+    #[must_use]
     pub fn resolve(self, api_key: Option<String>) -> ResolvedIndexer {
         ResolvedIndexer {
             id: self.id,
@@ -224,7 +227,7 @@ fn non_empty(field: &'static str, value: &str) -> Result<(), AcquisitionError> {
 }
 
 #[cfg(feature = "validate-url")]
-fn non_nil(id: Uuid) -> Result<(), AcquisitionError> {
+const fn non_nil(id: Uuid) -> Result<(), AcquisitionError> {
     if id.is_nil() {
         return Err(AcquisitionError::NilId);
     }
@@ -233,10 +236,10 @@ fn non_nil(id: Uuid) -> Result<(), AcquisitionError> {
 
 #[cfg(feature = "validate-url")]
 fn check_url(raw: &str) -> Result<(), AcquisitionError> {
-    let u = url::Url::parse(raw).map_err(|_| AcquisitionError::InvalidUrl(raw.to_string()))?;
+    let u = url::Url::parse(raw).map_err(|_| AcquisitionError::InvalidUrl(raw.to_owned()))?;
     if !u.username().is_empty() || u.password().is_some() {
         return Err(AcquisitionError::CredentialsInUrl(
-            u.host_str().unwrap_or("").to_string(),
+            u.host_str().unwrap_or("").to_owned(),
         ));
     }
     match (u.scheme(), u.host()) {
@@ -247,8 +250,8 @@ fn check_url(raw: &str) -> Result<(), AcquisitionError> {
         {
             Ok(())
         }
-        ("http", Some(_)) => Err(AcquisitionError::InsecureUrl(raw.to_string())),
-        _ => Err(AcquisitionError::InvalidUrl(raw.to_string())),
+        ("http", Some(_)) => Err(AcquisitionError::InsecureUrl(raw.to_owned())),
+        _ => Err(AcquisitionError::InvalidUrl(raw.to_owned())),
     }
 }
 
@@ -347,7 +350,7 @@ mod tests {
         c.id = Uuid::nil();
         assert_eq!(c.validate(), Err(AcquisitionError::NilId));
         c.id = Uuid::now_v7();
-        c.provider = "".into();
+        c.provider = String::new();
         assert_eq!(c.validate(), Err(AcquisitionError::Empty("provider")));
         c.name = " ".into();
         assert_eq!(c.validate(), Err(AcquisitionError::Empty("name")));

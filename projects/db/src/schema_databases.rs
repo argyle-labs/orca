@@ -58,7 +58,7 @@ pub fn upsert(conn: &Connection, db: &SchemaDbRow) -> Result<()> {
         rusqlite::params![
             db.name,
             db.host,
-            db.port.map(|p| p as i64),
+            db.port.map(i64::from),
             db.user,
             db.password,
             db.database,

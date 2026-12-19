@@ -175,7 +175,7 @@ fn generate_inner(
 
     let mut entries: Vec<_> = fs::read_dir(specs_dir)
         .with_context(|| format!("read {}", specs_dir.display()))?
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|e| {
             e.path()
                 .file_name()
@@ -183,7 +183,7 @@ fn generate_inner(
                 .is_some_and(|n| flavor_of(n).is_some())
         })
         .collect();
-    entries.sort_by_key(|e| e.path());
+    entries.sort_by_key(fs::DirEntry::path);
 
     for entry in entries {
         let spec_path = entry.path();
@@ -332,11 +332,8 @@ fn rewrite_time_types(file: &mut syn2::File) -> usize {
                         *ty = syn2::parse_quote!(::plugin_toolkit::time::Timestamp);
                         self.count += 1;
                     }
-                    (Some("chrono"), Some("NaiveDate" | "NaiveDateTime" | "NaiveTime")) => {
-                        *ty = syn2::parse_quote!(String);
-                        self.count += 1;
-                    }
-                    (Some("uuid"), Some("Uuid")) => {
+                    (Some("chrono"), Some("NaiveDate" | "NaiveDateTime" | "NaiveTime"))
+                    | (Some("uuid"), Some("Uuid")) => {
                         *ty = syn2::parse_quote!(String);
                         self.count += 1;
                     }
@@ -365,7 +362,7 @@ fn anchor_lenient_bools(items: &mut [syn2::Item]) -> usize {
                 }
             }
             syn2::Item::Struct(s) => {
-                for field in s.fields.iter_mut() {
+                for field in &mut s.fields {
                     if let Some(with) = lenient_bool_fn(&field.ty)
                         && !has_deserialize_with(&field.attrs)
                     {
@@ -415,7 +412,7 @@ fn anchor_lenient_numbers(items: &mut [syn2::Item]) -> usize {
                 }
             }
             syn2::Item::Struct(s) => {
-                for field in s.fields.iter_mut() {
+                for field in &mut s.fields {
                     if let Some(with) = lenient_number_fn(&field.ty)
                         && !has_deserialize_with(&field.attrs)
                     {
@@ -579,7 +576,7 @@ fn rewrite_codegen_paths(s: &str) -> String {
         "bytes",
         "futures_core",
     ];
-    let mut out = s.to_string();
+    let mut out = s.to_owned();
     for krate in CRATES {
         out = redirect_crate(&out, krate);
     }
@@ -636,7 +633,7 @@ fn dedupe_struct(s: &mut syn2::ItemStruct, renames: &mut Vec<(String, String, St
     };
     let struct_name = s.ident.to_string();
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for field in named.named.iter_mut() {
+    for field in &mut named.named {
         let Some(ident) = field.ident.clone() else {
             continue;
         };
@@ -976,8 +973,8 @@ mod tests {
         assert_eq!(
             renames,
             vec![
-                ("S".to_string(), "guid".to_string(), "guid_2".to_string()),
-                ("S".to_string(), "guid".to_string(), "guid_3".to_string()),
+                ("S".to_owned(), "guid".to_owned(), "guid_2".to_owned()),
+                ("S".to_owned(), "guid".to_owned(), "guid_3".to_owned()),
             ]
         );
         let out = prettyplease::unparse(&file);
@@ -1074,7 +1071,7 @@ mod tests {
 
     #[test]
     fn inject_exec_unwrapper_replaces_the_empty_impl() {
-        let src = "before\nimpl ClientHooks<()> for &Client {}\nafter".to_string();
+        let src = "before\nimpl ClientHooks<()> for &Client {}\nafter".to_owned();
         let out = inject_exec_unwrapper(src, "my::unwrap", "tag", "flav");
         assert!(out.contains("before\n"));
         assert!(out.contains("after"));
@@ -1208,7 +1205,9 @@ mod tests {
 
     #[test]
     fn generate_one_missing_out_dir_errors() {
-        let _env = OUT_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = OUT_DIR_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: single-threaded per-process under nextest.
         unsafe { std::env::remove_var("OUT_DIR") };
         let dir = unique_tmp_dir("one_noout");
@@ -1223,7 +1222,9 @@ mod tests {
 
     #[test]
     fn generate_one_writes_codegen_file() {
-        let _env = OUT_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = OUT_DIR_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let out_dir = unique_tmp_dir("one_out");
         let src_dir = unique_tmp_dir("one_src");
         let spec = src_dir.join("weird-name-1.2.3.json");
@@ -1239,7 +1240,9 @@ mod tests {
 
     #[test]
     fn generate_inner_missing_out_dir_errors() {
-        let _env = OUT_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = OUT_DIR_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: nextest isolates env per test process.
         unsafe { std::env::remove_var("OUT_DIR") };
         let dir = unique_tmp_dir("inner_noout");
@@ -1252,7 +1255,9 @@ mod tests {
 
     #[test]
     fn generate_all_scans_dir_and_skips_non_specs() {
-        let _env = OUT_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = OUT_DIR_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let specs_dir = unique_tmp_dir("all_specs");
         let out_dir = unique_tmp_dir("all_out");
         // Two recognized specs plus one file that is not a spec.
@@ -1270,7 +1275,9 @@ mod tests {
 
     #[test]
     fn generate_selected_prunes_named_flavor_only() {
-        let _env = OUT_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = OUT_DIR_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let specs_dir = unique_tmp_dir("sel_specs");
         let out_dir = unique_tmp_dir("sel_out");
         let two_path = r#"{
@@ -1292,7 +1299,9 @@ mod tests {
 
     #[test]
     fn generate_all_with_options_lenient_flags_run() {
-        let _env = OUT_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = OUT_DIR_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let specs_dir = unique_tmp_dir("opt_specs");
         let out_dir = unique_tmp_dir("opt_out");
         fs::write(specs_dir.join("svc.openapi.json"), MINIMAL_30).unwrap();
@@ -1309,7 +1318,9 @@ mod tests {
 
     #[test]
     fn generate_inner_reports_missing_specs_dir() {
-        let _env = OUT_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = OUT_DIR_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let out_dir = unique_tmp_dir("miss_out");
         // SAFETY: nextest isolates env per test process.
         unsafe { std::env::set_var("OUT_DIR", &out_dir) };
@@ -1323,7 +1334,7 @@ mod tests {
 
     #[test]
     fn inject_exec_unwrapper_returns_src_when_impl_absent() {
-        let src = "no matching impl here".to_string();
+        let src = "no matching impl here".to_owned();
         let out = inject_exec_unwrapper(src.clone(), "my::unwrap", "tag", "flav");
         assert_eq!(out, src);
     }

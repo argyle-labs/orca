@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 /// A stable, canonical string key for a work, so the persisted "already
 /// requested" set matches across runs. Prefers the lowest canonical external id
 /// (sorted for determinism); else series `name#sequence`; else `title|year`.
+#[must_use]
 pub fn identity_key(id: &MediaIdentity) -> String {
     let mut ext: Vec<String> = id
         .external_ids
@@ -66,6 +67,7 @@ pub struct DiffResult {
 
 /// Diff current gaps against what was already requested. Returns the new gaps
 /// (to act on) and the full current key set (to persist for next run).
+#[must_use]
 pub fn diff_new_gaps(
     current_gaps: &[MediaIdentity],
     already_requested: &BTreeSet<String>,
@@ -137,7 +139,7 @@ mod tests {
         seen.insert(identity_key(&isbn("B", "2")));
         let r = diff_new_gaps(&gaps, &seen);
         let titles: Vec<_> = r.new_gaps.iter().map(|g| g.title.clone()).collect();
-        assert_eq!(titles, vec!["A".to_string(), "C".to_string()]);
+        assert_eq!(titles, vec!["A".to_owned(), "C".to_owned()]);
         assert_eq!(r.current_keys.len(), 3);
     }
 
@@ -157,7 +159,7 @@ mod tests {
         // A's key is gone from seen2 → it re-requests. B still suppressed.
         let run3 = diff_new_gaps(&[isbn("A", "1"), isbn("B", "2")], &seen2);
         let titles: Vec<_> = run3.new_gaps.iter().map(|g| g.title.clone()).collect();
-        assert_eq!(titles, vec!["A".to_string()]);
+        assert_eq!(titles, vec!["A".to_owned()]);
     }
 
     #[test]

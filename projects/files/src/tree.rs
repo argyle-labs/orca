@@ -14,28 +14,29 @@ pub struct TreeNode {
     pub order: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(no_recursion)]
-    pub children: Option<Vec<TreeNode>>,
+    pub children: Option<Vec<Self>>,
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, ToSchema)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeType {
     File,
     Dir,
 }
 
+#[must_use]
 pub fn get_roots() -> HashMap<String, PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
     let mut roots = HashMap::new();
     roots.insert(
-        "orca".to_string(),
+        "orca".to_owned(),
         PathBuf::from(
             std::env::var("ORCA_CODE_ROOT")
                 .unwrap_or_else(|_| format!("{home}/code/argyle-labs/orca")),
         ),
     );
     roots.insert(
-        "dotfiles".to_string(),
+        "dotfiles".to_owned(),
         PathBuf::from(
             std::env::var("DOTFILES_ROOT").unwrap_or_else(|_| format!("{home}/dotfiles")),
         ),
@@ -43,24 +44,25 @@ pub fn get_roots() -> HashMap<String, PathBuf> {
     roots
 }
 
+#[must_use]
 pub fn get_ignored(root_name: &str) -> HashSet<String> {
     match root_name {
         "orca" => [".git", "target", "node_modules", "dist", "build", ".next"]
             .iter()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .collect(),
-        "dotfiles" => HashSet::new(),
         _ => HashSet::new(),
     }
 }
 
 // Search intentionally includes memory/ (unlike the nav tree) so Claude can
 // find relevant context across past decisions without exposing the raw tree.
+#[must_use]
 pub fn get_search_ignored(root_name: &str) -> HashSet<String> {
     match root_name {
         "orca" => [".git", "logs", ".trash", "node_modules", "plugins"]
             .iter()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .collect(),
         _ => HashSet::new(),
     }
@@ -72,17 +74,17 @@ fn parse_numeric_prefix(name: &str) -> (Option<u32>, String) {
         && prefix.chars().all(|c| c.is_ascii_digit())
     {
         let order = prefix.parse::<u32>().ok();
-        return (order, rest.to_string());
+        return (order, rest.to_owned());
     }
-    (None, name.to_string())
+    (None, name.to_owned())
 }
 
 fn strip_app_prefix(title: &str) -> String {
     // Strip "AppName — " prefix from titles like "my-cli — Patterns"
     if let Some((_, rest)) = title.split_once(" \u{2014} ") {
-        rest.trim().to_string()
+        rest.trim().to_owned()
     } else {
-        title.to_string()
+        title.to_owned()
     }
 }
 
@@ -94,7 +96,7 @@ fn extract_title(path: &Path) -> Option<String> {
     {
         for line in rest[..end].lines() {
             if let Some(val) = line.strip_prefix("name:") {
-                let name = val.trim().to_string();
+                let name = val.trim().to_owned();
                 if !name.is_empty() {
                     return Some(name);
                 }
@@ -116,10 +118,10 @@ fn is_dir(full: &Path) -> bool {
     false
 }
 
+#[must_use]
 pub fn build_tree_raw(dir: &Path, root_dir: &Path, ignored: &HashSet<String>) -> Vec<TreeNode> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return vec![],
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![];
     };
     let mut nodes = Vec::new();
     for entry in entries.flatten() {
@@ -161,7 +163,7 @@ pub fn build_tree_raw(dir: &Path, root_dir: &Path, ignored: &HashSet<String>) ->
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or(&name)
-                    .to_string();
+                    .to_owned();
                 let (order, stem_stripped) = parse_numeric_prefix(&stem);
                 let base_title = extract_title(&full).unwrap_or(stem_stripped);
                 let title = match order {
@@ -190,10 +192,7 @@ pub fn build_tree_raw(dir: &Path, root_dir: &Path, ignored: &HashSet<String>) ->
 fn count_files(nodes: &[TreeNode]) -> usize {
     nodes
         .iter()
-        .map(|n| match &n.children {
-            None => 1,
-            Some(c) => count_files(c),
-        })
+        .map(|n| n.children.as_ref().map_or(1, |c| count_files(c)))
         .sum()
 }
 
@@ -242,6 +241,7 @@ fn compact_tree(nodes: Vec<TreeNode>) -> Vec<TreeNode> {
 }
 
 /// Returns the tree without compaction — directory structure matches the filesystem exactly.
+#[must_use]
 pub fn get_root_tree_raw(root_name: &str) -> Vec<TreeNode> {
     let roots = get_roots();
     let Some(root_dir) = roots.get(root_name) else {
@@ -252,6 +252,7 @@ pub fn get_root_tree_raw(root_name: &str) -> Vec<TreeNode> {
     build_tree_raw(&root_dir, &root_dir, &ignored)
 }
 
+#[must_use]
 pub fn get_root_tree(root_name: &str) -> Vec<TreeNode> {
     let roots = get_roots();
     let Some(root_dir) = roots.get(root_name) else {
@@ -263,6 +264,7 @@ pub fn get_root_tree(root_name: &str) -> Vec<TreeNode> {
     compact_tree(build_tree_raw(&root_dir, &root_dir, &ignored))
 }
 
+#[must_use]
 pub fn collect_all_files(nodes: &[TreeNode]) -> Vec<TreeNode> {
     let mut files = Vec::new();
     for node in nodes {
@@ -282,11 +284,11 @@ mod tests {
     use std::collections::HashSet;
     use std::fs;
 
-    fn make_file(dir: &std::path::Path, name: &str, content: &str) {
+    fn make_file(dir: &Path, name: &str, content: &str) {
         fs::write(dir.join(name), content).unwrap();
     }
 
-    fn make_dir(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    fn make_dir(dir: &Path, name: &str) -> PathBuf {
         let p = dir.join(name);
         fs::create_dir_all(&p).unwrap();
         p
@@ -319,7 +321,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("agent.md");
         fs::write(&f, "---\nname: My Agent\n---\n# Other Heading\n").unwrap();
-        assert_eq!(extract_title(&f), Some("My Agent".to_string()));
+        assert_eq!(extract_title(&f), Some("My Agent".to_owned()));
     }
 
     #[test]
@@ -327,7 +329,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("doc.md");
         fs::write(&f, "# The Title\nSome content.").unwrap();
-        assert_eq!(extract_title(&f), Some("The Title".to_string()));
+        assert_eq!(extract_title(&f), Some("The Title".to_owned()));
     }
 
     #[test]
@@ -404,7 +406,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             extract_title(&f),
-            Some("Patterns: Idioms and Conventions".to_string())
+            Some("Patterns: Idioms and Conventions".to_owned())
         );
     }
 
@@ -413,6 +415,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("doc.md");
         fs::write(&f, "# Just A Title\nContent.").unwrap();
-        assert_eq!(extract_title(&f), Some("Just A Title".to_string()));
+        assert_eq!(extract_title(&f), Some("Just A Title".to_owned()));
     }
 }

@@ -51,7 +51,7 @@ fn take_variant_plugin(
                     }
                 }
                 Meta::Path(p) if p.is_ident("from") => from = true,
-                other => {
+                other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                     return Err(syn::Error::new_spanned(
                         other,
                         "#[plugin_error] variants accept only `display = \"...\"` and `from`",
@@ -83,7 +83,7 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
     let mut source_arms: Vec<TokenStream2> = Vec::new();
     let enum_ident = item.ident.clone();
 
-    for variant in data.variants.iter_mut() {
+    for variant in &mut data.variants {
         let vident = variant.ident.clone();
         let cfg = take_variant_plugin(&mut variant.attrs, &vident)?;
         let display = &cfg.display;
@@ -220,8 +220,7 @@ fn ensure_debug_derive(attrs: &mut Vec<Attribute>) {
     let has_debug = attrs.iter().any(|a| {
         a.path().is_ident("derive")
             && a.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-                .map(|metas| metas.iter().any(|m| m.path().is_ident("Debug")))
-                .unwrap_or(false)
+                .is_ok_and(|metas| metas.iter().any(|m| m.path().is_ident("Debug")))
     });
     if !has_debug {
         attrs.push(syn::parse_quote! { #[derive(Debug)] });

@@ -60,6 +60,7 @@ impl<E: RustEmbed> EmbeddedSite<E> {
 
     /// Answer one request. Every miss or refused path is a bare 404 so orca's
     /// SPA fallback still applies.
+    #[must_use]
     pub fn serve(&self, req: &WebRequest) -> WebResponse {
         let head = req.method.eq_ignore_ascii_case("HEAD");
         // `WebRequest::default()` carries an empty method; serde defaults to GET.
@@ -188,6 +189,7 @@ fn if_none_match(req: &WebRequest, etag: &str) -> bool {
 
 /// Default immutable predicate: SvelteKit's `_app/immutable/` tree, or a Vite
 /// `assets/` file whose name carries a content hash (`index-B1c2D3e4.js`).
+#[must_use]
 pub fn is_hashed_asset(rel: &str) -> bool {
     if rel.starts_with("_app/immutable/") {
         return true;
@@ -234,7 +236,7 @@ pub struct WebBackend {
 impl WebBackend {
     /// Route unmatched paths to this provider (only meaningful on `"/"`).
     #[must_use]
-    pub fn spa_fallback(mut self) -> Self {
+    pub const fn spa_fallback(mut self) -> Self {
         self.spa_fallback = true;
         self
     }
@@ -271,6 +273,7 @@ impl WebBackend {
         self
     }
 
+    #[must_use]
     pub fn build(self) -> crate::abi::BackendDef {
         let mut capabilities = Vec::new();
         if self.spa_fallback {

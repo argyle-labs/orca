@@ -22,7 +22,7 @@ impl Default for PluginStructAttr {
 
 impl Parse for PluginStructAttr {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let mut out = PluginStructAttr::default();
+        let mut out = Self::default();
         if input.is_empty() {
             return Ok(out);
         }
@@ -250,7 +250,7 @@ fn translate_item(item: &mut DeriveInput, args: bool) -> syn::Result<()> {
             } else {
                 ClapHelp::None
             };
-            for v in e.variants.iter_mut() {
+            for v in &mut e.variants {
                 translate_attrs(&mut v.attrs, help)?;
                 translate_fields(&mut v.fields, ClapHelp::None)?;
             }
@@ -263,12 +263,12 @@ fn translate_item(item: &mut DeriveInput, args: bool) -> syn::Result<()> {
 fn translate_fields(fields: &mut Fields, clap_help: ClapHelp) -> syn::Result<()> {
     match fields {
         Fields::Named(n) => {
-            for f in n.named.iter_mut() {
+            for f in &mut n.named {
                 translate_attrs(&mut f.attrs, clap_help)?;
             }
         }
         Fields::Unnamed(u) => {
-            for f in u.unnamed.iter_mut() {
+            for f in &mut u.unnamed {
                 translate_attrs(&mut f.attrs, clap_help)?;
             }
         }

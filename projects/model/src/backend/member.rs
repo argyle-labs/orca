@@ -21,6 +21,7 @@ pub struct MemberEndpoint {
 
 impl MemberEndpoint {
     /// `None` for an ordinary URL.
+    #[must_use]
     pub fn parse(endpoint: &str) -> Option<Result<Self>> {
         let rest = endpoint.strip_prefix(SCHEME)?;
         Some(Self::parse_rest(rest).with_context(|| {
@@ -44,7 +45,7 @@ impl MemberEndpoint {
         Ok(Self {
             system_id,
             port: port.parse().context("the port is not a number")?,
-            path: path.to_string(),
+            path: path.to_owned(),
         })
     }
 }
@@ -187,7 +188,7 @@ mod tests {
         fn open<'a>(&'a self, _ep: &'a MemberEndpoint) -> BoxFuture<'a, Result<MemberLease>> {
             *self.opened.lock().unwrap() += 1;
             *self.held.lock().unwrap() = true;
-            let hold = Hold(self.held.clone());
+            let hold = Hold(Arc::clone(&self.held));
             Box::pin(async move {
                 Ok(MemberLease {
                     base_url: "http://127.0.0.1:9".into(),
@@ -202,12 +203,17 @@ mod tests {
         let held = Arc::new(Mutex::new(false));
         let opener = Arc::new(Recording {
             opened: Mutex::new(0),
-            held: held.clone(),
+            held: Arc::clone(&held),
         });
         let ep = MemberEndpoint::parse(&format!("member://{ID}:9"))
             .unwrap()
             .unwrap();
-        let backend = MemberBackend::with_opener(ep, "m", Wire::Ollama, Some(opener.clone()));
+        let backend = MemberBackend::with_opener(
+            ep,
+            "m",
+            Wire::Ollama,
+            Some(Arc::<Recording>::clone(&opener)),
+        );
         let (sink, _) = crate::buffer_sink();
         let refused = backend
             .chat(

@@ -58,7 +58,7 @@ pub struct GraphQlInfo {
     pub enums: Vec<GraphQlEnum>,
 }
 
-fn gql_type_str(t: &graphql_parser::schema::Type<String>) -> (String, bool) {
+fn gql_type_str(t: &graphql_parser::schema::Type<'_, String>) -> (String, bool) {
     use graphql_parser::schema::Type;
     match t {
         Type::NonNullType(inner) => {
@@ -73,7 +73,7 @@ fn gql_type_str(t: &graphql_parser::schema::Type<String>) -> (String, bool) {
     }
 }
 
-fn map_field(f: &graphql_parser::schema::Field<String>) -> GraphQlField {
+fn map_field(f: &graphql_parser::schema::Field<'_, String>) -> GraphQlField {
     let (type_name, required) = gql_type_str(&f.field_type);
     GraphQlField {
         name: f.name.clone(),
@@ -83,7 +83,7 @@ fn map_field(f: &graphql_parser::schema::Field<String>) -> GraphQlField {
     }
 }
 
-fn map_input_field(f: &graphql_parser::schema::InputValue<String>) -> GraphQlField {
+fn map_input_field(f: &graphql_parser::schema::InputValue<'_, String>) -> GraphQlField {
     let (type_name, required) = gql_type_str(&f.value_type);
     GraphQlField {
         name: f.name.clone(),
@@ -93,7 +93,7 @@ fn map_input_field(f: &graphql_parser::schema::InputValue<String>) -> GraphQlFie
     }
 }
 
-fn map_operation(f: &graphql_parser::schema::Field<String>) -> GraphQlOperation {
+fn map_operation(f: &graphql_parser::schema::Field<'_, String>) -> GraphQlOperation {
     let (returns, _) = gql_type_str(&f.field_type);
     let deprecated = f.directives.iter().any(|d| d.name == "deprecated");
     GraphQlOperation {
@@ -110,7 +110,7 @@ fn map_operation(f: &graphql_parser::schema::Field<String>) -> GraphQlOperation 
 pub fn parse_graphql_operations(repo: &str, src: &str) -> Result<GraphQlInfo> {
     use graphql_parser::query::{Definition, OperationDefinition, parse_query};
 
-    fn op_type_str(t: &graphql_parser::query::Type<String>) -> (String, bool) {
+    fn op_type_str(t: &graphql_parser::query::Type<'_, String>) -> (String, bool) {
         match t {
             GqlType::NonNullType(inner) => {
                 let (s, _) = op_type_str(inner);
@@ -175,7 +175,7 @@ pub fn parse_graphql_operations(repo: &str, src: &str) -> Result<GraphQlInfo> {
     }
 
     Ok(GraphQlInfo {
-        repo: repo.to_string(),
+        repo: repo.to_owned(),
         queries,
         mutations,
         subscriptions,
@@ -192,9 +192,8 @@ pub fn parse_graphql_sdl(repo: &str, sdl: &str) -> Result<GraphQlInfo> {
     use graphql_parser::schema::{Definition, TypeDefinition, parse_schema};
 
     let schema_result = parse_schema::<String>(sdl);
-    let doc = match schema_result {
-        Ok(d) => d,
-        Err(_) => return parse_graphql_operations(repo, sdl),
+    let Ok(doc) = schema_result else {
+        return parse_graphql_operations(repo, sdl);
     };
 
     let has_type_defs = doc.definitions.iter().any(|d| {
@@ -221,7 +220,7 @@ pub fn parse_graphql_sdl(repo: &str, sdl: &str) -> Result<GraphQlInfo> {
                     "Query" => queries = obj.fields.iter().map(map_operation).collect(),
                     "Mutation" => mutations = obj.fields.iter().map(map_operation).collect(),
                     "Subscription" => {
-                        subscriptions = obj.fields.iter().map(map_operation).collect()
+                        subscriptions = obj.fields.iter().map(map_operation).collect();
                     }
                     _ => types.push(GraphQlType {
                         name: obj.name.clone(),
@@ -239,13 +238,15 @@ pub fn parse_graphql_sdl(repo: &str, sdl: &str) -> Result<GraphQlInfo> {
                     description: e.description.clone(),
                     values: e.values.iter().map(|v| v.name.clone()).collect(),
                 }),
-                _ => {}
+                TypeDefinition::Scalar(_)
+                | TypeDefinition::Interface(_)
+                | TypeDefinition::Union(_) => {}
             }
         }
     }
 
     Ok(GraphQlInfo {
-        repo: repo.to_string(),
+        repo: repo.to_owned(),
         queries,
         mutations,
         subscriptions,
@@ -341,13 +342,13 @@ mod tests {
 
     #[test]
     fn parse_graphql_operations_buckets_query_mutation_subscription_and_anonymous() {
-        let src = r#"
+        let src = r"
             query GetUser($id: ID!) { user(id: $id) { name } }
             mutation Create($name: String!) { createUser(name: $name) { id } }
             subscription Live { userCreated { id } }
             query { anonymousField }
             { bareSelectionSet }
-        "#;
+        ";
         let info = parse_graphql_operations("r", src).unwrap();
         assert_eq!(
             info.queries

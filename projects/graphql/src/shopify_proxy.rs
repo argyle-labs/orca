@@ -38,7 +38,7 @@ fn shopify_admin_version() -> String {
         .ok()
         .and_then(|raw| toml::from_str::<OrcaConfig>(&raw).ok())
         .and_then(|cfg| cfg.specs?.shopify_admin_version)
-        .unwrap_or_else(|| "2026-01".to_string())
+        .unwrap_or_else(|| "2026-01".to_owned())
 }
 
 pub async fn proxy_graphql(
@@ -55,7 +55,7 @@ pub async fn proxy_graphql(
     let version = shopify_admin_version();
     let trimmed = shop.trim().trim_end_matches('/');
     let shop_domain = if trimmed.contains('.') {
-        trimmed.to_string()
+        trimmed.to_owned()
     } else {
         format!("{trimmed}.myshopify.com")
     };
@@ -66,7 +66,7 @@ pub async fn proxy_graphql(
         payload["variables"] = vars;
     }
     if let Some(op) = operation_name {
-        payload["operationName"] = Value::String(op.to_string());
+        payload["operationName"] = Value::String(op.to_owned());
     }
 
     let resp = utils::http::shared()
@@ -143,9 +143,8 @@ mod tests {
         assert_eq!(shopify_admin_version(), "2025-10");
 
         // 5. proxy_graphql with an invalid repo short-circuits before HTTP.
-        let err = match proxy_graphql("bad name", "s", "t", "{}", None, None).await {
-            Ok(_) => panic!("expected invalid-repo error"),
-            Err(e) => e,
+        let Err(err) = proxy_graphql("bad name", "s", "t", "{}", None, None).await else {
+            panic!("expected invalid-repo error")
         };
         assert!(err.to_string().contains("invalid repo"));
 

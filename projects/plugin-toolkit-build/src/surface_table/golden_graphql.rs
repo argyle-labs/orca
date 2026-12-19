@@ -56,7 +56,7 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
     }
     let extra = public
         .difference(&old_names)
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .collect();
     for (tool, old) in &existing {
         let Some(op) = table.find(tool) else { continue };
@@ -79,7 +79,7 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
             .iter()
             .map(|p| (p.name.as_str(), p.required))
             .collect();
-        new_vars.sort();
+        new_vars.sort_unstable();
         if old_vars != new_vars {
             problems.push(format!("{tool}: variables {old_vars:?} != {new_vars:?}"));
         }
@@ -94,7 +94,7 @@ fn graphql_fixture_matches_surface_codegen() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert_eq!(
         extra,
-        BTreeSet::from(["nas.delete_key".to_string(), "nas.vms".to_string()])
+        BTreeSet::from(["nas.delete_key".to_owned(), "nas.vms".to_owned()])
     );
 }
 

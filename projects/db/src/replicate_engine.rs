@@ -99,7 +99,7 @@ const PUSH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 /// whole bundle every tick. Reachability (connect/transport failure) is a
 /// separate concern — the shared `utils::reachability` gate in [`sync_now`].
 const STUCK_BACKOFF_BASE: Duration = Duration::from_secs(30);
-const STUCK_BACKOFF_MAX: Duration = Duration::from_secs(600);
+const STUCK_BACKOFF_MAX: Duration = Duration::from_mins(10);
 
 #[derive(Clone, Copy)]
 struct BackoffState {
@@ -126,7 +126,7 @@ fn clear_backoff(peer_id: &str) {
 /// warn per tick.
 fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
     let mut map = peer_backoff().lock().unwrap();
-    let entry = map.entry(peer_id.to_string()).or_insert(BackoffState {
+    let entry = map.entry(peer_id.to_owned()).or_insert(BackoffState {
         until: now,
         streak: 0,
     });
@@ -173,8 +173,8 @@ pub fn spawn() -> Option<(
 async fn boot_anti_entropy() {
     let shutdown = utils::shutdown::token();
     tokio::select! {
-        _ = tokio::time::sleep(INITIAL_DELAY) => {}
-        _ = shutdown.cancelled() => return,
+        () = tokio::time::sleep(INITIAL_DELAY) => {}
+        () = shutdown.cancelled() => return,
     }
     if let Err(e) = push_now().await {
         warn!("[replicate.boot] anti-entropy push failed: {e:#}");
@@ -186,15 +186,15 @@ async fn boot_anti_entropy() {
 async fn pull_loop() {
     let shutdown = utils::shutdown::token();
     tokio::select! {
-        _ = tokio::time::sleep(INITIAL_DELAY) => {}
-        _ = shutdown.cancelled() => return,
+        () = tokio::time::sleep(INITIAL_DELAY) => {}
+        () = shutdown.cancelled() => return,
     }
     let mut ticker = tokio::time::interval(PULL_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = ticker.tick() => {}
-            _ = shutdown.cancelled() => return,
+            () = shutdown.cancelled() => return,
         }
         match sync_now(None).await {
             Ok(reports) => {
@@ -224,13 +224,13 @@ async fn push_loop() {
     loop {
         let recv = tokio::select! {
             r = rx.recv() => r,
-            _ = shutdown.cancelled() => return,
+            () = shutdown.cancelled() => return,
         };
         match recv {
             Ok(_entity) => {
                 tokio::select! {
-                    _ = tokio::time::sleep(PUSH_COALESCE_WINDOW) => {}
-                    _ = shutdown.cancelled() => return,
+                    () = tokio::time::sleep(PUSH_COALESCE_WINDOW) => {}
+                    () = shutdown.cancelled() => return,
                 }
                 while rx.try_recv().is_ok() {}
                 if let Err(e) = push_now().await {
@@ -291,15 +291,13 @@ pub async fn sync_now(peer_filter: Option<&str>) -> Result<Vec<PeerSyncReport>> 
         // peer is dialed at most once per its shared backoff window instead of
         // every 30s tick. Force-refresh (`orca system mesh update --action sync --peer <peer>`) ignores it.
         if !forced && !utils::reachability::should_dial(&p.peer_id, started) {
-            let retry = utils::reachability::reachability(&p.peer_id)
-                .map(|s| {
-                    if s.dormant() {
-                        "dormant"
-                    } else {
-                        "unreachable"
-                    }
-                })
-                .unwrap_or("unreachable");
+            let retry = utils::reachability::reachability(&p.peer_id).map_or("unreachable", |s| {
+                if s.dormant() {
+                    "dormant"
+                } else {
+                    "unreachable"
+                }
+            });
             reports.push(PeerSyncReport {
                 peer_id: p.peer_id,
                 hostname: p.hostname,
@@ -350,10 +348,9 @@ pub async fn sync_now(peer_filter: Option<&str>) -> Result<Vec<PeerSyncReport>> 
                     });
                     continue;
                 }
-                utils::reachability::record_probe(&p.peer_id, false, started);
+                let _outcome = utils::reachability::record_probe(&p.peer_id, false, started);
                 let fails = utils::reachability::reachability(&p.peer_id)
-                    .map(|s| s.consecutive_failures)
-                    .unwrap_or(1);
+                    .map_or(1, |s| s.consecutive_failures);
                 if fails <= 1 {
                     warn!(
                         "[replicate.pull] {} unreachable ({e:#}) — backing off",
@@ -530,7 +527,7 @@ pub async fn push_now() -> Result<()> {
                     false
                 }
             };
-            utils::reachability::record_probe(&p.peer_id, ok, now);
+            let _outcome = utils::reachability::record_probe(&p.peer_id, ok, now);
         }));
     }
     for h in handles {
@@ -645,39 +642,43 @@ mod tests {
     #[async_trait]
     impl ReplicationTransport for Shim {
         async fn list_peers(&self) -> Result<Vec<TransportPeer>> {
-            let f = current_slot()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .expect("engine test ran without with_engine slot installed")
-                .clone();
+            let f = Arc::clone(
+                current_slot()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .expect("engine test ran without with_engine slot installed"),
+            );
             f.list_peers().await
         }
         async fn push(&self, p: &TransportPeer, b: &BTreeMap<String, Value>) -> Result<usize> {
-            let f = current_slot()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .expect("engine test ran without with_engine slot installed")
-                .clone();
+            let f = Arc::clone(
+                current_slot()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .expect("engine test ran without with_engine slot installed"),
+            );
             f.push(p, b).await
         }
         async fn fetch(&self, p: &TransportPeer) -> Result<BTreeMap<String, Value>> {
-            let f = current_slot()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .expect("engine test ran without with_engine slot installed")
-                .clone();
+            let f = Arc::clone(
+                current_slot()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .expect("engine test ran without with_engine slot installed"),
+            );
             f.fetch(p).await
         }
         async fn fetch_roots(&self, p: &TransportPeer) -> Result<BTreeMap<String, String>> {
-            let f = current_slot()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .expect("engine test ran without with_engine slot installed")
-                .clone();
+            let f = Arc::clone(
+                current_slot()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .expect("engine test ran without with_engine slot installed"),
+            );
             f.fetch_roots(p).await
         }
     }
@@ -720,13 +721,17 @@ mod tests {
         // Recover from any prior-test panic that left the slot Mutex poisoned.
         let slot = current_slot();
         {
-            let mut g = slot.lock().unwrap_or_else(|p| p.into_inner());
+            let mut g = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *g = Some(Arc::clone(&fake));
         }
         let tmp = tempfile::tempdir().unwrap();
         let db_path = tmp.path().join("orca.db");
         crate::with_db_path(db_path, body(fake)).await;
-        let mut g = slot.lock().unwrap_or_else(|p| p.into_inner());
+        let mut g = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *g = None;
     }
 
@@ -800,7 +805,7 @@ mod tests {
             f.snapshot(|i| {
                 assert_eq!(i.fetch_roots_calls, 1);
                 assert_eq!(i.fetch_calls, 1);
-                assert_eq!(i.push_log, vec!["alpha".to_string()]);
+                assert_eq!(i.push_log, vec!["alpha".to_owned()]);
             });
         })
         .await;
@@ -910,7 +915,7 @@ mod tests {
             push_now().await.unwrap();
             let mut log = f.snapshot(|i| i.push_log.clone());
             log.sort();
-            assert_eq!(log, vec!["alpha".to_string(), "gamma".to_string()]);
+            assert_eq!(log, vec!["alpha".to_owned(), "gamma".to_owned()]);
         })
         .await;
     }
@@ -933,7 +938,7 @@ mod tests {
             // Dormant (unambiguously not dial-eligible); "alive" stays untouched.
             let now = Instant::now();
             for _ in 0..5 {
-                utils::reachability::record_probe("dead", false, now);
+                let _outcome = utils::reachability::record_probe("dead", false, now);
             }
             assert!(
                 !utils::reachability::should_dial("dead", now),
@@ -943,7 +948,7 @@ mod tests {
             let log = f.snapshot(|i| i.push_log.clone());
             assert_eq!(
                 log,
-                vec!["alive".to_string()],
+                vec!["alive".to_owned()],
                 "reachability-backed-off peer must be skipped"
             );
         })
@@ -976,7 +981,7 @@ mod tests {
             push_now().await.unwrap();
             assert_eq!(
                 f.snapshot(|i| i.push_log.clone()),
-                vec!["edge".to_string()],
+                vec!["edge".to_owned()],
                 "the failing push must have attempted the peer"
             );
             // The recorded failure armed Backoff, so within its window the gate
@@ -1039,7 +1044,7 @@ mod tests {
         // Peer advertises a root we can't reach (its bundle is empty, so our
         // merge lands nothing and we stay diverged) — the poison-row shape.
         let mut diverged = BTreeMap::new();
-        diverged.insert("replica_fixture".to_string(), "deadbeef".to_string());
+        diverged.insert("replica_fixture".to_owned(), "deadbeef".to_owned());
         let fake = FakeTransport::with(FakeInner {
             peers: vec![peer("stuck-peer", Some("fp"))],
             remote_roots: diverged.clone(),

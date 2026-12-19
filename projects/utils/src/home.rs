@@ -14,6 +14,7 @@ pub const ENV_ORCA_HOME: &str = "ORCA_HOME";
 pub const APP_STATE_DIR: &str = ".orca";
 
 /// Resolve orca's state dir. `None` only when no home can be resolved.
+#[must_use]
 pub fn orca_home() -> Option<PathBuf> {
     if let Some(explicit) = env_var(ENV_ORCA_HOME) {
         let explicit = PathBuf::from(explicit);
@@ -37,6 +38,7 @@ pub fn orca_home() -> Option<PathBuf> {
 /// this is a test binary and the path is not under the system temp dir (where
 /// `tempfile` and the sandbox live).
 #[doc(hidden)]
+#[must_use]
 pub fn diverts_to_sandbox(requested: &Path) -> bool {
     is_cargo_test_binary()
         && !requested.starts_with(std::env::temp_dir())
@@ -45,6 +47,7 @@ pub fn diverts_to_sandbox(requested: &Path) -> bool {
 
 /// `$HOME/.orca` — what a real orca process resolves to with no `$ORCA_HOME`.
 #[doc(hidden)]
+#[must_use]
 pub fn home_state_dir() -> Option<PathBuf> {
     env_var("HOME").map(|h| PathBuf::from(h).join(APP_STATE_DIR))
 }
@@ -68,6 +71,7 @@ pub fn orca_config_path() -> PathBuf {
 /// Cargo sets `CARGO_MANIFEST_DIR` for the processes it runs, and test binaries
 /// live in `target/<profile>/deps/` while `cargo run` executes the profile root.
 #[doc(hidden)]
+#[must_use]
 pub fn is_cargo_test_binary() -> bool {
     if env_var("CARGO_MANIFEST_DIR").is_none() {
         return false;

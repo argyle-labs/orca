@@ -141,12 +141,12 @@ pub fn rewrite_deepobject_query_params(spec: &mut OpenAPI, report: &mut Normaliz
                 *style = QueryStyle::Form;
                 report
                     .rewrote_deepobject_params
-                    .push((label.to_string(), parameter_data.name.clone()));
+                    .push((label.to_owned(), parameter_data.name.clone()));
             }
         }
     }
 
-    for (path, item) in spec.paths.paths.iter_mut() {
+    for (path, item) in &mut spec.paths.paths {
         let ReferenceOr::Item(item) = item else {
             continue;
         };
@@ -170,7 +170,7 @@ pub fn rewrite_deepobject_query_params(spec: &mut OpenAPI, report: &mut Normaliz
 }
 
 fn for_each_op_mut(spec: &mut OpenAPI, mut f: impl FnMut(&str, &str, &mut Option<Operation>)) {
-    for (path, item) in spec.paths.paths.iter_mut() {
+    for (path, item) in &mut spec.paths.paths {
         let ReferenceOr::Item(item) = item else {
             continue;
         };
@@ -201,7 +201,7 @@ pub fn synthesize_operation_ids(spec: &mut OpenAPI, report: &mut NormalizeReport
             let id = synth_id(method, path);
             report
                 .synthesized_ids
-                .push((method.to_string(), path.to_string(), id.clone()));
+                .push((method.to_owned(), path.to_owned(), id.clone()));
             op.operation_id = Some(id);
         }
     });
@@ -255,7 +255,7 @@ pub fn collapse_response_media_types(spec: &mut OpenAPI, report: &mut NormalizeR
     for_each_op_mut(spec, |method, path, op| {
         let Some(op) = op else { return };
         let label = format!("{} {}", method.to_uppercase(), path);
-        for (status, resp) in op.responses.responses.iter_mut() {
+        for (status, resp) in &mut op.responses.responses {
             if let ReferenceOr::Item(r) = resp
                 && let Some((kept, dropped)) = keep_one_json_media_type(&mut r.content)
             {
@@ -293,7 +293,7 @@ pub fn collapse_request_media_types(spec: &mut OpenAPI, report: &mut NormalizeRe
 /// wire, so we do it silently to keep build output readable. Anything we
 /// can't recognize as a JSON-equivalent label gets surfaced.
 fn keep_one_json_media_type(
-    content: &mut indexmap::IndexMap<String, openapiv3::MediaType>,
+    content: &mut indexmap::IndexMap<String, MediaType>,
 ) -> Option<(String, Vec<String>)> {
     if content.len() <= 1 {
         return None;
@@ -420,7 +420,7 @@ fn merge_bucket(
 
         hits.push((
             format!("{} {}", method.to_uppercase(), path),
-            statuses.iter().map(|k| k.label()).collect(),
+            statuses.iter().map(SuccessKey::label).collect(),
             variants.len(),
         ));
     });
@@ -432,8 +432,8 @@ fn merge_bucket(
 fn is_progenitor_error(s: &StatusCode) -> bool {
     match s {
         StatusCode::Code(c) => (400..600).contains(c),
-        StatusCode::Range(4) | StatusCode::Range(5) => true,
-        _ => false,
+        StatusCode::Range(4 | 5) => true,
+        StatusCode::Range(_) => false,
     }
 }
 
@@ -446,8 +446,8 @@ enum SuccessKey {
 impl SuccessKey {
     fn label(&self) -> String {
         match self {
-            SuccessKey::Status(s) => status_label(s),
-            SuccessKey::Default => "default".into(),
+            Self::Status(s) => status_label(s),
+            Self::Default => "default".into(),
         }
     }
 }
@@ -484,9 +484,8 @@ fn get_success_response_mut<'a>(
 /// progenitor's method.rs (sans `Default`, which is tracked separately).
 fn is_progenitor_success(s: &StatusCode) -> bool {
     match s {
-        StatusCode::Code(101) => true,
+        StatusCode::Code(101) | StatusCode::Range(2) => true,
         StatusCode::Code(c) => (200..300).contains(c),
-        StatusCode::Range(2) => true,
         StatusCode::Range(_) => false,
     }
 }
@@ -548,7 +547,7 @@ fn synth_id(method: &str, path: &str) -> String {
     while s.contains("__") {
         s = s.replace("__", "_");
     }
-    s.trim_end_matches('_').to_string()
+    s.trim_end_matches('_').to_owned()
 }
 
 #[cfg(test)]
@@ -624,7 +623,7 @@ mod tests {
             .iter()
             .map(|(m, _, _)| m.as_str())
             .collect();
-        methods.sort();
+        methods.sort_unstable();
         assert_eq!(
             methods,
             vec![
@@ -660,7 +659,7 @@ mod tests {
         })));
         let mut r = NormalizeReport::default();
         rewrite_multipart_to_octet_stream(&mut s, &mut r);
-        assert_eq!(r.rewrote_multipart, vec!["POST /login".to_string()]);
+        assert_eq!(r.rewrote_multipart, vec!["POST /login".to_owned()]);
 
         let login = s.paths.paths.get("/login").unwrap();
         let ReferenceOr::Item(item) = login else {
@@ -1167,10 +1166,7 @@ mod tests {
         assert!(matches!(style, QueryStyle::Form), "deepObject -> form");
         assert_eq!(
             r.rewrote_deepobject_params,
-            vec![(
-                "post /library/sections/all".to_string(),
-                "prefs".to_string()
-            )]
+            vec![("post /library/sections/all".to_owned(), "prefs".to_owned())]
         );
     }
 

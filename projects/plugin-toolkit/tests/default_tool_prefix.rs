@@ -41,7 +41,7 @@ fn hello_from(plugin: fn() -> Plugin) -> Frame {
             protocol: PROTOCOL_VERSION.into(),
             capabilities: plugin_toolkit::abi::REQUIRED_CAPABILITIES
                 .iter()
-                .map(std::string::ToString::to_string)
+                .map(ToString::to_string)
                 .collect(),
         },
     )

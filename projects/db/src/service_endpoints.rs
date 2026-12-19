@@ -68,7 +68,7 @@ pub fn validate_url(raw: &str) -> Result<String> {
     if url.query().is_some() || url.fragment().is_some() {
         bail!("endpoint url must not carry a query or fragment");
     }
-    Ok(url.as_str().trim_end_matches('/').to_string())
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
 /// True when `url` points at whichever system calls it. The unspecified
@@ -87,7 +87,7 @@ pub fn is_loopback(url: &str) -> bool {
     }
 }
 
-fn is_self_v4(ip: Ipv4Addr) -> bool {
+const fn is_self_v4(ip: Ipv4Addr) -> bool {
     ip.is_loopback() || ip.is_unspecified()
 }
 
@@ -101,7 +101,7 @@ fn is_private_host(host: &url::Host<&str>) -> bool {
     }
 }
 
-fn is_private_ip(ip: IpAddr) -> bool {
+const fn is_private_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || is_cgnat(v4),
         IpAddr::V6(v6) => v6.is_loopback() || is_ula(v6) || is_v6_link_local(v6),
@@ -109,17 +109,17 @@ fn is_private_ip(ip: IpAddr) -> bool {
 }
 
 /// 100.64.0.0/10, where Tailscale hands out its IPv4 addresses.
-fn is_cgnat(ip: Ipv4Addr) -> bool {
+const fn is_cgnat(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     a == 100 && (b & 0xc0) == 64
 }
 
 /// fc00::/7, which also covers the tailnet's IPv6 range.
-fn is_ula(ip: Ipv6Addr) -> bool {
+const fn is_ula(ip: Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xfe00) == 0xfc00
 }
 
-fn is_v6_link_local(ip: Ipv6Addr) -> bool {
+const fn is_v6_link_local(ip: Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xffc0) == 0xfe80
 }
 

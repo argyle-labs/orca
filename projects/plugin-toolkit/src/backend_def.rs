@@ -24,6 +24,7 @@ pub const EMPTY_SCHEMAS: &str = "null";
 /// table nor another plugin's. `tables` are the declared shapes (real typed
 /// columns + indexes, never a KV blob). Falls back to [`EMPTY_SCHEMAS`] only if
 /// serialization somehow fails, so a plugin never ships an unparsable decl.
+#[must_use]
 pub fn schemas_json(namespace: &str, tables: Vec<crate::abi::TableDef>) -> String {
     let decl = crate::abi::SchemaDecl {
         namespace: namespace.to_owned(),
@@ -40,6 +41,7 @@ pub fn schemas_json(namespace: &str, tables: Vec<crate::abi::TableDef>) -> Strin
 /// array instead of one domain per bin. Replaces the former per-domain
 /// `*_backends_json` one-off wrappers. Falls back to `[]` if serialization fails
 /// so a plugin never ships an unparsable manifest.
+#[must_use]
 pub fn backends_json(defs: Vec<crate::abi::BackendDef>) -> String {
     sj::to_string(&defs).unwrap_or_else(|_| "[]".to_owned())
 }
@@ -191,7 +193,7 @@ pub fn replication_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::B
 /// a `unit`-domain capability. Kept here (not on `Verb`) so the wire-facing
 /// capability CSV lives at the export seam, next to the other `*_backend_def`
 /// helpers, rather than leaking a display concern into the contract enum.
-fn verb_capability(verb: contract::unit::Verb) -> &'static str {
+const fn verb_capability(verb: contract::unit::Verb) -> &'static str {
     use crate::contract::unit::Verb;
     match verb {
         Verb::List => "list",
@@ -349,6 +351,7 @@ pub fn secrets_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::Backe
 /// ([`LIST_OP`](crate::contract::service_identity::LIST_OP)) back to the plugin,
 /// so a plugin lights service-identity up by (1) exposing a `list_registrations`
 /// op that returns `Vec<ServiceRegistration>` JSON and (2) advertising this def.
+#[must_use]
 pub fn service_identity_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
         domain: "service_identity".to_owned(),
@@ -379,6 +382,7 @@ pub fn service_identity_backend_def(name: &str, invoke_prefix: &str) -> crate::a
 /// registry keys by `kind`; the two must match or unload orphans the provider.
 /// This helper sets them equal — hand-rolled `BackendDef`s that diverge are
 /// rejected at registration.
+#[must_use]
 pub fn backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
         domain: "backup_kind".to_owned(),
@@ -402,6 +406,7 @@ pub fn backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::B
 /// the host may restore another host's newest backup of an instance over its
 /// live state, then back it up. Only for state meant to follow the user across
 /// hosts (game saves), never host or service state.
+#[must_use]
 pub fn syncable_backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     let mut def = backup_kind_backend_def(kind, invoke_prefix);
     def.capabilities
@@ -424,6 +429,7 @@ pub fn syncable_backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crat
 /// * `available` → `[]` (`TargetLocation`s to offer in the target picker)
 /// * `backing_key` `{name}` → a globally stable backing identity for fleet-wide
 ///   collision detection
+#[must_use]
 pub fn backup_target_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
         domain: "backup_target".to_owned(),
@@ -556,7 +562,7 @@ mod tests {
     struct DemoProvider;
 
     impl UnitProvider for DemoProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "demo"
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
@@ -737,7 +743,7 @@ mod tests {
     struct MockStorage;
 
     impl StorageBackend for MockStorage {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "nfs"
         }
         fn kind(&self) -> StorageKind {
@@ -790,7 +796,7 @@ mod tests {
     struct MockService;
 
     impl ServiceBackend for MockService {
-        fn provider(&self) -> &str {
+        fn provider(&self) -> &'static str {
             "audiobookshelf"
         }
         fn runtimes(&self) -> Vec<SvcRuntime> {
@@ -829,7 +835,7 @@ mod tests {
     struct MockServiceWithDataPaths;
 
     impl ServiceBackend for MockServiceWithDataPaths {
-        fn provider(&self) -> &str {
+        fn provider(&self) -> &'static str {
             "immich"
         }
         fn runtimes(&self) -> Vec<SvcRuntime> {
@@ -877,7 +883,7 @@ mod tests {
 
     #[crate::async_trait::async_trait]
     impl DeployTarget for MockDeploy {
-        fn host(&self) -> &str {
+        fn host(&self) -> &'static str {
             "host-d"
         }
         fn runtime(&self) -> Runtime {
@@ -970,7 +976,11 @@ mod tests {
                 Ok(v) => sj::to_string(&v).map_err(|e| DeployError::Transport(format!("{e}"))),
                 Err(v) => Err(DeployError::Transport(match v {
                     sj::Value::String(s) => s,
-                    other => other.to_string(),
+                    other @ (sj::Value::Null
+                    | sj::Value::Bool(_)
+                    | sj::Value::Number(_)
+                    | sj::Value::Array(_)
+                    | sj::Value::Object(_)) => other.to_string(),
                 })),
             }
         });
@@ -1021,7 +1031,7 @@ mod tests {
 
     #[crate::async_trait::async_trait]
     impl DeployTarget for MockProxmox {
-        fn host(&self) -> &str {
+        fn host(&self) -> &'static str {
             "host-e"
         }
         fn runtime(&self) -> Runtime {
@@ -1112,7 +1122,11 @@ mod tests {
                 Ok(v) => sj::to_string(&v).map_err(|e| DeployError::Transport(format!("{e}"))),
                 Err(v) => Err(DeployError::Transport(match v {
                     sj::Value::String(s) => s,
-                    other => other.to_string(),
+                    other @ (sj::Value::Null
+                    | sj::Value::Bool(_)
+                    | sj::Value::Number(_)
+                    | sj::Value::Array(_)
+                    | sj::Value::Object(_)) => other.to_string(),
                 })),
             }
         });

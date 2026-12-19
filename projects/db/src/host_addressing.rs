@@ -27,8 +27,8 @@ impl From<&HostAddressingRow> for Route {
     /// A host_addressing row is a learned mesh route: its channel `kind` and
     /// `last_seen_at` stamp map straight onto `Route`. The single conversion
     /// every "rows → routes" site reuses instead of hand-building a `Route`.
-    fn from(r: &HostAddressingRow) -> Route {
-        Route::learned(&r.kind, &r.value, &r.source, r.last_seen_at)
+    fn from(r: &HostAddressingRow) -> Self {
+        Self::learned(&r.kind, &r.value, &r.source, r.last_seen_at)
     }
 }
 
@@ -40,6 +40,7 @@ pub const SOURCE_AUTODETECT: &str = "autodetect";
 /// The rows of `routes` the host reported from its own interfaces. Manual
 /// and proxy-learned rows are never pruned, so they cannot prove a host still
 /// holds an address.
+#[must_use]
 pub fn autodetected(routes: &Routes) -> Routes {
     routes
         .iter()
@@ -206,7 +207,7 @@ mod tests {
             .iter()
             .map(|r| r.value.clone())
             .collect();
-        assert_eq!(owned, vec!["10.0.0.5".to_string()]);
+        assert_eq!(owned, vec!["10.0.0.5".to_owned()]);
     }
 
     #[test]

@@ -453,6 +453,7 @@ fn backends_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use contract::config::Ports;
 
     fn discovered(id: &str, backend: &str) -> DiscoveredModel {
         DiscoveredModel {
@@ -816,7 +817,7 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/unused.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         };
         contract::ToolCtx::new(Arc::new(cfg))
     }
@@ -835,7 +836,7 @@ mod tests {
     async fn with_db<F, Fut, T>(f: F) -> T
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = T>,
+        Fut: Future<Output = T>,
     {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("models.db");

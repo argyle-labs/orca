@@ -33,14 +33,14 @@ pub fn set_dev_mode(dev: bool) {
 /// Use Lax everywhere. Strict can silently block cookies on self-signed TLS
 /// (common in homelab deployments). Lax still protects against CSRF — the
 /// server is HTTPS-only and HttpOnly prevents JS access.
-fn same_site() -> &'static str {
+const fn same_site() -> &'static str {
     "Lax"
 }
 
 /// No Secure attribute: the daemon's TLS cert is self-signed and several
 /// browsers silently refuse to store Secure cookies from untrusted issuers.
 /// The server only speaks TLS so the cookie can never be sent over HTTP anyway.
-fn secure_attr() -> &'static str {
+const fn secure_attr() -> &'static str {
     ""
 }
 
@@ -652,13 +652,11 @@ pub async fn change_password(
         Err(e) => return internal("auth.change_password", e),
     };
 
-    let user = match identities::users::find_by_id(&conn, &user_id) {
-        Ok(Some(u)) => u,
-        _ => return err(StatusCode::UNAUTHORIZED, "user no longer exists"),
+    let Ok(Some(user)) = identities::users::find_by_id(&conn, &user_id) else {
+        return err(StatusCode::UNAUTHORIZED, "user no longer exists");
     };
-    let auth = match identities::users::find_auth_by_username(&conn, &user.username) {
-        Ok(Some(a)) => a,
-        _ => return err(StatusCode::UNAUTHORIZED, "user no longer exists"),
+    let Ok(Some(auth)) = identities::users::find_auth_by_username(&conn, &user.username) else {
+        return err(StatusCode::UNAUTHORIZED, "user no longer exists");
     };
     let ok = auth::password::verify_password(&body.current_password, &auth.password_hash)
         .unwrap_or(false);
@@ -688,8 +686,9 @@ pub async fn change_password(
     tag = "auth"
 )]
 pub async fn me(req: Request) -> Response {
-    match req.extensions().get::<AuthIdentity>() {
-        Some(ident) => {
+    req.extensions().get::<AuthIdentity>().map_or_else(
+        || err(StatusCode::UNAUTHORIZED, "not signed in"),
+        |ident| {
             // Pull username out of the identity kind. For non-session auth,
             // there's no "username" — return the token name or "loopback".
             let (user_id, username) = match &ident.kind {
@@ -705,9 +704,8 @@ pub async fn me(req: Request) -> Response {
                 role: ident.role.clone(),
             })
             .into_response()
-        }
-        None => err(StatusCode::UNAUTHORIZED, "not signed in"),
-    }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1275,7 +1273,7 @@ mod tests {
             .get(header::SET_COOKIE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
-            .to_string();
+            .to_owned();
         assert!(
             set_cookie.starts_with(&format!("{SESSION_COOKIE}=")),
             "cookie missing: {set_cookie}"
@@ -1390,7 +1388,7 @@ mod tests {
             .get(header::SET_COOKIE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
-            .to_string();
+            .to_owned();
         assert!(
             set_cookie.starts_with(&format!("{SESSION_COOKIE}=")),
             "cookie missing: {set_cookie}"
@@ -1490,12 +1488,12 @@ mod tests {
                 .get(header::SET_COOKIE)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
-                .to_string();
+                .to_owned();
             let sid = cookie
                 .strip_prefix(&format!("{SESSION_COOKIE}="))
                 .and_then(|rest| rest.split(';').next())
                 .unwrap_or("")
-                .to_string();
+                .to_owned();
             let active = auth::sessions::find_active(&conn, &sid).unwrap().is_some();
             (resp, sid, active)
         })
@@ -1555,7 +1553,7 @@ mod tests {
                     .id,
                 created_by_name: "root-admin",
                 note: None,
-                grants: &["role:user".to_string()],
+                grants: &["role:user".to_owned()],
                 send_to: None,
                 device_access: Some(&auth::invites::DeviceAccess {
                     provider: "tailscale".into(),
@@ -1716,7 +1714,7 @@ mod tests {
     #[tokio::test]
     async fn signup_refuses_control_and_lookalike_usernames_on_both_paths() {
         for name in ["al ice", "al\u{7}ice", "\u{430}lice", "alice\u{200b}"] {
-            for invite in [None, Some("tok".to_string())] {
+            for invite in [None, Some("tok".to_owned())] {
                 let resp = signup(
                     loopback(),
                     HeaderMap::new(),

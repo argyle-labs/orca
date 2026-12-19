@@ -21,23 +21,25 @@ pub enum ApprovalState {
 }
 
 impl ApprovalState {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            ApprovalState::Pending => "pending",
-            ApprovalState::Approved => "approved",
-            ApprovalState::Denied => "denied",
-            ApprovalState::Expired => "expired",
-            ApprovalState::Executed => "executed",
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Denied => "denied",
+            Self::Expired => "expired",
+            Self::Executed => "executed",
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "pending" => Some(ApprovalState::Pending),
-            "approved" => Some(ApprovalState::Approved),
-            "denied" => Some(ApprovalState::Denied),
-            "expired" => Some(ApprovalState::Expired),
-            "executed" => Some(ApprovalState::Executed),
+            "pending" => Some(Self::Pending),
+            "approved" => Some(Self::Approved),
+            "denied" => Some(Self::Denied),
+            "expired" => Some(Self::Expired),
+            "executed" => Some(Self::Executed),
             _ => None,
         }
     }
@@ -85,6 +87,7 @@ pub struct NewApproval {
 }
 
 impl ApprovalRequest {
+    #[must_use]
     pub fn open(new: NewApproval, now_ms: i64, ttl_ms: i64) -> Self {
         Self {
             id: utils::id::new(),
@@ -105,7 +108,8 @@ impl ApprovalRequest {
         }
     }
 
-    pub fn is_expired_at(&self, now_ms: i64) -> bool {
+    #[must_use]
+    pub const fn is_expired_at(&self, now_ms: i64) -> bool {
         now_ms >= self.expires_at
     }
 }
@@ -154,14 +158,12 @@ pub enum TransitionError {
 impl std::fmt::Display for TransitionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TransitionError::Illegal { from } => {
+            Self::Illegal { from } => {
                 write!(f, "illegal approval transition from {}", from.as_str())
             }
-            TransitionError::Expired => f.write_str("approval request expired"),
-            TransitionError::NotYetExpired => f.write_str("approval request has not expired"),
-            TransitionError::ArgsHashMismatch => {
-                f.write_str("args differ from the approved request")
-            }
+            Self::Expired => f.write_str("approval request expired"),
+            Self::NotYetExpired => f.write_str("approval request has not expired"),
+            Self::ArgsHashMismatch => f.write_str("args differ from the approved request"),
         }
     }
 }

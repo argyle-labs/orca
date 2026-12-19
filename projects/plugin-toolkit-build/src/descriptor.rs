@@ -67,7 +67,7 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
         .get("components")
         .and_then(|c| c.get("schemas"))
         .cloned()
-        .unwrap_or_else(|| Value::Object(Default::default()));
+        .unwrap_or_else(|| Value::Object(serde_json::Map::default()));
 
     let descriptors = collect(&spec, flavor);
     let src = emit(&descriptors, &defs, flavor)?;
@@ -76,7 +76,7 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     println!(
         "cargo:warning=descriptor[{flavor}]: {} operation(s) emitted as data, {} shared schema(s)",
         descriptors.len(),
-        defs.as_object().map(|m| m.len()).unwrap_or(0),
+        defs.as_object().map_or(0, serde_json::Map::len),
     );
     Ok(())
 }
@@ -148,14 +148,14 @@ fn build(
                 .unwrap_or(loc == "path");
             let schema = p.get("schema").cloned().unwrap_or(serde_json::json!({}));
             props.insert(
-                pname.to_string(),
+                pname.to_owned(),
                 with_description(schema, p.get("description")),
             );
             if req {
-                required.push(Value::String(pname.to_string()));
+                required.push(Value::String(pname.to_owned()));
             }
             params.push(Param {
-                name: pname.to_string(),
+                name: pname.to_owned(),
                 loc: loc_tag,
                 required: req,
             });
@@ -166,35 +166,32 @@ fn build(
     // members when the schema is a concrete object; otherwise fall back to a
     // single `body` member carrying the whole payload.
     if let Some(body_schema) = request_body_schema(op) {
-        match body_schema.get("properties").and_then(Value::as_object) {
-            Some(bprops) => {
-                let breq: std::collections::HashSet<&str> = body_schema
-                    .get("required")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
-                for (bname, bschema) in bprops {
-                    let req = breq.contains(bname.as_str());
-                    props.insert(bname.clone(), bschema.clone());
-                    if req {
-                        required.push(Value::String(bname.clone()));
-                    }
-                    params.push(Param {
-                        name: bname.clone(),
-                        loc: "Body",
-                        required: req,
-                    });
+        if let Some(bprops) = body_schema.get("properties").and_then(Value::as_object) {
+            let breq: std::collections::HashSet<&str> = body_schema
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            for (bname, bschema) in bprops {
+                let req = breq.contains(bname.as_str());
+                props.insert(bname.clone(), bschema.clone());
+                if req {
+                    required.push(Value::String(bname.clone()));
                 }
-            }
-            None => {
-                props.insert("body".into(), body_schema.clone());
                 params.push(Param {
-                    name: "body".into(),
+                    name: bname.clone(),
                     loc: "Body",
-                    required: true,
+                    required: req,
                 });
-                required.push(Value::String("body".into()));
             }
+        } else {
+            props.insert("body".into(), body_schema.clone());
+            params.push(Param {
+                name: "body".into(),
+                loc: "Body",
+                required: true,
+            });
+            required.push(Value::String("body".into()));
         }
     }
 
@@ -221,7 +218,7 @@ fn build(
     };
 
     Descriptor {
-        name: name.to_string(),
+        name: name.to_owned(),
         description: op
             .get("summary")
             .or_else(|| op.get("description"))
@@ -230,9 +227,9 @@ fn build(
             .lines()
             .next()
             .unwrap_or("")
-            .to_string(),
+            .to_owned(),
         method: method.to_ascii_uppercase(),
-        path_template: path.to_string(),
+        path_template: path.to_owned(),
         params,
         input_schema,
         output_schema,
@@ -319,7 +316,7 @@ fn sanitize(s: &str) -> String {
             prev_us = true;
         }
     }
-    out.trim_matches('_').to_string()
+    out.trim_matches('_').to_owned()
 }
 
 /// Render the descriptor table to Rust source. Schemas are embedded as
@@ -328,11 +325,12 @@ fn sanitize(s: &str) -> String {
 fn emit(descriptors: &[Descriptor], defs: &Value, flavor: &str) -> Result<String> {
     let module = flavor.to_ascii_uppercase();
     let mut s = String::new();
-    s.push_str(&format!(
+    _ = write!(
+        s,
         "// @generated by plugin_toolkit_build::descriptor — do not edit.\n\
          #[allow(clippy::all)]\n\
          pub static {module}_DESCRIPTORS: &[::plugin_toolkit::descriptor::EndpointDescriptor] = &[\n"
-    ));
+    );
     for d in descriptors {
         writeln!(
             s,
@@ -481,7 +479,7 @@ mod tests {
         eprintln!("operations:        {}", ds.len());
         eprintln!(
             "shared schemas:    {}",
-            defs.as_object().map(|m| m.len()).unwrap_or(0)
+            defs.as_object().map_or(0, serde_json::Map::len)
         );
         eprintln!("DEFS blob bytes:   {}", defs_json.len());
         eprintln!("generated .rs KB:  {}", src.len() / 1024);

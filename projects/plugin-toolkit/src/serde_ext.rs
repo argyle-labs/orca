@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn option_handles_null_absent_and_int() {
         assert_eq!(opt(r#"{"flag":null}"#), None);
-        assert_eq!(opt(r#"{}"#), None);
+        assert_eq!(opt(r"{}"), None);
         assert_eq!(opt(r#"{"flag":1}"#), Some(true));
         assert_eq!(opt(r#"{"flag":0}"#), Some(false));
     }
@@ -150,7 +150,7 @@ mod tests {
                 .n,
             None
         );
-        assert_eq!(serde_json::from_str::<HasOptNum>(r#"{}"#).unwrap().n, None);
+        assert_eq!(serde_json::from_str::<HasOptNum>(r"{}").unwrap().n, None);
         assert_eq!(
             serde_json::from_str::<HasOptNum>(r#"{"n":"1.5"}"#)
                 .unwrap()

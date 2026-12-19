@@ -69,10 +69,7 @@ fn source_files(root: &Path) -> Vec<PathBuf> {
                     continue;
                 }
                 walk(&p, out);
-            } else if matches!(
-                p.extension().and_then(|e| e.to_str()),
-                Some("rs") | Some("md")
-            ) {
+            } else if matches!(p.extension().and_then(|e| e.to_str()), Some("rs" | "md")) {
                 out.push(p);
             }
         }
@@ -121,7 +118,7 @@ fn referenced_paths(text: &str) -> BTreeSet<String> {
         {
             continue;
         }
-        found.insert(c.to_string());
+        found.insert(c.to_owned());
     }
     found
 }

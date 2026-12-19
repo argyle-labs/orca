@@ -6,6 +6,7 @@
 
 /// Percent-encode `s` for safe inclusion in a URL path segment or query value
 /// (spaces → `%20`, `/` → `%2F`, etc.). Returns an owned `String`.
+#[must_use]
 pub fn encode(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
@@ -13,7 +14,7 @@ pub fn encode(s: &str) -> String {
 /// Reverse [`encode`] — decode percent-escapes back to their bytes as a UTF-8
 /// string. Errors if the result is not valid UTF-8.
 pub fn decode(s: &str) -> Result<String, std::string::FromUtf8Error> {
-    urlencoding::decode(s).map(|c| c.into_owned())
+    urlencoding::decode(s).map(std::borrow::Cow::into_owned)
 }
 
 /// Join a base URL with a path, collapsing the boundary to exactly one `/`.
@@ -22,6 +23,7 @@ pub fn decode(s: &str) -> Result<String, std::string::FromUtf8Error> {
 /// both yield `http://h:1/v1/models`. This is the one place that knows how orca
 /// concatenates a base and a path — every `base.trim_end_matches('/')` +
 /// `format!` site should call through here.
+#[must_use]
 pub fn join(base: &str, path: &str) -> String {
     format!(
         "{}/{}",
@@ -30,6 +32,7 @@ pub fn join(base: &str, path: &str) -> String {
     )
 }
 
+#[must_use]
 pub fn query_string(pairs: &[(String, String)]) -> String {
     pairs
         .iter()
@@ -72,7 +75,7 @@ mod tests {
     #[test]
     fn query_string_encodes_pairs() {
         let pairs = vec![
-            ("a b".to_string(), "x/y".to_string()),
+            ("a b".to_owned(), "x/y".to_owned()),
             ("k".into(), "1".into()),
         ];
         assert_eq!(query_string(&pairs), "a%20b=x%2Fy&k=1");

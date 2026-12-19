@@ -20,19 +20,21 @@ pub enum NumberEdge {
 }
 
 impl NumberEdge {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            NumberEdge::Decimal => "decimal",
-            NumberEdge::Suffixed => "suffixed",
-            NumberEdge::Ambiguous => "ambiguous",
-            NumberEdge::Facsimile => "facsimile",
-            NumberEdge::Annual => "annual",
-            NumberEdge::SeriesNumber => "series_number",
+            Self::Decimal => "decimal",
+            Self::Suffixed => "suffixed",
+            Self::Ambiguous => "ambiguous",
+            Self::Facsimile => "facsimile",
+            Self::Annual => "annual",
+            Self::SeriesNumber => "series_number",
         }
     }
 
-    pub fn pairs(self) -> bool {
-        matches!(self, NumberEdge::Decimal | NumberEdge::Suffixed)
+    #[must_use]
+    pub const fn pairs(self) -> bool {
+        matches!(self, Self::Decimal | Self::Suffixed)
     }
 }
 
@@ -65,7 +67,7 @@ pub fn parse(file: &str) -> ComicFilename {
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect();
     let tag_words: Vec<String> = tags
         .iter()
@@ -73,7 +75,7 @@ pub fn parse(file: &str) -> ComicFilename {
             t.to_lowercase()
                 .split(|c: char| !c.is_alphanumeric())
                 .filter(|w| !w.is_empty())
-                .map(str::to_string)
+                .map(str::to_owned)
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -122,7 +124,7 @@ fn strip_groups(s: &str) -> (String, Vec<String>) {
         if let Some(close) = close
             && let Some(end) = rest[1..].find(close)
         {
-            tags.push(rest[1..1 + end].trim().to_string());
+            tags.push(rest[1..=end].trim().to_owned());
             out.push(' ');
             rest = &rest[1 + end + 1..];
             continue;
@@ -167,7 +169,7 @@ fn suffix_word(chars: &[char], end: usize) -> Option<usize> {
 }
 
 fn text(chars: &[char]) -> String {
-    chars.iter().collect::<String>().trim().to_string()
+    chars.iter().collect::<String>().trim().to_owned()
 }
 
 fn number_at(
@@ -239,6 +241,7 @@ fn standalone(chars: &[char]) -> Vec<(usize, usize, bool)> {
     out
 }
 
+#[must_use]
 pub fn name_numbers(name: &str) -> Vec<f64> {
     let (body, _) = strip_groups(name);
     let chars: Vec<char> = body.chars().collect();
@@ -255,10 +258,10 @@ fn trailing_number(chars: &[char]) -> Option<ParsedNumber> {
         pick -= 1;
     }
     let (start, end, fraction) = nums[pick];
-    let mut p = match volume_keyword_before(chars, start) {
-        Some(kw) => number_at(chars, start, end, fraction, NumberKind::Volume, kw),
-        None => number_at(chars, start, end, fraction, NumberKind::Issue, start),
-    }?;
+    let mut p = volume_keyword_before(chars, start).map_or_else(
+        || number_at(chars, start, end, fraction, NumberKind::Issue, start),
+        |kw| number_at(chars, start, end, fraction, NumberKind::Volume, kw),
+    )?;
     p.sole_number = nums.len() == 1;
     Some(p)
 }
@@ -343,6 +346,7 @@ fn starts_with_ci(chars: &[char], at: usize, word: &str) -> bool {
             .all(|(a, b)| a.to_ascii_lowercase() == b)
 }
 
+#[must_use]
 pub fn canonical(n: f64) -> String {
     if n.fract() == 0.0 {
         format!("{}", n as i64)
@@ -355,6 +359,7 @@ const NOT_GROUP_WORDS: [&str; 7] = [
     "variant", "cover", "print", "sized", "c2c", "mobile", "webrip",
 ];
 
+#[must_use]
 pub fn is_release_tag(tag: &str) -> bool {
     let t = tag.trim();
     let lower = t.to_lowercase();
@@ -374,6 +379,7 @@ pub fn is_release_tag(tag: &str) -> bool {
     }
 }
 
+#[must_use]
 pub fn is_mobile(tags: &[String]) -> bool {
     tags.iter().any(|t| {
         let l = t.to_lowercase();
@@ -382,6 +388,7 @@ pub fn is_mobile(tags: &[String]) -> bool {
 }
 
 /// Source quality from tags: 2 = `(Digital)`, 1 = untagged, 0 = mobile/webrip.
+#[must_use]
 pub fn digital_tier(tags: &[String]) -> u8 {
     if is_mobile(tags) {
         0
@@ -392,6 +399,7 @@ pub fn digital_tier(tags: &[String]) -> u8 {
     }
 }
 
+#[must_use]
 pub fn is_generic(file: &str) -> bool {
     let (stem, _) = split_ext(file);
     let (body, tags) = strip_groups(stem);
@@ -408,6 +416,7 @@ pub fn is_generic(file: &str) -> bool {
     )
 }
 
+#[must_use]
 pub fn split_year(name: &str) -> (String, Option<i32>) {
     let t = name.trim_end();
     if let Some(open) = t.rfind('(') {
@@ -416,10 +425,10 @@ pub fn split_year(name: &str) -> (String, Option<i32>) {
             && y.len() == 4
             && y.chars().all(|c| c.is_ascii_digit())
         {
-            return (t[..open].trim_end().to_string(), y.parse().ok());
+            return (t[..open].trim_end().to_owned(), y.parse().ok());
         }
     }
-    (t.to_string(), None)
+    (t.to_owned(), None)
 }
 
 pub fn normalize_series(name: &str) -> String {
@@ -468,10 +477,11 @@ pub fn normalize_series(name: &str) -> String {
     out.join(" ")
 }
 
+#[must_use]
 pub fn prefix_key(prefix: &str) -> String {
     let n = normalize_series(prefix);
     match n.strip_prefix("the ") {
-        Some(rest) => rest.to_string(),
+        Some(rest) => rest.to_owned(),
         None => n,
     }
 }
@@ -499,6 +509,7 @@ pub fn comic_key(prefix: &str) -> ComicKey {
     }
 }
 
+#[must_use]
 pub fn same_comic(a: &ComicKey, b: &ComicKey) -> bool {
     if a.key.is_empty() || b.key.is_empty() {
         return false;
@@ -506,6 +517,7 @@ pub fn same_comic(a: &ComicKey, b: &ComicKey) -> bool {
     a.key == b.key || a.scene.as_ref() == Some(&b.key) || b.scene.as_ref() == Some(&a.key)
 }
 
+#[must_use]
 pub fn tag_year(tags: &[String]) -> Option<i32> {
     tags.iter()
         .map(|t| t.trim())
@@ -513,6 +525,7 @@ pub fn tag_year(tags: &[String]) -> Option<i32> {
         .and_then(|t| t.parse().ok())
 }
 
+#[must_use]
 pub fn similarity(a: &str, b: &str) -> f64 {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
@@ -568,7 +581,7 @@ fn longest_match(
     (bi, bj, bk)
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRank {
     pub full: bool,
     pub release: bool,
@@ -579,20 +592,22 @@ pub struct SourceRank {
 }
 
 impl SourceRank {
-    pub fn of(name: &ComicFilename, file: &str, size: i64) -> SourceRank {
-        SourceRank {
+    #[must_use]
+    pub fn of(name: &ComicFilename, file: &str, size: i64) -> Self {
+        Self {
             full: !is_mobile(&name.tags),
             release: name.tags.iter().any(|t| is_release_tag(t)),
             digital: digital_tier(&name.tags),
             archive: matches!(name.ext.as_str(), "cbz" | "cbr"),
             size,
-            file: file.to_string(),
+            file: file.to_owned(),
         }
     }
 
     /// `Less` when `self` should be kept over `other`; the filename tie-break
     /// keeps the ordering total and deterministic.
-    pub fn keep_order(&self, other: &SourceRank) -> Ordering {
+    #[must_use]
+    pub fn keep_order(&self, other: &Self) -> Ordering {
         other
             .full
             .cmp(&self.full)
@@ -603,7 +618,8 @@ impl SourceRank {
             .then(self.file.cmp(&other.file))
     }
 
-    pub fn loss_reason(&self, lose: &SourceRank, keep_ext: &str, lose_ext: &str) -> String {
+    #[must_use]
+    pub fn loss_reason(&self, lose: &Self, keep_ext: &str, lose_ext: &str) -> String {
         if self.full != lose.full {
             "this one is a mobile/webrip source".into()
         } else if self.release != lose.release {
@@ -745,7 +761,7 @@ mod tests {
 
     #[test]
     fn digital_tier_ranks_sources() {
-        let t = |v: &[&str]| digital_tier(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let t = |v: &[&str]| digital_tier(&v.iter().map(ToString::to_string).collect::<Vec<_>>());
         assert_eq!(t(&["2010", "digital-Empire"]), 2);
         assert_eq!(t(&["2007", "Empire-Megan"]), 1);
         assert_eq!(t(&["2020", "digital-mobile", "Empire"]), 0);
@@ -788,8 +804,8 @@ mod tests {
 
     #[test]
     fn split_year_peels_a_trailing_year() {
-        assert_eq!(split_year("Saga (2012)"), ("Saga".to_string(), Some(2012)));
-        assert_eq!(split_year("Brit"), ("Brit".to_string(), None));
+        assert_eq!(split_year("Saga (2012)"), ("Saga".to_owned(), Some(2012)));
+        assert_eq!(split_year("Brit"), ("Brit".to_owned(), None));
     }
 
     #[test]
@@ -930,7 +946,7 @@ mod tests {
 
     #[test]
     fn tag_year_takes_the_first_bare_year() {
-        let t = |v: &[&str]| tag_year(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let t = |v: &[&str]| tag_year(&v.iter().map(ToString::to_string).collect::<Vec<_>>());
         assert_eq!(t(&["2016", "Digital"]), Some(2016));
         assert_eq!(t(&["2006 2025", "digital"]), None);
         assert_eq!(t(&["Digital"]), None);

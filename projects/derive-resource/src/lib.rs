@@ -116,7 +116,7 @@ fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> 
             "peer_writable" => {
                 protected = val
                     .split(',')
-                    .map(|f| f.trim().to_string())
+                    .map(|f| f.trim().to_owned())
                     .filter(|f| !f.is_empty())
                     .collect();
             }
@@ -133,7 +133,7 @@ fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> 
             .ok_or_else(|| syn::Error::new(Span::call_site(), "#[replicate] requires `table`"))?,
         lww: lww
             .ok_or_else(|| syn::Error::new(Span::call_site(), "#[replicate] requires `lww`"))?,
-        pk: pk.unwrap_or_else(|| "id".to_string()),
+        pk: pk.unwrap_or_else(|| "id".to_owned()),
         unique,
         protected,
         peer_delete,
@@ -152,14 +152,14 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
     let named = match &input.data {
         Data::Struct(s) => match &s.fields {
             Fields::Named(n) => &n.named,
-            _ => {
+            Fields::Unnamed(_) | Fields::Unit => {
                 return Err(syn::Error::new_spanned(
                     ty,
                     "#[derive(Replicated)] requires a struct with named fields",
                 ));
             }
         },
-        _ => {
+        Data::Enum(_) | Data::Union(_) => {
             return Err(syn::Error::new_spanned(
                 ty,
                 "#[derive(Replicated)] can only be applied to structs",
@@ -275,9 +275,9 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
         ),
     };
 
-    let poison_guard = match &cfg.unique {
-        None => quote! {},
-        Some(unique) => {
+    let poison_guard = cfg.unique.as_ref().map_or_else(
+        || quote! {},
+        |unique| {
             let count_sql =
                 format!("SELECT COUNT(*) FROM {table} WHERE {pk} = ?1 OR {unique} = ?2");
             quote! {
@@ -291,8 +291,8 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
                     continue;
                 }
             }
-        }
-    };
+        },
+    );
     let key_literals: Vec<&String> = ::std::iter::once(&cfg.pk)
         .chain(cfg.unique.as_ref())
         .collect();
@@ -314,15 +314,14 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
     let param_exprs: Vec<TokenStream2> = field_idents
         .iter()
         .zip(&field_names)
-        .map(
-            |(ident, name)| match cfg.protected.iter().position(|p| p == name) {
-                Some(i) => {
-                    let var = &protected_vars[i];
-                    quote! { #var }
-                }
-                None => quote! { row.#ident },
-            },
-        )
+        .map(|(ident, name)| {
+            if let Some(i) = cfg.protected.iter().position(|p| p == name) {
+                let var = &protected_vars[i];
+                quote! { #var }
+            } else {
+                quote! { row.#ident }
+            }
+        })
         .collect();
     let protected_guard = if cfg.protected.is_empty() {
         quote! {}
@@ -345,10 +344,10 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
             .collect();
         let protected_idx: Vec<syn::Index> =
             (0..cfg.protected.len()).map(syn::Index::from).collect();
-        let lookup_where = match &cfg.unique {
-            None => format!("{pk} = ?1"),
-            Some(unique) => format!("{pk} = ?1 OR {unique} = ?2"),
-        };
+        let lookup_where = cfg.unique.as_ref().map_or_else(
+            || format!("{pk} = ?1"),
+            |unique| format!("{pk} = ?1 OR {unique} = ?2"),
+        );
         let protected_sql = format!(
             "SELECT {} FROM {table} WHERE {lookup_where} ORDER BY {} DESC LIMIT 1",
             cfg.protected.join(", "),
@@ -381,19 +380,21 @@ fn expand_replicated(input: DeriveInput) -> syn::Result<TokenStream2> {
         }
     };
 
-    let verify_guard = match &cfg.verify {
-        None => quote! {},
-        Some(verify) => quote! {
-            if !#verify(conn, row) {
-                #crate_path::replicate_table::audit_reject(
-                    #table,
-                    &row.#pk_ident,
-                    "row failed verification",
-                );
-                continue;
+    let verify_guard = cfg.verify.as_ref().map_or_else(
+        || quote! {},
+        |verify| {
+            quote! {
+                if !#verify(conn, row) {
+                    #crate_path::replicate_table::audit_reject(
+                        #table,
+                        &row.#pk_ident,
+                        "row failed verification",
+                    );
+                    continue;
+                }
             }
         },
-    };
+    );
 
     let expanded = quote! {
         const _: () = {

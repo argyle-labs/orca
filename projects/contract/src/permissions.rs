@@ -75,7 +75,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn PermissionsProvider>>>> =
 /// storage/diagnostics registries so a plugin reload doesn't duplicate it).
 pub fn register_provider(provider: Arc<dyn PermissionsProvider>) {
     let mut g = GLOBAL.write().expect("permissions registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -108,12 +108,12 @@ async fn resolve(path: &str) -> Option<(Arc<dyn PermissionsProvider>, PermInfo)>
     let all = providers();
     for specific in all.iter().filter(|p| p.name() != "posix") {
         if let Some(info) = specific.read(path).await {
-            return Some((specific.clone(), info));
+            return Some((Arc::clone(specific), info));
         }
     }
     for fallback in all.iter().filter(|p| p.name() == "posix") {
         if let Some(info) = fallback.read(path).await {
-            return Some((fallback.clone(), info));
+            return Some((Arc::clone(fallback), info));
         }
     }
     None
@@ -139,6 +139,7 @@ pub async fn detect_candidates(path: &str) -> Vec<PermCandidate> {
 /// Pure ranking core: fold reference peers into candidates by mode, drop the mode
 /// the target already has, and order by evidence weight (count desc, then mode for
 /// determinism). Split out so it is unit-testable without a filesystem.
+#[must_use]
 pub fn rank_candidates(
     peers: Vec<(String, PermInfo)>,
     current_mode: Option<u32>,
@@ -197,6 +198,7 @@ pub async fn detect_owner_candidates(path: &str) -> Vec<OwnerCandidate> {
 
 /// Pure ranking core for owners — the [`rank_candidates`] shape, keyed on
 /// `(uid, gid)`. Split out so it is unit-testable without a filesystem.
+#[must_use]
 pub fn rank_owner_candidates(
     peers: Vec<(String, PermInfo)>,
     current_owner: Option<(u32, u32)>,
@@ -247,7 +249,7 @@ pub async fn dispatch_op(
     provider: &dyn PermissionsProvider,
     op: &str,
     args: serde_json::Value,
-) -> std::result::Result<serde_json::Value, serde_json::Value> {
+) -> Result<serde_json::Value, serde_json::Value> {
     fn err(msg: impl Into<String>) -> serde_json::Value {
         serde_json::Value::String(msg.into())
     }
@@ -276,7 +278,7 @@ pub type InvokeThunk = Arc<
             &str,
             serde_json::Value,
             Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<serde_json::Value, serde_json::Value>
+        ) -> Result<serde_json::Value, serde_json::Value>
         + Send
         + Sync
         + 'static,
@@ -307,9 +309,9 @@ impl PermissionsProxy {
         op: &'static str,
         path: &str,
     ) -> BoxFuture<'_, T> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
-        let args = serde_json::Value::String(path.to_string());
+        let args = serde_json::Value::String(path.to_owned());
         Box::pin(async move {
             let call = crate::invocation_scope::capture("permissions", &name);
             let result = tokio::task::spawn_blocking(move || invoke(op, args, call)).await;
@@ -350,7 +352,7 @@ mod tests {
 
     fn peer(path: &str, mode: u32) -> (String, PermInfo) {
         (
-            path.to_string(),
+            path.to_owned(),
             PermInfo {
                 mode,
                 uid: 99,
@@ -404,9 +406,9 @@ mod tests {
         // The measured shape of #620: modes agree everywhere, one path's owner
         // does not, and that alone made prune fail on all 107 snapshots.
         let peers = vec![
-            ("/mnt/user/pbs/ct/101".to_string(), pi(0o755, 34, 34)),
-            ("/mnt/user/pbs/ct/102".to_string(), pi(0o755, 34, 34)),
-            ("/mnt/user/pbs/vm/103".to_string(), pi(0o755, 34, 34)),
+            ("/mnt/user/pbs/ct/101".to_owned(), pi(0o755, 34, 34)),
+            ("/mnt/user/pbs/ct/102".to_owned(), pi(0o755, 34, 34)),
+            ("/mnt/user/pbs/vm/103".to_owned(), pi(0o755, 34, 34)),
         ];
         // Target: same mode, wrong owner.
         let out = rank_owner_candidates(peers.clone(), Some((99, 100)));
@@ -422,8 +424,8 @@ mod tests {
     #[test]
     fn a_path_already_matching_its_peers_yields_no_owner_candidate() {
         let peers = vec![
-            ("/a".to_string(), pi(0o755, 34, 34)),
-            ("/b".to_string(), pi(0o755, 34, 34)),
+            ("/a".to_owned(), pi(0o755, 34, 34)),
+            ("/b".to_owned(), pi(0o755, 34, 34)),
         ];
         assert!(rank_owner_candidates(peers, Some((34, 34))).is_empty());
     }
@@ -431,9 +433,9 @@ mod tests {
     #[test]
     fn owner_candidates_rank_by_evidence_then_deterministically() {
         let peers = vec![
-            ("/a".to_string(), pi(0o755, 34, 34)),
-            ("/b".to_string(), pi(0o755, 34, 34)),
-            ("/c".to_string(), pi(0o755, 99, 100)),
+            ("/a".to_owned(), pi(0o755, 34, 34)),
+            ("/b".to_owned(), pi(0o755, 34, 34)),
+            ("/c".to_owned(), pi(0o755, 99, 100)),
         ];
         let out = rank_owner_candidates(peers, Some((0, 0)));
         assert_eq!((out[0].uid, out[0].gid), (34, 34), "most evidence first");
@@ -446,8 +448,8 @@ mod tests {
         // 34:34 and 34:100 are different owners; collapsing on uid alone would
         // suggest a gid the peers never actually use.
         let peers = vec![
-            ("/a".to_string(), pi(0o755, 34, 34)),
-            ("/b".to_string(), pi(0o755, 34, 100)),
+            ("/a".to_owned(), pi(0o755, 34, 34)),
+            ("/b".to_owned(), pi(0o755, 34, 100)),
         ];
         let out = rank_owner_candidates(peers, None);
         assert_eq!(out.len(), 2, "{out:?}");

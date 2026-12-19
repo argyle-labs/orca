@@ -37,7 +37,13 @@ fn doc_paths_resolve() {
                 }
                 _ => (tok, None),
             };
-            if !(rel.ends_with(".rs") || rel.ends_with(".md")) {
+            if !(std::path::Path::new(rel)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+                || std::path::Path::new(rel)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md")))
+            {
                 continue;
             }
             let full = repo_root.join(rel);

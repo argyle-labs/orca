@@ -29,27 +29,30 @@ pub enum Risk {
 }
 
 impl Risk {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Risk::Low => "low",
-            Risk::Medium => "medium",
-            Risk::High => "high",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "low" => Some(Risk::Low),
-            "medium" => Some(Risk::Medium),
-            "high" => Some(Risk::High),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
             _ => None,
         }
     }
 
     /// Risk for a verb that declared none: reads are low, everything else is
     /// medium. Never `High`.
-    pub fn derived(read_shaped: bool) -> Self {
-        if read_shaped { Risk::Low } else { Risk::Medium }
+    #[must_use]
+    pub const fn derived(read_shaped: bool) -> Self {
+        if read_shaped { Self::Low } else { Self::Medium }
     }
 }
 

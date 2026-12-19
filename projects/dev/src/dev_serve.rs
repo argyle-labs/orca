@@ -24,7 +24,7 @@ struct BinaryCache {
 }
 
 impl BinaryCache {
-    fn empty() -> Self {
+    const fn empty() -> Self {
         Self {
             mtime: None,
             sha256: String::new(),
@@ -66,42 +66,38 @@ impl Srv {
 }
 
 async fn version_handler(State(srv): State<Srv>) -> impl IntoResponse {
-    match srv.ensure_fresh().await {
-        Err(e) => (
+    if let Err(e) = srv.ensure_fresh().await {
+        (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             format!("{{\"error\":\"{e}\"}}"),
         )
-            .into_response(),
-        Ok(()) => {
-            let sha = srv.cache.read().await.sha256.clone();
-            axum::Json(serde_json::json!({ "sha256": sha })).into_response()
-        }
+            .into_response()
+    } else {
+        let sha = srv.cache.read().await.sha256.clone();
+        axum::Json(serde_json::json!({ "sha256": sha })).into_response()
     }
 }
 
 async fn binary_handler(State(srv): State<Srv>) -> impl IntoResponse {
-    match srv.ensure_fresh().await {
-        Err(e) => (
+    if let Err(e) = srv.ensure_fresh().await {
+        (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             format!("error: {e}"),
         )
-            .into_response(),
-        Ok(()) => {
-            let bytes = srv.cache.read().await.bytes.clone();
-            (
-                [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
-                bytes,
-            )
-                .into_response()
-        }
+            .into_response()
+    } else {
+        let bytes = srv.cache.read().await.bytes.clone();
+        (
+            [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response()
     }
 }
 
 pub async fn cmd_dev_serve(binary: Option<&Path>, port: u16) -> Result<()> {
     let port = if port == 0 { DEFAULT_PORT } else { port };
-    let binary_path = binary
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_BINARY));
+    let binary_path = binary.map_or_else(|| PathBuf::from(DEFAULT_BINARY), Path::to_path_buf);
 
     if !binary_path.exists() {
         anyhow::bail!(
@@ -125,7 +121,7 @@ pub async fn cmd_dev_serve(binary: Option<&Path>, port: u16) -> Result<()> {
     println!("[orca dev serve] listening on http://0.0.0.0:{port}");
     println!("[orca dev serve]   GET /version.json  — sha256 of current build");
     println!("[orca dev serve]   GET /binary         — binary bytes");
-    println!("[orca dev serve] On each peer: orca update --source http://<host-i-ip>:{port}",);
+    println!("[orca dev serve] On each peer: orca update --source http://<host-i-ip>:{port}");
 
     let app = Router::new()
         .route("/version.json", get(version_handler))

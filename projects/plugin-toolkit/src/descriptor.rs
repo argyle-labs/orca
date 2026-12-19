@@ -96,6 +96,7 @@ pub struct DescriptorTable {
 impl DescriptorTable {
     /// Construct a table. Use in a `static`:
     /// `static TABLE: DescriptorTable = DescriptorTable::new(&DESCRIPTORS, DEFS);`
+    #[must_use]
     pub const fn new(descriptors: &'static [EndpointDescriptor], defs: &'static str) -> Self {
         Self {
             descriptors,

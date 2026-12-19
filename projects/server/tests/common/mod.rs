@@ -27,7 +27,7 @@ fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// An isolated environment: holds the env lock and a fresh tempdir for the
@@ -167,7 +167,7 @@ pub(crate) async fn mint_member_session_cookie(env: &IsolatedEnv) -> String {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
         .expect("signin set a session cookie")
-        .to_string()
+        .to_owned()
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -237,13 +237,12 @@ pub(crate) async fn oneshot_raw_with_headers(
     for (name, value) in headers {
         builder = builder.header(*name, value.clone());
     }
-    let req_body = match &body {
-        Some(json) => {
-            builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
-            Body::from(serde_json::to_vec(json).unwrap())
-        }
-        None => Body::empty(),
-    };
+    if body.is_some() {
+        builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
+    }
+    let req_body = body.as_ref().map_or_else(Body::empty, |json| {
+        Body::from(serde_json::to_vec(json).unwrap())
+    });
     let mut req = builder.body(req_body).unwrap();
     req.extensions_mut().insert(ConnectInfo(peer));
 

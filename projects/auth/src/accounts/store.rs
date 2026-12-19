@@ -13,16 +13,16 @@ pub enum AccountState {
 }
 
 impl AccountState {
-    fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
-            AccountState::Pending => "pending",
-            AccountState::Active => "active",
+            Self::Pending => "pending",
+            Self::Active => "active",
         }
     }
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
     pub id: Id,
@@ -89,7 +89,11 @@ fn id_col(i: usize, s: &str) -> rusqlite::Result<Id> {
 fn kind_text(kind: AccountKind) -> Result<String> {
     match serde_json::to_value(kind)? {
         serde_json::Value::String(s) => Ok(s),
-        other => bail!("account kind encodes as {other}"),
+        other @ (serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::Array(_)
+        | serde_json::Value::Object(_)) => bail!("account kind encodes as {other}"),
     }
 }
 
@@ -276,7 +280,7 @@ pub enum JournalStatus {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Rotation {
     pub id: Id,
@@ -293,7 +297,11 @@ pub struct Rotation {
 fn enum_text<T: Serialize>(v: T) -> Result<String> {
     match serde_json::to_value(v)? {
         serde_json::Value::String(s) => Ok(s),
-        other => bail!("journal value encodes as {other}"),
+        other @ (serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::Array(_)
+        | serde_json::Value::Object(_)) => bail!("journal value encodes as {other}"),
     }
 }
 

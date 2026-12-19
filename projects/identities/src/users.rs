@@ -93,11 +93,11 @@ pub fn insert(
     )?;
     db::replicate::notify_write("users");
     Ok(User {
-        id: id.to_string(),
-        username: username.to_string(),
-        role: role.to_string(),
-        created_at: now.to_string(),
-        password_updated_at: now.to_string(),
+        id: id.to_owned(),
+        username: username.to_owned(),
+        role: role.to_owned(),
+        created_at: now.to_owned(),
+        password_updated_at: now.to_owned(),
         email: None,
     })
 }
@@ -149,6 +149,7 @@ pub fn set_password_hash(conn: &Connection, id: &str, new_hash: &str, now: &str)
 
 /// 1 to 64 ASCII letters, digits, `.`, `_` or `-`. ASCII only, so no control
 /// characters and no look-alike Unicode.
+#[must_use]
 pub fn is_valid_username(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes()
@@ -158,6 +159,7 @@ pub fn is_valid_username(s: &str) -> bool {
 /// Minimal, pure sanity check for a contact address: exactly one `@` with a
 /// non-empty local part and a domain that contains a `.`. Deliberately not a
 /// full RFC validator — it only rejects obviously-unroutable input.
+#[must_use]
 pub fn is_plausible_email(s: &str) -> bool {
     let mut parts = s.split('@');
     let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
@@ -722,7 +724,7 @@ mod tests {
         insert(&conn, "u1", "alice", "h", "admin", "t0").unwrap();
         seed_credentials(&conn, "u1");
         assert!(set_role(&conn, "u1", "user", "t1").unwrap());
-        assert_eq!(token_roles(&conn, "u1"), vec!["read".to_string()]);
+        assert_eq!(token_roles(&conn, "u1"), vec!["read".to_owned()]);
         assert_eq!(active_sessions(&conn, "u1"), 0);
     }
 
@@ -735,7 +737,7 @@ mod tests {
         assert!(set_role(&conn, "u1", "admin", "t1").unwrap());
         assert_eq!(
             token_roles(&conn, "u1"),
-            vec!["admin".to_string(), "read".to_string()]
+            vec!["admin".to_owned(), "read".to_owned()]
         );
         assert_eq!(active_sessions(&conn, "u1"), 0);
     }
@@ -748,7 +750,7 @@ mod tests {
         assert!(set_role(&conn, "u1", "admin", "t1").unwrap());
         assert_eq!(
             token_roles(&conn, "u1"),
-            vec!["admin".to_string(), "read".to_string()]
+            vec!["admin".to_owned(), "read".to_owned()]
         );
         assert_eq!(active_sessions(&conn, "u1"), 1);
     }
@@ -765,7 +767,7 @@ mod tests {
         let end = start + sql[start..].find(')').unwrap();
         sql[start..end]
             .split(',')
-            .map(|r| r.trim().trim_matches('\'').to_string())
+            .map(|r| r.trim().trim_matches('\'').to_owned())
             .collect()
     }
 
@@ -811,7 +813,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(token_roles(&conn, "u1"), vec!["read".to_string()]);
+        assert_eq!(token_roles(&conn, "u1"), vec!["read".to_owned()]);
         assert_eq!(active_sessions(&conn, "u1"), 0);
     }
 

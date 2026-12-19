@@ -35,10 +35,12 @@ fn make_erased<T: contract::OrcaTool>() -> Box<dyn ErasedTool> {
 
 inventory::collect!(ToolRegistration);
 
-pub fn second_factor_ok(requires_second_factor: bool, second_factor: bool) -> bool {
+#[must_use]
+pub const fn second_factor_ok(requires_second_factor: bool, second_factor: bool) -> bool {
     !requires_second_factor || second_factor
 }
 
+#[must_use]
 pub fn authorize(
     caller_role: &str,
     can_mutate: bool,

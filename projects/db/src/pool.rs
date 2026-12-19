@@ -98,15 +98,15 @@ struct Pooled {
 impl Db {
     /// The process-wide handle: the pooled strategy once [`Db::init_process`]
     /// has run, else a per-call strategy (CLI, tests, pre-startup).
-    pub fn process() -> Db {
-        PROCESS.get().cloned().unwrap_or_else(Db::per_call)
+    pub fn process() -> Self {
+        PROCESS.get().cloned().unwrap_or_else(Self::per_call)
     }
 
     /// A per-call handle that opens a fresh `open_default()` connection for each
     /// `read`/`write`/`tx`. Honors the task-local/thread-local/env path
     /// override. Used by CLI (one call per process) and tests.
-    pub fn per_call() -> Db {
-        Db {
+    pub fn per_call() -> Self {
+        Self {
             strategy: Arc::new(Strategy::PerCall),
         }
     }
@@ -117,7 +117,7 @@ impl Db {
     /// The writer opens FIRST (running `apply_schema` + migrations via
     /// `open_default`), so the readers that follow find the schema initialized
     /// and skip it — and, being `query_only`, could not create it anyway.
-    pub fn init_process() -> Result<Db> {
+    pub fn init_process() -> Result<Self> {
         if let Some(db) = PROCESS.get() {
             return Ok(db.clone());
         }
@@ -127,7 +127,7 @@ impl Db {
         for _ in 0..n {
             readers.push(Mutex::new(open_reader()?));
         }
-        let db = Db {
+        let db = Self {
             strategy: Arc::new(Strategy::Pooled(Pooled {
                 writer: Mutex::new(writer),
                 readers,
@@ -288,9 +288,7 @@ fn run_with_path_override<R>(path: Option<std::path::PathBuf>, f: impl FnOnce() 
 
 /// How many reader connections to open: `min(MAX_READERS, parallelism)`, min 2.
 fn reader_count() -> usize {
-    let par = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2);
+    let par = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
     par.clamp(2, MAX_READERS)
 }
 

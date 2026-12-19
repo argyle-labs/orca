@@ -110,6 +110,7 @@ pub const LEGACY_SECRET_FILE_DIR: &str = "/etc/orca/smb-creds";
 /// mount overwrites its own secret-file and teardown can compute exactly which
 /// file to remove. Shared by the daemon-side writer and the root-side allowlist
 /// so the two never disagree on where a mount's secret-file lives.
+#[must_use]
 pub fn secret_file_path(target: &str) -> String {
     let slug: String = target
         .bytes()
@@ -132,6 +133,7 @@ pub fn secret_file_path(target: &str) -> String {
 /// A path is legal iff it round-trips: recomputing [`secret_file_path`] from the
 /// slug it carries reproduces the path exactly, which forecloses `..`, nested
 /// components, and any name a target could not have produced.
+#[must_use]
 pub fn is_valid_secret_file_path(path: &str) -> bool {
     let Some(name) = path.strip_prefix(&format!("{SECRET_FILE_DIR}/")) else {
         return false;
@@ -155,7 +157,7 @@ pub struct SecretFile {
     pub contents: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "fs")]
 #[schemars(
     description = "The validated option set core carries between a backend's `validate_spec` and `render_options`. Core is fstype-agnostic: it holds only the opaque, already comma-joined option string a backend produced — every backend owns the grammar of its own options entirely inside its plugin (parsing at declare time, rendering — including any safety floor — locally). Core neither parses nor interprets these bytes; it round-trips them verbatim."
@@ -170,7 +172,7 @@ pub enum OptionSet {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(
     description = "A declarative mount as the core store holds it, in typed form — the input to [`StorageBackend::validate_spec`]. Core builds this from a `managed_mounts` row (whose `options`/`kind`/`credential` are still strings) and hands it to the owning backend to validate. Plain serde so it crosses the plugin boundary."
 )]
@@ -206,7 +208,7 @@ pub struct MountSpec {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(
     description = "A [`MountSpec`] a backend has validated and normalized: the raw option string parsed into a typed [`OptionSet`] the backend guarantees it can render. Carries the same identity fields as the spec so downstream consumers (the autofs renderer) need only the normalized form."
 )]
@@ -433,7 +435,7 @@ pub trait StorageBackend: Send + Sync {
     /// Provider descriptor for `storage.list` / topology.
     fn provider(&self) -> StorageProvider {
         StorageProvider {
-            name: self.name().to_string(),
+            name: self.name().to_owned(),
             kind: self.kind(),
             endpoint: self.endpoint(),
             capabilities: self.capabilities(),
@@ -629,6 +631,7 @@ pub trait StorageBackend: Send + Sync {
 /// verbatim — byte-identical to what a backend rendered (or, for an un-migrated
 /// backend, the declared string). The canonical renderer the default
 /// [`StorageBackend::render_options`] delegates to.
+#[must_use]
 pub fn render_option_set(set: &OptionSet) -> String {
     match set {
         OptionSet::Raw { options } => options.clone().unwrap_or_default(),
@@ -646,7 +649,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn StorageBackend>>>> =
 /// dev rebuild / reconnect doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn StorageBackend>) {
     let mut g = GLOBAL.write().expect("storage registry poisoned");
-    let name = backend.name().to_string();
+    let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
     } else {
@@ -740,7 +743,7 @@ pub fn register_guest_applier(applier: Arc<dyn GuestMountApplier>) {
     let mut g = GUEST_APPLIERS
         .write()
         .expect("guest applier registry poisoned");
-    let name = applier.name().to_string();
+    let name = applier.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|a| a.name() == name) {
         *slot = applier;
     } else {
@@ -801,13 +804,13 @@ impl GuestApplierProxy {
     {
         let args_json = serde_json::to_string(&args)
             .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("storage", &self.name);
         let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
             .await
             .map_err(|e| StorageError::Transport(format!("`{op}` proxy task failed: {e}")))??;
         // Appliers return no payload; a non-empty body is tolerated (ignored).
-        let _ = out;
+        _ = out;
         Ok(())
     }
 }
@@ -833,9 +836,9 @@ impl GuestMountApplier for GuestApplierProxy {
         self.call(
             "guest_mount_remove",
             GuestRemoveArgs {
-                guest: guest.to_string(),
-                target: target.to_string(),
-                source: source.map(str::to_string),
+                guest: guest.to_owned(),
+                target: target.to_owned(),
+                source: source.map(str::to_owned),
             },
         )
         .await
@@ -1007,7 +1010,7 @@ impl StorageProxy {
     {
         let args_json = serde_json::to_string(&args)
             .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("storage", &self.name);
         let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
             .await
@@ -1092,7 +1095,7 @@ impl StorageBackend for StorageProxy {
         self.call(
             "remove_export",
             RemoveExportArgs {
-                path: path.to_string(),
+                path: path.to_owned(),
             },
         )
         .await
@@ -1102,8 +1105,8 @@ impl StorageBackend for StorageProxy {
         self.call(
             "mount",
             MountArgs {
-                id: id.to_string(),
-                target: target.to_string(),
+                id: id.to_owned(),
+                target: target.to_owned(),
             },
         )
         .await
@@ -1113,14 +1116,14 @@ impl StorageBackend for StorageProxy {
         self.call(
             "unmount",
             UnmountArgs {
-                target: target.to_string(),
+                target: target.to_owned(),
             },
         )
         .await
     }
 
     async fn usage(&self, id: &str) -> Result<Usage, StorageError> {
-        self.call("usage", IdArg { id: id.to_string() }).await
+        self.call("usage", IdArg { id: id.to_owned() }).await
     }
 
     async fn recover_stale(
@@ -1280,6 +1283,7 @@ pub fn backend(name: &str) -> Option<Arc<dyn StorageBackend>> {
 }
 
 /// Descriptor rows for every registered provider — the `storage.list` view.
+#[must_use]
 pub fn providers() -> Vec<StorageProvider> {
     backends().iter().map(|b| b.provider()).collect()
 }
@@ -1291,6 +1295,7 @@ pub fn providers() -> Vec<StorageProvider> {
 /// `445`). `None` when no registered backend owns the fstype or the owner
 /// declares no probe port — the source is then not TCP-probed. The seam that
 /// keeps the port number in the owning plugin, not in [`source_endpoint`].
+#[must_use]
 pub fn source_port_for_fstype(fstype: &str) -> Option<u16> {
     backends()
         .iter()
@@ -1366,7 +1371,7 @@ mod tests {
         }
         async fn unmount(&self, target: &str) -> Result<MountOutcome, StorageError> {
             Ok(MountOutcome {
-                target: target.to_string(),
+                target: target.to_owned(),
                 mounted: false,
                 recovered: false,
                 detail: None,
@@ -1537,7 +1542,9 @@ mod tests {
     #[test]
     fn register_from_def_rejects_unknown_kind_and_capability() {
         let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("null".into()));
-        assert!(register_from_def("x".into(), "nope", "e".into(), &[], thunk.clone()).is_err());
+        assert!(
+            register_from_def("x".into(), "nope", "e".into(), &[], Arc::clone(&thunk)).is_err()
+        );
         assert!(
             register_from_def("x".into(), "object", "e".into(), &["fly".into()], thunk).is_err()
         );
@@ -1552,7 +1559,7 @@ mod tests {
             fstype: "nfs4".into(),
             source: "nas:/export/pool".into(),
             failover_sources: vec![],
-            options: options.map(str::to_string),
+            options: options.map(str::to_owned),
             credential: None,
             remount_policy: None,
             enabled: true,
@@ -1766,8 +1773,8 @@ mod tests {
         // And `source_endpoint` composes the generic host parse with the
         // backend-resolved port.
         assert_eq!(
-            mount_table::source_endpoint("primary:/srv/pool", "nfs4"),
-            Some(("primary".to_string(), 2049))
+            source_endpoint("primary:/srv/pool", "nfs4"),
+            Some(("primary".to_owned(), 2049))
         );
 
         deregister_backend("port-nfs");

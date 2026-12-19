@@ -180,17 +180,18 @@ impl FromDbValue for f64 {
 
 impl<T: ToDbValue> ToDbValue for Option<T> {
     fn to_dbvalue(&self) -> DbValue {
-        match self {
-            Some(x) => x.to_dbvalue(),
-            None => DbValue::Null,
-        }
+        self.as_ref().map_or(DbValue::Null, ToDbValue::to_dbvalue)
     }
 }
 impl<T: FromDbValue> FromDbValue for Option<T> {
     fn from_dbvalue(v: &DbValue) -> Result<Self> {
         match v {
             DbValue::Null => Ok(None),
-            other => Ok(Some(T::from_dbvalue(other)?)),
+            other @ (DbValue::Int(_)
+            | DbValue::Real(_)
+            | DbValue::Text(_)
+            | DbValue::Bool(_)
+            | DbValue::Blob(_)) => Ok(Some(T::from_dbvalue(other)?)),
         }
     }
 }
@@ -205,6 +206,7 @@ pub fn field_from_row<T: FromDbValue>(row: &crate::abi::DbRow, col: &str) -> Res
 /// into the user-facing "name already exists; use <plugin>.update"
 /// message. Falls through unchanged for any other error so genuine I/O
 /// failures aren't masked.
+#[must_use]
 pub fn map_insert_conflict(err: anyhow::Error, plugin: &str, name: &str) -> anyhow::Error {
     let msg = format!("{err:#}");
     if msg.contains("UNIQUE") || msg.contains("PRIMARY") {
@@ -234,6 +236,7 @@ pub fn validate_endpoint_name(name: &str) -> Result<()> {
 
 /// Build the "not registered; use <plugin>.create" error used by `.update`
 /// and `.delete` when the row isn't found.
+#[must_use]
 pub fn missing_row_error(plugin: &str, name: &str) -> anyhow::Error {
     anyhow!("{plugin} endpoint '{name}' not registered; use {plugin}.create")
 }

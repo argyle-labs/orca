@@ -174,7 +174,7 @@ fn operation_markers(specs_dir: &Path) -> Result<MarkerMap> {
         } else {
             utils::yaml::from_str(&raw).with_context(|| format!("parse {name} as YAML"))?
         };
-        markers_from_spec_value(&value, &mut out).with_context(|| name.to_string())?;
+        markers_from_spec_value(&value, &mut out).with_context(|| name.to_owned())?;
     }
     Ok(out)
 }
@@ -197,7 +197,7 @@ fn read_markers(obj: &serde_json::Map<String, serde_json::Value>, at: &str) -> R
     })
 }
 
-fn merge(into: &mut Markers, mk: Markers) {
+const fn merge(into: &mut Markers, mk: Markers) {
     into.user_callable |= mk.user_callable;
     into.admin |= mk.admin;
     into.no_tool |= mk.no_tool;
@@ -293,7 +293,8 @@ pub(crate) fn check_marker_usage(
 fn collect_methods(file: &syn2::File, locals: &BTreeSet<String>) -> Vec<Method> {
     let mut out = Vec::new();
     let mut total = 0usize;
-    let mut drops: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut drops: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::default();
     for item in &file.items {
         let syn2::Item::Impl(imp) = item else {
             continue;
@@ -402,8 +403,7 @@ fn classify(
         // unchanged; accepting only `String` here silently dropped every
         // operation carrying a numeric-array filter.
         if let Some(elem) = slice_or_vec_inner(inner)
-            && let Some(elem_ty) = ["String"]
-                .iter()
+            && let Some(elem_ty) = std::iter::once(&"String")
                 .chain(SCALARS.iter())
                 .find(|t| is_ident(elem, t))
         {
@@ -502,7 +502,7 @@ const NONZERO: &[(&str, &str)] = &[
 fn field(name: &str, ty: &str, call_expr: &str) -> Param {
     Param {
         field_decl: format!("    pub {name}: {ty},"),
-        call_expr: call_expr.to_string(),
+        call_expr: call_expr.to_owned(),
     }
 }
 
@@ -518,7 +518,7 @@ fn rendered_external_type(ty: &syn2::Type) -> Option<String> {
     EXTERNAL_TYPES
         .iter()
         .find(|(ident, _)| *ident == last)
-        .map(|(_, path)| (*path).to_string())
+        .map(|(_, path)| (*path).to_owned())
 }
 
 /// If `ty` is a `types::Foo` path (a locally-defined generated type), render it
@@ -698,7 +698,7 @@ fn collect_type_field_refs(
 }
 
 fn close_over(seed: &str, refs: &HashMap<String, Vec<String>>, out: &mut BTreeSet<String>) {
-    if !out.insert(seed.to_string()) {
+    if !out.insert(seed.to_owned()) {
         return;
     }
     if let Some(children) = refs.get(seed) {
@@ -847,10 +847,10 @@ mod tests {
         let mut out = MarkerMap::new();
         markers_from_spec_value(&spec, &mut out).unwrap();
         assert_eq!(out.len(), 3);
-        assert_eq!(out[&("POST".to_string(), "/vms".to_string())], uc());
-        assert!(out[&("GET".to_string(), "/vms".to_string())].admin);
-        assert!(out[&("DELETE".to_string(), "/vms/{id}".to_string())].no_tool);
-        assert!(!out.contains_key(&("PUT".to_string(), "/vms/{id}".to_string())));
+        assert_eq!(out[&("POST".to_owned(), "/vms".to_owned())], uc());
+        assert!(out[&("GET".to_owned(), "/vms".to_owned())].admin);
+        assert!(out[&("DELETE".to_owned(), "/vms/{id}".to_owned())].no_tool);
+        assert!(!out.contains_key(&("PUT".to_owned(), "/vms/{id}".to_owned())));
     }
 
     #[test]
@@ -878,7 +878,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.len(), 1);
-        assert!(out.contains_key(&("PATCH".to_string(), "/x".to_string())));
+        assert!(out.contains_key(&("PATCH".to_owned(), "/x".to_owned())));
     }
 
     #[test]
@@ -900,8 +900,8 @@ mod tests {
         }}});
         let mut out = MarkerMap::new();
         markers_from_spec_value(&spec, &mut out).unwrap();
-        let get = out[&("GET".to_string(), "/x".to_string())];
-        let post = out[&("POST".to_string(), "/x".to_string())];
+        let get = out[&("GET".to_owned(), "/x".to_owned())];
+        let post = out[&("POST".to_owned(), "/x".to_owned())];
         assert!(get.admin);
         assert!(post.admin && post.user_callable);
         assert_eq!(tool_policy(false, get), ("admin", false));
@@ -941,7 +941,7 @@ mod tests {
             },
         ] {
             let mut markers = MarkerMap::new();
-            markers.insert(("GET".to_string(), "/vm/{id}".to_string()), mk);
+            markers.insert(("GET".to_owned(), "/vm/{id}".to_owned()), mk);
             assert!(check_marker_usage(&markers, &generated, "prox").is_err());
         }
     }
@@ -949,16 +949,16 @@ mod tests {
     #[test]
     fn matched_or_opt_in_only_markers_pass() {
         let generated = client_operation_keys(&gen_file());
-        assert!(generated.contains(&("DELETE".to_string(), "/vms/{id}".to_string())));
+        assert!(generated.contains(&("DELETE".to_owned(), "/vms/{id}".to_owned())));
         let mut markers = MarkerMap::new();
         markers.insert(
-            ("DELETE".to_string(), "/vms/{id}".to_string()),
+            ("DELETE".to_owned(), "/vms/{id}".to_owned()),
             Markers {
                 no_tool: true,
                 ..Markers::default()
             },
         );
-        markers.insert(("POST".to_string(), "/nope".to_string()), uc());
+        markers.insert(("POST".to_owned(), "/nope".to_owned()), uc());
         assert!(check_marker_usage(&markers, &generated, "prox").is_ok());
     }
 
@@ -975,7 +975,7 @@ mod tests {
             &mut out,
         )
         .unwrap();
-        let m = out[&("POST".to_string(), "/x".to_string())];
+        let m = out[&("POST".to_owned(), "/x".to_owned())];
         assert!(m.user_callable && m.admin);
         assert_eq!(tool_policy(true, m), ("admin", false));
     }
@@ -1039,7 +1039,7 @@ mod tests {
     fn collect_types_idents_nested() {
         let mut out = Vec::new();
         collect_types_idents_in_ty(&ty("Option<Vec<types::Vm>>"), &mut out);
-        assert_eq!(out, vec!["Vm".to_string()]);
+        assert_eq!(out, vec!["Vm".to_owned()]);
     }
 
     #[test]
@@ -1053,7 +1053,7 @@ mod tests {
     fn collect_types_idents_ref_and_slice() {
         let mut out = Vec::new();
         collect_types_idents_in_ty(&ty("&[types::Node]"), &mut out);
-        assert_eq!(out, vec!["Node".to_string()]);
+        assert_eq!(out, vec!["Node".to_owned()]);
     }
 
     // ── collect_local_idents ──
@@ -1061,7 +1061,7 @@ mod tests {
     fn collect_local_idents_finds_locals_only() {
         let mut out = Vec::new();
         collect_local_idents(&ty("Option<Vm>"), &locals(), &mut out);
-        assert_eq!(out, vec!["Vm".to_string()]);
+        assert_eq!(out, vec!["Vm".to_owned()]);
         let mut out2 = Vec::new();
         collect_local_idents(&ty("Option<String>"), &locals(), &mut out2);
         assert!(out2.is_empty());
@@ -1132,7 +1132,7 @@ mod tests {
                 .contains("Option<crate :: generated :: types :: Vm>")
         );
         assert_eq!(p.call_expr, "args.kind");
-        assert_eq!(seeds, vec!["Vm".to_string()]);
+        assert_eq!(seeds, vec!["Vm".to_owned()]);
     }
 
     #[test]
@@ -1255,7 +1255,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.unwrap(), "crate :: generated :: types :: Vm");
-        assert_eq!(seeds, vec!["Vm".to_string()]);
+        assert_eq!(seeds, vec!["Vm".to_owned()]);
     }
 
     #[test]
@@ -1266,7 +1266,7 @@ mod tests {
         )
         .unwrap();
         assert!(r.unwrap().contains("Vec"));
-        assert_eq!(seeds, vec!["Node".to_string()]);
+        assert_eq!(seeds, vec!["Node".to_owned()]);
     }
 
     #[test]
@@ -1310,7 +1310,7 @@ mod tests {
     }
 
     // ── file-level: collect_type_idents / field_refs / anchor / methods ──
-    const GEN: &str = r#"
+    const GEN: &str = r"
         pub mod types {
             pub struct Vm { pub config: VmConfig }
             pub struct VmConfig { pub name: String }
@@ -1328,7 +1328,7 @@ mod tests {
             /// no doc path here
             pub async fn mystery(&self) -> Result<ResponseValue<types::Vm>, Error<X>> { todo!() }
         }
-    "#;
+    ";
 
     fn gen_file() -> syn2::File {
         syn2::parse_file(GEN).unwrap()
@@ -1348,9 +1348,9 @@ mod tests {
         let file = gen_file();
         let ids = collect_type_idents(&file);
         let refs = collect_type_field_refs(&file, &ids);
-        assert_eq!(refs["Vm"], vec!["VmConfig".to_string()]);
+        assert_eq!(refs["Vm"], vec!["VmConfig".to_owned()]);
         assert!(refs["VmConfig"].is_empty());
-        assert_eq!(refs["Kind"], vec!["Node".to_string()]);
+        assert_eq!(refs["Kind"], vec!["Node".to_owned()]);
     }
 
     #[test]
@@ -1378,7 +1378,7 @@ mod tests {
         assert_eq!(m.path, "/vms");
         assert_eq!(m.params.len(), 1);
         assert!(m.ret.as_ref().unwrap().contains("Vm"));
-        assert!(m.type_seeds.contains(&"VmConfig".to_string()));
+        assert!(m.type_seeds.contains(&"VmConfig".to_owned()));
     }
 
     #[test]
@@ -1396,8 +1396,8 @@ mod tests {
     fn anchor_jsonschema_marks_needed_only() {
         let mut file = gen_file();
         let mut needed = BTreeSet::new();
-        needed.insert("Vm".to_string());
-        needed.insert("VmConfig".to_string());
+        needed.insert("Vm".to_owned());
+        needed.insert("VmConfig".to_owned());
         let n = anchor_jsonschema(&mut file, &needed);
         assert_eq!(n, 2);
         let src = prettyplease::unparse(&file);
@@ -1557,7 +1557,7 @@ mod tests {
         )
         .unwrap();
         let ex = operation_markers(&dir).unwrap();
-        assert_eq!(ex[&("POST".to_string(), "/vms".to_string())], uc());
+        assert_eq!(ex[&("POST".to_owned(), "/vms".to_owned())], uc());
         std::fs::remove_dir_all(&dir).ok();
     }
 

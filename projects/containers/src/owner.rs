@@ -56,6 +56,7 @@ pub enum Found {
 ///
 /// Matches the runtime-native id or the container's name, because an operator
 /// addresses the one they know and both name the same container.
+#[must_use]
 pub fn held_locally(rows: &[crate::Container], id: &str) -> bool {
     let id = id.trim();
     rows.iter()
@@ -151,7 +152,7 @@ async fn page_on(
             <crate::ContainersList as contract::OrcaToolDef>::NAME,
             args,
             ctx.relay_caller(),
-            ctx.correlation_id().map(str::to_string),
+            ctx.correlation_id().map(str::to_owned),
         ),
     )
     .await
@@ -182,6 +183,7 @@ fn refusal_message(e: &anyhow::Error) -> Option<&str> {
 /// wanted, so it goes to the log, and a typed refusal is re-rendered under
 /// this host's refusal policy from the remote's own message, never the
 /// local context chain.
+#[must_use]
 pub fn system_error(name: &str, e: &anyhow::Error) -> String {
     let detail = format!("{e:#}");
     if let Some(fan_out) = e.downcast_ref::<contract::mesh_relay::RelayedFanOut>() {
@@ -190,16 +192,16 @@ pub fn system_error(name: &str, e: &anyhow::Error) -> String {
     if let Some(message) = refusal_message(e) {
         return utils::refusal::deny(name, message);
     }
-    match e.downcast_ref::<contract::OrcaError>() {
-        Some(oe) => {
-            tracing::warn!(system = name, error = %detail, "system could not be asked");
-            format!("{name}: {}", oe.kind.as_str())
-        }
-        None => {
+    e.downcast_ref::<contract::OrcaError>().map_or_else(
+        || {
             tracing::warn!(system = name, error = %detail, "system could not be asked");
             format!("{name}: unreachable")
-        }
-    }
+        },
+        |oe| {
+            tracing::warn!(system = name, error = %detail, "system could not be asked");
+            format!("{name}: {}", oe.kind.as_str())
+        },
+    )
 }
 
 /// Classify a completed search. Pure, so every outcome — including the two
@@ -211,6 +213,7 @@ pub fn system_error(name: &str, e: &anyhow::Error) -> String {
 /// container was found, and the systems we failed to reach cannot make a
 /// positive answer less true. Nothing found with a gap in the search is
 /// `Missing` carrying that gap, never a bare "no".
+#[must_use]
 pub fn classify(mut hits: Vec<String>, unreachable: Vec<String>) -> Found {
     hits.sort();
     hits.dedup();
@@ -246,7 +249,7 @@ pub async fn find(id: &str, local_rows: &[crate::Container], ctx: &contract::Too
     let mut set = tokio::task::JoinSet::new();
     for p in peers {
         let ctx = ctx.clone();
-        let id = id.trim().to_string();
+        let id = id.trim().to_owned();
         set.spawn(async move {
             match containers_on(&p.id, &ctx).await {
                 Ok(rows) => (held_locally(&rows, &id)).then_some(Ok(p.id)),
@@ -274,6 +277,7 @@ pub async fn find(id: &str, local_rows: &[crate::Container], ctx: &contract::Too
 ///
 /// Says which systems went unsearched, so "no such container" is never
 /// mistaken for "I searched everywhere".
+#[must_use]
 pub fn unresolved(id: &str, found: &Found) -> anyhow::Error {
     match found {
         Found::Missing { unreachable } if unreachable.is_empty() => {
@@ -389,10 +393,10 @@ mod tests {
 
     fn row(id: &str, name: &str) -> crate::Container {
         crate::Container {
-            id: id.to_string(),
-            name: name.to_string(),
+            id: id.to_owned(),
+            name: name.to_owned(),
             runtime: crate::RuntimeKind::Docker,
-            host: "testhost".to_string(),
+            host: "testhost".to_owned(),
             state: crate::ContainerState::Running,
             health: contract::health::Health::Unknown,
             restart_policy: crate::RestartPolicy::No,

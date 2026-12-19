@@ -46,7 +46,7 @@ pub const MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
 
 /// One tool the plugin contributes. The JSON shape matches the existing
 /// `ToolDef` that already crosses the FFI as a string, so porting is lossless.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolDef {
     pub id: String,
     pub name: String,
@@ -89,7 +89,7 @@ pub const HTTP_CONNECT: &str = "http_connect";
 /// not match `pin_sha256`.
 pub const HTTP_PIN_MISMATCH: &str = "http_pin_mismatch";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ApiCallPlan {
     pub method: String,
@@ -100,7 +100,7 @@ pub struct ApiCallPlan {
     pub route: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ApiCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<String>,
@@ -109,7 +109,7 @@ pub struct ApiCall {
     pub args: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolCall {
     pub tool: String,
     pub args: Value,
@@ -135,7 +135,7 @@ pub struct VerifiedCaller {
 }
 
 /// A single frame on the wire. `kind` tags the variant.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Frame {
     /// plugin → orca, first frame after connect. Declares identity + surface.
@@ -240,8 +240,9 @@ pub enum Frame {
 pub const HEARTBEAT_MSG: &str = "orca.heartbeat";
 
 impl Frame {
+    #[must_use]
     pub fn heartbeat() -> Self {
-        Frame::Log {
+        Self::Log {
             level: "trace".into(),
             msg: HEARTBEAT_MSG.into(),
             fields: Value::Null,
@@ -261,8 +262,8 @@ pub fn check_protocol(peer: &str) -> Result<(), IncompatibleProtocol> {
         return Ok(());
     }
     Err(IncompatibleProtocol {
-        peer: peer.to_string(),
-        ours: PROTOCOL_VERSION.to_string(),
+        peer: peer.to_owned(),
+        ours: PROTOCOL_VERSION.to_owned(),
     })
 }
 
@@ -341,7 +342,7 @@ mod tests {
         // length prefix is correct
         let len = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         assert_eq!(len as usize, bytes.len() - 4);
-        let mut cur = std::io::Cursor::new(bytes);
+        let mut cur = io::Cursor::new(bytes);
         let got = read_frame(&mut cur).unwrap().unwrap();
         assert_eq!(&got, f);
     }
@@ -561,7 +562,7 @@ mod tests {
 
     #[test]
     fn clean_eof_is_none() {
-        let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+        let mut empty = io::Cursor::new(Vec::<u8>::new());
         assert!(read_frame(&mut empty).unwrap().is_none());
     }
 
@@ -569,7 +570,7 @@ mod tests {
     fn oversize_length_rejected() {
         let mut bytes = (MAX_FRAME_BYTES + 1).to_le_bytes().to_vec();
         bytes.push(0);
-        let mut cur = std::io::Cursor::new(bytes);
+        let mut cur = io::Cursor::new(bytes);
         assert!(matches!(
             read_frame(&mut cur),
             Err(ProtoError::TooLarge { .. })

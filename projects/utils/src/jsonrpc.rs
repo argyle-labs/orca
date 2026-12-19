@@ -56,6 +56,7 @@ pub struct ErrorObject {
 }
 
 impl ErrorObject {
+    #[must_use]
     pub fn method_not_found(method: &str) -> Self {
         Self {
             code: -32601,
@@ -64,6 +65,7 @@ impl ErrorObject {
         }
     }
 
+    #[must_use]
     pub fn invalid_params(detail: &str) -> Self {
         Self {
             code: -32602,
@@ -72,6 +74,7 @@ impl ErrorObject {
         }
     }
 
+    #[must_use]
     pub fn internal(detail: &str) -> Self {
         Self {
             code: -32603,
@@ -93,6 +96,7 @@ pub struct Response {
 }
 
 impl Response {
+    #[must_use]
     pub fn ok(id: Value, result: Value) -> Self {
         Self {
             jsonrpc: "2.0".into(),
@@ -102,6 +106,7 @@ impl Response {
         }
     }
 
+    #[must_use]
     pub fn err(id: Value, error: ErrorObject) -> Self {
         Self {
             jsonrpc: "2.0".into(),
@@ -111,7 +116,8 @@ impl Response {
         }
     }
 
-    pub fn is_error(&self) -> bool {
+    #[must_use]
+    pub const fn is_error(&self) -> bool {
         self.error.is_some()
     }
 }

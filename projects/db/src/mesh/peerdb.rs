@@ -9,6 +9,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// SHA-256 of a raw pairing code, hex-encoded (lowercase, 64 chars).
+#[must_use]
 pub fn hash_code(raw: &str) -> String {
     utils::hash::sha256_hex(raw.as_bytes())
 }
@@ -77,9 +78,9 @@ pub fn upsert_discovery(
             peer_id,
             hostname,
             addr,
-            port as i64,
+            i64::from(port),
             state,
-            can_invite as i64,
+            i64::from(can_invite),
             now,
             now
         ],
@@ -165,7 +166,7 @@ fn split_addrs(csv: &str) -> Vec<String> {
     csv.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -199,7 +200,7 @@ pub fn insert_pending_offer(
             peer_pubkey_fp,
             peer_hostname,
             peer_addr,
-            peer_port as i64,
+            i64::from(peer_port),
             code_hash,
             mesh_ca_cert_pem,
             inviter_peer_id,
@@ -498,7 +499,7 @@ pub fn upsert_peer(
         params![
             peer_id,
             peer_hostname,
-            peer_port as i64,
+            i64::from(peer_port),
             pubkey_fp,
             ca_cert_pem,
             now,
@@ -683,7 +684,8 @@ pub fn dedup_same_identity_rows(conn: &Connection) -> Result<u32> {
         id: String,
         last_seen: i64,
     }
-    let mut groups: std::collections::BTreeMap<(String, String), Vec<R>> = Default::default();
+    let mut groups: std::collections::BTreeMap<(String, String), Vec<R>> =
+        std::collections::BTreeMap::default();
     {
         // Group by (primary route, pinned key). The primary address is derived
         // from `mesh_peer_addresses` (see PRIMARY_ROUTE) — peers with no route
@@ -987,9 +989,9 @@ fn bump_nonce_count(conn: &Connection, scope: &str, by: i64) -> Result<()> {
 }
 
 fn nonce_scopes(method: &str, sender: &str) -> Vec<String> {
-    let mut scopes = vec!["all".to_string(), format!("sender:{sender}")];
+    let mut scopes = vec!["all".to_owned(), format!("sender:{sender}")];
     if method == MESH_EXEC_NONCE_METHOD {
-        scopes.push("exec".to_string());
+        scopes.push("exec".to_owned());
     }
     scopes
 }
@@ -1115,7 +1117,7 @@ pub fn set_secure(conn: &Connection, secure: bool) -> Result<()> {
     tx.execute(
         "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, ?, ?)
          ON CONFLICT(id) DO UPDATE SET secure = excluded.secure, set_at = excluded.set_at",
-        params![secure as i64, now],
+        params![i64::from(secure), now],
     )?;
     if !secure {
         tx.execute(
@@ -1586,7 +1588,7 @@ mod tests {
             Some("mesh-1"),
             300,
             None,
-            &["10.0.0.1".to_string(), "100.64.0.1".to_string()],
+            &["10.0.0.1".to_owned(), "100.64.0.1".to_owned()],
         )
         .unwrap();
         let found = find_pending_offer_by_code(&c, code).unwrap().unwrap();
@@ -1866,7 +1868,7 @@ mod tests {
 
     #[test]
     fn join_split_addrs_roundtrip() {
-        let addrs = vec!["10.0.0.1".to_string(), "fe80::1".to_string()];
+        let addrs = vec!["10.0.0.1".to_owned(), "fe80::1".to_owned()];
         assert_eq!(join_addrs(&addrs), "10.0.0.1,fe80::1");
         assert_eq!(split_addrs(&join_addrs(&addrs)), addrs);
         assert_eq!(join_addrs(&[]), "");
@@ -1913,7 +1915,7 @@ mod tests {
             None,
             300,
             Some("ZZ"),
-            &["10.0.0.1".to_string()],
+            &["10.0.0.1".to_owned()],
         )
         .unwrap();
         let row = &list_pending_offers(&c, "in").unwrap()[0];
@@ -2407,7 +2409,7 @@ mod tests {
         upsert_peer(&c, HOSTG, "h", "192.0.2.5", 12002, Some("fpX"), "ca").unwrap();
         assert_eq!(
             peer_pubkey_fp_raw(&c, HOSTG).unwrap(),
-            Some(Some("fpX".to_string()))
+            Some(Some("fpX".to_owned()))
         );
     }
 

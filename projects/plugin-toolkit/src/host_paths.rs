@@ -104,6 +104,7 @@ pub fn allowed_parents(extra: &[PathBuf]) -> Vec<PathBuf> {
 
 /// The roots among `roots` that pass [`validate_root`], with the errors of
 /// those that do not.
+#[must_use]
 pub fn valid_roots(
     kind: &str,
     roots: &[String],
@@ -122,6 +123,7 @@ pub fn valid_roots(
 
 /// `dir`, canonical, when it is an absolute directory without `..` strictly
 /// inside one of `roots` (each canonicalized).
+#[must_use]
 pub fn canonical_in_roots(dir: &str, roots: &[String]) -> Option<PathBuf> {
     let path = Path::new(dir);
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {

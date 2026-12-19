@@ -26,7 +26,7 @@ pub fn set_action_sink(sink: Box<dyn ActionSink>) {
 }
 
 pub(crate) fn sink() -> Option<&'static dyn ActionSink> {
-    SINK.get().map(|s| s.as_ref())
+    SINK.get().map(AsRef::as_ref)
 }
 
 pub(crate) fn record(

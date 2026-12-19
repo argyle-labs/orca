@@ -29,10 +29,8 @@ fn resolve_git_dirs(repo: &Path) -> Option<(PathBuf, PathBuf)> {
         let rel = contents.trim().strip_prefix("gitdir:")?.trim();
         repo.join(rel)
     };
-    let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(c) => git_dir.join(c.trim()),
-        Err(_) => git_dir.clone(),
-    };
+    let common_dir = fs::read_to_string(git_dir.join("commondir"))
+        .map_or_else(|_| git_dir.clone(), |c| git_dir.join(c.trim()));
     Some((git_dir, common_dir))
 }
 
@@ -60,7 +58,7 @@ fn pinned_release_version() -> Option<String> {
     env::var("ORCA_RELEASE_VERSION")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .map(|v| v.trim().trim_start_matches('v').to_string())
+        .map(|v| v.trim().trim_start_matches('v').to_owned())
 }
 
 fn resolve_version(release_build: bool) -> String {
@@ -74,8 +72,10 @@ fn resolve_version(release_build: bool) -> String {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "unknown".into());
+        .map_or_else(
+            || "unknown".into(),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+        );
 
     format!("{cargo_version}-dev+g{sha}")
 }

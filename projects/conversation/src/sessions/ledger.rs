@@ -7,12 +7,13 @@ pub struct TokenLedger {
 }
 
 impl TokenLedger {
-    pub fn record(&mut self, input: u32, output: u32) {
+    pub const fn record(&mut self, input: u32, output: u32) {
         self.session_input += input;
         self.session_output += output;
         self.total_calls += 1;
     }
 
+    #[must_use]
     pub fn format(&self) -> String {
         let total = self.session_input + self.session_output;
         format!(
@@ -25,11 +26,12 @@ impl TokenLedger {
     }
 }
 
+#[must_use]
 pub fn fmt_tokens(n: u32) -> String {
     if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
+        format!("{:.1}M", f64::from(n) / 1_000_000.0)
     } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
+        format!("{:.1}k", f64::from(n) / 1_000.0)
     } else {
         n.to_string()
     }

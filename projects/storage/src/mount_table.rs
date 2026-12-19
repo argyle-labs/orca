@@ -87,13 +87,12 @@ impl MountHealth {
     /// Classify this verdict for a recovery sweep. See [`RecoveryAction`]. This
     /// is the shared table — plugins call it instead of matching `MountHealth`
     /// variants themselves, so the mapping can't drift between backends.
-    pub fn recovery_action(self) -> RecoveryAction {
+    #[must_use]
+    pub const fn recovery_action(self) -> RecoveryAction {
         match self {
-            MountHealth::Ok | MountHealth::WriteDenied => RecoveryAction::Leave,
-            MountHealth::Stale | MountHealth::Timeout | MountHealth::Missing => {
-                RecoveryAction::Recover
-            }
-            MountHealth::Error | MountHealth::Unknown => RecoveryAction::Indeterminate,
+            Self::Ok | Self::WriteDenied => RecoveryAction::Leave,
+            Self::Stale | Self::Timeout | Self::Missing => RecoveryAction::Recover,
+            Self::Error | Self::Unknown => RecoveryAction::Indeterminate,
         }
     }
 }
@@ -139,6 +138,7 @@ pub fn mount_table_of(fstypes: &[&str]) -> std::io::Result<Vec<MountEntry>> {
 }
 
 /// Parse a `/proc/mounts`-formatted stream (Linux). Pure so tests run anywhere.
+#[must_use]
 pub fn parse_linux_proc_mounts(raw: &str) -> Vec<MountEntry> {
     raw.lines()
         .filter_map(|line| {
@@ -150,8 +150,8 @@ pub fn parse_linux_proc_mounts(raw: &str) -> Vec<MountEntry> {
             Some(MountEntry {
                 source: unescape_octal(source),
                 mountpoint: unescape_octal(mountpoint),
-                fstype: fstype.to_string(),
-                options: opts.split(',').map(|s| s.to_string()).collect(),
+                fstype: fstype.to_owned(),
+                options: opts.split(',').map(ToOwned::to_owned).collect(),
             })
         })
         .collect()
@@ -160,18 +160,19 @@ pub fn parse_linux_proc_mounts(raw: &str) -> Vec<MountEntry> {
 /// Parse `/sbin/mount` output (macOS / BSD). Lines look like:
 /// `//user@srv/share on /Volumes/share (smbfs, nodev, nosuid, mounted by u)`.
 /// Pure so tests run on any platform.
+#[must_use]
 pub fn parse_macos_mount(raw: &str) -> Vec<MountEntry> {
     raw.lines()
         .filter_map(|line| {
             let (source, rest) = line.split_once(" on ")?;
             let (mountpoint, opts) = rest.split_once(" (")?;
             let opts = opts.trim_end_matches(')');
-            let mut parts = opts.split(',').map(|s| s.trim());
-            let fstype = parts.next()?.to_string();
-            let options: Vec<String> = parts.map(|s| s.to_string()).collect();
+            let mut parts = opts.split(',').map(str::trim);
+            let fstype = parts.next()?.to_owned();
+            let options: Vec<String> = parts.map(ToOwned::to_owned).collect();
             Some(MountEntry {
-                source: source.to_string(),
-                mountpoint: mountpoint.to_string(),
+                source: source.to_owned(),
+                mountpoint: mountpoint.to_owned(),
                 fstype,
                 options,
             })
@@ -182,7 +183,7 @@ pub fn parse_macos_mount(raw: &str) -> Vec<MountEntry> {
 /// `/proc/mounts` octal-escapes spaces, tabs, and a few specials. Reverse it.
 fn unescape_octal(s: &str) -> String {
     if !s.contains('\\') {
-        return s.to_string();
+        return s.to_owned();
     }
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -215,8 +216,9 @@ fn unescape_octal(s: &str) -> String {
 /// hung (stale) NFS/SMB handle classifies as [`MountHealth::Stale`] instead of
 /// blocking the caller forever. Async callers should still wrap this in
 /// `spawn_blocking` since it parks a thread for up to `timeout`.
+#[must_use]
 pub fn probe_health(mountpoint: &str, timeout: Duration) -> MountHealth {
-    let owned = mountpoint.to_string();
+    let owned = mountpoint.to_owned();
     let (tx, rx) = std::sync::mpsc::channel();
     // Detached worker: if it blocks on a stale handle it leaks one thread until
     // the kernel gives up — acceptable and unavoidable for stale NFS. All
@@ -231,8 +233,7 @@ pub fn probe_health(mountpoint: &str, timeout: Duration) -> MountHealth {
     match rx.recv_timeout(timeout) {
         Ok(Ok(())) => MountHealth::Ok,
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => MountHealth::Missing,
-        Ok(Err(_)) => MountHealth::Stale,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => MountHealth::Stale,
+        Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => MountHealth::Stale,
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => MountHealth::Error,
     }
 }
@@ -280,8 +281,7 @@ pub fn probe_writable(mountpoint: &str, timeout: Duration) -> MountHealth {
         // match its raw errno (EROFS = 30) to fold a read-only remount into the
         // same write-denied class.
         Ok(Err(e)) if e.raw_os_error() == Some(30) => MountHealth::WriteDenied,
-        Ok(Err(_)) => MountHealth::Stale,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => MountHealth::Stale,
+        Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => MountHealth::Stale,
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => MountHealth::Error,
     }
 }
@@ -295,10 +295,16 @@ pub fn probe_writable(mountpoint: &str, timeout: Duration) -> MountHealth {
 /// Use this where a consumer actually writes to the mount (media renamers,
 /// upload targets) so a permission-drifted-but-live share reports
 /// [`MountHealth::WriteDenied`] instead of a misleading `Ok`.
+#[must_use]
 pub fn probe_health_rw(mountpoint: &str, timeout: Duration) -> MountHealth {
     match probe_health(mountpoint, timeout) {
         MountHealth::Ok => probe_writable(mountpoint, timeout),
-        other => other,
+        other @ (MountHealth::Stale
+        | MountHealth::Missing
+        | MountHealth::Timeout
+        | MountHealth::Error
+        | MountHealth::WriteDenied
+        | MountHealth::Unknown) => other,
     }
 }
 
@@ -323,6 +329,7 @@ pub fn probe_health_rw(mountpoint: &str, timeout: Duration) -> MountHealth {
 /// port for `fstype` (so a disk/object source is never TCP-probed).
 ///
 /// The host is trimmed of surrounding whitespace.
+#[must_use]
 pub fn source_endpoint(source: &str, fstype: &str) -> Option<(String, u16)> {
     let host = parse_source_host(source)?;
     let port = crate::source_port_for_fstype(fstype)?;
@@ -338,11 +345,11 @@ fn parse_source_host(source: &str) -> Option<String> {
         // Authority form (`//[user@]server/share`).
         let authority = rest.split('/').next().unwrap_or("");
         let host = authority.rsplit('@').next().unwrap_or("").trim();
-        (!host.is_empty()).then(|| host.to_string())
+        (!host.is_empty()).then(|| host.to_owned())
     } else if let Some((host, _rest)) = source.split_once(':') {
         // `host:/path` form.
         let host = host.trim();
-        (!host.is_empty()).then(|| host.to_string())
+        (!host.is_empty()).then(|| host.to_owned())
     } else {
         None
     }
@@ -358,6 +365,7 @@ fn parse_source_host(source: &str) -> Option<String> {
 /// fails to connect within `timeout`. Kept synchronous/std-only so the `storage`
 /// domain stays tokio-free; async callers wrap it in `spawn_blocking`, mirroring
 /// [`probe_health`].
+#[must_use]
 pub fn probe_source(source: &str, fstype: &str, timeout: Duration) -> bool {
     use std::net::ToSocketAddrs;
     let Some((host, port)) = source_endpoint(source, fstype) else {
@@ -376,7 +384,7 @@ pub fn probe_source(source: &str, fstype: &str, timeout: Duration) -> bool {
 /// portmapper.
 const NFS_PORT: u16 = 2049;
 /// ONC RPC program number for NFS.
-const NFS_PROGRAM: u32 = 100003;
+const NFS_PROGRAM: u32 = 100_003;
 /// NFS version whose RPC NULL we call — v3's NULL is universally answered by any
 /// server that also speaks v4, and needs no session/state.
 const NFS_VERSION: u32 = 3;
@@ -396,6 +404,7 @@ const NFS_VERSION: u32 = 3;
 /// `storage` domain stays tokio-free; async callers wrap it in `spawn_blocking`.
 /// Returns `false` on DNS failure, connect failure, a short/truncated reply, or
 /// any RPC-level rejection.
+#[must_use]
 pub fn probe_source_nfs(host: &str, timeout: Duration) -> bool {
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
@@ -508,7 +517,7 @@ malformed
         assert_eq!(m.len(), 3);
         assert_eq!(m[0].fstype, "nfs4");
         assert_eq!(m[0].mountpoint, "/mnt/pool/data");
-        assert!(m[0].options.contains(&"vers=4.2".to_string()));
+        assert!(m[0].options.contains(&"vers=4.2".to_owned()));
         assert_eq!(m[1].source, "//srv/public");
     }
 
@@ -532,7 +541,7 @@ no parens line
         assert_eq!(m[0].fstype, "smbfs");
         assert_eq!(m[0].source, "//user@srv/public");
         assert_eq!(m[0].mountpoint, "/Volumes/public");
-        assert!(m[0].options.contains(&"nodev".to_string()));
+        assert!(m[0].options.contains(&"nodev".to_owned()));
         assert_eq!(m[1].fstype, "apfs");
         assert_eq!(m[2].fstype, "nfs");
     }
@@ -668,11 +677,11 @@ no parens line
     fn parse_source_host_parses_host_colon_path() {
         assert_eq!(
             parse_source_host("primary:/srv/pool/data"),
-            Some("primary".to_string())
+            Some("primary".to_owned())
         );
         assert_eq!(
             parse_source_host("10.0.0.5:/export"),
-            Some("10.0.0.5".to_string())
+            Some("10.0.0.5".to_owned())
         );
     }
 
@@ -685,11 +694,11 @@ no parens line
     fn parse_source_host_parses_authority_form() {
         assert_eq!(
             parse_source_host("//server/share"),
-            Some("server".to_string())
+            Some("server".to_owned())
         );
         assert_eq!(
             parse_source_host("//user@server/share"),
-            Some("server".to_string())
+            Some("server".to_owned())
         );
     }
 
@@ -703,7 +712,7 @@ no parens line
     fn parse_source_host_trims_whitespace() {
         assert_eq!(
             parse_source_host("  primary  :/srv/pool"),
-            Some("primary".to_string())
+            Some("primary".to_owned())
         );
     }
 

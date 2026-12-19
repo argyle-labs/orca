@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "test-mcp");
         assert_eq!(rows[0].args, vec!["server.js"]);
-        assert_eq!(rows[0].env.get("PORT").map(|s| s.as_str()), Some("3000"));
+        assert_eq!(rows[0].env.get("PORT").map(String::as_str), Some("3000"));
 
         assert!(remove(&conn, "test-mcp").unwrap());
         assert!(list(&conn).unwrap().is_empty());
@@ -117,7 +117,7 @@ mod tests {
             name: "s".into(),
             command: "cmd1".into(),
             args: vec![],
-            env: Default::default(),
+            env: HashMap::default(),
             enabled: true,
         };
         upsert(&conn, &s).unwrap();
@@ -125,7 +125,7 @@ mod tests {
             name: "s".into(),
             command: "cmd2".into(),
             args: vec![],
-            env: Default::default(),
+            env: HashMap::default(),
             enabled: true,
         };
         upsert(&conn, &s2).unwrap();

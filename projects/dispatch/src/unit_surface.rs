@@ -96,15 +96,15 @@ fn op_specs() -> Vec<OpSpec> {
             }
             if let Some(existing) = specs.iter_mut().find(|s| s.name == name) {
                 if !existing.providers.iter().any(|p| p == provider) {
-                    existing.providers.push(provider.to_string());
+                    existing.providers.push(provider.to_owned());
                 }
             } else {
                 specs.push(OpSpec {
                     name,
-                    kind: kind.to_string(),
+                    kind: kind.to_owned(),
                     verb,
                     action,
-                    providers: vec![provider.to_string()],
+                    providers: vec![provider.to_owned()],
                 });
             }
         };
@@ -161,6 +161,7 @@ fn resolve(name: &str) -> Option<OpSpec> {
 /// True iff a loaded unit provider exposes an op with this name. Names are
 /// `<kind>.<verb>` (no `unit.` prefix — that's internal), so ownership is
 /// decided by live-catalog membership, not a name prefix.
+#[must_use]
 pub fn unit_owns(name: &str) -> bool {
     op_specs().iter().any(|s| s.name == name)
 }
@@ -169,6 +170,7 @@ pub fn unit_owns(name: &str) -> bool {
 /// not one. Providers declare no per-action roles, so this follows the
 /// `#[orca_tool]` default: reads are `any`, every create/update/upsert/delete
 /// is an `admin` data mutation.
+#[must_use]
 pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
     let spec = resolve(name)?;
     Some(match spec.verb {
@@ -177,6 +179,7 @@ pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+#[must_use]
 pub fn unit_dry_run_ok(name: &str) -> bool {
     resolve(name).is_some_and(|s| s.verb == Verb::Delete)
 }
@@ -263,7 +266,7 @@ pub fn unit_ops() -> Vec<UnitOp> {
                                 response.unwrap_or_else(schema_value::<unit::VerbOutcome>),
                                 format!("Upsert ({}) a {kind} unit by key", act.action),
                             ),
-                            _ => (
+                            Verb::List | Verb::Detail | Verb::Update | Verb::Delete => (
                                 update_input_schema(payload.as_ref()),
                                 response.unwrap_or_else(schema_value::<unit::ActionOutcome>),
                                 format!("Update ({}) a {kind} unit", act.action),
@@ -299,10 +302,7 @@ fn providers_for(kind: &str, verb: Verb, action: Option<&str>) -> Vec<String> {
             if vd.verb != verb {
                 continue;
             }
-            let matches = match action {
-                Some(a) => vd.actions.iter().any(|ad| ad.action == a),
-                None => true,
-            };
+            let matches = action.is_none_or(|a| vd.actions.iter().any(|ad| ad.action == a));
             if matches && !out.contains(&entry.provider) {
                 out.push(entry.provider.clone());
             }
@@ -482,6 +482,7 @@ fn finish(mut root: Value, defs: Map<String, Value>) -> Value {
 // ── MCP projection ──────────────────────────────────────────────────────────────
 
 /// Unit ops as MCP `tools/list` entries, merged by [`crate::registry`].
+#[must_use]
 pub fn unit_mcp_defs() -> Vec<Value> {
     unit_ops()
         .into_iter()
@@ -499,6 +500,7 @@ pub fn unit_mcp_defs() -> Vec<Value> {
 
 /// The live catalog as JSON, for the daemon's catalog endpoint. The CLI fetches
 /// this to build its command tree against what's actually loaded.
+#[must_use]
 pub fn unit_catalog_json() -> Value {
     serde_json::to_value(unit_ops()).unwrap_or_else(|_| json!([]))
 }
@@ -511,6 +513,7 @@ pub fn unit_catalog_json() -> Value {
 /// use it to decide dispatch routing — a caller that does will route a colliding
 /// name to the unit surface even though "static wins" kept it unregistered.
 /// `is_dynamic_domain` wants exactly this unfiltered view and documents why.
+#[must_use]
 pub fn unit_kinds_from(ops: &[UnitOp]) -> Vec<String> {
     let mut kinds: Vec<String> = Vec::new();
     for op in ops {
@@ -524,6 +527,7 @@ pub fn unit_kinds_from(ops: &[UnitOp]) -> Vec<String> {
 /// Build the top-level per-kind clap commands from the local catalog. See
 /// [`unit_cli_commands_from`] for the form the CLI uses with a catalog fetched
 /// from the daemon.
+#[must_use]
 pub fn unit_cli_commands() -> Vec<clap::Command> {
     unit_cli_commands_from(unit_ops())
 }
@@ -536,17 +540,18 @@ pub fn unit_cli_commands() -> Vec<clap::Command> {
 /// Splice the unit commands into `root` and return the `<kind>.<leaf>` names
 /// they route. A kind that is already a static command keeps its static leaves
 /// and gains only the unit leaves it lacks, so both share one `orca <kind>`.
+#[must_use]
 pub fn register_unit_commands(
     mut root: clap::Command,
     ops: Vec<UnitOp>,
 ) -> (clap::Command, Vec<String>) {
     let mut routed = Vec::new();
     for cmd in unit_cli_commands_from(ops) {
-        let kind = cmd.get_name().to_string();
+        let kind = cmd.get_name().to_owned();
         let taken: Option<std::collections::HashSet<String>> =
             root.find_subcommand(&kind).map(|c| {
                 c.get_subcommands()
-                    .map(|l| l.get_name().to_string())
+                    .map(|l| l.get_name().to_owned())
                     .collect()
             });
         let leaves: Vec<clap::Command> = cmd
@@ -563,6 +568,7 @@ pub fn register_unit_commands(
     (root, routed)
 }
 
+#[must_use]
 pub fn unit_cli_commands_from(ops: Vec<UnitOp>) -> Vec<clap::Command> {
     use std::collections::BTreeMap;
 
@@ -588,7 +594,7 @@ pub fn unit_cli_commands_from(ops: Vec<UnitOp>) -> Vec<clap::Command> {
             .arg_required_else_help(true);
         for op in ops {
             // Verb/action leaf name = last dotted segment (`vm.start` → `start`).
-            let leaf = op.name.rsplit('.').next().unwrap_or(&op.name).to_string();
+            let leaf = op.name.rsplit('.').next().unwrap_or(&op.name).to_owned();
             let help = format!(
                 "{}\n\nInput schema:\n{}",
                 op.description,
@@ -671,7 +677,7 @@ async fn run(
         }
         Verb::Update => {
             let id = target_id(&spec, args).await?.id;
-            let payload = args.get("payload").map(|v| v.to_string());
+            let payload = args.get("payload").map(ToString::to_string);
             let action = spec
                 .action
                 .clone()
@@ -686,7 +692,7 @@ async fn run(
         }
         Verb::Upsert => {
             let id = target_id(&spec, args).await?.id;
-            let payload = args.get("payload").map(|v| v.to_string());
+            let payload = args.get("payload").map(ToString::to_string);
             let action = spec
                 .action
                 .clone()
@@ -700,7 +706,7 @@ async fn run(
             .await?
         }
         Verb::Create => {
-            let payload = args.get("payload").map(|v| v.to_string());
+            let payload = args.get("payload").map(ToString::to_string);
             let action = spec
                 .action
                 .clone()
@@ -714,7 +720,7 @@ async fn run(
             let provider = args
                 .get("provider")
                 .and_then(|v| v.as_str())
-                .map(str::to_string)
+                .map(str::to_owned)
                 .or_else(|| {
                     if spec.providers.len() == 1 {
                         spec.providers.first().cloned()
@@ -767,7 +773,7 @@ fn resolve_timeout() -> std::time::Duration {
 }
 
 #[cfg(feature = "in-process")]
-async fn bounded<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+async fn bounded<T>(fut: impl Future<Output = Result<T>>) -> Result<T> {
     let wait = resolve_timeout();
     tokio::time::timeout(wait, fut)
         .await
@@ -788,13 +794,14 @@ async fn listed(provider: &dyn unit::UnitProvider, kind: &str) -> Result<Vec<Uni
     let mut offset: u32 = 0;
     for _ in 0..MAX_LIST_PAGES {
         let query = QueryArgs {
-            kind: Some(kind.to_string()),
+            kind: Some(kind.to_owned()),
             offset: (offset > 0).then_some(offset),
             ..Default::default()
         };
-        let page = match provider.invoke(VerbArgs::List(ListArgs { query })).await? {
-            unit::VerbOutcome::Items(items) => items,
-            _ => anyhow::bail!("{} returned a non-list outcome", provider.name()),
+        let unit::VerbOutcome::Items(page) =
+            provider.invoke(VerbArgs::List(ListArgs { query })).await?
+        else {
+            anyhow::bail!("{} returned a non-list outcome", provider.name())
         };
         let n = page.items.len();
         for id in page.items.into_iter().map(|i| i.id) {
@@ -905,6 +912,7 @@ fn parse_id(tool: &str, args: &Value) -> Result<UnitId> {
 pub(crate) mod tests {
     use super::*;
     use contract::BoxFuture;
+    use contract::config::Ports;
     use contract::unit::{
         ActionDecl, ActionOutcome, ItemOutcome, ItemsOutcome, KindDeclaration, UnitDescriptor,
         UnitProvider, VerbDecl, VerbOutcome, register_provider,
@@ -989,7 +997,7 @@ pub(crate) mod tests {
                         message: format!(
                             "spin:{}:{}",
                             u.id.id,
-                            u.caller.map_or("-".to_string(), |c| c.username)
+                            u.caller.map_or_else(|| "-".to_owned(), |c| c.username)
                         ),
                     }),
                     VerbArgs::Create(c) => VerbOutcome::Action(ActionOutcome {
@@ -997,10 +1005,12 @@ pub(crate) mod tests {
                         message: format!(
                             "forge:{name}:{}:{}",
                             c.action,
-                            c.caller.map_or("-".to_string(), |c| c.username)
+                            c.caller.map_or_else(|| "-".to_owned(), |c| c.username)
                         ),
                     }),
-                    _ => VerbOutcome::Action(ActionOutcome::default()),
+                    VerbArgs::Detail(_) | VerbArgs::Delete(_) | VerbArgs::Upsert(_) => {
+                        VerbOutcome::Action(ActionOutcome::default())
+                    }
                 })
             })
         }
@@ -1144,7 +1154,7 @@ pub(crate) mod tests {
             app_dir: std::env::temp_dir(),
             memory_root: std::env::temp_dir(),
             db_path: std::env::temp_dir().join("unit-surface-test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         };
         let host = contract::ToolCtx::new(Arc::new(cfg)).with_auth(who("host_admin"));
         let args = json!({ "id": uid(&name, &kind, "w1") });
@@ -1285,7 +1295,10 @@ pub(crate) mod tests {
                         changed: true,
                         message: format!("upsert:{}:{}", u.id.id, u.action),
                     }),
-                    _ => VerbOutcome::Action(ActionOutcome::default()),
+                    VerbArgs::List(_)
+                    | VerbArgs::Create(_)
+                    | VerbArgs::Update(_)
+                    | VerbArgs::Delete(_) => VerbOutcome::Action(ActionOutcome::default()),
                 })
             })
         }
@@ -1386,9 +1399,9 @@ pub(crate) mod tests {
     #[test]
     fn create_input_requires_provider_when_multiple() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
-        let name_a = "multi-a".to_string();
-        let name_b = "multi-b".to_string();
-        let kind = "mid_create".to_string();
+        let name_a = "multi-a".to_owned();
+        let name_b = "multi-b".to_owned();
+        let kind = "mid_create".to_owned();
         register_provider(Arc::new(RichProvider {
             name: name_a.clone(),
             kind: kind.clone(),
@@ -1411,9 +1424,9 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn dispatch_create_multi_provider_needs_selector() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        let name_a = "sel-a".to_string();
-        let name_b = "sel-b".to_string();
-        let kind = "sid_create".to_string();
+        let name_a = "sel-a".to_owned();
+        let name_b = "sel-b".to_owned();
+        let kind = "sid_create".to_owned();
         register_provider(Arc::new(RichProvider {
             name: name_a.clone(),
             kind: kind.clone(),
@@ -1453,7 +1466,10 @@ pub(crate) mod tests {
             .iter()
             .find(|c| c.get_name() == kind)
             .expect("kind command");
-        let leaves: Vec<&str> = kind_cmd.get_subcommands().map(|s| s.get_name()).collect();
+        let leaves: Vec<&str> = kind_cmd
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .collect();
         for want in ["list", "detail", "delete", "spin", "forge"] {
             assert!(leaves.contains(&want), "missing {want} in {leaves:?}");
         }
@@ -1470,14 +1486,17 @@ pub(crate) mod tests {
         );
         let (root, routes) = register_unit_commands(root, unit_ops());
         let kind_cmd = root.find_subcommand(&kind).expect("kind command");
-        let leaves: Vec<&str> = kind_cmd.get_subcommands().map(|s| s.get_name()).collect();
+        let leaves: Vec<&str> = kind_cmd
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .collect();
         for want in ["list", "detail", "delete", "spin", "forge"] {
             assert!(leaves.contains(&want), "missing {want} in {leaves:?}");
         }
         assert_eq!(leaves.iter().filter(|l| **l == "list").count(), 1);
         let list = kind_cmd.find_subcommand("list").expect("list");
         assert_eq!(
-            list.get_about().map(|a| a.to_string()).as_deref(),
+            list.get_about().map(ToString::to_string).as_deref(),
             Some("static list")
         );
         assert!(!routes.contains(&format!("{kind}.list")), "{routes:?}");
@@ -1556,8 +1575,11 @@ pub(crate) mod tests {
             Box::pin(async { Ok(vec![]) })
         }
         fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
-            let (units, deleted, name) =
-                (self.units.clone(), self.deleted.clone(), self.name.clone());
+            let (units, deleted, name) = (
+                self.units.clone(),
+                Arc::clone(&self.deleted),
+                self.name.clone(),
+            );
             let (fail, page) = (self.fail, self.page);
             Box::pin(async move {
                 Ok(match args {
@@ -1588,7 +1610,9 @@ pub(crate) mod tests {
                             message: format!("deleted:{}", d.id.manager),
                         })
                     }
-                    _ => VerbOutcome::Action(ActionOutcome::default()),
+                    VerbArgs::Create(_) | VerbArgs::Upsert(_) => {
+                        VerbOutcome::Action(ActionOutcome::default())
+                    }
                 })
             })
         }
@@ -1620,7 +1644,7 @@ pub(crate) mod tests {
             name: base.into(),
             kind: kind.into(),
             units,
-            deleted: deleted.clone(),
+            deleted: Arc::clone(&deleted),
             fail,
             page,
         }));
@@ -1791,7 +1815,7 @@ pub(crate) mod tests {
             app_dir: std::env::temp_dir(),
             memory_root: std::env::temp_dir(),
             db_path: std::env::temp_dir().join("unit-surface-test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         };
         contract::ToolCtx::new(Arc::new(cfg))
     }
@@ -1817,7 +1841,7 @@ pub(crate) mod tests {
             .await
             .expect("delete");
         assert_eq!(out["message"], "deleted:unraid-d@tower");
-        assert_eq!(*deleted.lock().unwrap(), vec!["abc".to_string()]);
+        assert_eq!(*deleted.lock().unwrap(), vec!["abc".to_owned()]);
         assert!(unit::deregister_provider("unraid-d"));
     }
 
@@ -1880,7 +1904,7 @@ pub(crate) mod tests {
     }
 
     impl UnitProvider for EndlessProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "usurf-endless"
         }
         fn declarations(&self) -> Vec<KindDeclaration> {
@@ -1908,7 +1932,7 @@ pub(crate) mod tests {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let provider = EndlessProvider {
-            calls: calls.clone(),
+            calls: Arc::clone(&calls),
         };
         let ids = listed(&provider, "wid_endless").await.unwrap();
         assert_eq!(ids, vec![uid("usurf-endless", "wid_endless", "a")]);

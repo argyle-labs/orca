@@ -94,7 +94,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ServiceIdentityProvider>>>> =
 /// rebuild / plugin reload doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn ServiceIdentityProvider>) {
     let mut g = GLOBAL.write().expect("service_identity registry poisoned");
-    let name = backend.name().to_string();
+    let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
     } else {
@@ -213,7 +213,7 @@ impl ServiceIdentityProvider for ServiceIdentityProxy {
     }
 
     fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("service_identity", &name);

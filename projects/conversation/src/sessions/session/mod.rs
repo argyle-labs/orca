@@ -77,9 +77,9 @@ impl Session {
 
         let log = SessionLog::new(project.as_deref(), &config.logs_dir()).ok();
 
-        Ok(Session {
+        Ok(Self {
             system_prompt,
-            active_agent: "orca".to_string(),
+            active_agent: "orca".to_owned(),
             project,
             backend,
             current_model: model,
@@ -110,11 +110,11 @@ impl Session {
     }
 
     pub fn set_output(&mut self, sink: OutputSink) {
-        self.output = sink.clone();
+        self.output = std::sync::Arc::clone(&sink);
         self.tools.output = sink;
     }
 
-    pub fn enable_tui_mode(&mut self) {
+    pub const fn enable_tui_mode(&mut self) {
         self.tools.permissions.auto_approve = true;
     }
 
@@ -122,7 +122,7 @@ impl Session {
         if let Some(prompt) = agents::resolve::load_agent_prompt(agent, &self.config) {
             self.system_prompt = prompt;
         }
-        self.active_agent = agent.to_string();
+        agent.clone_into(&mut self.active_agent);
     }
 
     // ── Public entry points ──────────────────────────────────────────────────
@@ -148,12 +148,12 @@ impl Session {
             }
 
             let emoji = util::agent_emoji(&self.active_agent, &self.config);
-            let prompt = format!("{emoji} {} {} ", self.active_agent.cyan(), "›".dimmed(),);
+            let prompt = format!("{emoji} {} {} ", self.active_agent.cyan(), "›".dimmed());
             let readline = rl.readline(&prompt);
 
             match readline {
                 Ok(line) => {
-                    let input = line.trim().to_string();
+                    let input = line.trim().to_owned();
                     if input.is_empty() {
                         continue;
                     }
@@ -326,6 +326,7 @@ mod tests {
     use super::*;
     use crate::sessions::context::ProjectContext;
     use ::model::buffer_sink;
+    use contract::config::Ports;
     use std::sync::{Arc, Mutex};
 
     /// Config rooted at a throwaway temp dir so any filesystem access (logs,
@@ -343,7 +344,7 @@ mod tests {
             app_dir: dir.to_path_buf(),
             memory_root: dir.join("memory"),
             db_path: dir.join("test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         }
     }
 
@@ -430,7 +431,7 @@ mod tests {
         // the backend was ever consulted, and the error propagates rather than
         // being swallowed.
         let (mut s, _buf, _tmp) = test_session().await;
-        let err = s.one_shot("hello there".to_string()).await;
+        let err = s.one_shot("hello there".to_owned()).await;
         assert!(err.is_err(), "unreachable backend must surface an error");
         assert_eq!(
             s.messages.len(),

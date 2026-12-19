@@ -126,16 +126,19 @@ pub struct ExecRequest {
 
 impl ExecRequest {
     /// The effective timeout: the request's value or [`DEFAULT_TIMEOUT_MS`].
+    #[must_use]
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)
     }
     /// The effective poll interval: the request's value or
     /// [`DEFAULT_POLL_INTERVAL_MS`].
+    #[must_use]
     pub fn poll_interval_ms(&self) -> u64 {
         self.poll_interval_ms.unwrap_or(DEFAULT_POLL_INTERVAL_MS)
     }
     /// The effective per-stream output cap: the request's value or
     /// [`DEFAULT_MAX_OUTPUT_BYTES`].
+    #[must_use]
     pub fn max_output_bytes(&self) -> u64 {
         self.max_output_bytes.unwrap_or(DEFAULT_MAX_OUTPUT_BYTES)
     }
@@ -254,7 +257,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn GuestExec>>>> =
 /// existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn GuestExec>) {
     let mut g = GLOBAL.write().expect("guest_exec registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -421,7 +424,7 @@ impl GuestExecProxy {
         op: &'static str,
         args: serde_json::Value,
     ) -> BoxFuture<'_, Result<T>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("guest_exec", &name);
@@ -609,7 +612,7 @@ mod tests {
         use crate::invocation_scope::VerbCaller;
         use crate::invocation_scope::testing::{core_verb, verb as core_verb_of};
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let record = seen.clone();
+        let record = Arc::clone(&seen);
         let thunk: InvokeThunk = Arc::new(move |_op: &str, _args, call| {
             record.lock().unwrap().push(call.map(|c| {
                 let verb = c.verb().unwrap();
@@ -656,7 +659,7 @@ mod tests {
             );
         })
         .await;
-        let received = Some((true, "user", "admin".to_string()));
+        let received = Some((true, "user", "admin".to_owned()));
         assert_eq!(*seen.lock().unwrap(), vec![received.clone(), received]);
     }
 }

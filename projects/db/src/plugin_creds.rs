@@ -176,7 +176,7 @@ async fn with_conn<T: Send + 'static>(
 fn push_error_text(e: &utils::http::HttpError) -> String {
     match e {
         utils::http::HttpError::Status { status, .. } => format!("HTTP {status}"),
-        utils::http::HttpError::Redirect(_) => "redirect refused".to_string(),
+        utils::http::HttpError::Redirect(_) => "redirect refused".to_owned(),
         other => other.to_string(),
     }
 }
@@ -258,7 +258,7 @@ url = "{base_url}"
             tier: "personal".into(),
             context_injection: "minimal".into(),
             enabled: true,
-            command_map: Default::default(),
+            command_map: std::collections::HashMap::default(),
             nav_links: vec![],
             search_tools: vec![],
             specs_dir: None,
@@ -339,7 +339,7 @@ args = ["server.js"]
             tier: "personal".into(),
             context_injection: "minimal".into(),
             enabled: true,
-            command_map: Default::default(),
+            command_map: std::collections::HashMap::default(),
             nav_links: vec![],
             search_tools: vec![],
             specs_dir: None,
@@ -437,7 +437,7 @@ PLUGIN_TOKEN = "env-secret"
             tier: "personal".into(),
             context_injection: "minimal".into(),
             enabled: true,
-            command_map: Default::default(),
+            command_map: std::collections::HashMap::default(),
             nav_links: vec![],
             search_tools: vec![],
             specs_dir: None,

@@ -140,11 +140,13 @@ pub struct Response {
 
 impl Response {
     /// True for a 2xx status.
+    #[must_use]
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
 
     /// The body as UTF-8 (lossy).
+    #[must_use]
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
@@ -182,16 +184,19 @@ pub struct ByteStream {
 
 impl ByteStream {
     /// The response status (available before any body chunk).
-    pub fn status(&self) -> u16 {
+    #[must_use]
+    pub const fn status(&self) -> u16 {
         self.status
     }
 
     /// The response headers (available before any body chunk).
+    #[must_use]
     pub fn headers(&self) -> &[(String, String)] {
         &self.headers
     }
 
     /// True for a 2xx status.
+    #[must_use]
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
@@ -228,7 +233,8 @@ pub struct EventStream {
 
 impl EventStream {
     /// The response status (available before any event).
-    pub fn status(&self) -> u16 {
+    #[must_use]
+    pub const fn status(&self) -> u16 {
         self.inner.status()
     }
 
@@ -242,17 +248,15 @@ impl EventStream {
             if let Some(evt) = parse_one_event(&mut self.buf) {
                 return Some(evt);
             }
-            match self.inner.next() {
-                Some(bytes) => self.buf.push_str(&String::from_utf8_lossy(&bytes)),
-                None => {
-                    // Flush a trailing record with no final blank line.
-                    if !self.buf.trim().is_empty()
-                        && let Some(evt) = parse_record(&std::mem::take(&mut self.buf))
-                    {
-                        return Some(evt);
-                    }
-                    return None;
+            if let Some(bytes) = self.inner.next() {
+                self.buf.push_str(&String::from_utf8_lossy(&bytes));
+            } else {
+                if !self.buf.trim().is_empty()
+                    && let Some(evt) = parse_record(&std::mem::take(&mut self.buf))
+                {
+                    return Some(evt);
                 }
+                return None;
             }
         }
     }
@@ -303,7 +307,8 @@ pub struct Client;
 
 impl Client {
     /// A client seam. Cheap — holds no state.
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self
     }
 

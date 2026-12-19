@@ -127,7 +127,7 @@ pub fn register_source(source: Arc<dyn NotificationSource>) {
     let mut g = GLOBAL
         .write()
         .expect("notification_source registry poisoned");
-    let name = source.name().to_string();
+    let name = source.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|s| s.name() == name) {
         *slot = source;
     } else {
@@ -144,6 +144,7 @@ pub fn sources() -> Vec<Arc<dyn NotificationSource>> {
 }
 
 /// Look up one source by name.
+#[must_use]
 pub fn source(name: &str) -> Option<Arc<dyn NotificationSource>> {
     sources().into_iter().find(|s| s.name() == name)
 }
@@ -211,7 +212,7 @@ impl NotificationSource for SourceProxy {
     }
 
     fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("notification_source", &name);
@@ -234,7 +235,7 @@ impl NotificationSource for SourceProxy {
     }
 
     fn dismiss_at_source(&self, source_ref: &str) -> BoxFuture<'_, Result<()>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let args = serde_json::json!({ "sourceRef": source_ref });
         Box::pin(async move {
@@ -309,7 +310,7 @@ mod tests {
     fn default_supports_dismiss_at_source_is_true() {
         struct S;
         impl NotificationSource for S {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "noop"
             }
             fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>> {
@@ -324,7 +325,7 @@ mod tests {
     async fn default_dismiss_at_source_is_ok_noop() {
         struct S;
         impl NotificationSource for S {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "noop"
             }
             fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>> {

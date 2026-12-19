@@ -118,7 +118,7 @@ pub(crate) struct Markers {
     pub(crate) data_mutation: bool,
 }
 
-pub(crate) fn tool_policy(is_write: bool, markers: Markers) -> (&'static str, bool) {
+pub(crate) const fn tool_policy(is_write: bool, markers: Markers) -> (&'static str, bool) {
     let role = if is_write || markers.admin {
         "admin"
     } else {

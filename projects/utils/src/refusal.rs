@@ -10,13 +10,15 @@
 /// Whether refusals carry detail: only in a development build, and only when
 /// the admin-set `refusal_detail` flag file reads `on`. The build profile is
 /// compiled into the binary, so daemon mode and env vars cannot fake it.
+#[must_use]
 pub fn detail_enabled() -> bool {
     development_build() && persisted_detail()
 }
 
 /// Debug-profile builds only: a release-mode local dev override or tarball
 /// build is production.
-pub fn development_build() -> bool {
+#[must_use]
+pub const fn development_build() -> bool {
     cfg!(debug_assertions)
 }
 
@@ -31,6 +33,7 @@ fn persisted_detail() -> bool {
 }
 
 #[cfg(feature = "state")]
+#[must_use]
 pub fn detail_flag_path() -> std::path::PathBuf {
     crate::state::state_path().with_file_name("refusal_detail")
 }
@@ -84,12 +87,16 @@ mod flag_cache {
     static CACHE: Mutex<Option<Entry>> = Mutex::new(None);
 
     pub(super) fn invalidate() {
-        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     pub(super) fn enabled_at(path: &Path) -> bool {
         let stamp = stamp(path);
-        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(e) = cache.as_ref()
             && e.path == path
             && e.stamp == stamp
@@ -109,12 +116,14 @@ mod flag_cache {
 
 /// Log `detail` to the audit target and return the caller-facing refusal for
 /// `subject`.
+#[must_use]
 pub fn deny(subject: &str, detail: &str) -> String {
     format!("{subject}: {}", reason(subject, detail))
 }
 
 /// [`deny`] without the `subject:` prefix, for error types that render the
 /// subject themselves.
+#[must_use]
 pub fn reason(subject: &str, detail: &str) -> String {
     render(detail_enabled(), subject, detail)
 }
@@ -140,6 +149,7 @@ pub fn internal_error(subject: &str, detail: &str) -> String {
 
 /// Audit records carry refusal detail, so only an admin may read them. A
 /// journal or syslog prefix before the JSON record is tolerated.
+#[must_use]
 pub fn is_audit_record(line: &str) -> bool {
     #[derive(serde::Deserialize)]
     struct Target<'a> {
@@ -155,6 +165,7 @@ pub fn is_audit_record(line: &str) -> bool {
 }
 
 /// `logs` with every audit record removed.
+#[must_use]
 pub fn without_audit_records(logs: &str) -> String {
     logs.split_inclusive('\n')
         .filter(|line| !is_audit_record(line))

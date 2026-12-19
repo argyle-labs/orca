@@ -88,7 +88,7 @@ fn parse_severity_word(s: &str) -> Result<Severity> {
 pub async fn send(args: NotifySendArgs) -> Result<NotifySendOutput> {
     let class = parse_class(args.class.as_deref().unwrap_or("alert"))?;
     let severity = parse_severity_word(args.severity.as_deref().unwrap_or("info"))?;
-    let source = args.source.unwrap_or_else(|| "notify.send".to_string());
+    let source = args.source.unwrap_or_else(|| "notify.send".to_owned());
     let mut event = Event::new(class, severity, args.title, source);
     if let Some(b) = args.body {
         event = event.with_body(b);

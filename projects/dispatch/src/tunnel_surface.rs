@@ -48,24 +48,29 @@ fn mutation_schema<T: schemars::JsonSchema>() -> Value {
 }
 
 /// True iff `name` is one of the fixed tunnel ops.
+#[must_use]
 pub fn tunnel_owns(name: &str) -> bool {
     name == LIST_TOOL || name == APPLY_TOOL || name == PORT_ALIAS_SET_TOOL
 }
 
 /// Both mutations rewrite firewall config, so they require `admin`.
+#[must_use]
 pub fn tunnel_role_pairs() -> Vec<(&'static str, &'static str)> {
     vec![(APPLY_TOOL, "admin"), (PORT_ALIAS_SET_TOOL, "admin")]
 }
 
+#[must_use]
 pub fn tunnel_mutation_names() -> Vec<&'static str> {
     vec![APPLY_TOOL, PORT_ALIAS_SET_TOOL]
 }
 
 /// The ops that honour `dryRun` in this surface.
+#[must_use]
 pub fn tunnel_dry_run_ok(name: &str) -> bool {
     name == APPLY_TOOL || name == PORT_ALIAS_SET_TOOL
 }
 
+#[must_use]
 pub fn tunnel_mcp_defs() -> Vec<Value> {
     vec![
         json!({
@@ -155,6 +160,7 @@ async fn run_port_alias_set(args: &Value) -> Result<Value> {
 }
 
 /// The top-level `orca tunnel` clap command.
+#[must_use]
 pub fn tunnel_cli_command() -> clap::Command {
     let body = clap::Arg::new("args")
         .long("args")
@@ -201,7 +207,7 @@ mod tests {
         applied: Arc<Mutex<u32>>,
     }
     impl TunnelProvider for TestTunnel {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "tsurf-test"
         }
         fn list(&self, _q: TunnelQuery) -> BoxFuture<'_, Result<Vec<TunnelState>>> {
@@ -272,7 +278,7 @@ mod tests {
     async fn list_fans_out_and_mutations_route_by_owner() {
         let applied = Arc::new(Mutex::new(0));
         register_provider(Arc::new(TestTunnel {
-            applied: applied.clone(),
+            applied: Arc::clone(&applied),
         }));
         let out = tunnel_dispatch(LIST_TOOL, &json!({}))
             .await
@@ -328,7 +334,7 @@ mod tests {
         .expect("ok");
         assert_eq!(r["changed"], true);
         assert_eq!(*applied.lock().unwrap(), 2);
-        assert!(contract::tunnel::deregister_provider("tsurf-test"));
+        assert!(tunnel::deregister_provider("tsurf-test"));
     }
 
     #[tokio::test]

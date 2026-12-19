@@ -14,10 +14,10 @@ pub struct FileRoot {
     pub ignored: HashSet<String>,
 }
 
+#[must_use]
 pub fn file_roots(_config: &Config) -> Vec<FileRoot> {
-    let conn = match db::open_default() {
-        Ok(c) => c,
-        Err(_) => return vec![],
+    let Ok(conn) = db::open_default() else {
+        return vec![];
     };
     let patterns: HashSet<String> = crate::docs::list_ignore_patterns(&conn)
         .unwrap_or_default()
@@ -33,16 +33,18 @@ pub fn file_roots(_config: &Config) -> Vec<FileRoot> {
         .collect()
 }
 
+#[must_use]
 pub fn build_doc_tree(dir: &Path, root_dir: &Path, ignored: &HashSet<String>) -> Vec<TreeNode> {
     build_tree_raw(dir, root_dir, ignored)
 }
 
+#[must_use]
 pub fn count_doc_files(nodes: &[TreeNode]) -> usize {
     nodes
         .iter()
         .map(|n| match n.node_type {
             NodeType::File => 1,
-            NodeType::Dir => n.children.as_ref().map(|c| count_doc_files(c)).unwrap_or(0),
+            NodeType::Dir => n.children.as_ref().map_or(0, |c| count_doc_files(c)),
         })
         .sum()
 }
@@ -61,6 +63,7 @@ fn find_single_doc_file(nodes: &[TreeNode]) -> Option<TreeNode> {
     None
 }
 
+#[must_use]
 pub fn compact_doc_tree(nodes: Vec<TreeNode>) -> Vec<TreeNode> {
     let mut result = vec![];
     for node in nodes {
@@ -95,6 +98,7 @@ pub fn compact_doc_tree(nodes: Vec<TreeNode>) -> Vec<TreeNode> {
     result
 }
 
+#[must_use]
 pub fn collect_all_doc_files(nodes: &[TreeNode]) -> Vec<TreeNode> {
     let mut files = vec![];
     for node in nodes {

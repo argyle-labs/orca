@@ -37,8 +37,14 @@ fn existing_surface(raw: &str, flavor: &str, lists: Option<&GetLists>) -> String
     let specs = tmp.join("specs");
     std::fs::create_dir_all(&specs).unwrap();
     std::fs::write(specs.join(format!("{flavor}.openapi.json")), raw).unwrap();
-    let codegen =
-        crate::openapi::codegen_one(raw, flavor, flavor, None, Default::default()).unwrap();
+    let codegen = crate::openapi::codegen_one(
+        raw,
+        flavor,
+        flavor,
+        None,
+        crate::openapi::CodegenOptions::default(),
+    )
+    .unwrap();
     std::fs::write(tmp.join(format!("{flavor}_codegen.rs")), codegen).unwrap();
     crate::surface::openapi::generate(&specs, &tmp, flavor).unwrap();
     let src = std::fs::read_to_string(tmp.join(format!("{flavor}_surface.rs"))).unwrap();
@@ -162,7 +168,7 @@ fn table_tools(table: &ApiSurface) -> BTreeMap<String, Tool> {
         .filter(|op| !op.internal)
         .map(|op| {
             let mut fields = BTreeMap::from([(
-                "endpoint".to_string(),
+                "endpoint".to_owned(),
                 Field {
                     required: true,
                     kind: Some("string"),
@@ -266,9 +272,7 @@ fn proxmox_fixture_matches_surface_codegen() {
     let extra = assert_golden(&raw, "proxmox", Some(&proxmox_lists(&dir)));
     assert_eq!(
         extra,
-        BTreeSet::from([
-            "proxmox.delete_delete_rule_cluster_firewall_groups_group_pos".to_string()
-        ])
+        BTreeSet::from(["proxmox.delete_delete_rule_cluster_firewall_groups_group_pos".to_owned()])
     );
 }
 

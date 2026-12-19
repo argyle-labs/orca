@@ -166,7 +166,7 @@ mod tests {
             tier: "personal".into(),
             context_injection: "minimal".into(),
             enabled: true,
-            command_map: Default::default(),
+            command_map: std::collections::HashMap::default(),
             nav_links: vec![],
             search_tools: vec![],
             specs_dir: None,
@@ -227,7 +227,7 @@ mod tests {
 
         let deps = list_deps(&conn, "parent").unwrap();
         assert_eq!(deps.len(), 2);
-        assert!(deps.contains(&"dep-a".to_string()));
+        assert!(deps.contains(&"dep-a".to_owned()));
 
         assert!(has_parent(&conn, "dep-a").unwrap());
         assert!(!has_parent(&conn, "parent").unwrap());

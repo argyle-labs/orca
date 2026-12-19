@@ -63,7 +63,7 @@ fn helper_result(
         anyhow::bail!(
             "lxc-push privileged helper failed (exit {}): {}. Is the `orca admin lxc-push` \
              sudoers grant installed on this node?",
-            code.map_or("signal".into(), |c| c.to_string()),
+            code.map_or_else(|| "signal".into(), |c| c.to_string()),
             stderr.trim()
         );
     }

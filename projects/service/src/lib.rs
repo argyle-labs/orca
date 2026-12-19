@@ -67,23 +67,24 @@ pub enum ServiceCapability {
 }
 
 impl ServiceCapability {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            ServiceCapability::Deploy => "deploy",
-            ServiceCapability::Backup => "backup",
-            ServiceCapability::Restore => "restore",
-            ServiceCapability::Configure => "configure",
-            ServiceCapability::Status => "status",
+            Self::Deploy => "deploy",
+            Self::Backup => "backup",
+            Self::Restore => "restore",
+            Self::Configure => "configure",
+            Self::Status => "status",
         }
     }
 
     pub fn parse(s: &str) -> Result<Self, ServiceError> {
         match s {
-            "deploy" => Ok(ServiceCapability::Deploy),
-            "backup" => Ok(ServiceCapability::Backup),
-            "restore" => Ok(ServiceCapability::Restore),
-            "configure" => Ok(ServiceCapability::Configure),
-            "status" => Ok(ServiceCapability::Status),
+            "deploy" => Ok(Self::Deploy),
+            "backup" => Ok(Self::Backup),
+            "restore" => Ok(Self::Restore),
+            "configure" => Ok(Self::Configure),
+            "status" => Ok(Self::Status),
             other => Err(ServiceError::Other(format!(
                 "unknown service capability `{other}` — this plugin declares a capability \
              orca {orca} does not implement, which normally means it was built \
@@ -104,10 +105,11 @@ pub fn parse_runtime(s: &str) -> Result<Runtime, ServiceError> {
 
 /// Wire form of a [`Runtime`] (snake_case), for CSV round-tripping in a
 /// `BackendDef`. The inverse of [`parse_runtime`].
+#[must_use]
 pub fn runtime_str(r: Runtime) -> String {
     serde_json::to_string(&r)
         .ok()
-        .map(|s| s.trim_matches('"').to_string())
+        .map(|s| s.trim_matches('"').to_owned())
         .unwrap_or_default()
 }
 
@@ -198,8 +200,9 @@ pub enum ServiceError {
 impl ServiceError {
     /// A backend op that is scaffolded but not yet implemented. The generated
     /// plugin skeletons return this until the service-specific logic lands.
+    #[must_use]
     pub fn unimplemented(op: &str) -> Self {
-        ServiceError::Other(format!("`{op}` not yet implemented"))
+        Self::Other(format!("`{op}` not yet implemented"))
     }
 
     // String match, not variant match: crossing the subprocess wire re-wraps this as `Transport`.
@@ -277,7 +280,7 @@ pub trait ServiceBackend: Send + Sync {
     /// Self-report for `service.list` — never restated in a hand-written literal.
     fn descriptor(&self) -> ServiceProvider {
         ServiceProvider {
-            name: self.provider().to_string(),
+            name: self.provider().to_owned(),
             runtimes: self.runtimes(),
             default_port: self.default_port(),
             endpoint: self.endpoint(),
@@ -315,7 +318,7 @@ pub trait ServiceBackend: Send + Sync {
         runtime: Option<Runtime>,
         method_name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
-        let provider = self.provider().to_string();
+        let provider = self.provider().to_owned();
         let spec = self.backup_spec();
         let data_paths = self.data_paths();
         let runtimes = self.runtimes();
@@ -358,7 +361,7 @@ pub trait ServiceBackend: Send + Sync {
         method_name: Option<&'a str>,
         from: &'a BackupArtifact,
     ) -> BoxFuture<'a, Result<(), ServiceError>> {
-        let provider = self.provider().to_string();
+        let provider = self.provider().to_owned();
         let spec = self.backup_spec();
         let data_paths = self.data_paths();
         let runtimes = self.runtimes();
@@ -420,7 +423,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ServiceBackend>>>> =
 /// Register (or replace, by provider name) a service backend.
 pub fn register_backend(backend: Arc<dyn ServiceBackend>) {
     let mut g = GLOBAL.write().expect("service registry poisoned");
-    let name = backend.provider().to_string();
+    let name = backend.provider().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.provider() == name) {
         *slot = backend;
     } else {
@@ -449,6 +452,7 @@ pub fn deregister_backend(name: &str) -> bool {
 }
 
 /// Descriptor rows for every registered provider — the `service.list` view.
+#[must_use]
 pub fn providers() -> Vec<ServiceProvider> {
     backends().iter().map(|b| b.descriptor()).collect()
 }
@@ -531,7 +535,7 @@ impl ServiceProxy {
     {
         let args_json = serde_json::to_string(&args)
             .map_err(|e| ServiceError::Other(format!("encode `{op}` args: {e}")))?;
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("service", &self.name);
         let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
             .await
@@ -575,7 +579,7 @@ impl ServiceBackend for ServiceProxy {
             "workload_spec",
             RuntimeArgs {
                 runtime,
-                instance: instance.to_string(),
+                instance: instance.to_owned(),
                 routes: routes.clone(),
             },
         ))
@@ -592,9 +596,9 @@ impl ServiceBackend for ServiceProxy {
                 .call(
                     "backup",
                     BackupArgs {
-                        instance: instance.to_string(),
+                        instance: instance.to_owned(),
                         runtime,
-                        method: method_name.map(str::to_string),
+                        method: method_name.map(str::to_owned),
                     },
                 )
                 .await;
@@ -631,9 +635,9 @@ impl ServiceBackend for ServiceProxy {
                 .call(
                     "restore",
                     RestoreArgs {
-                        instance: instance.to_string(),
+                        instance: instance.to_owned(),
                         runtime,
-                        method: method_name.map(str::to_string),
+                        method: method_name.map(str::to_owned),
                         from: from.clone(),
                     },
                 )
@@ -669,9 +673,9 @@ impl ServiceBackend for ServiceProxy {
         Box::pin(self.call(
             "configure",
             ConfigureArgs {
-                instance: instance.to_string(),
+                instance: instance.to_owned(),
                 routes: routes.clone(),
-                config: config.to_string(),
+                config: config.to_owned(),
             },
         ))
     }
@@ -684,7 +688,7 @@ impl ServiceBackend for ServiceProxy {
         Box::pin(self.call(
             "status",
             ReachArgs {
-                instance: instance.to_string(),
+                instance: instance.to_owned(),
                 routes: routes.clone(),
             },
         ))
@@ -867,7 +871,7 @@ static METHODS: LazyLock<RwLock<Vec<Arc<dyn BackupMethod>>>> = LazyLock::new(|| 
 #[cfg(feature = "in-process")]
 pub fn register_method(method: Arc<dyn BackupMethod>) {
     let mut g = METHODS.write().expect("backup-method registry poisoned");
-    let name = method.name().to_string();
+    let name = method.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|m| m.name() == name) {
         *slot = method;
     } else {
@@ -892,7 +896,7 @@ pub fn methods() -> Vec<String> {
         .read()
         .expect("backup-method registry poisoned")
         .iter()
-        .map(|m| m.name().to_string())
+        .map(|m| m.name().to_owned())
         .collect()
 }
 
@@ -900,6 +904,7 @@ pub fn methods() -> Vec<String> {
 /// is on PATH and a repository is configured (`PBS_REPOSITORY`), or a PBS
 /// storage is wired for `vzdump`. Cheap env/file probe; no network call.
 #[cfg(feature = "in-process")]
+#[must_use]
 pub fn pbs_available() -> bool {
     std::env::var("PBS_REPOSITORY").is_ok() || std::env::var("ORCA_PBS_STORAGE").is_ok()
 }
@@ -908,6 +913,7 @@ pub fn pbs_available() -> bool {
 /// wins; otherwise a Proxmox LXC/VM with PBS available routes to `pbs`; else
 /// `tar`. Falls back to `tar` if the chosen method isn't registered.
 #[cfg(feature = "in-process")]
+#[must_use]
 pub fn select_method(method_name: Option<&str>, runtime: Runtime) -> Arc<dyn BackupMethod> {
     if let Some(name) = method_name
         && let Some(m) = backup_method(name)
@@ -1024,8 +1030,7 @@ async fn run(program: &str, args: &[String]) -> Result<(), ServiceError> {
 fn stamp() -> String {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs().to_string())
-        .unwrap_or_else(|_| "0".to_string())
+        .map_or_else(|_| "0".to_owned(), |d| d.as_secs().to_string())
 }
 
 /// `tar` method: snapshot `data_paths` inside the running instance and pull the
@@ -1036,7 +1041,7 @@ struct TarMethod;
 
 #[cfg(feature = "in-process")]
 impl TarMethod {
-    fn cli(runtime: Runtime) -> Option<&'static str> {
+    const fn cli(runtime: Runtime) -> Option<&'static str> {
         match runtime {
             Runtime::Docker => Some("docker"),
             Runtime::Podman => Some("podman"),
@@ -1059,11 +1064,11 @@ impl TarMethod {
     async fn stage(tarball: &str) -> Result<tempfile::TempDir, ServiceError> {
         if utils::path::which("tar").is_none() {
             return Err(ServiceError::Unsupported(
-                "restore".to_string(),
+                "restore".to_owned(),
                 "`tar` is not installed on this host. A quiesced container restore \
                  unpacks host-side, because the extract cannot run inside a stopped \
                  container."
-                    .to_string(),
+                    .to_owned(),
             ));
         }
         let dir = tempfile::tempdir()
@@ -1071,9 +1076,9 @@ impl TarMethod {
         run(
             "tar",
             &[
-                "xzf".to_string(),
-                tarball.to_string(),
-                "-C".to_string(),
+                "xzf".to_owned(),
+                tarball.to_owned(),
+                "-C".to_owned(),
                 dir.path().display().to_string(),
             ],
         )
@@ -1113,7 +1118,7 @@ impl TarMethod {
 
 #[cfg(feature = "in-process")]
 impl BackupMethod for TarMethod {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "tar"
     }
     fn supports(&self, runtime: Runtime) -> bool {
@@ -1131,7 +1136,7 @@ impl BackupMethod for TarMethod {
                     ctx.provider
                 )));
             }
-            let bin = TarMethod::cli(ctx.runtime).ok_or_else(|| {
+            let bin = Self::cli(ctx.runtime).ok_or_else(|| {
                 ServiceError::Unsupported("backup".into(), format!("tar on {:?}", ctx.runtime))
             })?;
             let stamp = stamp();
@@ -1140,7 +1145,7 @@ impl BackupMethod for TarMethod {
                 .map_err(|e| ServiceError::Other(format!("mkdir {out_dir}: {e}")))?;
             let out_path = format!("{out_dir}/{}-{}-{stamp}.tar.gz", ctx.provider, ctx.instance);
             let handle = &ctx.instance;
-            let tar_cmd = TarMethod::tar_cmd(ctx.data_paths, ctx.exclude);
+            let tar_cmd = Self::tar_cmd(ctx.data_paths, ctx.exclude);
 
             if ctx.runtime == Runtime::Lxc {
                 run(
@@ -1189,8 +1194,8 @@ impl BackupMethod for TarMethod {
             }
 
             Ok(BackupArtifact {
-                service: ctx.provider.to_string(),
-                instance: ctx.instance.to_string(),
+                service: ctx.provider.to_owned(),
+                instance: ctx.instance.to_owned(),
                 path: out_path,
                 timestamp: stamp,
                 ..Default::default()
@@ -1204,7 +1209,7 @@ impl BackupMethod for TarMethod {
         from: &'a BackupArtifact,
     ) -> BoxFuture<'a, Result<(), ServiceError>> {
         Box::pin(async move {
-            let bin = TarMethod::cli(ctx.runtime).ok_or_else(|| {
+            let bin = Self::cli(ctx.runtime).ok_or_else(|| {
                 ServiceError::Unsupported("restore".into(), format!("tar on {:?}", ctx.runtime))
             })?;
             let handle = &ctx.instance;
@@ -1249,7 +1254,7 @@ impl BackupMethod for TarMethod {
             // `exec` cannot run in a stopped container, so the extract moves
             // HOST-side and the contents are copied in — both of which work on
             // a stopped container.
-            let staging = TarMethod::stage(&from.path).await?;
+            let staging = Self::stage(&from.path).await?;
             quiesce(bin, handle).await?;
             let restored = run(
                 bin,
@@ -1278,13 +1283,13 @@ impl BackupMethod for TarMethod {
 /// SQLite database is the usual casualty.
 #[cfg(feature = "in-process")]
 async fn quiesce(bin: &str, instance: &str) -> Result<(), ServiceError> {
-    run(bin, &["stop".to_string(), instance.to_string()]).await
+    run(bin, &["stop".to_owned(), instance.to_owned()]).await
 }
 
 /// Start it again.
 #[cfg(feature = "in-process")]
 async fn unquiesce(bin: &str, instance: &str) -> Result<(), ServiceError> {
-    run(bin, &["start".to_string(), instance.to_string()]).await
+    run(bin, &["start".to_owned(), instance.to_owned()]).await
 }
 
 /// Combine a restore outcome with the restart that followed it.
@@ -1331,7 +1336,7 @@ struct PbsMethod;
 #[cfg(feature = "in-process")]
 impl PbsMethod {
     fn pbs_storage() -> String {
-        std::env::var("ORCA_PBS_STORAGE").unwrap_or_else(|_| "pbs".to_string())
+        std::env::var("ORCA_PBS_STORAGE").unwrap_or_else(|_| "pbs".to_owned())
     }
 
     /// The PBS backup group this unit's snapshots belong in.
@@ -1346,7 +1351,7 @@ impl PbsMethod {
     /// rejected by the server after the backup has already been read.
     fn backup_id(provider: &str, instance: &str) -> String {
         let raw = if instance.trim().is_empty() {
-            provider.to_string()
+            provider.to_owned()
         } else {
             format!("{provider}-{instance}")
         };
@@ -1370,9 +1375,9 @@ impl PbsMethod {
             }
             out.push(c);
         }
-        let out = out.trim_matches('-').to_string();
+        let out = out.trim_matches('-').to_owned();
         if out.is_empty() {
-            "orca".to_string()
+            "orca".to_owned()
         } else {
             out
         }
@@ -1383,8 +1388,7 @@ impl PbsMethod {
     /// glibc Debian package and that is precisely the constraint being worked
     /// around.
     fn client_image() -> String {
-        std::env::var("ORCA_PBS_CLIENT_IMAGE")
-            .unwrap_or_else(|_| "debian:bookworm-slim".to_string())
+        std::env::var("ORCA_PBS_CLIENT_IMAGE").unwrap_or_else(|_| "debian:bookworm-slim".to_owned())
     }
 
     /// Container runtime to borrow when the client is not installed, or `None`
@@ -1439,14 +1443,14 @@ impl PbsMethod {
         read_only: bool,
     ) -> Vec<String> {
         let mut args = vec![
-            "run".to_string(),
-            "--rm".to_string(),
+            "run".to_owned(),
+            "--rm".to_owned(),
             // No TTY, no stdin: this is a batch job, and an interactive client
             // waiting on a prompt would hang the backup rather than fail it.
-            "-i".to_string(),
+            "-i".to_owned(),
         ];
         for p in paths.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
-            args.push("-v".to_string());
+            args.push("-v".to_owned());
             args.push(if read_only {
                 format!("{p}:{p}:ro")
             } else {
@@ -1456,12 +1460,12 @@ impl PbsMethod {
         for key in ["PBS_REPOSITORY", "PBS_PASSWORD", "PBS_FINGERPRINT"] {
             if std::env::var_os(key).is_some() {
                 // Name only — the VALUE is inherited, never written to argv.
-                args.push("-e".to_string());
-                args.push(key.to_string());
+                args.push("-e".to_owned());
+                args.push(key.to_owned());
             }
         }
-        args.push(image.to_string());
-        args.push("proxmox-backup-client".to_string());
+        args.push(image.to_owned());
+        args.push("proxmox-backup-client".to_owned());
         args.extend(client_args.iter().cloned());
         args
     }
@@ -1483,7 +1487,7 @@ impl PbsMethod {
         }
         // Already fully qualified (three segments): take it as given.
         if group.matches('/').count() >= 2 {
-            return Some(group.to_string());
+            return Some(group.to_owned());
         }
         let t = timestamp.trim();
         if t.is_empty() {
@@ -1504,29 +1508,24 @@ impl PbsMethod {
     /// would mean a host quietly able to write backups it cannot read.
     async fn restore_paths(snapshot: &str, ctx: &BackupContext<'_>) -> Result<(), ServiceError> {
         for path in ctx.data_paths {
-            let args = PbsMethod::restore_args(snapshot, path);
-            match utils::path::which("proxmox-backup-client") {
-                Some(_) => run("proxmox-backup-client", &args).await?,
-                None => {
-                    let bin = PbsMethod::container_runtime().ok_or_else(|| {
-                        ServiceError::Unsupported(
-                            "restore".to_string(),
-                            format!(
-                                "{}: `proxmox-backup-client` is not installed and no \
-                                 container runtime is available to run it in.",
-                                ctx.provider
-                            ),
-                        )
-                    })?;
-                    let image = PbsMethod::client_image();
-                    // The restore TARGET must be writable — the backup path
-                    // mounts sources read-only, and reusing that here would
-                    // fail every write with a permission error that looks like
-                    // a PBS problem.
-                    let wrapped =
-                        PbsMethod::containerize_writable(&image, std::slice::from_ref(path), &args);
-                    run(bin, &wrapped).await?;
-                }
+            let args = Self::restore_args(snapshot, path);
+            if utils::path::which("proxmox-backup-client").is_some() {
+                run("proxmox-backup-client", &args).await?;
+            } else {
+                let bin = Self::container_runtime().ok_or_else(|| {
+                    ServiceError::Unsupported(
+                        "restore".to_owned(),
+                        format!(
+                            "{}: `proxmox-backup-client` is not installed and no \
+                             container runtime is available to run it in.",
+                            ctx.provider
+                        ),
+                    )
+                })?;
+                let image = Self::client_image();
+                let wrapped =
+                    Self::containerize_writable(&image, std::slice::from_ref(path), &args);
+                run(bin, &wrapped).await?;
             }
         }
         Ok(())
@@ -1541,10 +1540,10 @@ impl PbsMethod {
     fn restore_args(snapshot: &str, path: &str) -> Vec<String> {
         let archive = path.trim_matches('/').replace('/', "_");
         vec![
-            "restore".to_string(),
-            snapshot.to_string(),
+            "restore".to_owned(),
+            snapshot.to_owned(),
             format!("{archive}.pxar"),
-            path.to_string(),
+            path.to_owned(),
         ]
     }
 
@@ -1560,7 +1559,7 @@ impl PbsMethod {
         paths: &[String],
         exclude: &[String],
     ) -> Vec<String> {
-        let mut args = vec!["backup".to_string()];
+        let mut args = vec!["backup".to_owned()];
         for p in paths {
             let archive = p.trim_matches('/').replace('/', "_");
             args.push(format!("{archive}.pxar:{p}"));
@@ -1569,13 +1568,13 @@ impl PbsMethod {
         // client takes the flag repeatedly, and joining them into one value
         // silently matches nothing.
         for e in exclude.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
-            args.push("--exclude".to_string());
-            args.push(e.to_string());
+            args.push("--exclude".to_owned());
+            args.push(e.to_owned());
         }
         // `host` is the type for a filesystem backup that is not a PVE guest.
-        args.push("--backup-type".to_string());
-        args.push("host".to_string());
-        args.push("--backup-id".to_string());
+        args.push("--backup-type".to_owned());
+        args.push("host".to_owned());
+        args.push("--backup-id".to_owned());
         args.push(Self::backup_id(provider, instance));
         args
     }
@@ -1588,15 +1587,15 @@ impl PbsMethod {
     /// spec meaningful across both branches.
     fn vzdump_args(vmid: &str, storage: &str, exclude: &[String]) -> Vec<String> {
         let mut args = vec![
-            vmid.to_string(),
+            vmid.to_owned(),
             "--storage".into(),
-            storage.to_string(),
+            storage.to_owned(),
             "--mode".into(),
             "snapshot".into(),
         ];
         for e in exclude.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
-            args.push("--exclude-path".to_string());
-            args.push(e.to_string());
+            args.push("--exclude-path".to_owned());
+            args.push(e.to_owned());
         }
         args
     }
@@ -1604,7 +1603,7 @@ impl PbsMethod {
 
 #[cfg(feature = "in-process")]
 impl BackupMethod for PbsMethod {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "pbs"
     }
     fn supports(&self, _runtime: Runtime) -> bool {
@@ -1620,15 +1619,15 @@ impl BackupMethod for PbsMethod {
             match ctx.runtime {
                 // Whole-guest backup to a PBS-backed storage on the Proxmox node.
                 Runtime::Lxc | Runtime::Vm => {
-                    let storage = PbsMethod::pbs_storage();
+                    let storage = Self::pbs_storage();
                     run(
                         "vzdump",
-                        &PbsMethod::vzdump_args(ctx.instance, &storage, ctx.exclude),
+                        &Self::vzdump_args(ctx.instance, &storage, ctx.exclude),
                     )
                     .await?;
                     Ok(BackupArtifact {
-                        service: ctx.provider.to_string(),
-                        instance: ctx.instance.to_string(),
+                        service: ctx.provider.to_owned(),
+                        instance: ctx.instance.to_owned(),
                         path: format!("pbs:{storage}/{}", ctx.instance),
                         timestamp: stamp,
                         ..Default::default()
@@ -1642,49 +1641,38 @@ impl BackupMethod for PbsMethod {
                             ctx.provider
                         )));
                     }
-                    let args = PbsMethod::backup_args(
-                        ctx.provider,
-                        ctx.instance,
-                        ctx.data_paths,
-                        ctx.exclude,
-                    );
+                    let args =
+                        Self::backup_args(ctx.provider, ctx.instance, ctx.data_paths, ctx.exclude);
                     // Installed client wins. Otherwise borrow a container
                     // installed, and those are the hosts holding the app data.
-                    match utils::path::which("proxmox-backup-client") {
-                        Some(_) => run("proxmox-backup-client", &args).await?,
-                        None => {
-                            // `Unsupported`, not `Other`: this host CANNOT
-                            // perform the operation, which is a different fact
-                            // from an attempt that was made and failed.
-                            let bin = PbsMethod::container_runtime().ok_or_else(|| {
-                                ServiceError::Unsupported(
-                                    "backup".to_string(),
-                                    format!(
-                                        "{}: `proxmox-backup-client` is not installed and no \
-                                         container runtime is available to run it in. The \
-                                         client is a glibc Debian package with no musl build, \
-                                         so on Alpine/Slackware hosts a container runtime is \
-                                         the only way to run it.",
-                                        ctx.provider
-                                    ),
-                                )
-                            })?;
-                            let image = PbsMethod::client_image();
-                            let wrapped = PbsMethod::containerize(&image, ctx.data_paths, &args);
-                            run(bin, &wrapped).await?;
-                        }
+                    if utils::path::which("proxmox-backup-client").is_some() {
+                        run("proxmox-backup-client", &args).await?;
+                    } else {
+                        let bin = Self::container_runtime().ok_or_else(|| {
+                            ServiceError::Unsupported(
+                                "backup".to_owned(),
+                                format!(
+                                    "{}: `proxmox-backup-client` is not installed and no \
+                                     container runtime is available to run it in. The \
+                                     client is a glibc Debian package with no musl build, \
+                                     so on Alpine/Slackware hosts a container runtime is \
+                                     the only way to run it.",
+                                    ctx.provider
+                                ),
+                            )
+                        })?;
+                        let image = Self::client_image();
+                        let wrapped = Self::containerize(&image, ctx.data_paths, &args);
+                        run(bin, &wrapped).await?;
                     }
                     // The artifact records the GROUP, not the bare instance:
                     // that is the handle a restore has to address, and
                     // reporting something a restore cannot use makes the
                     // artifact unusable for the thing it exists for.
                     Ok(BackupArtifact {
-                        service: ctx.provider.to_string(),
-                        instance: ctx.instance.to_string(),
-                        path: format!(
-                            "pbs:host/{}",
-                            PbsMethod::backup_id(ctx.provider, ctx.instance)
-                        ),
+                        service: ctx.provider.to_owned(),
+                        instance: ctx.instance.to_owned(),
+                        path: format!("pbs:host/{}", Self::backup_id(ctx.provider, ctx.instance)),
                         timestamp: stamp,
                         ..Default::default()
                     })
@@ -1707,7 +1695,7 @@ impl BackupMethod for PbsMethod {
                 // would deepen the thing that is being removed. Refused, with
                 // the command to run by hand.
                 Runtime::Lxc | Runtime::Vm => Err(ServiceError::Unsupported(
-                    "restore".to_string(),
+                    "restore".to_owned(),
                     format!(
                         "{}: a whole-guest PBS restore destroys and recreates the guest, \
                          and the target vmid is not implied by anything here. Run it \
@@ -1724,8 +1712,8 @@ impl BackupMethod for PbsMethod {
                             ctx.provider
                         )));
                     }
-                    let snapshot = PbsMethod::snapshot_from(&from.path, &from.timestamp)
-                        .ok_or_else(|| {
+                    let snapshot =
+                        Self::snapshot_from(&from.path, &from.timestamp).ok_or_else(|| {
                             ServiceError::Other(format!(
                                 "{}: `{}` is not a PBS artifact — this method restores only \
                                  snapshots it wrote (`pbs:<type>/<id>`)",
@@ -1734,7 +1722,7 @@ impl BackupMethod for PbsMethod {
                         })?;
                     let bin = TarMethod::cli(ctx.runtime).ok_or_else(|| {
                         ServiceError::Unsupported(
-                            "restore".to_string(),
+                            "restore".to_owned(),
                             format!("no container CLI for {:?}", ctx.runtime),
                         )
                     })?;
@@ -1745,7 +1733,7 @@ impl BackupMethod for PbsMethod {
                     // is a mix of both. A SQLite database is the usual
                     // casualty (#613 gap 5).
                     quiesce(bin, ctx.instance).await?;
-                    let restored = PbsMethod::restore_paths(&snapshot, &ctx).await;
+                    let restored = Self::restore_paths(&snapshot, &ctx).await;
                     // Attempted whether or not the restore worked: a failed
                     // restore is exactly when the old version needs to be back
                     // up, and leaving it stopped is its own outage.
@@ -1802,7 +1790,7 @@ mod tests {
         // A backend that declares data_paths declares a coherent spec for free.
         struct WithData;
         impl ServiceBackend for WithData {
-            fn provider(&self) -> &str {
+            fn provider(&self) -> &'static str {
                 "withdata"
             }
             fn runtimes(&self) -> Vec<Runtime> {
@@ -1816,7 +1804,7 @@ mod tests {
             }
         }
         let s = WithData.backup_spec();
-        assert_eq!(s.include, vec!["/config".to_string(), "/data".to_string()]);
+        assert_eq!(s.include, vec!["/config".to_owned(), "/data".to_owned()]);
         assert_eq!(s.strategies, vec![BackupStrategy::Paths]);
     }
 
@@ -2040,7 +2028,7 @@ mod tests {
     // (workload_spec/configure/backup) are exercised, not just the defaults.
     struct FullBackend;
     impl ServiceBackend for FullBackend {
-        fn provider(&self) -> &str {
+        fn provider(&self) -> &'static str {
             "full"
         }
         fn runtimes(&self) -> Vec<Runtime> {
@@ -2167,7 +2155,7 @@ mod tests {
             "configure" => {
                 let a: ConfigureArgs = serde_json::from_str(&args_json).unwrap();
                 assert_eq!(a.config, "cfg");
-                Ok("null".to_string())
+                Ok("null".to_owned())
             }
             other => Err(ServiceError::Other(format!("unexpected {other}"))),
         });
@@ -2217,7 +2205,7 @@ mod tests {
                 "e".into(),
                 &[],
                 None,
-                thunk.clone()
+                Arc::clone(&thunk)
             )
             .is_err()
         );
@@ -2230,7 +2218,7 @@ mod tests {
                 "e".into(),
                 &[],
                 None,
-                thunk.clone()
+                Arc::clone(&thunk)
             )
             .is_err()
         );
@@ -2327,7 +2315,7 @@ mod tests {
         assert!(e.to_string().contains("no data_paths"), "{e}");
 
         // A bare VM has no generic tar CLI → Unsupported, before any subprocess.
-        let paths = ["/config".to_string()];
+        let paths = ["/config".to_owned()];
         let e = tar
             .backup(BackupContext {
                 runtime: Runtime::Vm,
@@ -2371,7 +2359,7 @@ mod tests {
         // A registered custom method chosen explicitly by the endpoint wins.
         struct Restic;
         impl BackupMethod for Restic {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "restic-test"
             }
             fn backup<'a>(
@@ -2415,7 +2403,7 @@ mod tests {
     fn register_method_replaces_by_name() {
         struct One;
         impl BackupMethod for One {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "dup-method"
             }
             fn backup<'a>(
@@ -2466,7 +2454,7 @@ mod tests {
             "restore" => {
                 let a: RestoreArgs = serde_json::from_str(&args_json).unwrap();
                 assert_eq!(a.from.path, "/backups/x.tar.gz");
-                Ok("null".to_string())
+                Ok("null".to_owned())
             }
             other => Err(ServiceError::Other(format!("unexpected {other}"))),
         });
@@ -2514,7 +2502,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn proxy_reports_decode_error_on_bad_thunk_output() {
-        let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("not json".to_string()));
+        let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("not json".to_owned()));
         register_from_def(
             "proxy-baddec".into(),
             "80",
@@ -2562,14 +2550,14 @@ mod tests {
 
     struct StubMethod;
     impl BackupMethod for StubMethod {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "stub-fallback"
         }
         fn backup<'a>(
             &'a self,
             ctx: BackupContext<'a>,
         ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
-            let instance = ctx.instance.to_string();
+            let instance = ctx.instance.to_owned();
             let data_paths = ctx.data_paths.to_vec();
             Box::pin(async move {
                 Ok(BackupArtifact {
@@ -2604,7 +2592,7 @@ mod tests {
             "docker",
             "http://x".into(),
             &["backup".into()],
-            Some(contract::backup::BackupSpec::paths(["/config".to_string()])),
+            Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
             thunk,
         )
         .expect("def registers");
@@ -2633,7 +2621,7 @@ mod tests {
             "docker",
             "http://x".into(),
             &["restore".into()],
-            Some(contract::backup::BackupSpec::paths(["/config".to_string()])),
+            Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
             thunk,
         )
         .expect("def registers");
@@ -2674,7 +2662,7 @@ mod tests {
             "docker",
             "http://x".into(),
             &["backup".into()],
-            Some(contract::backup::BackupSpec::paths(["/config".to_string()])),
+            Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
             thunk,
         )
         .expect("def registers");
@@ -2701,7 +2689,7 @@ mod tests {
             "docker",
             "http://x".into(),
             &["backup".into()],
-            Some(contract::backup::BackupSpec::paths(["/config".to_string()])),
+            Some(contract::backup::BackupSpec::paths(["/config".to_owned()])),
             thunk,
         )
         .expect("def registers");
@@ -2830,7 +2818,7 @@ mod tests {
     async fn tar_backup_builds_and_runs_both_runtime_branches() {
         let tar = TarMethod;
         let instance = "orca-cov-absent-instance";
-        let paths = ["/config".to_string()];
+        let paths = ["/config".to_owned()];
         for rt in [Runtime::Docker, Runtime::Lxc] {
             let e = tar
                 .backup(BackupContext {
@@ -2961,7 +2949,7 @@ mod tests {
             .lines()
             .find(|l| l.starts_with("docker cp"))
             .expect("cp present")
-            .to_string();
+            .to_owned();
         assert!(cp.contains("/. "), "must copy CONTENTS: {cp}");
         assert!(cp.trim_end().ends_with("sonarr:/"), "{cp}");
     }
@@ -3050,8 +3038,8 @@ mod tests {
     #[test]
     fn tar_excludes_precede_the_paths_they_apply_to() {
         let cmd = TarMethod::tar_cmd(
-            &["/config".to_string(), "/data".to_string()],
-            &["/config/cache".to_string()],
+            &["/config".to_owned(), "/data".to_owned()],
+            &["/config/cache".to_owned()],
         );
         let ex = cmd.find("--exclude=").expect("exclude present");
         let first_path = cmd.find("'/config'").expect("path present");
@@ -3064,12 +3052,12 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn tar_quotes_paths_so_a_space_cannot_split_one_in_two() {
-        let cmd = TarMethod::tar_cmd(&["/mnt/My Data".to_string()], &[]);
+        let cmd = TarMethod::tar_cmd(&["/mnt/My Data".to_owned()], &[]);
         assert!(cmd.contains("'/mnt/My Data'"), "{cmd}");
         // An embedded quote must not end the quoting and let the rest of the
         // path be read as shell.
-        let nasty = TarMethod::tar_cmd(&["/a'b".to_string()], &[]);
-        assert!(nasty.contains(r#"'/a'\''b'"#), "{nasty}");
+        let nasty = TarMethod::tar_cmd(&["/a'b".to_owned()], &[]);
+        assert!(nasty.contains(r"'/a'\''b'"), "{nasty}");
     }
 
     // ── #613: the arguments themselves, not just "the binary is absent" ───
@@ -3086,7 +3074,7 @@ mod tests {
     fn a_restore_reads_back_exactly_what_the_backup_wrote() {
         // The archive name must be derived the SAME way on both sides. A
         // second spelling means a restore that cannot find its own backup.
-        let backup = PbsMethod::backup_args("abs", "node-12", &["/config".to_string()], &[]);
+        let backup = PbsMethod::backup_args("abs", "node-12", &["/config".to_owned()], &[]);
         let archive = backup
             .iter()
             .find(|a| a.ends_with(".pxar:/config"))
@@ -3094,7 +3082,7 @@ mod tests {
             .split(':')
             .next()
             .expect("archive name")
-            .to_string();
+            .to_owned();
         let restore = PbsMethod::restore_args("host/abs-node-12/latest", "/config");
         assert_eq!(restore[2], archive, "backup wrote `{archive}`");
         assert_eq!(restore[0], "restore");
@@ -3145,8 +3133,8 @@ mod tests {
         // every write with a permission error that reads like a PBS fault.
         let w = PbsMethod::containerize_writable(
             "img",
-            &["/config".to_string()],
-            &["restore".to_string()],
+            &["/config".to_owned()],
+            &["restore".to_owned()],
         );
         assert!(
             w.windows(2)
@@ -3155,7 +3143,7 @@ mod tests {
         );
         assert!(!w.iter().any(|a| a.ends_with(":ro")), "{w:?}");
         // And the backup path is unchanged — still read-only.
-        let r = PbsMethod::containerize("img", &["/config".to_string()], &["backup".to_string()]);
+        let r = PbsMethod::containerize("img", &["/config".to_owned()], &["backup".to_owned()]);
         assert!(
             r.windows(2)
                 .any(|p| p[0] == "-v" && p[1] == "/config:/config:ro"),
@@ -3250,7 +3238,7 @@ mod tests {
         }
         let _g = EnvGuard::set(&[("PATH", dir.path().to_str())]);
 
-        let paths = ["/config".to_string()];
+        let paths = ["/config".to_owned()];
         let e = PbsMethod
             .restore(
                 BackupContext {
@@ -3344,10 +3332,10 @@ mod tests {
         let client = PbsMethod::backup_args(
             "radarr",
             "node-12",
-            &["/config".to_string()],
-            &["/config/MediaCover".to_string()],
+            &["/config".to_owned()],
+            &["/config/MediaCover".to_owned()],
         );
-        let wrapped = PbsMethod::containerize("img", &["/config".to_string()], &client);
+        let wrapped = PbsMethod::containerize("img", &["/config".to_owned()], &client);
         let at = wrapped
             .iter()
             .position(|a| a == "proxmox-backup-client")
@@ -3360,8 +3348,8 @@ mod tests {
     fn sources_mount_at_the_same_path_read_only() {
         let wrapped = PbsMethod::containerize(
             "img",
-            &["/config".to_string(), "/opt/halvor".to_string()],
-            &["backup".to_string()],
+            &["/config".to_owned(), "/opt/halvor".to_owned()],
+            &["backup".to_owned()],
         );
         let mounts: Vec<&String> = wrapped
             .iter()
@@ -3389,7 +3377,7 @@ mod tests {
             ("PBS_REPOSITORY", Some("pbs@host:store")),
             ("PBS_PASSWORD", Some("hunter2-should-never-appear")),
         ]);
-        let wrapped = PbsMethod::containerize("img", &[], &["backup".to_string()]);
+        let wrapped = PbsMethod::containerize("img", &[], &["backup".to_owned()]);
         assert!(
             !wrapped.iter().any(|a| a.contains("hunter2")),
             "secret leaked into argv: {wrapped:?}"
@@ -3420,7 +3408,7 @@ mod tests {
             ("PBS_PASSWORD", None),
             ("PBS_FINGERPRINT", None),
         ]);
-        let wrapped = PbsMethod::containerize("img", &[], &["backup".to_string()]);
+        let wrapped = PbsMethod::containerize("img", &[], &["backup".to_owned()]);
         assert!(
             !wrapped.iter().any(|a| a == "PBS_FINGERPRINT"),
             "{wrapped:?}"
@@ -3431,13 +3419,13 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn the_container_is_throwaway_and_non_interactive() {
-        let wrapped = PbsMethod::containerize("img", &[], &["backup".to_string()]);
+        let wrapped = PbsMethod::containerize("img", &[], &["backup".to_owned()]);
         assert_eq!(wrapped[0], "run");
         // Without --rm a nightly backup leaves 365 dead containers a year.
-        assert!(wrapped.contains(&"--rm".to_string()), "{wrapped:?}");
+        assert!(wrapped.contains(&"--rm".to_owned()), "{wrapped:?}");
         // No TTY: a client that stops to prompt must fail the backup, not hang it.
-        assert!(wrapped.contains(&"-i".to_string()), "{wrapped:?}");
-        assert!(!wrapped.contains(&"-t".to_string()), "{wrapped:?}");
+        assert!(wrapped.contains(&"-i".to_owned()), "{wrapped:?}");
+        assert!(!wrapped.contains(&"-t".to_owned()), "{wrapped:?}");
     }
 
     #[cfg(feature = "in-process")]
@@ -3460,11 +3448,11 @@ mod tests {
         let args = PbsMethod::backup_args(
             "radarr",
             "node-12",
-            &["/config".to_string()],
+            &["/config".to_owned()],
             &[
-                "/config/MediaCover".to_string(),
-                "/config/Backups".to_string(),
-                "/config/logs".to_string(),
+                "/config/MediaCover".to_owned(),
+                "/config/Backups".to_owned(),
+                "/config/logs".to_owned(),
             ],
         );
         // One `--exclude` per path. Joining them into a single value matches
@@ -3485,7 +3473,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn pbs_file_backup_lands_in_a_per_unit_group() {
-        let args = PbsMethod::backup_args("radarr", "node-12", &["/config".to_string()], &[]);
+        let args = PbsMethod::backup_args("radarr", "node-12", &["/config".to_owned()], &[]);
         let at = |flag: &str| {
             args.iter()
                 .position(|a| a == flag)
@@ -3521,7 +3509,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn vzdump_honors_the_same_excludes_under_its_own_spelling() {
-        let args = PbsMethod::vzdump_args("102", "pbs", &["/var/lib/docker".to_string()]);
+        let args = PbsMethod::vzdump_args("102", "pbs", &["/var/lib/docker".to_owned()]);
         assert_eq!(args[0], "102");
         assert!(
             args.windows(2)
@@ -3544,11 +3532,11 @@ mod tests {
         let args = PbsMethod::backup_args(
             "p",
             "i",
-            &["/data".to_string()],
-            &[String::new(), "  ".to_string(), " /data/cache ".to_string()],
+            &["/data".to_owned()],
+            &[String::new(), "  ".to_owned(), " /data/cache ".to_owned()],
         );
         assert_eq!(args.iter().filter(|a| *a == "--exclude").count(), 1);
-        assert!(args.contains(&"/data/cache".to_string()), "{args:?}");
+        assert!(args.contains(&"/data/cache".to_owned()), "{args:?}");
     }
 
     #[cfg(feature = "in-process")]
@@ -3561,7 +3549,7 @@ mod tests {
         use contract::backup::{BackupSpec, BackupStrategy};
         struct Picky;
         impl ServiceBackend for Picky {
-            fn provider(&self) -> &str {
+            fn provider(&self) -> &'static str {
                 "picky"
             }
             fn runtimes(&self) -> Vec<Runtime> {
@@ -3572,29 +3560,29 @@ mod tests {
             }
             fn backup_spec(&self) -> BackupSpec {
                 BackupSpec {
-                    include: vec!["/config".to_string()],
-                    exclude: vec!["/config/cache".to_string()],
+                    include: vec!["/config".to_owned()],
+                    exclude: vec!["/config/cache".to_owned()],
                     strategies: vec![BackupStrategy::Paths],
                 }
             }
         }
 
         /// Captures the context it is handed instead of running anything.
-        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+        struct Capture(Arc<std::sync::Mutex<Vec<String>>>);
         impl BackupMethod for Capture {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "capture"
             }
             fn backup<'a>(
                 &'a self,
                 ctx: BackupContext<'a>,
             ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
-                let seen = std::sync::Arc::clone(&self.0);
+                let seen = Arc::clone(&self.0);
                 Box::pin(async move {
                     *seen.lock().expect("capture poisoned") = ctx.exclude.to_vec();
                     Ok(BackupArtifact {
-                        service: ctx.provider.to_string(),
-                        instance: ctx.instance.to_string(),
+                        service: ctx.provider.to_owned(),
+                        instance: ctx.instance.to_owned(),
                         path: "captured".into(),
                         ..Default::default()
                     })
@@ -3609,15 +3597,15 @@ mod tests {
             }
         }
 
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        register_method(std::sync::Arc::new(Capture(std::sync::Arc::clone(&seen))));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        register_method(Arc::new(Capture(Arc::clone(&seen))));
         Picky
             .backup("inst", Some(Runtime::Docker), Some("capture"))
             .await
             .expect("captured");
         assert_eq!(
             *seen.lock().expect("capture poisoned"),
-            vec!["/config/cache".to_string()],
+            vec!["/config/cache".to_owned()],
             "the backend's declared excludes must reach the method"
         );
     }
@@ -3658,7 +3646,7 @@ mod tests {
         let _g = EnvGuard::set(&[("PATH", empty.path().to_str())]);
 
         let pbs = PbsMethod;
-        let paths = ["/config".to_string(), "/data".to_string()];
+        let paths = ["/config".to_owned(), "/data".to_owned()];
         let e = pbs
             .backup(BackupContext {
                 runtime: Runtime::Docker,
@@ -3696,7 +3684,7 @@ mod tests {
         }
         let _g = EnvGuard::set(&[("PATH", dir.path().to_str())]);
 
-        let paths = ["/config".to_string()];
+        let paths = ["/config".to_owned()];
         let e = PbsMethod
             .backup(BackupContext {
                 runtime: Runtime::Docker,
@@ -3719,7 +3707,7 @@ mod tests {
     // configure/status/workload_spec fall through to the unimplemented default.
     struct Minimal;
     impl ServiceBackend for Minimal {
-        fn provider(&self) -> &str {
+        fn provider(&self) -> &'static str {
             "minimal"
         }
         fn runtimes(&self) -> Vec<Runtime> {
