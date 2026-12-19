@@ -1,50 +1,6 @@
-//! Lower an OpenAPI **3.1** document to a **3.0** one so that `progenitor`
-//! (which only understands the 3.0 type system, via `openapiv3` 2.x) can
-//! consume it.
-//!
-//! `openapiv3` 2.x models OpenAPI 3.0 and will fail or mis-parse a `3.1`
-//! document directly — `type: ["string","null"]` arrays and numeric
-//! `exclusiveMinimum` have no 3.0 deserialization. So this pass operates on
-//! the raw JSON `Value` (parsed from JSON *or* YAML), rewrites the 3.1-only
-//! constructs into their 3.0 equivalents, sets `openapi` to `3.0.3`, and
-//! hands the lowered value back. The caller then deserializes it into
-//! `openapiv3::OpenAPI` and runs the existing
-//! [`crate::normalize::for_progenitor`] + progenitor.
-//!
-//! ```
-//! # fn main() -> anyhow::Result<()> {
-//! # let raw = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}"#;
-//! let mut value: serde_json::value::Value = utils::yaml::from_str(&raw)?;
-//! if openapi::lower_31::is_31(&value) {
-//!     let report = openapi::lower_31::lower_to_30(&mut value)?;
-//!     report.emit_cargo_warnings("plex");
-//! }
-//! let mut spec: openapiv3::OpenAPI = serde_json::value::from_value(value)?;
-//! openapi::normalize::for_progenitor(&mut spec);
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! `Value` is the right model here: this is a *transformation over arbitrary
-//! upstream OpenAPI documents* — the whole job is rewriting an open-ended
-//! JSON tree that orca does not own. There is no fixed struct to deserialize
-//! into (the input is, by construction, not yet a valid `openapiv3` doc), so
-//! the workspace "model it as a typed struct" guidance does not apply. Schema
-//! keywords are addressed by name; everything else is passed through opaque.
-//!
-//! Be NARROW: only the constructs listed below are transformed; everything
-//! else passes through untouched. 3.1 features with no faithful 3.0 lowering
-//! (`prefixItems`, `if`/`then`/`else`, `unevaluatedProperties`,
-//! `unevaluatedItems`, top-level `webhooks`) error LOUDLY rather than being
-//! silently dropped — failing is the spec.
-
 use anyhow::{Result, bail};
 use serde_json::value::Value;
 
-/// What [`lower_to_30`] had to change. Surfaced so consumer build scripts can
-/// `cargo:warning=` each entry — mirrors [`crate::normalize::NormalizeReport`]
-/// so a future upstream spec growing a new 3.1 construct shows up in the build
-/// log instead of disappearing from the generated client.
 #[derive(Debug, Default, Clone)]
 pub struct Lowering {
     /// `type: [..,"null"]` arrays collapsed to a scalar `type` + `nullable`.
@@ -106,9 +62,6 @@ pub fn is_31(spec_json: &Value) -> bool {
         .is_some_and(|v| v.starts_with("3.1"))
 }
 
-/// Lower a 3.1 document to 3.0 in place. Returns a report of every transform
-/// applied. Errors loudly (naming the JSON pointer) on 3.1 constructs that
-/// have no faithful 3.0 lowering, rather than silently dropping them.
 pub fn lower_to_30(spec_json: &mut Value) -> Result<Lowering> {
     let mut report = Lowering::default();
 

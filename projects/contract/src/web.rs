@@ -1,50 +1,3 @@
-//! Web-route provider seam.
-//!
-//! A plugin that serves an HTTP surface (a SvelteKit SPA, a Scalar viewer, any
-//! static/dynamic web asset tree) registers a [`WebProvider`] into a
-//! process-global registry, exactly the way the `storage` / `topology` /
-//! `diagnostics` domains already do. The server crate's fallback router calls
-//! [`resolve`] to pick the provider for each request.
-//!
-//! This is how the web UI leaves orca core: the frontend becomes an
-//! out-of-process plugin (`peacock`) that registers `WebRoute{prefix:"/",
-//! spa_fallback:true}` and answers every request through one `web.render` tool.
-//! orca no longer embeds the built assets.
-//!
-//! ## Exact-path ownership (NOT prefix matching)
-//!
-//! The registry key is the **literal path string**. `/`, `/stuff`, and
-//! `/stuff/things` are INDEPENDENT keys — different plugins can own each
-//! concurrently. There is NO longest-prefix subsumption: owning `/stuff` does
-//! not imply ownership of `/stuff/things`.
-//!
-//! **Dispatch** ([`resolve`]): exact-match the request path against the
-//! registered paths → that path's active provider. On a MISS, delegate to the
-//! owner of `/` **iff** that owner registered `spa_fallback = true` (the root
-//! SPA catch-all: serves JS/CSS assets, client-routed URLs, index.html).
-//! Non-root registrations are literal exact paths only.
-//!
-//! ## One owner per path; a taken path is refused
-//!
-//! A plugin may only register paths under `/plugins/<its id>` ([`path_in_scope`]);
-//! `/` is reserved for the ids in [`ROOT_PATH_PLUGINS`]. Each exact path has
-//! exactly one owner: a different provider claiming an owned path is refused
-//! with [`WebRegistryError::PathTaken`] (the loader fails that plugin's load).
-//! When the owner deregisters the path is empty — nothing is promoted.
-//! No `panic!`/`.expect()`/`.unwrap()` on the registration or dispatch path — a
-//! poisoned lock surfaces as a typed error and the daemon stays up.
-//!
-//! ## Route on the existing `BackendDef` (no ABI change)
-//!
-//! A web backend rides the shared `abi::BackendDef` the same way `storage` /
-//! `container_runtime` overload it: `endpoint` carries the route prefix (e.g.
-//! `"/"`), and `capabilities` carries feature flags — the presence of
-//! `"spa_fallback"` sets [`WebRoute::spa_fallback`]. No new proto field, no wire
-//! change; the loader threads those fields into [`register_from_def`].
-//!
-//! Async methods return [`crate::BoxFuture`] — no `async_trait` macro, per the
-//! workspace rule.
-
 // The erased-invoke boundary carries args/results/errors as `serde_json::Value`
 // (the wire already produces a parsed value; no String hop). This module names
 // that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
@@ -207,11 +160,6 @@ pub fn is_csp_hash(s: &str) -> bool {
         && utils::encoding::base64_decode(b64).is_ok_and(|d| d.len() == want)
 }
 
-/// `settings`-table key prefix for user-chosen web-route owners: the row
-/// `web.owner.<exact-path>` → `<provider-name>` records "the user selected this
-/// provider to own this contested path". Typed K/V, no `serde_json::Value`.
-/// Shared so the setter (the `web` tool) and the boot-time replayer (the server)
-/// agree on the key shape.
 pub const WEB_OWNER_SETTING_PREFIX: &str = "web.owner.";
 
 /// Capability string on a `BackendDef` that flips [`WebRoute::spa_fallback`].
@@ -409,11 +357,6 @@ pub fn root_owner() -> Option<Arc<dyn WebProvider>> {
     g.iter().find(|p| p.route().prefix == "/").cloned()
 }
 
-/// Dispatch a request to the provider that owns the **exact** `path`. On a miss,
-/// fall back to the `"/"` owner **only if** it registered `spa_fallback = true`.
-/// Returns `None` when nothing matches and there is no SPA catch-all (headless
-/// build, or an asset-only registry). SPA index re-render is applied by the
-/// caller, which knows the matched provider's route.
 pub fn resolve(path: &str) -> Option<Arc<dyn WebProvider>> {
     let Ok(g) = GLOBAL.read() else {
         tracing::warn!("web registry poisoned; no route resolved");
@@ -431,11 +374,6 @@ pub fn resolve(path: &str) -> Option<Arc<dyn WebProvider>> {
 
 // ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
 
-/// The synchronous invoke thunk a plugin's provider is driven through:
-/// `(op, args) -> Result<result, error>`, all as `serde_json::Value`. Plain `Fn`
-/// of `Value`s so `contract` stays free of any ABI/loader dependency (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -453,15 +391,6 @@ pub type InvokeThunk = Arc<
 /// returning a [`WebResponse`].
 pub const RENDER_OP: &str = "render";
 
-/// Build and register a [`WebProvider`] from a plugin backend descriptor plus an
-/// [`InvokeThunk`]. The plugin-loader calls this from its domain dispatch table
-/// for `domain = "web"`, threading the route it read off the `BackendDef`
-/// (`endpoint` → prefix, `capabilities` → `spa_fallback` / `dev_upstream`).
-///
-/// Fails with [`WebRegistryError::PathTaken`] when another provider owns the
-/// path, or on a poisoned registry lock.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(
     name: String,

@@ -11,10 +11,6 @@
 use crate::{password, throttle};
 use identities::users;
 
-/// Result of checking a username/password against the throttle bucket and the
-/// `users` table. Callers map each arm to their transport (HTTP status vs
-/// `anyhow::bail`). DB errors are surfaced separately as the `Err` of
-/// [`verify_credentials`].
 pub enum VerifyOutcome {
     /// Credentials matched; carries the full auth row (id, username, role).
     Verified(users::UserAuth),

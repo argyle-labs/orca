@@ -1,32 +1,3 @@
-//! Reachability-based OpenAPI pruning for large upstream specs.
-//!
-//! Some upstream specs are enormous — Jellyfin's is ~300 paths and several
-//! hundred `components/schemas`. progenitor generates a Rust type for *every*
-//! schema in `components/schemas`, regardless of which paths reference it, so
-//! feeding it the full document produces a vast generated module the plugin
-//! does not use.
-//!
-//! This pass trims an OpenAPI document down to a caller-supplied keep-list of
-//! paths, then computes the transitive `$ref` closure over the reusable
-//! component sections (`schemas`, `parameters`, `responses`, `headers`, …)
-//! starting from those paths and deletes every component not reachable. The
-//! result is a self-consistent, much smaller document that codegens only the
-//! surface the plugin actually drives.
-//!
-//! Like the 3.1 lowering pass, this operates on the raw JSON `Value`: the job
-//! is a transformation over an open-ended upstream tree orca does not own, so
-//! there is no fixed struct to deserialize into. Only `paths` and the
-//! ref-counted `components/<section>` objects are touched; sections never
-//! reached by a `$ref` (`securitySchemes`, `tags`, `info`, …) pass through
-//! untouched.
-//!
-//! Every `#/components/<section>/<name>` `$ref` is followed generically — a
-//! kept path that references a shared `parameters`/`responses`/`headers`
-//! component pulls that component in, and the component's own refs (e.g. a
-//! parameter's `schema`) seed further reachability. Only `$ref`s that aren't
-//! under `#/components/` at all are ignored (external/document-local refs the
-//! supported specs don't use).
-
 // Operates on the raw upstream OpenAPI tree, which orca does not own and which
 // has no fixed struct to deserialize into (it may be 3.1 pre-lowering, and the
 // whole job is rewriting an open-ended JSON document). Same stance as

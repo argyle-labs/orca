@@ -1,6 +1,3 @@
-//! Guards against CI or a build path silently dropping `.cargo/config.toml`,
-//! which would build the bundled SQLite without our compile-time flags.
-
 #[test]
 fn bundled_sqlite_has_configured_compile_flags() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();

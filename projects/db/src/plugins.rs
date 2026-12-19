@@ -1,9 +1,3 @@
-//! Plugin registry — installed plugins, UI hooks, and dep graph.
-//!
-//! Transport (command/args/env/urls/token_env) is plugin-authored and lives in
-//! the manifest at `manifest_path`. Use [`crate::plugin_manifest::parse_path`]
-//! at dial time to resolve it — those facts are not cached here.
-
 use anyhow::Result;
 use rusqlite::Connection;
 
@@ -120,7 +114,6 @@ pub fn add_dep(conn: &Connection, parent_id: &str, dep_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Return all dep_ids that were pulled in by `parent_id`.
 pub fn list_deps(conn: &Connection, parent_id: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("SELECT dep_id FROM plugin_deps WHERE parent_id = ?1")?;
     let rows = stmt.query_map(rusqlite::params![parent_id], |r| r.get(0))?;

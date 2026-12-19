@@ -1,8 +1,3 @@
-//! Local store for approval requests. Never replicated: a decision is bound to
-//! this node. State changes go through `contract::approval::transition` and are
-//! applied with a state-guarded `UPDATE`, so two concurrent deciders cannot both
-//! win.
-
 use anyhow::{Result, anyhow};
 use contract::approval::{
     ApprovalDecision, ApprovalEvent, ApprovalRequest, ApprovalState, ApprovalVerdict,

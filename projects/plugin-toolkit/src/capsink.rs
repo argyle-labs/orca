@@ -60,10 +60,6 @@ impl std::error::Error for HttpTransportError {}
 /// A capability round-trip: `(cap_name, op_json) -> reply_json | error`.
 pub type CapSink = Box<dyn FnMut(&str, &str) -> std::result::Result<String, String>>;
 
-/// A STREAMING capability sink: `(cap_name, op_json, on_chunk) -> () | error`.
-/// The sink drives the capability and calls `on_chunk(seq, chunk_json)` for each
-/// `CapStreamChunk` as it arrives, returning once the stream ends. `on_chunk`'s
-/// own `Err` aborts consumption. Installed by the serve loop alongside [`CapSink`].
 pub type CapStreamSink = Box<
     dyn FnMut(
         &str,
@@ -86,9 +82,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Install `sink` for the current thread, run `body`, then restore the previous
-/// sink (even on panic). The serve loop wraps each `Invoke` dispatch in this.
-/// Non-reentrant: a nested call replaces the sink for the inner scope.
 pub fn with_cap_sink<R>(sink: CapSink, body: impl FnOnce() -> R) -> R {
     struct Restore(Option<CapSink>);
     impl Drop for Restore {
@@ -111,9 +104,6 @@ pub(crate) fn cap_route(cap: &str, op_json: &str) -> Option<Result<String>> {
     })
 }
 
-/// Install a streaming sink for the current thread for the duration of `body`,
-/// then restore the previous one (even on panic). The serve loop wraps each
-/// `Invoke` dispatch in this alongside [`with_cap_sink`].
 pub fn with_cap_stream_sink<R>(sink: CapStreamSink, body: impl FnOnce() -> R) -> R {
     struct Restore(Option<CapStreamSink>);
     impl Drop for Restore {
@@ -141,17 +131,6 @@ pub(crate) fn cap_route_stream(
     })
 }
 
-/// Perform an HTTP request through orca's runtime instead of a plugin-local
-/// client. In subprocess mode this routes over the capability sink as an
-/// `http.request` round-trip, so the plugin links **no** reqwest/rustls/hyper —
-/// the single largest source of plugin bloat. The daemon executes it on its one
-/// HTTP/TLS stack and relays the response for any status.
-///
-/// Errors if no capability sink is installed (i.e. not running as an orca
-/// subprocess): an in-process cdylib still uses its own linked HTTP client, and
-/// the delegated path is only meaningful when orca is on the other end of the
-/// socket. This is the seam the delegated-HTTP shim (and Phase B'd progenitor
-/// clients) execute through.
 pub fn http_request(req: &HttpRequest) -> Result<HttpResponse> {
     let wire = serde_json::to_string(req)?;
     let route = CAP_SINK.with(|c| {

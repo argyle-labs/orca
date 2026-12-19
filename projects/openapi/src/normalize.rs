@@ -1,32 +1,8 @@
-//! Reusable preprocessors that bring upstream OpenAPI specs in line with
-//! what `progenitor` can codegen. Real-world specs (Sonarr, Radarr, Jellyfin,
-//! …) routinely miss `operationId`, mix multipart bodies, or list multiple
-//! response media types per status — all of which progenitor rejects.
-//!
-//! Each fix lives here so a new consumer crate only writes a thin build.rs:
-//!
-//! ```
-//! # fn main() -> anyhow::Result<()> {
-//! # let raw = r#"{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{}}"#;
-//! let mut spec: openapiv3::OpenAPI = serde_json::from_str(&raw)?;
-//! openapi::normalize::for_progenitor(&mut spec);
-//! // `spec` now feeds `progenitor::Generator::generate_tokens`.
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! Add new preprocessors here as we discover more upstream-spec edge cases;
-//! never patch them in a single integration's build.rs.
-
 use openapiv3::{
     MediaType, OpenAPI, Operation, Parameter, QueryStyle, ReferenceOr, Schema, SchemaData,
     SchemaKind, StatusCode, StringFormat, StringType, Type, VariantOrUnknownOrEmpty,
 };
 
-/// What `for_progenitor` had to change. Surfaced so consumer build scripts
-/// can `cargo:warning=` each entry — that way a new upstream spec version
-/// adding a multipart endpoint (or any other normalization hit) shows up in
-/// the build log instead of silently disappearing from the generated client.
 #[derive(Debug, Default, Clone)]
 pub struct NormalizeReport {
     /// Synthesized operationIds: `(method, path, generated_id)`.
@@ -100,9 +76,6 @@ impl NormalizeReport {
     }
 }
 
-/// Run the full preprocessor chain that maps "imperfect but valid OpenAPI"
-/// to "what progenitor accepts." Idempotent. Returns a report of every
-/// change made — `()`-discard if you don't care.
 pub fn for_progenitor(spec: &mut OpenAPI) -> NormalizeReport {
     let mut r = NormalizeReport::default();
     synthesize_operation_ids(spec, &mut r);
@@ -189,10 +162,6 @@ fn for_each_op_mut(spec: &mut OpenAPI, mut f: impl FnMut(&str, &str, &mut Option
     }
 }
 
-/// Synthesize a stable `operationId` (`{method}_{slugified_path}`) for any
-/// operation that doesn't already have one. Progenitor uses operationId as
-/// the function name on the generated `Client`, so deterministic naming
-/// matters: the same spec across builds → the same client API.
 pub fn synthesize_operation_ids(spec: &mut OpenAPI, report: &mut NormalizeReport) {
     for_each_op_mut(spec, |method, path, op| {
         if let Some(op) = op
@@ -207,13 +176,6 @@ pub fn synthesize_operation_ids(spec: &mut OpenAPI, report: &mut NormalizeReport
     });
 }
 
-/// Rewrite any `multipart/*` request body to a single
-/// `application/octet-stream` entry with `format: binary`. Progenitor can't
-/// codegen multipart, but it *can* codegen an op that takes raw bytes —
-/// callers (e.g. Sonarr `POST /login`) build the multipart body themselves
-/// via `reqwest::multipart::Form`, serialize to bytes, and pass through. The
-/// operation stays reachable from the generated client, which is the whole
-/// point: dropping `/login` would block login automation.
 pub fn rewrite_multipart_to_octet_stream(spec: &mut OpenAPI, report: &mut NormalizeReport) {
     for_each_op_mut(spec, |method, path, op| {
         let Some(o) = op.as_mut() else { return };
@@ -245,11 +207,6 @@ fn octet_stream_media_type() -> MediaType {
     }
 }
 
-/// Progenitor errors with "more media types than expected" when a response
-/// (or request) lists more than one media type. Real specs commonly serve
-/// the same payload as `application/json` + `text/json` + `application/*+json`
-/// — orca only ever wants the JSON one. Keep the first JSON-ish entry and
-/// drop the rest.
 pub fn collapse_response_media_types(spec: &mut OpenAPI, report: &mut NormalizeReport) {
     let mut hits: Vec<(String, String, Vec<String>)> = Vec::new();
     for_each_op_mut(spec, |method, path, op| {
@@ -317,26 +274,11 @@ fn keep_one_json_media_type(
     (!surfaced.is_empty()).then_some((json_key, surfaced))
 }
 
-/// Progenitor panics (`response_types.len() <= 1`) when an operation lists
-/// more than one success-range (2xx) response, because it can only emit a
-/// single success type per generated fn. Real specs (e.g. Prowlarr) declare
-/// both `200` and `201` for some create endpoints with different schemas.
-///
-/// We preserve every status code AND every response shape by replacing each
-/// 2xx response's JSON schema with a synthetic `oneOf` union of all the
-/// distinct shapes (including a `null` variant if any 2xx is empty-bodied).
-/// Progenitor sees one unified success type across statuses → emits an
-/// enum where each upstream response shape becomes a callable variant.
 pub fn merge_success_response_schemas(spec: &mut OpenAPI, report: &mut NormalizeReport) {
     let hits = merge_bucket(spec, is_progenitor_success);
     report.merged_success_responses.extend(hits);
 }
 
-/// Sibling of [`merge_success_response_schemas`] for progenitor's error
-/// bucket (4xx/5xx + `default`). Progenitor runs the same
-/// `response_types.len() <= 1` assertion across error responses, so
-/// divergent shapes (e.g. `404` returns a body, `500` is empty) still
-/// crash codegen without this pass.
 pub fn merge_error_response_schemas(spec: &mut OpenAPI, report: &mut NormalizeReport) {
     let hits = merge_bucket(spec, is_progenitor_error);
     report.merged_error_responses.extend(hits);

@@ -63,10 +63,6 @@ pub fn set(name: &str, value: &str, description: Option<&str>) -> Result<SecretR
     Ok(secret_ref)
 }
 
-/// Resolve `name` to its value, or `None` if no such secret is registered.
-/// Mirrors `auth::secrets::get_secret` resolution without pulling the auth
-/// crate: inline resolves locally; any other backend errors until its
-/// integration is loaded.
 pub fn get(name: &str) -> Result<Option<Secret<String>>> {
     // Core performs the backend resolution (inline decrypt; external backends
     // error) on its pooled connection and returns the resolved value.

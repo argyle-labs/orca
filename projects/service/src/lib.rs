@@ -96,15 +96,11 @@ impl ServiceCapability {
     }
 }
 
-/// Parse a [`Runtime`] from its snake_case wire form, reusing deploy-target's
-/// own serde mapping so the string set never forks from the enum.
 pub fn parse_runtime(s: &str) -> Result<Runtime, ServiceError> {
     serde_json::from_str(&format!("\"{s}\""))
         .map_err(|_| ServiceError::Other(format!("unknown runtime `{s}`")))
 }
 
-/// Wire form of a [`Runtime`] (snake_case), for CSV round-tripping in a
-/// `BackendDef`. The inverse of [`parse_runtime`].
 #[must_use]
 pub fn runtime_str(r: Runtime) -> String {
     serde_json::to_string(&r)
@@ -459,10 +455,6 @@ pub fn providers() -> Vec<ServiceProvider> {
 
 // ── Host-side loaded-plugin JSON proxy ───────────────────────────────────────
 
-/// Synchronous thunk a loaded plugin exposes; the proxy offloads it
-/// onto `spawn_blocking`. `(op, args_json) -> result_json`.
-/// Host-side (in-process) only: drives a *loaded plugin* over the subprocess wire
-/// via `spawn_blocking` — a daemon/host concern, gated out on thin.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -475,9 +467,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Register a backend from a plugin's `BackendDef`, wiring its ops back through
-/// `invoke`. `default_port` is the `kind` string, `runtimes` the `runtime` CSV,
-/// both raw from the def. Unknown values are rejected at load.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(
     name: String,
@@ -737,9 +726,6 @@ struct ConfigureArgs {
     config: String,
 }
 
-/// Plugin-side inverse of [`ServiceProxy`]: decode a proxied op's JSON args and
-/// route it to an in-process [`ServiceBackend`]. A backend plugin's
-/// `invoke` is one call to this — never a hand-copied per-op match.
 #[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
 pub async fn dispatch_op(
     backend: &dyn ServiceBackend,
@@ -900,18 +886,12 @@ pub fn methods() -> Vec<String> {
         .collect()
 }
 
-/// Is Proxmox Backup Server usable from here? True when `proxmox-backup-client`
-/// is on PATH and a repository is configured (`PBS_REPOSITORY`), or a PBS
-/// storage is wired for `vzdump`. Cheap env/file probe; no network call.
 #[cfg(feature = "in-process")]
 #[must_use]
 pub fn pbs_available() -> bool {
     std::env::var("PBS_REPOSITORY").is_ok() || std::env::var("ORCA_PBS_STORAGE").is_ok()
 }
 
-/// Choose the backup method for an instance: an explicit `endpoint.backup_method`
-/// wins; otherwise a Proxmox LXC/VM with PBS available routes to `pbs`; else
-/// `tar`. Falls back to `tar` if the chosen method isn't registered.
 #[cfg(feature = "in-process")]
 #[must_use]
 pub fn select_method(method_name: Option<&str>, runtime: Runtime) -> Arc<dyn BackupMethod> {
@@ -1275,12 +1255,6 @@ impl BackupMethod for TarMethod {
     }
 }
 
-/// Stop a container so its files can be replaced underneath it.
-///
-/// Restoring into a RUNNING service is the silent-corruption case named in
-/// #563/#613: the process holds open file handles and its own in-memory state,
-/// writes over what was just restored, and the restore appears to succeed. A
-/// SQLite database is the usual casualty.
 #[cfg(feature = "in-process")]
 async fn quiesce(bin: &str, instance: &str) -> Result<(), ServiceError> {
     run(bin, &["stop".to_owned(), instance.to_owned()]).await

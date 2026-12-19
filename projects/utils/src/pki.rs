@@ -47,10 +47,6 @@ fn gen_keypair() -> Result<KeyPair> {
     KeyPair::generate_for(&PKCS_ED25519).context("generate Ed25519 keypair")
 }
 
-/// Build a fresh ECDSA P-256 keypair for browser-facing TLS. NSS (Firefox)
-/// and BoringSSL (Chrome) reject Ed25519 leaf certs in TLS server auth even
-/// though they verify Ed25519 chain signatures fine, so the REST server cert
-/// can't share the Ed25519 chokepoint above. P-256 is universally accepted.
 fn gen_keypair_browser_tls() -> Result<KeyPair> {
     KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
         .context("generate ECDSA P-256 keypair for REST server cert")
@@ -179,9 +175,6 @@ pub fn mesh_ca_retired_path(pki_dir: &Path) -> PathBuf {
 
 const MAX_RETIRED_MESH_CAS: usize = 64;
 
-/// Fingerprints of every CA this host has retired, bounded to the most recent
-/// [`MAX_RETIRED_MESH_CAS`]. Only a missing history reads as empty; any other
-/// read failure is an error, so an unreadable history never passes as clean.
 pub fn retired_mesh_ca_fingerprints(pki_dir: &Path) -> Result<Vec<String>> {
     match read_pki_file(mesh_ca_retired_path(pki_dir)) {
         Ok(s) => Ok(s
@@ -228,18 +221,6 @@ fn record_retired_mesh_ca(pki_dir: &Path, cert_pem: &str) -> Result<()> {
 /// server cert is issued for.
 pub const MESH_SERVER_SAN: &str = "mesh.orca.local";
 
-/// DNS names a mesh SERVER cert is issued for: [`MESH_SERVER_SAN`] plus the
-/// pre-rename names from [`crate::mesh_compat`], so peers dialing either SNI
-/// can validate it. Every issuance path — self-signed and CSR-signed — must
-/// use this, or a host's cert loses a name the moment it renews via a peer.
-///
-/// A mesh server cert lasts 30 days and rotates lazily under 7, so a host
-/// upgraded from a pre-rename build starts holding a cert without
-/// [`MESH_SERVER_SAN`]. `cert_lacks_mesh_san` catches exactly that and the
-/// daemon reissues at startup, so convergence is one restart, not 23 days.
-///
-/// The [`mesh_identity_san`] lets a dialer check it reached the system it
-/// meant to, not just some mesh member answering on that address.
 #[must_use]
 pub fn mesh_server_sans(host_cn: &str) -> Vec<String> {
     let mut sans = mesh_shared_server_sans();
@@ -506,10 +487,6 @@ pub fn build_peer_csr(peer_cn: &str, role: PeerRole) -> Result<(String, String)>
     Ok((csr.pem()?, key.serialize_pem()))
 }
 
-/// Founder side. Parse a CSR from a joining peer, enforce naming policy
-/// (overrides whatever the joiner put in the CSR — joiner can't lie about
-/// its CN), and sign with the mesh CA. Returns the signed cert PEM and the
-/// mesh CA cert PEM (so the joiner can build its trust store).
 pub fn sign_peer_csr(
     pki_dir: &Path,
     csr_pem: &str,
@@ -580,9 +557,6 @@ pub fn sign_peer_csr(
 
 // ── CA-key replication ───────────────────────────────────────────────────────
 
-/// Export the mesh CA cert+key as PEM strings, for transfer to a peer that's
-/// just become mutually trusted. Caller is responsible for moving these over
-/// an already-authenticated mTLS channel and never persisting them in transit.
 pub fn export_mesh_ca_keypair(pki_dir: &Path) -> Result<(String, String)> {
     let cert = read_pki_file(mesh_ca_cert_path(pki_dir)).context("export: read mesh CA cert")?;
     let key = read_pki_file(mesh_ca_key_path(pki_dir))
@@ -590,10 +564,6 @@ pub fn export_mesh_ca_keypair(pki_dir: &Path) -> Result<(String, String)> {
     Ok((cert, key))
 }
 
-/// Import a mesh CA keypair received from a trusted peer. Verifies the cert
-/// PEM matches what we already have on disk (so a malicious peer can't
-/// substitute a different CA), then creates the key file exclusively: an
-/// existing key is never replaced, and two concurrent imports cannot both win.
 pub fn import_mesh_ca_keypair(pki_dir: &Path, cert_pem: &str, key_pem: &str) -> Result<()> {
     let existing_cert = read_pki_file(mesh_ca_cert_path(pki_dir))
         .context("import: read local mesh CA cert (run `orca mesh join` first)")?;
@@ -781,10 +751,6 @@ pub struct MeshCertStatus {
     pub bootstrap: Option<CertInfo>,
 }
 
-/// Read the mesh cert material under `pki_dir` and summarize expiry + role.
-/// Pure filesystem read — `secure` is left `false`; the caller sets it
-/// from the DB policy.
-/// `version` is supplied by the caller (normally `build_info::version()`).
 #[must_use]
 pub fn mesh_cert_status(pki_dir: &Path, version: &str) -> MeshCertStatus {
     let parse = |path: PathBuf| -> Option<CertInfo> {
@@ -900,14 +866,6 @@ pub fn reissue_mesh_client_cert(pki_dir: &Path, host_cn: &str) -> Result<()> {
 
 // ── CA rotation (two-slot with overlap) ──────────────────────────────────────
 
-/// Rotate the mesh CA. Existing `ca.cert.pem`/`ca.key.pem` move into the
-/// `previous` slot; a new CA keypair is generated and written to the
-/// `current` slot. Existing peer certs (signed by the now-previous CA) keep
-/// validating until the previous slot is dropped via `drop_mesh_ca_previous`.
-///
-/// Requires `has_mesh_ca_key` — only secure hosts can rotate. Caller is
-/// responsible for replicating both slots to mutual-secure peers and
-/// recording the overlap expiry in DB.
 pub fn rotate_mesh_ca(pki_dir: &Path) -> Result<()> {
     anyhow::ensure!(
         has_mesh_ca_key(pki_dir),
@@ -1021,20 +979,12 @@ pub fn ca_root_store_multi<'a, I: IntoIterator<Item = &'a str>>(
     Ok(store)
 }
 
-/// Joiner side of a refresh: build fresh CSRs for both roles, return as
-/// `(client_csr_pem, client_key_pem, server_csr_pem, server_key_pem)`. The
-/// mesh/refresh-cert handler on a peer with the mesh CA key signs them and
-/// returns the certs.
 pub fn build_refresh_csrs(host_cn: &str) -> Result<(String, String, String, String)> {
     let (csr_client, key_client) = build_peer_csr(host_cn, PeerRole::Client)?;
     let (csr_server, key_server) = build_peer_csr(host_cn, PeerRole::Server)?;
     Ok((csr_client, key_client, csr_server, key_server))
 }
 
-/// Atomically install refreshed certs received from a peer. Caller passes
-/// the certs from the mesh/refresh-cert response plus the locally-generated
-/// keys (from `build_refresh_csrs`). Nothing is written unless
-/// [`verify_refreshed_peer_certs`] accepts both leaves.
 pub fn install_refreshed_peer_certs(
     pki_dir: &Path,
     host_cn: &str,
@@ -1058,11 +1008,6 @@ pub fn install_refreshed_peer_certs(
     Ok(())
 }
 
-/// Check leaves a peer signed for us before they replace working certs. The
-/// signer is any peer, so its output is untrusted: each leaf must chain to a
-/// mesh CA this host trusts (current, or previous during an overlap window),
-/// be valid now for its role's EKU, carry the public key of the CSR we built,
-/// and name this host exactly as a self-issued leaf would.
 pub fn verify_refreshed_peer_certs(
     pki_dir: &Path,
     host_cn: &str,
@@ -1275,10 +1220,6 @@ pub fn rest_server_cert_has_localhost_san(cert_pem: &str) -> bool {
         })
 }
 
-/// True if the REST server cert's public key is browser-compatible (currently
-/// ECDSA P-256 or RSA). Pre-rc.9 certs used Ed25519 leaf keys which Firefox
-/// and Chrome reject in TLS server auth (handshake fails with no override).
-/// Detected via the SPKI algorithm OID — Ed25519 is `1.3.101.112`.
 #[must_use]
 pub fn rest_server_cert_is_browser_compatible(cert_pem: &str) -> bool {
     use rustls_pemfile::certs;
@@ -1416,13 +1357,6 @@ pub fn issue(pki_dir: &Path, plugin_id: &str, capability: Capability) -> Result<
 
 // ── Issue CLI client cert ────────────────────────────────────────────────────
 
-/// Issue this host's CLI client cert from the core CA. CN = `cli.<host_cn>`;
-/// SAN = `cli.<host_cn>.orca.local`; EKU = ClientAuth. Idempotent: returns the
-/// existing bundle if `client.cert.pem` is already present.
-///
-/// Consumed by the orca CLI to authenticate to the local REST API (`:12000`)
-/// over mTLS. NOT used for mesh federation — that uses `mesh/client/*` under
-/// the mesh CA.
 pub fn issue_cli_client_cert(pki_dir: &Path, host_cn: &str) -> Result<NodeBundle> {
     let ca_cert_pem = read_pki_file(ca_cert_path(pki_dir))
         .context("CA cert not found — run `orca install` (which runs utils::pki::init) first")?;
@@ -1638,10 +1572,6 @@ pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<ed25519_dalek::Signi
     Ok(signing)
 }
 
-/// First 16 bytes of `SHA-256(verifying_key)` hex-encoded (32 chars). This is
-/// what mDNS TXT advertises and what `orca mesh pending` shows the user for visual
-/// verification — short enough to read, long enough to be collision-resistant
-/// within a mesh.
 #[must_use]
 pub fn bootstrap_pubkey_fingerprint(verifying: &ed25519_dalek::VerifyingKey) -> String {
     let mut h = Sha256::new();
@@ -1664,13 +1594,6 @@ pub fn bootstrap_cert_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("bootstrap.cert.pem")
 }
 
-/// Generate (or load) a self-signed TLS cert whose subject pubkey IS the
-/// host's bootstrap Ed25519 pubkey. The cert SAN is `mesh-bootstrap.orca.local`
-/// so the plugin host can route this SNI to the pre-join handler.
-///
-/// Because the cert key == the bootstrap key, verifying the cert at TLS
-/// handshake is equivalent to authenticating the bootstrap identity — no
-/// separate signed-frame envelope is needed on the wire.
 pub fn load_or_init_bootstrap_cert(pki_dir: &Path) -> Result<(String, String)> {
     let cert_path = bootstrap_cert_path(pki_dir);
     let key_path = bootstrap_key_path(pki_dir);
@@ -1703,10 +1626,6 @@ pub fn load_or_init_bootstrap_cert(pki_dir: &Path) -> Result<(String, String)> {
     Ok((cert_pem, key_pem))
 }
 
-/// rustls client-side verifier that pins a single expected bootstrap pubkey
-/// fingerprint (the first-16-byte SHA-256 hex of the SPKI). Use this when
-/// dialing `mesh-bootstrap.orca.local` with a pubkey known out-of-band (mDNS TXT
-/// or an explicit --fingerprint flag).
 #[must_use]
 pub fn pinned_bootstrap_verifier(
     expected_fp: String,
@@ -1714,15 +1633,6 @@ pub fn pinned_bootstrap_verifier(
     std::sync::Arc::new(PinnedFpVerifier { expected_fp })
 }
 
-/// TOFU bootstrap verifier — accepts the FIRST server cert it sees, stores
-/// its SPKI fingerprint into `captured`, and only fails when the cert can't
-/// be parsed. Used by joiner-initiated `orca mesh join` / `orca mesh connect` where the
-/// joiner doesn't yet know the inviter's fp; the captured fp is later
-/// cross-checked against the signed `RequestOfferResult.inviter_pubkey_fp`
-/// echoed back in the JSON-RPC response.
-///
-/// **Not a replacement for pinning.** Callers MUST verify the captured fp
-/// matches the signed echo before persisting state.
 pub fn capturing_bootstrap_verifier(
     captured: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 ) -> std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier> {
@@ -1930,9 +1840,6 @@ impl rustls::client::danger::ServerCertVerifier for PinnedFpVerifier {
     }
 }
 
-/// Compute the bootstrap-style fingerprint from a cert DER (i.e. first 16
-/// bytes of `SHA-256(SubjectPublicKeyInfo)` hex). Matches the fp format
-/// that mDNS TXT carries and that `bootstrap_pubkey_fingerprint` returns.
 pub fn spki_fingerprint_der(cert_der: &[u8]) -> Result<String> {
     let (_, parsed) =
         x509_parser::parse_x509_certificate(cert_der).context("parse cert DER for SPKI")?;
@@ -2146,9 +2053,6 @@ pub fn sign_bound_envelope<T: serde::Serialize>(
     Ok(env)
 }
 
-/// Verify a bound envelope: payload signature, binding to `method`/`sender`/
-/// `receiver`, expiry and payload hash. An envelope without a binding is
-/// refused. The caller records the returned nonce to refuse replays.
 pub fn verify_bound_envelope<'a, T: serde::de::DeserializeOwned>(
     env: &'a SignedEnvelope,
     method: &str,
@@ -2177,10 +2081,6 @@ pub fn signing_key_from_pem(key_pem: &str) -> Result<ed25519_dalek::SigningKey> 
     ed25519_dalek::SigningKey::from_pkcs8_pem(key_pem).context("parse Ed25519 key PEM")
 }
 
-/// Sign `body` with the host's bootstrap key. Caller is expected to keep
-/// `body` shape stable across versions — the canonical-JSON we use is
-/// `serde_json`'s default emitter (no key sorting), so the same struct on
-/// the same code version round-trips exactly.
 pub fn sign_envelope<T: serde::Serialize>(
     signing: &ed25519_dalek::SigningKey,
     body: &T,

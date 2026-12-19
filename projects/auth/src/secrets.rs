@@ -222,11 +222,6 @@ pub struct SecretGrantListReport {
 
 // ── Backends ────────────────────────────────────────────────────────────────
 
-/// Fetch a value by name. Returns `(backend_kind, value)`. Used by tools and by
-/// internal callers (e.g. lifecycle::resolve_github_token) that need a raw secret
-/// without going through `#[orca_tool]` dispatch. `inline` secrets read the value
-/// from the encrypted DB; any other backend is resolved by the matching
-/// registered `secrets_backend` plugin.
 pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Secret<String>)> {
     // All DB access goes through the pool seam. (Production never sets a
     // task-/thread-local DB override, so the pool resolves the canonical
@@ -605,9 +600,6 @@ impl StdinValue for SecretPutArgs {
     }
 }
 
-/// Consume `--value-stdin` into `args.value` by reading `src`. Split out from
-/// the CliOp so the conflict / newline / empty rules are unit-testable without
-/// a real stdin.
 fn resolve_value_from_stdin<A: StdinValue, R: std::io::Read>(
     args: &mut A,
     src: &mut R,

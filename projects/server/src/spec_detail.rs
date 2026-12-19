@@ -1,7 +1,3 @@
-//! `namespace.spec.detail` (formerly `LifecycleService::spec_dump`). Dumps
-//! orca's own OpenAPI JSON. Lives in the server crate because the spec is
-//! built from `crate::serve::openapi::orca_spec_json()`.
-
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

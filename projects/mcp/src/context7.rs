@@ -3,8 +3,6 @@ use anyhow::Result;
 use contract::config::Config;
 use serde_json::Value;
 
-/// Proxy a context7 tool call through the configured context7 MCP server.
-/// Discovers the server dynamically from the DB-backed McpPool.
 pub async fn proxy_context7(tool: &str, args: &Value, config: &Config) -> Result<String> {
     use crate::client::McpPool;
 

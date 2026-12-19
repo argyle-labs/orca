@@ -1,10 +1,3 @@
-//! Content hashing — the one place in the workspace that knows how to
-//! compute SHA-256 digests. **Every callsite that used to inline
-//! `Sha256::new()` should call through here** (see
-//! `project_crate_audit_2026_05_29` P1 #3). Lives at top-level
-//! `utils::hash` (not under `utils::fs`) because the algorithm is
-//! generic — files are just one possible input.
-
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::fs::File;

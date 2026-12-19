@@ -605,9 +605,6 @@ pub mod progenitor_client {
         }
     }
 
-    /// Mirrors upstream progenitor-client: sequences repeat the key, `None` is
-    /// omitted, and an object flattens to its own `field=value` pairs (the
-    /// param name is dropped, as serde_urlencoded does). Anything deeper errors.
     fn query_pairs(name: &str, v: ::serde_json::Value) -> Result<Vec<(String, String)>, String> {
         use ::serde_json::Value;
         match v {
@@ -801,10 +798,6 @@ pub mod progenitor_client {
         }
     }
 
-    /// The error progenitor threads through generated signatures. Only the
-    /// variants our generated code constructs/observes. `Debug`/`Display` are
-    /// hand-written so they don't require `E: Debug` (the typed-error payload is
-    /// never formatted — only its status matters).
     pub enum Error<E = ()> {
         /// A request could not be executed (capability/transport failure).
         CommunicationError(ReqError),
@@ -868,12 +861,6 @@ pub mod api_client {
     use super::reqwest::{Client, Request, Response, Result};
     use ::anyhow::{Context, Result as AnyResult};
 
-    /// Delegated counterpart of the real `api_client::ApiClientBuilder`. Same
-    /// surface, but `build()` produces the cap-backed shim [`Client`] instead of
-    /// a real reqwest client — so a plugin builds its typed API client exactly as
-    /// before and every request rides orca's `http.request` capability. The
-    /// `cookie_store` knob is accepted for API parity but is a no-op (orca's
-    /// single client owns the cookie jar).
     #[derive(Debug, Default)]
     pub struct ApiClientBuilder {
         headers: HeaderMap,

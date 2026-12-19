@@ -1,32 +1,3 @@
-//! Plugin-declared **real SQL tables** with safe, additive diff-migration.
-//!
-//! A plugin declares its config/data tables as full typed schemas (real
-//! columns + indexes — NOT JSONB, NOT a generic KV blob). orca materializes
-//! each as a real SQL table and, on every re-declaration, **diffs** the
-//! declared shape against what exists and applies an **additive** migration
-//! (create-if-absent, add new columns, add new indexes) so existing data is
-//! preserved end to end.
-//!
-//! ## Isolation + capability model
-//!
-//! Orca — not the plugin — owns the connection and performs every operation.
-//! The plugin only ever supplies its `namespace` plus a *logical* table name;
-//! the **physical** table name is derived here as `plug__<namespace>__<table>`.
-//! A plugin therefore cannot name a core table or another plugin's table: the
-//! derivation is the isolation boundary, and every identifier is validated
-//! against a strict `[a-z_][a-z0-9_]*` allow-list before it touches SQL (no
-//! quoting games, no injection). This is "the plugin declares its ability; orca
-//! holds the power to act," applied to persistence.
-//!
-//! ## Why additive-only
-//!
-//! SQLite can `ADD COLUMN` cheaply but cannot retype/drop a column without a
-//! table rebuild. A destructive change is never performed implicitly: a
-//! declared column whose type conflicts with the live column is **refused**
-//! (loudly) rather than silently rebuilt, and a column that disappears from the
-//! declaration is **left in place** rather than dropped. Data safety wins over
-//! tidiness; an intentional breaking migration is a separate, explicit step.
-
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 use std::fmt::Write as _;
@@ -48,9 +19,6 @@ pub struct MigrationReport {
     pub created_indexes: Vec<String>,
 }
 
-/// Strict identifier allow-list. Anything a plugin contributes that reaches SQL
-/// as an identifier (namespace, table, column, index) must match — no spaces,
-/// no quotes, no dots, no leading digit. This is the injection boundary.
 pub fn validate_ident(kind: &str, s: &str) -> Result<()> {
     let ok = !s.is_empty()
         && s.len() <= 64
@@ -88,8 +56,6 @@ pub fn namespace_segment(namespace: &str) -> Result<String> {
     Ok(namespace.replace('-', "_"))
 }
 
-/// Allow-list of column types. Keeps the declared type to SQLite's real storage
-/// classes so a plugin can't smuggle a constraint clause through the type field.
 fn validate_type(t: &str) -> Result<()> {
     match t.to_ascii_uppercase().as_str() {
         "TEXT" | "INTEGER" | "REAL" | "BLOB" | "NUMERIC" => Ok(()),
@@ -97,9 +63,6 @@ fn validate_type(t: &str) -> Result<()> {
     }
 }
 
-/// Derive the physical table name for a plugin's logical table. The `plug__`
-/// prefix + namespace segment is what keeps a plugin's tables in their own
-/// space and unable to collide with core orca tables or another plugin's.
 pub fn physical_table_name(namespace: &str, table: &str) -> Result<String> {
     let ns = namespace_segment(namespace)?;
     validate_segment("table", table)?;
@@ -286,11 +249,6 @@ fn apply(conn: &Connection, namespace: &str, schema: &TableSchema) -> Result<Mig
     Ok(report)
 }
 
-/// Apply an entire plugin [`SchemaDecl`] — every declared table into the
-/// plugin's namespace — in one pass. This is what the loader/installer calls
-/// after `module.schemas()`: the plugin declares; orca migrates. Returns one
-/// [`MigrationReport`] per table. A declaration with an empty namespace and no
-/// tables is a clean no-op (the default for plugins that declare nothing).
 pub fn apply_decl(
     conn: &Connection,
     principal: &str,
@@ -719,10 +677,6 @@ fn collect_rows<P: rusqlite::Params>(
     Ok(out)
 }
 
-/// SQLite storage class inferred from a value — the basis for the core-owned,
-/// auto-materialized column type. `Null` can't be typed from data, so it falls
-/// back to `TEXT` (a later non-null write of the same column keeps the affinity;
-/// SQLite is dynamically typed so this is never lossy).
 const fn sql_type_for(v: &DbValue) -> &'static str {
     match v {
         DbValue::Int(_) | DbValue::Bool(_) => "INTEGER",
@@ -940,9 +894,6 @@ fn table_pk_col(conn: &Connection, physical: &str) -> Option<String> {
     .ok()
 }
 
-/// Execute one typed plugin CRUD op on `conn` (core's single pooled
-/// connection). The whole DB capability a plugin has — every identifier is
-/// validated and every table resolved into the plugin's `plug__<ns>__` space.
 pub fn exec_db_op(conn: &Connection, op: &DbOp) -> Result<DbReply> {
     match op {
         DbOp::List { namespace, table } => {
@@ -1039,10 +990,6 @@ pub fn exec_db_op(conn: &Connection, op: &DbOp) -> Result<DbReply> {
     }
 }
 
-/// Run a plugin CRUD op on core's **single shared pooled connection** — the
-/// entry point the loader binds into each plugin's `set_host` channel. Using
-/// the one pooled connection (never a fresh `open_default`) is what removes the
-/// SHMOPEN 5898 race entirely.
 pub fn exec_db_op_pooled(op: &DbOp) -> Result<DbReply> {
     crate::pool::with_pooled_or_open(|conn| exec_db_op(conn, op))
 }

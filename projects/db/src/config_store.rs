@@ -1,18 +1,3 @@
-//! Config store — typed, system-owned rows that drive the scheduler, services,
-//! backups, NFS watches, chown sweeps, and other runtime configuration.
-//!
-//! Ownership model: every row is owned by a system id (`host_owner`), and only
-//! that system may write it. Other systems hold replicas (`is_replica = 1`) for
-//! fast local reads; a write to a replica is rejected and belongs to the owner.
-//!
-//! A row's `id` is its own uuidv7, so ownership and addressing are separate
-//! values: restating who owns a row leaves its id alone.
-//!
-//! Each row's payload is JSON validated against the schema registered for
-//! its `noun`. v1 enforces only that the payload parses as JSON; full
-//! JSON-Schema validation lands in a follow-up (will use the schema_json
-//! column already stored here).
-
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -256,12 +241,6 @@ pub fn get_local(conn: &Connection, noun: &str, name: &str) -> Result<Option<Con
     Ok(r)
 }
 
-/// Upsert a row owned by `host_owner`. Refuses to write if the caller's
-/// `local_host` does not match `host_owner` — cross-host writes must be
-/// routed via mesh (§3.3). Returns true if a new row was created.
-///
-/// `payload_json` must be a valid JSON document. v1 does not yet enforce
-/// the registered schema's shape — that lands as a follow-up.
 pub fn set(
     conn: &Connection,
     local_host: &str,
@@ -327,11 +306,6 @@ pub fn set(
 // Secrets never appear here — they live in the separate `secrets` table, which
 // is not registered for replication.
 
-/// Upsert a row received over the mesh, preserving the origin `updated_at` and
-/// applying last-write-wins (only overwrite when the incoming row is strictly
-/// newer). The caller decides `is_replica`: false when this host is the owner
-/// (restore path — re-owning our own config), true otherwise. Returns true iff
-/// a row was inserted/updated.
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_mesh_row(
     conn: &Connection,

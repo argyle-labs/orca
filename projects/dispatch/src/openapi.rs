@@ -1,11 +1,3 @@
-//! OpenAPI registration for every `#[orca_tool]`.
-//!
-//! Counterpart to `ToolRegistration` (which drives MCP/REST dispatch and CLI):
-//! every annotated tool *also* submits an `OpenApiToolRegistration` so the
-//! generated OpenAPI 3.1 spec includes a `POST /api/v1/<name>` entry with
-//! the Args request body schema and the Output 200-response schema — both
-//! derived from schemars JSON Schema (Draft 2020-12, native to OpenAPI 3.1).
-
 #![allow(clippy::disallowed_types)] // OpenAPI spec construction is dynamic JSON
 
 use serde_json::{Map, Value, json};
@@ -380,12 +372,6 @@ pub fn inject_unit_paths(spec: &mut Value) {
     });
 }
 
-/// OpenAPI tag for one tool: the first TWO domain segments
-/// (`auth.session.create` in domain `auth.session` → `auth.session`,
-/// `system.info.claims` → `system.info`). Tags are flat and `x-tagGroups`
-/// adds exactly one level above them, so two segments is the ceiling.
-/// Empty-domain tools (bare top-level commands like `update`) tag by their
-/// own NAME so they land in a sensibly-named nav group, not "".
 fn tag_for(domain: &str, name: &str) -> String {
     if domain.is_empty() {
         return name.to_owned();
@@ -530,24 +516,11 @@ fn report_collisions(surface: &str, collisions: &std::collections::BTreeSet<Stri
     }
 }
 
-/// Schema names that two **different** type bodies both claim across the whole
-/// `#[orca_tool]` surface. Non-empty means the generated spec misdescribes at
-/// least one type; the fix is to give one side a distinct name (a real rename
-/// or `#[schemars(rename = "…")]`), never to pick a winner here.
-///
-/// Exposed so a test in a crate that actually links the tool buckets can assert
-/// it is empty — `dispatch`'s own test binary links none, so the walk would be
-/// vacuous here.
 #[must_use]
 pub fn colliding_schema_names() -> Vec<String> {
     tool_surface_defs().1.into_iter().collect()
 }
 
-/// Tool-surface schema names whose body differs from the one already in
-/// `components` — the `components.schemas` of a built spec, so a tool type
-/// sharing a name with a utoipa-registered schema is caught. Defs are
-/// post-processed as the built spec's are ([`inject_tool_paths`] then
-/// [`replace_boolean_schemas`]).
 #[must_use]
 pub fn colliding_schema_names_with(components: &Map<String, Value>) -> Vec<String> {
     let (mut defs, mut collisions) = tool_surface_defs();
@@ -592,26 +565,12 @@ fn rewrite_refs(v: &mut Value, namespace: &str) {
     }
 }
 
-/// Strip JSON-Schema-only meta keys that some OpenAPI tooling rejects
-/// (notably `$schema` at the root of a schema object).
 fn strip_meta(v: &mut Value) {
     if let Value::Object(map) = v {
         map.remove("$schema");
     }
 }
 
-/// Rewrite `{ $ref, ...other-keys }` siblings into `{ allOf: [{$ref}, {...other-keys}] }`.
-///
-/// Schemars 1.x emits this sibling shape for internally-tagged enum variants
-/// (e.g. `MeshMember` via `#[serde(tag = "state")]`): the variant gets a `$ref`
-/// to the inner struct PLUS inline `properties` / `required` constraining the
-/// discriminator. JSON Schema 2020-12 permits sibling keys with `$ref`, but
-/// OpenAPI 3.1 tooling like hey-api drops them — collapsing the discriminator
-/// and breaking type-narrowing on the consumer (the `state` field disappears
-/// from `MeshMember` on the TS side, forcing local casts at every callsite).
-///
-/// The `allOf` rewrite is semantically equivalent and survives every consumer
-/// we've seen.
 fn wrap_ref_siblings(v: &mut Value) {
     match v {
         Value::Object(map) => {
@@ -681,10 +640,6 @@ pub fn is_data_key(key: &str) -> bool {
     DATA_KEYS.contains(&key) || key.starts_with("x-")
 }
 
-/// Rewrite every boolean JSON Schema (`true` / `false`) in a schema position
-/// to its object form (`{}` / `{"not": {}}`). Some OpenAPI generators (Apple's
-/// swift-openapi-generator) can't parse boolean schemas. `additionalProperties`
-/// is left alone: OpenAPI defines a boolean there.
 pub fn replace_boolean_schemas(v: &mut Value) {
     fn object_form(v: &mut Value) {
         if let Value::Bool(b) = v {
@@ -730,22 +685,11 @@ pub fn replace_boolean_schemas(v: &mut Value) {
     }
 }
 
-/// Canonical MCP tool-name mangling: dots become underscores
-/// (`system.mesh.peer.list` → `system_mesh_peer_list`). This is **non-injective** — a name
-/// segment that itself contains an underscore (`containers.reconcile_dry`)
-/// mangles to the same string as a dotted sibling (`containers.reconcile.dry`),
-/// silently clobbering one in the generated MCP surface / hey-api SDK. The
-/// build-time uniqueness assertion in `inventory-tests` guards against that;
-/// the naming rule (no underscores in dotted-name segments) is what keeps the
-/// map injective in practice.
 #[must_use]
 pub fn mcp_name(name: &str) -> String {
     name.replace('.', "_")
 }
 
-/// `engine.list` → `engineList`. camelCase the dotted tool name so hey-api
-/// generates an idiomatic JS method name per tool. Also collapses `_`/`-`, so
-/// it shares `mcp_name`'s non-injectivity — see the uniqueness assertion.
 #[must_use]
 pub fn operation_id_for(name: &str) -> String {
     let mut out = String::with_capacity(name.len());

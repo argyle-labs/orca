@@ -1,10 +1,3 @@
-//! `spec.*`, `schema.*`, `schema.view.*` tool surfaces.
-//!
-//! Specs (OpenAPI/GraphQL) and schemas (DB) are first-class objects that
-//! assign to a namespace via `namespace_id`. Tool bodies call directly into
-//! the relevant plugins (`graphql`, `mcp`, `database`) per
-//! [[feedback_no_indirection]].
-
 mod schema;
 pub mod surfaces;
 
@@ -880,13 +873,8 @@ mod tests {
     // ── graphql_detail filesystem paths (nextest runs each test in its own
     //    process, so mutating ORCA_SPECS_DIR here is isolated) ──────────────
 
-    /// Serializes the two tests that repoint the process-global ORCA_SPECS_DIR
-    /// so the threaded `cargo test` harness can't race one test's `set_var`
-    /// against another's read (nextest isolates per-process; the pre-push hook
-    /// does not).
     static SPECS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Create a unique temp specs dir and point ORCA_SPECS_DIR at it.
     fn set_temp_specs_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "orca-spec-test-{tag}-{}-{:?}",

@@ -1,12 +1,3 @@
-//! Delegated WebSocket: a subprocess plugin talks WebSocket through orca's
-//! `ws.*` capabilities, so it links no WebSocket or TLS stack. The daemon owns
-//! the socket (and answers pings); the plugin holds a session id.
-//!
-//! Each call is a capability round-trip on the installed cap sink, so a
-//! [`WsClient`] works only while a tool invocation is running. Sessions a
-//! plugin never closes are dropped by the daemon when the plugin exits; a
-//! dropped [`WsClient`] closes its session best-effort.
-
 use std::future::{Future, ready};
 use std::mem::ManuallyDrop;
 use std::time::Duration;

@@ -1,8 +1,3 @@
-//! Unified error type for every OrcaTool. The `kind` taxonomy classifies
-//! failures so REST/MCP/CLI surfaces can render an appropriate status code
-//! and body without re-parsing free-form strings. Construction routes
-//! through `tracing::error!` once so all error paths are captured in logs.
-
 use std::fmt;
 
 use schemars::JsonSchema;
@@ -225,7 +220,6 @@ impl From<String> for OrcaError {
     }
 }
 
-/// Workspace result alias — every OrcaTool fn body returns this.
 pub type OrcaResult<T> = Result<T, OrcaError>;
 
 #[cfg(test)]

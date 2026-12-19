@@ -414,8 +414,6 @@ mod tests {
         }
     }
 
-    /// Seed an active profile for LOCAL_USER against the session's encrypted DB
-    /// and write `agents/<name>.md` so `load_agent_prompt(name)` resolves.
     fn seed_agent(config: &Config, name: &str, tagline: Option<&str>) {
         let conn = db::open(&config.db_path).unwrap();
         let mgr = namespace::NamespaceManager::from_config(config);

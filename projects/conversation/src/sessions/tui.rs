@@ -292,10 +292,6 @@ pub fn render(f: &mut Frame<'_>, app: &TuiApp) {
     render_input(f, app, chunks[1]);
 }
 
-/// How many rows the input box needs: borders (2) + wrapped content rows.
-/// Height is driven by the CURSOR position, not the text length, so the box
-/// always has room for the cursor row — even when text exactly fills the
-/// last content row (which would place cursor_row on the border otherwise).
 fn input_box_height(app: &TuiApp, total_width: u16) -> u16 {
     let inner_width = total_width.saturating_sub(2) as usize; // subtract borders
     if inner_width == 0 {
@@ -411,7 +407,6 @@ fn render_input(f: &mut Frame<'_>, app: &TuiApp, area: Rect) {
 
 // ─── TUI OutputSink ──────────────────────────────────────────────────────────
 
-/// Create an OutputSink that sends text through a channel to the TUI.
 #[must_use]
 pub fn tui_sink(tx: mpsc::UnboundedSender<String>) -> OutputSink {
     let writer = TuiWriter(tx);

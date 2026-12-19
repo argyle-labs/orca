@@ -1,20 +1,3 @@
-//! Cross-crate topology types.
-//!
-//! `TopologyClaim` is emitted by colocated provider plugins (proxmox,
-//! unraid, docker, ...) describing "this host runs that child" and consumed
-//! by the system crate's inference task to derive parent_peer_id edges via
-//! MAC matching. Lives here (not in `system`) so plugins can produce claims
-//! without depending on `system`.
-//!
-//! ## Collector registry
-//!
-//! A colocated provider contributes claims through a [`TopologyCollector`]
-//! registered into a process-global registry — either in-process or, for an
-//! external subprocess plugin, a [`register_from_def`] JSON proxy the
-//! plugin-loader installs for `domain = "topology"`. The system crate's
-//! `collect_claims()` walks [`collectors`] so it stays plugin-agnostic, the
-//! same way the `storage`/`notifications` domains already work.
-
 // The erased-invoke boundary carries args/results/errors as `serde_json::Value`
 // (the wire already produces a parsed value; no String hop). This module names
 // that type in its `InvokeThunk`/proxy — the sanctioned opaque seam, scoped here.
@@ -269,12 +252,6 @@ pub fn deregister_collector(name: &str) -> bool {
     before != g.len()
 }
 
-/// The synchronous invoke thunk a loaded plugin's topology collector is driven
-/// through: `(op, args) -> Result<result, error>`, all as `serde_json::Value`.
-/// Plain `Fn` of `Value`s so `contract` stays free of any ABI/loader dependency
-/// (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -294,11 +271,6 @@ pub const COLLECT_OP: &str = "collect_claims";
 
 // ── Plugin-side dispatch ──────────────────────────────────────────────────────
 
-/// Answer a proxied topology op by calling the typed [`TopologyCollector`].
-/// Symmetric with [`TopologyCollectorProxy`] on the host side: a plugin's
-/// `topology` facet delegates here instead of hand-matching the op string, so
-/// the collector is a first-class typed function on both ends. `collect_claims`
-/// returns the JSON-encoded `Vec<TopologyClaim>`.
 pub async fn dispatch_op(
     collector: &dyn TopologyCollector,
     op: &str,
@@ -424,10 +396,6 @@ mod tests {
         assert_eq!(c.service_role.as_deref(), Some("media"));
     }
 
-    /// (c) docker and dockge see the same stack from different angles but MUST
-    /// produce byte-identical service_identity keys. Docker learns the working
-    /// dir from a container label; dockge learns it from the stack directory it
-    /// manages — both route through the same normalizer with the same inputs.
     #[test]
     fn normalization_identical_for_equivalent_docker_and_dockge_inputs() {
         // Docker path: label value may carry a trailing slash and casing on host.

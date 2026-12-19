@@ -207,10 +207,6 @@ pub(super) fn retain_allowed(
     });
 }
 
-/// Live managed-unit catalog — every `unit.<kind>.<verb|action>` op the loaded
-/// providers currently expose, with typed input/output schemas. The `orca unit`
-/// CLI fetches this to build its command tree + `--help` against what's actually
-/// running, giving runtime service discovery with type hints.
 pub async fn unit_catalog_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> impl axum::response::IntoResponse {

@@ -16,10 +16,6 @@ use crate::abi::ToolDef;
 use crate::contract::ToolCtx;
 use crate::contract::config::{Config, Model, Ports};
 
-/// Minimal off-orca [`ToolCtx`] a plugin runs its tools against when it holds no
-/// real orca services: no model creds, temp-dir paths, default ports. A tool
-/// that needs live orca services reaches them over a capability round-trip
-/// (subprocess) or the ABI (cdylib), not through this stub ctx.
 #[must_use]
 pub fn minimal_ctx() -> ToolCtx {
     let config = Config {
@@ -38,10 +34,6 @@ pub fn minimal_ctx() -> ToolCtx {
     ToolCtx::new(Arc::new(config))
 }
 
-/// Filter the statically-linked `#[orca_tool]` inventory down to this plugin's
-/// `prefix` (trailing dot included) and return the manifest JSON. The
-/// single-prefix case; see [`manifest_for_prefixes`] for a plugin (like `arr`)
-/// that hosts several app namespaces.
 pub fn manifest_for(dispatcher: &tool_registry::ToolDispatcher, prefix: &str) -> Result<String> {
     manifest_for_prefixes(dispatcher, &[prefix])
 }

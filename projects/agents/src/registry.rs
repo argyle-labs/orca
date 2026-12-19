@@ -178,10 +178,6 @@ pub fn deregister_provider(name: &str) -> bool {
 // table just adds an `"agents"` arm. No new mechanism: this is the identical
 // register-from-def pattern used by every other core capability.
 
-/// The op→`Value` thunk a domain proxy drives to reach the plugin: `(op, args)
-/// -> Result<result, error>`, all as `serde_json::Value`. Identical shape to the
-/// loader's `BackendInvoke` and the `cluster_roster`/`topology` thunks, so it
-/// passes through unwrapped.
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
@@ -307,9 +303,6 @@ impl AgentProvider for FfiAgentProvider {
     }
 }
 
-/// Register a plugin-backed agent provider from a loaded `BackendDef`. Mirrors
-/// `contract::cluster_roster::register_from_def` — the loader calls this for a
-/// `domain = "agents"` descriptor. Idempotent by name via [`register_provider`].
 pub fn register_from_def(name: String, invoke: InvokeThunk) {
     register_provider(Arc::new(FfiAgentProvider { name, invoke }));
 }
@@ -348,10 +341,6 @@ impl AgentProvider for StaticProvider {
     }
 }
 
-/// Register a provider from a plugin's pushed `AgentRegistration`: each
-/// vec arrives as a JSON array string. A decode failure on any field degrades to
-/// an empty contribution (like [`FfiAgentProvider::fetch`]) rather than failing
-/// the whole registration. Idempotent by name via [`register_provider`].
 pub fn register_from_json(
     name: String,
     agents_json: &str,
@@ -370,9 +359,6 @@ pub fn register_from_json(
     }));
 }
 
-/// Compose the full agent roster across all registered providers. Registration
-/// order is precedence: a later provider overrides an earlier one on name
-/// collision (that's how an external plugin overrides a base-roster default).
 #[must_use]
 pub fn compose_agents() -> Vec<AgentDef> {
     let mut by_name: BTreeMap<String, AgentDef> = BTreeMap::new();
@@ -384,11 +370,6 @@ pub fn compose_agents() -> Vec<AgentDef> {
     by_name.into_values().collect()
 }
 
-/// Compose the operator-approved hooks across registered providers (no dedup —
-/// every contribution is a distinct binding; core groups them by `event` when
-/// writing settings). A hook runs an arbitrary shell command in the operator's
-/// Claude session, so only `(origin, hash)` pairs approved via
-/// `agent_hook.approve` are returned; see [`crate::hook_approval`].
 #[must_use]
 pub fn compose_hooks() -> Vec<HookDef> {
     let approved = crate::hook_approval::load();

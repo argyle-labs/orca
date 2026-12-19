@@ -110,9 +110,6 @@ pub fn backends() -> Vec<Arc<dyn ServiceIdentityProvider>> {
         .clone()
 }
 
-/// Deregister the provider named `name`, if present. The reversal path a plugin
-/// unload needs so a dropped plugin leaves no provider pointing at a dead invoke
-/// thunk. Returns `true` if a provider was removed.
 pub fn deregister_backend(name: &str) -> bool {
     let mut g = GLOBAL.write().expect("service_identity registry poisoned");
     let before = g.len();
@@ -160,11 +157,6 @@ async fn collect_registrations_live() -> Vec<ServiceRegistration> {
 
 // ── FFI proxy ─────────────────────────────────────────────────────────────────
 
-/// The synchronous invoke thunk a loaded plugin's provider is driven through:
-/// `(op, args) -> Result<result, error>`, all as `serde_json::Value`. Plain `Fn`
-/// of `Value`s so `contract` stays free of any ABI/loader dependency (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -182,12 +174,6 @@ pub type InvokeThunk = Arc<
 /// `Vec<ServiceRegistration>`.
 pub const LIST_OP: &str = "list_registrations";
 
-/// Build and register a [`ServiceIdentityProvider`] from a plugin backend
-/// descriptor plus an [`InvokeThunk`]. The plugin-loader calls this from
-/// its domain dispatch table for `domain = "service_identity"`. Registration
-/// replaces any existing provider of the same name (idempotent reload).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_backend(Arc::new(ServiceIdentityProxy { name, invoke }));

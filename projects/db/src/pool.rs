@@ -1,49 +1,3 @@
-//! The data-access seam.
-//!
-//! ## Why a seam
-//!
-//! Historically every server DB call site named the MECHANISM directly —
-//! `db::pool::with_pooled_or_open(|conn| …)` over a single
-//! `Arc<Mutex<Connection>>`. 116 sites were coupled to *how* a connection is
-//! acquired, so any concurrency change (a reader pool, `spawn_blocking`, a
-//! BUSY-retry, tracing) had to touch all of them. That coupling is the real
-//! problem behind the measured concurrency collapse (concurrent-100 `system.list`
-//! = 8.64s vs sequential 3.47s — 2.5× WORSE — every read fighting one mutex).
-//!
-//! [`Db`] is the fix: a single handle every call site goes through, exposing
-//! **intent** — `read` / `write` / `tx` (+ `*_async`) — never mechanism.
-//! EVERYTHING about strategy lives behind it: the writer mutex, the reader
-//! pool, `spawn_blocking`, BUSY retry, the task-local path override, and (later)
-//! metrics/tracing. A future rework is a change *here*, not at the call sites.
-//!
-//! ## The first strategy behind the seam
-//!
-//! SQLite is single-writer, so **all writes serialize through one writer
-//! connection**. Reads go to a **pre-keyed reader pool** of N `query_only`
-//! connections opened once at [`Db::init_process`]. Under the DELETE rollback
-//! journal (NEVER WAL — SQLCipher + WAL multi-connection short-reads the -shm,
-//! error 522; see `lib::apply_tuning_pragmas`) multiple connections hold SHARED
-//! read locks concurrently, so reads genuinely parallelize; a committing writer
-//! only briefly blocks them. `query_only = ON` on readers is a hard guard: a
-//! write misrouted onto a reader is rejected by SQLite, not silently applied.
-//!
-//! The writer keeps the 64 MiB page cache; readers are capped to 8 MiB each
-//! ([`READER_CACHE_KIB`]) so N readers don't inflate RSS by N×64 MiB.
-//!
-//! ## Off the async workers
-//!
-//! `read`/`write`/`tx` run the closure on the CALLER's thread. The `*_async`
-//! variants wrap it in `tokio::task::spawn_blocking`, so a blocking SQLCipher
-//! query (or the writer's `synchronous=FULL` fsync) never parks a tokio worker
-//! and stalls unrelated async work.
-//!
-//! ## Legacy shims
-//!
-//! `with_pooled_or_open` (writer) and `with_read_pooled_or_open` (reader) remain
-//! as thin shims that delegate into [`Db::process`], so CLI/test paths and
-//! not-yet-migrated call sites keep working. They are the migration surface —
-//! new code uses [`Db`] directly.
-
 use crate::open_default;
 use anyhow::Result;
 use rusqlite::{Connection, Transaction};
@@ -87,8 +41,6 @@ enum Strategy {
     PerCall,
 }
 
-/// Writer + reader pool. The writer is single (SQLite is single-writer); the
-/// readers parallelize SELECT-only work.
 struct Pooled {
     writer: Mutex<Connection>,
     readers: Vec<Mutex<Connection>>,
@@ -161,9 +113,6 @@ impl Db {
         }
     }
 
-    /// `read` on a `spawn_blocking` thread — keeps SQLCipher work off the tokio
-    /// workers and parallelizes across reader connections. `f`/`R` must be
-    /// `Send + 'static`.
     pub async fn read_async<F, R>(&self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> Result<R> + Send + 'static,
@@ -180,14 +129,6 @@ impl Db {
 
     // ── Intent: WRITE ─────────────────────────────────────────────────────
 
-    /// Run a closure against the single writer connection (INSERT/UPDATE/DELETE/
-    /// CREATE, or a read that must observe an in-flight write). Runs on the
-    /// CALLER's thread.
-    ///
-    /// Statement-level lock contention is absorbed by `busy_timeout=5000ms` set
-    /// on every connection; a closure-level SQLITE_BUSY retry (which requires
-    /// idempotent, re-runnable closures — an `Fn` bound) is a future strategy
-    /// concern the seam can add without touching call sites.
     pub fn write<F, R>(&self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> Result<R>,
@@ -292,10 +233,6 @@ fn reader_count() -> usize {
     par.clamp(2, MAX_READERS)
 }
 
-/// Open one reader connection: standard keyed + pragma'd open, then shrink the
-/// page cache and mark it read-only. `query_only = ON` guarantees a write
-/// routed onto a reader is rejected by SQLite rather than silently mutating
-/// state — the safety net behind the read/write classification.
 fn open_reader() -> Result<Connection> {
     let conn = open_default()?;
     conn.execute_batch(&format!(
@@ -306,10 +243,6 @@ fn open_reader() -> Result<Connection> {
 
 // ── Legacy shims (delegate into the seam) ────────────────────────────────────
 
-/// LEGACY. Prefer `Db::process().write(f)`. Kept as a thin shim so CLI/test
-/// paths and not-yet-migrated call sites keep working. Routes to the WRITER —
-/// the safe default for unclassified / mixed read+write sites; never puts a
-/// write on a reader.
 pub fn with_pooled_or_open<F, R>(f: F) -> Result<R>
 where
     F: FnOnce(&Connection) -> Result<R>,

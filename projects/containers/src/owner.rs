@@ -178,11 +178,6 @@ fn refusal_message(e: &anyhow::Error) -> Option<&str> {
         .map(|oe| oe.message.as_str())
 }
 
-/// `"{name}: {class}"` for a system that could not be asked. Only the error
-/// class crosses back: a remote's body is untrusted and may name the role it
-/// wanted, so it goes to the log, and a typed refusal is re-rendered under
-/// this host's refusal policy from the remote's own message, never the
-/// local context chain.
 #[must_use]
 pub fn system_error(name: &str, e: &anyhow::Error) -> String {
     let detail = format!("{e:#}");
@@ -346,9 +341,6 @@ pub async fn resolve_system(sel: &str, ctx: &contract::ToolCtx) -> anyhow::Resul
     }
 }
 
-/// Ask one system for its containers. Public so `container.list` can fan out
-/// over the same bounded, decoded call the owner search uses — one path, so a
-/// fan-out and a search can never disagree about what a system reported.
 pub async fn list_on(peer: &str, ctx: &contract::ToolCtx) -> anyhow::Result<SystemContainers> {
     every_page_on(peer, ctx).await
 }

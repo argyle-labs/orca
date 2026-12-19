@@ -1,15 +1,3 @@
-//! Identifier generation — the one place in the workspace that knows how orca
-//! mints unique IDs. **Every callsite that used to inline `uuid::Uuid::…`
-//! should call through here.** The backing library (uuid today) is an
-//! implementation detail: swap it and no caller changes, because no caller
-//! ever names it. This is an abstraction, not a re-export — there is
-//! deliberately no `pub use ::uuid`.
-//!
-//! orca IDs are **time-ordered** (UUIDv7): the leading bits are a millisecond
-//! timestamp, so IDs sort chronologically as strings — handy for DB primary
-//! keys and log correlation. Callers get an opaque `String`; they store and
-//! compare it as text and never depend on the UUID layout.
-
 /// A fresh, time-ordered unique ID as a lowercase-hyphenated string.
 /// This is the default — use it anywhere you need a new identifier, nonce,
 /// session id, or correlation id.
@@ -18,9 +6,6 @@ pub fn new() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
-/// The first 8 characters of a fresh ID — a short, human-friendly handle for
-/// logs and display where global uniqueness is not required. Not collision-safe
-/// at scale; use [`new`] for anything persisted or keyed.
 #[must_use]
 pub fn new_short() -> String {
     new()[..8].to_string()
@@ -33,12 +18,6 @@ pub fn is_valid(s: &str) -> bool {
     uuid::Uuid::parse_str(s).is_ok()
 }
 
-/// True if `s` is a canonical **UUIDv7** — the strict form every orca identity
-/// must take. Stricter than [`is_valid`]: it rejects UUIDs of other versions,
-/// most importantly a bare 32-hex OS machine-id (`/etc/machine-id`,
-/// `IOPlatformUUID`), which [`uuid::Uuid::parse_str`] happily accepts as a
-/// non-v7 UUID but which is *not* time-ordered and breaks id-based targeting.
-/// Use this to validate a persisted identity before trusting it.
 #[must_use]
 pub fn is_uuidv7(s: &str) -> bool {
     uuid::Uuid::parse_str(s).is_ok_and(|u| u.get_version_num() == 7)

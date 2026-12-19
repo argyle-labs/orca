@@ -16,13 +16,6 @@ use std::process::Output;
 use anyhow::{Context, Result, bail};
 use tokio::process::Command;
 
-/// Run a command to completion, capturing output, and map a non-zero exit to an
-/// error that carries `stderr` — lifecycle tools surface the runtime's own
-/// message rather than a bare exit code. Returns the full [`Output`] on success
-/// so callers can read `stdout` (e.g. via [`stdout_string`]).
-///
-/// This is the exact helper that was hand-copied into six plugins' lifecycle
-/// modules; adopting it makes each of those a pure deletion.
 pub async fn run(cmd: &mut Command) -> Result<Output> {
     let output = cmd
         .output()
@@ -42,11 +35,6 @@ pub fn stdout_string(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// A sortable UTC timestamp (`YYYYMMDD-HHMMSS`) for naming backup artifacts.
-/// The shared form of every plugin's `now_stamp()` helper. Computed from the
-/// system clock with no datetime-library dependency (the toolkit's always-on
-/// core links no chrono); code needing a full instant uses
-/// [`crate::time::Timestamp`].
 #[must_use]
 pub fn timestamp() -> String {
     let secs = std::time::SystemTime::now()

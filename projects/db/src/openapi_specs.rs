@@ -1,5 +1,3 @@
-//! OpenAPI spec registry — cached spec JSON keyed by name, with optional source URL or MCP origin.
-
 use anyhow::Result;
 use rusqlite::Connection;
 

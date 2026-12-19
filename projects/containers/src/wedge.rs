@@ -809,11 +809,6 @@ fn observation_wedged(
     }
 }
 
-/// Fold the outcome of an `attempt_unwedge` call into the record and
-/// derive the follow-up events. `record` is the
-/// `NextAction::AttemptRecovery(_)` payload from
-/// `process_liveness_observation`; `outcome` is the return of
-/// `attempt_unwedge`. Caller applies the resulting `NextAction`.
 #[must_use]
 pub fn process_recovery_outcome(
     mut record: WedgeRecord,

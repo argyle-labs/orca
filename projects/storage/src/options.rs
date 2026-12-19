@@ -12,20 +12,12 @@
 //! caller supplies its own keys/defaults. Kept free of any reactor/transport
 //! dependency so a thin plugin links it.
 
-/// One parsed mount option: a bare flag (`hard` → `value: None`) or a
-/// `key=value` pair (`vers=4.2` → `value: Some("4.2")`). Borrows from the input
-/// string — no allocation. Whitespace around the key and value is trimmed by
-/// [`parse_option_string`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MountOpt<'a> {
     pub key: &'a str,
     pub value: Option<&'a str>,
 }
 
-/// Tokenize a comma-separated mount-option string into [`MountOpt`]s. Splits on
-/// `,`, trims each token, skips empties, and splits the first `=` into key +
-/// value (a token with no `=` is a bare flag). Pure mechanics — it assigns no
-/// meaning to any key. The one tokenizer every backend's option parser drives.
 pub fn parse_option_string(raw: &str) -> impl Iterator<Item = MountOpt<'_>> {
     raw.split(',')
         .map(str::trim)
@@ -42,10 +34,6 @@ pub fn parse_option_string(raw: &str) -> impl Iterator<Item = MountOpt<'_>> {
         })
 }
 
-/// Is an option with bare key `key` already present in a rendered token list?
-/// Matches a bare flag (`p == key`) or the key of a `key=value` token
-/// (`p.split('=').next() == Some(key)`). The membership test the safety-floor
-/// mechanism uses; the *keys* it is asked about are the caller's grammar.
 #[must_use]
 pub fn option_present(parts: &[String], key: &str) -> bool {
     parts
@@ -80,9 +68,6 @@ pub fn apply_option_floor(
     }
 }
 
-/// A thin builder for a comma-joined mount-option string. Appends flags, keyed
-/// options, and verbatim passthrough tokens in call order, then joins on `,`.
-/// Holds no grammar — the caller decides which keys/flags to add.
 #[derive(Debug, Default)]
 pub struct OptionBuilder {
     parts: Vec<String>,

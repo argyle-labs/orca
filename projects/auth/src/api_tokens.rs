@@ -16,9 +16,6 @@ pub struct ApiToken {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub expires_at: Option<String>,
-    /// Issuing user. `None` on legacy rows minted before user-binding
-    /// (pre-2026-05-29) — those tokens can't produce a CallerIdentity for
-    /// remote mesh/exec dispatch.
     pub user_id: Option<String>,
     /// Data-mutation opt-in. When true, this (typically `read`-role) token may
     /// invoke `DATA_MUTATION` tools that would otherwise require admin. Never
@@ -36,10 +33,6 @@ pub struct ApiTokenLookup {
     pub can_mutate: bool,
 }
 
-/// Insert a new token row. `token_hash` must be the lowercase-hex sha256 of
-/// the plaintext token. `user_id` is the authenticated operator who minted
-/// this token — used to derive a CallerIdentity on subsequent bearer-auth
-/// requests. Returns the stored summary (without the hash).
 #[allow(clippy::too_many_arguments)]
 pub fn insert(
     conn: &Connection,

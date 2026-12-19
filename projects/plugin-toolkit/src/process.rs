@@ -39,10 +39,6 @@ pub struct Output {
     pub stderr: Vec<u8>,
 }
 
-/// A failed shell-out through [`Command::run_checked`]: which tool ran, its exit
-/// code (`None` when killed by a signal), and its trimmed stderr. Backends map
-/// this into their own error type (`NfsError`/`SmbError`). `Display` renders
-/// `tool (exit <code>): <stderr>`.
 #[derive(Clone, Debug)]
 pub struct ToolError {
     pub tool: String,

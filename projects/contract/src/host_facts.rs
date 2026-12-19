@@ -90,10 +90,6 @@ pub fn deregister_provider(name: &str) -> bool {
     before != g.len()
 }
 
-/// Aggregate every registered provider's facts into one [`HostFacts`],
-/// first-non-empty-wins. A provider that errors is logged and skipped so one
-/// broken plugin never blanks the whole result. The `system` crate calls this
-/// on its refresh cadence and stamps the result into the snapshot.
 pub async fn collect() -> HostFacts {
     let mut out = HostFacts::default();
     for provider in providers() {
@@ -111,12 +107,6 @@ pub async fn collect() -> HostFacts {
 
 // ── Host-side proxy for loaded plugins ────────────────────────────────────────
 
-/// The synchronous invoke thunk a loaded plugin's host-facts provider is driven
-/// through: `(op, args) -> Result<result, error>`, all as `serde_json::Value`.
-/// Plain `Fn` of `Value`s so `contract` stays free of any ABI/loader dependency
-/// (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(

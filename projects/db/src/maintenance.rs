@@ -1,23 +1,3 @@
-//! Database maintenance — size visibility, retention sweeps, vacuum.
-//!
-//! All operations take an already-keyed `Connection`. The tool surfaces
-//! live in `system::db_admin` so CLI / REST / MCP share one path
-//! ([[feedback-cli-api-mcp-one-path]]).
-//!
-//! ## auto_vacuum
-//!
-//! `PRAGMA auto_vacuum = INCREMENTAL` is set in `apply_tuning_pragmas`
-//! ([[lib.rs:147]]). On an EXISTING database the pragma is recorded but
-//! does NOT take effect until a full `VACUUM` runs once — after that,
-//! `incremental_vacuum(N)` can reclaim N pages without rewriting the
-//! whole file. New databases pick up incremental auto-vacuum immediately.
-//!
-//! ## Retention
-//!
-//! `sweep_session_events` deletes by ISO-8601 timestamp comparison. The
-//! `session_events_fts` FTS5 mirror cascades automatically via the
-//! `se_fts_delete` trigger ([[lib.rs:624]]).
-
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
@@ -109,9 +89,6 @@ pub fn sweep_session_events(conn: &Connection, days: u32) -> Result<u64> {
     Ok(n as u64)
 }
 
-/// Delete pairing offers whose `expires_at` (unix seconds) has passed.
-/// Returns rows removed. Expired offers are dead state — nothing purged them
-/// before, so they accreted (1200+ rows observed on a long-lived daemon).
 pub fn sweep_expired_mesh_offers(conn: &Connection) -> Result<u64> {
     let n = conn
         .execute(
@@ -122,13 +99,6 @@ pub fn sweep_expired_mesh_offers(conn: &Connection) -> Result<u64> {
     Ok(n as u64)
 }
 
-/// Size accounting for the database file, derived from SQLite pragmas.
-///
-/// `total_bytes` = `page_count * page_size` (the logical file size SQLite
-/// tracks — matches the on-disk `.db` size). `free_bytes` = `freelist_count *
-/// page_size` (space already freed by deletes but not yet returned to the OS).
-/// A high `free_ratio` means the file is bloated with reclaimable space — the
-/// exact condition that let `orca.db` reach 6.3 GB holding 4 MB of live data.
 #[derive(Debug, Clone, Copy)]
 pub struct DbSize {
     pub page_size: i64,
@@ -149,16 +119,6 @@ impl DbSize {
     }
 }
 
-/// Read the current file-size accounting off `PRAGMA` counters. Cheap — no
-/// table scan, just header reads.
-///
-/// Uses the table-valued `pragma_*` functions in a `SELECT`, reading each value
-/// as TEXT and parsing it in Rust. On a SQLCipher connection these pragmas
-/// surface their values as a genuinely TEXT-typed column (bare `PRAGMA page_size`
-/// even returns a `cipher_page_size` row), and — observed live — even an explicit
-/// `CAST(... AS INTEGER)` does NOT coerce the column type, so `get::<i64>` still
-/// fails with "Invalid column type Text". Reading `String` and `parse`-ing
-/// sidesteps SQLCipher's TVF affinity entirely and always works.
 pub fn db_size(conn: &Connection) -> Result<DbSize> {
     let (v0, v1, v2): (
         rusqlite::types::Value,
@@ -199,10 +159,6 @@ pub fn db_size(conn: &Connection) -> Result<DbSize> {
     })
 }
 
-/// Force a WAL checkpoint in `TRUNCATE` mode: flush the write-ahead log back
-/// into the main db and shrink the `-wal` file to zero. Returns
-/// `(busy, wal_pages, checkpointed_pages)` — `busy = 1` means a reader/writer
-/// blocked a full checkpoint (the WAL is NOT flushing, worth a warning).
 pub fn wal_checkpoint_truncate(conn: &Connection) -> Result<(i64, i64, i64)> {
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -210,23 +166,12 @@ pub fn wal_checkpoint_truncate(conn: &Connection) -> Result<(i64, i64, i64)> {
     .context("wal_checkpoint(TRUNCATE)")
 }
 
-/// Reclaim `pages` worth of freed space back to the filesystem without
-/// rewriting the whole file. Cheap and incremental — safe to call
-/// periodically. Requires `auto_vacuum = INCREMENTAL` to have been
-/// active when the freed pages were created (new DBs only, OR existing
-/// DBs that have had a full `vacuum()` run once after the pragma was
-/// added).
 pub fn incremental_vacuum(conn: &Connection, pages: u32) -> Result<()> {
     let sql = format!("PRAGMA incremental_vacuum({pages})");
     conn.execute_batch(&sql).context("incremental_vacuum")?;
     Ok(())
 }
 
-/// Full VACUUM — rewrites the entire database file, reclaiming all
-/// unused space. EXPENSIVE: takes a write lock for the duration and
-/// requires ~2× the database size in temporary disk. Operator-driven
-/// only; never run on a hot path. Also serves as the one-shot needed to
-/// activate `auto_vacuum = INCREMENTAL` on an existing database.
 pub fn vacuum(conn: &Connection) -> Result<()> {
     conn.execute_batch("VACUUM").context("vacuum")?;
     Ok(())

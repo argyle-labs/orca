@@ -71,15 +71,6 @@ pub fn mark_synced(conn: &Connection, plugin_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Push every stored credential for `plugin_id` to its running HTTP instance,
-/// then mark them synced. The plugin URL and bearer token are resolved by
-/// parsing the plugin's manifest at `plugins.manifest_path`. The token comes
-/// from a stored `PLUGIN_TOKEN` credential, falling back to the `mcp.env`
-/// value if the credential isn't stored yet. On any push failure, `synced_at`
-/// is left untouched so the next sync re-attempts the unsynced rows.
-///
-/// This is the canonical credential-sync primitive — per
-/// `project_db_sync_primitive`, sync belongs in db, not in per-domain modules.
 pub async fn sync(plugin_id: &str) -> Result<()> {
     sync_with(utils::http::shared(), plugin_id).await
 }

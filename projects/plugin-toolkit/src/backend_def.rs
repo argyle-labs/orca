@@ -16,14 +16,6 @@ pub const EMPTY_BACKENDS: &str = "[]";
 
 pub const EMPTY_SCHEMAS: &str = "null";
 
-/// Serialize a plugin's declared SQL tables into the `schema_json` a plugin
-/// hands core via `Plugin::schema_json(...)`, which materializes
-/// them through `db::plugin_tables` at load (create-if-absent + additive
-/// migration). `namespace` is the plugin's isolation key — every physical table
-/// is derived as `plug__<namespace>__<table>`, so it can name neither a core
-/// table nor another plugin's. `tables` are the declared shapes (real typed
-/// columns + indexes, never a KV blob). Falls back to [`EMPTY_SCHEMAS`] only if
-/// serialization somehow fails, so a plugin never ships an unparsable decl.
 #[must_use]
 pub fn schemas_json(namespace: &str, tables: Vec<crate::abi::TableDef>) -> String {
     let decl = crate::abi::SchemaDecl {
@@ -33,14 +25,6 @@ pub fn schemas_json(namespace: &str, tables: Vec<crate::abi::TableDef>) -> Strin
     sj::to_string(&decl).unwrap_or_else(|_| EMPTY_SCHEMAS.to_owned())
 }
 
-/// Serialize a plugin's `backends()` payload from an already-built set of
-/// [`BackendDef`](crate::abi::BackendDef)s. THE one wrapper: every domain's
-/// `*_backend_def` builder produces a typed def, and this serializes any mix of
-/// them into the JSON array the handshake carries — so a multi-facet plugin
-/// (service + media, storage + topology, …) advertises all its backends in one
-/// array instead of one domain per bin. Replaces the former per-domain
-/// `*_backends_json` one-off wrappers. Falls back to `[]` if serialization fails
-/// so a plugin never ships an unparsable manifest.
 #[must_use]
 pub fn backends_json(defs: Vec<crate::abi::BackendDef>) -> String {
     sj::to_string(&defs).unwrap_or_else(|_| "[]".to_owned())
@@ -290,14 +274,6 @@ pub fn vpn_backend_def(name: &str) -> crate::abi::BackendDef {
     }
 }
 
-/// Build the `host_facts`-domain [`BackendDef`](crate::abi::BackendDef) a plugin
-/// advertises so orca folds its [`HostFacts`](crate::contract::HostFacts) about
-/// the local host into that host's mesh-propagated `system` snapshot.
-///
-/// The host-facts domain routes `{invoke_prefix}.get_facts`
-/// ([`FACTS_OP`](crate::contract::host_facts::FACTS_OP)) back to the plugin, so
-/// a plugin lights it up by (1) exposing a `get_facts` op returning a
-/// `HostFacts` JSON and (2) advertising this def.
 #[must_use]
 pub fn host_facts_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
@@ -320,15 +296,6 @@ fn secrets_backend_ops() -> Vec<String> {
         .collect()
 }
 
-/// Build the `secrets_backend`-domain [`BackendDef`](crate::abi::BackendDef) a
-/// plugin advertises so orca resolves secrets whose `backend` kind matches
-/// `kind` (e.g. `onepassword`) by dispatching to the plugin.
-///
-/// The domain routes `{invoke_prefix}.resolve`
-/// ([`RESOLVE_OP`](crate::contract::secrets_backend::RESOLVE_OP)) back to the
-/// plugin, so a plugin lights secrets resolution up by (1) exposing a `resolve`
-/// op that takes `{"ref_path": <string>}` and returns the raw secret value as a
-/// JSON string and (2) advertising this def.
 #[must_use]
 pub fn secrets_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
@@ -365,23 +332,6 @@ pub fn service_identity_backend_def(name: &str, invoke_prefix: &str) -> crate::a
     }
 }
 
-/// Build the `backup_kind`-domain [`BackendDef`](crate::abi::BackendDef) a plugin
-/// advertises to contribute a backup KIND (the WHAT axis — `vm` / `lxc` /
-/// `flash`) that `orca backup --kind <kind>` fans out over.
-///
-/// `kind` is the KIND name; the domain routes these ops back to the plugin as
-/// `{invoke_prefix}.{op}`:
-/// * `instances` → `[]` (String names; omit to accept the `["default"]` default)
-/// * `layout` `{instance}` → `[]` (the `<category>/<class>/<name>` path segments)
-/// * `backup` `{payload_dir, instance}` → a `BackupOutcome` JSON — the plugin
-///   writes the backup INTO the host-local `payload_dir` (shared filesystem)
-/// * `restore` `{payload_dir, instance}` → any/`null`
-///
-/// INVARIANT: `name == kind` for backup backends. The host records this backend
-/// by `name` and, on unload, deregisters by that name, while the provider
-/// registry keys by `kind`; the two must match or unload orphans the provider.
-/// This helper sets them equal — hand-rolled `BackendDef`s that diverge are
-/// rejected at registration.
 #[must_use]
 pub fn backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
@@ -401,11 +351,6 @@ pub fn backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::B
     }
 }
 
-/// [`backup_kind_backend_def`] for a kind that opts into `backup.sync` by
-/// advertising [`CAP_SYNCABLE`](crate::contract::backup::wire::CAP_SYNCABLE):
-/// the host may restore another host's newest backup of an instance over its
-/// live state, then back it up. Only for state meant to follow the user across
-/// hosts (game saves), never host or service state.
 #[must_use]
 pub fn syncable_backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     let mut def = backup_kind_backend_def(kind, invoke_prefix);
@@ -414,21 +359,6 @@ pub fn syncable_backup_kind_backend_def(kind: &str, invoke_prefix: &str) -> crat
     def
 }
 
-/// Build the `backup_target`-domain [`BackendDef`](crate::abi::BackendDef) a
-/// plugin advertises to contribute a backup TARGET (the WHERE axis — `nfs` /
-/// `smb` / `s3` / `pbs`) the generic store writes beneath.
-///
-/// `kind` is the target kind; the domain routes these ops back as
-/// `{invoke_prefix}.{op}`:
-/// * `open` `{name}` → `{root}` — the host-local root path the plugin
-///   provisioned; the generic store owns layout/retention beneath it
-/// * `sync` / `refresh` `{name}` → any/`null` (post-write / pre-read hooks)
-/// * `fits` `{placement}` → `bool` (omit to fit everywhere, as `local` does)
-/// * `default_retention` / `default_schedule` `{name}` → the target's default,
-///   or `null` to fall through to the unit policy default
-/// * `available` → `[]` (`TargetLocation`s to offer in the target picker)
-/// * `backing_key` `{name}` → a globally stable backing identity for fleet-wide
-///   collision detection
 #[must_use]
 pub fn backup_target_backend_def(kind: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {

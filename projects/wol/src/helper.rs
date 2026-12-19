@@ -1,7 +1,3 @@
-//! `orca-wol`'s whole surface. `arm` runs as the service user with the file
-//! capability CAP_NET_ADMIN; `persist` runs as root through sudo. Every input
-//! is checked against what the kernel reports before anything is touched.
-
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -107,10 +103,6 @@ fn read(_iface: &str) -> Result<crate::ethtool::WolModes> {
     anyhow::bail!("wake-on-lan is only read on Linux")
 }
 
-/// Write through a fresh sibling file and rename, so a crash never leaves a
-/// half-written `.link` for udev to read. The mode is set outright because
-/// the umask can narrow the one given at open, and the directory is synced so
-/// the rename itself survives a crash.
 #[cfg(unix)]
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     use std::io::Write;

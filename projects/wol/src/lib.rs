@@ -1,6 +1,3 @@
-//! Wake-on-LAN: the ethtool netlink codec, wired-NIC discovery, the `.link`
-//! file, and `orca-wol`, the helper that alone holds CAP_NET_ADMIN.
-
 pub mod ethtool;
 pub mod helper;
 

@@ -1,8 +1,3 @@
-//! Ephemeral notification send (`notify.create{action=send}`). The tool surface
-//! lives in `system::notify_tools`; this crate owns the real implementation
-//! (build an `Event`, fan it through the installed dispatcher) since it owns the
-//! dispatcher plumbing. `notifications` stays a cycle-free leaf.
-
 use crate::{Event, EventClass, Severity, emit, registered_backend_names};
 
 use anyhow::{Result, bail};
@@ -81,10 +76,6 @@ fn parse_severity_word(s: &str) -> Result<Severity> {
     })
 }
 
-/// Emit a notification event through this host's installed dispatcher. The
-/// event is built from the supplied fields and fanned out per the configured
-/// routing rules. When no dispatcher is installed, returns `configured=false`
-/// with an empty result list — callers can treat that as a soft no-op.
 pub async fn send(args: NotifySendArgs) -> Result<NotifySendOutput> {
     let class = parse_class(args.class.as_deref().unwrap_or("alert"))?;
     let severity = parse_severity_word(args.severity.as_deref().unwrap_or("info"))?;

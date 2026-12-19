@@ -15,9 +15,6 @@ use dispatch::cli::{DaemonClient, local_daemon_url};
 use std::future::Future;
 use std::pin::Pin;
 
-/// `utils::http`-backed daemon client. Auth mirrors the web UI: an operator session
-/// cookie when present, else the owner-only loopback token minted by the daemon
-/// at startup (fresh/headless nodes with no `orca auth login` yet).
 #[derive(Debug, Clone, Copy)]
 pub struct HttpDaemonClient;
 

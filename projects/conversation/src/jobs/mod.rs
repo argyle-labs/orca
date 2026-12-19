@@ -125,9 +125,6 @@ impl JobManager {
         notes
     }
 
-    /// Drop oldest finished+notified jobs once they exceed `MAX_RETAINED_FINISHED`,
-    /// reclaiming their JoinHandle, CancellationToken, prompt, and output buffer.
-    /// Running jobs are preserved regardless of position.
     fn reap_finished(&mut self) {
         let finished_notified = self
             .jobs
