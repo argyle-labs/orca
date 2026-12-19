@@ -20,7 +20,7 @@ pub struct OllamaBackend {
 impl OllamaBackend {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         crate::ensure_crypto_provider();
-        OllamaBackend {
+        Self {
             client: utils::http::shared().clone(),
             base_url: base_url.into(),
             model: model.into(),
@@ -36,10 +36,10 @@ impl OllamaBackend {
                     Some(arr) => {
                         return Ok(arr
                             .iter()
-                            .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
+                            .filter_map(|m| m["name"].as_str().map(ToOwned::to_owned))
                             .collect());
                     }
-                    None => "no models array".to_string(),
+                    None => "no models array".to_owned(),
                 },
                 Err(e) => e.to_string(),
             },
@@ -56,7 +56,7 @@ impl OllamaBackend {
             .as_array()
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                    .filter_map(|m| m["id"].as_str().map(ToOwned::to_owned))
                     .collect()
             })
             .unwrap_or_default())
@@ -64,7 +64,7 @@ impl OllamaBackend {
 }
 
 impl ModelBackend for OllamaBackend {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "ollama"
     }
 
@@ -138,7 +138,7 @@ async fn parse_ollama_stream(
 
     loop {
         let chunk = tokio::select! {
-            _ = cancel.cancelled() => {
+            () = cancel.cancelled() => {
                 sink_writeln(output, &format!("{}", "\n[interrupted]".yellow()));
                 break;
             }
@@ -153,7 +153,7 @@ async fn parse_ollama_stream(
         buffer.push_str(&String::from_utf8_lossy(&chunk));
 
         while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_string();
+            let line = buffer[..pos].trim().to_owned();
             buffer.drain(..=pos);
 
             if !line.starts_with("data: ") {
@@ -177,13 +177,13 @@ async fn parse_ollama_stream(
             if let Some(usage) = event["usage"].as_object() {
                 result.input_tokens = usage
                     .get("prompt_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(result.input_tokens as u64)
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| u64::from(result.input_tokens))
                     as u32;
                 result.output_tokens = usage
                     .get("completion_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(result.output_tokens as u64)
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| u64::from(result.output_tokens))
                     as u32;
             }
 
@@ -214,11 +214,11 @@ async fn parse_ollama_stream(
                 for tc_delta in tool_calls {
                     let idx = tc_delta["index"].as_u64().unwrap_or(0) as usize;
                     let entry = tool_accum.entry(idx).or_insert_with(|| {
-                        let id = tc_delta["id"].as_str().unwrap_or("").to_string();
+                        let id = tc_delta["id"].as_str().unwrap_or("").to_owned();
                         let name = tc_delta["function"]["name"]
                             .as_str()
                             .unwrap_or("")
-                            .to_string();
+                            .to_owned();
                         if !name.is_empty() {
                             sink_write(output, &format!("\n{}", format!("⚙ {name}").cyan()));
                         }
@@ -386,7 +386,7 @@ mod tests {
 
     fn user_msg(s: &str) -> Message {
         Message::User {
-            content: s.to_string(),
+            content: s.to_owned(),
         }
     }
 
@@ -414,8 +414,8 @@ mod tests {
     fn chat_body_with_tools_adds_tools_and_auto_choice() {
         let messages = [user_msg("hello")];
         let tools = [ToolDef {
-            name: "bash".to_string(),
-            description: "run a command".to_string(),
+            name: "bash".to_owned(),
+            description: "run a command".to_owned(),
             input_schema: json!({ "type": "object", "properties": {}, "required": [] }),
         }];
         let oai_messages = serialize::openai_messages(&messages, "");
@@ -598,12 +598,12 @@ mod tests {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
-                let handler = handler.clone();
+                let handler = Arc::clone(&handler);
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 8192];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
-                    let path = req.lines().next().unwrap_or("").to_string();
+                    let path = req.lines().next().unwrap_or("").to_owned();
                     let (status, body) = handler(&path);
                     sock.write_all(http_response(status, &body).as_bytes())
                         .await
@@ -632,13 +632,13 @@ mod tests {
         let url = spawn_server(|_path| {
             (
                 200,
-                r#"{"models":[{"name":"qwen3:8b"},{"name":"llama3"}]}"#.to_string(),
+                r#"{"models":[{"name":"qwen3:8b"},{"name":"llama3"}]}"#.to_owned(),
             )
         })
         .await;
         let b = OllamaBackend::new(url, "m");
         let models = b.list_models().await.unwrap();
-        assert_eq!(models, vec!["qwen3:8b".to_string(), "llama3".to_string()]);
+        assert_eq!(models, vec!["qwen3:8b".to_owned(), "llama3".to_owned()]);
     }
 
     #[tokio::test]
@@ -646,33 +646,33 @@ mod tests {
         // /api/tags 500s (send() errors) so we drop through to /v1/models.
         let url = spawn_server(|path| {
             if path.contains("api/tags") {
-                (500, "nope".to_string())
+                (500, "nope".to_owned())
             } else {
                 (
                     200,
-                    r#"{"data":[{"id":"gpt-oss"},{"id":"phi"}]}"#.to_string(),
+                    r#"{"data":[{"id":"gpt-oss"},{"id":"phi"}]}"#.to_owned(),
                 )
             }
         })
         .await;
         let b = OllamaBackend::new(url, "m");
         let models = b.list_models().await.unwrap();
-        assert_eq!(models, vec!["gpt-oss".to_string(), "phi".to_string()]);
+        assert_eq!(models, vec!["gpt-oss".to_owned(), "phi".to_owned()]);
     }
 
     #[tokio::test]
     async fn list_models_falls_back_when_tags_is_not_json() {
         let url = spawn_server(|path| {
             if path.contains("api/tags") {
-                (200, "<html>proxy</html>".to_string())
+                (200, "<html>proxy</html>".to_owned())
             } else {
-                (200, r#"{"data":[{"id":"phi"}]}"#.to_string())
+                (200, r#"{"data":[{"id":"phi"}]}"#.to_owned())
             }
         })
         .await;
         let b = OllamaBackend::new(url, "m");
         let models = b.list_models().await.unwrap();
-        assert_eq!(models, vec!["phi".to_string()]);
+        assert_eq!(models, vec!["phi".to_owned()]);
     }
 
     #[tokio::test]
@@ -680,10 +680,10 @@ mod tests {
         let url = spawn_server(|path| {
             if path.contains("api/tags") {
                 // "models" present but not an array -> as_array() is None, fall through.
-                (200, r#"{"models":null}"#.to_string())
+                (200, r#"{"models":null}"#.to_owned())
             } else {
                 // "data" present but not an array -> unwrap_or_default gives empty vec.
-                (200, r#"{"data":"nope"}"#.to_string())
+                (200, r#"{"data":"nope"}"#.to_owned())
             }
         })
         .await;
@@ -788,7 +788,7 @@ mod tests {
     #[test]
     fn chat_errors_on_non_success_status() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| (500, "model exploded".to_string())));
+        let url = rt.block_on(spawn_server(|_p| (500, "model exploded".to_owned())));
         let err = run_chat(url).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("Ollama error 500"), "got: {msg}");
@@ -799,7 +799,7 @@ mod tests {
     fn chat_empty_stream_without_stop_bails() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         // Only [DONE]; no content, no tool calls, no stop signal.
-        let url = rt.block_on(spawn_server(|_p| (200, "data: [DONE]\n".to_string())));
+        let url = rt.block_on(spawn_server(|_p| (200, "data: [DONE]\n".to_owned())));
         let err = run_chat(url).unwrap_err();
         assert!(format!("{err}").contains("empty response"));
     }

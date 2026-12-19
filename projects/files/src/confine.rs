@@ -22,7 +22,7 @@ fn escape(rel: &Path, why: &str) -> anyhow::Error {
 fn open_at(dir: Option<&OwnedFd>, name: &Path, flags: libc::c_int) -> std::io::Result<OwnedFd> {
     let c = CString::new(name.as_os_str().as_bytes())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let base = dir.map_or(libc::AT_FDCWD, |d| d.as_raw_fd());
+    let base = dir.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
     // O_NONBLOCK: opening a FIFO planted in a root must not hang the daemon.
     let flags = flags | libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK;
     // SAFETY: `c` is a valid NUL-terminated string; `base` is AT_FDCWD or a
@@ -40,7 +40,7 @@ fn open_at(dir: Option<&OwnedFd>, name: &Path, flags: libc::c_int) -> std::io::R
 /// surfaces as an `io::Error` of kind `NotFound`; an escape is `Forbidden`.
 pub fn open_beneath(root: &Path, rel: &Path) -> Result<File> {
     let mut stack = vec![open_at(None, root, libc::O_DIRECTORY)?];
-    let comps: Vec<Component> = rel.components().collect();
+    let comps: Vec<Component<'_>> = rel.components().collect();
     for (i, comp) in comps.iter().enumerate() {
         match comp {
             Component::Prefix(_) | Component::RootDir => {
@@ -93,6 +93,7 @@ pub fn open_beneath(root: &Path, rel: &Path) -> Result<File> {
 /// The part of absolute `path` beneath `root`, under either the root's
 /// registered spelling or its canonical one. Only picks the starting fd;
 /// `open_beneath` is what enforces containment.
+#[must_use]
 pub fn relative_to_root(root: &Path, path: &Path) -> Option<PathBuf> {
     let canonical = root.canonicalize().ok();
     [Some(root.to_path_buf()), canonical]
@@ -101,6 +102,7 @@ pub fn relative_to_root(root: &Path, path: &Path) -> Option<PathBuf> {
         .find_map(|r| path.strip_prefix(&r).ok().map(Path::to_path_buf))
 }
 
+#[must_use]
 pub fn outside_roots(path: &Path) -> anyhow::Error {
     contract::OrcaError::forbidden(format!(
         "files: {} is outside every registered root",

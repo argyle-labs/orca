@@ -22,6 +22,7 @@ pub use utils::BoxFuture;
 /// Plugin errors can echo upstream response bodies, so the rendered text is
 /// secret-scrubbed before it reaches any caller.
 #[allow(clippy::disallowed_types)]
+#[must_use]
 pub fn render_invoke_error(err: &serde_json::Value) -> String {
     let text = match err {
         serde_json::Value::String(s) => s.clone(),
@@ -44,6 +45,7 @@ const ORCA_ERROR_ENVELOPE: &str = "orca_error";
 /// the chain holds one, so the far side can rebuild its kind, else the text.
 /// The anyhow context wrapped around the `OrcaError` rides in its `context`.
 #[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
+#[must_use]
 pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
     let mut outer = Vec::new();
     for cause in e.chain() {
@@ -124,8 +126,7 @@ mod render_invoke_error_tests {
     #[test]
     fn provider_error_tokens_reach_caller_redacted() {
         let err = serde_json::Value::String(
-            r#"upstream 401: {"token":"abc123def456","ok":false} at https://api.example/v1?apikey=zz9988&x=1 Authorization: Bearer eyJhbGciOi.eyJzdWIi.c2ln"#
-                .to_string(),
+            r#"upstream 401: {"token":"abc123def456","ok":false} at https://api.example/v1?apikey=zz9988&x=1 Authorization: Bearer eyJhbGciOi.eyJzdWIi.c2ln"#.to_owned(),
         );
         let out = render_invoke_error(&err);
         for leak in ["abc123def456", "zz9988", "eyJhbGciOi"] {

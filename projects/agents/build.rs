@@ -37,11 +37,11 @@ fn main() {
 fn write_empty_map(dest: std::path::PathBuf, lookup_fn: &str, names_fn: &str, kind_label: &str) {
     let code = format!(
         "/// {kind_label} prompts embedded at build time (none — supplied by the external plugin).\n\
-         pub fn {lookup_fn}(_name: &str) -> Option<&'static str> {{\n\
+         pub const fn {lookup_fn}(_name: &str) -> Option<&'static str> {{\n\
          \x20   None\n\
          }}\n\n\
          /// All {kind_lower} names embedded at build time (empty — supplied by the external plugin).\n\
-         pub fn {names_fn}() -> &'static [&'static str] {{\n\
+         pub const fn {names_fn}() -> &'static [&'static str] {{\n\
          \x20   &[]\n\
          }}\n",
         kind_lower = kind_label.to_lowercase(),

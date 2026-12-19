@@ -15,6 +15,7 @@ use std::path::PathBuf;
 /// Compute the prioritized list of agent search dirs for the current user.
 /// Returns the active profile's override dir if present; otherwise empty
 /// (callers always append the embedded baseline as last resort).
+#[must_use]
 pub fn agent_search_dirs(config: &Config) -> Vec<PathBuf> {
     let mut dirs = Vec::with_capacity(1);
     if let Some(profile_dir) = active_profile_agents_dir(config) {
@@ -24,9 +25,10 @@ pub fn agent_search_dirs(config: &Config) -> Vec<PathBuf> {
 }
 
 /// Load an agent prompt using the profile-aware search path.
+#[must_use]
 pub fn load_agent_prompt(name: &str, config: &Config) -> Option<String> {
     let dirs = agent_search_dirs(config);
-    let refs: Vec<&std::path::Path> = dirs.iter().map(|p| p.as_path()).collect();
+    let refs: Vec<&std::path::Path> = dirs.iter().map(PathBuf::as_path).collect();
     crate::embedded::load_agent_prompt_from_dirs(name, &refs)
 }
 
@@ -35,9 +37,10 @@ pub fn load_agent_prompt(name: &str, config: &Config) -> Option<String> {
 /// agent's own frontmatter — supplied by the roster plugin, not hardcoded in
 /// core — so callers ask for it by field name and get a generic `None` when the
 /// agent (or field) is absent.
+#[must_use]
 pub fn load_agent_field(name: &str, config: &Config, field: &str) -> Option<String> {
     let dirs = agent_search_dirs(config);
-    let refs: Vec<&std::path::Path> = dirs.iter().map(|p| p.as_path()).collect();
+    let refs: Vec<&std::path::Path> = dirs.iter().map(PathBuf::as_path).collect();
     let raw = crate::embedded::load_agent_raw_from_dirs(name, &refs)?;
     crate::embedded::frontmatter_field_from_str(&raw, field).filter(|v| !v.is_empty())
 }

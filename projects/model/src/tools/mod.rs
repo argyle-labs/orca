@@ -18,7 +18,7 @@ pub struct ToolRegistry {
 
 impl Default for ToolRegistry {
     fn default() -> Self {
-        ToolRegistry {
+        Self {
             permissions: BashPermissions::default(),
             working_dir: None,
             output: stdout_sink(),
@@ -28,6 +28,7 @@ impl Default for ToolRegistry {
 
 impl ToolRegistry {
     /// All tool definitions exposed to the model.
+    #[must_use]
     pub fn definitions() -> Vec<ToolDef> {
         vec![
             ToolDef {
@@ -194,7 +195,7 @@ impl ToolRegistry {
 fn str_field(input: &Value, key: &str) -> Result<String> {
     input[key]
         .as_str()
-        .map(|s| s.to_string())
+        .map(ToOwned::to_owned)
         .ok_or_else(|| anyhow::anyhow!("missing required field: {key}"))
 }
 

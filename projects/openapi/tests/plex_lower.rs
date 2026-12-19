@@ -58,7 +58,7 @@ fn plex_31_spec_lowers_and_deserializes_into_openapiv3() -> anyhow::Result<()> {
     assert_eq!(spec.openapi, "3.0.3");
 
     // And it survives the existing normalize pass without panicking.
-    let _ = openapi::normalize::for_progenitor(&mut spec);
+    _ = openapi::normalize::for_progenitor(&mut spec);
 
     // The lowering should have done real work on a spec this size.
     let total = report.nullable_type_arrays.len()

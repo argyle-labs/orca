@@ -89,12 +89,13 @@ pub enum Runtime {
 impl Runtime {
     /// Wire string for the descriptor's `runtime` axis — the inverse of
     /// `parse_runtime`. Kept next to the enum so the mapping has one source.
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            Runtime::Docker => "docker",
-            Runtime::Podman => "podman",
-            Runtime::Lxc => "lxc",
-            Runtime::Vm => "vm",
+            Self::Docker => "docker",
+            Self::Podman => "podman",
+            Self::Lxc => "lxc",
+            Self::Vm => "vm",
         }
     }
 }
@@ -124,13 +125,14 @@ pub enum TargetKind {
 impl TargetKind {
     /// Wire string for the descriptor's `kind` axis — the inverse of
     /// `parse_kind`. Kept next to the enum so the mapping has one source.
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            TargetKind::Cli => "cli",
-            TargetKind::Dockge => "dockge",
-            TargetKind::Compose => "compose",
-            TargetKind::Proxmox => "proxmox",
-            TargetKind::Quadlet => "quadlet",
+            Self::Cli => "cli",
+            Self::Dockge => "dockge",
+            Self::Compose => "compose",
+            Self::Proxmox => "proxmox",
+            Self::Quadlet => "quadlet",
         }
     }
 }
@@ -178,20 +180,21 @@ pub enum DeployCapability {
 impl DeployCapability {
     /// Wire string for the descriptor's `capabilities` axis — the inverse of
     /// `parse_capability`. Kept next to the enum so the mapping has one source.
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            DeployCapability::Launch => "launch",
-            DeployCapability::Stop => "stop",
-            DeployCapability::Restart => "restart",
-            DeployCapability::Logs => "logs",
-            DeployCapability::Shell => "shell",
-            DeployCapability::Metrics => "metrics",
-            DeployCapability::Snapshot => "snapshot",
-            DeployCapability::Migrate => "migrate",
-            DeployCapability::Provision => "provision",
-            DeployCapability::Destroy => "destroy",
-            DeployCapability::Adopt => "adopt",
-            DeployCapability::Status => "status",
+            Self::Launch => "launch",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+            Self::Logs => "logs",
+            Self::Shell => "shell",
+            Self::Metrics => "metrics",
+            Self::Snapshot => "snapshot",
+            Self::Migrate => "migrate",
+            Self::Provision => "provision",
+            Self::Destroy => "destroy",
+            Self::Adopt => "adopt",
+            Self::Status => "status",
         }
     }
 }
@@ -487,7 +490,8 @@ impl Mount {
         self
     }
 
-    pub fn with_read_only(mut self, read_only: bool) -> Self {
+    #[must_use]
+    pub const fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
         self
     }
@@ -498,6 +502,7 @@ impl Mount {
     /// contradiction is a clear error at the seam rather than each adapter
     /// improvising — the failure this exists to prevent is the SILENT one,
     /// so it must not be swapped for a silently ignored field.
+    #[must_use]
     pub fn validation_error(&self) -> Option<String> {
         if self.target.trim().is_empty() {
             return Some("mount target is required".into());
@@ -644,7 +649,10 @@ fn lowered(path: &Path) -> Vec<String> {
     path.components()
         .filter_map(|c| match c {
             std::path::Component::Normal(p) => Some(p.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
+            std::path::Component::Prefix(_)
+            | std::path::Component::RootDir
+            | std::path::Component::CurDir
+            | std::path::Component::ParentDir => None,
         })
         .collect()
 }
@@ -676,8 +684,8 @@ fn nas_export(source: &str) -> Option<(&str, &str)> {
 
 fn self_ip(ip: std::net::IpAddr) -> bool {
     let ip = match ip {
-        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(ip),
-        v4 => v4,
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
+        v4 @ std::net::IpAddr::V4(_) => v4,
     };
     ip.is_loopback() || ip.is_unspecified()
 }
@@ -694,7 +702,7 @@ type Resolver = dyn Fn(&str) -> std::io::Result<Vec<std::net::IpAddr>>;
 
 fn absolute_name(name: &str) -> String {
     if name.ends_with('.') {
-        name.to_string()
+        name.to_owned()
     } else {
         format!("{name}.")
     }
@@ -812,6 +820,7 @@ fn under_data_root(candidate: &Path, data_roots: &[PathBuf]) -> bool {
     data_roots.iter().any(|r| candidate.starts_with(r))
 }
 
+#[must_use]
 pub fn bind_source_error(source: &str) -> Option<String> {
     let denied = denied_roots(utils::home::orca_home().as_deref());
     bind_source_check(source, None, &denied, None).err()
@@ -847,7 +856,7 @@ fn bind_source_check(
     let checked = if on_host {
         let meta = lexical.symlink_metadata().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                "does not exist on this host; create it under a data root first".to_string()
+                "does not exist on this host; create it under a data root first".to_owned()
             } else {
                 format!("cannot inspect: {e}")
             }
@@ -942,10 +951,7 @@ fn prepare_data_roots(
             } else {
                 p
             };
-            match protected_within(&p, denied, false) {
-                Some(why) => Err(format!("data root {r}: {why}")),
-                None => Ok(p),
-            }
+            protected_within(&p, denied, false).map_or(Ok(p), |why| Err(format!("data root {r}: {why}")))
         })
         .collect()
 }
@@ -963,16 +969,19 @@ impl WorkloadSpec {
         self
     }
 
+    #[must_use]
     pub fn with_env(mut self, env: Vec<EnvVar>) -> Self {
         self.env = env;
         self
     }
 
+    #[must_use]
     pub fn with_mounts(mut self, mounts: Vec<Mount>) -> Self {
         self.mounts = mounts;
         self
     }
 
+    #[must_use]
     pub fn with_ports(mut self, ports: Vec<String>) -> Self {
         self.ports = ports;
         self
@@ -984,7 +993,8 @@ impl WorkloadSpec {
         self
     }
 
-    pub fn with_loopback_publish(mut self, loopback_publish: bool) -> Self {
+    #[must_use]
+    pub const fn with_loopback_publish(mut self, loopback_publish: bool) -> Self {
         self.loopback_publish = loopback_publish;
         self
     }
@@ -1012,7 +1022,7 @@ impl WorkloadSpec {
         &self,
         data_roots: &[String],
         orca_home: Option<&Path>,
-    ) -> Result<WorkloadSpec, DeployError> {
+    ) -> Result<Self, DeployError> {
         self.check_binds(data_roots, orca_home, Some(&system_resolve))
     }
 
@@ -1021,7 +1031,7 @@ impl WorkloadSpec {
         data_roots: &[String],
         orca_home: Option<&Path>,
         resolve: Option<&Resolver>,
-    ) -> Result<WorkloadSpec, DeployError> {
+    ) -> Result<Self, DeployError> {
         let on_host = resolve.is_some();
         self.validate()?;
         let denied = denied_roots(orca_home);
@@ -1053,6 +1063,7 @@ impl WorkloadSpec {
 
     /// Every port must name a safe bind address; a bare `host:container`
     /// would publish on every host interface.
+    #[must_use]
     pub fn publish_errors(&self) -> Vec<String> {
         self.ports
             .iter()
@@ -1061,10 +1072,11 @@ impl WorkloadSpec {
             .collect()
     }
 
+    #[must_use]
     pub fn mount_errors(&self) -> Vec<String> {
         self.mounts
             .iter()
-            .filter_map(|m| m.validation_error())
+            .filter_map(Mount::validation_error)
             .collect()
     }
 }
@@ -1165,7 +1177,7 @@ pub trait DeployTarget: Send + Sync {
     /// registry key; it is compared field-by-field, never flattened to a string.
     fn id(&self) -> TargetId {
         TargetId {
-            host: self.host().to_string(),
+            host: self.host().to_owned(),
             runtime: self.runtime(),
             kind: self.kind(),
         }
@@ -1260,6 +1272,7 @@ pub trait DeployTarget: Send + Sync {
     }
 }
 
+#[must_use]
 pub fn normalize_host(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
@@ -1267,11 +1280,13 @@ pub fn normalize_host(host: &str) -> String {
 const TARGET_NAMESPACE: Uuid = Uuid::from_u128(0x5d1c_7a3e_4b2f_4e8a_9c61_0f3d_8e2a_b7c4);
 
 impl TargetId {
+    #[must_use]
     pub fn canonical_key(&self) -> String {
         let host = normalize_host(&self.host);
         format!("{host}/{}/{}", self.runtime.as_str(), self.kind.as_str())
     }
 
+    #[must_use]
     pub fn uuid(&self) -> Uuid {
         Uuid::new_v5(&TARGET_NAMESPACE, self.canonical_key().as_bytes())
     }
@@ -1279,6 +1294,7 @@ impl TargetId {
     /// A human-readable rendering of the triple for logs/errors ONLY. This is a
     /// display string, never an identifier — code matches on the discrete
     /// `host`/`runtime`/`kind` fields, never by parsing this back.
+    #[must_use]
     pub fn describe(&self) -> String {
         format!(
             "host={} runtime={:?} kind={:?}",
@@ -1315,7 +1331,7 @@ pub fn targets() -> Vec<Arc<dyn DeployTarget>> {
         .read()
         .expect("deploy-target registry poisoned")
         .iter()
-        .map(|(_, t)| t.clone())
+        .map(|(_, t)| Arc::clone(t))
         .collect()
 }
 
@@ -1332,7 +1348,7 @@ pub fn target(uuid: &Uuid) -> Option<Arc<dyn DeployTarget>> {
         .expect("deploy-target registry poisoned")
         .iter()
         .find(|(u, _)| u == uuid)
-        .map(|(_, t)| t.clone())
+        .map(|(_, t)| Arc::clone(t))
 }
 
 /// Look up a single target by its composite identity.
@@ -1342,14 +1358,16 @@ pub fn target_by_triple(id: &TargetId) -> Option<Arc<dyn DeployTarget>> {
         .expect("deploy-target registry poisoned")
         .iter()
         .find(|(u, _)| *u == id.uuid())
-        .map(|(_, t)| t.clone())
+        .map(|(_, t)| Arc::clone(t))
 }
 
+#[must_use]
 pub fn target_key(id: &TargetId) -> String {
     format!("{}/{:?}/{:?}", id.host, id.runtime, id.kind)
 }
 
 /// Descriptor rows for every registered target — the `deploy.list` view.
+#[must_use]
 pub fn descriptors() -> Vec<Target> {
     entries()
         .into_iter()
@@ -1536,7 +1554,7 @@ impl DeployProxy {
     {
         let args_json = serde_json::to_string(&args)
             .map_err(|e| DeployError::Other(format!("encode `{op}` args: {e}")))?;
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("deploy_target", &self.target_key());
         let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
             .await
@@ -1582,7 +1600,7 @@ impl DeployTarget for DeployProxy {
         self.call(
             OP_STOP,
             WorkloadArg {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
             },
         )
         .await
@@ -1592,7 +1610,7 @@ impl DeployTarget for DeployProxy {
         self.call(
             OP_RESTART,
             WorkloadArg {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
             },
         )
         .await
@@ -1608,7 +1626,7 @@ impl DeployTarget for DeployProxy {
         self.call(
             OP_DESTROY,
             WorkloadArg {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
             },
         )
         .await
@@ -1622,7 +1640,7 @@ impl DeployTarget for DeployProxy {
         self.call(
             OP_STATUS,
             WorkloadArg {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
             },
         )
         .await
@@ -1899,7 +1917,7 @@ mod tests {
 
     #[async_trait]
     impl DeployTarget for FakeLifecycle {
-        fn host(&self) -> &str {
+        fn host(&self) -> &'static str {
             "host-c"
         }
         fn runtime(&self) -> Runtime {
@@ -1928,7 +1946,7 @@ mod tests {
         }
         async fn stop(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
             Ok(DeployOutcome {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
                 id: None,
                 state: Some("stopped".into()),
                 detail: None,
@@ -1936,7 +1954,7 @@ mod tests {
         }
         async fn restart(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
             Ok(DeployOutcome {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
                 id: None,
                 state: Some("running".into()),
                 detail: None,
@@ -1983,7 +2001,7 @@ mod tests {
 
     #[async_trait]
     impl DeployTarget for FakeLifecycleFull {
-        fn host(&self) -> &str {
+        fn host(&self) -> &'static str {
             "host-d"
         }
         fn runtime(&self) -> Runtime {
@@ -2013,7 +2031,7 @@ mod tests {
         }
         async fn destroy(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
             Ok(DeployOutcome {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
                 id: None,
                 state: Some("destroyed".into()),
                 detail: None,
@@ -2029,7 +2047,7 @@ mod tests {
         }
         async fn status(&self, workload: &str) -> Result<TargetStatus, DeployError> {
             Ok(TargetStatus {
-                workload: workload.to_string(),
+                workload: workload.to_owned(),
                 id: Some("201".into()),
                 exists: true,
                 state: "running".into(),
@@ -2143,7 +2161,7 @@ mod tests {
 
     // Minimal blocking executor for the trait's async default-method test
     // without pulling a runtime into a unit test.
-    fn futures_block<F: std::future::Future>(fut: F) -> F::Output {
+    fn futures_block<F: Future>(fut: F) -> F::Output {
         use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
         fn noop(_: *const ()) {}
         fn clone(_: *const ()) -> RawWaker {
@@ -2275,7 +2293,7 @@ mod tests {
     fn validate_refuses_publishes_that_bind_every_interface() {
         let spec = |ports: &[&str]| WorkloadSpec {
             name: "w".into(),
-            ports: ports.iter().map(|p| p.to_string()).collect(),
+            ports: ports.iter().map(ToString::to_string).collect(),
             ..Default::default()
         };
         assert!(
@@ -2509,7 +2527,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("declares no data_roots"), "{err}");
-        let srv = vec!["/srv/pbs".to_string()];
+        let srv = vec!["/srv/pbs".to_owned()];
         binds(&["/srv/pbs/data", "nas:/export"])
             .validate_for_target(&srv)
             .unwrap();

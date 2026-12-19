@@ -58,6 +58,7 @@ pub struct ToolCtx {
 }
 
 impl ToolCtx {
+    #[must_use]
     pub fn new(config: Arc<crate::config::Config>) -> Self {
         Self {
             config,
@@ -78,6 +79,7 @@ impl ToolCtx {
 
     /// Set the ambient operator identity. Builder-style; called once at
     /// `build_tool_ctx`.
+    #[must_use]
     pub fn with_auth(mut self, auth: crate::CallerIdentity) -> Self {
         self.auth = Some(auth);
         self
@@ -92,6 +94,7 @@ impl ToolCtx {
     }
 
     /// The ambient operator identity, if one was set.
+    #[must_use]
     pub fn caller(&self) -> Option<crate::CallerIdentity> {
         self.auth.clone()
     }
@@ -103,10 +106,12 @@ impl ToolCtx {
     }
 
     /// The per-request verified identity, if the surface established one.
-    pub fn verified_caller(&self) -> Option<&crate::CallerIdentity> {
+    #[must_use]
+    pub const fn verified_caller(&self) -> Option<&crate::CallerIdentity> {
         self.verified_caller.as_ref()
     }
 
+    #[must_use]
     pub fn relay_caller(&self) -> Option<crate::CallerIdentity> {
         self.verified_caller
             .clone()
@@ -145,6 +150,7 @@ impl ToolCtx {
     }
 
     /// The target peer for this invocation, if one was set.
+    #[must_use]
     pub fn peer(&self) -> Option<&str> {
         self.peer_target.as_deref()
     }
@@ -157,6 +163,7 @@ impl ToolCtx {
     }
 
     /// The per-request correlation id, if one was set.
+    #[must_use]
     pub fn correlation_id(&self) -> Option<&str> {
         self.correlation_id.as_deref()
     }
@@ -203,44 +210,49 @@ impl ToolCtx {
         shared
     }
 
-    pub fn set_unbound(&mut self, unbound: bool) {
+    pub const fn set_unbound(&mut self, unbound: bool) {
         self.unbound = unbound;
     }
 
-    pub fn unbound(&self) -> bool {
+    #[must_use]
+    pub const fn unbound(&self) -> bool {
         self.unbound
     }
 
-    pub fn set_local_transport(&mut self, local: bool) {
+    pub const fn set_local_transport(&mut self, local: bool) {
         self.local_transport = local;
     }
 
-    pub fn local_transport(&self) -> bool {
+    #[must_use]
+    pub const fn local_transport(&self) -> bool {
         self.local_transport
     }
 
-    pub fn set_second_factor(&mut self, verified: bool) {
+    pub const fn set_second_factor(&mut self, verified: bool) {
         self.second_factor = verified;
     }
 
-    pub fn second_factor(&self) -> bool {
+    #[must_use]
+    pub const fn second_factor(&self) -> bool {
         self.second_factor
     }
 
-    pub fn set_owner_cli(&mut self, owner: bool) {
+    pub const fn set_owner_cli(&mut self, owner: bool) {
         self.owner_cli = owner;
     }
 
-    pub fn owner_cli(&self) -> bool {
+    #[must_use]
+    pub const fn owner_cli(&self) -> bool {
         self.owner_cli
     }
 
     /// Mark this invocation as a dry run (or not).
-    pub fn set_dry_run(&mut self, dry_run: bool) {
+    pub const fn set_dry_run(&mut self, dry_run: bool) {
         self.dry_run = dry_run;
     }
 
     /// Whether the caller asked for a dry run. Defaults to `false`: execute.
+    #[must_use]
     pub fn dry_run(&self) -> bool {
         self.dry_run
     }
@@ -249,6 +261,7 @@ impl ToolCtx {
         self.call_chain = chain;
     }
 
+    #[must_use]
     pub fn call_chain(&self) -> &[String] {
         &self.call_chain
     }
@@ -257,7 +270,8 @@ impl ToolCtx {
         self.call_budget = budget;
     }
 
-    pub fn call_budget(&self) -> Option<&Arc<std::sync::atomic::AtomicUsize>> {
+    #[must_use]
+    pub const fn call_budget(&self) -> Option<&Arc<std::sync::atomic::AtomicUsize>> {
         self.call_budget.as_ref()
     }
 
@@ -313,7 +327,7 @@ mod tests {
             app_dir: PathBuf::from("/tmp"),
             memory_root: PathBuf::from("/tmp"),
             db_path: PathBuf::from("/tmp/test.db"),
-            ports: Default::default(),
+            ports: crate::config::Ports::default(),
         })
     }
 

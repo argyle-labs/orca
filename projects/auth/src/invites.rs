@@ -14,7 +14,7 @@ use utils::hash;
 
 const TOKEN_PREFIX: &str = "orca_inv_";
 const DEFAULT_EXPIRES_IN: &str = "7d";
-const MAX_EXPIRES_IN: Duration = Duration::from_secs(30 * 86_400);
+const MAX_EXPIRES_IN: Duration = Duration::from_hours(720);
 const MAX_USES: u32 = 100;
 const PUBLIC_URL_SETTING: &str = "web.public_url";
 const MAX_NOTE_CHARS: usize = 500;
@@ -34,7 +34,7 @@ impl SendTo {
             if !identities::users::is_plausible_email(s) {
                 bail!("send_to is not a plausible email address");
             }
-            return Ok(SendTo::Email { address: s.into() });
+            return Ok(Self::Email { address: s.into() });
         }
         let Some(digits) = s.strip_prefix('+') else {
             bail!("send_to must be an email address or an E.164 phone number such as +15551234567");
@@ -45,20 +45,20 @@ impl SendTo {
         {
             bail!("send_to is not an E.164 phone number");
         }
-        Ok(SendTo::Phone { number: s.into() })
+        Ok(Self::Phone { number: s.into() })
     }
 
     fn columns(&self) -> (&'static str, &str) {
         match self {
-            SendTo::Email { address } => ("email", address),
-            SendTo::Phone { number } => ("phone", number),
+            Self::Email { address } => ("email", address),
+            Self::Phone { number } => ("phone", number),
         }
     }
 
     fn from_columns(kind: Option<String>, value: Option<String>) -> Option<Self> {
         match (kind.as_deref(), value) {
-            (Some("email"), Some(address)) => Some(SendTo::Email { address }),
-            (Some("phone"), Some(number)) => Some(SendTo::Phone { number }),
+            (Some("email"), Some(address)) => Some(Self::Email { address }),
+            (Some("phone"), Some(number)) => Some(Self::Phone { number }),
             _ => None,
         }
     }
@@ -184,12 +184,14 @@ fn role_of(grants: &[String]) -> Option<&'static str> {
 fn previews(grants: &[String]) -> Vec<GrantPreview> {
     grants
         .iter()
-        .map(|id| match contract::grants::lookup(id) {
-            Some(g) => g.into(),
-            None => GrantPreview {
-                id: id.clone(),
-                preview: "Not in the grant catalog; accepting this invite is refused.".into(),
-            },
+        .map(|id| {
+            contract::grants::lookup(id).map_or_else(
+                || GrantPreview {
+                    id: id.clone(),
+                    preview: "Not in the grant catalog; accepting this invite is refused.".into(),
+                },
+                Into::into,
+            )
         })
         .collect()
 }
@@ -218,12 +220,13 @@ fn mint_token(raw: &[u8; 32]) -> (String, String) {
     (plaintext, token_hash)
 }
 
+#[must_use]
 pub fn token_hash(token: &str) -> String {
     hash::sha256_hex(token.as_bytes())
 }
 
 fn signup_link(base: Option<&str>, token: &str) -> String {
-    let base = base.map(|b| b.trim().trim_end_matches('/')).unwrap_or("");
+    let base = base.map_or("", |b| b.trim().trim_end_matches('/'));
     format!("{base}/signup#invite={token}")
 }
 
@@ -290,7 +293,8 @@ pub struct InviteRow {
 }
 
 impl InviteRow {
-    pub fn status(&self, now_ms: i64) -> InviteStatus {
+    #[must_use]
+    pub const fn status(&self, now_ms: i64) -> InviteStatus {
         if self.revoked_at_ms.is_some() {
             InviteStatus::Revoked
         } else if self.uses >= self.max_uses {
@@ -406,10 +410,10 @@ pub enum RedeemError {
 impl std::fmt::Display for RedeemError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RedeemError::Invalid => f.write_str("invite not valid"),
-            RedeemError::InvalidUsername => f.write_str("username is not allowed"),
-            RedeemError::UsernameTaken => f.write_str("username already taken"),
-            RedeemError::Db(e) => write!(f, "{e:#}"),
+            Self::Invalid => f.write_str("invite not valid"),
+            Self::InvalidUsername => f.write_str("username is not allowed"),
+            Self::UsernameTaken => f.write_str("username already taken"),
+            Self::Db(e) => write!(f, "{e:#}"),
         }
     }
 }
@@ -418,13 +422,13 @@ impl std::error::Error for RedeemError {}
 
 impl From<rusqlite::Error> for RedeemError {
     fn from(e: rusqlite::Error) -> Self {
-        RedeemError::Db(e.into())
+        Self::Db(e.into())
     }
 }
 
 impl From<anyhow::Error> for RedeemError {
     fn from(e: anyhow::Error) -> Self {
-        RedeemError::Db(e)
+        Self::Db(e)
     }
 }
 
@@ -660,7 +664,7 @@ fn clean_note(raw: &str) -> Result<Option<String>> {
     if note.chars().count() > MAX_NOTE_CHARS {
         bail!("note must be at most {MAX_NOTE_CHARS} characters");
     }
-    Ok((!note.is_empty()).then(|| note.to_string()))
+    Ok((!note.is_empty()).then(|| note.to_owned()))
 }
 
 fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
@@ -694,7 +698,7 @@ fn device_access_from(args: &InviteCreateArgs) -> Result<Option<DeviceAccess>> {
 async fn auth_invite_create(
     args: InviteCreateArgs,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<InviteCreateOutput> {
+) -> Result<InviteCreateOutput> {
     let caller = ctx
         .relay_caller()
         .filter(|c| !c.user_id.is_empty() && !c.username.is_empty())
@@ -715,7 +719,7 @@ async fn auth_invite_create(
     let id = utils::id::new();
     let now = utils::time::now();
     let expires = now.plus(expires_in);
-    let grants: Vec<String> = defs.iter().map(|d| d.id.to_string()).collect();
+    let grants: Vec<String> = defs.iter().map(|d| d.id.to_owned()).collect();
 
     let conn = db::open_default()?;
     insert(
@@ -762,7 +766,7 @@ async fn auth_invite_create(
 async fn auth_invite_list(
     args: InviteListArgs,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<InviteListOutput> {
+) -> Result<InviteListOutput> {
     let conn = db::open_default()?;
     let now_ms = utils::time::now_millis_since_epoch();
     let invites: Vec<InviteSummary> = list(&conn)?
@@ -809,7 +813,7 @@ async fn auth_invite_list(
 async fn auth_invite_delete(
     args: InviteDeleteArgs,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<InviteDeleteOutput> {
+) -> Result<InviteDeleteOutput> {
     let conn = db::open_default()?;
     let revoked = revoke(&conn, &args.id, utils::time::now_millis_since_epoch())?;
     let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
@@ -840,7 +844,7 @@ mod tests {
         let mut raw = [0u8; 32];
         rand::rng().fill_bytes(&mut raw);
         let (token, hash) = mint_token(&raw);
-        let grants: Vec<String> = grants.iter().map(|g| g.to_string()).collect();
+        let grants: Vec<String> = grants.iter().map(ToString::to_string).collect();
         insert(
             conn,
             &NewInvite {
@@ -1128,7 +1132,8 @@ mod tests {
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let mut handles = Vec::with_capacity(8);
         for i in 0..8 {
-            let (path, token, barrier) = (path.clone(), token.clone(), barrier.clone());
+            let (path, token, barrier) =
+                (path.clone(), token.clone(), std::sync::Arc::clone(&barrier));
             handles.push(std::thread::spawn(move || {
                 let mut conn = db::open_unencrypted(&path).unwrap();
                 barrier.wait();
@@ -1176,7 +1181,7 @@ mod tests {
 
     #[test]
     fn grants_are_validated_against_the_catalog() {
-        let g = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let g = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert!(validate_grants(&[], "admin").is_err());
         assert!(validate_grants(&g(&["service:sonarr:request"]), "admin").is_err());
         assert!(validate_grants(&g(&["role:super-admin"]), "super-admin").is_err());
@@ -1190,7 +1195,7 @@ mod tests {
 
     #[test]
     fn a_grant_above_the_inviter_is_refused_without_naming_roles() {
-        let err = validate_grants(&["role:admin".to_string()], "user").unwrap_err();
+        let err = validate_grants(&["role:admin".to_owned()], "user").unwrap_err();
         let text = err.to_string();
         assert!(text.contains("permission denied"), "{text}");
         assert!(
@@ -1201,14 +1206,8 @@ mod tests {
 
     #[test]
     fn expires_in_parses_hours_and_days_within_bounds() {
-        assert_eq!(
-            parse_expires_in("7d").unwrap(),
-            Duration::from_secs(7 * 86_400)
-        );
-        assert_eq!(
-            parse_expires_in("12h").unwrap(),
-            Duration::from_secs(12 * 3_600)
-        );
+        assert_eq!(parse_expires_in("7d").unwrap(), Duration::from_hours(168));
+        assert_eq!(parse_expires_in("12h").unwrap(), Duration::from_hours(12));
         for bad in ["0d", "31d", "721h", "7", "d", "-1d", "7w", ""] {
             assert!(parse_expires_in(bad).is_err(), "{bad}");
         }

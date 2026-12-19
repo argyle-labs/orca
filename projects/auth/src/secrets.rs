@@ -265,7 +265,9 @@ struct SecretWriteGuard {
 impl Drop for SecretWriteGuard {
     fn drop(&mut self) {
         self.local.take();
-        let mut locks = WRITE_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut locks = WRITE_LOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if locks
             .get(&self.name)
             .is_some_and(|l| std::sync::Arc::strong_count(l) == 1)
@@ -276,12 +278,13 @@ impl Drop for SecretWriteGuard {
 }
 
 async fn lock_secret(name: &str) -> anyhow::Result<SecretWriteGuard> {
-    let lock = WRITE_LOCKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(name.to_string())
-        .or_default()
-        .clone();
+    let lock = std::sync::Arc::clone(
+        WRITE_LOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(name.to_owned())
+            .or_default(),
+    );
     let local = lock.lock_owned().await;
     let file = match utils::home::orca_home() {
         Some(home) => {
@@ -309,7 +312,7 @@ async fn lock_secret(name: &str) -> anyhow::Result<SecretWriteGuard> {
         None => None,
     };
     Ok(SecretWriteGuard {
-        name: name.to_string(),
+        name: name.to_owned(),
         local: Some(local),
         _file: file,
     })
@@ -461,24 +464,17 @@ pub(crate) async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<Secret
     if args.value_stdin {
         bail!("`value_stdin` is a CLI-only flag; REST/MCP callers must send `value`");
     }
-    match args.backend.as_str() {
-        "inline" => {
-            if args.value.is_none() {
-                bail!("`value` is required for backend=inline");
-            }
+    if args.backend.as_str() == "inline" {
+        if args.value.is_none() {
+            bail!("`value` is required for backend=inline");
         }
-        _ => {
-            // Presence only. Core deliberately does NOT parse the reference:
-            // `op://`/`bw://` syntax is vendor knowledge, and knowing it here
-            // is what put a 1Password implementation in core in the first
-            // place. The owning backend plugin validates its own refs.
-            secrets::ensure_backend_registered(&args.backend)?;
-            if args.ref_path.is_none() {
-                bail!(
-                    "`ref_path` is required for backend={} (e.g. 'op://Vault/Item/field')",
-                    args.backend
-                );
-            }
+    } else {
+        secrets::ensure_backend_registered(&args.backend)?;
+        if args.ref_path.is_none() {
+            bail!(
+                "`ref_path` is required for backend={} (e.g. 'op://Vault/Item/field')",
+                args.backend
+            );
         }
     }
 
@@ -578,7 +574,7 @@ async fn secret_backend_list(
 ) -> anyhow::Result<SecretBackendListReport> {
     let mut names: Vec<String> = contract::secrets_backend::providers()
         .iter()
-        .map(|p| p.name().to_string())
+        .map(|p| p.name().to_owned())
         .collect();
     names.sort();
     names.insert(0, "inline".into());
@@ -634,7 +630,7 @@ fn resolve_value_from_stdin<A: StdinValue, R: std::io::Read>(
     if value.is_empty() {
         bail!("--value-stdin got empty stdin; pipe the secret value in");
     }
-    *value_slot = Some(value.to_string());
+    *value_slot = Some(value.to_owned());
     // Cleared so the flag can never be serialized onto the wire.
     *value_stdin = false;
     Ok(())
@@ -836,7 +832,7 @@ mod tests {
         SecretWriteArgs {
             name: "s".into(),
             backend: "inline".into(),
-            value: value.map(str::to_string),
+            value: value.map(str::to_owned),
             value_stdin,
             ref_path: None,
             description: None,
@@ -911,7 +907,7 @@ mod tests {
     #[test]
     fn value_and_value_stdin_together_is_an_error() {
         let mut args = inline_args(Some("tok"), true);
-        let err = resolve_value_from_stdin(&mut args, &mut "other\n".as_bytes())
+        let err = resolve_value_from_stdin(&mut args, &mut &b"other\n"[..])
             .expect_err("both flags rejected");
         assert!(
             err.to_string()
@@ -934,7 +930,7 @@ mod tests {
     #[test]
     fn value_flag_is_untouched_without_value_stdin() {
         let mut args = inline_args(Some("tok"), false);
-        resolve_value_from_stdin(&mut args, &mut "ignored\n".as_bytes()).expect("resolve");
+        resolve_value_from_stdin(&mut args, &mut &b"ignored\n"[..]).expect("resolve");
         assert_eq!(args.value.as_deref(), Some("tok"));
     }
 
@@ -988,7 +984,7 @@ mod tests {
         struct Upsertable;
         #[async_trait::async_trait]
         impl contract::secrets_backend::SecretsBackend for Upsertable {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "upsert-test-backend"
             }
             async fn resolve(&self, _ref_path: &str) -> anyhow::Result<String> {
@@ -1049,11 +1045,11 @@ mod tests {
             self.puts
                 .lock()
                 .unwrap()
-                .push((ref_path.to_string(), value.to_string()));
+                .push((ref_path.to_owned(), value.to_owned()));
             Ok(())
         }
         async fn restore_previous(&self, ref_path: &str) -> anyhow::Result<()> {
-            self.restores.lock().unwrap().push(ref_path.to_string());
+            self.restores.lock().unwrap().push(ref_path.to_owned());
             Ok(())
         }
     }
@@ -1063,8 +1059,8 @@ mod tests {
     ) -> std::sync::Arc<WriteBackend> {
         std::sync::Arc::new(WriteBackend {
             caps,
-            puts: Default::default(),
-            restores: Default::default(),
+            puts: std::sync::Mutex::default(),
+            restores: std::sync::Mutex::default(),
         })
     }
 
@@ -1091,11 +1087,17 @@ mod tests {
             assert!(put_secret("s", "").await.is_err());
 
             let writable = write_backend(BackendCapabilities::writable());
-            contract::secrets_backend::register_provider(writable.clone()).unwrap();
+            contract::secrets_backend::register_provider(std::sync::Arc::<WriteBackend>::clone(
+                &writable,
+            ))
+            .unwrap();
             let readonly = write_backend(BackendCapabilities::write_unavailable(
                 "service account is read-only",
             ));
-            contract::secrets_backend::register_provider(readonly.clone()).unwrap();
+            contract::secrets_backend::register_provider(std::sync::Arc::<WriteBackend>::clone(
+                &readonly,
+            ))
+            .unwrap();
             for (name, backend) in [("w", "auth-test-writable"), ("r", "auth-test-readonly")] {
                 write_secret(SecretWriteArgs {
                     name: name.into(),
@@ -1130,14 +1132,17 @@ mod tests {
             assert!(contract::secrets_backend::deregister_provider(
                 "auth-test-writable"
             ));
-            contract::secrets_backend::register_provider(writable.clone()).unwrap();
+            contract::secrets_backend::register_provider(std::sync::Arc::<WriteBackend>::clone(
+                &writable,
+            ))
+            .unwrap();
             let err = restore_secret("w").await.unwrap_err().to_string();
             assert!(err.contains("no previous value"), "{err}");
             writable.puts.lock().unwrap().pop();
             assert!(!WRITE_LOCKS.lock().unwrap().contains_key("w"));
             assert_eq!(
                 *writable.puts.lock().unwrap(),
-                vec![("op://v/w/password".to_string(), "new".to_string())]
+                vec![("op://v/w/password".to_owned(), "new".to_owned())]
             );
             assert_eq!(
                 *writable.restores.lock().unwrap(),
@@ -1185,7 +1190,7 @@ mod tests {
             value: None,
             value_stdin: true,
         };
-        resolve_value_from_stdin(&mut args, &mut "tok\n".as_bytes()).expect("resolve");
+        resolve_value_from_stdin(&mut args, &mut &b"tok\n"[..]).expect("resolve");
         assert_eq!(args.value.as_deref(), Some("tok"));
         assert!(!args.value_stdin);
     }

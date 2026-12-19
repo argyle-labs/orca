@@ -25,7 +25,7 @@ pub fn install(local_only: impl IntoIterator<Item = &'static str>) {
 /// `install` runs (startup, before the listener binds) everything reads as
 /// allowed — the denylist simply isn't known yet.
 pub fn is_allowed(tool: &str) -> bool {
-    !LOCAL_ONLY.get().map(|s| s.contains(tool)).unwrap_or(false)
+    !LOCAL_ONLY.get().is_some_and(|s| s.contains(tool))
         && !crate::tool_roles::is_plugin_local_only(tool)
 }
 
@@ -63,7 +63,7 @@ mod tests {
         assert!(is_allowed("some.brand_new.plugin_tool"));
 
         let mut snap = snapshot_local_only();
-        snap.sort();
+        snap.sort_unstable();
         assert_eq!(snap, vec!["system.dev_disable", "system.dev_enable"]);
 
         // First call wins — later installs are no-ops.

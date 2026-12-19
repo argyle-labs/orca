@@ -42,15 +42,12 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     }
 
     let mut inputs = func.sig.inputs.iter();
-    let client_arg = match inputs.next() {
-        Some(FnArg::Typed(pt)) => pt,
-        _ => {
-            return syn::Error::new_spanned(
-                &func.sig,
-                "#[endpoint_tool] fn must take the resolved client as its first parameter",
-            )
-            .to_compile_error();
-        }
+    let Some(FnArg::Typed(client_arg)) = inputs.next() else {
+        return syn::Error::new_spanned(
+            &func.sig,
+            "#[endpoint_tool] fn must take the resolved client as its first parameter",
+        )
+        .to_compile_error();
     };
     let client_pat = &client_arg.pat;
 

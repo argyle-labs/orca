@@ -214,8 +214,8 @@ mod tests {
     fn entry(clients: &[&str], options: &[&str]) -> ExportEntry {
         ExportEntry {
             path: "/mnt/user/backups".into(),
-            allowed_clients: clients.iter().map(|s| s.to_string()).collect(),
-            options: options.iter().map(|s| s.to_string()).collect(),
+            allowed_clients: clients.iter().map(ToString::to_string).collect(),
+            options: options.iter().map(ToString::to_string).collect(),
             fsid: Some("106".into()),
         }
     }

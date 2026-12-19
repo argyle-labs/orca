@@ -8,7 +8,8 @@ pub struct NumberRange {
 }
 
 impl NumberRange {
-    pub fn single(n: i64) -> Self {
+    #[must_use]
+    pub const fn single(n: i64) -> Self {
         Self { from: n, to: n }
     }
 
@@ -26,7 +27,8 @@ pub enum SeqNumber {
 }
 
 impl SeqNumber {
-    pub fn whole(n: i64) -> Self {
+    #[must_use]
+    pub const fn whole(n: i64) -> Self {
         Self::Whole(NumberRange::single(n))
     }
 }
@@ -122,6 +124,7 @@ fn total(ranges: &[NumberRange]) -> usize {
     ranges.iter().fold(0, |n, r| n.saturating_add(r.len()))
 }
 
+#[must_use]
 pub fn sequence_gaps(numbers: &[SeqNumber], size: SeriesSize, policy: &GapPolicy) -> SequenceGaps {
     if size.entries < policy.min_entries {
         return SequenceGaps::default();
@@ -166,7 +169,7 @@ pub fn sequence_gaps(numbers: &[SeqNumber], size: SeriesSize, policy: &GapPolicy
     }
     let start = match policy.start {
         GapStart::FromOneWithin(at) if lo <= at => lo.min(1),
-        _ => lo,
+        GapStart::Lowest | GapStart::FromOneWithin(_) => lo,
     };
     let mut prev = start.saturating_sub(1);
     for r in ranges {
@@ -467,18 +470,18 @@ mod tests {
             const SMALL_SERIES_SPAN: i64 = 100;
             const MAX_OUTLIERS: usize = 3;
 
-            pub struct IssueState {
+            pub(super) struct IssueState {
                 pub number: Option<String>,
             }
 
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-            pub struct NumberRange {
+            pub(super) struct NumberRange {
                 pub from: i64,
                 pub to: i64,
             }
 
             #[derive(Debug, Clone, Default, PartialEq, Eq)]
-            pub struct Gaps {
+            pub(super) struct Gaps {
                 pub ranges: Vec<NumberRange>,
                 pub missing: usize,
                 pub truncated: bool,
@@ -486,7 +489,7 @@ mod tests {
                 pub outliers: Vec<i64>,
             }
 
-            pub fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
+            pub(super) fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
                 let whole: BTreeSet<i64> = issues
                     .iter()
                     .filter_map(|i| i.number.as_deref()?.trim().parse().ok())
@@ -576,7 +579,7 @@ mod tests {
                     Seq::Range(a, b) if a >= 0 && b < GAP_MAX_NUMBER => {
                         covered.extend(a..=b);
                     }
-                    _ => {}
+                    Seq::Number(_) | Seq::Range(..) | Seq::Other(_) => {}
                 }
             }
             let mut gaps: Vec<NumberRange> = Vec::new();
@@ -688,7 +691,7 @@ mod tests {
             let policy = &policies()["issues"];
             let mut cases: Vec<Vec<String>> = STRING_CASES
                 .iter()
-                .map(|c| c.iter().map(|s| s.to_string()).collect())
+                .map(|c| c.iter().map(ToString::to_string).collect())
                 .collect();
             let mut dense: Vec<String> = (1..=20)
                 .filter(|n| *n != 7)

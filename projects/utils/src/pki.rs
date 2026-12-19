@@ -66,7 +66,7 @@ fn set_validity_days(params: &mut CertificateParams, days: i64) {
 }
 
 /// Capability class encoded in the plugin cert's Subject OU field.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Capability {
     General,
@@ -74,10 +74,11 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Capability::General => "general",
-            Capability::Sensitive => "sensitive",
+            Self::General => "general",
+            Self::Sensitive => "sensitive",
         }
     }
 }
@@ -92,8 +93,8 @@ impl std::str::FromStr for Capability {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self> {
         match s {
-            "general" => Ok(Capability::General),
-            "sensitive" => Ok(Capability::Sensitive),
+            "general" => Ok(Self::General),
+            "sensitive" => Ok(Self::Sensitive),
             other => anyhow::bail!("unknown capability: {other}"),
         }
     }
@@ -122,24 +123,31 @@ pub struct NodeBundle {
 // Server cert SAN: `mesh.orca.local` (the SNI the client sends to reach this surface).
 // Client cert CN:  `<hostname>` so server-side handlers can identify the caller.
 
+#[must_use]
 pub fn mesh_dir(pki_dir: &Path) -> PathBuf {
     pki_dir.join("mesh")
 }
+#[must_use]
 pub fn mesh_ca_cert_path(pki_dir: &Path) -> PathBuf {
     mesh_dir(pki_dir).join("ca.cert.pem")
 }
+#[must_use]
 pub fn mesh_ca_key_path(pki_dir: &Path) -> PathBuf {
     mesh_dir(pki_dir).join("ca.key.pem")
 }
+#[must_use]
 pub fn mesh_server_cert_path(pki_dir: &Path) -> PathBuf {
     mesh_dir(pki_dir).join("server/node.cert.pem")
 }
+#[must_use]
 pub fn mesh_server_key_path(pki_dir: &Path) -> PathBuf {
     mesh_dir(pki_dir).join("server/node.key.pem")
 }
+#[must_use]
 pub fn mesh_client_cert_path(pki_dir: &Path) -> PathBuf {
     mesh_dir(pki_dir).join("client/node.cert.pem")
 }
+#[must_use]
 pub fn mesh_client_key_path(pki_dir: &Path) -> PathBuf {
     mesh_dir(pki_dir).join("client/node.key.pem")
 }
@@ -150,17 +158,21 @@ pub fn mesh_client_key_path(pki_dir: &Path) -> PathBuf {
 // (auto-rotation refreshes, new joiners) are issued under the current CA.
 // `mesh_self.ca_previous_expires_at` is the deadline at which the previous
 // slot is dropped from disk + trust.
+#[must_use]
 pub fn mesh_ca_previous_cert_path(pki_dir: &Path) -> PathBuf {
     mesh_dir(pki_dir).join("ca.previous.cert.pem")
 }
+#[must_use]
 pub fn mesh_ca_previous_key_path(pki_dir: &Path) -> PathBuf {
     mesh_dir(pki_dir).join("ca.previous.key.pem")
 }
+#[must_use]
 pub fn has_mesh_ca_previous(pki_dir: &Path) -> bool {
     mesh_ca_previous_cert_path(pki_dir).exists()
 }
 
 /// Fingerprints of CAs that have left this host's current slot, newest last.
+#[must_use]
 pub fn mesh_ca_retired_path(pki_dir: &Path) -> PathBuf {
     mesh_dir(pki_dir).join("ca.retired")
 }
@@ -176,7 +188,7 @@ pub fn retired_mesh_ca_fingerprints(pki_dir: &Path) -> Result<Vec<String>> {
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
-            .map(str::to_string)
+            .map(str::to_owned)
             .collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e).context("read retired mesh CA history"),
@@ -228,6 +240,7 @@ pub const MESH_SERVER_SAN: &str = "mesh.orca.local";
 ///
 /// The [`mesh_identity_san`] lets a dialer check it reached the system it
 /// meant to, not just some mesh member answering on that address.
+#[must_use]
 pub fn mesh_server_sans(host_cn: &str) -> Vec<String> {
     let mut sans = mesh_shared_server_sans();
     sans.push(mesh_identity_san(host_cn));
@@ -237,12 +250,13 @@ pub fn mesh_server_sans(host_cn: &str) -> Vec<String> {
 /// Server SANs without the identity name: what a joiner whose CSR does not
 /// ask for one gets, since its build rejects a refreshed cert with extra SANs.
 fn mesh_shared_server_sans() -> Vec<String> {
-    let mut sans = vec![MESH_SERVER_SAN.to_string()];
+    let mut sans = vec![MESH_SERVER_SAN.to_owned()];
     sans.extend(crate::mesh_compat::legacy_server_sans());
     sans
 }
 
 /// `<system id>.mesh.orca.local`: the DNS name binding a mesh leaf to a system.
+#[must_use]
 pub fn mesh_identity_san(host_cn: &str) -> String {
     format!("{host_cn}.{MESH_SERVER_SAN}")
 }
@@ -255,7 +269,7 @@ pub fn mesh_server_identity(cert_der: &[u8]) -> Result<Option<String>> {
     let mut ids = cert_dns_names_der(cert_der)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|d| d.strip_suffix(&suffix).map(str::to_string));
+        .filter_map(|d| d.strip_suffix(&suffix).map(str::to_owned));
     let id = ids.next();
     anyhow::ensure!(
         ids.next().is_none(),
@@ -265,6 +279,7 @@ pub fn mesh_server_identity(cert_der: &[u8]) -> Result<Option<String>> {
 }
 
 /// Per-host DNS names a mesh CLIENT cert is issued for.
+#[must_use]
 pub fn mesh_client_sans(host_cn: &str) -> Vec<String> {
     let mut sans = vec![mesh_identity_san(host_cn)];
     sans.extend(crate::mesh_compat::legacy_client_sans(host_cn));
@@ -272,8 +287,9 @@ pub fn mesh_client_sans(host_cn: &str) -> Vec<String> {
 }
 
 /// DNS names a BOOTSTRAP cert is issued for.
+#[must_use]
 pub fn mesh_bootstrap_sans() -> Vec<String> {
-    let mut sans = vec![MESH_BOOTSTRAP_SAN.to_string()];
+    let mut sans = vec![MESH_BOOTSTRAP_SAN.to_owned()];
     sans.extend(crate::mesh_compat::legacy_bootstrap_sans());
     sans
 }
@@ -284,6 +300,7 @@ pub fn mesh_bootstrap_sans() -> Vec<String> {
 /// A cert that cannot be parsed counts as lacking it: an unreadable cert is
 /// not evidence of a good one, and the cost of being wrong here is one
 /// needless reissue versus an unreachable host.
+#[must_use]
 pub fn cert_lacks_mesh_san(cert_pem: &str) -> bool {
     !cert_dns_names(cert_pem).is_some_and(|n| n.iter().any(|d| d == MESH_SERVER_SAN))
 }
@@ -304,8 +321,16 @@ fn cert_dns_names_der(der: &[u8]) -> Option<Vec<String>> {
             .general_names
             .iter()
             .filter_map(|g| match g {
-                x509_parser::extensions::GeneralName::DNSName(d) => Some((*d).to_string()),
-                _ => None,
+                x509_parser::extensions::GeneralName::DNSName(d) => Some((*d).to_owned()),
+                x509_parser::extensions::GeneralName::OtherName(..)
+                | x509_parser::extensions::GeneralName::RFC822Name(_)
+                | x509_parser::extensions::GeneralName::X400Address(_)
+                | x509_parser::extensions::GeneralName::DirectoryName(_)
+                | x509_parser::extensions::GeneralName::EDIPartyName(_)
+                | x509_parser::extensions::GeneralName::URI(_)
+                | x509_parser::extensions::GeneralName::IPAddress(_)
+                | x509_parser::extensions::GeneralName::RegisteredID(_)
+                | x509_parser::extensions::GeneralName::Invalid(..) => None,
             })
             .collect(),
     )
@@ -388,7 +413,7 @@ fn issue_mesh_client_cert(
     set_validity_days(&mut params, PEER_VALIDITY_DAYS);
     {
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, host_cn.to_string());
+        dn.push(DnType::CommonName, host_cn.to_owned());
         dn.push(DnType::OrganizationName, "orca");
         dn.push(DnType::OrganizationalUnitName, "mesh-client");
         params.distinguished_name = dn;
@@ -427,6 +452,7 @@ pub fn load_mesh_client(pki_dir: &Path) -> Result<NodeBundle> {
 
 /// True if this host has the mesh CA private key — i.e. can sign new peer
 /// certs. v1: only the founder. v2: every secure host after CA replication.
+#[must_use]
 pub fn has_mesh_ca_key(pki_dir: &Path) -> bool {
     mesh_ca_key_path(pki_dir).exists()
 }
@@ -462,8 +488,8 @@ pub fn build_peer_csr(peer_cn: &str, role: PeerRole) -> Result<(String, String)>
     dn.push(
         DnType::CommonName,
         match role {
-            PeerRole::Client => peer_cn.to_string(),
-            PeerRole::Server => "orca-mesh-server".to_string(),
+            PeerRole::Client => peer_cn.to_owned(),
+            PeerRole::Server => "orca-mesh-server".to_owned(),
         },
     );
     dn.push(DnType::OrganizationName, "orca");
@@ -532,8 +558,8 @@ pub fn sign_peer_csr(
         dn.push(
             DnType::CommonName,
             match role {
-                PeerRole::Client => peer_cn.to_string(),
-                PeerRole::Server => "orca-mesh-server".to_string(),
+                PeerRole::Client => peer_cn.to_owned(),
+                PeerRole::Server => "orca-mesh-server".to_owned(),
             },
         );
         dn.push(DnType::OrganizationName, "orca");
@@ -759,6 +785,7 @@ pub struct MeshCertStatus {
 /// Pure filesystem read — `secure` is left `false`; the caller sets it
 /// from the DB policy.
 /// `version` is supplied by the caller (normally `build_info::version()`).
+#[must_use]
 pub fn mesh_cert_status(pki_dir: &Path, version: &str) -> MeshCertStatus {
     let parse = |path: PathBuf| -> Option<CertInfo> {
         let pem = read_pki_file(&path).ok()?;
@@ -771,7 +798,7 @@ pub fn mesh_cert_status(pki_dir: &Path, version: &str) -> MeshCertStatus {
     MeshCertStatus {
         founder: has_mesh_ca_key(pki_dir),
         member: mesh_ca_cert_path(pki_dir).exists(),
-        version: version.to_string(),
+        version: version.to_owned(),
         secure: false,
         mesh_ca: parse(mesh_ca_cert_path(pki_dir)),
         leaf_server: parse(mesh_server_cert_path(pki_dir)),
@@ -860,7 +887,7 @@ pub fn reissue_mesh_client_cert(pki_dir: &Path, host_cn: &str) -> Result<()> {
     set_validity_days(&mut params, PEER_VALIDITY_DAYS);
     {
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, host_cn.to_string());
+        dn.push(DnType::CommonName, host_cn.to_owned());
         dn.push(DnType::OrganizationName, "orca");
         dn.push(DnType::OrganizationalUnitName, "mesh-client");
         params.distinguished_name = dn;
@@ -1059,11 +1086,14 @@ pub fn verify_refreshed_peer_certs(
     let client_der = first_cert_der(client_cert_pem).context("refreshed client cert")?;
     let server_der = first_cert_der(server_cert_pem).context("refreshed server cert")?;
 
-    rustls::server::WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
-        .build()
-        .context("build refreshed-leaf client verifier")?
-        .verify_client_cert(&client_der, &[], now)
-        .context("refreshed client cert does not verify against the mesh CA")?;
+    rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::clone(&roots),
+        Arc::clone(&provider),
+    )
+    .build()
+    .context("build refreshed-leaf client verifier")?
+    .verify_client_cert(&client_der, &[], now)
+    .context("refreshed client cert does not verify against the mesh CA")?;
     rustls::client::WebPkiServerVerifier::builder_with_provider(roots, provider)
         .build()
         .context("build refreshed-leaf server verifier")?
@@ -1169,30 +1199,38 @@ fn check_refreshed_leaf(
 
 // ── File paths (plugin / legacy)─────────────────────────────────────────────
 
+#[must_use]
 pub fn ca_cert_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("ca.cert.pem")
 }
+#[must_use]
 pub fn ca_key_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("ca.key.pem")
 }
+#[must_use]
 pub fn server_cert_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("server/node.cert.pem")
 }
+#[must_use]
 pub fn server_key_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("server/node.key.pem")
 }
+#[must_use]
 pub fn plugin_cert_path(pki_dir: &Path, plugin_id: &str) -> PathBuf {
     pki_dir.join(format!("plugins/{plugin_id}/node.cert.pem"))
 }
+#[must_use]
 pub fn plugin_key_path(pki_dir: &Path, plugin_id: &str) -> PathBuf {
     pki_dir.join(format!("plugins/{plugin_id}/node.key.pem"))
 }
 
 /// CLI client cert — local-host identity for calling the REST API on `:12000`
 /// over mTLS. CN is `cli.<host_cn>`; signed by the core CA at `ca.cert.pem`.
+#[must_use]
 pub fn cli_client_cert_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("client.cert.pem")
 }
+#[must_use]
 pub fn cli_client_key_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("client.key.pem")
 }
@@ -1213,22 +1251,21 @@ fn rest_server_sans() -> Vec<SanType> {
 
 /// True if the REST server cert already has `localhost` as a DNS SAN.
 /// Used at daemon startup to detect pre-upgrade certs that need re-issuance.
+#[must_use]
 pub fn rest_server_cert_has_localhost_san(cert_pem: &str) -> bool {
     use rustls_pemfile::certs;
     let mut reader = cert_pem.as_bytes();
-    let der = match certs(&mut reader).next() {
-        Some(Ok(d)) => d,
-        _ => return false,
+    let Some(Ok(der)) = certs(&mut reader).next() else {
+        return false;
     };
-    let (_, parsed) = match x509_parser::parse_x509_certificate(der.as_ref()) {
-        Ok(v) => v,
-        Err(_) => return false,
+    let Ok((_, parsed)) = x509_parser::parse_x509_certificate(der.as_ref()) else {
+        return false;
     };
     parsed
         .subject_alternative_name()
         .ok()
         .flatten()
-        .map(|ext| {
+        .is_some_and(|ext| {
             ext.value.general_names.iter().any(|n| {
                 matches!(
                     n,
@@ -1236,23 +1273,21 @@ pub fn rest_server_cert_has_localhost_san(cert_pem: &str) -> bool {
                 )
             })
         })
-        .unwrap_or(false)
 }
 
 /// True if the REST server cert's public key is browser-compatible (currently
 /// ECDSA P-256 or RSA). Pre-rc.9 certs used Ed25519 leaf keys which Firefox
 /// and Chrome reject in TLS server auth (handshake fails with no override).
 /// Detected via the SPKI algorithm OID — Ed25519 is `1.3.101.112`.
+#[must_use]
 pub fn rest_server_cert_is_browser_compatible(cert_pem: &str) -> bool {
     use rustls_pemfile::certs;
     let mut reader = cert_pem.as_bytes();
-    let der = match certs(&mut reader).next() {
-        Some(Ok(d)) => d,
-        _ => return false,
+    let Some(Ok(der)) = certs(&mut reader).next() else {
+        return false;
     };
-    let (_, parsed) = match x509_parser::parse_x509_certificate(der.as_ref()) {
-        Ok(v) => v,
-        Err(_) => return false,
+    let Ok((_, parsed)) = x509_parser::parse_x509_certificate(der.as_ref()) else {
+        return false;
     };
     // Ed25519 OID 1.3.101.112 — anything else (ECDSA, RSA) is fine for browsers.
     let oid = parsed.public_key().algorithm.algorithm.to_string();
@@ -1433,6 +1468,7 @@ pub fn issue_cli_client_cert(pki_dir: &Path, host_cn: &str) -> Result<NodeBundle
 /// Load the CLI client cert bundle if it exists. Returns `None` if either
 /// `client.cert.pem` or `client.key.pem` is missing — caller decides whether
 /// to attempt issuance or fall back to bearer-token auth.
+#[must_use]
 pub fn load_cli_client(pki_dir: &Path) -> Option<NodeBundle> {
     let cert_pem = read_pki_file(cli_client_cert_path(pki_dir)).ok()?;
     let key_pem = read_pki_file(cli_client_key_path(pki_dir)).ok()?;
@@ -1509,6 +1545,7 @@ pub fn ca_root_store(ca_cert_pem: &str) -> Result<rustls::RootCertStore> {
 // ── List ──────────────────────────────────────────────────────────────────────
 
 /// Names of all issued plugin certs in the PKI directory.
+#[must_use]
 pub fn list_plugins(pki_dir: &Path) -> Vec<String> {
     let plugins_dir = pki_dir.join("plugins");
     std::fs::read_dir(&plugins_dir)
@@ -1539,7 +1576,7 @@ pub fn peer_common_name(cert_der: &[u8]) -> Result<String> {
     let cn = cn
         .as_str()
         .context("peer cert CN is not valid UTF-8")?
-        .to_string();
+        .to_owned();
     Ok(cn)
 }
 
@@ -1556,9 +1593,11 @@ pub fn peer_common_name(cert_der: &[u8]) -> Result<String> {
 // signer pubkey." One identity, one fingerprint to verify, no separate trust
 // anchors.
 
+#[must_use]
 pub fn bootstrap_key_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("bootstrap.key.pem")
 }
+#[must_use]
 pub fn bootstrap_pub_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("bootstrap.pub.pem")
 }
@@ -1603,6 +1642,7 @@ pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<ed25519_dalek::Signi
 /// what mDNS TXT advertises and what `orca mesh pending` shows the user for visual
 /// verification — short enough to read, long enough to be collision-resistant
 /// within a mesh.
+#[must_use]
 pub fn bootstrap_pubkey_fingerprint(verifying: &ed25519_dalek::VerifyingKey) -> String {
     let mut h = Sha256::new();
     h.update(verifying.as_bytes());
@@ -1619,6 +1659,7 @@ pub fn bootstrap_pubkey_fingerprint(verifying: &ed25519_dalek::VerifyingKey) -> 
 /// SNI of the pre-pairing bootstrap surface (no client cert by design).
 pub const MESH_BOOTSTRAP_SAN: &str = "mesh-bootstrap.orca.local";
 
+#[must_use]
 pub fn bootstrap_cert_path(pki_dir: &Path) -> PathBuf {
     pki_dir.join("bootstrap.cert.pem")
 }
@@ -1666,6 +1707,7 @@ pub fn load_or_init_bootstrap_cert(pki_dir: &Path) -> Result<(String, String)> {
 /// fingerprint (the first-16-byte SHA-256 hex of the SPKI). Use this when
 /// dialing `mesh-bootstrap.orca.local` with a pubkey known out-of-band (mDNS TXT
 /// or an explicit --fingerprint flag).
+#[must_use]
 pub fn pinned_bootstrap_verifier(
     expected_fp: String,
 ) -> std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier> {
@@ -1700,6 +1742,7 @@ pub fn ca_pinned_capturing_bootstrap_verifier(
     })
 }
 
+#[must_use]
 pub fn mesh_ca_pin_der(cert_der: &[u8]) -> String {
     crate::hash::sha256_hex(cert_der)
 }
@@ -1952,6 +1995,7 @@ pub struct BoundEnvelope {
 }
 
 impl BoundEnvelope {
+    #[must_use]
     pub fn sign(
         signing: &ed25519_dalek::SigningKey,
         method: &str,
@@ -1963,10 +2007,10 @@ impl BoundEnvelope {
     ) -> Self {
         use ed25519_dalek::Signer;
         let mut b = Self {
-            method: method.to_string(),
-            sender: sender.to_string(),
-            receiver: receiver.to_string(),
-            nonce: nonce.to_string(),
+            method: method.to_owned(),
+            sender: sender.to_owned(),
+            receiver: receiver.to_owned(),
+            nonce: nonce.to_owned(),
             expires_at,
             payload_sha256: crate::hash::sha256_hex(payload),
             signature_b64: String::new(),
@@ -2040,6 +2084,7 @@ impl BoundEnvelope {
 
 /// Length-prefixed (u32 big-endian) concatenation of `fields`; no field can
 /// shift a boundary.
+#[must_use]
 pub fn canonical_fields(fields: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
     for field in fields {
@@ -2062,10 +2107,12 @@ const RECEIVER_TIME_TAG: &str = "[receiver_time=";
 
 /// Tag a refusal with the receiver's clock so the sender can retry with the
 /// measured offset.
+#[must_use]
 pub fn with_receiver_time(message: &str, now: i64) -> String {
     format!("{message} {RECEIVER_TIME_TAG}{now}]")
 }
 
+#[must_use]
 pub fn receiver_time_in(message: &str) -> Option<i64> {
     let start = message.rfind(RECEIVER_TIME_TAG)? + RECEIVER_TIME_TAG.len();
     let rest = &message[start..];
@@ -2232,7 +2279,7 @@ pub fn cert_summary(cert_pem: &str) -> Result<CertSummary> {
         .next()
         .and_then(|c| c.as_str().ok())
         .unwrap_or("")
-        .to_string();
+        .to_owned();
     let issued_at = parsed.validity().not_before.timestamp();
     let expires_at = parsed.validity().not_after.timestamp();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -2273,19 +2320,18 @@ pub fn parse_peer_addr(s: &str, default_port: u16) -> Result<(String, u16)> {
         } else {
             anyhow::bail!("unexpected characters after IPv6 literal: {after}");
         };
-        return Ok((host.to_string(), port));
+        return Ok((host.to_owned(), port));
     }
 
     let colon_count = s.chars().filter(|c| *c == ':').count();
     match colon_count {
-        0 => Ok((s.to_string(), default_port)),
         1 => {
             let (h, p) = s.rsplit_once(':').unwrap();
             anyhow::ensure!(!h.is_empty(), "empty host");
-            Ok((h.to_string(), p.parse::<u16>().context("invalid port")?))
+            Ok((h.to_owned(), p.parse::<u16>().context("invalid port")?))
         }
         // Bare IPv6 with no brackets and no port: e.g. `::1` or `fe80::1`.
-        _ => Ok((s.to_string(), default_port)),
+        _ => Ok((s.to_owned(), default_port)),
     }
 }
 
@@ -2742,8 +2788,7 @@ mod tests {
         // be near PEER_VALIDITY_DAYS, not anywhere close to 365 or 2*365.
         assert!(
             days <= PEER_VALIDITY_DAYS,
-            "got {days}d, expected <= {}",
-            PEER_VALIDITY_DAYS
+            "got {days}d, expected <= {PEER_VALIDITY_DAYS}"
         );
         assert!(
             days >= PEER_VALIDITY_DAYS - 2,
@@ -3178,7 +3223,7 @@ mod tests {
         let issuer = Issuer::from_ca_cert_pem(&ca_cert, ca_key).unwrap();
         let key = KeyPair::from_pem(&f.key_c).unwrap();
         let mut sans = mesh_client_sans("host-r");
-        sans.push("evil.example".to_string());
+        sans.push("evil.example".to_owned());
         let mut params = CertificateParams::new(sans).unwrap();
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
         let mut dn = DistinguishedName::new();
@@ -3346,8 +3391,8 @@ mod tests {
         init_mesh_ca(dir.path(), "founder").unwrap();
         let key = gen_keypair().unwrap();
         let mut params = CertificateParams::new(vec![
-            "evil.example".to_string(),
-            "someone-else.mesh.orca.local".to_string(),
+            "evil.example".to_owned(),
+            "someone-else.mesh.orca.local".to_owned(),
         ])
         .unwrap();
         let mut dn = DistinguishedName::new();
@@ -3478,7 +3523,7 @@ mod tests {
             &self,
             _: rustls::server::ClientHello<'_>,
         ) -> Option<std::sync::Arc<rustls::sign::CertifiedKey>> {
-            Some(self.0.clone())
+            Some(std::sync::Arc::clone(&self.0))
         }
     }
 
@@ -3492,11 +3537,12 @@ mod tests {
             rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der()).unwrap();
         let signer = provider.key_provider.load_private_key(key_der).unwrap();
         let ck = rustls::sign::CertifiedKey::new(vec![cert], signer);
-        let server_cfg = rustls::ServerConfig::builder_with_provider(provider.clone())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .unwrap()
-            .with_no_client_auth()
-            .with_cert_resolver(std::sync::Arc::new(FixedCert(std::sync::Arc::new(ck))));
+        let server_cfg =
+            rustls::ServerConfig::builder_with_provider(std::sync::Arc::clone(&provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(std::sync::Arc::new(FixedCert(std::sync::Arc::new(ck))));
         let client_cfg = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -3551,7 +3597,7 @@ mod tests {
 
         assert!(
             bootstrap_handshake(
-                capturing_bootstrap_verifier(slot.clone()),
+                capturing_bootstrap_verifier(std::sync::Arc::clone(&slot)),
                 cert.clone(),
                 &key
             )
@@ -3572,7 +3618,7 @@ mod tests {
         .unwrap();
         let expected = spki_fingerprint_der(chain[0].as_ref()).unwrap();
         let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let v = capturing_bootstrap_verifier(slot.clone());
+        let v = capturing_bootstrap_verifier(std::sync::Arc::clone(&slot));
         let sn = rustls::pki_types::ServerName::try_from("mesh-bootstrap.orca.local").unwrap();
         let now = rustls::pki_types::UnixTime::now();
         v.verify_server_cert(&chain[0], &[], &sn, &[], now).unwrap();
@@ -3595,13 +3641,16 @@ mod tests {
         let sn = rustls::pki_types::ServerName::try_from("mesh-bootstrap.orca.local").unwrap();
         let now = rustls::pki_types::UnixTime::now();
         let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let good =
-            ca_pinned_capturing_bootstrap_verifier(slot.clone(), mesh_ca_pin(&ca_pem).unwrap());
+        let good = ca_pinned_capturing_bootstrap_verifier(
+            std::sync::Arc::clone(&slot),
+            mesh_ca_pin(&ca_pem).unwrap(),
+        );
         good.verify_server_cert(&leaf, std::slice::from_ref(&ca_der), &sn, &[], now)
             .unwrap();
         assert!(slot.lock().unwrap().is_some());
         let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let bad = ca_pinned_capturing_bootstrap_verifier(slot.clone(), "00".repeat(32));
+        let bad =
+            ca_pinned_capturing_bootstrap_verifier(std::sync::Arc::clone(&slot), "00".repeat(32));
         assert!(
             bad.verify_server_cert(&leaf, std::slice::from_ref(&ca_der), &sn, &[], now)
                 .is_err()
@@ -3666,7 +3715,7 @@ mod tests {
         std::fs::write(mesh_ca_retired_path(dir.path()), "\naa\n  \nbb\n\n").unwrap();
         assert_eq!(
             retired_mesh_ca_fingerprints(dir.path()).unwrap(),
-            vec!["aa".to_string(), "bb".to_string()]
+            vec!["aa".to_owned(), "bb".to_owned()]
         );
     }
 

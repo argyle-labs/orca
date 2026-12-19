@@ -29,6 +29,7 @@
 
 use anyhow::{Result, bail};
 use rusqlite::Connection;
+use std::fmt::Write as _;
 
 // The declared-schema descriptors are pure serde types in the ABI contract crate
 // so a thin (rusqlite-free) plugin can build them; `db` owns the engine that
@@ -157,7 +158,7 @@ fn column_ddl(c: &ColumnSpec) -> Result<String> {
         let Some(lit) = default_literal(d) else {
             bail!("column `{}` default `{d}` is not a literal", c.name);
         };
-        ddl.push_str(&format!(" DEFAULT {lit}"));
+        _ = write!(ddl, " DEFAULT {lit}");
     }
     Ok(ddl)
 }
@@ -172,7 +173,7 @@ fn default_literal(d: &str) -> Option<String> {
         return Some(upper);
     }
     if is_numeric_literal(d) {
-        return Some(d.to_string());
+        return Some(d.to_owned());
     }
     let inner = d.strip_prefix('\'')?.strip_suffix('\'')?;
     let mut value = String::with_capacity(inner.len());
@@ -671,7 +672,7 @@ use plugin_abi::{DbOp, DbReply, DbRow, DbValue};
 fn resolve_op_table(namespace: &str, table: &str) -> Result<String> {
     if namespace.is_empty() {
         validate_ident("table", table)?;
-        Ok(table.to_string())
+        Ok(table.to_owned())
     } else {
         physical_table_name(namespace, table)
     }
@@ -684,7 +685,7 @@ fn to_sql(v: &DbValue) -> rusqlite::types::Value {
         DbValue::Int(i) => Value::Integer(*i),
         DbValue::Real(f) => Value::Real(*f),
         DbValue::Text(s) => Value::Text(s.clone()),
-        DbValue::Bool(b) => Value::Integer(*b as i64),
+        DbValue::Bool(b) => Value::Integer(i64::from(*b)),
         DbValue::Blob(b) => Value::Blob(b.clone()),
     }
 }
@@ -705,7 +706,7 @@ fn collect_rows<P: rusqlite::Params>(
     stmt: &mut rusqlite::Statement<'_>,
     params: P,
 ) -> Result<Vec<DbRow>> {
-    let cols: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
+    let cols: Vec<String> = stmt.column_names().map(ToOwned::to_owned).collect();
     let mut rows = stmt.query(params)?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
@@ -722,7 +723,7 @@ fn collect_rows<P: rusqlite::Params>(
 /// auto-materialized column type. `Null` can't be typed from data, so it falls
 /// back to `TEXT` (a later non-null write of the same column keeps the affinity;
 /// SQLite is dynamically typed so this is never lossy).
-fn sql_type_for(v: &DbValue) -> &'static str {
+const fn sql_type_for(v: &DbValue) -> &'static str {
     match v {
         DbValue::Int(_) | DbValue::Bool(_) => "INTEGER",
         DbValue::Real(_) => "REAL",
@@ -882,7 +883,7 @@ fn update_row(
     let mut sets = Vec::new();
     let mut vals: Vec<rusqlite::types::Value> = Vec::new();
     let mut idx = 1;
-    for (k, v) in row.iter() {
+    for (k, v) in row {
         if k == key_col {
             continue;
         }
@@ -922,7 +923,7 @@ fn dbvalue_to_key(v: &DbValue) -> Option<String> {
         DbValue::Text(s) => Some(s.clone()),
         DbValue::Int(i) => Some(i.to_string()),
         DbValue::Real(f) => Some(f.to_string()),
-        DbValue::Bool(b) => Some(if *b { "1" } else { "0" }.to_string()),
+        DbValue::Bool(b) => Some(if *b { "1" } else { "0" }.to_owned()),
         DbValue::Null | DbValue::Blob(_) => None,
     }
 }
@@ -1239,7 +1240,7 @@ mod exec_db_op_tests {
     fn insert_auto_materializes_table_and_upsert_converges_on_name_pk() {
         // Fresh db, table NOT pre-created (unlike `setup`).
         let conn = Connection::open_in_memory().unwrap();
-        let table = "endpoints".to_string();
+        let table = "endpoints".to_owned();
 
         // First insert creates the table from the row shape.
         let r = exec_db_op(
@@ -1345,7 +1346,7 @@ mod exec_db_op_tests {
     fn list_and_get_on_missing_table_return_empty() {
         // Fresh db, table NOT pre-created (unlike `setup`).
         let conn = Connection::open_in_memory().unwrap();
-        let table = "proxmox_endpoints".to_string();
+        let table = "proxmox_endpoints".to_owned();
 
         let l = exec_db_op(
             &conn,
@@ -1376,7 +1377,7 @@ mod exec_db_op_tests {
     fn insert_get_list_update_delete_roundtrip() {
         let conn = setup();
         let ns = String::new();
-        let table = "proxmox_endpoints".to_string();
+        let table = "proxmox_endpoints".to_owned();
 
         // Insert
         let r = exec_db_op(

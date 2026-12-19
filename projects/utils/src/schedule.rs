@@ -15,7 +15,6 @@ impl Schedule {
     pub fn parse(expr: &str) -> Result<Self> {
         CronParser::builder()
             .seconds(Seconds::Optional)
-            .dom_and_dow(true)
             .build()
             .parse(expr)
             .map(Schedule)
@@ -32,6 +31,7 @@ impl Schedule {
     }
 
     /// The next firing strictly after the current instant.
+    #[must_use]
     pub fn next_from_now(&self) -> Option<Timestamp> {
         self.next_after(Timestamp::now())
     }
@@ -41,6 +41,7 @@ impl Schedule {
     /// before `now`. This is the reusable "is it due?" decision — the caller
     /// supplies the baseline (typically the later of a job's last run and some
     /// cutoff) and the current instant; it owns no I/O.
+    #[must_use]
     pub fn is_due(&self, baseline: Timestamp, now: Timestamp) -> bool {
         self.next_after(baseline).is_some_and(|next| next <= now)
     }
@@ -72,6 +73,50 @@ mod tests {
         assert!(next > now);
     }
 
+    fn at(s: &str) -> Timestamp {
+        Timestamp::parse_rfc3339(s).unwrap()
+    }
+
+    #[test]
+    fn day_of_week_zero_is_sunday() {
+        let s = Schedule::parse("0 4 * * 0").unwrap();
+        assert_eq!(
+            s.next_after(at("2026-12-14T00:00:00Z")),
+            Some(at("2026-12-20T04:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn day_of_week_seven_is_sunday() {
+        let s = Schedule::parse("0 4 * * 7").unwrap();
+        assert_eq!(
+            s.next_after(at("2026-12-14T00:00:00Z")),
+            Some(at("2026-12-20T04:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn day_of_week_one_to_five_is_monday_to_friday() {
+        let s = Schedule::parse("0 4 * * 1-5").unwrap();
+        assert_eq!(
+            s.next_after(at("2026-12-18T05:00:00Z")),
+            Some(at("2026-12-21T04:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn day_of_month_and_day_of_week_match_either() {
+        let s = Schedule::parse("0 4 13 * 5").unwrap();
+        assert_eq!(
+            s.next_after(at("2026-12-01T00:00:00Z")),
+            Some(at("2026-12-04T04:00:00Z"))
+        );
+        assert_eq!(
+            s.next_after(at("2026-12-11T05:00:00Z")),
+            Some(at("2026-12-13T04:00:00Z"))
+        );
+    }
+
     #[test]
     fn rejects_garbage() {
         assert!(Schedule::parse("not a cron").is_err());
@@ -83,7 +128,7 @@ mod tests {
         // least one firing lies in (baseline, now].
         let s = Schedule::parse("* * * * *").unwrap();
         let now = Timestamp::now();
-        let baseline = now.minus(std::time::Duration::from_secs(120));
+        let baseline = now.minus(std::time::Duration::from_mins(2));
         assert!(s.is_due(baseline, now));
     }
 

@@ -47,7 +47,8 @@ impl WsClient {
         }
     }
 
-    pub fn session(&self) -> u64 {
+    #[must_use]
+    pub const fn session(&self) -> u64 {
         self.session
     }
 

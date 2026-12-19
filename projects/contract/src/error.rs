@@ -25,7 +25,8 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    pub fn http_status(self) -> u16 {
+    #[must_use]
+    pub const fn http_status(self) -> u16 {
         match self {
             Self::NotFound => 404,
             Self::Invalid => 400,
@@ -39,7 +40,8 @@ impl ErrorKind {
     }
 
     /// CLI exit code (1..125 reserved for shell semantics; 64..78 sysexits).
-    pub fn cli_exit_code(self) -> i32 {
+    #[must_use]
+    pub const fn cli_exit_code(self) -> i32 {
         match self {
             Self::NotFound => 66,
             Self::Invalid => 64,
@@ -51,7 +53,8 @@ impl ErrorKind {
         }
     }
 
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::NotFound => "not_found",
             Self::Invalid => "invalid",
@@ -223,7 +226,7 @@ impl From<String> for OrcaError {
 }
 
 /// Workspace result alias — every OrcaTool fn body returns this.
-pub type OrcaResult<T> = std::result::Result<T, OrcaError>;
+pub type OrcaResult<T> = Result<T, OrcaError>;
 
 #[cfg(test)]
 mod tests {

@@ -127,7 +127,7 @@ fn collect(tool: &str, node: &Value, out: &mut BTreeSet<(String, String)>) {
             if let Some(Value::Object(props)) = map.get("properties") {
                 for (name, prop) in props {
                     if is_id_name(name) && !is_uuid_typed(prop) {
-                        out.insert((tool.to_string(), name.clone()));
+                        out.insert((tool.to_owned(), name.clone()));
                     }
                 }
             }
@@ -140,7 +140,7 @@ fn collect(tool: &str, node: &Value, out: &mut BTreeSet<(String, String)>) {
                 collect(tool, child, out);
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 

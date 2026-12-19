@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::OrcaError;
 use crate::json_any::JsonAny;
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "One operator action.")]
 pub struct ManualStep {
@@ -38,7 +38,7 @@ pub struct ManualStep {
     pub run_as: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 #[schemars(description = "The access the blocked call lacked.")]
 pub enum MissingAccess {
@@ -53,7 +53,7 @@ pub enum MissingAccess {
     RootOnly { setting: String, superuser: String },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 #[schemars(description = "Where a value passed back on completion is kept.")]
 pub enum SaveTarget {
@@ -61,7 +61,7 @@ pub enum SaveTarget {
     Setting { key: String },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "A value the operator passes back when the steps are done.")]
 pub struct CompletionInput {
@@ -76,13 +76,13 @@ pub struct CompletionInput {
     pub arg: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct FollowUpCall {
     pub tool: String,
     pub args: JsonAny,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "What finishes the action: values to pass back, a read that proves the steps took effect, and the call orca retries once they have."
@@ -96,7 +96,7 @@ pub struct Completion {
     pub retry: Option<FollowUpCall>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "Ordered operator steps that unblock a capability orca cannot apply itself."
@@ -174,11 +174,13 @@ impl ManualSteps {
         self
     }
 
+    #[must_use]
     pub fn missing_access(mut self, access: MissingAccess) -> Self {
         self.missing_access = Some(Box::new(access));
         self
     }
 
+    #[must_use]
     pub fn completion(mut self, completion: Completion) -> Self {
         self.completion = Some(Box::new(completion));
         self
@@ -240,7 +242,7 @@ impl fmt::Display for Remediation {
                         ..
                     }) => writeln!(f, "Missing: {principal} lacks {privilege} on {path}")?,
                     Some(MissingAccess::RootOnly { setting, superuser }) => {
-                        writeln!(f, "Missing: only {superuser} can set {setting}")?
+                        writeln!(f, "Missing: only {superuser} can set {setting}")?;
                     }
                     None => {}
                 }
@@ -304,7 +306,8 @@ pub enum ActionState {
 }
 
 impl ActionState {
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Pending => "pending",
             Self::Running => "running",
@@ -313,6 +316,7 @@ impl ActionState {
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "pending" => Some(Self::Pending),
@@ -324,7 +328,7 @@ impl ActionState {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "A persisted [`ManualSteps`] the operator still has to carry out.")]
 pub struct ActionItem {
@@ -384,7 +388,7 @@ impl Blocked {
 
 impl From<Blocked> for OrcaError {
     fn from(b: Blocked) -> Self {
-        let e = OrcaError::unavailable(b.detail).with_code(b.reason_code);
+        let e = Self::unavailable(b.detail).with_code(b.reason_code);
         match b.remediation {
             Some(r) => e.with_remediation(r),
             None => e,

@@ -57,6 +57,7 @@ pub struct Projection {
 
 impl Projection {
     /// Days until full, for display. `None` mirrors [`Self::seconds_to_full`].
+    #[must_use]
     pub fn days_to_full(&self) -> Option<f64> {
         self.seconds_to_full.map(|s| s / 86_400.0)
     }
@@ -73,6 +74,7 @@ const NOISE_FLOOR_FRACTION_PER_DAY: f64 = 0.001;
 /// [`Trend::FillingFast`] — the caller's "soon enough that I must act". Samples
 /// may arrive in any order; they are sorted internally, since the history ring
 /// hands back newest-first while a fit wants oldest-first.
+#[must_use]
 pub fn project(samples: &[Sample], horizon_days: f64) -> Projection {
     let unknown = |used_fraction: f64| Projection {
         trend: Trend::Unknown,
@@ -247,7 +249,7 @@ mod tests {
     #[test]
     fn a_reclaim_on_the_newest_sample_does_not_erase_the_trend() {
         // +1 GiB/day for 19 days, then an fstrim drops 69 -> 30.
-        let mut used: Vec<f64> = (0..19).map(|i| 50.0 + i as f64).collect();
+        let mut used: Vec<f64> = (0..19).map(|i| 50.0 + f64::from(i)).collect();
         used.push(30.0);
         let s = series(100.0, &used);
 

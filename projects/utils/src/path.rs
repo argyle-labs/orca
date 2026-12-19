@@ -2,15 +2,18 @@ use std::path::Path;
 
 /// Expand a leading `~/` to the user's `$HOME` directory. If `$HOME` is
 /// unset, the tilde is replaced with an empty string.
+#[must_use]
 pub fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        let home = std::env::var("HOME").unwrap_or_default();
-        format!("{home}/{rest}")
-    } else {
-        path.to_string()
-    }
+    path.strip_prefix("~/").map_or_else(
+        || path.to_owned(),
+        |rest| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            format!("{home}/{rest}")
+        },
+    )
 }
 
+#[must_use]
 pub fn which(name: &str) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
@@ -56,6 +59,7 @@ pub fn resolve_bin(
 }
 
 #[cfg(unix)]
+#[must_use]
 pub fn is_executable_file(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -124,7 +128,9 @@ mod tests {
 
     #[test]
     fn expand_tilde_replaces_leading_tilde_with_home() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: setting HOME for the duration of this test; restored after.
         let prev = std::env::var("HOME").ok();
         unsafe { std::env::set_var("HOME", "/tmp/fakehome") };
@@ -139,7 +145,9 @@ mod tests {
 
     #[test]
     fn expand_tilde_without_home_uses_empty_string() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::env::var("HOME").ok();
         unsafe { std::env::remove_var("HOME") };
         assert_eq!(expand_tilde("~/x"), "/x");
@@ -150,7 +158,9 @@ mod tests {
 
     #[test]
     fn which_finds_common_binary() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // `sh` exists on every supported platform.
         let result = which("sh");
         assert!(result.is_some(), "expected to resolve `sh` on PATH");
@@ -165,7 +175,9 @@ mod tests {
 
     #[test]
     fn a_narrowed_path_still_resolves_what_is_on_it() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = dir.path().join("orca-fake-tool");
         std::fs::write(&exe, "#!/bin/sh\nexit 0\n").expect("write");
@@ -196,7 +208,9 @@ mod tests {
     fn a_non_executable_file_is_not_a_command() {
         // Right name, no execute bit. Treating it as a command turns a clear
         // "not found" into a confusing spawn failure further along.
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().expect("tempdir");
         let f = dir.path().join("orca-not-exec");
         std::fs::write(&f, "data").expect("write");
@@ -257,7 +271,7 @@ mod tests {
             &[Path::new("/bin/sh")],
         )
         .unwrap_err();
-        assert_eq!(err, vec!["/nope/not/op".to_string()]);
+        assert_eq!(err, vec!["/nope/not/op".to_owned()]);
     }
 
     #[test]
@@ -323,10 +337,10 @@ mod tests {
         )
         .unwrap_err();
         let mut want = vec![
-            "/nonexistent-a/op".to_string(),
-            "/nonexistent-b/op".to_string(),
+            "/nonexistent-a/op".to_owned(),
+            "/nonexistent-b/op".to_owned(),
         ];
-        want.extend(ABSENT.iter().map(|p| p.to_string()));
+        want.extend(ABSENT.iter().map(ToString::to_string));
         assert_eq!(err, want);
     }
 

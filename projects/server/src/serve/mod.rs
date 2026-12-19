@@ -88,7 +88,7 @@ pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()
     }
     let pki_dir = db_path
         .parent()
-        .unwrap_or(std::path::Path::new("."))
+        .unwrap_or_else(|| std::path::Path::new("."))
         .join(contract::config::APP_PKI_DIR);
     let app = build_router(dev, db_path);
 
@@ -228,7 +228,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
 
     let pki_dir = db_path
         .parent()
-        .unwrap_or(std::path::Path::new("."))
+        .unwrap_or_else(|| std::path::Path::new("."))
         .join(contract::config::APP_PKI_DIR);
     // `port` is the HTTP bind, already resolved per-instance by the caller
     // (explicit `--port` > env `ORCA_HTTP_PORT` > persisted DB port > const).
@@ -310,7 +310,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
                 port,
                 mode: DaemonMode::Dev,
                 binary: binary.clone(),
-                version: utils::build_info::version().to_string(),
+                version: utils::build_info::version().to_owned(),
                 started_at: utils::time::now(),
             }) {
                 tracing::warn!("failed to initialize dev state: {e}");
@@ -370,7 +370,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
         port,
         mode: DaemonMode::Daemon,
         binary,
-        version: utils::build_info::version().to_string(),
+        version: utils::build_info::version().to_owned(),
         started_at: utils::time::now(),
     }) {
         tracing::warn!("failed to write initial daemon state: {e}");
@@ -403,7 +403,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
                     drop(utils::state::clear());
                     return Ok(());
                 }
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {
+                () = tokio::time::sleep(Duration::from_secs(5)) => {
                     if let Ok(Some(s)) = utils::state::read() {
                         if s.mode != DaemonMode::Dev || !pid_alive(s.active_pid) { break; }
                     } else {
@@ -504,7 +504,7 @@ pub async fn run_daemon(port: u16, db_path: std::path::PathBuf) -> Result<()> {
                     drop(utils::state::clear());
                     return Ok(());
                 }
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {
+                () = tokio::time::sleep(Duration::from_secs(5)) => {
                     // Auto-reclaim if dev process died OR nobody ever took the port
                     if let Ok(Some(s)) = utils::state::read() {
                         let abandoned = match s.mode {
@@ -680,7 +680,7 @@ async fn mcp_jsonrpc_handler(
     };
     // Same registry + service wiring the /api/v1 nest and stdio bridge use; fold
     // the request's resolved caller so peer-dispatch mints a token bound to it.
-    let mut tool_ctx = crate::mcp::build_tool_ctx(cfg.clone());
+    let mut tool_ctx = crate::mcp::build_tool_ctx(Arc::clone(&cfg));
     tool_ctx.set_local_transport(false);
     tool_ctx.set_second_factor(false);
     if unbound.is_some() {
@@ -698,7 +698,7 @@ async fn mcp_jsonrpc_handler(
     // Per-request local registry: tools/list rebuilds federation on demand.
     let mut tool_registry: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new();
-    match crate::mcp::handle_jsonrpc(
+    crate::mcp::handle_jsonrpc(
         &req,
         &tool_ctx,
         &pool,
@@ -709,23 +709,21 @@ async fn mcp_jsonrpc_handler(
         can_mutate.unwrap_or(false),
     )
     .await
-    {
-        Some(v) => axum::Json(v).into_response(),
-        // Notification (no id) — nothing to return.
-        None => axum::http::StatusCode::ACCEPTED.into_response(),
-    }
+    .map_or_else(
+        || axum::http::StatusCode::ACCEPTED.into_response(),
+        |v| axum::Json(v).into_response(),
+    )
 }
 
 async fn bootstrap_status_handler(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
 ) -> axum::Json<BootstrapStatus> {
     let loopback = peer.ip().is_loopback();
-    let no_tokens = match db::open_default() {
-        Ok(conn) => auth::api_tokens::count(&conn)
+    let no_tokens = db::open_default().is_ok_and(|conn| {
+        auth::api_tokens::count(&conn)
             .map(|n| n == 0)
-            .unwrap_or(false),
-        Err(_) => false,
-    };
+            .unwrap_or(false)
+    });
     axum::Json(BootstrapStatus {
         available: loopback && no_tokens,
     })
@@ -746,7 +744,7 @@ const DOCS_CSP_EXTRA: &[(&str, &[&str])] = &[
     ("font-src", &["data:"]),
 ];
 
-const DOCS_AUTH_JS: &str = r#"    (function () {
+const DOCS_AUTH_JS: &str = r"    (function () {
       const status = document.getElementById('orca-status');
       const u = document.getElementById('orca-u');
       const p = document.getElementById('orca-p');
@@ -809,7 +807,7 @@ const DOCS_AUTH_JS: &str = r#"    (function () {
       });
       checkMe();
     })();
-"#;
+";
 
 async fn docs_auth_js_handler() -> axum::response::Response {
     use axum::body::Body;
@@ -1073,7 +1071,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
                     // so each host self-cleans as it rolls onto a new build.
                     match db::mesh::dedup_same_identity_rows(&conn) {
                         Ok(n) if n > 0 => {
-                            info!("[mesh] boot reconcile retired {n} duplicate peer row(s)")
+                            info!("[mesh] boot reconcile retired {n} duplicate peer row(s)");
                         }
                         Ok(_) => {}
                         Err(e) => tracing::warn!("[mesh] boot peer dedup failed: {e:#}"),
@@ -1148,7 +1146,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path) {
     // with that peer and a roster re-sync so it receives everything it missed
     // while down. Runs on a detached task so the reporting loop isn't blocked.
     utils::reachability::set_on_peer_reachable(|peer_id| {
-        let peer = peer_id.to_string();
+        let peer = peer_id.to_owned();
         tokio::spawn(async move {
             info!("[reachability] {peer} back — forcing catch-up sync");
             if let Err(e) = db::replicate_engine::sync_now(Some(&peer)).await {
@@ -1238,51 +1236,49 @@ fn spawn_scheduler_runtime() {
 /// `ORCA_DEV_PARENT_PID` env-var convention (the daemon's immediate parent
 /// is usually `sh` from `cargo watch -x run -- daemon start`, so we have to
 /// walk up). Returns false on non-Linux and on any /proc read error.
+#[cfg(not(target_os = "linux"))]
+const fn spawned_by_cargo_watch() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
 fn spawned_by_cargo_watch() -> bool {
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
+    fn ppid_and_comm(pid: u32) -> Option<(u32, String)> {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()?
+            .trim()
+            .to_owned();
+        let ppid = status
+            .lines()
+            .find_map(|l| l.strip_prefix("PPid:"))
+            .and_then(|v| v.trim().parse().ok())?;
+        Some((ppid, comm))
     }
-    #[cfg(target_os = "linux")]
-    {
-        fn ppid_and_comm(pid: u32) -> Option<(u32, String)> {
-            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                .ok()?
-                .trim()
-                .to_owned();
-            let ppid = status
-                .lines()
-                .find_map(|l| l.strip_prefix("PPid:"))
-                .and_then(|v| v.trim().parse().ok())?;
-            Some((ppid, comm))
-        }
-        let mut pid = std::process::id();
-        for _ in 0..8 {
-            match ppid_and_comm(pid) {
-                Some((0, _)) | None => return false,
-                Some((parent, _)) => {
-                    let parent_comm = std::fs::read_to_string(format!("/proc/{parent}/comm"))
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned();
-                    if parent_comm == "cargo-watch" {
-                        return true;
-                    }
-                    pid = parent;
+    let mut pid = std::process::id();
+    for _ in 0..8 {
+        match ppid_and_comm(pid) {
+            Some((0, _)) | None => return false,
+            Some((parent, _)) => {
+                let parent_comm = std::fs::read_to_string(format!("/proc/{parent}/comm"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                if parent_comm == "cargo-watch" {
+                    return true;
                 }
+                pid = parent;
             }
         }
-        false
     }
+    false
 }
 
 fn pid_alive(pid: u32) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// Returns the path to the orca binary suitable for respawning after a redeploy.
@@ -1411,7 +1407,7 @@ fn declared_csp(route: &contract::web::WebRoute) -> middleware::CspAdditions {
     out.extend(scripts.into_iter().map(|h| ("script-src", h)));
     out.extend(styles.into_iter().map(|h| ("style-src", h)));
     if !attrs.is_empty() {
-        out.push(("style-src-attr", "'unsafe-hashes'".to_string()));
+        out.push(("style-src-attr", "'unsafe-hashes'".to_owned()));
         out.extend(attrs.into_iter().map(|h| ("style-src-attr", h)));
     }
     middleware::CspAdditions(out)
@@ -1426,7 +1422,7 @@ async fn render_static(
     use axum::body::Body;
     use axum::http::{Response, header};
 
-    let uri_path = req.uri().path().to_string();
+    let uri_path = req.uri().path().to_owned();
 
     // The `ui.enabled` gate applies only to the root (`/`) owner — the SPA.
     // Non-root asset/viewer providers are not toggled by it.
@@ -1440,14 +1436,14 @@ async fn render_static(
             .expect("hardcoded response is valid");
     }
 
-    let method = req.method().as_str().to_string();
+    let method = req.method().as_str().to_owned();
     let headers: Vec<(String, String)> = req
         .headers()
         .iter()
         .filter_map(|(k, v)| {
             v.to_str()
                 .ok()
-                .map(|v| (k.as_str().to_string(), v.to_string()))
+                .map(|v| (k.as_str().to_owned(), v.to_owned()))
         })
         .collect();
     let body_bytes = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
@@ -1514,7 +1510,7 @@ async fn render_static(
         && uri_path != "/index.html"
     {
         let index_req = contract::web::WebRequest {
-            path: "/index.html".to_string(),
+            path: "/index.html".to_owned(),
             ..request
         };
         if let Ok(idx) = provider.render(index_req).await {
@@ -1580,13 +1576,15 @@ fn is_hop_by_hop(name: &str) -> bool {
 fn dev_origins(path: &str) -> (String, String) {
     contract::web::resolve(path)
         .and_then(|p| p.route().dev_upstream.clone())
-        .map(|http| {
-            let ws = http
-                .replacen("http://", "ws://", 1)
-                .replacen("https://", "wss://", 1);
-            (http, ws)
-        })
-        .unwrap_or_else(|| (VITE_ORIGIN.to_string(), VITE_WS_ORIGIN.to_string()))
+        .map_or_else(
+            || (VITE_ORIGIN.to_string(), VITE_WS_ORIGIN.to_string()),
+            |http| {
+                let ws = http
+                    .replacen("http://", "ws://", 1)
+                    .replacen("https://", "wss://", 1);
+                (http, ws)
+            },
+        )
 }
 
 async fn dev_proxy_handler(req: axum::extract::Request) -> axum::response::Response {
@@ -1599,7 +1597,7 @@ async fn dev_proxy_handler(req: axum::extract::Request) -> axum::response::Respo
             ("connect-src", http_origin.clone()),
             ("connect-src", ws_origin.clone()),
             ("style-src", http_origin.clone()),
-            ("style-src", "'unsafe-inline'".to_string()),
+            ("style-src", "'unsafe-inline'".to_owned()),
             ("img-src", http_origin.clone()),
             ("font-src", http_origin.clone()),
         ]
@@ -1616,8 +1614,8 @@ async fn dev_proxy_handler(req: axum::extract::Request) -> axum::response::Respo
 async fn storybook_proxy_handler(req: axum::extract::Request) -> axum::response::Response {
     proxy_to(
         req,
-        STORYBOOK_ORIGIN.to_string(),
-        STORYBOOK_WS_ORIGIN.to_string(),
+        STORYBOOK_ORIGIN.to_owned(),
+        STORYBOOK_WS_ORIGIN.to_owned(),
     )
     .await
 }
@@ -1633,8 +1631,7 @@ async fn proxy_to(
         .headers()
         .get(axum::http::header::UPGRADE)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.eq_ignore_ascii_case("websocket"))
-        .unwrap_or(false);
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
 
     if is_ws {
         let path = req
@@ -1642,7 +1639,7 @@ async fn proxy_to(
             .path_and_query()
             .map(|p| p.as_str())
             .unwrap_or("/")
-            .to_string();
+            .to_owned();
         return match WebSocketUpgrade::from_request(req, &()).await {
             Ok(ws) => ws.on_upgrade(move |sock| proxy_ws(sock, path, ws_origin)),
             Err(e) => e.into_response(),
@@ -1661,7 +1658,7 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/")
-        .to_string();
+        .to_owned();
     let url = format!("{origin}{path_and_query}");
 
     let Ok(mut rb) = utils::http::shared().request_str(req.method().as_str(), &url) else {
@@ -1733,12 +1730,9 @@ async fn proxy_ws(mut browser: axum::extract::ws::WebSocket, path: String, ws_or
     use tokio_tungstenite::{connect_async, tungstenite::Message as VMsg};
 
     let url = format!("{ws_origin}{path}");
-    let (mut vite, _) = match connect_async(&url).await {
-        Ok(v) => v,
-        Err(_) => {
-            drop(browser.close().await);
-            return;
-        }
+    let Ok((mut vite, _)) = connect_async(&url).await else {
+        drop(browser.close().await);
+        return;
     };
 
     loop {
@@ -1893,7 +1887,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
             // dispatch in-process instead of looping back over HTTPS with
             // the admin token (M4 in the v1 hardening punch list). Dispatch
             // walks the inventory directly — no registry to ship.
-            mesh::dispatcher::install(ctx.clone());
+            mesh::dispatcher::install(std::sync::Arc::clone(&ctx));
             api.nest("/api/v1", dispatch::axum_router(ctx))
         }
         Err(e) => {
@@ -2056,7 +2050,7 @@ mod tests {
     #[test]
     fn dev_multi_user_guard_refuses_two_or_more_users() {
         let err = dev_multi_user_guard(2).unwrap_err();
-        assert!(err.to_string().contains("--dev refused"), "got: {}", err);
+        assert!(err.to_string().contains("--dev refused"), "got: {err}");
     }
 
     // ── is_hop_by_hop ─────────────────────────────────────────────────────────
@@ -2169,7 +2163,7 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap()
-            .to_string();
+            .to_owned();
         assert_eq!(ct, "text/html; charset=utf-8");
         let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
@@ -2228,7 +2222,7 @@ mod tests {
             .uri("/anything")
             .body(axum::body::Body::empty())
             .unwrap();
-        let resp = proxy_http(req, "http://127.0.0.1:1".to_string()).await;
+        let resp = proxy_http(req, "http://127.0.0.1:1".to_owned()).await;
         assert_eq!(resp.status(), 502);
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         let body = String::from_utf8(bytes.to_vec()).unwrap();
@@ -2247,7 +2241,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
+        let counter = Arc::clone(&hits);
         tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 counter.fetch_add(1, Ordering::SeqCst);
@@ -2418,7 +2412,7 @@ mod tests {
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
-            .to_string();
+            .to_owned();
         assert!(
             ct.starts_with("text/plain"),
             "unexpected content-type: {ct}"
@@ -2448,8 +2442,8 @@ mod tests {
             .unwrap();
         let resp = proxy_to(
             req,
-            "http://127.0.0.1:1".to_string(),
-            "ws://127.0.0.1:1".to_string(),
+            "http://127.0.0.1:1".to_owned(),
+            "ws://127.0.0.1:1".to_owned(),
         )
         .await;
         assert_eq!(resp.status(), 502);
@@ -2473,7 +2467,7 @@ mod tests {
             .body(axum::body::Body::from(r#"{"k":1}"#))
             .unwrap();
         // Dead origin → 502, but the header loop + body buffering run first.
-        let resp = proxy_http(req, "http://127.0.0.1:1".to_string()).await;
+        let resp = proxy_http(req, "http://127.0.0.1:1".to_owned()).await;
         assert_eq!(resp.status(), 502);
     }
 
@@ -2672,9 +2666,9 @@ mod tests {
         behavior: MockBehavior,
     ) {
         let provider: Arc<dyn contract::web::WebProvider> = Arc::new(MockProvider {
-            name: name.to_string(),
+            name: name.to_owned(),
             route: contract::web::WebRoute {
-                prefix: prefix.to_string(),
+                prefix: prefix.to_owned(),
                 spa_fallback,
                 dev_upstream,
                 csp_script_hashes: Vec::new(),
@@ -2701,14 +2695,14 @@ mod tests {
         let declared = "'sha256-RFWPLDbv2BY+rCkDzsE+0fr8ylGr2R2faWMhq4lfEQc='";
         let path = "/__csp_fixture_declared__";
         let provider: Arc<dyn contract::web::WebProvider> = Arc::new(MockProvider {
-            name: "csp-declared".to_string(),
+            name: "csp-declared".to_owned(),
             route: contract::web::WebRoute::from_def_axes(
                 path,
                 &[
                     format!("csp_script_hash={declared}"),
-                    "csp_script_hash='unsafe-inline'".to_string(),
-                    "csp_script_hash=https://evil.example".to_string(),
-                    "csp_style_hash=*".to_string(),
+                    "csp_script_hash='unsafe-inline'".to_owned(),
+                    "csp_script_hash=https://evil.example".to_owned(),
+                    "csp_style_hash=*".to_owned(),
                 ],
             ),
             behavior: MockBehavior::Fixed {
@@ -2751,7 +2745,7 @@ mod tests {
                 resp.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
                     .to_str()
                     .unwrap()
-                    .to_string()
+                    .to_owned()
             }
         };
         let policy = policy_for(path).await;
@@ -2783,13 +2777,13 @@ mod tests {
             format!("csp_script_hash={s}"),
             format!("csp_style_attr_hash={a}"),
             format!("csp_style_attr_hash={a}"),
-            "csp_style_attr_hash='unsafe-inline'".to_string(),
+            "csp_style_attr_hash='unsafe-inline'".to_owned(),
         ]));
         assert_eq!(
             got.0,
             vec![
                 ("script-src", s),
-                ("style-src-attr", "'unsafe-hashes'".to_string()),
+                ("style-src-attr", "'unsafe-hashes'".to_owned()),
                 ("style-src-attr", a),
             ]
         );
@@ -2802,12 +2796,12 @@ mod tests {
         let style = fake_hash(4);
         let mut route = hash_route(&[]);
         route.csp_script_hashes = vec![
-            "'unsafe-inline'".to_string(),
+            "'unsafe-inline'".to_owned(),
             format!("{good}; script-src *"),
             good.clone(),
         ];
-        route.csp_style_hashes = vec![style.clone(), "*".to_string()];
-        route.csp_style_attr_hashes = vec!["'unsafe-inline'".to_string()];
+        route.csp_style_hashes = vec![style.clone(), "*".to_owned()];
+        route.csp_style_attr_hashes = vec!["'unsafe-inline'".to_owned()];
         assert_eq!(
             declared_csp(&route).0,
             vec![("script-src", good), ("style-src", style)]
@@ -2849,7 +2843,7 @@ mod tests {
             ("csp-no-ct", no_ct, ""),
         ] {
             let provider: Arc<dyn contract::web::WebProvider> = Arc::new(MockProvider {
-                name: name.to_string(),
+                name: name.to_owned(),
                 route: contract::web::WebRoute::from_def_axes(
                     path,
                     &[format!("csp_script_hash={declared}")],
@@ -2887,7 +2881,7 @@ mod tests {
                 resp.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
                     .to_str()
                     .unwrap()
-                    .to_string()
+                    .to_owned()
             }
         };
         assert_eq!(
@@ -2923,7 +2917,7 @@ mod tests {
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
-            .to_string();
+            .to_owned();
         assert_eq!(ct, "text/css");
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         assert_eq!(&bytes[..], b"body{color:red}");
@@ -2952,7 +2946,7 @@ mod tests {
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
-            .to_string();
+            .to_owned();
         assert_eq!(ct, "application/octet-stream");
     }
 
@@ -3042,7 +3036,7 @@ mod tests {
             "shrew-dev",
             path,
             false,
-            Some("http://127.0.0.1:1".to_string()),
+            Some("http://127.0.0.1:1".to_owned()),
             MockBehavior::Fixed {
                 status: 200,
                 headers: Vec::new(),
@@ -3107,7 +3101,7 @@ mod tests {
     fn publish_http_port_writes_port_hint_file() {
         let _home_guard = crate::ORCA_HOME_LOCK
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!(
             "orca-httpport-{}-{:?}",
             std::process::id(),
@@ -3162,7 +3156,7 @@ mod tests {
             "dev-origin-selection",
             path,
             false,
-            Some("http://127.0.0.1:1".to_string()),
+            Some("http://127.0.0.1:1".to_owned()),
             MockBehavior::Fixed {
                 status: 200,
                 headers: Vec::new(),
@@ -3191,8 +3185,8 @@ mod tests {
             .unwrap();
         let resp = proxy_to(
             req,
-            "http://127.0.0.1:1".to_string(),
-            "ws://127.0.0.1:1".to_string(),
+            "http://127.0.0.1:1".to_owned(),
+            "ws://127.0.0.1:1".to_owned(),
         )
         .await;
         // The upgrade rejection is a client error (never a panic, never a dial).

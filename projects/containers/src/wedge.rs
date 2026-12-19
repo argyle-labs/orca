@@ -107,11 +107,12 @@ pub struct WedgeRecord {
 impl WedgeRecord {
     /// Fresh record for the first wedged tick of a streak. Timestamps
     /// the streak start with `now`.
+    #[must_use]
     pub fn new(host: &str, runtime: RuntimeKind, container_id: &str, now: Timestamp) -> Self {
         Self {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime,
-            container_id: container_id.to_string(),
+            container_id: container_id.to_owned(),
             consecutive_wedged_ticks: 1,
             first_wedged_at: Some(now),
             recovery_attempts: 0,
@@ -125,6 +126,7 @@ impl WedgeRecord {
     /// Whether enough time has passed since the last attempt that we're
     /// allowed to try again. `None` for `last_attempt_at` means we've
     /// never tried, so always Ok.
+    #[must_use]
     pub const fn backoff_satisfied(&self, now: Timestamp) -> bool {
         match self.last_attempt_at {
             None => true,
@@ -135,11 +137,11 @@ impl WedgeRecord {
     /// Duration the container has been wedged in the current streak,
     /// in fractional seconds. Used in the `recovered` / `succeeded`
     /// event payloads.
+    #[must_use]
     pub fn wedged_duration_secs(&self, now: Timestamp) -> f64 {
-        match self.first_wedged_at {
-            Some(t) => (now.unix_millis() - t.unix_millis()) as f64 / 1_000.0,
-            None => 0.0,
-        }
+        self.first_wedged_at.map_or(0.0, |t| {
+            (now.unix_millis() - t.unix_millis()) as f64 / 1_000.0
+        })
     }
 }
 
@@ -191,7 +193,7 @@ pub trait WedgeStore: Send + Sync {
 /// container is still live. An `escalated` record corresponds to an
 /// unresolved `containers.wedged_unrecoverable` page; dropping it because the
 /// container vanished would erase an escalation the operator never cleared.
-fn wedge_record_is_actionable(record: &WedgeRecord) -> bool {
+const fn wedge_record_is_actionable(record: &WedgeRecord) -> bool {
     record.escalated
 }
 
@@ -222,9 +224,9 @@ impl RecordKey {
 
     fn make(host: &str, runtime: RuntimeKind, container_id: &str) -> Self {
         Self {
-            host: host.to_string(),
+            host: host.to_owned(),
             runtime,
-            container_id: container_id.to_string(),
+            container_id: container_id.to_owned(),
         }
     }
 }
@@ -248,6 +250,7 @@ pub struct FileStore {
 impl FileStore {
     /// Construct a store rooted at `dir`. Directory is created on first
     /// save; load is lazy.
+    #[must_use]
     pub fn new(dir: PathBuf) -> Self {
         let path = dir.join("wedge_state.json");
         Self {
@@ -404,6 +407,7 @@ impl Default for MemoryStore {
 }
 
 impl MemoryStore {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
@@ -608,7 +612,7 @@ pub enum WedgeEvent {
 /// What the state machine wants the caller to do after a liveness
 /// observation. Pure result — caller applies via `store.save` /
 /// `store.delete` and `attempt_unwedge`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NextAction {
     /// Persist `record`, do nothing else this tick.
     Save(WedgeRecord),
@@ -631,6 +635,7 @@ pub struct ObservationResult {
 
 /// True iff `container` carries the opt-out label
 /// `orca.unwedge=manual`.
+#[must_use]
 pub fn is_unwedge_manual(container: &Container) -> bool {
     container.has_label("orca.unwedge", "manual")
 }
@@ -649,6 +654,7 @@ pub fn is_unwedge_manual(container: &Container) -> bool {
 ///   When false, recovery is skipped and we escalate at the arm
 ///   threshold (matches the `orca.unwedge=manual` path).
 /// `now`: timestamp source — pass `utils::time::now()` in production.
+#[must_use]
 pub fn process_liveness_observation(
     prior: Option<WedgeRecord>,
     observed: Liveness,
@@ -660,16 +666,16 @@ pub fn process_liveness_observation(
         Liveness::Live => observation_live(prior, container, now),
         Liveness::Wedged => observation_wedged(prior, container, has_recoverer, now),
         // No signal — leave the record alone if one exists.
-        Liveness::NotApplicable | Liveness::Unknown => match prior {
-            Some(r) => ObservationResult {
-                next_action: NextAction::Save(r),
-                events: Vec::new(),
-            },
-            None => ObservationResult {
+        Liveness::NotApplicable | Liveness::Unknown => prior.map_or_else(
+            || ObservationResult {
                 next_action: NextAction::Noop,
                 events: Vec::new(),
             },
-        },
+            |r| ObservationResult {
+                next_action: NextAction::Save(r),
+                events: Vec::new(),
+            },
+        ),
     }
 }
 
@@ -808,6 +814,7 @@ fn observation_wedged(
 /// `NextAction::AttemptRecovery(_)` payload from
 /// `process_liveness_observation`; `outcome` is the return of
 /// `attempt_unwedge`. Caller applies the resulting `NextAction`.
+#[must_use]
 pub fn process_recovery_outcome(
     mut record: WedgeRecord,
     outcome: &UnwedgeOutcome,
@@ -838,7 +845,7 @@ pub fn process_recovery_outcome(
     let error = outcome
         .error
         .clone()
-        .unwrap_or_else(|| "post-attempt still wedged".to_string());
+        .unwrap_or_else(|| "post-attempt still wedged".to_owned());
     record.last_attempt_outcome = Some(RecoveryOutcome::Failed {
         error: error.clone(),
     });
@@ -886,10 +893,10 @@ mod tests {
 
     fn sample_container() -> Container {
         Container {
-            id: "113".to_string(),
-            name: "jellyfin".to_string(),
+            id: "113".to_owned(),
+            name: "jellyfin".to_owned(),
             runtime: RuntimeKind::Lxc,
-            host: "operator-pve-a".to_string(),
+            host: "operator-pve-a".to_owned(),
             state: ContainerState::Running,
             health: contract::health::Health::Unknown,
             restart_policy: RestartPolicy::UnlessStopped,
@@ -991,7 +998,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .as_ref()
-                .map(|_| ())
+                .copied()
                 .map_err(|e| match e {
                     AdapterError::Refused(s) => AdapterError::Refused(s.clone()),
                     AdapterError::NotFound(s) => AdapterError::NotFound(s.clone()),
@@ -1028,7 +1035,7 @@ mod tests {
     #[tokio::test]
     async fn attempt_unwedge_reports_adapter_error() {
         let adapter = MockAdapter::new(
-            Err(AdapterError::Refused("forceStop timed out".to_string())),
+            Err(AdapterError::Refused("forceStop timed out".to_owned())),
             Liveness::Wedged,
         );
         let outcome = attempt_unwedge(&adapter, &sample_container())
@@ -1046,7 +1053,10 @@ mod tests {
             .unwrap_err();
         match err {
             AdapterError::Refused(msg) => assert!(msg.contains("does not support unwedge")),
-            other => panic!("expected Refused, got {other:?}"),
+            other @ (AdapterError::NotFound(_)
+            | AdapterError::Unavailable(_)
+            | AdapterError::Malformed(_)
+            | AdapterError::Transport(_)) => panic!("expected Refused, got {other:?}"),
         }
     }
 
@@ -1090,14 +1100,16 @@ mod tests {
     fn manual_container() -> Container {
         let mut c = sample_container();
         c.labels
-            .push(("orca.unwedge".to_string(), "manual".to_string()));
+            .push(("orca.unwedge".to_owned(), "manual".to_owned()));
         c
     }
 
     fn assert_record(action: &NextAction) -> &WedgeRecord {
         match action {
             NextAction::Save(r) | NextAction::AttemptRecovery(r) => r,
-            other => panic!("expected Save/AttemptRecovery, got {other:?}"),
+            other @ (NextAction::Delete | NextAction::Noop) => {
+                panic!("expected Save/AttemptRecovery, got {other:?}")
+            }
         }
     }
 
@@ -1177,7 +1189,7 @@ mod tests {
             recovered: false,
             attempt_duration_secs: 0.5,
             post_probe: Liveness::Wedged,
-            error: Some("forceStop timed out".to_string()),
+            error: Some("forceStop timed out".to_owned()),
         };
 
         let mut current = rec;
@@ -1187,12 +1199,15 @@ mod tests {
                 current,
                 &outcome,
                 &c,
-                now.plus(std::time::Duration::from_secs((i as i64 * 60) as u64)),
+                now.plus(std::time::Duration::from_secs((i64::from(i) * 60) as u64)),
             );
             last_events = r.events.clone();
             match r.next_action {
                 NextAction::Save(rec) => current = rec,
-                other => panic!("expected Save during attempts, got {other:?}"),
+                other
+                @ (NextAction::Delete | NextAction::AttemptRecovery(_) | NextAction::Noop) => {
+                    panic!("expected Save during attempts, got {other:?}")
+                }
             }
         }
         assert!(current.escalated);
@@ -1216,7 +1231,7 @@ mod tests {
             Liveness::Wedged,
             &c,
             true,
-            now.plus(std::time::Duration::from_secs(600)),
+            now.plus(std::time::Duration::from_mins(10)),
         );
         assert!(matches!(later.next_action, NextAction::Save(_)));
         assert!(
@@ -1242,7 +1257,9 @@ mod tests {
         );
         match r2.next_action {
             NextAction::Save(rec) => assert!(rec.escalated),
-            other => panic!("expected Save with escalated=true, got {other:?}"),
+            other @ (NextAction::Delete | NextAction::AttemptRecovery(_) | NextAction::Noop) => {
+                panic!("expected Save with escalated=true, got {other:?}")
+            }
         }
         assert!(
             r2.events
@@ -1367,7 +1384,9 @@ mod tests {
         );
         match r.next_action {
             NextAction::Save(saved) => assert_eq!(saved, rec),
-            other => panic!("expected Save(unchanged), got {other:?}"),
+            other @ (NextAction::Delete | NextAction::AttemptRecovery(_) | NextAction::Noop) => {
+                panic!("expected Save(unchanged), got {other:?}")
+            }
         }
         assert!(r.events.is_empty());
     }

@@ -51,8 +51,9 @@ pub struct TuiApp {
 }
 
 impl TuiApp {
+    #[must_use]
     pub fn new(prompt: &str) -> Self {
-        TuiApp {
+        Self {
             lines: Vec::new(),
             partial: String::new(),
             input: String::new(),
@@ -63,7 +64,7 @@ impl TuiApp {
             history_idx: None,
             saved_input: String::new(),
             busy: false,
-            prompt: prompt.to_string(),
+            prompt: prompt.to_owned(),
             should_quit: false,
         }
     }
@@ -105,7 +106,7 @@ impl TuiApp {
         }
     }
 
-    fn scroll_to_bottom(&mut self) {
+    const fn scroll_to_bottom(&mut self) {
         // scroll is computed dynamically during render, just set the flag
         self.auto_scroll = true;
     }
@@ -147,14 +148,14 @@ impl TuiApp {
                 // Delete word backward
                 let before = &self.input[..self.cursor];
                 let trimmed = before.trim_end();
-                let new_end = trimmed.rfind(' ').map(|i| i + 1).unwrap_or(0);
+                let new_end = trimmed.rfind(' ').map_or(0, |i| i + 1);
                 self.input.drain(new_end..self.cursor);
                 self.cursor = new_end;
             }
 
             // Submit
             (_, KeyCode::Enter) => {
-                let text = self.input.trim().to_string();
+                let text = self.input.trim().to_owned();
                 if text.is_empty() {
                     return TuiAction::None;
                 }
@@ -174,8 +175,7 @@ impl TuiApp {
                 let prev = self.input[..self.cursor]
                     .char_indices()
                     .next_back()
-                    .map(|(i, _)| i)
-                    .unwrap_or(0);
+                    .map_or(0, |(i, _)| i);
                 self.cursor = prev;
                 self.input.remove(self.cursor);
             }
@@ -189,8 +189,7 @@ impl TuiApp {
                 let prev = self.input[..self.cursor]
                     .char_indices()
                     .next_back()
-                    .map(|(i, _)| i)
-                    .unwrap_or(0);
+                    .map_or(0, |(i, _)| i);
                 self.cursor = prev;
             }
             (_, KeyCode::Right) if self.cursor < self.input.len() => {
@@ -280,7 +279,7 @@ pub enum TuiAction {
 
 // ─── Rendering ───────────────────────────────────────────────────────────────
 
-pub fn render(f: &mut Frame, app: &TuiApp) {
+pub fn render(f: &mut Frame<'_>, app: &TuiApp) {
     let total_width = f.area().width;
     let input_height = input_box_height(app, total_width);
 
@@ -310,7 +309,7 @@ fn input_box_height(app: &TuiApp, total_width: u16) -> u16 {
     (content_rows as u16) + 2 // +2 for borders
 }
 
-fn render_output(f: &mut Frame, app: &TuiApp, area: Rect) {
+fn render_output(f: &mut Frame<'_>, app: &TuiApp, area: Rect) {
     let inner_height = area.height.saturating_sub(2) as usize; // borders
     let inner_width = area.width.saturating_sub(2) as usize; // borders
 
@@ -336,7 +335,7 @@ fn render_output(f: &mut Frame, app: &TuiApp, area: Rect) {
         })
         .sum();
 
-    let display: Vec<Line> = stripped.iter().map(|s| Line::from(s.as_str())).collect();
+    let display: Vec<Line<'_>> = stripped.iter().map(|s| Line::from(s.as_str())).collect();
 
     // Compute scroll position in display rows (not raw line count).
     let scroll_from_top = if app.auto_scroll {
@@ -370,7 +369,7 @@ fn render_output(f: &mut Frame, app: &TuiApp, area: Rect) {
     f.render_widget(paragraph, area);
 }
 
-fn render_input(f: &mut Frame, app: &TuiApp, area: Rect) {
+fn render_input(f: &mut Frame<'_>, app: &TuiApp, area: Rect) {
     let style = if app.busy {
         Style::default().fg(Color::DarkGray)
     } else {
@@ -413,6 +412,7 @@ fn render_input(f: &mut Frame, app: &TuiApp, area: Rect) {
 // ─── TUI OutputSink ──────────────────────────────────────────────────────────
 
 /// Create an OutputSink that sends text through a channel to the TUI.
+#[must_use]
 pub fn tui_sink(tx: mpsc::UnboundedSender<String>) -> OutputSink {
     let writer = TuiWriter(tx);
     Arc::new(Mutex::new(Box::new(writer)))

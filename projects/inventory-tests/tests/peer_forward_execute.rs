@@ -35,7 +35,7 @@ impl RemoteExec for SpyExec {
         _caller: Option<CallerIdentity>,
         _cid: Option<String>,
     ) -> anyhow::Result<serde_json::Value> {
-        self.calls.lock().unwrap().push((tool.to_string(), args));
+        self.calls.lock().unwrap().push((tool.to_owned(), args));
         Ok(self.reply.clone())
     }
 }
@@ -48,7 +48,7 @@ fn peered_ctx(reply: serde_json::Value) -> (contract::ToolCtx, Arc<SpyExec>) {
         calls: Mutex::new(Vec::new()),
         reply,
     });
-    let svc: Arc<dyn RemoteExec> = spy.clone();
+    let svc: Arc<dyn RemoteExec> = Arc::<SpyExec>::clone(&spy);
     ctx.register_service(svc);
     ctx.set_peer(Some("peer-under-test".into()));
     (ctx, spy)
@@ -331,15 +331,13 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
         let fwd = &calls[0].1;
         assert_eq!(fwd["dryRun"], serde_json::json!(true), "{tool}: {fwd}");
         for opt_in in ["execute", "apply"] {
-            assert!(
-                !fwd.get(opt_in).and_then(|v| v.as_bool()).unwrap_or(false),
+            assert_ne!(
+                fwd[opt_in],
+                serde_json::json!(true),
                 "{tool} forwarded {opt_in}: {fwd}"
             );
         }
-        assert!(
-            fwd.get("version").is_none_or(|v| v.is_null()),
-            "{tool}: {fwd}"
-        );
+        assert!(fwd["version"].is_null(), "{tool}: {fwd}");
         drop(calls);
     }
 }

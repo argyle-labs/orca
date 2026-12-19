@@ -15,7 +15,7 @@
 use crate::seam::RequestState;
 use std::collections::BTreeMap;
 
-pub(crate) fn rank(state: RequestState) -> u8 {
+pub(crate) const fn rank(state: RequestState) -> u8 {
     match state {
         RequestState::Imported => 8,
         RequestState::Downloading => 7,
@@ -51,6 +51,7 @@ pub struct RawStatusRow {
 /// editions and take the best-progressed state. This is the verified read
 /// [`crate::seam::Requester::status`] returns after the adapter groups its rows —
 /// so the sibling-edition trap can never leak past the seam (#497).
+#[must_use]
 pub fn normalize(rows: &[RawStatusRow]) -> BTreeMap<String, RequestState> {
     let mut out: BTreeMap<String, RequestState> = BTreeMap::new();
     for row in rows {

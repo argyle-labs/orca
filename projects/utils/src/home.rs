@@ -14,8 +14,9 @@ pub const ENV_ORCA_HOME: &str = "ORCA_HOME";
 pub const APP_STATE_DIR: &str = ".orca";
 
 /// Resolve orca's state dir. `None` only when no home can be resolved.
+#[must_use]
 pub fn orca_home() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os(ENV_ORCA_HOME) {
+    if let Some(explicit) = env_var(ENV_ORCA_HOME) {
         let explicit = PathBuf::from(explicit);
         // An ambient `$ORCA_HOME` from the developer's shell points at the LIVE
         // state dir and is checked before `$HOME`, so it would defeat every
@@ -37,6 +38,7 @@ pub fn orca_home() -> Option<PathBuf> {
 /// this is a test binary and the path is not under the system temp dir (where
 /// `tempfile` and the sandbox live).
 #[doc(hidden)]
+#[must_use]
 pub fn diverts_to_sandbox(requested: &Path) -> bool {
     is_cargo_test_binary()
         && !requested.starts_with(std::env::temp_dir())
@@ -45,13 +47,18 @@ pub fn diverts_to_sandbox(requested: &Path) -> bool {
 
 /// `$HOME/.orca` — what a real orca process resolves to with no `$ORCA_HOME`.
 #[doc(hidden)]
+#[must_use]
 pub fn home_state_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(APP_STATE_DIR))
+    env_var("HOME").map(|h| PathBuf::from(h).join(APP_STATE_DIR))
+}
+
+fn env_var(key: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(key)
 }
 
 #[must_use]
 pub fn orca_config_path() -> PathBuf {
-    std::env::var_os("ORCA_CONFIG").map_or_else(
+    env_var("ORCA_CONFIG").map_or_else(
         || {
             home_state_dir()
                 .unwrap_or_else(|| Path::new("/").join(APP_STATE_DIR))
@@ -64,8 +71,9 @@ pub fn orca_config_path() -> PathBuf {
 /// Cargo sets `CARGO_MANIFEST_DIR` for the processes it runs, and test binaries
 /// live in `target/<profile>/deps/` while `cargo run` executes the profile root.
 #[doc(hidden)]
+#[must_use]
 pub fn is_cargo_test_binary() -> bool {
-    if std::env::var_os("CARGO_MANIFEST_DIR").is_none() {
+    if env_var("CARGO_MANIFEST_DIR").is_none() {
         return false;
     }
     std::env::current_exe()

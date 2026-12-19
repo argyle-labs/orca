@@ -20,7 +20,7 @@ pub struct ClaudeBackend {
 impl ClaudeBackend {
     pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Self {
         crate::ensure_crypto_provider();
-        ClaudeBackend {
+        Self {
             client: utils::http::shared().clone(),
             api_key: api_key.into(),
             model: model.into(),
@@ -28,7 +28,8 @@ impl ClaudeBackend {
     }
 
     /// Anthropic models available for server-side use, newest-first.
-    pub fn known_models() -> &'static [&'static str] {
+    #[must_use]
+    pub const fn known_models() -> &'static [&'static str] {
         &[
             "claude-sonnet-4-6",
             "claude-opus-4-7",
@@ -38,7 +39,7 @@ impl ClaudeBackend {
 }
 
 impl ModelBackend for ClaudeBackend {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "claude"
     }
 
@@ -113,7 +114,7 @@ async fn parse_claude_stream(
 
     loop {
         let chunk = tokio::select! {
-            _ = cancel.cancelled() => {
+            () = cancel.cancelled() => {
                 sink_writeln(output, &format!("{}", "\n[interrupted]".yellow()));
                 break;
             }
@@ -129,7 +130,7 @@ async fn parse_claude_stream(
 
         // Process complete lines
         while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_string();
+            let line = buffer[..pos].trim().to_owned();
             buffer.drain(..=pos);
 
             if !line.starts_with("data: ") {
@@ -151,7 +152,7 @@ async fn parse_claude_stream(
                     {
                         result.input_tokens = usage
                             .get("input_tokens")
-                            .and_then(|v| v.as_u64())
+                            .and_then(Value::as_u64)
                             .unwrap_or(0) as u32;
                     }
                 }
@@ -169,12 +170,12 @@ async fn parse_claude_stream(
                                 .pointer("/content_block/id")
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
-                                .to_string();
+                                .to_owned();
                             let name = event
                                 .pointer("/content_block/name")
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
-                                .to_string();
+                                .to_owned();
                             sink_write(output, &format!("\n{}", format!("⚙ {name}").cyan()));
                             tool_accum.insert(idx, (id, name, String::new()));
                         }
@@ -221,7 +222,7 @@ async fn parse_claude_stream(
                     if let Some(usage) = event.pointer("/usage").and_then(Value::as_object) {
                         result.output_tokens = usage
                             .get("output_tokens")
-                            .and_then(|v| v.as_u64())
+                            .and_then(Value::as_u64)
                             .unwrap_or(0) as u32;
                     }
                     result.stop_reason =

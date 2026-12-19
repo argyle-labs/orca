@@ -93,7 +93,7 @@ impl Session {
                 } else {
                     self.tools.execute(tc.id.clone(), &tc.name, &tc.input).await
                 };
-                r.tool_use_id = tc.id.clone();
+                r.tool_use_id.clone_from(&tc.id);
 
                 let summary = util::summarize_result(&tc.name, &r.content, r.is_error);
                 if r.is_error {
@@ -123,7 +123,7 @@ impl Session {
     fn check_commit_status(&self) {
         let cwd = std::env::current_dir()
             .ok()
-            .and_then(|p| p.to_str().map(|s| s.to_string()));
+            .and_then(|p| p.to_str().map(ToOwned::to_owned));
         if let Some(dir) = cwd
             && let Some(count) = util::check_git_changes(&dir)
             && count >= 5
@@ -149,6 +149,7 @@ mod tests {
     use ::model::{BackendResponse, ModelBackend, OutputSink, buffer_sink};
     use contract::ToolCall;
     use contract::ToolDef;
+    use contract::config::Ports;
     use contract::config::{Config, Model};
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -166,7 +167,7 @@ mod tests {
             app_dir: dir.to_path_buf(),
             memory_root: dir.join("memory"),
             db_path: dir.join("test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         }
     }
 
@@ -230,11 +231,11 @@ mod tests {
             Box::pin(async move { Ok(resp) })
         }
 
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "scripted"
         }
 
-        fn model_id(&self) -> &str {
+        fn model_id(&self) -> &'static str {
             "scripted-1"
         }
 
@@ -264,7 +265,7 @@ mod tests {
             ..Default::default()
         }]));
 
-        s.chat("hi there".to_string()).await.unwrap();
+        s.chat("hi there".to_owned()).await.unwrap();
 
         // user turn + one assistant turn, nothing more (no tool round).
         assert_eq!(s.messages.len(), 2);
@@ -303,7 +304,7 @@ mod tests {
             },
         ]));
 
-        s.chat("do the thing".to_string()).await.unwrap();
+        s.chat("do the thing".to_owned()).await.unwrap();
 
         // user, assistant(w/ tool call), tool results, assistant(final).
         assert_eq!(s.messages.len(), 4);
@@ -350,7 +351,7 @@ mod tests {
             ..Default::default()
         }]));
 
-        s.chat("quiet".to_string()).await.unwrap();
+        s.chat("quiet".to_owned()).await.unwrap();
 
         assert!(matches!(
             &s.messages[1],
@@ -373,7 +374,7 @@ mod tests {
             ..Default::default()
         }]));
 
-        s.chat("logged input".to_string()).await.unwrap();
+        s.chat("logged input".to_owned()).await.unwrap();
 
         // The turns landed in messages regardless of the log branch executing.
         assert_eq!(s.messages.len(), 2);
@@ -412,7 +413,7 @@ mod tests {
             },
         ]));
 
-        s.chat("go".to_string()).await.unwrap();
+        s.chat("go".to_owned()).await.unwrap();
 
         // Three backend calls: two tool rounds + one terminal.
         assert_eq!(s.ledger.total_calls, 3);

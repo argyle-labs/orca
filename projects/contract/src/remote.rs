@@ -30,6 +30,7 @@ impl CallerIdentity {
     /// True if this caller's role meets `required` in the shared tier order,
     /// so `super-admin` passes an `admin` gate where `role == "admin"` would
     /// refuse it.
+    #[must_use]
     pub fn satisfies(&self, required: &str) -> bool {
         crate::roles::satisfies(&self.role, required)
     }

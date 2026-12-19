@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-pub fn parse_allowlist(text: &str) -> BTreeSet<String> {
+pub(super) fn parse_allowlist(text: &str) -> BTreeSet<String> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -8,14 +8,18 @@ pub fn parse_allowlist(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-pub struct Rewrite {
+pub(super) struct Rewrite {
     pub source: String,
     pub unused: BTreeSet<String>,
     pub gets: usize,
     pub rewritten: usize,
 }
 
-pub fn classify_gets(src: &str, allow: &BTreeSet<String>, gated: &BTreeSet<String>) -> Rewrite {
+pub(super) fn classify_gets(
+    src: &str,
+    allow: &BTreeSet<String>,
+    gated: &BTreeSet<String>,
+) -> Rewrite {
     if let Some(both) = allow.intersection(gated).next() {
         panic!("{both} is both read-allowlisted and gated");
     }
@@ -76,7 +80,7 @@ pub fn classify_gets(src: &str, allow: &BTreeSet<String>, gated: &BTreeSet<Strin
     }
 }
 
-pub fn check_unused(
+pub(super) fn check_unused(
     unused: &BTreeSet<String>,
     gated: &BTreeSet<String>,
     no_tool: &BTreeSet<String>,

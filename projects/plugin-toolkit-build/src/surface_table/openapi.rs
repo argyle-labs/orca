@@ -209,8 +209,8 @@ pub(crate) fn build(
     let defs = schema_defs(&out, &components)?;
     Ok((
         ApiSurface {
-            format: FORMAT.to_string(),
-            surface: surface.to_string(),
+            format: FORMAT.to_owned(),
+            surface: surface.to_owned(),
             kind: SurfaceKind::Openapi,
             base: Base {
                 api_root: opts.api_root.clone(),
@@ -229,15 +229,15 @@ pub(crate) fn build(
 pub(crate) fn progenitor_ident(input: &str) -> String {
     use heck::ToSnakeCase;
     let out = match input {
-        "+1" => "plus1".to_string(),
-        "-1" => "minus1".to_string(),
+        "+1" => "plus1".to_owned(),
+        "-1" => "minus1".to_owned(),
         _ => input
             .replace('\'', "")
             .replace(|c: char| !unicode_ident::is_xid_continue(c), "-")
             .to_snake_case(),
     };
     let out = match out.chars().next() {
-        None => "x".to_string(),
+        None => "x".to_owned(),
         Some(c) if unicode_ident::is_xid_start(c) => out,
         Some(_) => format!("_{out}"),
     };
@@ -330,7 +330,7 @@ fn op_params(item: &Value, op: &Value, components: &Value) -> Result<Vec<Param>>
                 .and_then(Value::as_str)
                 .context("parameter without a name")?;
             let location = p.get("in").and_then(Value::as_str).unwrap_or_default();
-            by_key.insert((name.to_string(), location.to_string()), p);
+            by_key.insert((name.to_owned(), location.to_owned()), p);
         }
     }
     let mut names = BTreeSet::new();
@@ -394,7 +394,7 @@ fn with_body(
         bail!("a parameter named `{BODY_PARAM}` collides with the request body");
     }
     params.push(Param {
-        name: BODY_PARAM.to_string(),
+        name: BODY_PARAM.to_owned(),
         location: ParamIn::Body,
         wire: None,
         required: body
@@ -411,7 +411,7 @@ fn with_body(
         Some(OpBody {
             schema: Value::Object(Map::new()),
             content_type: content_type.clone(),
-            param: Some(BODY_PARAM.to_string()),
+            param: Some(BODY_PARAM.to_owned()),
         }),
     )))
 }
@@ -459,12 +459,12 @@ fn response_kinds(spec: &Value) -> Result<BTreeMap<(String, String), ResponseKin
             if json_media(content).is_some() {
                 continue;
             }
-            let kind = match content.keys().find(|ct| !is_text(ct)) {
-                Some(ct) => ResponseKind::Binary {
+            let kind = content
+                .keys()
+                .find(|ct| !is_text(ct))
+                .map_or(ResponseKind::Text, |ct| ResponseKind::Binary {
                     content_type: ct.clone(),
-                },
-                None => ResponseKind::Text,
-            };
+                });
             out.insert((method.to_ascii_uppercase(), path.clone()), kind);
         }
     }
@@ -690,7 +690,7 @@ mod tests {
         assert!(build(&spec(), "pve", &opts, None).is_err());
     }
 
-    fn one_path(item: serde_json::Value) -> Result<ApiSurface> {
+    fn one_path(item: Value) -> Result<ApiSurface> {
         let spec = json!({
             "openapi": "3.0.3",
             "info": {"title": "t", "version": "1"},
@@ -714,7 +714,7 @@ mod tests {
 
     #[test]
     fn body_prefers_json_skips_multipart_and_keeps_optional() {
-        let op = |content: serde_json::Value, required: bool| {
+        let op = |content: Value, required: bool| {
             json!({"post": {
                 "operationId": "x",
                 "requestBody": {"required": required, "content": content},

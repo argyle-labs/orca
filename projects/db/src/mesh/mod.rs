@@ -96,7 +96,7 @@ pub fn list_peer_summaries(conn: &Connection) -> Result<Vec<PeerSummary>> {
             } else {
                 "active"
             }
-            .to_string();
+            .to_owned();
             Ok(PeerSummary {
                 peer_id: r.get::<_, String>(0)?,
                 hostname: r.get::<_, String>(1)?,

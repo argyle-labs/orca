@@ -53,6 +53,7 @@ pub fn shutdown() {
 }
 
 /// Whether shutdown has been requested. Cheap, lock-free.
+#[must_use]
 pub fn is_shutting_down() -> bool {
     token().is_cancelled()
 }
@@ -82,13 +83,13 @@ mod tests {
         let data = std::sync::Arc::new(tokio::sync::Mutex::new(0u32));
 
         let child_token = token.clone();
-        let child_data = data.clone();
+        let child_data = std::sync::Arc::clone(&data);
         tracker.spawn(async move {
             // Simulate a write in progress that must complete atomically.
             let mut guard = child_data.lock().await;
             tokio::select! {
-                _ = child_token.cancelled() => {}
-                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                () = child_token.cancelled() => {}
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
             }
             *guard = 42; // critical section finishes regardless of cancel
         });

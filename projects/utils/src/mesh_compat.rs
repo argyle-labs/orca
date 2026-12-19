@@ -56,12 +56,14 @@ pub const LEGACY_SUBSCRIBE_HEARTBEAT: &str = "pod/subscribe.heartbeat";
 /// Gated with `pki`, which owns the CURRENT names: a consumer thin enough to
 /// build `utils` without PKI has no listener to answer with.
 #[cfg(feature = "pki")]
+#[must_use]
 pub fn accepts_server_sni(sni: &str) -> bool {
     sni == crate::pki::MESH_SERVER_SAN || sni == LEGACY_SERVER_SNI
 }
 
 /// Should the bootstrap listener answer this SNI? See [`accepts_server_sni`].
 #[cfg(feature = "pki")]
+#[must_use]
 pub fn accepts_bootstrap_sni(sni: &str) -> bool {
     sni == crate::pki::MESH_BOOTSTRAP_SAN || sni == LEGACY_BOOTSTRAP_SNI
 }
@@ -74,24 +76,28 @@ pub fn accepts_bootstrap_sni(sni: &str) -> bool {
 /// rather than a name mismatch. A caller dials with
 /// [`crate::pki::MESH_SERVER_SAN`] first and falls back to this only when the
 /// handshake is refused, so an upgraded fleet never pays for it.
-pub fn server_sni_fallback() -> &'static str {
+#[must_use]
+pub const fn server_sni_fallback() -> &'static str {
     LEGACY_SERVER_SNI
 }
 
 /// Legacy DNS names a mesh SERVER cert must also carry so a pre-rename peer
 /// can validate it. Empty once this module is deleted.
+#[must_use]
 pub fn legacy_server_sans() -> Vec<String> {
-    vec![LEGACY_SERVER_SNI.to_string()]
+    vec![LEGACY_SERVER_SNI.to_owned()]
 }
 
 /// Legacy per-host DNS names a mesh CLIENT cert must also carry.
+#[must_use]
 pub fn legacy_client_sans(host_cn: &str) -> Vec<String> {
     vec![format!("{host_cn}.{LEGACY_SERVER_SNI}")]
 }
 
 /// Legacy DNS names a BOOTSTRAP cert must also carry.
+#[must_use]
 pub fn legacy_bootstrap_sans() -> Vec<String> {
-    vec![LEGACY_BOOTSTRAP_SNI.to_string()]
+    vec![LEGACY_BOOTSTRAP_SNI.to_owned()]
 }
 
 /// Does `err` mean "this peer cannot be reached under the CURRENT name",
@@ -120,6 +126,7 @@ pub fn legacy_bootstrap_sans() -> Vec<String> {
 ///
 /// Anything else — a host that is down, a genuine CA mismatch — must NOT retry:
 /// a second dial would double the timeout on an unreachable host.
+#[must_use]
 pub fn is_sni_refusal(err: &str) -> bool {
     let e = err.to_lowercase();
     let refused_the_name = e.contains("accessdenied")
@@ -175,8 +182,8 @@ mod tests {
         // Issuance must stay dual-named for as long as the listener answers
         // both: a cert carrying only the current name would be rejected by the
         // very peers this module exists to keep reachable.
-        assert!(legacy_server_sans().contains(&"pod.orca.local".to_string()));
-        assert!(legacy_bootstrap_sans().contains(&"pod-bootstrap.orca.local".to_string()));
-        assert!(legacy_client_sans("host-a").contains(&"host-a.pod.orca.local".to_string()));
+        assert!(legacy_server_sans().contains(&"pod.orca.local".to_owned()));
+        assert!(legacy_bootstrap_sans().contains(&"pod-bootstrap.orca.local".to_owned()));
+        assert!(legacy_client_sans("host-a").contains(&"host-a.pod.orca.local".to_owned()));
     }
 }

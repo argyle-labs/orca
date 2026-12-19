@@ -53,10 +53,9 @@ fn split_url(url: &str) -> Option<(String, String, Option<u16>, Option<String>)>
         return None;
     }
     // Split the authority from the export path, dropping any query/fragment.
-    let (authority, tail) = match rest.find(['/', '?', '#']) {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, ""),
-    };
+    let (authority, tail) = rest
+        .find(['/', '?', '#'])
+        .map_or((rest, ""), |i| (&rest[..i], &rest[i..]));
     // The export path is the leading-`/` portion before any `?`/`#`; a bare
     // authority (no `/…`) has no path.
     let path = tail.strip_prefix('/').map(|_| {
@@ -71,10 +70,10 @@ fn split_url(url: &str) -> Option<(String, String, Option<u16>, Option<String>)>
     } else if let Some((h, p)) = authority.rsplit_once(':') {
         // Only treat trailing `:NNNN` as a port when it parses; otherwise the
         // colon belongs to a bare (unbracketed) IPv6 literal.
-        match p.parse::<u16>() {
-            Ok(port) => (h.to_owned(), Some(port)),
-            Err(_) => (authority.to_owned(), None),
-        }
+        p.parse::<u16>().map_or_else(
+            |_| (authority.to_owned(), None),
+            |port| (h.to_owned(), Some(port)),
+        )
     } else {
         (authority.to_owned(), None)
     };

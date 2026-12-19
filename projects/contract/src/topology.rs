@@ -59,7 +59,7 @@ pub struct ClaimEndpoint {
 pub use ::utils::route::{Route, Routes};
 
 fn default_protocol() -> String {
-    "tcp".to_string()
+    "tcp".to_owned()
 }
 
 fn is_tcp(p: &str) -> bool {
@@ -165,6 +165,7 @@ impl TopologyClaim {
     /// Canonical shape: `"<host>\u{1f}<normalized-signal>"` — the `\u{1f}` unit
     /// separator can't occur in a hostname or a filesystem path, so the two
     /// segments never collide.
+    #[must_use]
     pub fn normalize_service_identity(
         host: &str,
         working_dir: Option<&str>,
@@ -206,7 +207,7 @@ fn normalize_path_key(path: &str) -> String {
     let trimmed = path.trim_end_matches('/');
     // Collapse duplicate slashes without allocating unless needed.
     if !trimmed.contains("//") {
-        return trimmed.to_string();
+        return trimmed.to_owned();
     }
     let mut out = String::with_capacity(trimmed.len());
     let mut prev_slash = false;
@@ -246,7 +247,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TopologyCollector>>>> =
 /// rebuild / plugin reload doesn't duplicate collectors.
 pub fn register_collector(collector: Arc<dyn TopologyCollector>) {
     let mut g = GLOBAL.write().expect("topology registry poisoned");
-    let name = collector.name().to_string();
+    let name = collector.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|c| c.name() == name) {
         *slot = collector;
     } else {
@@ -348,7 +349,7 @@ impl TopologyCollector for TopologyCollectorProxy {
     }
 
     async fn collect_claims(&self) -> Result<Vec<TopologyClaim>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("topology", &name);
         let out =
@@ -374,14 +375,16 @@ pub enum AddrKind {
 }
 
 impl AddrKind {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            AddrKind::LanV4 => "lan_v4",
-            AddrKind::LanV6 => "lan_v6",
+            Self::LanV4 => "lan_v4",
+            Self::LanV6 => "lan_v6",
         }
     }
 }
 
+#[must_use]
 pub fn classify_ip(raw: &str) -> Option<(AddrKind, IpAddr)> {
     let bare = raw.trim();
     let bare = bare.split('/').next().unwrap_or(bare).trim();
@@ -456,19 +459,19 @@ mod tests {
             Some("different-project-name"),
         );
         assert_ne!(wd, proj_only);
-        assert_eq!(wd, Some("host1\u{1f}/opt/stacks/arr".to_string()));
+        assert_eq!(wd, Some("host1\u{1f}/opt/stacks/arr".to_owned()));
     }
 
     #[test]
     fn falls_back_to_project_name_without_working_dir() {
         let key = TopologyClaim::normalize_service_identity("host1", None, Some("media"));
-        assert_eq!(key, Some("host1\u{1f}media".to_string()));
+        assert_eq!(key, Some("host1\u{1f}media".to_owned()));
     }
 
     #[test]
     fn blank_working_dir_falls_through_to_project() {
         let key = TopologyClaim::normalize_service_identity("host1", Some("   "), Some("media"));
-        assert_eq!(key, Some("host1\u{1f}media".to_string()));
+        assert_eq!(key, Some("host1\u{1f}media".to_owned()));
     }
 
     #[test]

@@ -20,7 +20,7 @@ fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub struct Fixture {
@@ -151,10 +151,10 @@ async fn second_login_revokes_prior_session() {
     let first = login("carol", "pw1").await.unwrap();
     assert_eq!(first.username, "carol");
     let path = files::ops::orca_home().unwrap().join("session");
-    let sid1 = std::fs::read_to_string(&path).unwrap().trim().to_string();
+    let sid1 = std::fs::read_to_string(&path).unwrap().trim().to_owned();
 
-    let _ = login("carol", "pw1").await.unwrap();
-    let sid2 = std::fs::read_to_string(&path).unwrap().trim().to_string();
+    _ = login("carol", "pw1").await.unwrap();
+    let sid2 = std::fs::read_to_string(&path).unwrap().trim().to_owned();
     assert_ne!(sid1, sid2, "second login mints a fresh sid");
 
     let conn = db::open_default().unwrap();

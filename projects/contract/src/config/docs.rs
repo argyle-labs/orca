@@ -28,6 +28,7 @@ pub fn list_filenames() -> Vec<String> {
 
 /// All embedded config doc base names without extension (e.g. `TOOL_RULES`,
 /// `plugin-schema`). Useful for the CLI lister.
+#[must_use]
 pub fn list_basenames() -> Vec<String> {
     let mut names: Vec<String> = filenames()
         .filter_map(|s| {
@@ -45,12 +46,13 @@ pub fn list_basenames() -> Vec<String> {
 ///   2. `<NAME>.md` (uppercase)
 ///   3. `<name>.json`
 ///   4. `<name>` (verbatim — for callers passing the full filename)
+#[must_use]
 pub fn get(name: &str) -> Option<String> {
     let candidates = [
         format!("{name}.md"),
         format!("{}.md", name.to_uppercase()),
         format!("{name}.json"),
-        name.to_string(),
+        name.to_owned(),
     ];
     for candidate in candidates {
         if let Some(file) = CONFIG_DOCS.get_file(&candidate) {

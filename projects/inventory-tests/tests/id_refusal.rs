@@ -41,7 +41,7 @@ use system_storage as _;
 fn uuid_id_props() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for tool in dispatch::mcp_definitions() {
-        let name = tool["name"].as_str().unwrap_or_default().to_string();
+        let name = tool["name"].as_str().unwrap_or_default().to_owned();
         if let Some(Value::Object(props)) = tool["inputSchema"].get("properties") {
             for (prop, schema) in props {
                 if is_id_name(prop) && is_uuid_typed(schema) {

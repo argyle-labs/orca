@@ -88,7 +88,7 @@ impl Parse for EndpointResourceAttr {
 pub(crate) fn expand(attr: EndpointResourceAttr, item: ItemStruct) -> syn::Result<TokenStream2> {
     let named = match &item.fields {
         Fields::Named(n) => &n.named,
-        _ => {
+        Fields::Unnamed(_) | Fields::Unit => {
             return Err(syn::Error::new_spanned(
                 &item.ident,
                 "#[endpoint_resource] requires a struct with named fields",
@@ -132,7 +132,7 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: ItemStruct) -> syn::Resul
     }
 
     let shared = attr.table.is_none();
-    let table = attr.table.unwrap_or_else(|| "endpoints".to_string());
+    let table = attr.table.unwrap_or_else(|| "endpoints".to_owned());
 
     let resource = EndpointResource {
         plugin: attr.plugin,
@@ -146,10 +146,10 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: ItemStruct) -> syn::Resul
     };
 
     let struct_ident = &item.ident;
-    let alias = if struct_ident != "EndpointRow" {
-        quote! { pub type #struct_ident = EndpointRow; }
-    } else {
+    let alias = if struct_ident == "EndpointRow" {
         quote! {}
+    } else {
+        quote! { pub type #struct_ident = EndpointRow; }
     };
 
     let expanded = crate::endpoint_resource::expand(resource)?;

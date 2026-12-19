@@ -26,6 +26,7 @@
 //! - `SCHEMAS: &[(&str, &str)]` — `(version, schema_json_bytes)` pairs via
 //!   `include_str!`, so the plugin can drift-check at runtime without I/O.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -73,7 +74,7 @@ pub(crate) fn render_modules(schemas_dir: &Path, queries_dir: &Path) -> Result<S
         for q in &query_files {
             tokens.extend(emit(q, schema_path));
         }
-        combined.push_str(&format!("pub mod {module} {{\n"));
+        _ = writeln!(combined, "pub mod {module} {{");
         combined.push_str("pub type BigInt = String;\n");
         combined.push_str("pub type PrefixedID = String;\n");
         combined.push_str("pub type DateTime = String;\n");
@@ -93,14 +94,14 @@ pub(crate) fn render_modules(schemas_dir: &Path, queries_dir: &Path) -> Result<S
 
     combined.push_str("pub const SUPPORTED_VERSIONS: &[(&str, &str)] = &[");
     for (v, m) in &supported {
-        combined.push_str(&format!("(\"{v}\", \"{m}\"),"));
+        _ = write!(combined, "(\"{v}\", \"{m}\"),");
     }
     combined.push_str("];\n");
 
     combined.push_str("pub const SCHEMAS: &[(&str, &str)] = &[");
     for (version, schema_path) in &versions {
         let escaped = schema_path.display().to_string().replace('\\', "\\\\");
-        combined.push_str(&format!("(\"{version}\", include_str!(\"{escaped}\")),"));
+        _ = write!(combined, "(\"{version}\", include_str!(\"{escaped}\")),");
     }
     combined.push_str("];\n");
     Ok(combined)
@@ -112,7 +113,7 @@ pub(crate) fn schema_versions(schemas_dir: &Path) -> Vec<(String, PathBuf)> {
         .filter_map(|p| {
             let name = p.file_name()?.to_string_lossy().to_string();
             let stripped = name.strip_suffix(".introspection.json")?;
-            Some((stripped.to_string(), p))
+            Some((stripped.to_owned(), p))
         })
         .collect();
     versions.sort_by(|a, b| a.0.cmp(&b.0));
@@ -136,8 +137,8 @@ fn collect_files(dir: &Path, ext: &str) -> Vec<PathBuf> {
 fn emit(query_path: &Path, schema_path: &Path) -> proc_macro2::TokenStream {
     let mut opts = GraphQLClientCodegenOptions::new(CodegenMode::Cli);
     opts.set_module_visibility(syn1::parse_quote!(pub));
-    opts.set_response_derives("Debug,Clone".to_string());
-    opts.set_variables_derives("Debug,Clone".to_string());
+    opts.set_response_derives("Debug,Clone".to_owned());
+    opts.set_variables_derives("Debug,Clone".to_owned());
     generate_module_token_stream(query_path.to_path_buf(), schema_path, opts)
         .unwrap_or_else(|e| panic!("codegen {}: {e}", query_path.display()))
 }

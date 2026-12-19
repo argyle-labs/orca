@@ -79,7 +79,7 @@ pub fn register_status_provider(provider: Arc<dyn ReplicationStatusProvider>) {
     let mut g = PROVIDERS
         .write()
         .expect("replication status registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -126,7 +126,7 @@ pub async fn resolve(
     match p.status(folder, members).await {
         Ok(status) => Some(status),
         Err(e) => Some(ReplicationStatus {
-            provider: provider.to_string(),
+            provider: provider.to_owned(),
             healthy: false,
             last_sync_ms: None,
             detail: Some(e.to_string()),
@@ -217,12 +217,12 @@ impl ReplicationStatusProvider for ReplicationStatusProxy {
         members: &[String],
     ) -> Result<ReplicationStatus, StorageError> {
         let args = StatusArgs {
-            folder: folder.to_string(),
+            folder: folder.to_owned(),
             members: members.to_vec(),
         };
         let args_json = serde_json::to_string(&args)
             .map_err(|e| StorageError::Other(format!("encode `{STATUS_OP}` args: {e}")))?;
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("replication", &self.name);
         let out = tokio::task::spawn_blocking(move || invoke(STATUS_OP, args_json, call))
             .await
@@ -277,7 +277,7 @@ mod proxy_tests {
             let args: StatusArgs =
                 serde_json::from_str(&args_json).map_err(|e| StorageError::Other(e.to_string()))?;
             let status = ReplicationStatus {
-                provider: "syncthing".to_string(),
+                provider: "syncthing".to_owned(),
                 healthy: !args.members.is_empty(),
                 last_sync_ms: Some(42),
                 detail: Some(format!("{}: {} members", args.folder, args.members.len())),
@@ -285,9 +285,9 @@ mod proxy_tests {
             serde_json::to_string(&status).map_err(|e| StorageError::Other(e.to_string()))
         });
 
-        register_from_def("syncthing".to_string(), thunk).expect("register");
+        register_from_def("syncthing".to_owned(), thunk).expect("register");
 
-        let members = vec!["10.0.0.10".to_string(), "10.0.0.11".to_string()];
+        let members = vec!["10.0.0.10".to_owned(), "10.0.0.11".to_owned()];
         let status = resolve("syncthing", "media", &members)
             .await
             .expect("provider registered → Some");
@@ -304,7 +304,7 @@ mod proxy_tests {
     #[tokio::test]
     async fn dispatch_op_rejects_unknown_op() {
         let p = FakeSync {
-            name: "syncthing".to_string(),
+            name: "syncthing".to_owned(),
             healthy: true,
         };
         let e = dispatch_op(&p, "nope", serde_json::json!({}))

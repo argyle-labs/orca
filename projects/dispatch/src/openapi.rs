@@ -20,10 +20,10 @@ pub fn inject_tool_paths(spec: &mut Value) {
     };
 
     // OpenAPI 3.1 + 2020-12 schema dialect. Schemars 1.x emits 2020-12 natively.
-    obj.insert("openapi".to_string(), Value::String("3.1.0".to_string()));
+    obj.insert("openapi".to_owned(), Value::String("3.1.0".to_owned()));
     obj.insert(
-        "jsonSchemaDialect".to_string(),
-        Value::String("https://json-schema.org/draft/2020-12/schema".to_string()),
+        "jsonSchemaDialect".to_owned(),
+        Value::String("https://json-schema.org/draft/2020-12/schema".to_owned()),
     );
 
     // Declare the cookie-based session as a security scheme so Scalar's
@@ -33,15 +33,15 @@ pub fn inject_tool_paths(spec: &mut Value) {
     // cookie jar do the rest — every subsequent "try it" request is
     // same-origin so the cookie auto-attaches.
     let components = obj
-        .entry("components".to_string())
+        .entry("components".to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
     if let Some(c) = components.as_object_mut() {
         let schemes = c
-            .entry("securitySchemes".to_string())
+            .entry("securitySchemes".to_owned())
             .or_insert_with(|| Value::Object(Map::new()));
         if let Some(s) = schemes.as_object_mut() {
             s.insert(
-                "cookieAuth".to_string(),
+                "cookieAuth".to_owned(),
                 json!({
                     "type": "apiKey",
                     "in": "cookie",
@@ -52,7 +52,7 @@ pub fn inject_tool_paths(spec: &mut Value) {
         }
     }
     obj.insert(
-        "security".to_string(),
+        "security".to_owned(),
         Value::Array(vec![json!({ "cookieAuth": [] })]),
     );
 
@@ -388,12 +388,12 @@ pub fn inject_unit_paths(spec: &mut Value) {
 /// own NAME so they land in a sensibly-named nav group, not "".
 fn tag_for(domain: &str, name: &str) -> String {
     if domain.is_empty() {
-        return name.to_string();
+        return name.to_owned();
     }
     let mut it = domain.split('.');
     match (it.next(), it.next()) {
         (Some(a), Some(b)) => format!("{a}.{b}"),
-        _ => domain.to_string(),
+        _ => domain.to_owned(),
     }
 }
 
@@ -410,10 +410,9 @@ fn tag_group_name(root: &str) -> String {
         .filter(|w| !w.is_empty())
         .map(|w| {
             let mut c = w.chars();
-            match c.next() {
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                None => String::new(),
-            }
+            c.next().map_or_else(String::new, |f| {
+                f.to_uppercase().collect::<String>() + c.as_str()
+            })
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -539,6 +538,7 @@ fn report_collisions(surface: &str, collisions: &std::collections::BTreeSet<Stri
 /// Exposed so a test in a crate that actually links the tool buckets can assert
 /// it is empty — `dispatch`'s own test binary links none, so the walk would be
 /// vacuous here.
+#[must_use]
 pub fn colliding_schema_names() -> Vec<String> {
     tool_surface_defs().1.into_iter().collect()
 }
@@ -548,6 +548,7 @@ pub fn colliding_schema_names() -> Vec<String> {
 /// sharing a name with a utoipa-registered schema is caught. Defs are
 /// post-processed as the built spec's are ([`inject_tool_paths`] then
 /// [`replace_boolean_schemas`]).
+#[must_use]
 pub fn colliding_schema_names_with(components: &Map<String, Value>) -> Vec<String> {
     let (mut defs, mut collisions) = tool_surface_defs();
     for v in defs.values_mut() {
@@ -587,7 +588,7 @@ fn rewrite_refs(v: &mut Value, namespace: &str) {
                 rewrite_refs(child, namespace);
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -628,7 +629,7 @@ fn wrap_ref_siblings(v: &mut Value) {
                 if !rest.is_empty() {
                     all_of.push(Value::Object(rest));
                 }
-                map.insert("allOf".to_string(), Value::Array(all_of));
+                map.insert("allOf".to_owned(), Value::Array(all_of));
             }
             for child in map.values_mut() {
                 wrap_ref_siblings(child);
@@ -639,7 +640,7 @@ fn wrap_ref_siblings(v: &mut Value) {
                 wrap_ref_siblings(child);
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -675,6 +676,7 @@ pub const SCHEMA_MAP_KEYS: &[&str] = &[
 pub const DATA_KEYS: &[&str] = &["example", "examples", "default", "const", "enum"];
 
 /// True when `key` holds instance data rather than schema.
+#[must_use]
 pub fn is_data_key(key: &str) -> bool {
     DATA_KEYS.contains(&key) || key.starts_with("x-")
 }
@@ -724,7 +726,7 @@ pub fn replace_boolean_schemas(v: &mut Value) {
             }
         }
         Value::Array(arr) => arr.iter_mut().for_each(replace_boolean_schemas),
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -736,6 +738,7 @@ pub fn replace_boolean_schemas(v: &mut Value) {
 /// build-time uniqueness assertion in `inventory-tests` guards against that;
 /// the naming rule (no underscores in dotted-name segments) is what keeps the
 /// map injective in practice.
+#[must_use]
 pub fn mcp_name(name: &str) -> String {
     name.replace('.', "_")
 }
@@ -743,6 +746,7 @@ pub fn mcp_name(name: &str) -> String {
 /// `engine.list` → `engineList`. camelCase the dotted tool name so hey-api
 /// generates an idiomatic JS method name per tool. Also collapses `_`/`-`, so
 /// it shares `mcp_name`'s non-injectivity — see the uniqueness assertion.
+#[must_use]
 pub fn operation_id_for(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut upper = false;
@@ -816,7 +820,7 @@ mod tests {
             "update",
         ]
         .iter()
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .collect();
         let groups = build_tag_groups(&tags);
         assert_eq!(
@@ -1187,7 +1191,7 @@ mod tests {
 
         struct P;
         impl UnitProvider for P {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "openapi-unit-test"
             }
             fn declarations(&self) -> Vec<KindDeclaration> {
@@ -1197,7 +1201,7 @@ mod tests {
                     verbs: vec![
                         VerbDecl::list(),
                         VerbDecl {
-                            verb: contract::unit::Verb::Update,
+                            verb: unit::Verb::Update,
                             query_schema: None,
                             actions: vec![ActionDecl {
                                 action: "tune".into(),
@@ -1212,7 +1216,7 @@ mod tests {
                 Box::pin(async { Ok(vec![]) })
             }
             fn invoke(&self, _args: VerbArgs) -> BoxFuture<'_, anyhow::Result<VerbOutcome>> {
-                Box::pin(async { Ok(VerbOutcome::Action(Default::default())) })
+                Box::pin(async { Ok(VerbOutcome::Action(unit::ActionOutcome::default())) })
             }
         }
 

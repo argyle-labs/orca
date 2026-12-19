@@ -15,6 +15,7 @@ pub struct BashPermissions {
 }
 
 impl BashPermissions {
+    #[must_use]
     pub fn is_allowed(&self, cmd: &str) -> bool {
         if self.auto_approve {
             return true;
@@ -72,8 +73,8 @@ pub async fn run_bash(
         sink_writeln(output, &format!("{} {}", "⚡".yellow(), command.dimmed()));
     }
 
-    let command = command.to_string();
-    let working_dir = working_dir.map(str::to_string);
+    let command = command.to_owned();
+    let working_dir = working_dir.map(str::to_owned);
 
     let output_result = tokio::task::spawn_blocking(move || -> Result<std::process::Output> {
         let mut cmd = Command::new("bash");
@@ -86,19 +87,17 @@ pub async fn run_bash(
             .stderr(std::process::Stdio::piped())
             .spawn()?;
 
-        let timeout = Duration::from_secs(120);
+        let timeout = Duration::from_mins(2);
         let start = std::time::Instant::now();
         loop {
-            match child.try_wait()? {
-                Some(_) => break,
-                None => {
-                    if start.elapsed() > timeout {
-                        _ = child.kill();
-                        bail!("command timed out after {}s", timeout.as_secs());
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+            if child.try_wait()?.is_some() {
+                break;
             }
+            if start.elapsed() > timeout {
+                _ = child.kill();
+                bail!("command timed out after {}s", timeout.as_secs());
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
         Ok(child.wait_with_output()?)
     })

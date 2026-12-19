@@ -16,7 +16,9 @@ pub struct RotationGuard {
 impl Drop for RotationGuard {
     fn drop(&mut self) {
         self.local.clear();
-        let mut locks = LOCAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut locks = LOCAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for key in &self.keys {
             if locks.get(key).is_some_and(|l| Arc::strong_count(l) == 1) {
                 locks.remove(key);
@@ -33,12 +35,13 @@ fn keys(account_id: &str, secret_ref: &str) -> Vec<String> {
 }
 
 fn local_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
-    LOCAL
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(key.to_string())
-        .or_default()
-        .clone()
+    Arc::clone(
+        LOCAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key.to_owned())
+            .or_default(),
+    )
 }
 
 fn lock_path(key: &str) -> Option<std::path::PathBuf> {

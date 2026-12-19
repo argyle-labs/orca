@@ -62,8 +62,6 @@ const TICK_INTERVAL: Duration = Duration::from_mins(1);
 struct ScheduleRow {
     /// Canonical tool name to invoke, e.g. `"host.backup.run"`.
     job: String,
-    /// Cron expression. 5-field (Unix) or 6-field (with seconds) accepted
-    /// per the `cron` crate.
     cron: String,
     /// Optional input to the tool. If omitted, dispatches with `{}`.
     #[serde(default)]

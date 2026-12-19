@@ -61,9 +61,9 @@ pub struct Ports {
 impl Default for Ports {
     fn default() -> Self {
         Self {
-            http: consts::APP_REST_HTTP_PORT,
-            https: consts::APP_REST_HTTPS_PORT,
-            mesh: consts::APP_PLUGIN_PORT,
+            http: APP_REST_HTTP_PORT,
+            https: APP_REST_HTTPS_PORT,
+            mesh: APP_PLUGIN_PORT,
         }
     }
 }
@@ -76,6 +76,7 @@ impl Ports {
     ///
     /// Unparseable values log a warning and pass the base through
     /// unchanged so operator typos don't take a daemon offline.
+    #[must_use]
     pub fn apply_env_overrides(self) -> Self {
         Self {
             http: parse_port_env("ORCA_HTTP_PORT", self.http),
@@ -86,15 +87,14 @@ impl Ports {
 }
 
 fn parse_port_env(name: &str, fallback: u16) -> u16 {
-    match std::env::var(name) {
-        Ok(raw) => raw.parse::<u16>().unwrap_or_else(|_| {
+    std::env::var(name).map_or(fallback, |raw| {
+        raw.parse::<u16>().unwrap_or_else(|_| {
             eprintln!(
                 "[orca::config] {name}={raw:?} could not be parsed as u16; using default {fallback}"
             );
             fallback
-        }),
-        Err(_) => fallback,
-    }
+        })
+    })
 }
 
 /// Which model backend and model ID to use for a session.
@@ -116,33 +116,37 @@ pub enum Model {
 impl Model {
     /// Parse a /model <spec> argument.
     /// Accepts: "claude-sonnet-4-6", "claude:claude-sonnet-4-6", "lmstudio:model-id", "ollama:model-id"
+    #[must_use]
     pub fn parse(s: &str) -> Self {
-        if let Some(m) = s.strip_prefix("lmstudio:") {
-            Model::LMStudio {
-                id: m.to_string(),
+        s.strip_prefix("lmstudio:").map_or_else(
+            || {
+                if let Some(m) = s.strip_prefix("ollama:") {
+                    Self::Ollama {
+                        id: m.to_owned(),
+                        url: String::new(),
+                    }
+                } else if let Some(m) = s.strip_prefix("claude:") {
+                    Self::Claude(m.to_owned())
+                } else if s.starts_with("claude-") {
+                    Self::Claude(s.to_owned())
+                } else {
+                    Self::LMStudio {
+                        id: s.to_owned(),
+                        url: String::new(),
+                    }
+                }
+            },
+            |m| Self::LMStudio {
+                id: m.to_owned(),
                 url: String::new(),
-            }
-        } else if let Some(m) = s.strip_prefix("ollama:") {
-            Model::Ollama {
-                id: m.to_string(),
-                url: String::new(),
-            }
-        } else if let Some(m) = s.strip_prefix("claude:") {
-            Model::Claude(m.to_string())
-        } else if s.starts_with("claude-") {
-            Model::Claude(s.to_string())
-        } else {
-            Model::LMStudio {
-                id: s.to_string(),
-                url: String::new(),
-            }
-        }
+            },
+        )
     }
 
+    #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            Model::Claude(id) => id,
-            Model::LMStudio { id, .. } | Model::Ollama { id, .. } => id,
+            Self::Claude(id) | Self::LMStudio { id, .. } | Self::Ollama { id, .. } => id,
         }
     }
 }
@@ -154,17 +158,17 @@ impl Config {
         // `$ORCA_DB_PATH` move the WHOLE instance (db included), not just the
         // loopback token. Previously this hard-coded `dirs::home_dir()` and
         // silently ignored `$ORCA_HOME`, so two instances shared one DB.
-        let app_dir = paths::state_dir()?;
-        let memory_root = paths::memory_root()?;
-        let db_path = paths::db_path()?;
+        let app_dir = state_dir()?;
+        let memory_root = memory_root()?;
+        let db_path = db_path()?;
 
         let api_key = std::env::var("ANTHROPIC_API_KEY").ok();
         let lmstudio_url =
-            std::env::var("LMSTUDIO_URL").unwrap_or_else(|_| "http://localhost:1234".to_string());
+            std::env::var("LMSTUDIO_URL").unwrap_or_else(|_| "http://localhost:1234".to_owned());
         let ollama_url =
-            std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://localhost:11434".to_string());
+            std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://localhost:11434".to_owned());
 
-        Ok(Config {
+        Ok(Self {
             anthropic_api_key: api_key,
             lmstudio_url,
             ollama_url,
@@ -181,10 +185,12 @@ impl Config {
         })
     }
 
+    #[must_use]
     pub fn orca_toml_path(&self) -> PathBuf {
         self.app_dir.join("orca.toml")
     }
 
+    #[must_use]
     pub fn logs_dir(&self) -> PathBuf {
         self.app_dir.join("logs/sessions")
     }
@@ -194,6 +200,7 @@ impl Config {
     /// returned here exists only for callers that haven't migrated yet — it
     /// will not exist on most installs.
     #[deprecated(note = "use config::docs::get(name) — config docs are embedded")]
+    #[must_use]
     pub fn config_dir(&self) -> PathBuf {
         std::env::home_dir()
             .unwrap_or_default()
@@ -202,8 +209,9 @@ impl Config {
 
     /// Root directory for per-profile content: `~/.orca/profiles/`.
     /// Each profile's content lives under `<profiles_dir>/<profile-id>/`.
+    #[must_use]
     pub fn profiles_dir(&self) -> PathBuf {
-        self.app_dir.join(consts::APP_PROFILES_DIR)
+        self.app_dir.join(APP_PROFILES_DIR)
     }
 }
 

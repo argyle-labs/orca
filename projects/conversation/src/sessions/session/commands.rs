@@ -112,7 +112,7 @@ impl Session {
                         Some(out) => {
                             self.out(&format!("── job #{id} output ──").cyan().to_string());
                             self.out_raw(&out);
-                            self.out(&"── end ──".to_string().cyan().to_string());
+                            self.out(&"── end ──".to_owned().cyan().to_string());
                         }
                         None => self.out(&format!("job #{id} not found").yellow().to_string()),
                     }
@@ -164,7 +164,7 @@ impl Session {
             &self.config,
             &self.current_model,
             self.system_prompt.clone(),
-            prompt.to_string(),
+            prompt.to_owned(),
         )?;
         self.out(
             &format!("job #{id} started — /jobs to check status, /output {id} to view result")
@@ -183,7 +183,7 @@ impl Session {
             .count();
         let session_tokens = self.ledger.session_input + self.ledger.session_output;
         let pct = if self.context_window > 0 {
-            (session_tokens as f64 / self.context_window as f64 * 100.0).min(100.0)
+            (f64::from(session_tokens) / self.context_window as f64 * 100.0).min(100.0)
         } else {
             0.0
         };
@@ -195,7 +195,7 @@ impl Session {
             self.backend.name(),
             self.backend.model_id()
         ));
-        self.out(&format!("  messages:      {} ({} turns)", msg_count, turns));
+        self.out(&format!("  messages:      {msg_count} ({turns} turns)"));
         self.out(&format!(
             "  tokens (est):  {} / {} ({:.0}%)",
             fmt_tokens(session_tokens),
@@ -252,7 +252,7 @@ impl Session {
                 "claude-opus-4-6",
                 "claude-haiku-4-5-20251001",
             ] {
-                all.push((format!("claude:{m}"), m.to_string()));
+                all.push((format!("claude:{m}"), m.to_owned()));
             }
         } else {
             self.out(
@@ -449,6 +449,7 @@ mod tests {
     use crate::sessions::log::SessionLog;
     use ::model::buffer_sink;
     use contract::config::Config;
+    use contract::config::Ports;
     use std::sync::{Arc, Mutex};
 
     /// Build a Config rooted at a throwaway temp dir so filesystem-touching
@@ -466,7 +467,7 @@ mod tests {
             app_dir: dir.to_path_buf(),
             memory_root: dir.join("memory"),
             db_path: dir.join("test.db"),
-            ports: Default::default(),
+            ports: Ports::default(),
         }
     }
 
@@ -579,7 +580,7 @@ mod tests {
     async fn log_with_log_prints_session_and_file() {
         let (mut s, buf, tmp) = test_session().await;
         let log = SessionLog::new(None, &tmp.path().join("logs")).unwrap();
-        let sid = log.session_id().to_string();
+        let sid = log.session_id().to_owned();
         s.log = Some(log);
         s.handle_command("/log").await.unwrap();
         let out = output(&buf);
@@ -774,7 +775,7 @@ mod tests {
     async fn context_command_includes_session_log_line() {
         let (mut s, buf, tmp) = test_session().await;
         let log = SessionLog::new(None, &tmp.path().join("logs")).unwrap();
-        let sid = log.session_id().to_string();
+        let sid = log.session_id().to_owned();
         s.log = Some(log);
         s.cmd_context();
         let out = output(&buf);
@@ -809,7 +810,7 @@ mod tests {
         for (role, agent, content) in records {
             log.append(role, agent, content, &[]).ok();
         }
-        log.session_id().to_string()
+        log.session_id().to_owned()
     }
 
     #[tokio::test]

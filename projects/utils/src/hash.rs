@@ -15,6 +15,7 @@ const READ_BUF: usize = 64 * 1024;
 
 /// Raw 32-byte SHA-256 digest of `bytes`. Use when downstream code needs
 /// the digest bytes themselves (signing, comparing against an array).
+#[must_use]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(bytes);
@@ -23,6 +24,7 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 /// Lowercase-hex SHA-256 of `bytes` (64 chars). The default for storing in
 /// the DB, comparing against external checksums, or printing.
+#[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex_encode(&sha256(bytes))
 }
@@ -46,6 +48,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 
 /// Lowercase-hex encode a byte slice. Exposed so callers needing only the
 /// hex step (e.g. random-token serialization) don't reinvent it.
+#[must_use]
 pub fn hex_encode(b: &[u8]) -> String {
     use std::fmt::Write;
     let mut s = String::with_capacity(b.len() * 2);

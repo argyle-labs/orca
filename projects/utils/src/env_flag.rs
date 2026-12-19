@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 
+#[must_use]
 pub fn is_set(name: &str) -> bool {
     is_truthy(std::env::var_os(name).as_deref())
 }

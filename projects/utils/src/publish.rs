@@ -14,7 +14,7 @@ impl Routes {
     /// `host_port:container_port` binds every host interface, so this never
     /// widens: no usable LAN route is an error, not a wildcard.
     pub fn publish_spec(&self, container_port: u16) -> Result<String, PublishError> {
-        let (ip, port) = self.lan_bind(&Routes::new())?;
+        let (ip, port) = self.lan_bind(&Self::new())?;
         Ok(publish_spec_for(
             ip,
             Some(PortSpan::single(port.unwrap_or(container_port))),
@@ -26,7 +26,7 @@ impl Routes {
     /// When this set names no LAN IP (no `lan_v4`/`lan_v6` route, or one that
     /// is a hostname), the target host's own LAN address from
     /// `host_addresses` stands in.
-    fn lan_bind(&self, host_addresses: &Routes) -> Result<(IpAddr, Option<u16>), PublishError> {
+    fn lan_bind(&self, host_addresses: &Self) -> Result<(IpAddr, Option<u16>), PublishError> {
         let route = self
             .find_kind("lan_v4")
             .or_else(|| self.find_kind("lan_v6"));
@@ -55,7 +55,7 @@ impl Routes {
     pub fn bind_publishes(
         &self,
         specs: &[String],
-        host_addresses: &Routes,
+        host_addresses: &Self,
     ) -> Result<Vec<String>, PublishError> {
         specs
             .iter()
@@ -80,7 +80,7 @@ impl Routes {
         &self,
         spec: &str,
         primary: bool,
-        host_addresses: Option<&Routes>,
+        host_addresses: Option<&Self>,
     ) -> Result<String, PublishError> {
         let parts = parse_publish(spec)?;
         let Some(host_addresses) = host_addresses else {
@@ -89,11 +89,11 @@ impl Routes {
                 if !ip.to_canonical().is_loopback() {
                     return Err(PublishError::HostAddressesUnknown);
                 }
-                return Ok(spec.trim().to_string());
+                return Ok(spec.trim().to_owned());
             }
             self.explicit_lan_ip()
                 .ok_or(PublishError::HostAddressesUnknown)?;
-            let (ip, route_port) = self.lan_bind(&Routes::new())?;
+            let (ip, route_port) = self.lan_bind(&Self::new())?;
             return Ok(bound_spec(ip, route_port, primary, &parts));
         };
         let own = addresses(host_addresses);
@@ -106,7 +106,7 @@ impl Routes {
         if let Some(ip) = parts.ip {
             check_publish(spec)?;
             owned(ip)?;
-            return Ok(spec.trim().to_string());
+            return Ok(spec.trim().to_owned());
         }
         let (ip, route_port) = self.lan_bind(host_addresses)?;
         owned(ip)?;
@@ -122,6 +122,7 @@ impl Routes {
 
     /// The loopback-only publish spec, for a service that is reached solely
     /// from its own host and asks for that explicitly.
+    #[must_use]
     pub fn loopback_publish_spec(&self, container_port: u16) -> String {
         publish_spec_for(
             IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -146,6 +147,7 @@ pub const TAILSCALE_ULA: [u16; 3] = [0xfd7a, 0x115c, 0xa1e0];
 
 /// The scope `ip` belongs to, or `None` for an address no publish may use
 /// (public, link-local, unspecified, multicast, broadcast).
+#[must_use]
 pub fn scope_of(ip: IpAddr) -> Option<PublishScope> {
     let ip = ip.to_canonical();
     if ip.is_loopback() {
@@ -243,7 +245,7 @@ struct PortSpan {
 }
 
 impl PortSpan {
-    fn single(port: u16) -> Self {
+    const fn single(port: u16) -> Self {
         Self {
             first: port,
             last: port,
@@ -259,7 +261,7 @@ impl PortSpan {
         (span.first <= span.last).then_some(span)
     }
 
-    fn width(self) -> u16 {
+    const fn width(self) -> u16 {
         self.last - self.first
     }
 }
@@ -282,7 +284,7 @@ struct PublishParts {
 }
 
 fn parse_publish(spec: &str) -> Result<PublishParts, PublishError> {
-    let malformed = || PublishError::Malformed(spec.to_string());
+    let malformed = || PublishError::Malformed(spec.to_owned());
     let trimmed = spec.trim();
     let (body, protocol) = match trimmed.rsplit_once('/') {
         Some((body, proto)) => (body, format!("/{proto}")),
@@ -330,7 +332,7 @@ fn parse_publish(spec: &str) -> Result<PublishParts, PublishError> {
 pub fn check_publish(spec: &str) -> Result<(), PublishError> {
     let ip = parse_publish(spec)?
         .ip
-        .ok_or_else(|| PublishError::Unbound(spec.trim().to_string()))?;
+        .ok_or_else(|| PublishError::Unbound(spec.trim().to_owned()))?;
     publish_bind(ip, scope_of(ip).unwrap_or(PublishScope::Lan)).map(|_| ())
 }
 
@@ -378,6 +380,7 @@ fn addresses(routes: &Routes) -> Vec<IpAddr> {
 
 /// True when `host_ip` is an unspecified address (`0.0.0.0`, `::`), which binds
 /// every interface. An empty or unparseable address is not a confirmed wildcard.
+#[must_use]
 pub fn is_wildcard_bind(host_ip: &str) -> bool {
     host_ip
         .trim()
@@ -499,7 +502,7 @@ mod tests {
             let mut host = own.clone();
             host.push(Route::new("lan_v6", "http", "fd00::15", None));
             routes.bind_publishes(
-                &specs.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                &specs.iter().map(ToString::to_string).collect::<Vec<_>>(),
                 &host,
             )
         };
@@ -532,7 +535,7 @@ mod tests {
         let routes = lan("lan_v4", "10.0.0.15", Some(18096));
         let specs: Vec<String> = ["8096:8096", "8920:8920", "1900"]
             .iter()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .collect();
         assert_eq!(
             routes.bind_publishes(&specs, &routes).unwrap(),
@@ -679,13 +682,13 @@ mod tests {
         let mut host = lan("tailscale_v4", "100.64.0.15", None);
         host.push(Route::new("lan_v6", "http", "fd00::15", None));
         host.push(Route::new("lan_v4", "http", "10.0.0.15", None));
-        let specs = vec!["8096:8096".to_string()];
-        let want = vec!["10.0.0.15:8096:8096".to_string()];
+        let specs = vec!["8096:8096".to_owned()];
+        let want = vec!["10.0.0.15:8096:8096".to_owned()];
         assert_eq!(Routes::new().bind_publishes(&specs, &host).unwrap(), want);
         let by_name = lan("lan_v4", "jellyfin.lan", Some(18096));
         assert_eq!(
             by_name.bind_publishes(&specs, &host).unwrap(),
-            vec!["10.0.0.15:18096:8096".to_string()]
+            vec!["10.0.0.15:18096:8096".to_owned()]
         );
         let only_overlay = lan("tailscale_v4", "100.64.0.15", None);
         let err = Routes::new()
@@ -699,7 +702,7 @@ mod tests {
 
     #[test]
     fn an_uncached_member_binds_only_its_explicit_route_ip_unverified() {
-        let specs = |s: &str| vec![s.to_string()];
+        let specs = |s: &str| vec![s.to_owned()];
         let routes = lan("lan_v4", "10.0.0.15", Some(18096));
         assert_eq!(
             routes.bind_publishes_unverified(&specs("8096")).unwrap(),
@@ -743,7 +746,7 @@ mod tests {
             "[fd00::15]:8920:8920",
         ]
         .iter()
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .collect();
         assert_eq!(
             loopback_twins(&bound).unwrap(),
@@ -761,7 +764,7 @@ mod tests {
     fn the_bind_address_must_belong_to_the_target_host() {
         let routes = lan("lan_v4", "10.0.0.15", None);
         let elsewhere = lan("lan_v4", "10.0.0.16", None);
-        let specs = |s: &str| vec![s.to_string()];
+        let specs = |s: &str| vec![s.to_owned()];
         let ip: IpAddr = "10.0.0.15".parse().unwrap();
         assert_eq!(
             routes.bind_publishes(&specs("80:80"), &elsewhere),

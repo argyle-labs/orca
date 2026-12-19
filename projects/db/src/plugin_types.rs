@@ -37,6 +37,7 @@ impl std::error::Error for NamespaceCollision {}
 
 /// If `err` is a namespace-collision error from [`upsert`], returns the
 /// `(fq_type_id, owner_plugin_id)` so callers can surface a clean message.
+#[must_use]
 pub fn is_namespace_collision(err: &anyhow::Error) -> Option<(String, String)> {
     err.downcast_ref::<NamespaceCollision>()
         .map(|c| (c.fq_type_id.clone(), c.owner_plugin_id.clone()))

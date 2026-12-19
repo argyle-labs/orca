@@ -205,7 +205,7 @@ fn canonical_credential(stored: &str) -> Option<String> {
     };
     utils::secret::SecretRef::parse(candidate)
         .ok()
-        .map(|r| r.as_str().to_string())
+        .map(|r| r.as_str().to_owned())
 }
 
 fn reconcile_legacy_credentials(conn: &Connection, table: &str) -> Result<()> {
@@ -226,28 +226,27 @@ fn reconcile_legacy_credentials(conn: &Connection, table: &str) -> Result<()> {
         if utils::secret::SecretRef::parse(stored.as_str()).is_ok() {
             continue;
         }
-        match canonical_credential(&stored) {
-            Some(canonical) => {
-                if has_clock {
-                    tx.execute(
-                        &format!(
-                            "UPDATE {table} SET credential = ?1, updated_at = ?2 WHERE name = ?3 AND credential = ?4"
-                        ),
-                        rusqlite::params![canonical, utils::time::now_millis_since_epoch(), name, stored],
-                    )?;
-                } else {
-                    tx.execute(
-                        &format!(
-                            "UPDATE {table} SET credential = ?1 WHERE name = ?2 AND credential = ?3"
-                        ),
-                        rusqlite::params![canonical, name, stored],
-                    )?;
-                }
-                tracing::info!("{table} `{name}`: rewrote legacy credential ref to canonical form");
+        if let Some(canonical) = canonical_credential(&stored) {
+            if has_clock {
+                tx.execute(
+                    &format!(
+                        "UPDATE {table} SET credential = ?1, updated_at = ?2 WHERE name = ?3 AND credential = ?4"
+                    ),
+                    rusqlite::params![canonical, utils::time::now_millis_since_epoch(), name, stored],
+                )?;
+            } else {
+                tx.execute(
+                    &format!(
+                        "UPDATE {table} SET credential = ?1 WHERE name = ?2 AND credential = ?3"
+                    ),
+                    rusqlite::params![canonical, name, stored],
+                )?;
             }
-            None => tracing::warn!(
+            tracing::info!("{table} `{name}`: rewrote legacy credential ref to canonical form");
+        } else {
+            tracing::warn!(
                 "{table} `{name}`: credential ref is not canonical (<scheme>://… or dotted name); re-set it"
-            ),
+            );
         }
     }
     tx.commit()?;
@@ -347,10 +346,10 @@ fn deprefix_mount_name(name: &str) -> String {
             && let Some(host) = prefix.strip_suffix('-')
             && !host.is_empty()
         {
-            return role.to_string();
+            return role.to_owned();
         }
     }
-    name.to_string()
+    name.to_owned()
 }
 
 /// True when a table named `table` exists.
@@ -477,7 +476,7 @@ mod tests {
             updated_at INTEGER NOT NULL DEFAULT 0, UNIQUE(host, name));";
         migrate_mounts_to_id_pk(&conn, new_sql).unwrap();
 
-        assert!(cols(&conn, "mounts").contains(&"id".to_string()));
+        assert!(cols(&conn, "mounts").contains(&"id".to_owned()));
         let (id_len, name): (usize, String) = conn
             .query_row("SELECT length(id), name FROM mounts", [], |r| {
                 Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?))
@@ -516,15 +515,15 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(!cols(&conn, "mounts").contains(&"health".to_string()));
+        assert!(!cols(&conn, "mounts").contains(&"health".to_owned()));
 
         // The real entry point — NOT the in-loop branch — must land the columns.
         apply_fragments(&conn).unwrap();
 
         let after = cols(&conn, "mounts");
-        assert!(after.contains(&"health".to_string()));
-        assert!(after.contains(&"active_route".to_string()));
-        assert!(after.contains(&"remount_policy".to_string()));
+        assert!(after.contains(&"health".to_owned()));
+        assert!(after.contains(&"active_route".to_owned()));
+        assert!(after.contains(&"remount_policy".to_owned()));
         // The pre-existing row now reads a concrete health (ADD COLUMN backfill),
         // so `mount.list`'s `SELECT *` no longer faults.
         let health: String = conn
@@ -560,16 +559,16 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(cols(&conn, "mounts").contains(&"routes".to_string()));
+        assert!(cols(&conn, "mounts").contains(&"routes".to_owned()));
 
         apply_fragments(&conn).unwrap();
 
         let after = cols(&conn, "mounts");
         assert!(
-            !after.contains(&"routes".to_string()),
+            !after.contains(&"routes".to_owned()),
             "dead `routes` column must be dropped"
         );
-        assert!(after.contains(&"multi_mounted".to_string()));
+        assert!(after.contains(&"multi_mounted".to_owned()));
         // The row survives the drop (only the column is gone).
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM mounts", [], |r| r.get(0))
@@ -687,10 +686,10 @@ mod tests {
         drop_column_if_present(&conn, "shares", "sources").unwrap();
         let after = cols(&conn, "shares");
         assert!(
-            !after.contains(&"sources".to_string()),
+            !after.contains(&"sources".to_owned()),
             "legacy sources retired"
         );
-        assert!(after.contains(&"routes".to_string()));
+        assert!(after.contains(&"routes".to_owned()));
 
         // A merge-shaped INSERT (no `sources`) now lands with the peer's routes.
         conn.execute(
@@ -718,8 +717,8 @@ mod tests {
         rename_column_if_present(&conn, "shares", "sources", "routes").unwrap();
         drop_column_if_present(&conn, "shares", "sources").unwrap();
         let after = cols(&conn, "shares");
-        assert!(after.contains(&"routes".to_string()));
-        assert!(!after.contains(&"sources".to_string()));
+        assert!(after.contains(&"routes".to_owned()));
+        assert!(!after.contains(&"sources".to_owned()));
     }
 
     #[test]
@@ -741,17 +740,17 @@ mod tests {
                 created_at TEXT, updated_at INTEGER NOT NULL DEFAULT 0);",
         )
         .unwrap();
-        assert!(cols(&conn, "shares").contains(&"sources".to_string()));
+        assert!(cols(&conn, "shares").contains(&"sources".to_owned()));
 
         // The real entry point — NOT the in-loop branch — must retire `sources`.
         apply_fragments(&conn).unwrap();
 
         let after = cols(&conn, "shares");
         assert!(
-            !after.contains(&"sources".to_string()),
+            !after.contains(&"sources".to_owned()),
             "legacy sources retired"
         );
-        assert!(after.contains(&"routes".to_string()));
+        assert!(after.contains(&"routes".to_owned()));
 
         // A merge-shaped INSERT (no `sources`) now lands with the peer's routes.
         conn.execute(
@@ -796,7 +795,7 @@ mod tests {
 
         let after = cols(&conn, "shares");
         for c in ["id", "fstype", "options", "credential"] {
-            assert!(after.contains(&c.to_string()), "missing model column {c}");
+            assert!(after.contains(&c.to_owned()), "missing model column {c}");
         }
 
         // The exact export the replication engine runs must now prepare + read;
@@ -833,7 +832,7 @@ mod tests {
         )
         .unwrap();
         retire_shares_options_rendered(&conn).unwrap();
-        assert!(!cols(&conn, "shares").contains(&"options_rendered".to_string()));
+        assert!(!cols(&conn, "shares").contains(&"options_rendered".to_owned()));
         let opt = |n: &str| -> String {
             conn.query_row("SELECT options FROM shares WHERE name = ?1", [n], |r| {
                 r.get(0)
@@ -860,11 +859,11 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(!cols(&conn, "managed_mounts").contains(&"failover_sources".to_string()));
+        assert!(!cols(&conn, "managed_mounts").contains(&"failover_sources".to_owned()));
 
         // Reconcile adds the column; existing row backfills to the default (NULL).
         ensure_column(&conn, "managed_mounts", "failover_sources", "TEXT").unwrap();
-        assert!(cols(&conn, "managed_mounts").contains(&"failover_sources".to_string()));
+        assert!(cols(&conn, "managed_mounts").contains(&"failover_sources".to_owned()));
 
         // Idempotent: a second run is a no-op, never errors.
         ensure_column(&conn, "managed_mounts", "failover_sources", "TEXT").unwrap();

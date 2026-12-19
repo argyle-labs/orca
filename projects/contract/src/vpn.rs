@@ -101,7 +101,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn VpnProvider>>>> =
 /// Register a provider. Re-registering the same `name()` replaces the entry.
 pub fn register_provider(provider: Arc<dyn VpnProvider>) {
     let mut g = GLOBAL.write().expect("vpn registry poisoned");
-    let name = provider.name().to_string();
+    let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
     } else {
@@ -216,7 +216,7 @@ impl VpnProxy {
         op: &'static str,
         args: serde_json::Value,
     ) -> BoxFuture<'_, Result<T>> {
-        let invoke = self.invoke.clone();
+        let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("vpn", &name);
@@ -259,7 +259,7 @@ mod tests {
     struct FakeVpn;
 
     impl VpnProvider for FakeVpn {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "tprov-test"
         }
         fn session(&self, req: SessionReq) -> BoxFuture<'_, Result<Session>> {

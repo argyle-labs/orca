@@ -22,10 +22,10 @@ pub fn load_config() -> anyhow::Result<Config> {
 pub fn shared_config() -> anyhow::Result<Arc<Config>> {
     static SHARED: OnceLock<Arc<Config>> = OnceLock::new();
     if let Some(config) = SHARED.get() {
-        return Ok(config.clone());
+        return Ok(Arc::clone(config));
     }
     let loaded = Arc::new(load_config()?);
-    Ok(SHARED.get_or_init(|| loaded).clone())
+    Ok(Arc::clone(SHARED.get_or_init(|| loaded)))
 }
 
 fn with_stored_api_key(mut config: Config) -> Config {
@@ -148,7 +148,7 @@ fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &st
         let port: Option<i64> = if d.port == 0 {
             None
         } else {
-            Some(d.port as i64)
+            Some(i64::from(d.port))
         };
         conn.execute(
             "INSERT OR IGNORE INTO schema_databases
@@ -179,14 +179,14 @@ mod tests {
 
     fn config_with_key(key: Option<&str>) -> Config {
         let mut config = Config::load().expect("config load");
-        config.anthropic_api_key = key.map(str::to_string);
+        config.anthropic_api_key = key.map(str::to_owned);
         config
     }
 
     fn with_db_path_locked<R>(db_path: &std::path::Path, f: impl FnOnce() -> R) -> R {
         let _lock = crate::TEST_ENV_LOCK
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::with_thread_db_path(db_path, f)
     }
 
@@ -240,7 +240,7 @@ mod tests {
         store_key(&db_path, "sk-env-path");
         let _lock = crate::TEST_ENV_LOCK
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         struct RestoreDbPath(Option<std::ffi::OsString>);
         impl Drop for RestoreDbPath {
             fn drop(&mut self) {

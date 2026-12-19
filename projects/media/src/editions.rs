@@ -96,7 +96,7 @@ impl OwnedEditions {
             }
             by_title.entry(k.title).or_default().extend(eds);
         }
-        OwnedEditions {
+        Self {
             by_ext,
             by_series,
             by_title,
@@ -132,6 +132,7 @@ impl OwnedEditions {
 /// For each expected work, compute which desired editions are missing. A work
 /// with no missing editions produces no gap. Absent works report every desired
 /// edition missing with `work_absent = true`.
+#[must_use]
 pub fn compute_edition_gaps(
     expected: &[MediaIdentity],
     owned: &[LibraryEntry],
@@ -180,7 +181,7 @@ mod tests {
                 series: None,
             },
             id: None,
-            editions: editions.iter().map(|s| s.to_string()).collect(),
+            editions: editions.iter().map(ToString::to_string).collect(),
         }
     }
 
@@ -198,7 +199,7 @@ mod tests {
 
     fn policy(eds: &[&str]) -> EditionPolicy {
         EditionPolicy {
-            desired: eds.iter().map(|s| s.to_string()).collect(),
+            desired: eds.iter().map(ToString::to_string).collect(),
         }
     }
 
@@ -208,7 +209,7 @@ mod tests {
         let owned = vec![tmdb("Blade Runner 2049", "335984", &["1080p"])];
         let gaps = compute_edition_gaps(&expected, &owned, &policy(&["2160p", "1080p"]));
         assert_eq!(gaps.len(), 1);
-        assert_eq!(gaps[0].missing, vec!["2160p".to_string()]);
+        assert_eq!(gaps[0].missing, vec!["2160p".to_owned()]);
         assert!(!gaps[0].work_absent);
     }
 
@@ -227,7 +228,7 @@ mod tests {
         assert_eq!(gaps.len(), 1);
         assert_eq!(
             gaps[0].missing,
-            vec!["2160p".to_string(), "1080p".to_string()]
+            vec!["2160p".to_owned(), "1080p".to_owned()]
         );
         assert!(gaps[0].work_absent);
     }
@@ -259,7 +260,7 @@ mod tests {
         }];
         let gaps = compute_edition_gaps(&expected, &owned, &policy(&["epub", "m4b"]));
         assert_eq!(gaps.len(), 1);
-        assert_eq!(gaps[0].missing, vec!["m4b".to_string()]);
+        assert_eq!(gaps[0].missing, vec!["m4b".to_owned()]);
         assert!(!gaps[0].work_absent);
     }
 

@@ -37,6 +37,7 @@ pub async fn run(cmd: &mut Command) -> Result<Output> {
 
 /// Decode a command's captured `stdout` as a lossy UTF-8 `String` — the `log`
 /// field every lifecycle tool returns. Pairs with [`run`].
+#[must_use]
 pub fn stdout_string(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -46,18 +47,18 @@ pub fn stdout_string(output: &Output) -> String {
 /// system clock with no datetime-library dependency (the toolkit's always-on
 /// core links no chrono); code needing a full instant uses
 /// [`crate::time::Timestamp`].
+#[must_use]
 pub fn timestamp() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     let (y, mo, d, h, mi, s) = civil_from_unix(secs);
     format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
 
 /// Decompose Unix seconds (UTC) into `(year, month, day, hour, min, sec)` using
 /// Howard Hinnant's `civil_from_days` algorithm — pure integer math, no deps.
-fn civil_from_unix(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+const fn civil_from_unix(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let (h, mi, s) = (
