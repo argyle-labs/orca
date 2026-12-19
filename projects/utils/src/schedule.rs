@@ -15,7 +15,6 @@ impl Schedule {
     pub fn parse(expr: &str) -> Result<Self> {
         CronParser::builder()
             .seconds(Seconds::Optional)
-            .dom_and_dow(true)
             .build()
             .parse(expr)
             .map(Schedule)
@@ -72,6 +71,50 @@ mod tests {
         let now = Timestamp::now();
         let next = s.next_after(now).unwrap();
         assert!(next > now);
+    }
+
+    fn at(s: &str) -> Timestamp {
+        Timestamp::parse_rfc3339(s).unwrap()
+    }
+
+    #[test]
+    fn day_of_week_zero_is_sunday() {
+        let s = Schedule::parse("0 4 * * 0").unwrap();
+        assert_eq!(
+            s.next_after(at("2026-12-14T00:00:00Z")),
+            Some(at("2026-12-20T04:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn day_of_week_seven_is_sunday() {
+        let s = Schedule::parse("0 4 * * 7").unwrap();
+        assert_eq!(
+            s.next_after(at("2026-12-14T00:00:00Z")),
+            Some(at("2026-12-20T04:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn day_of_week_one_to_five_is_monday_to_friday() {
+        let s = Schedule::parse("0 4 * * 1-5").unwrap();
+        assert_eq!(
+            s.next_after(at("2026-12-18T05:00:00Z")),
+            Some(at("2026-12-21T04:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn day_of_month_and_day_of_week_match_either() {
+        let s = Schedule::parse("0 4 13 * 5").unwrap();
+        assert_eq!(
+            s.next_after(at("2026-12-01T00:00:00Z")),
+            Some(at("2026-12-04T04:00:00Z"))
+        );
+        assert_eq!(
+            s.next_after(at("2026-12-11T05:00:00Z")),
+            Some(at("2026-12-13T04:00:00Z"))
+        );
     }
 
     #[test]
