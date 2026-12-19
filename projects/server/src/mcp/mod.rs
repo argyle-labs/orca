@@ -254,13 +254,15 @@ pub async fn serve(config: &Config) -> Result<()> {
         // an admin ORCA_TOKEN and forwards to the daemon, which re-gates).
         let Some(response) = handle_jsonrpc(
             &req,
-            &tool_ctx,
-            &pool,
-            &mut tool_registry,
-            config,
-            false,
-            None,
-            false,
+            JsonRpcCall {
+                tool_ctx: &tool_ctx,
+                pool: &pool,
+                tool_registry: &mut tool_registry,
+                config,
+                in_daemon: false,
+                caller_role: None,
+                can_mutate: false,
+            },
         )
         .await
         else {
@@ -275,17 +277,27 @@ pub async fn serve(config: &Config) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn handle_jsonrpc(
-    req: &Value,
-    tool_ctx: &ToolCtx,
-    pool: &::mcp::client::McpPool,
-    tool_registry: &mut HashMap<String, (String, String)>,
-    config: &Config,
-    in_daemon: bool,
-    caller_role: Option<&str>,
-    can_mutate: bool,
-) -> Option<Value> {
+#[derive(Debug)]
+pub struct JsonRpcCall<'a> {
+    pub tool_ctx: &'a ToolCtx,
+    pub pool: &'a ::mcp::client::McpPool,
+    pub tool_registry: &'a mut HashMap<String, (String, String)>,
+    pub config: &'a Config,
+    pub in_daemon: bool,
+    pub caller_role: Option<&'a str>,
+    pub can_mutate: bool,
+}
+
+pub async fn handle_jsonrpc(req: &Value, json_rpc_call: JsonRpcCall<'_>) -> Option<Value> {
+    let JsonRpcCall {
+        tool_ctx,
+        pool,
+        tool_registry,
+        config,
+        in_daemon,
+        caller_role,
+        can_mutate,
+    } = json_rpc_call;
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req["method"].as_str().unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(Value::Null);
@@ -1523,9 +1535,20 @@ mod tests {
             "jsonrpc": "2.0", "id": 9, "method": "tools/call",
             "params": { "name": "secrets.put", "arguments": { "name": "s", "value": "v", "dryRun": true } }
         });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, false, None, false)
-            .await
-            .expect("tools/call must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            JsonRpcCall {
+                tool_ctx: &ctx,
+                pool: &pool,
+                tool_registry: &mut reg,
+                config: &cfg,
+                in_daemon: false,
+                caller_role: None,
+                can_mutate: false,
+            },
+        )
+        .await
+        .expect("tools/call must reply");
         assert_eq!(resp["result"]["isError"], false, "{resp}");
     }
 
@@ -1536,9 +1559,20 @@ mod tests {
         let mut reg = HashMap::new();
         let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
         // in_daemon=true so version is the compiled-in one (no daemon probe).
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("initialize must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            JsonRpcCall {
+                tool_ctx: &ctx,
+                pool: &pool,
+                tool_registry: &mut reg,
+                config: &cfg,
+                in_daemon: true,
+                caller_role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("initialize must reply");
         assert_eq!(resp["id"], 1);
         assert_eq!(resp["result"]["serverInfo"]["name"], "orca");
         assert_eq!(
@@ -1554,9 +1588,20 @@ mod tests {
         let (ctx, pool, cfg) = jsonrpc_fixtures();
         let mut reg = HashMap::new();
         let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("tools/list must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            JsonRpcCall {
+                tool_ctx: &ctx,
+                pool: &pool,
+                tool_registry: &mut reg,
+                config: &cfg,
+                in_daemon: true,
+                caller_role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("tools/list must reply");
         let tools = resp["result"]["tools"]
             .as_array()
             .expect("tools must be an array");
@@ -1570,9 +1615,20 @@ mod tests {
         let (ctx, pool, cfg) = jsonrpc_fixtures();
         let mut reg = HashMap::new();
         let req = json!({ "jsonrpc": "2.0", "id": 3, "method": "bogus/method" });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("unknown method must still reply with an error");
+        let resp = handle_jsonrpc(
+            &req,
+            JsonRpcCall {
+                tool_ctx: &ctx,
+                pool: &pool,
+                tool_registry: &mut reg,
+                config: &cfg,
+                in_daemon: true,
+                caller_role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("unknown method must still reply with an error");
         assert_eq!(resp["error"]["code"], -32601);
     }
 
@@ -1583,8 +1639,19 @@ mod tests {
         let mut reg = HashMap::new();
         // No `id` → notification → fire-and-forget, no reply.
         let req = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-        let resp =
-            handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true).await;
+        let resp = handle_jsonrpc(
+            &req,
+            JsonRpcCall {
+                tool_ctx: &ctx,
+                pool: &pool,
+                tool_registry: &mut reg,
+                config: &cfg,
+                in_daemon: true,
+                caller_role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await;
         assert!(resp.is_none(), "notification must not produce a reply");
     }
 
@@ -1601,13 +1668,15 @@ mod tests {
         for role in ["viewer", "admin"] {
             let resp = handle_jsonrpc(
                 &req,
-                &ctx,
-                &pool,
-                &mut HashMap::new(),
-                &cfg,
-                true,
-                Some(role),
-                false,
+                JsonRpcCall {
+                    tool_ctx: &ctx,
+                    pool: &pool,
+                    tool_registry: &mut HashMap::new(),
+                    config: &cfg,
+                    in_daemon: true,
+                    caller_role: Some(role),
+                    can_mutate: false,
+                },
             )
             .await
             .expect("tools/list must reply");
@@ -1639,13 +1708,15 @@ mod tests {
         });
         let resp = handle_jsonrpc(
             &req,
-            &ctx,
-            &pool,
-            &mut reg,
-            &cfg,
-            true,
-            Some("viewer"),
-            false,
+            JsonRpcCall {
+                tool_ctx: &ctx,
+                pool: &pool,
+                tool_registry: &mut reg,
+                config: &cfg,
+                in_daemon: true,
+                caller_role: Some("viewer"),
+                can_mutate: false,
+            },
         )
         .await
         .expect("tools/call must reply");
@@ -1671,13 +1742,15 @@ mod tests {
             });
             let resp = handle_jsonrpc(
                 &req,
-                &ctx,
-                &pool,
-                &mut HashMap::new(),
-                &cfg,
-                true,
-                Some("viewer"),
-                false,
+                JsonRpcCall {
+                    tool_ctx: &ctx,
+                    pool: &pool,
+                    tool_registry: &mut HashMap::new(),
+                    config: &cfg,
+                    in_daemon: true,
+                    caller_role: Some("viewer"),
+                    can_mutate: false,
+                },
             )
             .await
             .expect("tools/call must reply");
@@ -1706,9 +1779,20 @@ mod tests {
             "jsonrpc": "2.0", "id": 10, "method": "tools/call",
             "params": { "name": tool, "arguments": { "peer": "  " } }
         });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("tools/call must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            JsonRpcCall {
+                tool_ctx: &ctx,
+                pool: &pool,
+                tool_registry: &mut reg,
+                config: &cfg,
+                in_daemon: true,
+                caller_role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("tools/call must reply");
         assert_eq!(resp["result"]["isError"], true, "{resp}");
         let text = resp["result"]["content"][0]["text"]
             .as_str()
@@ -1775,9 +1859,20 @@ mod tests {
                 "arguments": { "systemId": REMOTE_SYSTEM, "limit": 1 }
             }
         });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("tools/call must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            JsonRpcCall {
+                tool_ctx: &ctx,
+                pool: &pool,
+                tool_registry: &mut reg,
+                config: &cfg,
+                in_daemon: true,
+                caller_role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("tools/call must reply");
         assert_eq!(resp["result"]["isError"], false, "{resp}");
         let out: Value = serde_json::from_str(call_text(&resp)).expect("json text");
         assert_eq!(out["peer"], REMOTE_SYSTEM);
@@ -1803,9 +1898,20 @@ mod tests {
             "jsonrpc": "2.0", "id": 12, "method": "tools/call",
             "params": { "name": tool, "arguments": { "systemId": REMOTE_SYSTEM } }
         });
-        let resp = handle_jsonrpc(&req, &ctx, &pool, &mut reg, &cfg, true, Some("admin"), true)
-            .await
-            .expect("tools/call must reply");
+        let resp = handle_jsonrpc(
+            &req,
+            JsonRpcCall {
+                tool_ctx: &ctx,
+                pool: &pool,
+                tool_registry: &mut reg,
+                config: &cfg,
+                in_daemon: true,
+                caller_role: Some("admin"),
+                can_mutate: true,
+            },
+        )
+        .await
+        .expect("tools/call must reply");
         assert_eq!(resp["result"]["isError"], true, "{resp}");
         assert!(
             call_text(&resp).contains("does not take systemId"),

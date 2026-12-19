@@ -286,9 +286,6 @@ mod native {
             message: Option<String>,
             #[serde(default)]
             labels: Vec<Label>,
-            #[allow(dead_code)]
-            #[serde(default)]
-            notes: Vec<String>,
         }
         #[derive(serde::Deserialize)]
         struct AdvisoryFields {

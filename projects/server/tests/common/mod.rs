@@ -95,14 +95,16 @@ pub(crate) fn mint_token_with(env: &IsolatedEnv, role: &str, can_mutate: bool) -
     .unwrap();
     auth::api_tokens::insert(
         &conn,
-        &id,
-        "integration",
-        &hash,
-        role,
-        &now,
-        None,
-        Some(&user_id),
-        can_mutate,
+        &auth::api_tokens::NewApiToken {
+            id: &id,
+            name: "integration",
+            token_hash: &hash,
+            role,
+            created_at: &now,
+            expires_at: None,
+            user_id: Some(&user_id),
+            can_mutate,
+        },
     )
     .unwrap();
     plaintext

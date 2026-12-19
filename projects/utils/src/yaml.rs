@@ -49,12 +49,7 @@ mod tests {
 
     #[test]
     fn invalid_yaml_errors() {
-        #[derive(serde::Deserialize)]
-        struct Doc {
-            #[allow(dead_code)]
-            a: Vec<u32>,
-        }
-        let r: Result<Doc> = from_str("a: [unterminated");
+        let r: Result<std::collections::BTreeMap<String, Vec<u32>>> = from_str("a: [unterminated");
         assert!(r.is_err());
     }
 }

@@ -343,14 +343,16 @@ async fn auth_token_create(
     let conn = db::open_default()?;
     crate::api_tokens::insert(
         &conn,
-        &id,
-        &args.name,
-        &token_hash,
-        &args.role,
-        &now,
-        expires_at.as_deref(),
-        caller_user_id.as_deref(),
-        args.can_mutate,
+        &crate::api_tokens::NewApiToken {
+            id: &id,
+            name: &args.name,
+            token_hash: &token_hash,
+            role: &args.role,
+            created_at: &now,
+            expires_at: expires_at.as_deref(),
+            user_id: caller_user_id.as_deref(),
+            can_mutate: args.can_mutate,
+        },
     )?;
     Ok(TokenCreateOutput {
         id,

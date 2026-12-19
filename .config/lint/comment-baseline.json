@@ -367,7 +367,7 @@
   "projects/spec/src/schema.rs": 2,
   "projects/spec/src/surfaces.rs": 2,
   "projects/storage/Cargo.toml": 19,
-  "projects/storage/src/lib.rs": 216,
+  "projects/storage/src/lib.rs": 213,
   "projects/storage/src/mount_table.rs": 159,
   "projects/storage/src/options.rs": 34,
   "projects/storage/src/remount_policy.rs": 34,

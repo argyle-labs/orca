@@ -688,13 +688,15 @@ async fn mcp_jsonrpc_handler(
         std::collections::HashMap::new();
     crate::mcp::handle_jsonrpc(
         &req,
-        &tool_ctx,
-        &pool,
-        &mut tool_registry,
-        &cfg,
-        true,
-        caller_role.as_deref(),
-        can_mutate.unwrap_or(false),
+        crate::mcp::JsonRpcCall {
+            tool_ctx: &tool_ctx,
+            pool: &pool,
+            tool_registry: &mut tool_registry,
+            config: &cfg,
+            in_daemon: true,
+            caller_role: caller_role.as_deref(),
+            can_mutate: can_mutate.unwrap_or(false),
+        },
     )
     .await
     .map_or_else(

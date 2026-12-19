@@ -172,7 +172,27 @@ pub fn merge_table(
     peer_writable: &[&str],
     rows: Value,
 ) -> Result<usize> {
-    merge_rows(conn, table, columns, pk, lww, peer_writable, None, rows)
+    merge_rows(
+        conn,
+        TableShape {
+            table,
+            columns,
+            pk,
+            lww,
+            peer_writable,
+        },
+        None,
+        rows,
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TableShape<'a> {
+    pub table: &'a str,
+    pub columns: &'a [&'a str],
+    pub pk: &'a str,
+    pub lww: &'a str,
+    pub peer_writable: &'a [&'a str],
 }
 
 pub struct OriginOwned<'a> {
@@ -182,41 +202,29 @@ pub struct OriginOwned<'a> {
 
 pub type RowCheck = fn(&Map<String, Value>) -> Result<(), &'static str>;
 
-#[allow(clippy::too_many_arguments)]
 pub fn merge_table_origin_owned(
     conn: &Connection,
-    table: &str,
-    columns: &[&str],
-    pk: &str,
-    lww: &str,
-    peer_writable: &[&str],
+    shape: TableShape<'_>,
     owned: &OriginOwned<'_>,
     check: RowCheck,
     rows: Value,
 ) -> Result<usize> {
-    merge_rows(
-        conn,
+    merge_rows(conn, shape, Some((owned, check)), rows)
+}
+
+fn merge_rows(
+    conn: &Connection,
+    shape: TableShape<'_>,
+    origin_gate: Option<(&OriginOwned<'_>, RowCheck)>,
+    rows: Value,
+) -> Result<usize> {
+    let TableShape {
         table,
         columns,
         pk,
         lww,
         peer_writable,
-        Some((owned, check)),
-        rows,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn merge_rows(
-    conn: &Connection,
-    table: &str,
-    columns: &[&str],
-    pk: &str,
-    lww: &str,
-    peer_writable: &[&str],
-    origin_gate: Option<(&OriginOwned<'_>, RowCheck)>,
-    rows: Value,
-) -> Result<usize> {
+    } = shape;
     let rows: Vec<Value> = ::serde_json::from_value(rows).context("merge rows not an array")?;
     let cols_csv = columns.join(", ");
     let placeholders = (1..=columns.len())
@@ -1267,11 +1275,13 @@ mod tests {
         with_merge_peer(peer, || {
             merge_table_origin_owned(
                 c,
-                "o",
-                OCOLS,
-                "id",
-                "updated_at",
-                &["origin", "url", "label"],
+                TableShape {
+                    table: "o",
+                    columns: OCOLS,
+                    pk: "id",
+                    lww: "updated_at",
+                    peer_writable: &["origin", "url", "label"],
+                },
                 &OWNED,
                 url_is_https,
                 rows,
@@ -1362,12 +1372,8 @@ mod tests {
     fn an_origin_owned_merge_outside_a_peer_scope_is_refused() {
         let c = origin_table();
         let n = merge_table_origin_owned(
-            &c,
-            "o",
-            OCOLS,
-            "id",
-            "updated_at",
-            &["origin", "url", "label"],
+&c,
+TableShape { table: "o", columns: OCOLS, pk: "id", lww: "updated_at", peer_writable: &["origin", "url", "label"] },
             &OWNED,
             url_is_https,
             ::serde_json::json!([{"id":"b","origin":"sys-a","url":"https://new","label":"x","updated_at":2}]),

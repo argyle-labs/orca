@@ -1584,19 +1584,31 @@ pub fn save_learning_progress(conn: &Connection, page: &str) -> Result<()> {
 // ── Write helpers ─────────────────────────────────────────────────────────────
 
 /// Insert a session event record. Tags should be a JSON array string or empty.
-#[allow(clippy::too_many_arguments)]
-pub fn insert_event(
-    conn: &Connection,
-    id: &str,
-    session: &str,
-    project: Option<&str>,
-    timestamp: &str,
-    role: Option<&str>,
-    agent: Option<&str>,
-    content: Option<&str>,
-    important: bool,
-    tags: Option<&str>,
-) -> Result<()> {
+#[derive(Debug, Clone, Copy)]
+pub struct SessionEvent<'a> {
+    pub id: &'a str,
+    pub session: &'a str,
+    pub project: Option<&'a str>,
+    pub timestamp: &'a str,
+    pub role: Option<&'a str>,
+    pub agent: Option<&'a str>,
+    pub content: Option<&'a str>,
+    pub important: bool,
+    pub tags: Option<&'a str>,
+}
+
+pub fn insert_event(conn: &Connection, session_event: SessionEvent<'_>) -> Result<()> {
+    let SessionEvent {
+        id,
+        session,
+        project,
+        timestamp,
+        role,
+        agent,
+        content,
+        important,
+        tags,
+    } = session_event;
     conn.execute(
         "INSERT OR IGNORE INTO session_events
             (id, session, project, timestamp, role, agent, content, important, tags)
@@ -2170,15 +2182,17 @@ mod registry_tests {
         let conn = test_conn();
         insert_event(
             &conn,
-            "ev-1",
-            "sess-1",
-            Some("orca"),
-            "2026-01-01T00:00:00Z",
-            Some("user"),
-            Some("orca"),
-            Some("hello world unique phrase"),
-            false,
-            None,
+            SessionEvent {
+                id: "ev-1",
+                session: "sess-1",
+                project: Some("orca"),
+                timestamp: "2026-01-01T00:00:00Z",
+                role: Some("user"),
+                agent: Some("orca"),
+                content: Some("hello world unique phrase"),
+                important: false,
+                tags: None,
+            },
         )
         .unwrap();
         let results = search_events(&conn, "unique", 10).unwrap();
@@ -2193,28 +2207,32 @@ mod registry_tests {
         let conn = test_conn();
         insert_event(
             &conn,
-            "dup",
-            "s",
-            None,
-            "2026-01-01T00:00:00Z",
-            None,
-            None,
-            Some("a"),
-            false,
-            None,
+            SessionEvent {
+                id: "dup",
+                session: "s",
+                project: None,
+                timestamp: "2026-01-01T00:00:00Z",
+                role: None,
+                agent: None,
+                content: Some("a"),
+                important: false,
+                tags: None,
+            },
         )
         .unwrap();
         insert_event(
             &conn,
-            "dup",
-            "s",
-            None,
-            "2026-01-01T00:00:00Z",
-            None,
-            None,
-            Some("b"),
-            false,
-            None,
+            SessionEvent {
+                id: "dup",
+                session: "s",
+                project: None,
+                timestamp: "2026-01-01T00:00:00Z",
+                role: None,
+                agent: None,
+                content: Some("b"),
+                important: false,
+                tags: None,
+            },
         )
         .unwrap();
         let results = search_events(&conn, "a", 10).unwrap();
@@ -2226,41 +2244,47 @@ mod registry_tests {
         let conn = test_conn();
         insert_event(
             &conn,
-            "imp-1",
-            "s",
-            Some("proj-a"),
-            "2026-01-01T00:00:00Z",
-            None,
-            None,
-            Some("important thing"),
-            true,
-            None,
+            SessionEvent {
+                id: "imp-1",
+                session: "s",
+                project: Some("proj-a"),
+                timestamp: "2026-01-01T00:00:00Z",
+                role: None,
+                agent: None,
+                content: Some("important thing"),
+                important: true,
+                tags: None,
+            },
         )
         .unwrap();
         insert_event(
             &conn,
-            "imp-2",
-            "s",
-            Some("proj-b"),
-            "2026-01-01T00:00:00Z",
-            None,
-            None,
-            Some("other thing"),
-            true,
-            None,
+            SessionEvent {
+                id: "imp-2",
+                session: "s",
+                project: Some("proj-b"),
+                timestamp: "2026-01-01T00:00:00Z",
+                role: None,
+                agent: None,
+                content: Some("other thing"),
+                important: true,
+                tags: None,
+            },
         )
         .unwrap();
         insert_event(
             &conn,
-            "not-imp",
-            "s",
-            Some("proj-a"),
-            "2026-01-01T00:00:00Z",
-            None,
-            None,
-            Some("boring"),
-            false,
-            None,
+            SessionEvent {
+                id: "not-imp",
+                session: "s",
+                project: Some("proj-a"),
+                timestamp: "2026-01-01T00:00:00Z",
+                role: None,
+                agent: None,
+                content: Some("boring"),
+                important: false,
+                tags: None,
+            },
         )
         .unwrap();
 
