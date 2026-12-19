@@ -472,7 +472,7 @@ impl StatsSource for JemallocSource {
 /// Count this process's open file descriptors (Linux: entries in `/proc/self/fd`).
 /// `None` off Linux.
 #[must_use]
-pub const fn open_fd_count() -> Option<usize> {
+pub fn open_fd_count() -> Option<usize> {
     #[cfg(target_os = "linux")]
     {
         std::fs::read_dir("/proc/self/fd")
@@ -488,7 +488,7 @@ pub const fn open_fd_count() -> Option<usize> {
 /// This process's resident set size in bytes (Linux: `/proc/self/statm`).
 /// `None` off Linux.
 #[must_use]
-pub const fn process_rss_bytes() -> Option<u64> {
+pub fn process_rss_bytes() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
