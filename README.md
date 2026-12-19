@@ -55,7 +55,10 @@ To build and run from source instead, see [Development](#development).
 ## Installation
 
 The installer above (`install.sh`) is the supported install path for every
-platform — there is no separate per-OS step. Useful flags (all also settable as
+platform — there is no separate per-OS step. On Linux it installs the
+`x86_64-unknown-linux-gnu` binary, which requires `libcrypto.so.3` (OpenSSL 3)
+at runtime, when the host is glibc-based and provides that library; otherwise it
+installs the statically linked `x86_64-unknown-linux-musl` binary. Useful flags (all also settable as
 env vars):
 
 ```sh
