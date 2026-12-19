@@ -618,6 +618,7 @@ jobs:
           set -euo pipefail
           ./scripts/check-no-real-ips.sh
           ./scripts/check-no-test-scope.sh
+          ./scripts/check-dup-crates.sh
           ./scripts/test-codesign-orca.sh
           ./scripts/test-format-staged.sh
           ./scripts/test-orca-lint-lib.sh
