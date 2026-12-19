@@ -31,6 +31,7 @@ impl Schedule {
     }
 
     /// The next firing strictly after the current instant.
+    #[must_use]
     pub fn next_from_now(&self) -> Option<Timestamp> {
         self.next_after(Timestamp::now())
     }
@@ -40,6 +41,7 @@ impl Schedule {
     /// before `now`. This is the reusable "is it due?" decision — the caller
     /// supplies the baseline (typically the later of a job's last run and some
     /// cutoff) and the current instant; it owns no I/O.
+    #[must_use]
     pub fn is_due(&self, baseline: Timestamp, now: Timestamp) -> bool {
         self.next_after(baseline).is_some_and(|next| next <= now)
     }
@@ -126,7 +128,7 @@ mod tests {
         // least one firing lies in (baseline, now].
         let s = Schedule::parse("* * * * *").unwrap();
         let now = Timestamp::now();
-        let baseline = now.minus(std::time::Duration::from_secs(120));
+        let baseline = now.minus(std::time::Duration::from_mins(2));
         assert!(s.is_due(baseline, now));
     }
 

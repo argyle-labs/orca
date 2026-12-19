@@ -147,7 +147,7 @@ pub struct PluginSearchTool {
 }
 
 fn default_search_arg() -> String {
-    "query".to_string()
+    "query".to_owned()
 }
 
 /// Apply the standard SQLite tuning PRAGMAs to a freshly-opened connection.
@@ -163,7 +163,7 @@ fn default_search_arg() -> String {
 /// How long a connection waits for a held lock before returning SQLITE_BUSY.
 /// Set on every fresh connection immediately after open, before any
 /// lock-taking statement (key check, journal_mode). See open().
-const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
     // Durability (journal_mode + synchronous) is chosen by the test-speed switch:
@@ -277,7 +277,7 @@ fn fast_test_mode() -> bool {
 /// and re-reads DELETE) is unaffected. NEVER WAL in either arm (SQLCipher + WAL
 /// multi-connection short-reads the -shm; see `apply_tuning_pragmas`). Pure so
 /// both arms are unit-testable — see `durability_pragmas_selects_by_flag`.
-fn durability_pragmas(fast: bool) -> &'static str {
+const fn durability_pragmas(fast: bool) -> &'static str {
     if fast {
         "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;"
     } else {
@@ -297,7 +297,7 @@ fn expected_open_journal_mode() -> &'static str {
 /// PBKDF2 iteration count for SQLCipher. Production uses 64000; `fast` (debug/test
 /// only) drops to 4000. Pure so both arms are unit-testable without the env or a
 /// real DB open — see `kdf_iter_value_selects_by_flag`.
-fn kdf_iter_value(fast: bool) -> u32 {
+const fn kdf_iter_value(fast: bool) -> u32 {
     if fast { 4000 } else { 64000 }
 }
 
@@ -443,12 +443,14 @@ where
 /// is in scope) and re-establish it as a thread-local on the blocking thread, so
 /// a per-call connection opened inside `spawn_blocking` still honors the override
 /// instead of silently falling back to the production `~/.orca/orca.db`.
+#[must_use]
 pub fn task_db_path_snapshot() -> Option<std::path::PathBuf> {
-    TASK_DB_PATH.try_with(|p| p.clone()).ok()
+    TASK_DB_PATH.try_with(Clone::clone).ok()
 }
 
 /// Snapshot the active DB-path override (task-local, else thread-local) so
 /// work moved onto another thread can reopen the same database.
+#[must_use]
 pub fn db_path_override_snapshot() -> Option<std::path::PathBuf> {
     task_db_path_snapshot().or_else(|| {
         THREAD_DB_PATH
@@ -460,7 +462,7 @@ pub fn db_path_override_snapshot() -> Option<std::path::PathBuf> {
 /// Legacy: set a per-thread DB path override. Prefer `with_db_path` — this
 /// breaks the moment a handler awaits and resumes on another worker thread.
 pub fn set_thread_db_path(path: Option<&str>) {
-    THREAD_DB_PATH.with(|p| *p.borrow_mut() = path.map(|s| s.to_string()));
+    THREAD_DB_PATH.with(|p| *p.borrow_mut() = path.map(ToString::to_string));
 }
 
 /// Run `f` with the thread-local DB-path override pinned to `path`, restoring
@@ -496,7 +498,7 @@ where
 ///   3. `ORCA_DB_PATH` env var (CI / scripts).
 ///   4. `~/.orca/orca.db` (encrypted, production).
 pub fn open_default() -> Result<Connection> {
-    if let Ok(path) = TASK_DB_PATH.try_with(|p| p.clone()) {
+    if let Ok(path) = TASK_DB_PATH.try_with(Clone::clone) {
         refuse_live_db(&path, live_db_allowed())?;
         return open_unencrypted(&path);
     }
@@ -652,13 +654,16 @@ fn discover_migrations_inner() -> Vec<Migration> {
     for f in MIGRATION_DIR.files() {
         let name = f.path().file_name().and_then(|s| s.to_str()).unwrap_or("");
         let (stem, kind) = if let Some(s) = name.strip_suffix(".up.sql") {
-            (s.to_string(), "up")
+            (s.to_owned(), "up")
         } else if let Some(s) = name.strip_suffix(".down.sql") {
-            (s.to_string(), "down")
+            (s.to_owned(), "down")
         } else {
             continue;
         };
-        let body = f.contents_utf8().map(|s| s.to_string()).unwrap_or_default();
+        let body = f
+            .contents_utf8()
+            .map(ToString::to_string)
+            .unwrap_or_default();
         let entry = groups.entry(stem).or_insert((None, None));
         match kind {
             "up" => entry.0 = Some(body),
@@ -676,7 +681,7 @@ fn discover_migrations_inner() -> Vec<Migration> {
             let version: i64 = ts.parse().ok()?;
             Some(Migration {
                 version,
-                slug: slug.to_string(),
+                slug: slug.to_owned(),
                 up: up?,
                 down,
             })
@@ -748,6 +753,7 @@ pub fn schema_version(conn: &Connection) -> Result<i64> {
 }
 
 /// Total number of migrations defined on disk (applied + pending combined).
+#[must_use]
 pub fn migration_count() -> usize {
     discover_migrations().len()
 }
@@ -835,7 +841,7 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
     let applied: HashSet<i64> = {
         let mut stmt = conn.prepare("SELECT version FROM schema_migrations")?;
         let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
-        rows.filter_map(|r| r.ok()).collect()
+        rows.filter_map(std::result::Result::ok).collect()
     };
 
     let all = discover_migrations();
@@ -1610,7 +1616,9 @@ fn load_or_create_key() -> Result<String> {
     // key while .db_key on disk held another → "database key rejected" on every
     // subsequent open. The lock makes generation happen exactly once per process.
     static KEY_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = KEY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _guard = KEY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let key_path = contract::config::state_dir()?.join(".db_key");
 
@@ -1667,7 +1675,7 @@ fn load_or_create_key() -> Result<String> {
 fn read_key_file(key_path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(key_path) {
         Ok(raw) => {
-            let key = raw.trim().to_string();
+            let key = raw.trim().to_owned();
             anyhow::ensure!(
                 key.len() == 64 && key.chars().all(|c| c.is_ascii_hexdigit()),
                 "{} is corrupt (expected 64 hex chars) — restore from backup",
@@ -1824,6 +1832,7 @@ pub mod testing {
     use super::*;
 
     /// Open an unencrypted in-memory database with full schema + migrations applied.
+    #[must_use]
     pub fn test_conn() -> Connection {
         let conn = Connection::open_in_memory().expect("open_in_memory");
         // In-memory dbs ignore journal_mode=WAL and mmap_size, but the rest
@@ -2231,7 +2240,7 @@ mod registry_tests {
         // Apply ONLY the cleanup migration's up SQL.
         let m = discover_migrations()
             .iter()
-            .find(|m| m.version == 20260728000000)
+            .find(|m| m.version == 20_260_728_000_000)
             .expect("cleanup migration present");
         conn.execute_batch(&m.up).unwrap();
 
@@ -2702,7 +2711,7 @@ mod registry_tests {
         let conn = test_conn();
         let now = utils::time::now().unix_seconds();
         conn.execute("INSERT INTO schema_migrations (version, slug, applied_at) VALUES (99999999999999, 'ghost', ?1)", rusqlite::params![now]).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 99999999999999);
+        assert_eq!(schema_version(&conn).unwrap(), 99_999_999_999_999);
 
         let err = migrate(&conn, MigrateDirection::Down, 1).unwrap_err();
         let msg = err.to_string();
@@ -2766,7 +2775,7 @@ mod registry_tests {
         .expect("legacy schema");
         // Everything before the rename is already applied on such a host.
         for m in discover_migrations() {
-            if m.version < 20260927000000 {
+            if m.version < 20_260_927_000_000 {
                 conn.execute(
                     "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, 0)",
                     rusqlite::params![m.version, m.slug],
@@ -2808,7 +2817,7 @@ mod registry_tests {
                 .prepare("SELECT peer_hostname FROM mesh_peers ORDER BY peer_hostname")
                 .unwrap();
             let r = st.query_map([], |r| r.get::<_, String>(0)).unwrap();
-            r.filter_map(|x| x.ok()).collect()
+            r.filter_map(std::result::Result::ok).collect()
         };
         assert_eq!(hosts, vec!["node-14".to_owned(), "node-16".to_owned()]);
 
