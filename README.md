@@ -55,7 +55,15 @@ To build and run from source instead, see [Development](#development).
 ## Installation
 
 The installer above (`install.sh`) is the supported install path for every
-platform — there is no separate per-OS step. Useful flags (all also settable as
+platform — there is no separate per-OS step. Linux releases are x86_64 only.
+On a glibc host that provides OpenSSL 3 (`libssl.so.3` + `libcrypto.so.3`) it installs the
+`x86_64-unknown-linux-gnu` binary, which links those libraries at runtime;
+otherwise it installs the statically linked `x86_64-unknown-linux-musl` binary.
+The musl binary ignores `/etc/nsswitch.conf`: it resolves names only from
+`/etc/hosts` and `/etc/resolv.conf`, so nss-mdns `.local` lookups, nss-resolve
+and LDAP are unavailable, and `search`/`ndots` handling differs from glibc.
+
+Useful flags (all also settable as
 env vars):
 
 ```sh

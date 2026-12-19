@@ -57,6 +57,9 @@ moka = { workspace = true }
 # alone, no runtime is constructed in this crate.
 tokio = { workspace = true, features = ["rt"] }
 
+[target.'cfg(target_env = "musl")'.dependencies]
+libsqlite3-sys = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 wiremock = { workspace = true }
@@ -68,6 +71,9 @@ rustls = { workspace = true }
 [[example]]
 name = "db_bench"
 path = "examples/db_bench.rs"
+
+[package.metadata.cargo-machete]
+ignored = ["libsqlite3-sys"]
 
 [lints]
 workspace = true

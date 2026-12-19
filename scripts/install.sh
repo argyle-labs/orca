@@ -238,6 +238,27 @@ if [ "${ORCA_DEV_SETUP_ONLY:-0}" = "1" ]; then
 fi
 
 # ── detect target triple ────────────────────────────────────────────────────
+has_openssl3() {
+  _lc_arch="$(uname -m)"
+  _lc_tag=x86-64
+  [ "$_lc_arch" = x86_64 ] || _lc_tag="$_lc_arch"
+  for _lc_lib in libssl.so.3 libcrypto.so.3; do
+    has_lib "$_lc_lib" "$_lc_tag" "$_lc_arch" || return 1
+  done
+  return 0
+}
+
+has_lib() {
+  if command -v ldconfig >/dev/null 2>&1 \
+     && ldconfig -p 2>/dev/null | grep -F "$1 " | grep -qF "$2"; then
+    return 0
+  fi
+  for _lc_dir in /lib64 /usr/lib64 "/lib/${3}-linux-gnu" "/usr/lib/${3}-linux-gnu"; do
+    [ -e "${_lc_dir}/$1" ] && return 0
+  done
+  return 1
+}
+
 detect_target() {
   os="$(uname -s)"
   arch="$(uname -m)"
@@ -262,7 +283,10 @@ detect_target() {
            && ! getconf GNU_LIBC_VERSION >/dev/null 2>&1 \
            && ! ldd --version 2>&1 | grep -qi 'glibc\|gnu'; then
         libc=musl
+      elif ! has_openssl3; then
+        libc=musl
       fi
+      [ "$arch" = x86_64 ] || die "no release binary for ${arch} Linux; Linux releases are x86_64 only"
       echo "${arch}-unknown-linux-${libc}"
       ;;
     *) die "unsupported OS: $os (try --target)" ;;

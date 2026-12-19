@@ -85,7 +85,10 @@ Only when the mesh path is genuinely unavailable: daemon down/wedged, or a
 cert-expiry deadlock the mesh can't route around.
 
 1. **Pick the right artifact for the host's libc** — a mismatch won't exec:
-   - glibc (Debian, Bazzite, CachyOS): `x86_64-unknown-linux-gnu`
+   - glibc with OpenSSL 3 (`libssl.so.3` + `libcrypto.so.3`): `x86_64-unknown-linux-gnu`
+   - glibc without OpenSSL 3 (Debian 11, Ubuntu 20.04, minimal images):
+     `x86_64-unknown-linux-musl`
+   - Linux releases are x86_64 only.
    - musl (Alpine): `x86_64-unknown-linux-musl` — a glibc binary fails with
      "No such file or directory" on Alpine (no `/lib64/ld-linux-*`).
    - macOS: `aarch64-apple-darwin` (Apple Silicon).
