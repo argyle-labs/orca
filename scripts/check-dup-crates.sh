@@ -10,9 +10,9 @@ if grep -q '^\[profile\.dev\.build-override\]' Cargo.toml; then
   exit 1
 fi
 
-tree="$(cargo tree -d --workspace --locked -e normal,build --depth 0 \
-  --target x86_64-unknown-linux-gnu --target aarch64-apple-darwin)"
-count="$(grep -c '^[a-z]' <<<"$tree" || true)"
+tree="$(cargo tree -d --workspace --locked -e normal,build --depth 0 --target all \
+  | grep '^[a-z]' | sort -u || true)"
+count="$(grep -c . <<<"$tree" || true)"
 if [ "$count" -eq 0 ]; then
   echo "check-dup-crates: no duplicate crate versions"
 fi
@@ -22,7 +22,7 @@ case "$mode" in
   check)
     if [ "$count" -gt "$baseline" ]; then
       echo "check-dup-crates: $count duplicate crate entries, baseline $baseline; unify the new duplicate" >&2
-      grep '^[a-z]' <<<"$tree" | sort -u >&2
+      echo "$tree" >&2
       exit 1
     fi
     if [ "$count" -lt "$baseline" ]; then
