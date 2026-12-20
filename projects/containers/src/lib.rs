@@ -164,9 +164,6 @@ struct AdapterEntry {
 
 static REGISTRY: LazyLock<RwLock<Vec<AdapterEntry>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Append `adapter` to the process-global adapter registry. Host bootstrap
-/// calls this once per enabled adapter at daemon startup; tests call it from
-/// inside `serial_test`-guarded blocks with [`reset_registry`].
 pub fn register_adapter(adapter: Arc<dyn RuntimeAdapter>) {
     register_entry(None, adapter);
 }
@@ -214,9 +211,6 @@ pub fn deregister_adapter(name: &str) -> bool {
     removed
 }
 
-/// Replace the entire registry contents with `adapters`. Intended for tests
-/// and for host-bootstrap "rewire on config reload" flows where the new set
-/// is computed atomically and shouldn't briefly overlap the old set.
 pub fn replace_registry(adapters: Vec<Arc<dyn RuntimeAdapter>>) {
     let mut g = REGISTRY
         .write()

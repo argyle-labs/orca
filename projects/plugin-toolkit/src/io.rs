@@ -8,13 +8,6 @@
 //! plugin writes bytes through orca instead. tokio is an internal detail here,
 //! exactly as in [`crate::process`]. See [[plugins-stay-thin]].
 
-/// Write all `bytes` to `w`, then shut the writer down (flush + close). This is
-/// the "send this payload to the child's stdin and signal EOF" sequence a
-/// plugin needs after a domain client hands it a writable stream.
-///
-/// Generic over any async writer the executor produces (e.g. bollard's
-/// `Pin<Box<dyn AsyncWrite + Send>>` exec input), so the plugin never names the
-/// executor's write extension trait.
 pub async fn write_all_and_shutdown<W>(w: &mut W, bytes: &[u8]) -> std::io::Result<()>
 where
     W: tokio::io::AsyncWrite + Unpin + ?Sized,

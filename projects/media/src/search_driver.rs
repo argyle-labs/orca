@@ -1,17 +1,3 @@
-//! Rate-limit-aware search driver (#494 epic, #500).
-//!
-//! Hand-driving LazyLibrarian meant per-title search storms that tripped
-//! provider rate limits — Prowlarr's `/4/api` auto-blocks for ~30s after a
-//! burst. This capability owns the pacing centrally: fire ONE global search
-//! across all Wanted items rather than N per-title searches, honor a minimum
-//! interval between bursts, and back off when a provider returns 429.
-//!
-//! Pure + generic: the planner is a function of `(now, wanted, rate_state,
-//! policy)` — time and rate state are passed in, so the decision logic is fully
-//! unit-testable and the caller owns the clock and the persisted state. No
-//! tight loops: [`RateState`] carries the last-search time and a 429 cooldown,
-//! and the scheduled reconcile (#503) drives this on a throttle-safe cadence.
-
 use crate::{MediaError, MediaIdentity};
 use serde::{Deserialize, Serialize};
 use utils::time::Deadline;
@@ -195,9 +181,6 @@ pub enum SearchDecision {
     Wait { wait_secs: u64, reason: WaitReason },
 }
 
-/// Decide whether to search now, given the current time, the Wanted set, the
-/// persisted rate state, and the policy. Cooldown (429) takes precedence over
-/// the min-interval gate; both take precedence over searching.
 #[must_use]
 pub fn plan_search(
     now: u64,

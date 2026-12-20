@@ -1,30 +1,3 @@
-//! Consumer-aware bind-mount self-heal, shared by network-storage backends.
-//!
-//! A host mount can recover (autofs re-triggers, a fresh superblock lands) while
-//! a long-running container that bind-mounted a subpath still pins the OLD
-//! superblock — reading the bind ROOT inside that container returns ESTALE even
-//! though the host is healthy. The fix is to restart the pinning consumer so it
-//! re-binds the fresh mount. That logic is **fstype-agnostic** — it operates on
-//! watched host-path prefixes and docker/pct binds — so it lives here in
-//! `plugin-toolkit` and is shared by the `nfs` and `smb` storage backends rather
-//! than duplicated in each.
-//!
-//! The host-mount sweep itself (probe → force-release → remount) stays in each
-//! backend, which owns its own fstype grammar; this module is only the consumer
-//! (guest) half. A backend calls [`recover_consumers_for_owner`] with its detected
-//! runtimes and a `host_healthy` closure computed from its own mount table.
-//!
-//! A restart that leaves a consumer stopped (its bind source vanished) is
-//! recorded in a per-owner ledger, `<orca home>/state/mount_recover_stopped.<owner>.json`,
-//! and started again once its host source has probed healthy for
-//! [`RESTORE_CONFIRM_SWEEPS`] consecutive sweeps. An entry is dropped when the
-//! consumer is started, restopped, or removed by someone else, when it is in a
-//! state a start cannot fix (`dead`/`created`), after [`MAX_START_FAILURES`]
-//! failed starts, or when it carries the opt-out label
-//! [`NO_RESTORE_LABEL`]`=true`.
-//! Its sibling `.json.lock` file is permanent by design: deleting it would race
-//! a concurrent sweep that already holds the old inode's lock.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -229,10 +202,6 @@ pub async fn detect_runtimes() -> Vec<Box<dyn ContainerRuntime>> {
     runtimes
 }
 
-/// Sweep one runtime's consumers: enumerate binds of watched paths, probe each
-/// bind ROOT inside its container, and — only when the covering host mount is
-/// healthy — restart any consumer that is ESTALE. Guarded so a host-wide outage
-/// never triggers a restart storm.
 pub async fn recover_stale_consumers<F>(
     runtime: &dyn ContainerRuntime,
     watch: &[String],
@@ -344,19 +313,6 @@ where
     result
 }
 
-/// Full consumer self-heal across MANY runtimes: every runtime's consumer sweep
-/// (stale-bind restart) and start-gate (stopped-guest auto-start) runs against a
-/// shared `host_healthy` snapshot the caller supplies, folding all outcomes into
-/// one [`ConsumerRecoverResult`]. A backend runs its own host-mount sweep first,
-/// then calls this with `detect_runtimes()` and a `host_healthy` closure computed
-/// from its post-recovery mount table.
-///
-/// `owner` names the calling backend (e.g. `"nfs"`) and keys its own ledger, so
-/// backends sharing a host never touch each other's records. `host_healthy`
-/// answers `None` for a source the owner does not manage: nothing is restarted,
-/// started, or counted for it.
-///
-/// `owner` must match `[a-z0-9_-]{1,32}`; anything else is rejected with an error.
 pub async fn recover_consumers_for_owner<F>(
     owner: &str,
     runtimes: &[Box<dyn ContainerRuntime>],

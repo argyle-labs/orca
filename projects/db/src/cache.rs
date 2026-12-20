@@ -1,27 +1,7 @@
-//! In-memory read cache for hot DB queries.
-//!
-//! Sits ABOVE the `pool` module. Pattern:
-//!
-//! ```text
-//! caller → cache::get_or_load(key, || pool::with_conn(load_from_db)) → value
-//!          ↑ µs on hit                ↑ ms on miss (still pooled — no KDF)
-//! ```
-//!
-//! Bounded by TTL + max_capacity so it cannot grow unbounded. On write,
-//! the corresponding cache entry is invalidated — the next read repopulates
-//! from the now-current DB row.
-//!
-//! Why moka: production-grade Rust cache. TTL eviction, LRU bound, no
-//! background thread (eviction is amortized into reads). Sync API matches
-//! how `pool::with_conn` is shaped.
-
 use moka::sync::Cache;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-/// Latest `host_status` payload per peer. Hot read path — every `system.list`
-/// builds DTOs from this. TTL short enough that a write-then-read race
-/// resolves within one tick of the writer cadence (2s fast, 30s slow).
 pub static HOST_STATUS_LATEST: LazyLock<Cache<String, HostStatusEntry>> = LazyLock::new(|| {
     Cache::builder()
         .max_capacity(1024) // fleet size cap
@@ -29,9 +9,6 @@ pub static HOST_STATUS_LATEST: LazyLock<Cache<String, HostStatusEntry>> = LazyLo
         .build()
 });
 
-/// Per-peer runtime spec (version, target, channel). Lower-cardinality,
-/// changes only on update. Longer TTL — the host_status writer invalidates
-/// explicitly via `invalidate_peer_runtime`.
 pub static PEER_RUNTIME_SPEC: LazyLock<Cache<String, RuntimeSpecEntry>> = LazyLock::new(|| {
     Cache::builder()
         .max_capacity(1024)
@@ -39,11 +16,6 @@ pub static PEER_RUNTIME_SPEC: LazyLock<Cache<String, RuntimeSpecEntry>> = LazyLo
         .build()
 });
 
-/// Rendered web-provider responses, keyed by `"{provider}:{method} {path}"`.
-/// A web plugin serves static-ish assets over an out-of-process socket; caching
-/// the rendered bytes keeps the hot asset path off the round-trip. Short TTL so
-/// a dev rebuild's changed assets surface quickly; asset URLs are content-hashed
-/// in prod so staleness is a non-issue there.
 pub static WEB_RESPONSE: LazyLock<Cache<String, WebResponseEntry>> = LazyLock::new(|| {
     Cache::builder()
         .max_capacity(2048)

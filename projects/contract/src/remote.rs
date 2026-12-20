@@ -7,11 +7,6 @@
 
 use anyhow::Result;
 
-/// Identity of the local operator on whose behalf a remote call is made.
-/// The transport mints a signed caller token from this so the recipient can
-/// derive the effective role from its own replicated `users` table. On the
-/// CLI/daemon path this is the host admin operator; on REST it is the
-/// authenticated session user.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CallerIdentity {
     pub user_id: String,

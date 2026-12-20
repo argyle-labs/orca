@@ -1,17 +1,3 @@
-//! Host addressing — local host's own addressing snapshot + per-peer
-//! address rows. See `project_host_addressing_plan.md` for the model.
-//!
-//! Two tables, both aligned on the shared `Route` model (`kind`, `value`,
-//! `source`, `last_seen_at`):
-//!   * `host_addressing` (kind, value, source, last_seen_at) — the local
-//!     host's own channels (`display_name`, `fqdn`, `lan_v4`, `lan_v6`,
-//!     `tailscale_v4`, `tailscale_v6`). PK = (kind, value), so a dual-homed
-//!     host stores every value of a kind as an equal row.
-//!   * `mesh_peer_addresses` (peer_id, kind, value, source, last_seen_at)
-//!     — one peer → many rows. PK = (peer_id, kind, value).
-//!
-//! Source vocabulary: `manual` | `autodetect` | `caddy:<origin>`.
-
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
@@ -24,9 +10,6 @@ pub struct HostAddressingRow {
 }
 
 impl From<&HostAddressingRow> for Route {
-    /// A host_addressing row is a learned mesh route: its channel `kind` and
-    /// `last_seen_at` stamp map straight onto `Route`. The single conversion
-    /// every "rows → routes" site reuses instead of hand-building a `Route`.
     fn from(r: &HostAddressingRow) -> Self {
         Self::learned(&r.kind, &r.value, &r.source, r.last_seen_at)
     }
@@ -69,9 +52,6 @@ pub fn upsert_host_addressing(
     Ok(())
 }
 
-/// Replace **all** rows for a single-valued channel (`display_name`, `fqdn`)
-/// with exactly one value. Multi-valued channels (`lan_v4`, `tailscale_v4`, …)
-/// use [`upsert_host_addressing`] instead, which adds a row per distinct value.
 pub fn set_host_addressing(conn: &Connection, kind: &str, value: &str, source: &str) -> Result<()> {
     let now = now_secs();
     conn.execute("DELETE FROM host_addressing WHERE kind = ?1", params![kind])?;
@@ -99,8 +79,6 @@ pub fn list_host_addressing(conn: &Connection) -> Result<Vec<HostAddressingRow>>
     Ok(rows)
 }
 
-/// Delete all host_addressing rows whose `source` matches. Used by the
-/// autodetect path to clear stale rows before re-inserting fresh ones.
 pub fn clear_host_addressing_by_source(conn: &Connection, source: &str) -> Result<usize> {
     let n = conn.execute(
         "DELETE FROM host_addressing WHERE source = ?1",
@@ -161,12 +139,6 @@ pub fn replace_peer_addresses_from_source(
     Ok(())
 }
 
-/// List a peer's addresses as a shared [`Routes`] set (schemeless mesh form).
-/// The `mesh_peer_addresses` columns map onto `Route` via [`Route::learned`]:
-/// `kind`/`value` directly, `source`→`Route::source`,
-/// `last_seen_at`→`Route::last_seen_at`; `scheme`/`port`/`enabled` have no
-/// column (a mesh route is dialed by the dialer, not by URL) so they take their
-/// `Route::mesh` defaults.
 pub fn list_peer_addresses(conn: &Connection, peer_id: &str) -> Result<Routes> {
     let mut stmt = conn.prepare(
         "SELECT kind, value, source, last_seen_at

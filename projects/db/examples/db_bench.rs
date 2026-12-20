@@ -1,20 +1,3 @@
-//! orca-db microbench — measures the impact of the Tier 1+2 SQLite tuning.
-//!
-//! Run with:
-//!     cargo run --release -p orca-db --example db_bench --quiet
-//!
-//! The bench uses an unencrypted on-disk database in a temp directory so it
-//! exercises the same WAL/mmap/page-cache code paths as production (in-memory
-//! databases ignore most of those pragmas, which would skew the numbers).
-//!
-//! To capture a baseline before the optimizations:
-//!   1. git stash the optimization commit
-//!   2. cargo clean -p libsqlite3-sys   (force C-side rebuild without LIBSQLITE3_FLAGS)
-//!   3. cargo run --release -p orca-db --example db_bench --quiet
-//!   4. git stash pop && cargo clean -p libsqlite3-sys
-//!   5. cargo run --release -p orca-db --example db_bench --quiet
-//!   6. diff the two output blocks
-
 use rusqlite::Connection;
 use std::time::{Duration, Instant};
 

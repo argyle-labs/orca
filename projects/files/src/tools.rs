@@ -1,14 +1,3 @@
-//! Generic filesystem primitives — `fs.{list,read,tree,search,stat}` plus
-//! `fs.roots.list`. Replaces the docs-specific `namespace.doc.{tree,read,
-//! search,full-tree,list-roots}` tools (slice 2 of crate-topology-v2).
-//!
-//! Roots are named path aliases registered in orca.db (see
-//! [[project_fs_crate]]). When `root` is absent, `path` is absolute or
-//! `~/`-prefixed.
-//!
-//! v1 handles text/markdown only; multi-format read (PDF/DOCX/XLSX/...)
-//! deferred to v2 — see [[project_fs_crate]].
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

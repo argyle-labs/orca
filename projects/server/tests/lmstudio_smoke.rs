@@ -143,8 +143,6 @@ async fn lmstudio_multi_turn_context() {
     );
 }
 
-/// Tool call: model should call the provided tool and the stop reason should
-/// be ToolUse with a populated tool_calls list.
 #[tokio::test]
 #[ignore]
 async fn lmstudio_tool_call() {
@@ -276,9 +274,6 @@ async fn lmstudio_tool_call_then_answer() {
     assert_eq!(r2.stop_reason, StopReason::EndTurn);
 }
 
-/// Thinking model: deepseek-r1 / qwen3 with reasoning emits reasoning_content
-/// before the answer. The text field should contain only the visible answer,
-/// and it should be non-empty.
 #[tokio::test]
 #[ignore]
 async fn lmstudio_thinking_model() {
@@ -360,8 +355,6 @@ async fn lmstudio_cancellation() {
     );
 }
 
-/// Serialize round-trip: openai_messages with tool calls must emit null content,
-/// not an empty string. This validates the fix for Ollama / llama.cpp compat.
 #[test]
 fn serialize_tool_call_content_is_null() {
     use ::model::Message;
@@ -391,7 +384,6 @@ fn serialize_tool_call_content_is_null() {
     );
 }
 
-/// Serialize: assistant message with text AND tool_calls emits the text as content.
 #[test]
 fn serialize_tool_call_with_text_keeps_content() {
     use ::model::Message;
@@ -442,7 +434,6 @@ fn serialize_empty_system_prompt_omitted() {
     assert_eq!(arr[0]["role"], "user");
 }
 
-/// Serialize: tool results become role=tool with correct tool_call_id.
 #[test]
 fn serialize_tool_results_role_and_id() {
     use ::model::backend::serialize::openai_messages;
@@ -471,7 +462,6 @@ fn serialize_tool_results_role_and_id() {
     assert_eq!(arr[1]["content"], "some error");
 }
 
-/// Serialize: assistant with no text and no tool_calls emits empty string content.
 #[test]
 fn serialize_assistant_empty_is_empty_string() {
     use ::model::backend::serialize::openai_messages;
@@ -562,8 +552,6 @@ async fn lmstudio_system_prompt_respected() {
     );
 }
 
-/// Tool error: model receives a tool result with is_error=true and should
-/// acknowledge the failure rather than hallucinating a success.
 #[tokio::test]
 #[ignore]
 async fn lmstudio_tool_error_handled() {
@@ -651,9 +639,6 @@ async fn lmstudio_tool_error_handled() {
     );
 }
 
-/// Orca MCP `run_agent` dispatches a one-shot prompt through the local LLM.
-/// Validates the full path: Session → resolve_model → LMStudioBackend → one_shot.
-/// The model used is whichever LM Studio has loaded (auto-selected by resolve_model).
 #[tokio::test]
 #[ignore]
 async fn lmstudio_mcp_run_agent_offload() {

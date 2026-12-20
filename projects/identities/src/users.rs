@@ -29,14 +29,6 @@ pub struct UserAuth {
     pub password_hash: String,
 }
 
-/// Full replicable user row. `users` is ONE shared pool replicated across every
-/// paired host (last-write-wins on `updated_at`), so any admin can sign in on
-/// any machine/UI. Only `email` is peer-writable: a peer can never introduce a
-/// row or change its identity, role, or credentials.
-///
-/// Field order mirrors the `users` table columns exactly (the `Replicated`
-/// derive maps fields ↔ columns 1:1), so `username_lower` is carried even
-/// though it is just `lower(username)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, derive_resource::Replicated)]
 #[replicate(crate = ::macro_runtime, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete, verify = peer_row_username_is_valid)]
 pub struct ReplicaUser {
@@ -156,9 +148,6 @@ pub fn is_valid_username(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Minimal, pure sanity check for a contact address: exactly one `@` with a
-/// non-empty local part and a domain that contains a `.`. Deliberately not a
-/// full RFC validator — it only rejects obviously-unroutable input.
 #[must_use]
 pub fn is_plausible_email(s: &str) -> bool {
     let mut parts = s.split('@');
@@ -168,9 +157,6 @@ pub fn is_plausible_email(s: &str) -> bool {
     !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
 }
 
-/// Set (or clear, with `None`) a user's contact email. Bumps `updated_at` and
-/// notifies the replication layer so the change propagates. Returns whether a
-/// row was updated. A `Some` value that fails [`is_plausible_email`] errors.
 pub fn set_email(conn: &Connection, id: &str, email: Option<&str>, now: &str) -> Result<bool> {
     if let Some(addr) = email
         && !is_plausible_email(addr)
@@ -298,8 +284,6 @@ pub fn delete_by_id(conn: &Connection, id: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// Lightweight listing carrying `updated_at` (which `User` does not expose).
-/// Returns (id, username, role, updated_at) ordered by created_at ASC.
 pub fn list_full(conn: &Connection) -> Result<Vec<(String, String, String, String)>> {
     let mut stmt = conn.prepare(
         "SELECT id, username, role, updated_at

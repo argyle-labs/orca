@@ -1,18 +1,3 @@
-//! `namespace` — per-user, shareable workspaces. Each namespace owns
-//! filesystem content (`~/.orca/profiles/<id>/`) and metadata in `orca.db`.
-//! One user has many namespaces; namespaces can be shared with other users
-//! in `viewer` or `collaborator` roles.
-//!
-//! v1 is single-machine. The data model is federation-ready (UUID ids,
-//! set-shaped ACLs, file-granular content) so the mesh sync layer can
-//! replicate without re-shaping.
-//!
-//! No service trait — tools call the free functions in `native` directly
-//! per [[feedback_no_indirection]].
-//!
-//! Moved from `platform::profile` + `platform::profile_native` + `platform::profile_manager`
-//! in slice 3 of crate-topology-v2 (2026-05-27).
-
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

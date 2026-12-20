@@ -1,18 +1,3 @@
-//! Encrypted time-series store — a SEPARATE SQLCipher database
-//! (`~/.orca/metrics.db`) that never pollutes `orca.db`.
-//!
-//! This is the generic backing store for the history subsystem: any domain
-//! records named series (`system`, later `containers`, `network`, …) and reads
-//! cursor-paginated windows. Metrics are bulk time-series — they do NOT belong
-//! in the relational `orca.db` — but they must still be encrypted at rest, so
-//! this reuses orca's SQLCipher cipher pragmas + shared `.db_key` via
-//! [`crate::open_encrypted`] (zero new dependencies, one key for every orca DB).
-//!
-//! Storage is generic: `samples(series, ts_ms, payload)` where `payload` is the
-//! domain's own JSON sample shape. The subsystem is type-agnostic; each domain
-//! owns the (de)serialization of its payload. Walkable = keyset pagination on
-//! `(series, ts_ms)`.
-
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -86,10 +71,6 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
     .context("failed to init metrics.db schema")
 }
 
-/// Run `f` with the process-shared metrics connection, opening + initializing it
-/// on first use. Serialized across the process. Public so sibling timeseries
-/// modules (e.g. `host_status`) can run their own SQL against the same encrypted
-/// store without re-opening it.
 pub fn with_conn<T>(f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     let mut guard = CONN
         .lock()
@@ -116,10 +97,6 @@ pub fn record_on(conn: &Connection, series: &str, ts_ms: i64, payload: &str) -> 
     Ok(())
 }
 
-/// Read a newest-first, cursor-paginated window of a series. `end_ms` (inclusive
-/// upper bound, unix ms) starts the window — pass a prior page's `next_cursor`
-/// to walk older. `start_ms` is an inclusive lower bound (0 = beginning of
-/// time). `limit` is clamped to `[1, 5000]`.
 pub fn query_on(
     conn: &Connection,
     series: &str,

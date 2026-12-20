@@ -32,10 +32,6 @@ use serde::de::DeserializeOwned;
 
 use crate::register_entry;
 
-/// The op→`Value` thunk a proxy drives to reach the plugin. Identical shape to
-/// the loader's `BackendInvoke` and the storage/service thunks, so it passes
-/// through unwrapped: `(op, args) -> Result<result, error>`, all
-/// `serde_json::Value`.
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
@@ -224,10 +220,6 @@ impl WedgeRecoverer for ContainerRuntimeProxy {
     }
 }
 
-/// Register a plugin-backed runtime adapter from a loaded backend descriptor.
-/// Mirrors `storage::register_from_def` — the loader calls this for a
-/// `domain = "container_runtime"` backend. `kind` is the [`RuntimeKind`] string
-/// (`docker`/`lxc`/…); `capabilities` may include [`CAP_WEDGE_RECOVER`].
 pub fn register_from_def(
     _name: String,
     kind: &str,

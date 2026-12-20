@@ -252,9 +252,6 @@ pub trait NotifyProvider: Send + Sync {
     fn backend(&self, endpoint: &str) -> Option<Box<dyn Backend>>;
 }
 
-/// Plugin-side dispatch: route a proxied `notify.__backend.<endpoint>.<op>` call
-/// to the typed [`Backend`] the [`NotifyProvider`] resolves for `endpoint`. The
-/// only op is [`EMIT_OP`], taking a JSON [`Event`] and returning a [`MessageRef`].
 #[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
 pub async fn dispatch_op(
     provider: &dyn NotifyProvider,
@@ -542,10 +539,6 @@ struct GlobalState {
     routing: Option<RoutingConfig>,
 }
 
-/// Register a backend with the process-global dispatcher. Each backend plugin
-/// (ntfy, smtp, slack, …) calls this from its own bootstrap once per enabled
-/// endpoint row. Backend names are the [`Backend::name`] string and are what
-/// routing rules' `send = [...]` entries match against.
 pub fn register_backend(backend: Arc<dyn Backend>) {
     let mut g = GLOBAL.write().expect("notifications global poisoned");
     let name = backend.name().to_owned();
@@ -573,10 +566,6 @@ pub fn registered_backend_names() -> Vec<String> {
     g.backends.iter().map(|b| b.name().to_owned()).collect()
 }
 
-/// Emit `event` through every backend selected by the routing config (or all
-/// registered backends when routing is unset). Returns one outcome per
-/// dispatched backend — never short-circuits on a single backend failure.
-/// When no backends are registered, returns an empty vec.
 pub async fn emit(event: &Event) -> Vec<EmitOutcome> {
     let selected = {
         let g = GLOBAL.read().expect("notifications global poisoned");
@@ -603,11 +592,6 @@ pub async fn emit(event: &Event) -> Vec<EmitOutcome> {
     out
 }
 
-/// Deregister the backend named `name`, if present. The removal path the
-/// plugin reload/unload flow needs: a cdylib backend plugin's registration
-/// must be reversible so unloading the library drops its backends rather than
-/// leaving stale entries pointing at a dead invoke thunk. Returns `true` if a
-/// backend was removed. Mirrors `storage::deregister_backend`.
 pub fn deregister_backend(name: &str) -> bool {
     let mut g = GLOBAL.write().expect("notifications global poisoned");
     let before = g.backends.len();
@@ -617,13 +601,6 @@ pub fn deregister_backend(name: &str) -> bool {
 
 // ── cdylib JSON-proxy backend ───────────────────────────────────────────────
 
-/// The synchronous invoke thunk a cdylib plugin's notification backend is
-/// driven through: `(op, args_json) -> Result<result_json, error_string>`. The
-/// loader supplies a closure that marshals `op` into a `"{invoke_prefix}.{op}"`
-/// tool call across the FFI `invoke` boundary. Kept as a plain `Fn` of strings
-/// so this crate stays free of any dependency on the ABI/loader crates (no
-/// cycle): the loader owns the FFI types, this crate owns the domain shape.
-/// Mirrors `storage::InvokeThunk`.
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
@@ -635,12 +612,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Build and register a [`Backend`] from a plugin's backend descriptor plus an
-/// [`InvokeThunk`]. The loader calls this from its domain dispatch table for
-/// every `BackendDef` whose `domain == "notifications"`; each enabled ntfy /
-/// slack / smtp endpoint a plugin advertises becomes one named proxy backend.
-/// Registration replaces any existing backend of the same name (idempotent
-/// reload), matching [`register_backend`]. Mirrors `storage::register_from_def`.
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<(), BackendError> {
     register_backend(Arc::new(NotifyProxy { name, invoke }));
     Ok(())

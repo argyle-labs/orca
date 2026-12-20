@@ -1,11 +1,3 @@
-//! Dev mode supervisor — clones the orca git repo on demand and runs
-//! `cargo watch -x 'run -- daemon'` so a developer's edits hot-reload the
-//! local daemon. Driven by `orca dev enable / disable / sync` CLI verbs.
-//!
-//! Relocated 2026-06-01 from `system::dev`. The fleet-facing URL-fetch
-//! path (peer fetches binary from a configured URL) stays in system —
-//! that's a system primitive, not a dev concern.
-
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::os::unix::process::CommandExt;
@@ -429,10 +421,6 @@ fn port_is_free(port: u16) -> bool {
     std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
-/// Allocate a contiguous, fully-free dev port triple `(http, https, mesh)` one
-/// 1000-block above prod. Scans blocks of 10 upward so a second dev instance —
-/// or a socket still in TIME_WAIT — can't collide. Setting all three env ports
-/// on the child keeps its mesh/https off prod's, not just its REST port.
 fn allocate_dev_ports(base: u16) -> Result<(u16, u16, u16)> {
     let start = base.saturating_add(1000);
     let mut http = start;
@@ -674,10 +662,6 @@ pub struct DevOverlayDisableResult {
     pub dev_home: Option<String>,
 }
 
-/// Stop the dev daemon. Prod is never parked, so there's nothing to reclaim —
-/// we just kill the supervisor (and the daemon it spawned, tracked in the dev
-/// home's own state.json) and clear the overlay file. State is preserved unless
-/// `purge` removes the whole isolated home.
 pub fn cmd_dev_overlay_disable(purge: bool) -> Result<DevOverlayDisableResult> {
     let Some(overlay) = read_overlay()? else {
         return Ok(DevOverlayDisableResult {
@@ -1189,8 +1173,6 @@ mod tests {
         assert!(status.success(), "git {args:?} failed in {}", dir.display());
     }
 
-    /// Clone an origin repo with one initial commit into `ORCA_HOME/dev/orca`.
-    /// Returns (origin_dir_tempdir_kept_alive_by_caller, origin_path).
     fn setup_synced_repo(home: &Path) -> (tempfile::TempDir, PathBuf) {
         let origin_td = tempfile::tempdir().unwrap();
         let origin = origin_td.path().to_path_buf();
@@ -1330,8 +1312,6 @@ mod tests {
         drop(env);
     }
 
-    /// Build a DaemonState with the given mode and pids for exercising the
-    /// early-return branches of `cmd_dev_enable` without spawning cargo-watch.
     fn state_with(mode: utils::state::DaemonMode, daemon_pid: u32) -> utils::state::DaemonState {
         utils::state::DaemonState {
             daemon_pid,

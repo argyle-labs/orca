@@ -129,7 +129,6 @@ impl ToolRegistry {
         ]
     }
 
-    /// Dispatch a tool call and return a ToolResult.
     pub async fn execute(&mut self, tool_use_id: String, name: &str, input: &Value) -> ToolResult {
         let result = self.run(name, input).await;
         match result {

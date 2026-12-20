@@ -35,9 +35,6 @@ fn open_at(dir: Option<&OwnedFd>, name: &Path, flags: libc::c_int) -> std::io::R
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-/// Open `rel` beneath `root` without following any symlink or `..` out of it.
-/// Only regular files and directories are returned. A missing component
-/// surfaces as an `io::Error` of kind `NotFound`; an escape is `Forbidden`.
 pub fn open_beneath(root: &Path, rel: &Path) -> Result<File> {
     let mut stack = vec![open_at(None, root, libc::O_DIRECTORY)?];
     let comps: Vec<Component<'_>> = rel.components().collect();

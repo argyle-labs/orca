@@ -10,13 +10,6 @@ pub struct Outgoing {
     pub correlation_id: Option<String>,
 }
 
-/// Shared context passed to every tool invocation.
-///
-/// Carries the global `Config` plus a type-keyed registry of abstract
-/// services injected by the host. Tools whose `run` bodies need
-/// server-internal behavior (agent_backend, docs, agents, etc.) fetch a
-/// trait-object handle via `ctx.service::<Arc<dyn FooService>>()`
-/// instead of calling server-internal modules directly.
 #[derive(Clone)]
 pub struct ToolCtx {
     pub config: Arc<crate::config::Config>,

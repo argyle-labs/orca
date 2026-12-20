@@ -1,21 +1,7 @@
-//! Claim identity — the stable orca UUIDv7 for each non-peer child a host
-//! claims to run (docker container, proxmox vm/lxc, …).
-//!
-//! Hard rule: an id is a MINTED UUIDv7, never derived from an object's fields.
-//! So the natural key `(provider, provider_instance, kind, native_id)` is a
-//! set of **searchable attributes** used to find/correlate a claim — it maps
-//! to a `uuid` that was minted once (via `utils::id::new()`) on first sight
-//! and persisted here. The source peer (the one holding the provider creds)
-//! owns the mint and reports the `uuid` on `TopologyClaim` so every viewer of
-//! the tree agrees on one id per claim.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use utils::time::now_secs_since_epoch as now_secs;
 
-/// Return the stable UUIDv7 for a claim's natural key, minting + persisting a
-/// fresh one on first sight. Idempotent: the same natural key always resolves
-/// to the same id for the life of this host's DB.
 pub fn resolve_or_mint(
     conn: &Connection,
     provider: &str,

@@ -1,15 +1,3 @@
-//! Direct axum handlers for browser auth: `/api/auth/signup`, `/signin`,
-//! `/signout`, `/me`, `/signup_status`.
-//!
-//! Invite links are `/signup#invite=<token>`. The token stays in the fragment
-//! and travels only in JSON bodies (`POST /signup_status`, `POST /signup`), so
-//! it never lands in a URL that proxies or access logs record.
-//!
-//! These are NOT OrcaTools because they need to set `Set-Cookie` headers
-//! that the fixed OrcaTool handler shape can't emit. CLI/MCP clients
-//! authenticate with bearer tokens or mTLS client certs instead, so the
-//! REST-only restriction here is intentional.
-
 use axum::{
     Json,
     extract::{ConnectInfo, Request},
@@ -30,9 +18,6 @@ pub fn set_dev_mode(dev: bool) {
     _ = DEV_MODE.set(dev);
 }
 
-/// Use Lax everywhere. Strict can silently block cookies on self-signed TLS
-/// (common in homelab deployments). Lax still protects against CSRF — the
-/// server is HTTPS-only and HttpOnly prevents JS access.
 const fn same_site() -> &'static str {
     "Lax"
 }
@@ -1189,8 +1174,6 @@ mod tests {
         ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 40000)))
     }
 
-    /// Insert a user directly with a known password so signin/change_password
-    /// have a credential to verify against. Returns the minted user id.
     fn seed_user(conn: &db::Conn, username: &str, password: &str, role: &str) -> String {
         let hash = auth::password::hash_password(password).expect("hash");
         let id = new_id();

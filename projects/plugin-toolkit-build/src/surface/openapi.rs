@@ -1,36 +1,3 @@
-//! OpenAPI → orca tool-surface generator.
-//!
-//! Runs in a plugin `build.rs` *after* [`crate::openapi::generate_all*`] has
-//! written `<out_dir>/<flavor>_codegen.rs`. Rather than hand-write one
-//! `#[orca_tool]` per capability, this pairs every generated `impl Client`
-//! method back to its spec operation via progenitor's doc comment
-//! (`Sends a `GET` request to `/nodes/{node}/tasks/{upid}/status``), applies a
-//! declarative ruleset, and emits:
-//!
-//! It writes `<flavor>_surface.rs` — an `#[orca_tool]` wrapper per matched
-//! method, with an args struct carrying the method's params (including the full
-//! typed request body) and a body that calls the generated method through
-//! `crate::tools::make_client`. It also anchors JsonSchema derives onto the
-//! transitive closure of every type the surfaced tools reference — request
-//! bodies, query enums, and response bodies — so the complete request/response
-//! shape is known at runtime via the tool's `args_schema` / `output_schema`.
-//!
-//! `OrcaToolDef::Args` requires only `DeserializeOwned + Serialize + JsonSchema`
-//! (NOT `clap::Args`) — the CLI surface is generated from the JSON Schema — so a
-//! nested typed body field is a first-class arg, not a JSON blob.
-//!
-//! Only `GET` surfaces as a read tool; every other method is a write and is
-//! emitted `role = "admin"`. Per-operation vendor extensions in the spec adjust
-//! the emitted tool:
-//! - `x-orca-admin: true` — force `role = "admin"` (for sensitive reads).
-//! - `x-orca-no-tool: true` — emit no tool for the operation.
-//! - `x-orca-data-mutation: true` / `x-orca-user-callable: true` — a write gains
-//!   `data_mutation = true`, opening it to non-admin `can_mutate` callers. It
-//!   stays `role = "admin"`; `x-orca-admin` suppresses the opt-in.
-//!
-//! Writes are never emitted below `role = "admin"`. A marker value that is not
-//! a boolean aborts generation.
-
 #![allow(clippy::disallowed_types)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -75,14 +42,6 @@ pub(crate) fn is_write(http: &str) -> bool {
     http != "GET"
 }
 
-/// Generate `<flavor>_surface.rs` from the codegen'd `<flavor>_codegen.rs`.
-///
-/// - `specs_dir`: where the `<flavor>.openapi.{json,yaml,yml}` spec(s) live —
-///   scanned for `x-orca-*` per-operation markers.
-/// - `out_dir`: the codegen output dir (`OUT_DIR`). Reads
-///   `<out_dir>/<flavor>_codegen.rs`, rewrites it in place to anchor
-///   JsonSchema, and writes `<out_dir>/<flavor>_surface.rs`.
-/// - `flavor`: the module/domain name (`"proxmox"`). Becomes the tool domain.
 pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     println!("cargo:rerun-if-changed={}", specs_dir.display());
     let gen_path = out_dir.join(format!("{flavor}_codegen.rs"));
@@ -360,8 +319,6 @@ fn method_from_fn(f: &syn2::ImplItemFn, locals: &BTreeSet<String>) -> Result<Met
     })
 }
 
-/// Classify one method param into an emitted [`Param`] + the `types::*` idents
-/// it seeds into the JsonSchema closure. `None` if the shape isn't emittable.
 fn classify(
     name: &str,
     ty: &syn2::Type,

@@ -36,9 +36,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-/// Base backoff after a peer first fails. Matches the old roster-sync /
-/// replicate.pull unreachable base so behaviour is unchanged for a briefly-down
-/// peer; the win is that all three loops now share one streak.
 pub const BACKOFF_BASE: Duration = Duration::from_mins(1);
 /// Ceiling on the backoff window. Also the slow-heartbeat cadence for a Dormant
 /// `AlwaysOn` peer — one dial every 15 min is enough to notice recovery.
@@ -232,7 +229,6 @@ pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ProbeOutcome {
     outcome
 }
 
-/// Mark a peer as waking (Phase 3 WoL path). No-op record is created if absent.
 pub fn mark_waking(peer_id: &str, now: Instant) {
     if let Ok(mut g) = table().write() {
         let p = g

@@ -295,10 +295,6 @@ impl<'a> IntoIterator for &'a Routes {
 #[cfg(feature = "http")]
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Probe a base URL: any HTTP response (even 401/404) proves the host is
-/// reachable; only a transport error (connect refused, DNS failure, timeout)
-/// counts as down — which lets resolution survive a broken DNS path by falling
-/// through to a raw-IP route.
 #[cfg(feature = "http")]
 pub async fn probe_http(url: &str, insecure: bool) -> bool {
     probe_with(crate::http::shared(), url, insecure).await

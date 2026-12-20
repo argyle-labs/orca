@@ -211,11 +211,6 @@ fn unescape_octal(s: &str) -> String {
     out
 }
 
-/// Time-bounded liveness probe of a mountpoint. Runtime-agnostic: the blocking
-/// `stat` runs on a worker thread and the result is awaited with a timeout, so a
-/// hung (stale) NFS/SMB handle classifies as [`MountHealth::Stale`] instead of
-/// blocking the caller forever. Async callers should still wrap this in
-/// `spawn_blocking` since it parks a thread for up to `timeout`.
 #[must_use]
 pub fn probe_health(mountpoint: &str, timeout: Duration) -> MountHealth {
     let owned = mountpoint.to_owned();
@@ -286,15 +281,6 @@ pub fn probe_writable(mountpoint: &str, timeout: Duration) -> MountHealth {
     }
 }
 
-/// Combined liveness+writability probe: run [`probe_health`] first and, only if
-/// it reports [`MountHealth::Ok`], run [`probe_writable`]. Returns the liveness
-/// verdict unchanged for any non-`Ok` result (a missing/stale mount is not
-/// write-probed — that would just stat-fail again). The `timeout` budgets each
-/// stage independently.
-///
-/// Use this where a consumer actually writes to the mount (media renamers,
-/// upload targets) so a permission-drifted-but-live share reports
-/// [`MountHealth::WriteDenied`] instead of a misleading `Ok`.
 #[must_use]
 pub fn probe_health_rw(mountpoint: &str, timeout: Duration) -> MountHealth {
     match probe_health(mountpoint, timeout) {
@@ -355,16 +341,6 @@ fn parse_source_host(source: &str) -> Option<String> {
     }
 }
 
-/// Real transport liveness probe: resolve the server behind a mount `source` and
-/// attempt a bounded TCP connect, returning `true` on the first reachable
-/// address. Replaces stat-on-trigger-dir checks that false-positive on an
-/// autofs mountpoint whose server is actually down.
-///
-/// Returns `false` when the source is not a network source ([`source_endpoint`]
-/// yields `None`), when DNS resolution fails, or when every resolved address
-/// fails to connect within `timeout`. Kept synchronous/std-only so the `storage`
-/// domain stays tokio-free; async callers wrap it in `spawn_blocking`, mirroring
-/// [`probe_health`].
 #[must_use]
 pub fn probe_source(source: &str, fstype: &str, timeout: Duration) -> bool {
     use std::net::ToSocketAddrs;
@@ -379,9 +355,6 @@ pub fn probe_source(source: &str, fstype: &str, timeout: Duration) -> bool {
         .any(|addr| std::net::TcpStream::connect_timeout(&addr, timeout).is_ok())
 }
 
-/// The NFS server port every NFSv4 server (and NFSv3 with a fixed nfsd port)
-/// answers RPC on. The election probes this directly so it never needs the
-/// portmapper.
 const NFS_PORT: u16 = 2049;
 /// ONC RPC program number for NFS.
 const NFS_PROGRAM: u32 = 100_003;
@@ -389,21 +362,6 @@ const NFS_PROGRAM: u32 = 100_003;
 /// server that also speaks v4, and needs no session/state.
 const NFS_VERSION: u32 = 3;
 
-/// Real *NFS-service* liveness probe: connect to the server's nfsd on
-/// [`NFS_PORT`] and send an ONC RPC NULL call for the NFS program, returning
-/// `true` only when a well-formed RPC reply with `accept_stat = SUCCESS` comes
-/// back within `timeout`.
-///
-/// The failure mode this catches that [`probe_source`] cannot: a host whose TCP
-/// stack is up (so a bare connect succeeds) but whose `nfsd` is wedged or not
-/// yet serving — a plain TCP probe reports it live and election fails back onto
-/// a hung primary, re-wedging every client. Because this exchanges an actual RPC
-/// NULL, a server that never answers classifies as down.
-///
-/// Read-only and side-effect-free (NULL is the RPC no-op), std-only so the
-/// `storage` domain stays tokio-free; async callers wrap it in `spawn_blocking`.
-/// Returns `false` on DNS failure, connect failure, a short/truncated reply, or
-/// any RPC-level rejection.
 #[must_use]
 pub fn probe_source_nfs(host: &str, timeout: Duration) -> bool {
     use std::io::{Read, Write};
@@ -448,9 +406,6 @@ pub fn probe_source_nfs(host: &str, timeout: Duration) -> bool {
     rpc_reply_is_success(xid, &body)
 }
 
-/// Serialize a minimal ONC RPC (RFC 5531) NULL call for the NFS program, framed
-/// for TCP with a single last-fragment record mark. NULL takes AUTH_NONE
-/// credentials/verifier and no arguments, so the message is fixed-size.
 fn rpc_null_call(xid: u32) -> Vec<u8> {
     let mut msg = Vec::with_capacity(44);
     msg.extend_from_slice(&xid.to_be_bytes()); // xid
@@ -474,9 +429,6 @@ fn rpc_null_call(xid: u32) -> Vec<u8> {
     framed
 }
 
-/// Parse an RPC reply body and decide it is an accepted NULL success: matching
-/// `xid`, `msg_type = REPLY`, `reply_stat = MSG_ACCEPTED`, and (after the
-/// AUTH_NONE verifier) `accept_stat = SUCCESS`.
 fn rpc_reply_is_success(xid: u32, body: &[u8]) -> bool {
     fn u32_at(b: &[u8], off: usize) -> Option<u32> {
         b.get(off..off + 4)

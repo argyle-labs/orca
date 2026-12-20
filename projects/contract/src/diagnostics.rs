@@ -196,9 +196,6 @@ pub fn deregister_provider(name: &str) -> bool {
 
 // ── Surface entry points (used by dispatch::diagnostics_surface) ─────────────
 
-/// Fan `diagnose` across all registered providers (or one, if `args.provider`
-/// is set), concatenating their findings. A provider that errors is skipped —
-/// one broken provider must not blank the whole report.
 pub async fn diagnose(args: DiagnoseArgs) -> Vec<Finding> {
     let mut out = Vec::new();
     for p in providers() {
@@ -222,11 +219,6 @@ pub async fn diagnose(args: DiagnoseArgs) -> Vec<Finding> {
     out
 }
 
-/// Find the [`RepairSpec`] for `(provider, repair_id)` by re-diagnosing that
-/// provider and matching the finding whose `repair.id == repair_id`. Returns
-/// `None` when the provider reports no such repairable finding (e.g. the
-/// condition already cleared). This is how the surface sees a repair's
-/// [`RepairSpec::delegate`] at execution time — the caller only holds the id.
 pub async fn find_repair_spec(provider: &str, repair_id: &str) -> Option<RepairSpec> {
     diagnose(DiagnoseArgs {
         provider: Some(provider.to_owned()),
@@ -332,11 +324,6 @@ fn unit_outcome_summary(outcome: &crate::unit::VerbOutcome) -> String {
 
 // ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
 
-/// The synchronous invoke thunk a loaded plugin's provider is driven through:
-/// `(op, args) -> Result<result, error>`, all as `serde_json::Value`. Plain `Fn`
-/// of `Value`s so `contract` stays free of any ABI/loader dependency (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -354,9 +341,6 @@ pub type InvokeThunk = Arc<
 pub const DIAGNOSE_OP: &str = "diagnose";
 pub const REPAIR_OP: &str = "repair";
 
-/// Plugin-side dispatch: answer a proxied diagnostics op by calling the typed
-/// [`DiagnosticsProvider`]. `diagnose` decodes [`DiagnoseArgs`]; `repair`
-/// decodes [`RepairArgs`]. Symmetric with the host-side proxy.
 pub async fn dispatch_op(
     provider: &dyn DiagnosticsProvider,
     op: &str,

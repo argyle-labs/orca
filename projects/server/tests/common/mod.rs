@@ -1,11 +1,3 @@
-//! Shared harness for the daemon HTTP integration tier.
-//!
-//! Drives the REAL axum router (`orca::serve::build_router`) in-process via
-//! `tower::ServiceExt::oneshot` — no bound port, no TLS, no subprocess, no
-//! signals. Every test runs under a process-wide env lock while ORCA_HOME /
-//! HOME / ORCA_DB_PATH point at a fresh tempdir, so parallel nextest workers
-//! never stomp each other's sqlite file (mirrors `auth/tests/login_e2e.rs`).
-
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -15,9 +7,6 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use tower::ServiceExt;
 
-/// Global serialization for tests that mutate process-wide env vars
-/// (ORCA_HOME, HOME, ORCA_DB_PATH). Without this, parallel tests race and
-/// stomp each other's tempdirs → "database is locked" / "disk I/O error".
 fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -43,9 +32,6 @@ impl IsolatedEnv {
     }
 }
 
-/// Set up an isolated env: hold the env lock for the whole test and pin
-/// ORCA_HOME / HOME / ORCA_DB_PATH to a fresh tempdir. The returned guard must
-/// be kept alive for the duration of the test.
 pub(crate) fn with_isolated_env() -> IsolatedEnv {
     let guard = env_lock();
     let dir = tempfile::tempdir().unwrap();

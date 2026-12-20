@@ -21,7 +21,6 @@ pub struct ShareRow {
     pub shared_at: String,
 }
 
-/// Insert a new profile. Returns Err if (owner_user_id, name) is taken.
 pub fn create(
     conn: &Connection,
     id: &str,

@@ -22,9 +22,6 @@ use anyhow::{Result, anyhow, bail};
 use crate::abi::{HttpRequest, HttpResponse, HttpStreamChunk, HttpStreamRequest};
 use crate::capsink;
 
-/// An HTTP request a plugin builds against orca's runtime. Orca-owned: the
-/// plugin never constructs a reqwest request. Build with [`Request::new`] +
-/// the builder methods, then hand to [`Client::send`] / [`Client::stream`].
 #[derive(Debug, Clone)]
 pub struct Request {
     method: String,
@@ -165,16 +162,6 @@ impl Response {
     }
 }
 
-/// An orca-owned stream of response body byte-slices, produced by
-/// [`Client::stream`]. Owns its own [`next`](ByteStream::next) — the plugin
-/// pulls chunks without naming `futures`'s `StreamExt` or reqwest's
-/// `bytes_stream`. The head (status + headers) is available immediately via
-/// [`status`](ByteStream::status) / [`headers`](ByteStream::headers); body
-/// slices arrive from [`next`](ByteStream::next).
-///
-/// The stream is drained synchronously host-side and buffered here in arrival
-/// order, so `next()` is a synchronous pop — a subprocess plugin has no reactor
-/// of its own, matching the serial capability contract.
 #[derive(Debug)]
 pub struct ByteStream {
     status: u16,
@@ -221,10 +208,6 @@ pub struct Event {
     pub data: String,
 }
 
-/// An orca-owned Server-Sent Events stream layered over a [`ByteStream`]. Parses
-/// the byte body into discrete [`Event`]s (splitting on the SSE blank-line record
-/// separator), so a plugin consumes an SSE upstream (model token streams, live
-/// log feeds) without an SSE crate. Owns its own [`next`](EventStream::next).
 #[derive(Debug)]
 pub struct EventStream {
     inner: ByteStream,
@@ -298,10 +281,6 @@ fn parse_record(record: &str) -> Option<Event> {
     })
 }
 
-/// The orca-owned HTTP client seam. Stateless — every request is delegated to
-/// orca's runtime over a capability, so a plugin holds no connection pool of its
-/// own. Buffered requests go through `http.request`; streaming requests through
-/// `http.stream`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Client;
 

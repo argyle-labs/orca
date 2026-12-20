@@ -42,9 +42,6 @@ use std::time::{Duration, Instant};
 /// activate instrumentation. Absent/unset → the plugin runs stock.
 pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 
-/// Whether the parent activated instrumentation for this process. Reads
-/// [`INSTRUMENT_ENV`]; `true` only when it is exactly `"1"`. This is the single
-/// gate for every opt-in behavior (provider registration, diagnostics work).
 #[must_use]
 pub fn enabled() -> bool {
     std::env::var_os(INSTRUMENT_ENV).is_some_and(|v| v == "1")
@@ -191,15 +188,6 @@ where
     }
 }
 
-/// Poll-cycle entity state keyed by `K`. Each poll the plugin hands the FULL
-/// current set to [`reconcile`](Self::reconcile), which REPLACES the contents:
-/// keys absent from the snapshot are dropped, so a poll cache cannot grow across
-/// cycles. Optional [`with_capacity`](Self::with_capacity) cap (evict-oldest
-/// beyond) and per-entry [`with_ttl`](Self::with_ttl) bound it further.
-///
-/// Cheap to clone (shares one `Arc`); every clone reads the same state. The
-/// inventory registers a weak handle into a process-global registry on
-/// construction so the auto-diagnostics provider can report its size.
 pub struct PollInventory<K, V>
 where
     K: Eq + Hash + Clone + Send + 'static,
@@ -367,11 +355,6 @@ impl SingleFlight {
     }
 }
 
-/// Owns a fixed-interval, single-flight poll loop that reconciles a
-/// [`PollInventory`] each cycle. The plugin supplies an async `poll` closure
-/// returning the full current snapshot; the driver reconciles it. Single-flight
-/// is inherent to the sequential loop (a cycle awaits to completion before the
-/// next), and [`SingleFlight`] additionally rejects any concurrent external tick.
 pub struct PollDriver {
     interval: Duration,
     flight: SingleFlight,

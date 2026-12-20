@@ -1,7 +1,3 @@
-//! `identity.provision`: creates an accepted invitee at the sign-in identity
-//! provider (Pocket ID) and returns the one-time passkey-setup link. No
-//! provider is registered yet, so every call reports [`ProvisionOutcome::NotAvailable`].
-
 use std::sync::{Arc, LazyLock, RwLock};
 
 use schemars::JsonSchema;

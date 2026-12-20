@@ -1,114 +1,34 @@
-//! `orca-plugin-toolkit` — higher-level primitives for plugin authors.
-//!
-//! Not a re-export shim. The toolkit COMBINES the underlying macros so a
-//! plugin expresses maximum functionality with minimum boilerplate (see
-//! [[feedback-plugin-toolkit-max-power-min-boilerplate]]). One toolkit
-//! macro emits db table + REST verb tools + endpoint resolution + serde +
-//! clap + MCP + REST + schemars in one shot.
-//!
-//! ## Usage
-//!
-//! ```
-//! # #[cfg(all(feature = "tools", feature = "endpoints"))]
-//! # mod dockge {
-//! use plugin_toolkit::prelude::*;
-//!
-//! #[endpoint_resource(plugin = "dockge")]
-//! pub struct DockgeEndpoint {
-//!     pub base_url: String,
-//!     #[secret]
-//!     pub token: String,
-//! }
-//! # }
-//! ```
-//!
-//! Generates `dockge.{list,detail,create,update,delete}` over a
-//! `dockge_endpoints` SQLite table — every surface (CLI / MCP / REST) is
-//! automatic. No further code is needed for the registry layer; plugin
-//! authors only hand-write upstream API logic and surface-extension tools
-//! (e.g. stack lifecycle).
-
 pub mod abi;
-/// Push-direction agents registration seam (see [`agents`]). Pure cap-send — a
-/// plugin contributes its composition into core's `agents` domain over the
-/// `agents.register` capability.
 pub mod agents;
 pub mod api;
 #[cfg(all(feature = "http", not(feature = "delegated-http")))]
 pub mod api_client;
 #[cfg(feature = "tools")]
 pub mod authz;
-/// Out-of-process capability sink (dependency-light: no rusqlite). Home of
-/// `with_cap_sink` + `http_request`, so the delegated-HTTP shim reaches the
-/// capability channel without the `db` feature.
 pub mod capsink;
-/// Orca-owned HTTP client seam ([`client::Client`] + `Request`/`Response`/
-/// `ByteStream`/`EventStream`): the plugin-facing surface for host-delegated
-/// HTTP, buffered and streaming, naming no reqwest/futures. Dependency-light
-/// (abi types + capsink only), so it rides the always-on core.
 pub mod client;
-/// Typed accessors for a fixed set of orca CORE tables (mcp_servers, plugins,
-/// …), for thin/subprocess plugins. Routes over [`runtime::db_op`] with an
-/// empty namespace and a literal core table name; filters/sorts the decoded
-/// rows in Rust because the `DbOp` surface carries no `WHERE`/`ORDER BY`. Rides
-/// the light `db` feature — no rusqlite, no `db` crate.
 #[cfg(feature = "endpoints")]
 pub mod core_tables;
-/// Data-driven endpoint executor: run a whole REST/OpenAPI surface from an
-/// embedded [`descriptor::EndpointDescriptor`] table + one shared validating
-/// executor, instead of a compiled tool fn + type per operation. The thinnest
-/// form an API-client plugin can take. Dependency-free (validator hand-rolled,
-/// transport via [`capsink`]).
 #[cfg(feature = "descriptor")]
 pub mod descriptor;
-/// Async subprocess exec helpers for deploy-lifecycle tool surfaces
-/// (`tokio::process::Command`, internal). Runs on the shared reactor, so it is
-/// always available — a plugin reaches exec here without naming the runtime.
-/// Host directory roots a plugin may manage: allowlist validation with
-/// canonicalization and symlink refusal, and paths kept inside roots.
 pub mod host_paths;
-/// Opt-in plugin instrumentation: the jemalloc allocator substrate every plugin
-/// inherits (via the serve macros or the public [`instrument::bootstrap`] macro),
-/// the anti-leak [`instrument::PollInventory`]/[`instrument::PollDriver`]
-/// primitives, and — gated on `ORCA_PLUGIN_INSTRUMENT` — a built-in
-/// auto-diagnostics provider. Everything is inert unless the parent activates it,
-/// so a plugin runs stock when the flag is off. See the module docs for the
-/// toggle+restart contract.
 pub mod instrument;
-/// Async byte-sink helpers (write-to + shutdown an executor-produced writer,
-/// e.g. a bollard exec stdin) so a plugin never names the executor's
-/// `AsyncWriteExt`. Reactor-bound but always available — the reactor is the
-/// shared orca-owned surface (see [`reactor`]).
 pub mod io;
 pub mod lifecycle;
 pub mod logging;
 pub mod lxc_exec;
 pub mod lxc_push;
-/// Unified multi-facet plugin entrypoint — the [`plugin::Plugin`] builder. One
-/// binary advertises any mix of domain backends (service + media, storage +
-/// topology, …).
 #[cfg(all(feature = "tools", feature = "endpoints"))]
 pub mod plugin;
 pub mod prelude;
-/// Root ops for a plugin on its own host through orca's verified
-/// `admin plugin-apply` seam, plus the `--privileged-op` entry that serves them.
 pub mod privileged;
-/// Async subprocess utility (orca-owned surface; the runtime is internal). A
-/// plugin spawns processes here instead of naming the executor's process API.
-/// Runs on the shared reactor, so it is always available — the generic surface a
-/// dynamic plugin registers its subprocess work against.
 pub mod process;
-/// The shared, orca-owned async reactor (`block_on` / `spawn_detached`) — the
-/// generic surface a dynamic plugin registers its async work against. Always
-/// available; the runtime is an internal detail plugins never name.
 pub mod reactor;
 #[cfg(feature = "tools")]
 pub mod remediation;
 pub mod route;
 #[cfg(feature = "endpoints")]
 pub mod runtime;
-/// Abstract, backend-agnostic secrets domain (see [`secrets`]). Gated on `db`:
-/// the inline backend and the registry live in the orca db.
 #[cfg(feature = "endpoints")]
 pub mod secrets;
 pub mod serde_ext;
@@ -117,19 +37,9 @@ pub mod serve;
 /// Generic async Socket.IO client transport (socket-only services like dockge).
 #[cfg(feature = "socketio")]
 pub mod socketio;
-/// Async stream consumption (`next`) — drain a domain client's async stream
-/// (bollard logs/exec) without naming the executor's `StreamExt`. Always
-/// available; runs on the shared reactor.
 pub mod stream;
-/// Async time utility (`sleep` / `timeout` / `Deadline`) — orca-owned surface so
-/// a plugin awaits without ever naming the runtime. See [`process`]. Always
-/// available (runs on the shared reactor); the wall-clock `Timestamp`/`now`
-/// re-exports are gated on `tools`.
 pub mod time;
 pub mod tool_call;
-/// Thin-profile tool-surface helpers (manifest filtering + `minimal_ctx`) that
-/// both the in-process `export` glue and the out-of-process [`serve`] loop need.
-/// Reactor-free, so gated on `tools` alone rather than `in-process`.
 #[cfg(feature = "tools")]
 pub mod tool_manifest;
 /// Serve an embedded built site on a web prefix ([`ui::EmbeddedSite`]) and
@@ -139,35 +49,14 @@ pub mod ui;
 /// Input validators for endpoint names, path-segment ids, and required config fields.
 pub mod validate;
 
-/// Thin-profile backend-descriptor builders (`unit_backend_def`,
-/// `topology_backend_def`, `host_facts_backend_def`, `service_identity_backend_def`,
-/// `media_backend_def`, …) that build a [`abi::BackendDef`] from a plugin's
-/// contract declarations, plus the single [`backend_def::backends_json`] that
-/// serializes any mix of them. Pure — no reactor, no FFI — so gated on `tools` alone, shared by
-/// the in-process `export` glue and subprocess plugins.
 #[cfg(feature = "tools")]
 pub mod backend_def;
 
-/// Plugin-side authoring surface for the out-of-process backup bridge: the
-/// [`BackupKindPlugin`](backup::BackupKindPlugin) /
-/// [`BackupTargetPlugin`](backup::BackupTargetPlugin) author traits and the
-/// [`dispatch_kind_op`](backup::dispatch_kind_op) /
-/// [`dispatch_target_op`](backup::dispatch_target_op) inverses of the host
-/// proxies. Pure JSON codec over `contract::backup::wire` — no reactor, no FFI —
-/// so gated on `tools`, shared by in-process glue and subprocess plugins.
 #[cfg(feature = "tools")]
 pub mod backup;
 
-/// Consumer-aware bind-mount self-heal (restart docker/pct guests pinning a
-/// stale superblock), shared by the `nfs` and `smb` storage backends.
 pub mod mount_recover;
 
-/// Filesystem path helpers (`which`, `expand_tilde`, lexical containment).
-/// Native to the toolkit — pure `std` with no transitive deps — so the
-/// always-on light core provides
-/// binary resolution to storage adapters (smb/nfs `which mount.cifs`) without
-/// dragging in the `utils` http/git stack. The full profile's other utils
-/// re-exports (`http`, `json_schema`) remain feature-gated below.
 pub mod path;
 
 // `endpoint_resource!` is a function-like proc-macro defined in the
@@ -298,9 +187,6 @@ pub mod http {
     pub use utils::http::*;
 }
 
-/// JSON Schema node model. Re-export of `utils::json_schema` so plugins that
-/// federate or proxy externally-defined tool schemas (e.g. the MCP client)
-/// model them through the toolkit rather than direct-dep on `utils`.
 #[cfg(feature = "http")]
 pub mod json_schema {
     pub use utils::json_schema::*;
@@ -413,10 +299,6 @@ pub mod graphql {
     }
 }
 
-/// OpenAPI spec parsing + normalization helpers. Re-export of the
-/// `openapi` crate. Typed-client codegen (progenitor) runs in plugin
-/// build scripts — a build-time helper for the codegen pipeline is the
-/// next slice on top of this primitive.
 #[cfg(feature = "openapi")]
 pub mod openapi {
     pub use ::openapi::*;
@@ -432,9 +314,6 @@ pub mod openapi {
 // `#[orca_tool]` sites OUT of the domain crate into a sibling/system crate
 // (see `system::notify_send` for the pattern). Domain crates here are
 // pure plumbing: model + trait + dispatcher.
-/// Notification domain. Exposed to plugins as `notify` (matching the
-/// `notify.*` tool namespace); the underlying crate is named `notifications`
-/// internally to avoid colliding with the crates.io `notify` fs-watcher crate.
 #[cfg(feature = "notify")]
 pub mod notify {
     pub use ::notifications::*;
@@ -443,24 +322,10 @@ pub mod notify {
 pub mod containers {
     pub use ::container_runtime::*;
 }
-/// Generic storage domain. orca treats every storage provider — NFS/SMB
-/// network shares, Proxmox-managed disk storage, … — through one trait + one
-/// registry. A plugin contributes facts ("this share is mountable here") and
-/// capabilities (mount/unmount/list); orca doesn't care what kind of storage,
-/// only that it has access to storage. nfs/smb register network-share backends;
-/// proxmox registers an API-managed disk-storage backend.
 pub mod storage {
     pub use ::storage::*;
 }
 
-/// Generic media domain. orca treats every media app — sonarr/radarr/lidarr/
-/// lazylibrarian/kapowarr (acquirers) and jellyfin/plex/navidrome/audiobookshelf/
-/// calibre/komga (servers) — through one `MediaBackend` trait + one registry,
-/// keyed by media *type* × *role* (`downloaded_by` / `served_by`). A plugin
-/// registers what it downloads/serves; orca aggregates every registration into
-/// one queryable surface (`media detail --media-type <type>`) and abstracts
-/// the two capability shapes (acquisition controls; served-by url + orca-managed
-/// per-user credentials) generically. N media plugins add 0 tools.
 pub mod media {
     pub use ::media::*;
 }
@@ -469,22 +334,10 @@ pub mod acquisition {
     pub use ::acquisition::*;
 }
 
-/// Generic deploy-target domain. orca treats every place it can run a workload
-/// (a Proxmox VM/LXC, a Docker engine, a Dockge host, Podman) through one trait
-/// plus one registry. A plugin advertises a target with its kind and
-/// capabilities, and orca iterates the registered targets rather than naming
-/// runtimes. This is the seam the cross-runtime migration engine builds on: a
-/// workload is bound to a target, not pinned to a runtime.
 pub mod deploy_target {
     pub use ::deploy_target::*;
 }
 
-/// Generic service domain. orca treats every deployable service — media
-/// servers, IoT bridges, DNS, reverse proxies, local LLM runners — through one
-/// `ServiceBackend` trait + one registry. A plugin contributes a backend; the
-/// generic `service.*` tools take the service name as a parameter and drive
-/// deploy/backup/restore/configure/status. This keeps the fleet's API surface
-/// tiny: N service plugins add 0 tools.
 pub mod service {
     pub use ::service::*;
 }

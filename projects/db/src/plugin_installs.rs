@@ -3,9 +3,6 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
-/// Identity placeholder for the local orca node before mesh-mesh node identity
-/// lands. Mirrors `contract::config::LOCAL_USER` — once each node has a real id, this
-/// constant goes away and callers pass the actual `system_id`.
 pub const LOCAL_SYSTEM: &str = "local";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -55,9 +52,6 @@ pub fn upsert(
     Ok(())
 }
 
-/// Record reconciliation progress: the reconciler resolved `desired_version`
-/// and (if successful) installed `installed_version`. `installed_version=None`
-/// is allowed — used to mark "resolved but not yet downloaded".
 pub fn set_versions(
     conn: &Connection,
     system_id: &str,

@@ -50,9 +50,6 @@ pub fn insert(
     })
 }
 
-/// Resolve a cookie session id to (user_id, username, role, expires_at).
-/// Excludes revoked rows and expired rows (caller compares `expires_at`
-/// to wall-clock, but the SQL already filters by `revoked_at IS NULL`).
 pub fn find_active(conn: &Connection, id: &str) -> Result<Option<SessionWithUser>> {
     let r = conn
         .query_row(

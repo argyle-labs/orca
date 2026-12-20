@@ -124,10 +124,6 @@ pub async fn read(path: &str) -> Option<PermInfo> {
     resolve(path).await.map(|(_, info)| info)
 }
 
-/// Detect candidate modes for `path` from its reference peers, ranked by evidence
-/// (most-used first). Only peers that differ from `path`'s current mode are
-/// offered. Returns an empty list when there is no owning provider or no peer
-/// evidence — never a guess.
 pub async fn detect_candidates(path: &str) -> Vec<PermCandidate> {
     let Some((provider, current)) = resolve(path).await else {
         return Vec::new();
@@ -136,9 +132,6 @@ pub async fn detect_candidates(path: &str) -> Vec<PermCandidate> {
     rank_candidates(peers, Some(current.mode))
 }
 
-/// Pure ranking core: fold reference peers into candidates by mode, drop the mode
-/// the target already has, and order by evidence weight (count desc, then mode for
-/// determinism). Split out so it is unit-testable without a filesystem.
 #[must_use]
 pub fn rank_candidates(
     peers: Vec<(String, PermInfo)>,

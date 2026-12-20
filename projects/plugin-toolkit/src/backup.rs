@@ -149,10 +149,6 @@ fn dec<T: serde::de::DeserializeOwned>(
         .map_err(|e| serde_json::Value::String(format!("invalid `{op}` args: {e}")))
 }
 
-/// Plugin-side inverse of the host `BackupKindProxy`: decode a proxied KIND op's
-/// JSON args and route it to an in-process [`BackupKindPlugin`], returning the
-/// op's JSON-encoded result (or an error string). `op` is the bare op name (the
-/// loader thunk strips the invoke prefix first).
 #[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
 pub fn dispatch_kind_op(
     plugin: &dyn BackupKindPlugin,

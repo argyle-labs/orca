@@ -1,31 +1,3 @@
-//! The two uniform media adapter seams — the KEYSTONE of epic #494 (#495).
-//!
-//! Every media plugin conforms to exactly one of two canonical seams, with
-//! IDENTICAL verb sets and IDENTICAL request/response shapes across all
-//! backends. This is what lets the generic orca `media`-crate brain drive them
-//! all: it dispatches over the trait, never over N backend APIs.
-//!
-//! - [`Requester`] — WHAT to get. LazyLibrarian, Mylar3, Sonarr, Radarr(+4k),
-//!   Lidarr. Uniform verbs: add/monitor, want+search, status, blocklist,
-//!   import-trigger.
-//! - [`LibraryServer`] — serve / organize. Calibre, Komga, Audiobookshelf, Plex,
-//!   Jellyfin, Navidrome. Uniform verbs: scan/refresh(scope), collection/series/
-//!   readlist management, metadata read/set, library-state read.
-//!
-//! **Hard rule (conformance).** All backend-specific quirks are handled INSIDE
-//! the adapter and MUST NOT appear in the seam:
-//! - LazyLibrarian records Wanted/Snatched on a SIBLING edition row, not the
-//!   canonical bookid → the adapter aggregates across editions before returning
-//!   a [`RequestStatus`]; [`RequestState`] is edition-normalized so the sibling
-//!   trap never leaks. (#497)
-//! - Mylar CDH import race, Radarr/Radarr-4k category split, Calibre
-//!   `embed_metadata`, Plex section scoping → all hidden behind the uniform
-//!   verbs.
-//!
-//! Any adapter that needs a bespoke verb is a signal the seam is wrong, not a
-//! license to special-case. The conformance checklist every adapter PR must
-//! satisfy lives at the bottom of this file (`CONFORMANCE`).
-
 use crate::{MediaError, MediaIdentity, MediaMutation, MediaType};
 use derive::orca_async;
 use schemars::JsonSchema;

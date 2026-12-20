@@ -13,9 +13,6 @@ use contract::config::{Config, Model};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-/// Global serialization for tests that mutate process-wide env vars
-/// (ORCA_HOME, HOME, ORCA_DB_PATH). Without this, parallel tests race
-/// and stomp each other's tempdirs → "database is locked" / "disk I/O error".
 fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))

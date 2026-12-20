@@ -19,12 +19,6 @@ use std::path::{Path, PathBuf};
 /// artifact.
 pub const SIDECAR_SUFFIX: &str = ".sha256";
 
-/// Write `contents` to `path` atomically: exclusive temp file in the same
-/// directory, fsync, rename over `path`, fsync the directory. The file is
-/// created 0600 on unix — the historical default of this helper (its temp
-/// files were always 0600), which callers writing private state rely on; use
-/// [`write_mode`] for anything wider. The parent directory must already exist
-/// (use [`write_mkdir`] otherwise).
 pub fn write(path: &Path, contents: &[u8]) -> Result<()> {
     let parent = parent_of(path);
     if !parent.exists() {
@@ -39,11 +33,6 @@ pub fn write_mkdir(path: &Path, contents: &[u8]) -> Result<()> {
     write(path, contents)
 }
 
-/// Like [`write_mkdir`], but the file carries exactly `mode` (unix permission
-/// bits). The temp file is created `O_EXCL` with `mode` already applied — and
-/// corrected on the open handle where the umask filtered it — BEFORE any
-/// content is written, so there is never a window where the final bytes sit
-/// under wider permissions. On non-unix `mode` is ignored.
 pub fn write_mode(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     mkdir_parent(path)?;
     replace_via_temp(path, contents, Some(mode))
@@ -57,10 +46,6 @@ pub fn fsync_dir(dir: &Path) -> Result<()> {
         .with_context(|| format!("fsync {}", dir.display()))
 }
 
-/// Create `path`, failing if anything is already there — including a symlink,
-/// even a dangling one, so a planted link can never redirect the write. On
-/// unix the file is created with `mode`, corrected on the handle where the
-/// umask filtered it, before the caller writes any bytes.
 pub fn open_new(path: &Path, mode: Option<u32>) -> Result<File> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
@@ -155,12 +140,6 @@ impl Drop for PrivateCopy {
     }
 }
 
-/// Copy `src` into a fresh 0700 directory under the system temp dir, hash the
-/// copy, and return it only if its sha256 matches `expected_sha256`
-/// (lowercase/uppercase hex both accepted). The source is opened with the
-/// symlink guard of [`read_regular_capped`], and it is the private copy that
-/// is hashed — not the source — so the verified bytes are exactly what the
-/// caller consumes.
 pub fn verify_copy_private(src: &Path, expected_sha256: &str) -> Result<PrivateCopy> {
     require_sha256_hex(expected_sha256)?;
     let dir = create_private_dir()?;

@@ -1,47 +1,3 @@
-//! Crashloop circuit breaker — C4 implementation.
-//!
-//! ## Policy summary
-//!
-//! The reconciler asks the breaker for a [`BreakerDecision`] right before it
-//! starts a container that previously exited non-zero (or, for lxc, that the
-//! reconciler observes flapping). The breaker:
-//!
-//! 1. Loads the persisted [`BreakerRecord`] for `(host, runtime, container_id)`
-//!    from [`BreakerStore`] (or creates a fresh `Watching` record on first
-//!    contact).
-//! 2. Updates the sliding 5-minute observation window with the current
-//!    observation, runtime-aware:
-//!    - **docker** — folds `Container.restart_count` deltas against
-//!      `restart_count_snapshot`; also folds the current non-zero exit
-//!      timestamp into `recent_starts`.
-//!    - **lxc** — folds observed state transitions (running ↔ stopped)
-//!      into `recent_starts`; reads the journalctl tail in
-//!      [`HostObservation`] for the `pve-container@<vmid>.service` unit.
-//! 3. Runs the pure [`classify`] function against the updated record.
-//! 4. Returns [`BreakerDecision::Hold { reason }`] if classify trips,
-//!    otherwise [`BreakerDecision::Proceed`].
-//!
-//! ## Recovery (operator-only, deliberate)
-//!
-//! There is **no automatic timeout-based recovery**. The breaker clears on
-//! operator action — `containers.unhold` — so that a real crashloop stays
-//! surfaced in `containers.pending` until a human looks at it. An automatic
-//! timer that re-armed the start would mask the very class of failure the
-//! breaker exists to catch (intermittent flap that lands inside the auto-
-//! clear window forever).
-//!
-//! ## Storage
-//!
-//! C4 ships a JSON-file [`FileStore`] at
-//! `<orca_home>/containers/breaker_state.json` with tmp-file-and-rename
-//! atomic writes. The plugin-namespaced db primitive
-//! (`project_sdk_plugin_namespaced_db`) is still a CONCEPT — once that
-//! lands, callers swap [`BreakerStore`] for a db-backed impl; the
-//! [`BreakerRecord`] surface does not change.
-//!
-//! TODO(c4-followup): migrate to plugin-namespaced db once
-//! project_sdk_plugin_namespaced_db lands.
-
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -97,11 +53,6 @@ pub struct BreakerRecord {
     /// Suppress repeat `containers.held` notifications while a single
     /// hold is active. Reset by [`unhold`].
     pub notified_at: Option<Timestamp>,
-    /// Container state observed at the end of the previous arm() call.
-    /// Used by [`fold_lxc`] to detect stopped→running transitions
-    /// without requiring the caller to thread cross-tick state. Set
-    /// inside [`arm`] just before save. `None` on a fresh record (no
-    /// prior observation to compare against).
     #[serde(default)]
     pub last_observed_state: Option<ContainerState>,
 }
@@ -530,28 +481,6 @@ pub struct ArmRequest<'a> {
     pub initiating_start: bool,
 }
 
-/// Ask the breaker whether the reconciler should proceed with a start
-/// (initiating) or just record an observation. Loads-or-fresh, folds
-/// the current observation into the persisted sliding window,
-/// classifies, persists, returns the decision.
-///
-/// On `Hold`: stamps `status = Held`, `held_reason`, `held_since`.
-/// `notified_at` is left `None` here — the caller stamps it via
-/// [`mark_notified`] after a successful notification dispatch, so a
-/// dropped alert can be retried on the next tick.
-///
-/// On `Proceed`:
-/// - `recent_starts` gets a fresh `now` only when `initiating_start`
-///   is true AND the runtime relies on the reconciler to inject the
-///   start intent (`!fold_owns_start_count(runtime)`). LXC's fold
-///   counts observed transitions on its own; pushing here would
-///   double-count.
-/// - `last_orca_start_at` is stamped only when `initiating_start` is
-///   true — observation-only ticks must not move the anchor used by
-///   the docker fast-reexit classifier.
-/// - `restart_count_snapshot` is refreshed every Proceed; it matters
-///   only for `fold_docker` (LXC's `restart_count` is always 0) but
-///   keeping the refresh unconditional keeps the bookkeeping uniform.
 pub fn arm(req: ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
     let container = req.container;
     let mut record = req

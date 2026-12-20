@@ -1,13 +1,3 @@
-//! Encrypted SQLite database (`orca.db`) — the runtime registry for all dynamic orca config.
-//!
-//! `open_default()` is the standard entry point. It opens (or creates) `~/.orca/orca.db`,
-//! applies the SQLCipher encryption key, runs `apply_schema` to ensure all tables exist,
-//! then applies any pending schema migrations via `run_pending_migrations`.
-//!
-//! Adding a new registry feature means adding a table in `apply_schema`, CRUD helpers at
-//! the bottom of this file, and a migration entry in `MIGRATIONS` if the table was added
-//! to an already-deployed database.
-
 pub mod action_items;
 pub mod approvals;
 pub mod cache;
@@ -31,9 +21,6 @@ pub mod models;
 // `plugin_toolkit::endpoint_resource!`.
 pub mod mesh;
 pub mod openapi_specs;
-/// Fetches vendored OpenAPI specs over HTTP. Gated by the default-on `http`
-/// feature so a thin plugin — which reaches `db` via `notifications` but never
-/// makes an outbound request — does not link the reqwest/TLS stack.
 #[cfg(feature = "http")]
 pub mod openapi_specs_registry;
 /// Resolves plugin credentials, including over HTTP. Gated by `http` for the
@@ -43,9 +30,6 @@ pub mod plugin_creds;
 pub mod plugin_data;
 pub mod plugin_db_policy;
 pub mod plugin_installs;
-/// Parses plugin manifests (TOML). Gated by the default-on `config` feature so a thin plugin —
-/// which reaches `db` via `notifications` but never reads a config file —
-/// does not link a TOML parser.
 #[cfg(feature = "config")]
 pub mod plugin_manifest;
 pub mod plugin_tables;
@@ -67,9 +51,6 @@ pub mod schedule_owners;
 pub mod scheduler_runs;
 pub mod schema_databases;
 pub mod settings;
-/// Daemon startup: migrations + API key loading (reads TOML config). Gated by the default-on `config` feature so a thin plugin —
-/// which reaches `db` via `notifications` but never reads a config file —
-/// does not link a TOML parser.
 #[cfg(feature = "config")]
 pub mod startup;
 pub mod tool_mappings;
@@ -150,19 +131,6 @@ fn default_search_arg() -> String {
     "query".to_owned()
 }
 
-/// Apply the standard SQLite tuning PRAGMAs to a freshly-opened connection.
-///
-/// Centralized so every open path (encrypted, unencrypted, in-memory tests)
-/// gets the same configuration — change once, applied everywhere.
-///
-/// All values here are mirrored by the compile-time `SQLITE_DEFAULT_*` defines
-/// in `.cargo/config.toml::LIBSQLITE3_FLAGS`. The runtime PRAGMAs make the
-/// configuration explicit on every connection (and survive a future build
-/// without those defines), while the compile-time defaults catch any code path
-/// that forgets to call this helper.
-/// How long a connection waits for a held lock before returning SQLITE_BUSY.
-/// Set on every fresh connection immediately after open, before any
-/// lock-taking statement (key check, journal_mode). See open().
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
@@ -215,18 +183,6 @@ fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Register scalar SQL functions available on EVERY connection. Currently just
-/// `uuidv7()` — the single source of truth for minting a time-ordered UUIDv7
-/// (`utils::id::new`). It is used both by backfill migrations
-/// (`UPDATE t SET uuidv7 = uuidv7() WHERE uuidv7 IS NULL`) and by per-table
-/// `AFTER INSERT` triggers that self-mint `uuidv7` on new rows.
-///
-/// Because triggers fire on ordinary daemon connections (not just during
-/// migration), the function MUST be registered on every open path — hence this
-/// lives in `apply_tuning_pragmas`, which every open path (encrypted,
-/// unencrypted, in-memory tests) calls. Registered NON-deterministic (default
-/// flags) so SQLite calls it once PER ROW; idempotent (re-registration just
-/// replaces the binding).
 fn register_sql_functions(conn: &Connection) -> Result<()> {
     conn.create_scalar_function(
         "uuidv7",
@@ -239,44 +195,10 @@ fn register_sql_functions(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// SQLCipher-specific tuning. MUST be called BEFORE `PRAGMA key` — these
-/// settings affect how the key is derived and how pages are protected, and
-/// SQLCipher locks them in once the key is set.
-/// The test-speed switch. True only in a debug/test build with
-/// `ORCA_TEST_FAST_KDF` set. Release builds compile `cfg!(debug_assertions)` to
-/// `false`, so this is a hard `false` in production regardless of the
-/// environment — the env var can never weaken a shipped binary.
-///
-/// Governs two independent, cost-only relaxations, both safe because test DBs
-/// are ephemeral tempdirs never read by production:
-///   - KDF strength (see `apply_cipher_pragmas` / `kdf_iter_value`).
-///   - on-disk durability (see `durability_pragmas`): the suite opens hundreds
-///     of fresh temp DBs, each replaying ~100 migrations as committed
-///     transactions; under `synchronous = FULL` that is a real `F_FULLFSYNC`
-///     barrier per commit (~10-100ms each on APFS), and dozens of those
-///     serialize at the disk under nextest's parallelism. A crashed test just
-///     discards its temp DB, so durability buys nothing there.
 fn fast_test_mode() -> bool {
     cfg!(debug_assertions) && std::env::var_os("ORCA_TEST_FAST_KDF").is_some()
 }
 
-/// journal/synchronous pragmas. Production is durable: a `DELETE` rollback
-/// journal (a real file, fsynced) with `synchronous = FULL`. `fast` (debug/test
-/// only) uses a `MEMORY` rollback journal with `synchronous = OFF`, which drops
-/// TWO costs the suite pays on hundreds of ephemeral temp-DB opens (each
-/// replaying ~100 migrations as committed transactions):
-///   - the per-commit `F_FULLFSYNC` barrier (`synchronous = OFF`), ~10-100ms
-///     each on APFS, dozens serializing at the disk under nextest parallelism;
-///   - the rollback-journal FILE create/write/unlink per transaction
-///     (`journal_mode = MEMORY` keeps it in RAM).
-///
-/// Both are safe ONLY because test DBs are throwaway tempdirs: a crashed test
-/// discards its DB, so on-disk durability buys nothing. `MEMORY` is a
-/// per-connection override that does NOT change the file-header journal mode, so
-/// `ensure_rollback_journal`'s persistent WAL→DELETE escape (it explicitly sets
-/// and re-reads DELETE) is unaffected. NEVER WAL in either arm (SQLCipher + WAL
-/// multi-connection short-reads the -shm; see `apply_tuning_pragmas`). Pure so
-/// both arms are unit-testable — see `durability_pragmas_selects_by_flag`.
 const fn durability_pragmas(fast: bool) -> &'static str {
     if fast {
         "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;"
@@ -285,18 +207,11 @@ const fn durability_pragmas(fast: bool) -> &'static str {
     }
 }
 
-/// The journal_mode a fresh connection reports under the current build/env —
-/// `MEMORY` in fast test mode, `DELETE` otherwise. Lets tests assert the open
-/// path's journal without hard-coding one arm (which would go dead under CI's
-/// `ORCA_TEST_FAST_KDF`).
 #[cfg(test)]
 fn expected_open_journal_mode() -> &'static str {
     if fast_test_mode() { "memory" } else { "delete" }
 }
 
-/// PBKDF2 iteration count for SQLCipher. Production uses 64000; `fast` (debug/test
-/// only) drops to 4000. Pure so both arms are unit-testable without the env or a
-/// real DB open — see `kdf_iter_value_selects_by_flag`.
 const fn kdf_iter_value(fast: bool) -> u32 {
     if fast { 4000 } else { 64000 }
 }
@@ -344,10 +259,6 @@ fn classify_key_check_error(e: rusqlite::Error) -> anyhow::Error {
     anyhow::Error::new(e).context("failed to read database after applying key")
 }
 
-/// Open an encrypted SQLCipher connection WITHOUT applying orca.db's schema or
-/// migrations. For SEPARATE databases (e.g. `metrics.db`) that own their own
-/// schema. Reuses orca's cipher pragmas + the shared `.db_key`, so every orca
-/// database is encrypted with one key.
 pub fn open_encrypted(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -391,10 +302,6 @@ pub fn open_encrypted(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// Open (or create) the encrypted orca database at `path` and apply its schema
-/// and any pending migrations. Key is loaded from `.db_key` on first call;
-/// generated and stored if not found. The database file lives at
-/// `~/.orca/orca.db` by default.
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = open_encrypted(path)?;
     ensure_schema_once(&conn, path)?;
@@ -422,9 +329,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Run `fut` with `path` as the active DB-path override. Every `open_default()`
-/// call inside the future (and inside any task spawned from it) sees `path`.
-/// Used by integration tests to isolate against an ephemeral SQLite file.
 pub fn with_db_path<F>(
     path: std::path::PathBuf,
     fut: F,
@@ -465,15 +369,6 @@ pub fn set_thread_db_path(path: Option<&str>) {
     THREAD_DB_PATH.with(|p| *p.borrow_mut() = path.map(ToString::to_string));
 }
 
-/// Run `f` with the thread-local DB-path override pinned to `path`, restoring
-/// the previous value on return (or unwind). Use this from synchronous tests
-/// of tool bodies that call `open_default()` — it removes the
-/// `set_thread_db_path(Some)…set_thread_db_path(None)` book-keeping and is
-/// panic-safe, so a failing assertion never leaks the override into the next
-/// test on the same thread.
-///
-/// For `async fn` tests, keep using `with_db_path`, which uses a task-local
-/// that survives executor thread hops.
 pub fn with_thread_db_path<F, R>(path: &Path, f: F) -> R
 where
     F: FnOnce() -> R,
@@ -569,22 +464,6 @@ fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-/// Ensure the on-disk database uses a rollback journal (DELETE), not WAL.
-///
-/// `journal_mode` is a PERSISTENT property of the database file. Converting an
-/// existing WAL database to DELETE requires exclusive access: if any other
-/// connection already holds the WAL open, `PRAGMA journal_mode=DELETE` silently
-/// leaves it in WAL (the pragma returns "wal" and nothing changes). Per-open
-/// tuning in [`apply_tuning_pragmas`] therefore CANNOT be relied on to convert
-/// an existing WAL db at daemon boot — many connections open near-simultaneously
-/// and the conversion loses the race, leaving the file in WAL and every fresh
-/// open failing with SQLITE_IOERR_SHORT_READ (522).
-///
-/// Call this ONCE at daemon startup, before the pool or any background task
-/// opens a connection, so the conversion runs uncontested. Idempotent: a no-op
-/// on an already-DELETE or freshly-created database. Verifies the result and
-/// errors if the file is still WAL (which means the call-ordering contract was
-/// violated — something opened the db first).
 pub fn ensure_rollback_journal() -> Result<()> {
     let conn = open_default()?;
     // Flush any pending WAL into the main db, then convert. `query_row` reads the
@@ -603,7 +482,6 @@ pub fn ensure_rollback_journal() -> Result<()> {
     Ok(())
 }
 
-/// Open an unencrypted SQLite database (used for testing via `ORCA_DB_PATH`).
 pub fn open_unencrypted(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -697,15 +575,6 @@ fn discover_migrations() -> &'static [Migration] {
     CACHE.get_or_init(discover_migrations_inner)
 }
 
-/// Ensure the `schema_migrations` tracking table exists, and bootstrap from
-/// the legacy `PRAGMA user_version` scheme on first run.
-///
-/// Pre-2026-05-13 the runner stored the highest applied version in
-/// `user_version` (a u32). The squash baseline left existing DBs at v26.
-/// On first encounter with this code, we create `schema_migrations` and
-/// (if user_version > 0) seed a marker row at version 0 representing
-/// "everything in apply_schema is already applied" — that way newly added
-/// timestamp-versioned migrations all run, and we never re-attempt v1..v26.
 fn ensure_migrations_table(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (

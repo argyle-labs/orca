@@ -1,15 +1,3 @@
-//! Codebase sweep — orca dogfooding itself.
-//!
-//! Relocated 2026-06-01 from `system::sweep`. Tool shape deferred:
-//! [`run_organization`] is a plain async fn for now. When the dev crate
-//! grows an orca_tool surface it'll be a `dev.sweep` (or similar) entry.
-//!
-//! Per `project_orca_sweeps.md`. Order locked 2026-05-19:
-//!   1. organization (this file) — unused deps, advisories, licenses.
-//!   2. code-standards (TODO).
-//!   3. security (TODO).
-//!   4. coverage (TODO).
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -105,10 +93,6 @@ pub struct DenyReport {
 
 // ── Tool body (native only) ─────────────────────────────────────────────────
 
-/// Run the organization sweep — unused-dependency scans (cargo-machete +
-/// cargo-udeps) and advisory check (cargo-deny). Each sub-tool reports
-/// independently; missing binaries surface as `not_installed` rather than
-/// erroring the whole sweep.
 pub async fn run_organization(
     args: SweepOrganizationArgs,
 ) -> anyhow::Result<SweepOrganizationOutput> {

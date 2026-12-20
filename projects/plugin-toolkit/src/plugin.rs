@@ -275,10 +275,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **container_runtime** facet: this plugin drives a container
-    /// engine (docker, lxc, …). The plugin implements the typed
-    /// [`RuntimeAdapter`](crate::containers::RuntimeAdapter); the builder emits
-    /// the router + `dispatch_op` glue.
     #[cfg(feature = "containers")]
     #[must_use]
     pub fn container_runtime<A: crate::containers::RuntimeAdapter + 'static>(
@@ -325,9 +321,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **deploy_target** facet: this plugin realizes a deploy target
-    /// (a Proxmox guest, an LXC host, …). The plugin implements the typed
-    /// [`DeployTarget`](crate::deploy_target::DeployTarget).
     #[must_use]
     pub fn deploy_target<T: crate::deploy_target::DeployTarget + 'static>(
         mut self,
@@ -348,9 +341,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **subprocess_env** facet: this plugin injects env vars into the
-    /// subprocesses orca spawns (e.g. `DOCKER_HOST`). Implements the typed
-    /// [`EnvProvider`](crate::contract::subprocess_env::EnvProvider).
     #[must_use]
     pub fn subprocess_env<P: contract::subprocess_env::EnvProvider + 'static>(
         mut self,
@@ -423,9 +413,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **template_kind** facet: this plugin renders and applies one
-    /// template kind. Implements the typed
-    /// [`TemplateKindProvider`](crate::contract::template_kind::TemplateKindProvider).
     #[must_use]
     pub fn template_kind<P: contract::template_kind::TemplateKindProvider + 'static>(
         mut self,
@@ -572,10 +559,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **guest_exec** facet: this plugin runs commands / writes files
-    /// inside guests (a QEMU VM over the guest agent, later a container/host over
-    /// exec/ssh). Implements the typed
-    /// [`GuestExec`](crate::contract::guest_exec::GuestExec).
     #[must_use]
     pub fn guest_exec<P: contract::guest_exec::GuestExec + 'static>(mut self, provider: P) -> Self {
         let prefix = format!("guest_exec.__backend.{}", provider.name());
@@ -625,9 +608,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **host_facts** facet: this plugin contributes host inventory
-    /// facts. Implements the typed
-    /// [`HostFactsProvider`](crate::contract::host_facts::HostFactsProvider).
     #[must_use]
     pub fn host_facts<P: contract::host_facts::HostFactsProvider + 'static>(
         mut self,
@@ -717,9 +697,6 @@ impl Plugin {
         self
     }
 
-    /// Advertise a domain backend whose proxied ops are served by the plugin's
-    /// own `#[orca_tool]` surface (service_identity) — def only, no dispatcher.
-    /// Build the def with the matching `crate::backend_def::*_backend_def` helper.
     #[must_use]
     pub fn tool_backend(mut self, def: BackendDef) -> Self {
         self.defs.push(def);

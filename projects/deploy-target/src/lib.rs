@@ -46,18 +46,9 @@ pub use plugin_abi::{ProvisioningConfig, ProxmoxProvisioning};
 // So `host-a`+`docker`+`dockge` and `host-a`+`docker`+`cli` are two distinct
 // targets that share a host and a runtime but differ in management kind.
 
-/// Bare op names the deploy-target FFI boundary routes over. Single source of
-/// truth shared by the host [`DeployProxy`] (which prepends the invoke prefix
-/// when encoding a call) and the plugin-side [`dispatch_op`] (which decodes it) —
-/// so the two halves can never drift on a literal.
 pub const OP_LAUNCH: &str = "launch";
 pub const OP_STOP: &str = "stop";
 pub const OP_RESTART: &str = "restart";
-/// Create the underlying target instance from a [`WorkloadSpec`] + the target's
-/// [`ProvisioningConfig`] (a new LXC/VM/container). Distinct from `launch`:
-/// provision *materializes* the instance; launch *starts* an already-realized
-/// one. For a container target the two often coincide; for an LXC/VM they don't
-/// (`pct create` vs `pct start`). This is the create-half of the transfer engine.
 pub const OP_PROVISION: &str = "provision";
 /// Tear the instance down (`pct destroy` / `qm destroy` / `docker rm`). The
 /// retire-half of the transfer engine, run against the *source* once the
@@ -1309,11 +1300,6 @@ type Entry = (Uuid, Arc<dyn DeployTarget>);
 
 static GLOBAL: LazyLock<RwLock<Vec<Entry>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a deploy target with the process-global registry. Each adapter
-/// (proxmox, docker, dockge, …) calls this from its bootstrap once per
-/// configured target. Re-registering the same `(host, runtime, kind)` triple
-/// replaces the existing entry so a dev rebuild / reconnect doesn't duplicate
-/// targets.
 pub fn register_target(target: Arc<dyn DeployTarget>) {
     let mut g = GLOBAL.write().expect("deploy-target registry poisoned");
     let uuid = target.id().uuid();
@@ -1375,11 +1361,6 @@ pub fn descriptors() -> Vec<Target> {
         .collect()
 }
 
-/// Deregister the target identified by `id`, if present. The removal path the
-/// reload/unload flow needs: a plugin's domain-registration must be reversible
-/// so unloading a plugin drops its targets from the registry rather than
-/// leaving stale rows pointing at an invoke thunk whose plugin is gone.
-/// Returns `true` if a target was removed.
 pub fn deregister_target(id: &TargetId) -> bool {
     let mut g = GLOBAL.write().expect("deploy-target registry poisoned");
     let before = g.len();
@@ -1388,13 +1369,6 @@ pub fn deregister_target(id: &TargetId) -> bool {
     before != g.len()
 }
 
-/// Deregister *every* target on `host`, returning how many were removed. The
-/// loader's plugin-unload path is keyed by the backend `name` it recorded at
-/// load, which for this domain is the host axis; a single plugin may have
-/// registered several `(runtime, kind)` targets under that host, so unloading
-/// it must drop all of them. Used by the loader; the precise
-/// [`deregister_target`] is for targeted removal (e.g. after a migration
-/// retires a source).
 pub fn deregister_host(host: &str) -> usize {
     let mut g = GLOBAL.write().expect("deploy-target registry poisoned");
     let before = g.len();
@@ -1403,17 +1377,6 @@ pub fn deregister_host(host: &str) -> usize {
     before - g.len()
 }
 
-/// The synchronous invoke thunk a loaded plugin's domain target is driven
-/// through: `(op, args_json) -> Result<result_json, error_string>`. The loader
-/// supplies a closure that marshals `op` into a `"{invoke_prefix}.{op}"` tool
-/// call over the subprocess wire. Kept as a plain `Fn` of strings so
-/// this crate stays free of any dependency on the loader crates (no cycle):
-/// the loader owns the transport, deploy-target owns the domain shape.
-///
-/// Host-side (in-process) only: the thunk drives a *loaded plugin* over the
-/// subprocess wire — a daemon/host concern. A thin subprocess plugin links no loader
-/// path and no tokio, so the whole proxy surface is gated out on thin,
-/// consistent with `http`/`db` being capabilities rather than always-linked.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -1426,16 +1389,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Build and register a [`DeployTarget`] from a plugin's backend descriptor plus
-/// an [`InvokeThunk`]. The loader calls this from its domain dispatch table; it
-/// parses the discrete `host` / `runtime` / `kind` / `capabilities` strings into
-/// the domain enums and wires every advertised operation back through `invoke`.
-///
-/// The three identity axes arrive as separate strings — never one composite
-/// token — so the registry keys on the discrete triple. Unknown enum values are
-/// rejected so a typo surfaces at load, not at first use. Registration replaces
-/// any existing target with the same triple (idempotent reload), matching
-/// [`register_target`]'s semantics.
 #[cfg(feature = "in-process")]
 #[allow(clippy::too_many_arguments)]
 pub fn register_from_def(
@@ -1673,19 +1626,6 @@ struct WorkloadArg {
     workload: String,
 }
 
-/// Plugin-side inverse of [`DeployProxy`]: decode a proxied op's JSON args and
-/// route it to an in-process [`DeployTarget`], returning the op's JSON-encoded
-/// [`DeployOutcome`] (or an error string). `op` is the bare op name (the loader
-/// thunk strips the invoke prefix first).
-///
-/// Both halves of the deploy-target FFI boundary live in this crate so the wire
-/// contract has one source of truth: `DeployProxy` (host side) encodes `op` +
-/// args into `"{invoke_prefix}.{op}"` calls; this (plugin side) decodes them
-/// against the *same* [`LaunchArgs`]/[`WorkloadArg`] structs and dispatches to
-/// the target. A subprocess plugin's `backend_dispatch` is therefore one call to
-/// this fn — never a hand-copied per-op `match` that drifts from the proxy. It is
-/// tokio-free (a thin plugin drives it through the reactor's `block_on`), so it
-/// gates with neither the proxy nor tokio.
 #[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
 pub async fn dispatch_op(
     target: &dyn DeployTarget,

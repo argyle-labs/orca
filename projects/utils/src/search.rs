@@ -19,8 +19,6 @@ pub fn glob_files(pattern: &str, base: Option<&str>) -> Result<String> {
     Ok(paths.join("\n"))
 }
 
-/// Search file contents for a pattern (literal string, not regex).
-/// Returns matching lines with file:line format.
 pub fn grep_content(pattern: &str, path: &str, case_insensitive: bool) -> Result<String> {
     let p = Path::new(path);
     if !p.exists() {

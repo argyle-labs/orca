@@ -1,14 +1,3 @@
-//! Runtime UPS surface — projects the [`contract::ups`] provider registry onto
-//! MCP, HTTP (OpenAPI), and CLI as three **fixed** ops:
-//!
-//! - `ups.state`     → fan `state` across all providers, return typed [`UpsState`]s.
-//! - `ups.config`    → fan `config_get` across all providers, return [`UpsConfig`]s.
-//! - `ups.configure` → apply one [`UpsConfig`] via the owning provider (admin).
-//!
-//! Like [`crate::diagnostics_surface`], the ops are static — their input/output
-//! schemas never change; only the reported UPSes vary with the loaded providers
-//! (nut, unraid, …). Two providers, one surface.
-
 // Assembling schemars schemas into MCP/CLI wire JSON is inherently dynamic JSON,
 // same allow (and reason) as diagnostics_surface.rs / unit_surface.rs.
 #![allow(clippy::disallowed_types)]

@@ -15,23 +15,6 @@ use futures_util::stream::{self, StreamExt};
 
 pub use ::utils::reactor::{block_on, spawn_detached};
 
-/// Drive a collection of futures concurrently to completion, returning their
-/// outputs in input order — the orca-owned async fan-out a plugin reaches for
-/// (`plugin_toolkit::reactor::join_all`) instead of naming `futures`. Unlike
-/// [`spawn_detached`], the futures need be neither `Send` nor `'static`: they are
-/// polled together on the *current* task (no spawning), so borrowed per-item work
-/// — one round-trip per unit, say — runs in parallel without O(N × RTT) latency.
-///
-/// This is the concurrency counterpart to `block_on`: `block_on` bridges
-/// sync→async, `join_all` fans one async context out over many items.
-///
-/// Returns the concrete `JoinAll` future (not `async fn`) on purpose: an
-/// `async fn` wrapper erases the future's identity behind an opaque type, which
-/// defeats higher-ranked-lifetime inference when the input iterator's closure
-/// borrows per-item (`|m| async move { … &m … }`). Passing the combinator
-/// through unwrapped keeps `reactor::join_all(xs).await` behaving byte-for-byte
-/// like the underlying call — callers still only ever `.await` it and never name
-/// `futures`.
 pub fn join_all<I>(futures: I) -> futures_util::future::JoinAll<I::Item>
 where
     I: IntoIterator,

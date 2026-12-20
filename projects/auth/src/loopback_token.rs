@@ -41,11 +41,6 @@ fn token_path() -> Result<PathBuf> {
     Ok(secrets_dir()?.join(TOKEN_FILENAME))
 }
 
-/// Mint a fresh loopback token, persist it to `~/.orca/secrets/loopback.token`
-/// (mode 0600), and stash it in the process-wide cache. Idempotent: a second
-/// caller in the same process returns early without touching memory or disk.
-/// The structural guarantee is that disk and memory NEVER diverge — only the
-/// caller that wins the OnceLock claim is allowed to write the disk file.
 pub fn install_at_startup() -> Result<()> {
     let mut buf = [0u8; 32];
     rand::rng().fill_bytes(&mut buf);
@@ -75,11 +70,6 @@ pub fn get() -> Option<&'static str> {
     TOKEN.get().map(String::as_str)
 }
 
-/// Start a `method` request with cert verification disabled — but ONLY after
-/// asserting that `url` targets a loopback address. Panics (rather
-/// than returning Err) so a mis-configured URL is caught immediately at the
-/// call site and can never silently talk to a non-loopback host with cert
-/// verification disabled.
 pub fn loopback_only_request(method: &str, url: &str) -> Result<utils::http::RequestBuilder> {
     let after_scheme = url
         .trim_start_matches("https://")
@@ -104,18 +94,10 @@ pub fn loopback_only_request(method: &str, url: &str) -> Result<utils::http::Req
         .follow_redirects(false))
 }
 
-/// Test-only seeding hook — installs a deterministic loopback token from
-/// unit tests that need to exercise the loopback fast path without minting
-/// real randomness or writing to disk. First-call-wins, matching the
-/// production OnceLock semantics.
 pub fn set_for_tests(s: String) {
     _ = TOKEN.set(s);
 }
 
-/// Read the token from disk. Used by loopback HTTP clients that aren't the
-/// daemon itself (e.g. a CLI subcommand re-entering the API). Returns `None`
-/// if the file is missing — caller should fall back to whatever they did
-/// before tokens existed (typically: error out).
 #[must_use]
 pub fn read_from_disk() -> Option<String> {
     let path = token_path().ok()?;
@@ -207,10 +189,6 @@ mod tests {
         assert_eq!(got, Some("orca_loopback_abcdef".to_owned()));
     }
 
-    /// Regression: the token path MUST follow `$ORCA_HOME` (the canonical
-    /// state-dir resolver), not `$HOME/.orca`. When the daemon runs under a
-    /// custom ORCA_HOME, writing/reading the token via `dirs::home_dir()`
-    /// silently diverged and every CLI call 401'd.
     #[test]
     fn token_path_honors_orca_home_override() {
         let _env = env_guard();

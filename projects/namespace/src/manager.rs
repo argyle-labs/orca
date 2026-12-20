@@ -383,8 +383,6 @@ impl NamespaceManager {
         Ok(())
     }
 
-    /// Resolve a user's active profile, falling back to ORCA_PROFILE env, then
-    /// the user's first owned profile, then None.
     pub fn resolve_active(
         &self,
         conn: &Connection,

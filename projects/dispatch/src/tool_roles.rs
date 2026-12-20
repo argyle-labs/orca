@@ -1,10 +1,3 @@
-//! Process-global lookup of `tool_name → required_role`. Populated once at
-//! startup from `dispatch::role_table` so the REST middleware can gate
-//! `/api/v1/*` without walking the inventory on every request.
-//!
-//! Sibling of `remote_ok`: same OnceLock pattern, different axis (per-caller
-//! authorization vs peer-callable allowlist).
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, RwLock};
 
@@ -153,9 +146,6 @@ pub fn install_mutations(names: impl IntoIterator<Item = &'static str>) {
     _ = MUTATIONS.set(set);
 }
 
-/// True if `tool` is a data mutation (write against an external managed
-/// system). Unknown tools / a pre-`install_mutations` state → `false` (the
-/// opt-in escape hatch stays closed until the table is populated).
 pub fn is_data_mutation(tool: &str) -> bool {
     MUTATIONS.get().is_some_and(|s| s.contains(tool))
         || plugin_policy(tool).is_some_and(|p| p.data_mutation)
@@ -170,19 +160,10 @@ pub fn install_second_factor(names: impl IntoIterator<Item = &'static str>) {
     _ = SECOND_FACTOR.set(set);
 }
 
-/// True if `tool` requires a verified second factor, independent of its role.
-/// Only core `#[orca_tool]` tools can opt in today; plugin/unit/diagnostics/UPS
-/// tools always return `false` (none of those surfaces has a way to declare it).
 pub fn requires_fresh_second_factor(tool: &str) -> bool {
     SECOND_FACTOR.get().is_some_and(|s| s.contains(tool))
 }
 
-/// Role required to invoke `tool` over an authenticated surface: the core
-/// table, then the role a loaded plugin declared for it, then the live unit
-/// surface (mutating unit ops are `admin`). Returns `"any"`
-/// for unknown tools and for tools registered before `install` ran — the
-/// registry's own 404 path will reject unknown tool names downstream, so
-/// fall-open here keeps the gate from double-handling missing-tool errors.
 #[must_use]
 pub fn required_role(tool: &str) -> &'static str {
     known_role(tool).unwrap_or("any")
@@ -192,10 +173,6 @@ pub fn required_role_with(tool: &str, plugin_owns: impl Fn(&str) -> bool) -> &'s
     known_role_with(tool, plugin_owns).unwrap_or("any")
 }
 
-/// [`required_role`] without the fall-open: `None` exactly when the local
-/// dispatcher cannot route `tool` (no core, plugin, unit, diagnostics or UPS
-/// op under that name). Surfaces that must fail closed on an unrecognized
-/// name key off this.
 pub fn known_role(tool: &str) -> Option<&'static str> {
     known_role_with(tool, crate::registry::dynamic_owns)
 }
