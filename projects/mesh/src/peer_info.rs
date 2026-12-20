@@ -74,14 +74,12 @@ pub struct PeerDetail {
     pub disk: Option<system::host::DiskPressure>,
     #[serde(default)]
     pub alerts: u32,
-    #[serde(default)]
     pub daemon: PeerDaemon,
 }
 
 #[derive::camel_aliases]
-#[derive(serde::Deserialize, Clone, Copy, Debug, Default)]
+#[derive(serde::Deserialize, Clone, Copy, Debug)]
 pub struct PeerDaemon {
-    #[serde(default)]
     pub running: bool,
     #[serde(default)]
     pub uptime_seconds: Option<i64>,

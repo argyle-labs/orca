@@ -115,6 +115,11 @@ fn service_surface_is_collapsed() {
 }
 
 #[test]
+fn notify_list_is_registered_so_roster_alerts_have_a_gate() {
+    assert!(dispatch::required_role("notify.list").is_some());
+}
+
+#[test]
 fn deploy_list_requires_read_role() {
     assert_eq!(dispatch::required_role("deploy.list"), Some("read"));
 }

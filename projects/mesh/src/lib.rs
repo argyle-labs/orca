@@ -4309,6 +4309,40 @@ mod mesh_snapshot_tests {
         );
     }
 
+    #[test]
+    fn alerts_are_shown_only_to_callers_the_notify_list_verb_admits() {
+        let as_role = |role: &str| {
+            contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap())).with_auth(
+                contract::CallerIdentity {
+                    user_id: format!("u-{role}"),
+                    username: role.into(),
+                    role: role.into(),
+                    can_mutate: false,
+                },
+            )
+        };
+        let required = dispatch::required_role("notify.list").unwrap_or("super-admin");
+        for role in ["read-only", "user", "admin", "super-admin"] {
+            let admitted = contract::CallerIdentity {
+                user_id: format!("u-{role}"),
+                username: role.into(),
+                role: role.into(),
+                can_mutate: false,
+            }
+            .satisfies(required);
+            assert_eq!(may_read_alerts(&as_role(role)), admitted, "{role}");
+        }
+        assert!(!may_read_alerts(&as_role("read-only")));
+        assert!(may_read_alerts(&as_role("super-admin")));
+        let mut owner = contract::ToolCtx::new(Arc::new(contract::config::Config::load().unwrap()));
+        owner.set_owner_cli(true);
+        assert!(may_read_alerts(&owner));
+        let mut inst = build_instance(&make_peer("p1", "h", "active", false), false, 0);
+        inst.alerts = Some(3);
+        inst.hide_alerts();
+        assert_eq!(inst.alerts, None);
+    }
+
     fn make_peer(peer_id: &str, hostname: &str, status: &str, local: bool) -> MeshPeerDto {
         match joined(peer_id, hostname, status, local) {
             MeshMember::Joined(b) => *b,
