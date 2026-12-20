@@ -15,10 +15,6 @@ pub fn role_rank(role: &str) -> u8 {
     }
 }
 
-/// True if the caller's identity-role satisfies the tool's required-role,
-/// ranked by [`role_rank`]. `"read"` exists so sensitive read-only surfaces
-/// (e.g. `fs.*`) can be gated above `"any"` without requiring admin. Unknown
-/// required values fail closed, so a typo in `role = "..."` never falls open.
 #[must_use]
 pub fn satisfies(caller_role: &str, required: &str) -> bool {
     let need = role_rank(required);

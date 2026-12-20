@@ -402,10 +402,6 @@ fn retire_shares_options_rendered(conn: &Connection) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("shares drop options_rendered: {e}"))
 }
 
-/// Drop `column` from `table` when present (SQLite ≥ 3.35 `DROP COLUMN`). A
-/// safe no-op once the column is gone, so it runs on every db open. Used to
-/// retire a stranded legacy column (`shares.sources`) that a rename already
-/// superseded but left behind on tables that had gained the new column first.
 fn drop_column_if_present(conn: &Connection, table: &str, column: &str) -> Result<()> {
     if column_exists(conn, table, column)? {
         conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))?;

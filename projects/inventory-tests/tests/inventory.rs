@@ -1,6 +1,3 @@
-//! Cross-bucket inventory smoke tests. Links every #[orca_tool] bucket and
-//! verifies the registry sees them all without panicking on duplicates.
-
 use dispatch::ToolRegistration;
 
 // Side-effect imports — link the buckets in so their inventory::submit!

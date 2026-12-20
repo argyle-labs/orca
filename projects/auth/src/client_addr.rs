@@ -194,10 +194,6 @@ fn parse_hop(hop: &str) -> Option<IpAddr> {
         .map(|ip| ip.to_canonical())
 }
 
-/// Throttle key for a request. The TCP peer, unless the peer is a trusted
-/// proxy: then `X-Forwarded-For` is walked right to left past trusted hops,
-/// and the first other hop is the client. A hop that does not parse stops the
-/// walk and the peer is used; nothing further left is ever trusted.
 pub fn client_key<'a>(
     peer: IpAddr,
     forwarded_for: impl Iterator<Item = &'a str>,

@@ -202,10 +202,6 @@ pub fn field_from_row<T: FromDbValue>(row: &crate::abi::DbRow, col: &str) -> Res
     T::from_dbvalue(row.get(col).unwrap_or(&DbValue::Null))
 }
 
-/// Translate a SQLite UNIQUE / PRIMARY KEY constraint error from `insert`
-/// into the user-facing "name already exists; use <plugin>.update"
-/// message. Falls through unchanged for any other error so genuine I/O
-/// failures aren't masked.
 #[must_use]
 pub fn map_insert_conflict(err: anyhow::Error, plugin: &str, name: &str) -> anyhow::Error {
     let msg = format!("{err:#}");

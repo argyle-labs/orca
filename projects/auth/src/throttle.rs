@@ -1,19 +1,3 @@
-//! In-memory signin failure throttle.
-//!
-//! Argon2id is cheap on LAN (~50 ms per verify), so naive brute-force is
-//! feasible without rate limits. This module records failed signin attempts
-//! keyed by (caller_ip, username_lower) and refuses further attempts once a
-//! threshold within a sliding window is reached.
-//!
-//! Process-local — survives no daemon restart. That's fine: a restart costs
-//! the attacker the seconds of cargo-watch reload, and a real DB-backed
-//! lockout would need careful TTL semantics + replay protection. The point
-//! here is to defeat sustained online guessing, not a determined attacker
-//! with shell access.
-//!
-//! Also tracked per-IP-alone and per-user-alone so an attacker can't
-//! evade by varying one axis.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

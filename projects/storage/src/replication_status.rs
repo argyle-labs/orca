@@ -72,9 +72,6 @@ pub trait ReplicationStatusProvider: Send + Sync {
 static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn ReplicationStatusProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a replication-status provider. Re-registering the same name replaces
-/// the existing entry so a plugin reload doesn't duplicate providers — identical
-/// semantics to [`register_backend`](crate::register_backend).
 pub fn register_status_provider(provider: Arc<dyn ReplicationStatusProvider>) {
     let mut g = PROVIDERS
         .write()
@@ -136,9 +133,6 @@ pub async fn resolve(
 
 // ── Plugin-side dispatch (the wire's single source of truth) ──────────────────
 
-/// Bare op name the [`ReplicationStatusProxy`] invokes across the FFI boundary.
-/// The plugin exposes it as `"{invoke_prefix}.{STATUS_OP}"`, taking a JSON
-/// [`StatusArgs`] and returning a JSON [`ReplicationStatus`].
 pub const STATUS_OP: &str = "status";
 
 /// Wire args for [`STATUS_OP`] — the [`ReplicationStatusProvider::status`]
@@ -149,12 +143,6 @@ struct StatusArgs {
     members: Vec<String>,
 }
 
-/// Plugin-side inverse of [`ReplicationStatusProxy`]: decode a proxied op's JSON
-/// args and route it to an in-process [`ReplicationStatusProvider`], returning
-/// the op's JSON-encoded result (or an error string). A backend plugin's
-/// `invoke` is one call to this function — never a hand-copied per-op `match`
-/// that drifts from the proxy. `op` is the bare operation name (the loader's
-/// thunk strips the invoke prefix first). Tokio-free — plugin side.
 #[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
 pub async fn dispatch_op(
     provider: &dyn ReplicationStatusProvider,
@@ -179,13 +167,6 @@ pub async fn dispatch_op(
 
 // ── Host-side proxy for loaded plugins ────────────────────────────────────────
 
-/// Build and register a [`ReplicationStatusProvider`] from a plugin's backend
-/// descriptor plus an [`InvokeThunk`](crate::InvokeThunk). The loader calls this
-/// from its domain dispatch table for `domain = "replication"`. Registration
-/// replaces any existing provider of the same name (idempotent reload), matching
-/// [`register_status_provider`]'s semantics.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: crate::InvokeThunk) -> Result<(), StorageError> {
     register_status_provider(Arc::new(ReplicationStatusProxy { name, invoke }));

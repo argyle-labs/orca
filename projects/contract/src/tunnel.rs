@@ -1,20 +1,3 @@
-//! Cross-crate tunnel capability types and provider registry (firewall side).
-//!
-//! A tunnel provider owns the firewall/router end of a VPN tunnel (e.g. a
-//! WireGuard interface on OPNsense) and *applies* settings to it. The settings
-//! themselves are issued by a [`crate::vpn`] provider.
-//!
-//! The surface layer (`dispatch::tunnel_surface`) fans `list` across every
-//! provider and routes `apply` and `port_alias_set` to the named provider, so
-//! the surface stays plugin-agnostic. Tunnel ids are local to their provider,
-//! so a tunnel is always addressed as `(provider, tunnel_id)`.
-//!
-//! ## Provider registry
-//!
-//! A provider registers into a process-global registry — either in-process or,
-//! for an external subprocess plugin, via the [`register_from_def`] JSON proxy the
-//! plugin-loader installs for `domain = "tunnel"`.
-
 // The erased-invoke boundary carries args/results/errors as `serde_json::Value`;
 // the type-erased plugin seam cannot be typed, so the lint is allowed for this file only.
 #![allow(clippy::disallowed_types)]

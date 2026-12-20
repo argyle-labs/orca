@@ -84,8 +84,6 @@ pub struct SyncMcpSpecsResult {
 
 // ── Spec directory + on-disk registry ─────────────────────────────────────
 
-/// Directory holding all tracked external API specs — both OpenAPI (.json)
-/// and GraphQL (.graphql) files live here.
 #[must_use]
 pub fn specs_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("ORCA_SPECS_DIR") {

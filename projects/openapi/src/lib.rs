@@ -1,16 +1,3 @@
-//! Generic OpenAPI integration. Parses any OpenAPI 3.0/3.1 spec from a file
-//! path, string, or URL, and surfaces a navigable view (paths, operations,
-//! schemas) that orca uses for:
-//!   - the spec registry (`specs` crate) → MCP / UI exposure of arbitrary specs
-//!   - per-integration typed clients (`integrations/sonarr`, etc.) whose
-//!     `build.rs` runs `progenitor` against an embedded spec file.
-//!
-//! No typed-client codegen lives here: `progenitor` must run inside the
-//! consuming crate's build script, so each integration depends on
-//! `progenitor` directly as a build-dependency.
-//!
-//! `serde_json::Value` is intentional: OpenAPI extensions (`x-…`) and
-//! example values are arbitrary JSON the upstream owns.
 #![allow(clippy::disallowed_types)]
 
 use anyhow::{Context, Result};

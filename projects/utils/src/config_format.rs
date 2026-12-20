@@ -104,9 +104,6 @@ fn as_text(fmt: ConfigFormat, bytes: &[u8]) -> Result<&str> {
         .map_err(|e| anyhow!("{} content is not valid UTF-8: {e}", fmt.as_str()))
 }
 
-/// Atomic write gated on the contents parsing as the format `path` declares.
-/// Prefer this over [`crate::atomic::write`] for anything a service reads as
-/// config; plain `write` stays the primitive for opaque bytes (PEM, keys, blobs).
 pub fn write_validated(path: &Path, contents: &[u8]) -> Result<()> {
     validate_for_path(path, contents)?;
     crate::atomic::write(path, contents)
@@ -180,9 +177,6 @@ pub fn write_guarded(
     Ok(None)
 }
 
-/// Re-check a file already on disk. Used for the "after" half of a managed
-/// write, and by health checks asking "is the service running the config we
-/// think it is". A missing file is an error here — the caller expected one.
 pub fn validate_file(path: &Path) -> Result<()> {
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     if bytes.is_empty() && from_path(path).is_some() {

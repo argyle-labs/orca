@@ -34,10 +34,6 @@ pub fn orca_async(_attr: TokenStream, item: TokenStream) -> TokenStream {
     orca_async::expand(item.into()).into()
 }
 
-/// `#[snake_aliases]` — on a `rename_all = "camelCase"` struct (or an enum with
-/// `rename_all_fields = "camelCase"`), also accept every multi-word field's
-/// snake_case spelling on decode. Place it ABOVE
-/// `#[derive(...)]`. See `snake_aliases.rs`.
 #[cfg(not(test))]
 #[proc_macro_attribute]
 pub fn snake_aliases(_attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -45,9 +41,6 @@ pub fn snake_aliases(_attr: TokenStream, item: TokenStream) -> TokenStream {
     snake_aliases::expand(item, snake_aliases::Case::Snake).into()
 }
 
-/// `#[camel_aliases]` — on a type whose wire form stays snake_case for one
-/// more release, also accept every multi-word field's camelCase spelling.
-/// Place it ABOVE `#[derive(...)]`. See `snake_aliases.rs`.
 #[cfg(not(test))]
 #[proc_macro_attribute]
 pub fn camel_aliases(_attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -55,10 +48,6 @@ pub fn camel_aliases(_attr: TokenStream, item: TokenStream) -> TokenStream {
     snake_aliases::expand(item, snake_aliases::Case::Camel).into()
 }
 
-/// `#[orca_struct]` — inject the standard plugin-author derive set with
-/// crate paths anchored to `#crate_path::*`, so plugins do not need
-/// direct deps on serde/schemars/clap. Field-level tuning rides on
-/// `#[orca(rename_all = ..., skip_if_none, ...)]`. See `plugin_struct.rs`.
 #[cfg(not(test))]
 #[proc_macro_attribute]
 pub fn orca_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -67,10 +56,6 @@ pub fn orca_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
     plugin_struct::expand(attr, item).into()
 }
 
-/// `#[orca_error]` — the orca-native error abstraction. Applied to an enum
-/// whose variants carry `#[orca(display = "...")]` (and optional
-/// `#[orca(from)]`), it emits `Display` + `std::error::Error` (+ `From`)
-/// without the plugin ever naming `thiserror`. See `plugin_error.rs`.
 #[cfg(not(test))]
 #[proc_macro_attribute]
 pub fn orca_error(_attr: TokenStream, item: TokenStream) -> TokenStream {

@@ -285,12 +285,6 @@ pub async fn restore_previous(backend_kind: &str, ref_path: &str) -> Result<()> 
 
 // ── Host-side proxy for loaded plugins ────────────────────────────────────────
 
-/// The synchronous invoke thunk a loaded plugin's secrets backend is driven
-/// through: `(op, args) -> Result<result, error>`, all as `serde_json::Value`.
-/// Plain `Fn` of `Value`s so `contract` stays free of any ABI/loader dependency
-/// (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -303,9 +297,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation name the [`SecretsBackendProxy`] invokes across the FFI boundary.
-/// The plugin exposes a tool `"{invoke_prefix}.{RESOLVE_OP}"` taking
-/// `{"ref_path": <string>}` and returning the raw secret value as a JSON string.
 pub const RESOLVE_OP: &str = "resolve";
 
 pub const CAPABILITIES_OP: &str = "capabilities";
@@ -318,9 +309,6 @@ pub const ITEM_OP: &str = "item";
 
 pub const REF_SCOPE_OP: &str = "ref_scope";
 
-/// Plugin-side dispatch: answer the proxied `resolve` op by calling the typed
-/// [`SecretsBackend`]. Args are `{"ref_path": <string>}`; the resolved secret is
-/// returned JSON-string-encoded (the host decodes `from_value::<String>`).
 pub async fn dispatch_op(
     backend: &dyn SecretsBackend,
     op: &str,

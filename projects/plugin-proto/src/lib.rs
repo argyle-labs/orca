@@ -147,12 +147,6 @@ pub enum Frame {
         /// Plugin's own semantic version.
         version: String,
         manifest: Vec<ToolDef>,
-        /// The plugin's domain backends (topology / unit / host_facts / …),
-        /// each element the **verbatim** backend-def JSON the daemon parses into
-        /// its own `BackendDef`. Carried as opaque `Value` — not a proto struct —
-        /// so every field of the daemon's richer shape (kind / runtime /
-        /// endpoint / capabilities / …) survives the wire losslessly, exactly as
-        /// it already does across the cdylib FFI as a JSON string.
         backends: Vec<Value>,
         /// Declared SQL schema, verbatim (applied by the daemon). `null` = none.
         schema: Value,

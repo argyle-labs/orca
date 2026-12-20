@@ -15,9 +15,6 @@ use crate::abi::AgentRegistration;
 use crate::capsink::cap_route;
 use crate::serde_json;
 
-/// Push `reg` into core's `agents` domain over the `agents.register` capability.
-/// Errors if no capability sink is installed (i.e. this isn't running as a
-/// subprocess plugin) or if core rejects the registration.
 pub fn register(reg: AgentRegistration) -> Result<()> {
     let op_json = serde_json::to_string(&reg)?;
     match cap_route("agents.register", &op_json) {

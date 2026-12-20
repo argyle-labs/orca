@@ -1,10 +1,3 @@
-//! LLM backend registry (LM Studio, Ollama).
-//!
-//! Reads (the engine list) surface as `system.detail.engines`. Writes
-//! (add/remove/enable/disable) are flags on `system.update`. There is no
-//! `system.engine.*` orca_tool — engines are configuration of the system,
-//! not a separate resource.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

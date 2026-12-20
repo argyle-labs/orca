@@ -7,9 +7,6 @@
 //! The generic text keeps "permission denied" so `probe_error` still classifies
 //! it as permanent, distinct from transport errors.
 
-/// Whether refusals carry detail: only in a development build, and only when
-/// the admin-set `refusal_detail` flag file reads `on`. The build profile is
-/// compiled into the binary, so daemon mode and env vars cannot fake it.
 #[must_use]
 pub fn detail_enabled() -> bool {
     development_build() && persisted_detail()

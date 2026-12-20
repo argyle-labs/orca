@@ -1,17 +1,3 @@
-//! Edition-fragmentation-aware verified status read (#496 epic, #497).
-//!
-//! LazyLibrarian records Wanted/Snatched/Downloading on a SIBLING edition row
-//! (a Google-Books alt edition, a series-bundle row), NOT the canonical bookid.
-//! Reading only the canonical row therefore reports a false `Skipped` /
-//! "queuing failed" while a sibling edition is actively downloading. This
-//! normalizer collapses all sibling rows for one work down to the SINGLE
-//! best-progressed state, so a title reads acquired if ANY of its editions is.
-//!
-//! Pure + generic: it operates on raw `(key, state)` rows the adapter reads,
-//! keyed by whatever "same work" grouping the adapter can produce (normalized
-//! title, or a canonical identity key). The [`RequestState`] progress ranking is
-//! the single source of truth for "best".
-
 use crate::seam::RequestState;
 use std::collections::BTreeMap;
 
@@ -47,10 +33,6 @@ pub struct RawStatusRow {
     pub state: RequestState,
 }
 
-/// Collapse raw rows to one normalized state per work-key: dedupe across sibling
-/// editions and take the best-progressed state. This is the verified read
-/// [`crate::seam::Requester::status`] returns after the adapter groups its rows —
-/// so the sibling-edition trap can never leak past the seam (#497).
 #[must_use]
 pub fn normalize(rows: &[RawStatusRow]) -> BTreeMap<String, RequestState> {
     let mut out: BTreeMap<String, RequestState> = BTreeMap::new();

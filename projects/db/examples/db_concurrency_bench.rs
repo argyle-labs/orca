@@ -1,23 +1,3 @@
-//! orca-db concurrency microbench — measures the reader-pool vs single-writer
-//! read path under concurrent load. Directly exercises the root cause the
-//! `perf/db-reader-pool-spawn-blocking` rework targets: concurrent reads that
-//! used to serialize on one `Arc<Mutex<Connection>>`.
-//!
-//! Run with:
-//!     ORCA_DB_PATH=$(mktemp -u).db \
-//!       cargo run --release -p orca-db --example db_concurrency_bench --quiet
-//!
-//! Uses an unencrypted on-disk DB (via `ORCA_DB_PATH`) so the seam's
-//! `open_default()` path is exercised end to end. Each "read" is a CPU-bound
-//! aggregate scan over a seeded table, so parallel readers across cores show a
-//! real wall-clock difference from the serialized single-writer path — the same
-//! shape as SQLCipher page decryption under the encrypted production DB.
-//!
-//! WRITER  column = every read routed through `Db::write` (the OLD read path:
-//!                  single writer mutex, serialized).
-//! READERS column = every read routed through `Db::read` (the NEW reader pool:
-//!                  parallel across N `query_only` connections).
-
 use db::pool::Db;
 use std::time::Instant;
 
@@ -61,8 +41,6 @@ enum Route {
     Readers,
 }
 
-/// Run `threads` OS threads, each issuing `READS_PER_THREAD` reads via `route`.
-/// Returns (wall_ms, p50_ms, p95_ms, max_ms) over all per-call latencies.
 fn run(db: &Db, threads: usize, route: Route) -> (f64, f64, f64, f64) {
     let start = Instant::now();
     let mut handles = Vec::with_capacity(threads);

@@ -1,15 +1,3 @@
-//! Real-world validation of the 3.1 -> 3.0 lowering pass against the Plex
-//! Media Server OpenAPI spec (`openapi: 3.1.1`, MIT licensed).
-//!
-//! The proof is end-to-end: a genuine 3.1.1 document, parsed from YAML,
-//! becomes a value that `openapiv3` (the 3.0 type system progenitor consumes)
-//! deserializes successfully, then survives the existing `for_progenitor`
-//! normalize pass.
-//!
-//! The fixture lives alongside this test (`tests/plex-api-spec.yaml`). If it is
-//! missing, the test fetches it once and caches it there so the suite is
-//! self-sufficient offline thereafter.
-
 use std::path::PathBuf;
 
 const PLEX_SPEC_URL: &str =

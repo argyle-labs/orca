@@ -1,8 +1,3 @@
-//! Resolve which model handles an agent invocation. Driven by the
-//! installed-model registry (`db::models`) + a per-agent pin stored
-//! under the `settings` key `agent.<name>.model_id`. No global "mode",
-//! no silent fallbacks — exactly one resolution per (agent, call).
-
 use crate::discovery::{TaskKind, discover_all, select_for_task, to_config_model};
 use anyhow::{Context, Result};
 use contract::config::{Config, Model};
@@ -11,7 +6,6 @@ use db;
 const KEY_AGENT_MODEL_PREFIX: &str = "agent.";
 const KEY_AGENT_MODEL_SUFFIX: &str = ".model_id";
 
-/// Resolution outcome — what the caller (run_agent) should do.
 #[derive(Debug, Clone)]
 pub enum Resolution {
     /// Run the agent locally (LM Studio / Ollama). Hard-fail if the

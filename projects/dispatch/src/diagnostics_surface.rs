@@ -1,15 +1,3 @@
-//! Runtime diagnostics surface — projects the [`contract::diagnostics`] provider
-//! registry onto MCP, HTTP (OpenAPI), and CLI as two **fixed** ops:
-//!
-//! - `diagnostics.diagnose` → fan `diagnose` across all providers, return typed
-//!   [`contract::diagnostics::Finding`]s.
-//! - `diagnostics.repair`   → run one repair by `{provider, repair_id}`.
-//!
-//! Unlike [`crate::unit_surface`], the ops here are static — their input/output
-//! schemas never change. Only the *findings* vary with the loaded providers
-//! (raccoon today; bazzite/cachyos later), so there's no per-provider tool
-//! generation: two tools, projected once.
-
 // Assembling schemars schemas into MCP/CLI wire JSON is inherently dynamic JSON,
 // same allow (and reason) as registry.rs / unit_surface.rs.
 #![allow(clippy::disallowed_types)]
@@ -40,16 +28,6 @@ pub fn diagnostics_owns(name: &str) -> bool {
     name == DIAGNOSE_TOOL || name == REPAIR_TOOL
 }
 
-/// Static `(tool, required_role)` gating for the diagnostics ops, merged into
-/// the process-global role table alongside [`crate::role_table`]. These ops are
-/// fixed surface routes (not `OrcaToolDef`s), so their roles are declared here
-/// rather than derived from the tool inventory.
-///
-/// `diagnostics.repair` mutates a managed system — and may dispatch a delegated
-/// runtime change (grow RAM, resize a unit) — so it requires `admin`. Combined
-/// with [`diagnostics_mutation_names`] it becomes a data mutation, so a
-/// `can_mutate` token may also opt in (the admin-by-default + per-token model).
-/// `diagnostics.diagnose` is read-only and stays `any` (omitted here).
 #[must_use]
 pub fn diagnostics_role_pairs() -> Vec<(&'static str, &'static str)> {
     vec![(REPAIR_TOOL, "admin")]

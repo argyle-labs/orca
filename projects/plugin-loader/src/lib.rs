@@ -128,29 +128,10 @@ impl Backing {
     }
 }
 
-/// A domain's constructor: given one backend descriptor and a thunk that calls
-/// back across the plugin's FFI `invoke` boundary, register the backend with
-/// that domain's process-global registry. The loader's dispatch table maps a
-/// `BackendDef::domain` string to one of these so the loader stays
-/// domain-agnostic — storage is the first entry; adding a domain is adding a
-/// row here, not editing the load path.
-///
-/// Public so a crate that sits *downstream* of the loader — and therefore
-/// cannot be named in the hardcoded dispatch table without a dependency cycle —
-/// can contribute its own domain at startup via [`register_domain_constructor`].
 pub type DomainRegister = fn(&BackendDef, BackendInvoke) -> Result<()>;
 
-/// The reverse of a [`DomainRegister`]: drop the backend a plugin registered
-/// under `name` from its domain registry. Paired with a `DomainRegister` when a
-/// downstream crate contributes a domain via [`register_domain_constructor`].
 pub type DomainDeregister = fn(&str);
 
-/// The synchronous thunk a domain proxy drives to reach the plugin: it maps an
-/// `op` to a `"{invoke_prefix}.{op}"` tool call across the FFI `invoke`
-/// boundary and returns the result/error as a `serde_json::Value`. The wire
-/// already produces a parsed value, so args and results pass as `Value` with no
-/// String hop. `Send + Sync + 'static` so domain proxies can offload it onto a
-/// blocking pool.
 pub type BackendInvoke = Arc<
     dyn Fn(
             &str,
@@ -1129,25 +1110,6 @@ fn check_tool_call_pins(
     Ok(())
 }
 
-/// Spawn an out-of-process plugin executable, complete the wire-protocol
-/// handshake, and register its tool surface into the same runtime registry that
-/// backs every loaded plugin — so `dispatch`/`invoke_plugin` route to it
-/// uniformly.
-///
-/// There is no `orca_compat` semver gate: compatibility is negotiated at runtime
-/// as a wire-protocol major match inside [`supervisor::PluginProcess::spawn`].
-///
-/// Backends (topology / unit / host_facts / …) register through the domain
-/// dispatch table: the plugin sends each backend def as verbatim JSON over the
-/// wire ([`Frame::Hello`](plugin_proto::Frame::Hello)'s `backends`), which the
-/// daemon parses into its own `abi::BackendDef` — so no field is lost, and each
-/// backend's ops route back through the subprocess.
-///
-/// `expected_id` is the authoritative plugin id orca is loading this binary as
-/// (the install-dir filename, or the operator-supplied sideload id). It is
-/// validated against the plugin's self-declared handshake id and becomes the
-/// session principal that confines the plugin's `db.op`/`secret.op` to its own
-/// namespace. Reserved core ids ([`is_reserved_plugin_id`]) are refused.
 #[cfg(unix)]
 pub fn spawn_plugin(exe: &Path, expected_id: &str) -> Result<LoadReport> {
     let pins = read_tool_call_pins(exe)?;
@@ -1627,9 +1589,6 @@ pub fn loaded_tool_defs() -> Vec<sj::Value> {
         .collect()
 }
 
-/// Header + tool-name summary of one loaded plugin. The plugin-management tool
-/// surface (`plugin.list`) reads this to report what is live in-process,
-/// distinct from what is merely present on disk or known in the catalog.
 #[derive(Debug, Clone)]
 pub struct LoadedPluginInfo {
     /// `target_software` from the header, e.g. `"jellyfin"`.
@@ -1975,15 +1934,6 @@ fn parse_invoke_result(
     })
 }
 
-/// Dispatch a tool call. Tries the dynamically-loaded plugin registry first;
-/// on a miss, falls back to the statically-linked `dispatch::dispatch`. This is
-/// the entrypoint the host's MCP/REST/CLI paths should call instead of
-/// `dispatch::dispatch` directly, so loaded plugins share one tool namespace.
-///
-/// A plugin invoke runs on a **blocking** thread (`spawn_blocking`): the call is
-/// synchronous and, for a subprocess plugin, does blocking socket I/O and waits
-/// on capability round-trips. Keeping it off the async worker pool stops one
-/// plugin's latency from starving the scheduler.
 pub async fn dispatch(name: &str, args: sj::Value, ctx: &ToolCtx) -> Result<sj::Value> {
     if let Some(software) = surface_owner(name) {
         return execute_surface(&software, name, args, ctx).await;
@@ -2001,14 +1951,6 @@ pub async fn dispatch(name: &str, args: sj::Value, ctx: &ToolCtx) -> Result<sj::
     dispatch::dispatch(name, args, ctx).await
 }
 
-/// Synchronous tool dispatch into the plugin registry. Returns `None` when no
-/// loaded plugin owns `name`, so a sync caller can fall through to the built-in
-/// registry. `caller` must be the request's verified identity, never the host
-/// operator's.
-///
-/// This blocks the calling thread on the plugin's socket I/O, so it must not
-/// run on an async worker. As the `dispatch` dynamic fallback it is already
-/// moved onto a bounded invoke thread there; prefer async [`dispatch`] elsewhere.
 #[must_use]
 pub fn invoke_plugin(name: &str, args: &sj::Value, ctx: &ToolCtx) -> Option<Result<sj::Value>> {
     if let Some(software) = surface_owner(name) {

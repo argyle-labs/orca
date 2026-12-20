@@ -1,9 +1,3 @@
-//! Installed-model registry. A `Model` is a callable LLM: provider +
-//! optional endpoint + a model name. Exactly one row may be marked
-//! `is_default`. Per-agent pinning lives in the `settings` table under
-//! `agent.<name>.model_id`. API keys live in `secrets` under
-//! `model.<id>.api_key`.
-
 use anyhow::Result;
 use rusqlite::Connection;
 

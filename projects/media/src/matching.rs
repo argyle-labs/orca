@@ -1,25 +1,5 @@
-//! Strict matching + junk-edition rejection (#496 epic, #499).
-//!
-//! orca-side gate on want-request candidates so a fuzzy backend matcher can
-//! never grab the wrong item. This session's trap: LazyLibrarian's Google-Books
-//! fuzzy matcher grabbed *The Waste Lands* for "Dark Tower VII", and surfaced
-//! Cyrillic / shrink-wrap "editions" as candidates. The rule that stops it:
-//!
-//! - creator surname (when known) MUST appear in the candidate's creator field,
-//! - the target title MUST appear as a normalized substring of the candidate,
-//! - the candidate title MUST be all-ASCII (rejects foreign/junk editions),
-//! - **never** a `rows[0]` fallback — if nothing matches, nothing is grabbed.
-//!
-//! Pure + generic: the seam [`crate::MediaIdentity`] carries no creator field
-//! (movies/tv match on external id + year, not creator-surname), so the matcher
-//! takes explicit title/creator strings the adapter supplies from whatever its
-//! backend exposes. Creator checks are skipped when no creator is given.
-
 use serde::{Deserialize, Serialize};
 
-/// Which strict checks to enforce. Defaults to ALL on — the safe posture that
-/// rejects junk; a caller can relax individual checks for a media type that
-/// doesn't have the relevant field (e.g. a creator-less catalog).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchPolicy {
     /// Require the target creator's surname to appear in the candidate creator.

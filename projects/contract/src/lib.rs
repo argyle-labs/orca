@@ -1,26 +1,7 @@
-//! `orca-contract` — contract shared across every OrcaTool surface.
-//!
-//! Exposes the metadata traits (`OrcaToolDef`, `OrcaOp`), `OrcaError` /
-//! `ErrorKind` / `OrcaResult`, `JsonAny`, the LLM protocol types
-//! (`ToolCall`, `ToolDef`, `ToolResult`), and the runtime trait anchors —
-//! `OrcaTool`, `ToolCtx`, `RemoteExec`.
-//!
-//! No inventory, no axum, no tokio — those live in `orca-dispatch`.
-
 pub mod config;
 
 pub use utils::BoxFuture;
 
-/// Render an erased-invoke `Err(serde_json::Value)` into a human string for
-/// proxy/host error messages. The erased-invoke boundary (the per-domain
-/// `InvokeThunk`s and the loader's `BackendInvoke`) carries both args and
-/// errors as `serde_json::Value` — the wire already produces a parsed value, so
-/// there is no String hop. A `Value::String` is used verbatim (no surrounding
-/// quotes); any other shape is JSON-rendered. This is the one place that
-/// flattens an erased error `Value` back to text.
-///
-/// Plugin errors can echo upstream response bodies, so the rendered text is
-/// secret-scrubbed before it reaches any caller.
 #[allow(clippy::disallowed_types)]
 #[must_use]
 pub fn render_invoke_error(err: &serde_json::Value) -> String {
@@ -41,9 +22,6 @@ fn redact_error_text(text: String) -> String {
 /// JSON body that happens to look like one stays plain text.
 const ORCA_ERROR_ENVELOPE: &str = "orca_error";
 
-/// A failed backend op as its wire `Value`: the enveloped [`OrcaError`] when
-/// the chain holds one, so the far side can rebuild its kind, else the text.
-/// The anyhow context wrapped around the `OrcaError` rides in its `context`.
 #[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
 #[must_use]
 pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
@@ -65,9 +43,6 @@ pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
     serde_json::Value::String(format!("{e:#}"))
 }
 
-/// The [`OrcaError`] a backend op's error `Value` carries, if it carries one,
-/// secret-scrubbed like [`render_invoke_error`]. A plugin's refusal text goes
-/// to the audit log; the caller gets the generic [`utils::refusal`] denial.
 #[allow(clippy::disallowed_types)] // backend error wire slot is an untyped Value
 pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
     let inner = err.get(ORCA_ERROR_ENVELOPE)?;

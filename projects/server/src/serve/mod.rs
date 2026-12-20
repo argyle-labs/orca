@@ -176,10 +176,6 @@ pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()
     Ok(())
 }
 
-/// Route panics through tracing so a crashed task lands in the daemon log.
-/// Until a global subscriber is installed, the default hook prints instead, so
-/// a panic is reported exactly once. The backtrace is always captured, since
-/// panics are rare and the daemon rarely runs with `RUST_BACKTRACE` set.
 pub fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -565,14 +561,6 @@ async fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
         .context("build rustls config from core server cert + key")
 }
 
-/// Serve the Scalar API reference viewer.
-/// The SvelteKit `routes/scalar/+server.ts` is SSR-only and doesn't survive
-/// the prerendered static build embedded in the orca binary. This handler
-/// replaces it, serving the same Scalar HTML with the spec URL from ?url=.
-/// Open probe used by the browser TokenGate to decide between the
-/// one-click "create admin token" flow (loopback + zero tokens) and the
-/// "paste an existing token" flow. Identity is the connection peer IP —
-/// remote browsers always get `available=false`.
 #[derive(serde::Serialize)]
 struct BootstrapStatus {
     available: bool,
@@ -884,10 +872,6 @@ fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
         .expect("hardcoded headers are valid")
 }
 
-/// Single source of truth for all background runtime tasks. Called from
-/// every serve path (run, run_daemon dev_spawn, run_daemon production) so
-/// dev/stable can never silently diverge — adding a new background task
-/// here arms it everywhere.
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Convert the on-disk db out of WAL to a rollback journal FIRST — before
     // the pool or any background task opens a connection. SQLCipher + WAL +
@@ -1237,43 +1221,42 @@ fn spawn_scheduler_runtime() {
 /// `ORCA_DEV_PARENT_PID` env-var convention (the daemon's immediate parent
 /// is usually `sh` from `cargo watch -x run -- daemon start`, so we have to
 /// walk up). Returns false on non-Linux and on any /proc read error.
+#[cfg(not(target_os = "linux"))]
+const fn spawned_by_cargo_watch() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
 fn spawned_by_cargo_watch() -> bool {
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
+    fn ppid_and_comm(pid: u32) -> Option<(u32, String)> {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()?
+            .trim()
+            .to_owned();
+        let ppid = status
+            .lines()
+            .find_map(|l| l.strip_prefix("PPid:"))
+            .and_then(|v| v.trim().parse().ok())?;
+        Some((ppid, comm))
     }
-    #[cfg(target_os = "linux")]
-    {
-        fn ppid_and_comm(pid: u32) -> Option<(u32, String)> {
-            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                .ok()?
-                .trim()
-                .to_owned();
-            let ppid = status
-                .lines()
-                .find_map(|l| l.strip_prefix("PPid:"))
-                .and_then(|v| v.trim().parse().ok())?;
-            Some((ppid, comm))
-        }
-        let mut pid = std::process::id();
-        for _ in 0..8 {
-            match ppid_and_comm(pid) {
-                Some((0, _)) | None => return false,
-                Some((parent, _)) => {
-                    let parent_comm = std::fs::read_to_string(format!("/proc/{parent}/comm"))
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned();
-                    if parent_comm == "cargo-watch" {
-                        return true;
-                    }
-                    pid = parent;
+    let mut pid = std::process::id();
+    for _ in 0..8 {
+        match ppid_and_comm(pid) {
+            Some((0, _)) | None => return false,
+            Some((parent, _)) => {
+                let parent_comm = std::fs::read_to_string(format!("/proc/{parent}/comm"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                if parent_comm == "cargo-watch" {
+                    return true;
                 }
+                pid = parent;
             }
         }
-        false
     }
+    false
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -1283,10 +1266,6 @@ fn pid_alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Returns the path to the orca binary suitable for respawning after a redeploy.
-/// Prefers `which orca` (the symlink on PATH) over `current_exe()` (the canonical
-/// resolved path). After a redeploy, the symlink is updated to the new binary;
-/// the canonical path from current_exe() points to the old binary on disk.
 fn resolve_daemon_binary() -> String {
     if let Some(path) = utils::path::which("orca") {
         return path;
@@ -2019,8 +1998,6 @@ fn open_router_db(path: &std::path::Path) -> Result<db::Conn> {
     db::open(path)
 }
 
-/// Write orca's generated OpenAPI spec to ~/.orca/specs/orca.json so it
-/// lives alongside scanner-generated specs and can be compared to them.
 fn write_orca_spec_to_disk() {
     let dir = db::openapi_specs_registry::specs_dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -2659,7 +2636,6 @@ mod tests {
         /// 200 whose body is `v{n}` for the n-th render call — proves whether a
         /// second request re-rendered (v2) or was served from cache (v1).
         Counter,
-        /// render() returns Err → handler must surface a 502.
         Err,
         /// Bare 404 for any path except `/index.html`, which returns 200 "INDEX".
         /// Drives the SPA-fallback re-render branch.

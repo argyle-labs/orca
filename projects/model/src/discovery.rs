@@ -326,12 +326,6 @@ pub fn claude_models(config: &Config) -> Vec<DiscoveredModel> {
 
 // ── Selection ─────────────────────────────────────────────────────────────────
 
-/// Select the best available model for a given task.
-///
-/// Scoring (lower = better):
-///   1. Tool-capable models rank above non-capable when task is ToolUse.
-///   2. Models with the task in their preferred list rank above those without.
-///   3. Within the same tier, rank (lower = preferred hardware/family) breaks ties.
 #[must_use]
 pub fn select_for_task(models: &[DiscoveredModel], task: TaskKind) -> Option<&DiscoveredModel> {
     if models.is_empty() {
@@ -359,8 +353,6 @@ pub fn select_for_task(models: &[DiscoveredModel], task: TaskKind) -> Option<&Di
 
 // ── Build a Model from a DiscoveredModel ─────────────────────────────────────
 
-/// Convert a DiscoveredModel back into the contract::config::Model enum so it can be
-/// passed to `build_backend`.
 #[must_use]
 pub fn to_config_model(discovered: &DiscoveredModel) -> contract::config::Model {
     match discovered.backend.as_str() {

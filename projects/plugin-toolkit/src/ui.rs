@@ -187,8 +187,6 @@ fn if_none_match(req: &WebRequest, etag: &str) -> bool {
         .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
 }
 
-/// Default immutable predicate: SvelteKit's `_app/immutable/` tree, or a Vite
-/// `assets/` file whose name carries a content hash (`index-B1c2D3e4.js`).
 #[must_use]
 pub fn is_hashed_asset(rel: &str) -> bool {
     if rel.starts_with("_app/immutable/") {

@@ -8,9 +8,11 @@
 //! every route that `require_auth` lets through without a credential.
 
 mod common;
+mod http;
 
 use axum::http::StatusCode;
-use common::{oneshot_json, oneshot_raw, with_isolated_env};
+use common::with_isolated_env;
+use http::{oneshot_json, oneshot_raw};
 
 #[tokio::test]
 async fn health_reports_ok_true() {

@@ -1,5 +1,3 @@
-//! Plugin-declared TypedValue type registry.
-
 use anyhow::{Result, anyhow};
 use rusqlite::{Connection, OptionalExtension};
 
@@ -43,10 +41,6 @@ pub fn is_namespace_collision(err: &anyhow::Error) -> Option<(String, String)> {
         .map(|c| (c.fq_type_id.clone(), c.owner_plugin_id.clone()))
 }
 
-/// Upsert a plugin-declared TypedValue type. The fully-qualified id is
-/// computed as `<plugin_namespace>.<type_name>` and is unique across all
-/// plugins. A different `plugin_id` already owning the same fq id is
-/// rejected loudly — see [`is_namespace_collision`].
 pub fn upsert(
     conn: &Connection,
     plugin_id: &str,

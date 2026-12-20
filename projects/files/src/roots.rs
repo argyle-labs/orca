@@ -1,7 +1,3 @@
-//! Filesystem roots — named path aliases registered via `db::docs`.
-//! Moved from `namespace::file_roots`; legacy `Value`-returning tool fns
-//! (`list_roots`/`get_tree`/`read_doc`/`search_docs`) were dead code and dropped.
-
 use crate::ops::expand_tilde;
 use crate::tree::{NodeType, TreeNode, build_tree_raw};
 use contract::config::Config;

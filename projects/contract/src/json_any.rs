@@ -1,7 +1,3 @@
-//! `JsonAny` — opaque JSON wrapper used as Output for tools that return
-//! shape-fluid upstream payloads (e.g. Home Assistant entity dumps, Proxmox
-//! cluster listings). Serializes transparently as the inner value; TS sees it
-//! as `unknown` rather than a useless stringified blob.
 // JsonAny IS the designated opaque escape hatch — all Value/JsonAny uses in
 // this file are intentional by definition.
 #![allow(clippy::disallowed_types)]

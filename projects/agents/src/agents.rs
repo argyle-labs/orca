@@ -1,11 +1,3 @@
-//! Agent tools — list agents, get agent prompt. Filesystem reads (config
-//! docs, project memory) live in the `files` crate / `namespace` crate
-//! respectively — they aren't agent concerns and shouldn't masquerade as
-//! `agent.*` tools.
-//!
-//! Note: session-log search lives in the `conversation` crate (it queries
-//! conversation-owned data) — see `conversation::log_search`.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

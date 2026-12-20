@@ -91,9 +91,6 @@ fn service_instance_audit_is_an_ungated_read() {
     }
 }
 
-/// Crontabs routinely carry secrets, so even reading one is admin-only, and
-/// none of the verbs is a data_mutation, so `can_mutate` never reaches them.
-/// Only `update` applies changes.
 #[test]
 fn cron_verbs_are_admin_and_only_update_is_gated() {
     let gated = dispatch::execute_gated_names();

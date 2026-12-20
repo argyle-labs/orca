@@ -49,9 +49,6 @@ pub struct BlocklistRecommendation {
     pub failures: u32,
 }
 
-/// From a requester's failure history, recommend blocklisting every release
-/// whose failure count meets the policy threshold. Deterministic order (by
-/// identity then release) so output is stable for logging/diffing.
 #[must_use]
 pub fn recommend_blocklist(
     rows: &[FailureRow],

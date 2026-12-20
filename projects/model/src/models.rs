@@ -1,10 +1,3 @@
-//! `model.*` tool surface — installed-model registry. See
-//! [[project-model-agent-conversation-ownership]]: agents USE models;
-//! they don't own them. A model row pairs a provider (anthropic,
-//! lmstudio, ollama, claude-code) with an endpoint + a specific model
-//! name. Exactly one row may be marked `is_default`. The Anthropic API
-//! key lives in `secrets` under `model.<id>.api_key`.
-
 use crate::discovery::{DiscoveredModel, EndpointProbe, claude_models, probe_endpoints};
 use derive_tool::orca_tool;
 use schemars::JsonSchema;

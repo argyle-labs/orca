@@ -32,10 +32,6 @@ pub fn check_git_changes(dir: &str) -> Option<usize> {
     if count == 0 { None } else { Some(count) }
 }
 
-/// The emoji shown for an agent in the TUI. Read from the agent's own
-/// `emoji:` frontmatter field (supplied by the roster plugin) rather than a
-/// hardcoded roster in core; falls back to a generic wrench when the agent
-/// doesn't declare one (or can't be resolved).
 #[must_use]
 pub fn agent_emoji(name: &str, config: &contract::config::Config) -> String {
     agents::resolve::load_agent_field(name, config, "emoji").unwrap_or_else(|| "🔧".to_owned())

@@ -1,24 +1,3 @@
-//! OpenAPI → data-driven descriptor-table generator.
-//!
-//! The counterpart to [`crate::surface::openapi`]. Where that pass compiles one
-//! `#[orca_tool]` fn + a `JsonSchema`-anchored Rust type per operation (24 MB of
-//! monomorphized code for Proxmox VE), this pass emits the same surface as
-//! **data**: a `&[plugin_toolkit::descriptor::EndpointDescriptor]` table plus one
-//! shared `#/components/schemas` blob, both as `&'static str` JSON rodata. The
-//! plugin runs the whole surface through `plugin_toolkit::descriptor::execute`,
-//! linking neither progenitor nor a compiled type per operation.
-//!
-//! Run from a plugin `build.rs`:
-//! ```no_run
-//! # fn main() -> anyhow::Result<()> {
-//! # let specs_dir = std::path::PathBuf::from("specs");
-//! # let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
-//! plugin_toolkit_build::descriptor::generate(&specs_dir, &out_dir, "proxmox")?;
-//! # Ok(())
-//! # }
-//! ```
-//! Emits `<out_dir>/<flavor>_descriptors.rs`, exposing `pub static TABLE` and
-//! `pub static DESCRIPTORS`. The plugin `include!`s it.
 #![allow(clippy::disallowed_types)] // raw OpenAPI tree — no fixed struct to model.
 
 use std::fmt::Write as _;

@@ -56,9 +56,6 @@ use crate::BoxFuture;
 
 // ── Orchestration policy (core-owned) ────────────────────────────────────────
 
-/// Default overall deadline for a guest exec, in **milliseconds**. Applied by a
-/// provider when [`ExecRequest::timeout_ms`] is `None`. Past it, the provider
-/// stops polling and returns [`ExecOutput::timed_out`] `= true`.
 pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 
 /// Default interval between status polls, in **milliseconds**. Applied when
@@ -335,11 +332,6 @@ pub struct WriteFileArgs {
 
 // ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
 
-/// The synchronous invoke thunk a loaded plugin's provider is driven through:
-/// `(op, args) -> Result<result, error>`, all as `serde_json::Value`. Plain `Fn`
-/// of `Value`s so `contract` stays free of any ABI/loader dependency (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(

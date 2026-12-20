@@ -1,37 +1,3 @@
-//! Runtime unit surface — projects [`contract::unit::catalog()`] onto MCP, HTTP
-//! (OpenAPI), and CLI.
-//!
-//! The `#[orca_tool]` inventory is **static** (linker-time): each tool's name,
-//! schema, and handler are fixed at build. The unit surface is the opposite —
-//! kinds and actions are only known at runtime from *loaded plugins*. So this
-//! module is the dynamic mirror of [`crate::registry`]: it walks the live
-//! provider catalog and emits the same three projections every `#[orca_tool]`
-//! gets, but rebuilt on demand so adding a plugin self-enriches every surface
-//! with zero code change.
-//!
-//! One intermediate ([`UnitOp`]), three projections:
-//! - [`unit_mcp_defs`]  → merged into `tools/list`
-//! - [`inject_unit_openapi`] data → OpenAPI paths (rendered in [`crate::openapi`])
-//! - [`unit_cli_commands_from`] → top-level per-kind clap subcommands (`orca vm …`)
-//!
-//! And one dispatcher ([`unit_dispatch`]) that routes an incoming call back
-//! through [`contract::unit::dispatch`] / [`contract::unit::dispatch_to`].
-//!
-//! Naming: `unit` is an internal abstraction consumers never see. Every op is
-//! named `<kind>.<verb-or-action>` — `container.list`, `container.exec`,
-//! `vm.start`. The dotted form is the canonical tool NAME across REST/MCP; the
-//! CLI exposes each kind as a TOP-LEVEL command: `orca container list`,
-//! `orca vm start`, `orca lxc list`.
-//!
-//! The wire envelope is uniform and collision-free — never flattened:
-//! - `id`      — the target [`contract::unit::UnitId`] (detail/update/delete)
-//! - `query`   — [`contract::unit::QueryArgs`] (list/detail)
-//! - `payload` — the plugin-declared, typed action payload (create/update)
-//! - `provider`— provider selector for create when a kind has more than one
-//!
-//! Every field's schema is real and plugin-declared; the transport being JSON
-//! is behind that typed schema, exactly as the `#[orca_tool]` layer already is.
-
 // The tool-schema layer is inherently dynamic JSON: we assemble plugin-declared
 // `schemars::Schema`s (themselves fully typed at their source) into MCP/OpenAPI/
 // CLI wire formats. This mirrors `registry.rs` and `openapi.rs`, which carry the
@@ -166,10 +132,6 @@ pub fn unit_owns(name: &str) -> bool {
     op_specs().iter().any(|s| s.name == name)
 }
 
-/// `(required_role, data_mutation)` for a live unit op, or `None` if `name` is
-/// not one. Providers declare no per-action roles, so this follows the
-/// `#[orca_tool]` default: reads are `any`, every create/update/upsert/delete
-/// is an `admin` data mutation.
 #[must_use]
 pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
     let spec = resolve(name)?;
@@ -186,8 +148,6 @@ pub fn unit_dry_run_ok(name: &str) -> bool {
 
 // ── Full ops (with schemas) ─────────────────────────────────────────────────────
 
-/// The full operator-facing op list, with typed schemas. Powers `tools/list`,
-/// the OpenAPI paths, and the CLI. Rebuilt from the live catalog each call.
 pub fn unit_ops() -> Vec<UnitOp> {
     // Re-walk the catalog so we keep each op's declared payload/response schemas
     // and query schema; op_specs() alone drops them.
@@ -532,14 +492,6 @@ pub fn unit_cli_commands() -> Vec<clap::Command> {
     unit_cli_commands_from(unit_ops())
 }
 
-/// Build one **top-level** clap command per kind (`orca vm …`, `orca lxc …`,
-/// `orca container …`) from an explicit op list. `unit` never appears — each
-/// kind is a first-class command. Each verb/action leaf accepts `--json '{…}'`
-/// or `key=value` pairs; its `--help` shows the live description + typed input
-/// schema, reflecting exactly what the currently-loaded plugins expose.
-/// Splice the unit commands into `root` and return the `<kind>.<leaf>` names
-/// they route. A kind that is already a static command keeps its static leaves
-/// and gains only the unit leaves it lacks, so both share one `orca <kind>`.
 #[must_use]
 pub fn register_unit_commands(
     mut root: clap::Command,
@@ -625,10 +577,6 @@ pub fn unit_cli_commands_from(ops: Vec<UnitOp>) -> Vec<clap::Command> {
 
 // ── Dispatch ────────────────────────────────────────────────────────────────────
 
-/// Route a `unit.<kind>.<op>` call back through the contract-side dispatcher.
-/// Returns `None` when `name` isn't a unit op (so the caller falls through).
-/// `caller` is the request's verified identity, handed to the provider on
-/// create/update/upsert/delete.
 pub async fn unit_dispatch(
     name: &str,
     args: &Value,

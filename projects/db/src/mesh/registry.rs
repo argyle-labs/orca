@@ -1,8 +1,3 @@
-//! CA-signed, replicated records: the secure-member registry and mesh policy
-//! switches. Rows are append-only and verified against the mesh CA both when
-//! a peer's row is merged and when a row is read, so a forged row can neither
-//! land nor erase a record.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;

@@ -1,17 +1,3 @@
-//! Embedded agent/system config documents.
-//!
-//! These were previously read from `~/code/argyle-labs/orca/config/` at runtime, which
-//! broke any install that wasn't at that exact path. Now they're compiled
-//! into the binary at build time from `projects/contract/config-docs/`.
-//!
-//! Files:
-//!   AGENTS.md, CANONICAL_SOURCES.md, CODING_RULES.md, DELEGATION.md,
-//!   FRONTEND.md, MEMORY_SYSTEM.md, PERSONA.md, RULES.md, SEVERITY_RUBRIC.md,
-//!   TOOL_RULES.md, plugin-schema.json
-//!
-//! Lookup is case-insensitive on the basename (`tool_rules`, `TOOL_RULES`,
-//! and `Tool_Rules` all resolve to `TOOL_RULES.md`).
-
 static CONFIG_DOCS: include_dir::Dir<'_> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/config-docs");
 

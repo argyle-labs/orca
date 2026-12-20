@@ -1,20 +1,3 @@
-//! Multi-edition completeness — maintain N editions per work (#494 epic, #531).
-//!
-//! The completeness reconcile (#496) answers "which *works* am I missing." This
-//! answers the orthogonal question "for the works I DO have, which *editions* am
-//! I missing" — so orca can keep BOTH a 4K and a 1080p movie, or an epub AND an
-//! m4b of a book, side by side. Compose the two: reconcile finds absent works,
-//! this finds absent editions of present works.
-//!
-//! [`EditionPolicy`] is distinct from [`crate::QualityPolicy`]: QualityPolicy
-//! picks ONE best release + an upgrade path; EditionPolicy declares a SET of
-//! editions to hold simultaneously. Each gap can then be turned into an
-//! edition-pinned want-request (a QualityPolicy whose sole preferred token is
-//! the missing edition) so grabbing 4K never clobbers the 1080p already held.
-//!
-//! Pure + generic across media types + backends. Editions compare
-//! case-insensitively (`2160P` == `2160p`).
-
 use crate::MediaIdentity;
 use crate::identity;
 use crate::seam::LibraryEntry;

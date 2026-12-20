@@ -14,13 +14,6 @@ use std::pin::Pin;
 
 use futures_core::Stream;
 
-/// Pull the next item from `stream`, or `None` once it ends — the orca-owned
-/// equivalent of `StreamExt::next`, so a plugin can `while let Some(item) =
-/// stream::next(&mut s).await { … }` over a domain client's stream without
-/// naming the executor's stream extension trait.
-///
-/// Generic over any async stream the executor/domain client produces (e.g.
-/// bollard's boxed `Pin<Box<dyn Stream + Send>>` log/exec streams).
 pub async fn next<S>(stream: &mut S) -> Option<S::Item>
 where
     S: Stream + Unpin + ?Sized,

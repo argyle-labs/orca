@@ -135,10 +135,6 @@ pub enum HookCommandKind {
     Command,
 }
 
-/// Fold composed hooks into the `settings.json` hooks tree: group by event,
-/// then by matcher (preserving contribution order within a matcher). Returns an
-/// empty map when there are no hooks, so callers can decide not to touch the
-/// file at all.
 #[must_use]
 pub fn hooks_to_settings_tree(hooks: &[HookDef]) -> BTreeMap<HookEvent, Vec<HookMatcherGroup>> {
     let mut by_event: BTreeMap<HookEvent, Vec<HookMatcherGroup>> = BTreeMap::new();

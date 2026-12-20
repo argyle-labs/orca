@@ -38,19 +38,11 @@ pub fn registrations() -> Vec<&'static ReplicatedRegistration> {
     v
 }
 
-/// True iff `name` is a mesh-replicated entity. Endpoint-table names equal
-/// their entity name (empty namespace), so core's `exec_db_op` uses this to
-/// decide whether a `DbOp` delete/write against a table should record a
-/// command-log op ([`crate::replication_ops`]).
 #[must_use]
 pub fn is_registered(name: &str) -> bool {
     inventory::iter::<ReplicatedRegistration>().any(|r| r.name == name)
 }
 
-/// Resolve a runtime table name to its `&'static` replicated entity name, if it
-/// is registered. Lets the generic plugin/endpoint CRUD path — which only knows
-/// the table name as a runtime `String` — reuse [`notify_write`] (invalidate the
-/// content-root memo + wake push-on-write) with the correct static entity name.
 #[must_use]
 pub fn registered_entity(name: &str) -> Option<&'static str> {
     inventory::iter::<ReplicatedRegistration>()
@@ -67,18 +59,6 @@ pub fn export_all(conn: &Connection) -> Result<BTreeMap<String, Value>> {
     Ok(out)
 }
 
-/// Merge an incoming bundle, dispatching each entity to its registered `merge`.
-/// Unknown entity names are skipped (forward-compat with peers that replicate
-/// entities this host doesn't know). Returns total rows created/updated.
-///
-/// Merges do NOT emit [`notify_write`] — only origin writes do. Otherwise
-/// every push from peer A→B would cascade back as B→A,C,D,…
-///
-/// Ordering matters for command-log delete ([`crate::replication_ops`]): the
-/// op-log entity is merged FIRST so pending deletes are known before any domain
-/// row lands, and [`crate::replication_ops::apply_pending_deletes`] runs LAST so
-/// a stale peer row re-imported by a domain merge in this same tick is removed
-/// again — closing the resurrection race.
 pub fn merge_bundle(conn: &Connection, bundle: BTreeMap<String, Value>) -> Result<usize> {
     let rows: usize = bundle
         .values()
@@ -200,12 +180,6 @@ pub fn subscribe() -> broadcast::Receiver<&'static str> {
 
 use sha2::{Digest, Sha256};
 
-/// In-memory memo of per-entity content roots. Computing a root re-exports and
-/// serializes the entire table, so on a steady fleet (no writes) we'd redo that
-/// work on every 5s pull tick, for every peer. Instead we cache each entity's
-/// root and invalidate only the entities that actually change: `notify_write`
-/// drops one entry on every origin write, `merge_bundle` clears all after a
-/// merge that landed rows. In steady state `roots()` is a HashMap read.
 // Keyed by DB file path → { entity → root }. A daemon has exactly one durable
 // `orca.db`, so in production this holds a single path bucket. Keying by path
 // keeps multi-DB test processes correct, and in-memory connections (`:memory:`,
