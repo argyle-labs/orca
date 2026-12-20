@@ -325,10 +325,6 @@ fn parse_publish(spec: &str) -> Result<PublishParts, PublishError> {
     })
 }
 
-/// Accept `spec` only when it names its bind address and that address passes
-/// [`publish_bind`]. Naming a loopback or overlay address literally is the
-/// explicit request for that scope; anything else must be a private LAN
-/// address.
 pub fn check_publish(spec: &str) -> Result<(), PublishError> {
     let ip = parse_publish(spec)?
         .ip

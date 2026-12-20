@@ -7,11 +7,11 @@
 //! client, proving the wire format end to end rather than in-process.
 
 mod common;
+mod member_session;
 
-use common::{
-    mint_admin_token, mint_member_session_cookie, oneshot_raw_with_headers, with_isolated_env,
-};
+use common::{mint_admin_token, oneshot_with_headers, with_isolated_env};
 use futures_util::StreamExt;
+use member_session::mint_member_session_cookie;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
@@ -20,7 +20,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 #[tokio::test]
 async fn fleet_update_ws_requires_auth() {
     let env = with_isolated_env();
-    let (status, _) = oneshot_raw_with_headers(
+    let (status, _) = oneshot_with_headers(
         env.router(),
         "GET",
         "/api/subscribe/fleet-update",
@@ -50,7 +50,7 @@ async fn fleet_update_ws_requires_auth() {
 async fn fleet_update_ws_requires_admin_role() {
     let env = with_isolated_env();
     let cookie = mint_member_session_cookie(&env).await;
-    let (status, _) = oneshot_raw_with_headers(
+    let (status, _) = oneshot_with_headers(
         env.router(),
         "GET",
         "/api/subscribe/fleet-update",

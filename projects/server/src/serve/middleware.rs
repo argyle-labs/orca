@@ -593,9 +593,6 @@ pub(crate) fn caller_from_token(token: &str) -> Option<contract::CallerIdentity>
     resolved.caller
 }
 
-/// Per-instance setting (default ON) that toggles whether local (loopback)
-/// operator login is accepted. A hardened host can disable it so the tool-
-/// surface login is refused and only browser/remote signin remains.
 pub const LOCAL_LOGIN_SETTING: &str = "auth.local_login_enabled";
 
 /// Read the local-login toggle. Defaults to ENABLED when unset or on any DB
@@ -801,14 +798,6 @@ fn tool_name_from_path(path: &str) -> Option<&str> {
     Some(rest.split('/').next().unwrap_or(rest))
 }
 
-/// Authorization layer for `/api/v1/*` that enforces per-tool role
-/// requirements declared via `#[orca_tool(role = "admin")]`. Runs INSIDE
-/// `require_auth`, so an `AuthIdentity` is always present for tool paths that
-/// reach it.
-///
-/// Non-tool paths pass through unchanged. A tool path must name a registered
-/// tool exactly as the router will decode it; anything else is a 404 here
-/// (see [`check_tool_role`]).
 pub async fn require_tool_role(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     let header_peer = req.headers().contains_key(dispatch::PEER_HEADER);

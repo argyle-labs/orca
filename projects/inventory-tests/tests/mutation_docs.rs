@@ -38,10 +38,6 @@ const MARKER: &str = "[MUTATES STATE] ";
 /// catch.
 const ALLOWLIST: &[(&str, &str)] = &[];
 
-/// The marker is the only signal in the tool description that a verb applies
-/// changes — the OpenAPI renderer strips it into the "mutates" affordance and
-/// the CLI/MCP help text carries it verbatim. A mutating verb without it reads
-/// as a read in every surface that shows a description.
 #[test]
 fn every_data_mutation_verb_documents_itself_as_mutating() {
     let mutations = dispatch::data_mutation_names();

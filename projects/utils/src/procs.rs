@@ -95,7 +95,6 @@ mod platform {
         fn mach_timebase_info(info: *mut Timebase) -> c_int;
     }
 
-    /// Reused KERN_PROCARGS2 buffer.
     pub(super) struct Scratch(Vec<u8>);
 
     impl Scratch {
@@ -243,7 +242,6 @@ mod platform {
         parse_procargs2(&buf[..len])
     }
 
-    /// KERN_PROCARGS2 layout: native-endian `argc`, the exec path, NUL padding, then `argc` NUL-terminated args.
     pub(super) fn parse_procargs2(buf: &[u8]) -> Option<Vec<String>> {
         let (argc, rest) = buf.split_at_checked(size_of::<c_int>())?;
         let argc = c_int::from_ne_bytes(argc.try_into().ok()?);

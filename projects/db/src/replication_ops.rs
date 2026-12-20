@@ -69,9 +69,6 @@ fn canonical_entity(entity: &str) -> &str {
         .map_or(entity, |(_, new)| new)
 }
 
-/// A `delete` op survives at least this long so any peer that was briefly
-/// offline still replays it. 30 days: a host down longer than that re-bootstraps
-/// from a full snapshot, which already reflects the deletion.
 pub const DEFAULT_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// True iff `ident` is a bare SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`). The
@@ -150,9 +147,6 @@ fn peer_op_allowed(
     peer_delete_allowed(conn, entity, key_col, key_val)
 }
 
-/// This host's name, used as an op's `origin`. Best-effort — empty if the host
-/// hasn't been named yet (ops still work; origin is informational + a merge
-/// tiebreak input only via op_id).
 fn origin(conn: &Connection) -> String {
     crate::settings::get(conn, "host.display_name")
         .ok()
@@ -160,10 +154,6 @@ fn origin(conn: &Connection) -> String {
         .unwrap_or_default()
 }
 
-/// Record that `(entity, key_val)` was **deleted** at `stamp_ms`. The caller has
-/// already hard-deleted the domain row; this makes the removal durable and
-/// replicable. Last-write-wins on `(stamp_ms, op_id)` against any existing op
-/// for the same key, so a delete overwrites a stale `upsert` and vice-versa.
 pub fn note_delete(
     conn: &Connection,
     entity: &str,
@@ -174,11 +164,6 @@ pub fn note_delete(
     put(conn, entity, key_col, key_val, "delete", stamp_ms)
 }
 
-/// Record a **write** (create/update) of `(entity, key_val)`. This only matters
-/// as a *resurrection*: if a `delete` op exists for the key, a newer `upsert`
-/// op supersedes it so the re-created row is not deleted again on the next sync
-/// (locally or on any peer). When no delete op exists this is a cheap no-op —
-/// live rows do not need an op-log entry, keeping the log sparse.
 pub fn note_write(
     conn: &Connection,
     entity: &str,
@@ -201,13 +186,6 @@ pub fn note_write(
     put(conn, entity, key_col, key_val, "upsert", stamp_ms)
 }
 
-/// True iff an *active* `delete` tombstone exists for `(entity, key_val)`: an
-/// op with `op = 'delete'` whose `stamp_ms` is within the TTL window
-/// (`stamp_ms >= now_ms - ttl_ms`). A superseding `upsert` op flips `op` away
-/// from `delete`, so this returns false once a key is re-created. Callers use
-/// it to suppress *resurrection* on write paths that bypass the bundle merge
-/// (e.g. roster ingest, which upserts peers pulled from a live peer's roster
-/// rather than from a replicated snapshot).
 pub fn is_deleted(
     conn: &Connection,
     entity: &str,
@@ -258,12 +236,6 @@ fn put(
     Ok(())
 }
 
-/// Physically remove every domain row that the op-log says is deleted. Called
-/// after a bundle merge (see [`crate::replicate::merge_bundle`]): the op-log has
-/// already merged, so `op = 'delete'` reflects the fleet-latest transition for
-/// each key (a newer `upsert` op would have flipped it). This is what stops a
-/// stale peer row — freshly re-imported by a domain merge in the same tick —
-/// from resurrecting. Idempotent and generic: no per-entity code.
 pub fn apply_pending_deletes(conn: &Connection) -> Result<usize> {
     let mut stmt = conn.prepare(
         "SELECT entity, key_col, key_val, local_origin FROM replication_ops WHERE op = 'delete'",
@@ -311,9 +283,6 @@ pub fn apply_pending_deletes(conn: &Connection) -> Result<usize> {
     Ok(removed)
 }
 
-/// Drop ops whose `stamp_ms` is older than `now_ms - ttl_ms`. Compaction: past
-/// the horizon every online peer has applied the delete and a longer-offline
-/// peer re-bootstraps from a snapshot, so the op is no longer load-bearing.
 pub fn reap(conn: &Connection, now_ms: i64, ttl_ms: i64) -> Result<usize> {
     let cutoff = now_ms - ttl_ms;
     let n = conn.execute(

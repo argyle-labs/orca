@@ -1,7 +1,3 @@
-//! Filesystem change notifications. Wraps the cross-platform `notify` crate
-//! and exposes a tokio mpsc receiver of [`WatchEvent`] so consumers can
-//! `.recv().await` instead of dealing with notify's blocking sync channel.
-
 use anyhow::{Context, Result};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};

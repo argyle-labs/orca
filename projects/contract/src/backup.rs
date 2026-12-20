@@ -695,10 +695,6 @@ impl BackupOutcome {
     }
 }
 
-/// Lock file at a target's store root. Whoever mutates the tree beneath the
-/// root holds an exclusive `flock(2)` on it for the whole mutation: the store
-/// around backup→prune and restore, a target plugin around reconciling a local
-/// stage with its remote. Created if absent, never deleted.
 pub const STAGE_LOCK_FILE: &str = ".orca-stage.lock";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

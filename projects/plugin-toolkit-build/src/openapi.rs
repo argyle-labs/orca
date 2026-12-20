@@ -1,21 +1,3 @@
-//! OpenAPI codegen helper for plugin `build.rs` files.
-//!
-//! Walks `<dir>/<flavor>.openapi.json`, runs the shared normalize pass
-//! ([`openapi::normalize::for_progenitor`]), runs progenitor, and writes
-//! `<flavor>_codegen.rs` into `OUT_DIR`. The plugin then `include!`s each
-//! emitted file from its `src/lib.rs`.
-//!
-//! Drop a new spec file in → next build emits a new module.
-//!
-//! Filename convention: `<flavor>.openapi.json`. The flavor (basename
-//! minus suffix) becomes both the module ident and the codegen filename.
-//!
-//! [`generate_all`] codegens the whole spec. [`generate_selected`] first
-//! prunes each spec to a per-flavor keep-list of paths (plus the transitive
-//! `$ref` closure of the schemas they touch) — use it for large upstream
-//! specs where progenitor on the full document would emit hundreds of unused
-//! types. See [`crate::prune`].
-
 // `Value` models the raw upstream OpenAPI tree (possibly 3.1 pre-lowering);
 // there is no fixed struct to deserialize into at this stage. Same stance as
 // `openapi::lower_31` and `crate::prune`.
@@ -30,10 +12,6 @@ use serde_json::value::Value;
 /// matched suffix becomes the flavor (module) name.
 const SPEC_SUFFIXES: &[&str] = &[".openapi.json", ".openapi.yaml", ".openapi.yml"];
 
-/// Parse raw spec text (JSON or YAML) into the raw OpenAPI value tree.
-/// Detection mirrors `openapi::parse_str`: a document starting with `{` is
-/// JSON, everything else is YAML. YAML maps cleanly onto the same value model,
-/// so a 3.1 YAML spec rides the same lower -> prune -> normalize path as JSON.
 pub(crate) fn parse_spec_value(raw: &str, flavor: &str) -> Result<Value> {
     if raw.trim_start().starts_with('{') {
         serde_json::from_str(raw).with_context(|| format!("parse {flavor} as JSON"))
@@ -106,20 +84,6 @@ pub fn generate_all_with_options(
     generate_inner(specs_dir.as_ref(), plugin_tag, &[], options)
 }
 
-/// Like [`generate_all`], but prune each named flavor to a keep-list of paths
-/// before codegen. `keep` maps `flavor -> &[path]`; a flavor absent from
-/// `keep` is codegenned whole (same as [`generate_all`]). Pruning runs *after*
-/// any 3.1→3.0 lowering so the keep-list is matched against the final path set.
-///
-/// ```no_run
-/// # use plugin_toolkit_build::openapi::generate_selected;
-/// # fn main() -> anyhow::Result<()> {
-/// generate_selected("specs", "jellyfin", &[
-///     ("jellyfin", &["/System/Info", "/Sessions", "/Library/VirtualFolders"]),
-/// ])?;
-/// # Ok(())
-/// # }
-/// ```
 pub fn generate_selected(
     specs_dir: impl AsRef<Path>,
     plugin_tag: &str,
@@ -133,13 +97,6 @@ pub fn generate_selected(
     )
 }
 
-/// Codegen a single spec file under an explicit `flavor` module name,
-/// pruning to `keep_paths` (empty = whole spec). Use this when the vendored
-/// spec filename does not follow the `<flavor>.openapi.json` convention —
-/// e.g. an upstream-versioned `jellyfin-openapi-12.0.0.json` — so the file can
-/// stay named as published while still emitting a clean `<flavor>` module.
-///
-/// Produces `<OUT_DIR>/<flavor>_codegen.rs`.
 pub fn generate_one(
     spec_path: impl AsRef<Path>,
     flavor: &str,
@@ -554,15 +511,6 @@ fn anchor_attrs(attrs: &mut Vec<syn2::Attribute>) {
     }
 }
 
-/// Redirect the crate-root paths progenitor emits so they resolve through the
-/// toolkit re-exports — an OpenAPI plugin then needs no direct dep on serde,
-/// serde_json, reqwest, progenitor_client, regress, bytes, or futures_core.
-/// progenitor emits fully-qualified `::serde::…` plus the bare
-/// `progenitor_client::…` of its prelude `use`; both are rewritten here.
-///
-/// chrono/uuid are deliberately absent: [`rewrite_time_types`] has already
-/// mapped every `chrono::DateTime`/`uuid::Uuid` onto an orca-owned type, so no
-/// chrono/uuid path survives to redirect (and the toolkit re-exports neither).
 fn rewrite_codegen_paths(s: &str) -> String {
     // Order matters: redirect `serde_json` before `serde` so the shorter rule
     // can't be tempted by the longer name (the segment-boundary `::` already
@@ -598,15 +546,6 @@ fn redirect_crate(s: &str, krate: &str) -> String {
     s.replace(&sentinel, &target)
 }
 
-/// progenitor/typify sanitize OpenAPI property names to snake_case Rust idents,
-/// so two distinct wire keys (e.g. `Guid` and `guid`, or `Rating` and `rating`)
-/// collapse to the same identifier and produce a struct with a duplicate field —
-/// which does not compile. Rather than drop a field or rename a wire key (both
-/// lossy), rename only the *later* colliding Rust ident to `<ident>_<n>` and,
-/// if it has no `#[serde(rename = ...)]`, attach one carrying its original wire
-/// key. Both fields survive and (de)serialize against their true wire names.
-///
-/// Returns `(struct, old_ident, new_ident)` for each rename, for cargo warnings.
 fn dedupe_struct_fields(file: &mut syn2::File) -> Vec<(String, String, String)> {
     let mut renames = Vec::new();
     dedupe_items(&mut file.items, &mut renames);
@@ -1084,7 +1023,6 @@ mod tests {
 
     // --- codegen_one (full pipeline) --------------------------------------
 
-    /// A minimal, valid OpenAPI 3.0 document with a single GET path.
     const MINIMAL_30: &str = r#"{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{"/ping":{"get":{"operationId":"ping","responses":{"200":{"description":"ok"}}}}}}"#;
 
     #[test]

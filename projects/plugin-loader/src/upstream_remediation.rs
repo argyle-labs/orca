@@ -1,16 +1,4 @@
 #![allow(clippy::disallowed_types)]
-//! Turns an api-surface op's upstream refusal into manual steps. The owning
-//! plugin reads the upstream error through its `upstream_remediation` tool
-//! (absent = the raw error stands); core sets the retry itself.
-//!
-//! Hook input: `{tool, status, body, args}`. Hook output: `{action: null}` or
-//! `{action: {code, detail, steps: ManualSteps, stripArgs?: [..],
-//! replaceArgs?: {path: value}, retry?: bool}}`. With `stripArgs` or
-//! `replaceArgs` (dotted paths, e.g. `body.features`), core reruns the op with
-//! those args removed or replaced and returns `{result, actionRequired}` so the
-//! create lands and the steps follow it. Core refuses that rerun for a call
-//! that starts the guest or touches a key in [`NEVER_STRIPPED`]. `retry: false`
-//! means repeating the call cannot succeed.
 
 use std::sync::Mutex;
 
@@ -216,11 +204,6 @@ fn take_sensitive(v: &mut Value, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Steps whose completion retries `tool` with `args`. Core's retry replaces
-/// any the hook set and the hook's check is dropped. Sensitive args (at any
-/// depth) are left out of the stored call and asked for again as secret inputs
-/// bound to their paths; one inside an array cannot be, so that call gets no
-/// retry.
 pub fn with_retry(mut steps: ManualSteps, tool: &str, args: &Value) -> ManualSteps {
     let mut kept = args.clone();
     let mut removed = Vec::new();

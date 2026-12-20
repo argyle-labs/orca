@@ -1,16 +1,3 @@
-//! Integration tests for the model crate.
-//!
-//! These tests run against real backends. They skip gracefully when the backend
-//! isn't available — no failures for offline CI.
-//!
-//! All LM Studio access is funnelled through a module-level async mutex
-//! (`LMSTUDIO_LOCK`) so the suite is robust under default `cargo test`
-//! parallelism — LM Studio is single-threaded and returns 500 under concurrent
-//! load. Use `lmstudio_if_available()` (returns a guard-holding fixture) or
-//! `lmstudio_lock()` (returns a bare guard) before any direct LM Studio call.
-//!
-//! Set LMSTUDIO_URL to override the default (http://localhost:1234).
-
 use ::model::{
     ClaudeBackend, DiscoveredModel, LMStudioBackend, Message, ModelBackend, StopReason, TaskKind,
     buffer_sink, classify_model, discover_all, estimate_context_window, resolve_model,

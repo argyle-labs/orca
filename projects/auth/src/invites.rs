@@ -450,10 +450,6 @@ pub struct Redeemed {
     pub device_access: Option<DeviceAccess>,
 }
 
-/// Consume one use of `token` and create `username` holding exactly the
-/// invite's role, with no local password, in one immediate transaction: a
-/// refused or failed creation rolls the use back, and concurrent redeemers of
-/// the last use serialize on the write lock so only one wins.
 pub fn redeem(
     conn: &mut Connection,
     token: &str,

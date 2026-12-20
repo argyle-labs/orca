@@ -20,9 +20,6 @@ use crate::identity;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// A stable, canonical string key for a work, so the persisted "already
-/// requested" set matches across runs. Prefers the lowest canonical external id
-/// (sorted for determinism); else series `name#sequence`; else `title|year`.
 #[must_use]
 pub fn identity_key(id: &MediaIdentity) -> String {
     let mut ext: Vec<String> = id

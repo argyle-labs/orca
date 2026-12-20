@@ -511,14 +511,6 @@ pub trait WedgeRecoverer: Send + Sync {
 
 // ── Hostname capture ───────────────────────────────────────────────────────
 
-/// Lightweight `hostname` lookup for stamping [`Container::host`]. Matches
-/// the behavior of `system::host_identity::capture_hostname` — shells the
-/// `hostname` binary, falls back to `"unknown"` if unavailable — without
-/// taking a dep on the `system` crate (which depends on us indirectly).
-///
-/// Computed once per process via [`LazyLock`].
-/// Public so container-runtime plugins (docker/…) can stamp `Container.host`
-/// with the same host identity the core reconciler keys on.
 pub fn local_hostname() -> &'static str {
     static HOSTNAME: LazyLock<String> = LazyLock::new(|| {
         let raw = std::process::Command::new("hostname")
@@ -608,11 +600,6 @@ pub struct PruneDanglingImagesArg {
 
 // ── Plugin-side dispatch ──────────────────────────────────────────────────────
 
-/// Route a proxied `op` to a plugin's own `dyn RuntimeAdapter` and encode the
-/// result for the FFI boundary. Symmetric with [`ContainerRuntimeProxy`] — a
-/// plugin's `backend_dispatch` delegates here so it never hand-writes the op
-/// match. Errors are JSON-encoded [`AdapterError`]s so the host proxy can
-/// reconstruct the variant.
 pub async fn dispatch_op(
     adapter: &dyn RuntimeAdapter,
     op: &str,

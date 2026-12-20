@@ -104,9 +104,6 @@ pub trait SecurityScanner: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn SecurityScanner>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Re-registering the same `name()` replaces the existing entry (plugin
-/// reload). The plugin loader binds a `security` backend name to its plugin
-/// id, so a different plugin cannot take over an existing name through it.
 pub fn register_scanner(scanner: Arc<dyn SecurityScanner>) {
     let mut g = GLOBAL.write().expect("security registry poisoned");
     let name = scanner.name().to_owned();
@@ -122,10 +119,6 @@ pub fn scanners() -> Vec<Arc<dyn SecurityScanner>> {
     GLOBAL.read().expect("security registry poisoned").clone()
 }
 
-/// The `<plugin>/<scanner>` names in `names` that `query` selects. A full
-/// name or a plugin id wins; a bare scanner name selects only when exactly one
-/// plugin has it, and is refused as ambiguous otherwise. An empty result means
-/// nothing matched.
 pub fn resolve_scanners<'a>(
     names: impl IntoIterator<Item = &'a str>,
     query: &str,

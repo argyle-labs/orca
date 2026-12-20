@@ -161,11 +161,6 @@ pub fn deregister_source(name: &str) -> bool {
 
 // ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
 
-/// The synchronous invoke thunk a loaded plugin's source is driven through:
-/// `(op, args) -> Result<result, error>`, all as `serde_json::Value`. Plain `Fn`
-/// of `Value`s so `contract` stays free of any ABI/loader dependency (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(

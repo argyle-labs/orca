@@ -23,18 +23,12 @@
 use crate::{ExternalId, MediaIdentity, MediaType};
 use thiserror::Error;
 
-/// A canonical external-id namespace. `ExternalId::source` stays a free-form
-/// `String` on the wire (plugins may carry sources we don't model yet), but any
-/// source we *do* know is canonicalized through this enum so equal works match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IdSource {
     /// The Movie Database — movies + tv.
     Tmdb,
-    /// IMDb — movies + tv. Ids carry the `tt` prefix.
     Imdb,
-    /// TheTVDB — tv (and some movies).
     Tvdb,
-    /// MusicBrainz release/release-group MBID — music.
     MusicBrainz,
     /// International Standard Book Number — ebooks + audiobooks. Normalized to
     /// ISBN-13 digits with no separators.
@@ -47,7 +41,6 @@ pub enum IdSource {
     Hardcover,
     /// Open Library id (`OL…M/W`) — ebooks.
     OpenLibrary,
-    /// ComicVine volume (`4050-`) id — comics.
     ComicVineVolume,
     /// Podcast Index feed id — podcasts.
     PodcastIndex,
@@ -181,10 +174,6 @@ pub fn normalize_id(source: Option<IdSource>, raw: &str) -> String {
     }
 }
 
-/// Canonicalize a raw `(source, id)` pair into a matchable [`ExternalId`], or
-/// `None` if the id is empty. Unknown sources pass through with a normalized id
-/// so they can still act as a (weaker) match key. When `ty` is given, an id
-/// attached to a source invalid for that type is rejected (`None`).
 #[must_use]
 pub fn canonical_external_id(source: &str, id: &str, ty: Option<MediaType>) -> Option<ExternalId> {
     if id.trim().is_empty() {
@@ -210,15 +199,6 @@ pub fn canonical_external_id(source: &str, id: &str, ty: Option<MediaType>) -> O
     })
 }
 
-/// The resolution helper backends call on the guid strings media servers hand
-/// out. Handles the common shapes:
-/// * `imdb://tt0133093`, `tmdb://603`, `tvdb://12345`
-/// * `com.plexapp.agents.imdb://tt0133093?lang=en` (legacy Plex agent guids)
-/// * bare `tt0133093` (assumed IMDb)
-/// * ComicVine volume URLs (`https://comicvine.gamespot.com/x/4050-17993/`)
-///
-/// Returns `None` for guids we can't attribute (e.g. `plex://movie/5d…`, a
-/// server-local surrogate that is not a cross-backend key).
 #[must_use]
 pub fn parse_guid(guid: &str) -> Option<ExternalId> {
     let g = guid.trim();
@@ -251,7 +231,6 @@ pub fn parse_guid(guid: &str) -> Option<ExternalId> {
 const COMICVINE_VOLUME: &str = "4050-";
 const COMICVINE_HOST: &str = "comicvine.gamespot.com";
 
-/// Why ComicVine input could not be read as volume ids.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ComicVineIdError {
     #[error("'{0}' is not a ComicVine volume id")]
@@ -267,9 +246,6 @@ pub enum ComicVineIdError {
     Empty,
 }
 
-/// Parse one ComicVine volume reference into canonical `4050-N` form: a bare id
-/// (`12345`), the volume form (`4050-12345`), or a volume URL with or without a
-/// scheme (`https://comicvine.gamespot.com/invincible/4050-17993/`).
 pub fn comicvine_volume_id(raw: &str) -> Result<String, ComicVineIdError> {
     let token = raw.trim();
     let id = if is_comicvine_url(token) {
@@ -291,9 +267,6 @@ pub fn comicvine_volume_id(raw: &str) -> Result<String, ComicVineIdError> {
     Ok(format!("{COMICVINE_VOLUME}{digits}"))
 }
 
-/// Parse a list of ComicVine volume references, each entry possibly holding
-/// several comma-separated ids/URLs, into deduplicated canonical `4050-N` ids in
-/// first-seen order.
 pub fn comicvine_volume_ids<S: AsRef<str>>(inputs: &[S]) -> Result<Vec<String>, ComicVineIdError> {
     let mut out: Vec<String> = Vec::new();
     for input in inputs {
@@ -424,12 +397,6 @@ impl MediaIdentity {
     }
 }
 
-/// Canonicalize an [`ExternalId`] in place-by-value: map the source to its
-/// canonical namespace and normalize the id. Used by [`crate::merge_units`] so
-/// its match keys are computed on canonical form regardless of what each backend
-/// emitted. Unknown sources are lowercased and pass through. Public so the
-/// `media.unit.detail` tool can key a user-supplied `--id source:id` on the same
-/// canonical form the merge indexed on.
 #[must_use]
 pub fn canonicalize(ext: &ExternalId) -> ExternalId {
     canonical_external_id(&ext.source, &ext.id, None).unwrap_or_else(|| ExternalId {

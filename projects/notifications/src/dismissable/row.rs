@@ -181,11 +181,6 @@ pub struct RaiseInput {
     pub user_id: Option<String>,
 }
 
-/// Audience policy: surface to the USER iff the severity is `Error`+ OR the
-/// notification is actionable. Everything else stays `System` — recorded and
-/// queryable, but not pushed to the user. (Driver: "we receive ALL unraid
-/// notifications; the user only wants actionable + errors; non-actionable
-/// warnings stay system-side.")
 #[must_use]
 pub fn derive_audience(severity: Severity, actionable: bool) -> Audience {
     if actionable || severity >= Severity::Error {
@@ -299,7 +294,6 @@ pub(super) fn get(conn: &Connection, key: &str) -> Result<Option<Notification>> 
     row.transpose()
 }
 
-/// List notifications, newest first. Filters are ANDed; `None` matches all.
 pub(super) fn list(conn: &Connection, filter: &ListFilter) -> Result<Vec<Notification>> {
     let mut sql = String::from(
         "SELECT key, source, source_ref, severity, actionable, fix, title, body,

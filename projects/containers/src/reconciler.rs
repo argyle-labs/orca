@@ -1,58 +1,3 @@
-//! Auto-start reconciler with stale-mount awareness.
-//!
-//! C3 is the auto-start half of the reconciler: walk every registered
-//! [`crate::RuntimeAdapter`], decide a [`ReconcileAction`] per
-//! container per the decision table below, and (in the non-dry
-//! variant) execute it.
-//!
-//! ## Decision table
-//!
-//! | restart_policy        | container state                | action                                |
-//! |-----------------------|--------------------------------|---------------------------------------|
-//! | unless-stopped/always | created / exited(code=0) / dead | start; emit `containers.started`     |
-//! | unless-stopped/always | exited(code!=0)                | start tentative; arm breaker hook    |
-//! | no / on-failure       | any non-running                | leave; emit `containers.skipped_policy` |
-//! | (any)                 | running / starting / paused / stopping / unknown | no-op (not a candidate) |
-//!
-//! Label overrides — checked **before** the policy lookup:
-//!
-//! - `orca.skip=true` → emit `containers.skipped_label` (reason
-//!   [`SkipLabelReason::Skip`]); never act.
-//! - `orca.heal=manual` → emit `containers.skipped_label` (reason
-//!   [`SkipLabelReason::Manual`]); never act.
-//!
-//! ## Stale-mount gate
-//!
-//! Before any start, every bind mount source on the candidate is
-//! probed via [`MountProbe::probe`]. On `ESTALE` (Linux raw OS error
-//! `116`), the reconciler emits
-//! `containers.start_blocked_stale_mount` (warn) with the list of
-//! offending sources and records [`ReconcileAction::BlockedStaleMount`].
-//! Non-bind mounts (`StorageRef` variants from the Proxmox adapter,
-//! etc.) are not probed.
-//!
-//! Inline stale probe is a C3 expedient; later C-series work replaces
-//! this with an event subscription from the mounts reconciler
-//! ([[stale-mount-detection]] / §2.2).
-//!
-//! ## Breaker seam
-//!
-//! For tentative starts (exited non-zero) the reconciler consults
-//! [`crate::breaker::arm`]. C3's stub always returns
-//! [`crate::breaker::BreakerDecision::Proceed`]; the
-//! `containers.held_pending_breaker` event is wired but stub-fired
-//! only. C4 swaps in the real policy without touching call sites.
-//!
-//! ## Notifier wiring
-//!
-//! Events flow through [`notifications::Dispatcher`] with typed event
-//! payload structs ([`StartedPayload`], [`SkippedPolicyPayload`],
-//! [`SkippedLabelPayload`], [`StaleMountBlockedPayload`],
-//! [`HeldPendingBreakerPayload`]). The dispatcher decides which
-//! backend (ntfy / email / Slack / etc.) renders each event — this
-//! crate stays backend-agnostic
-//! ([[feedback-notifications-backend-agnostic]]).
-
 use crate::breaker::{self, ArmRequest, BreakerDecision, BreakerStore, HoldReason, MemoryStore};
 use crate::{
     Container, ContainerState, ListFilter, RestartPolicy, RuntimeAdapter, RuntimeKind,
@@ -1639,17 +1584,6 @@ fn parse_runtime_kind(s: &str) -> anyhow::Result<RuntimeKind> {
     }
 }
 
-/// Pick the right `BreakerStore` for the tool surface: a
-/// [`FileStore`] rooted at `<orca_home>/containers` when
-/// [`FileStore::default_path`] resolves (the common case — we have
-/// either `ORCA_HOME` or `HOME`), otherwise a process-local
-/// [`MemoryStore`]. The MemoryStore fallback exists for environments
-/// with neither env var (rare; container/CI sandboxes); state lives
-/// only for the lifetime of the reconcile call and the breaker re-
-/// observes the runtime on the next tick.
-///
-/// Db-backed persistence is queued behind the plugin-namespaced db
-/// primitive — until then, FileStore is the durable substrate.
 pub fn default_breaker_store() -> Box<dyn BreakerStore> {
     if let Some(dir) = breaker::FileStore::default_path() {
         Box::new(breaker::FileStore::new(dir))
@@ -2869,11 +2803,6 @@ mod tests {
         }
     }
 
-    /// Build a fresh adapter+probe+held-store fixture for the
-    /// repeat-suppression tests. Container is `name`, runtime
-    /// Docker, tentative-eligible (Exited + non-zero exit_code).
-    /// Store is pre-seeded with a stuck Hold so each `reconcile`
-    /// call routes through the Hold branch.
     fn held_fixture(name: &str) -> (Arc<FakeAdapter>, MemoryStore, Container) {
         let container = mk(
             name,

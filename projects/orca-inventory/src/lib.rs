@@ -150,7 +150,6 @@ pub struct Controller {
 }
 
 impl InventoryNode {
-    /// Stable identifier regardless of node kind (peer_id or synthetic claim id).
     #[must_use]
     pub fn id(&self) -> &str {
         match &self.source {
@@ -614,17 +613,6 @@ fn synthesize_claim_nodes(
     out
 }
 
-/// Nest container nodes that share a `service_identity` under a synthesized
-/// `stack` node keyed by that identity. The stack node's id is a uuidv7 minted
-/// via `system::unit_identity::resolve_or_mint` (identity stays pure-uuidv7;
-/// the service_identity string is the DESCRIPTIVE natural key it is minted
-/// from, never the id itself). Containers without a service_identity, and non-
-/// container kinds (vm/lxc/already-synthesized stacks), pass through unnested.
-///
-/// When the identity registry DB is unavailable (e.g. a fresh test process, or
-/// the same transient the sibling `assign_claim_uuids` guards) the stack id
-/// falls back to the deterministic `stack:{service_identity}` key so nesting
-/// still happens and converges to the uuidv7 once the registry is reachable.
 fn group_stacks(nodes: &mut Vec<ClaimNode>) {
     // Preserve deterministic first-seen order of stacks by their identity key.
     let mut stack_order: Vec<String> = Vec::new();
@@ -1036,6 +1024,13 @@ mod tests {
             system: Some(sys),
             reachable_addrs: vec![],
             available_versions: vec![],
+            state: mesh::SystemState::default(),
+            last_seen_at: None,
+            route: String::new(),
+            disk: None,
+            alerts: None,
+            running: None,
+            uptime_secs: None,
         }
     }
 
@@ -1413,9 +1408,6 @@ mod tests {
         assert_eq!(root_a.children[0].id(), "claim:proxmox:local:lxc:110");
     }
 
-    /// Push a fully-specified container claim: uuid (so nodes collapse by
-    /// identity, not the fallback composite key) + service_identity (so it
-    /// groups under a stack). Every other field defaults.
     #[allow(clippy::too_many_arguments)]
     fn with_container_claim(
         mut i: MeshInstance,
@@ -1518,8 +1510,6 @@ mod tests {
         assert!(names.contains("radarr"));
     }
 
-    /// A container without a service_identity stays a top-level leaf (not forced
-    /// under a phantom stack) — the grouping is opt-in per the claim.
     #[test]
     fn container_without_service_identity_stays_a_leaf() {
         let host = with_container_claim(

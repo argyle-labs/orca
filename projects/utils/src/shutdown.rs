@@ -58,11 +58,6 @@ pub fn is_shutting_down() -> bool {
     token().is_cancelled()
 }
 
-/// Cancel + close, then wait for all tracked tasks to drain, bounded by
-/// `timeout`. Returns `true` if every tracked task finished within the
-/// budget, `false` if the timeout fired first (caller should force-exit).
-///
-/// Calls [`shutdown`] itself, so callers don't need to cancel separately.
 pub async fn drain(timeout: Duration) -> bool {
     shutdown();
     tokio::time::timeout(timeout, tracker().wait())

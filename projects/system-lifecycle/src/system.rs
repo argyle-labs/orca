@@ -113,6 +113,14 @@ pub struct SystemStatusReport {
         description = "Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. Was `system.daemon.status`. The `mode` and `version` of the running daemon are sourced into the parent fields above."
     )]
     pub daemon: DaemonRuntimeStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Fullest local volume with its tone under this system's own `disk.alert.warn_pct`/`disk.alert.crit_pct` thresholds."
+    )]
+    pub disk: Option<DiskPressure>,
+    #[serde(default)]
+    #[schemars(description = "Active user-audience notifications on this system.")]
+    pub alerts: u32,
     #[serde(default)]
     #[schemars(
         description = "True when the system answering is the one the caller is connected to; false when the report was fetched from another system over the mesh."
@@ -209,6 +217,8 @@ pub struct DiskHealth {
     #[schemars(description = "Percent used, round((total-avail)/total*100); 0 when total is 0.")]
     pub used_pct: u8,
 }
+
+pub use system::host::{DiskPressure, DiskTone};
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(untagged)]
@@ -683,10 +693,39 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
         machine_id,
         channels,
         daemon,
+        disk: crate::maintenance::worst_local_disk(),
+        alerts: active_user_alerts(),
         is_local: true,
         stale: false,
         age_ms: None,
     })
+}
+
+fn active_user_alerts() -> u32 {
+    let filter = notifications::dismissable::ListFilter {
+        state: Some(notifications::dismissable::State::Active),
+        audience: Some(notifications::dismissable::Audience::User),
+    };
+    notifications::dismissable::list(&filter)
+        .map_or(0, |rows| u32::try_from(rows.len()).unwrap_or(u32::MAX))
+}
+
+async fn local_health() -> Option<system::host::ReportedHealth> {
+    let ctx = contract::ToolCtx::new(db::startup::shared_config().ok()?);
+    let report = LOCAL_SUMMARY
+        .read_waiting("", std::time::Duration::ZERO, summary_fetch(&ctx))
+        .await
+        .value?;
+    Some(system::host::ReportedHealth {
+        disk: report.disk.clone(),
+        alerts: report.alerts,
+        running: report.daemon.running,
+        uptime_seconds: report.daemon.uptime_seconds,
+    })
+}
+
+inventory::submit! {
+    system::host::LocalHealthSource(|| Box::pin(local_health()))
 }
 
 // ── web-route ownership ────────────────────────────────────────────────────

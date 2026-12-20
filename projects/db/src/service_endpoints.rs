@@ -1,9 +1,3 @@
-//! Typed endpoints on service instances. `instance_id` is the `endpoints.id`
-//! of a `service.instance` row; rows are mesh-replicated last-write-wins on
-//! `updated_at`, with the creating system authoritative over where the row
-//! points (see [`ORIGIN_OWNED`]). A delete is a tombstone (`deleted_at`) so it
-//! replicates too.
-
 #![allow(clippy::disallowed_types)]
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -40,17 +34,6 @@ pub struct ServiceEndpointRow {
 
 const LAN_SUFFIXES: &[&str] = &[".lan", ".local", ".internal", ".home.arpa", ".ts.net"];
 
-/// Normalise and validate an endpoint URL. https may name any host. Plain http
-/// has no transport security, so it may only reach a private address or a LAN
-/// name: loopback, RFC1918, CGNAT/tailnet, IPv6 ULA or link-local, a
-/// single-label name, or a `.lan`/`.local`/`.internal`/`.home.arpa`/`.ts.net`
-/// name. Credentials, query strings and fragments are refused everywhere:
-/// tokens belong in the secret store.
-///
-/// LAN names are trusted by name, not by the address they resolve to: a
-/// `.ts.net` name may be a Funnel host on the public internet, and a
-/// single-label or `.internal` name resolves through the caller's search
-/// domain, so plain http to one is only as private as that DNS.
 pub fn validate_url(raw: &str) -> Result<String> {
     let url = url::Url::parse(raw.trim()).map_err(|e| anyhow!("invalid endpoint url: {e}"))?;
     let host = url
@@ -114,7 +97,6 @@ const fn is_cgnat(ip: Ipv4Addr) -> bool {
     a == 100 && (b & 0xc0) == 64
 }
 
-/// fc00::/7, which also covers the tailnet's IPv6 range.
 const fn is_ula(ip: Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xfe00) == 0xfc00
 }

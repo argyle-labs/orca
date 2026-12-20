@@ -1,13 +1,3 @@
-//! Runtime VPN surface — projects the
-//! [`contract::vpn`] registry onto MCP, HTTP (OpenAPI), and CLI as
-//! two fixed ops, each routed to the named provider:
-//!
-//! - `vpn.session`      → open a session for a client pubkey.
-//! - `vpn.port_forward` → request a forwarded port.
-//!
-//! Both write to the provider's external account and honour `dryRun`: the
-//! named provider is resolved and not called.
-
 // MCP/CLI wire schemas are assembled from schemars output as untyped JSON, so
 // `serde_json::Value` is unavoidable here.
 #![allow(clippy::disallowed_types)]

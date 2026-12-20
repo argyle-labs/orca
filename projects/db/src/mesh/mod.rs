@@ -1,6 +1,3 @@
-//! Read-only mesh_peers helpers exposed to the `fleet` domain crate's
-//! mesh-related `#[orca_tool]`s.
-
 use crate::host_addressing::{self, Routes};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};

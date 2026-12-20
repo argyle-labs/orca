@@ -447,6 +447,33 @@ const fn level_for(used_pct: i64, warn: i64, crit: i64) -> DiskLevel {
     }
 }
 
+pub(crate) fn worst_local_disk() -> Option<crate::system::DiskPressure> {
+    let (warn, crit) = db::pool::with_pooled_or_open(|conn| {
+        Ok((
+            threshold(conn, "disk.alert.warn_pct", DEFAULT_DISK_WARN_PCT),
+            threshold(conn, "disk.alert.crit_pct", DEFAULT_DISK_CRIT_PCT),
+        ))
+    })
+    .unwrap_or((DEFAULT_DISK_WARN_PCT, DEFAULT_DISK_CRIT_PCT));
+    probe_local_disks()
+        .into_iter()
+        .max_by_key(|u| u.used_pct)
+        .map(|u| disk_pressure(u, warn, crit))
+}
+
+fn disk_pressure(u: FilesystemUsage, warn: i64, crit: i64) -> crate::system::DiskPressure {
+    let tone = match level_for(u.used_pct, warn, crit) {
+        DiskLevel::Ok => crate::system::DiskTone::Ok,
+        DiskLevel::Warn => crate::system::DiskTone::Warn,
+        DiskLevel::Critical => crate::system::DiskTone::Critical,
+    };
+    crate::system::DiskPressure {
+        path: u.mount,
+        used_pct: u8::try_from(u.used_pct.clamp(0, 100)).unwrap_or(100),
+        tone,
+    }
+}
+
 /// Rate-limit rule: emit only when the level increases (Ok→Warn, Warn→Crit,
 /// Ok→Crit) or when it fully recovers to Ok (a one-shot recovery notice).
 /// Never emit while unchanged, and never on a partial drop (Crit→Warn).
@@ -1173,6 +1200,22 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    #[test]
+    fn disk_pressure_tones_follow_thresholds() {
+        let usage = |used_pct| FilesystemUsage {
+            mount: "/data".into(),
+            used_pct,
+            avail_gb: 0,
+            total_gb: 0,
+        };
+        let tone = |pct| disk_pressure(usage(pct), 85, 95).tone;
+        assert_eq!(tone(10), crate::system::DiskTone::Ok);
+        assert_eq!(tone(85), crate::system::DiskTone::Warn);
+        assert_eq!(tone(95), crate::system::DiskTone::Critical);
+        assert_eq!(disk_pressure(usage(140), 85, 95).used_pct, 100);
+        assert_eq!(disk_pressure(usage(40), 85, 95).path, "/data");
     }
 
     #[test]

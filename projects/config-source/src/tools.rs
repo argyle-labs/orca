@@ -1,23 +1,3 @@
-//! ConfigSource domain tools — the git-repo ⇆ config-store reconcile surface.
-//!
-//! Six-verb surface. Tonight only the READ-ONLY slice is implemented:
-//!   - `config.source.status` — liveness + checkout + row counts.
-//!   - `config.source.diff`   — dry-run reconcile plan (add/change/delete/invalid).
-//!
-//! The mutating verbs are declared but stubbed so the surface shape is visible:
-//!
-//!   - `config.source.apply`  — write the plan to the live store (NOT YET).
-//!   - `config.source.pull`   — fetch/refresh the checkout (NOT YET).
-//!   - `config.source.push`   — PR-writeback of live rows to git (NOT YET).
-//!   - `config.source.sync`   — pull → diff → apply → push in one shot (NOT YET).
-//!
-//! Schema source: the daemon's per-noun config-schema registry
-//! (`db::config_store::list_schemas`), populated in-process as each domain
-//! loads — the live, plugin-aware schema surface. We ALSO build the served
-//! OpenAPI spec (`dispatch::openapi::inject_*`, which folds in the live unit
-//! catalog) to report liveness. We refuse to reconcile against an empty schema
-//! set — the documented cold-daemon failure mode (§ liveness).
-
 // Config-row payloads and per-noun schemas are free-form upstream (shape known
 // only at runtime, per noun/plugin) — modelled as `serde_json::Value` on
 // purpose, mirroring `db::config_store`. See reconcile.rs for the rationale.

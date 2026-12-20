@@ -70,6 +70,21 @@ pub struct PeerDetail {
     #[serde(default)]
     pub pinned_to: Option<String>,
     pub topology: system::system_info_types::TopologyFacts,
+    #[serde(default)]
+    pub disk: Option<system::host::DiskPressure>,
+    #[serde(default)]
+    pub alerts: u32,
+    #[serde(default)]
+    pub daemon: PeerDaemon,
+}
+
+#[derive::camel_aliases]
+#[derive(serde::Deserialize, Clone, Copy, Debug, Default)]
+pub struct PeerDaemon {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub uptime_seconds: Option<i64>,
 }
 
 static DETAIL_AS_NODE: LazyLock<Swr<PeerDetail>> = LazyLock::new(|| Swr::per_system(DETAIL_TTL));
@@ -248,6 +263,16 @@ pub(crate) async fn detail_as_node(
         "system.detail",
     )
     .await
+}
+
+pub(crate) fn cached_health(peer_id: &str) -> Option<system::host::ReportedHealth> {
+    let detail = DETAIL_AS_NODE.peek(peer_id)?.value?;
+    Some(system::host::ReportedHealth {
+        disk: detail.disk.clone(),
+        alerts: detail.alerts,
+        running: detail.daemon.running,
+        uptime_seconds: detail.daemon.uptime_seconds,
+    })
 }
 
 pub(crate) async fn update_as_node(

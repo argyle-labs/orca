@@ -1,26 +1,3 @@
-//! DB-backed port resolution.
-//!
-//! Ports are stored in `config_rows` under `noun="ports", name="rest"` as
-//! a JSON document of the shape `{"http":<u16>,"https":<u16>,"mesh":<u16>}`.
-//! The DB is the source of truth — CLI / MCP / REST writes via the
-//! `system.config` tool family land here and the daemon picks them up on
-//! restart.
-//!
-//! Precedence (highest to lowest):
-//!   1. Env var (`ORCA_HTTP_PORT` / `ORCA_HTTPS_PORT` / `ORCA_MESH_PORT`) —
-//!      process-scoped runtime override. Useful for test isolation and
-//!      emergency overrides without touching the DB.
-//!   2. `config_rows[noun="ports", name="rest"]` — the persistent
-//!      per-host source of truth.
-//!   3. `Ports::default()` — compile-time consts. Used when the DB row
-//!      hasn't been written yet (first boot, fresh install).
-//!
-//! All read paths are cached in a process-wide `OnceLock`. Writers must
-//! call `invalidate_cache()` so the next read picks up the new values.
-//! In practice ports change so rarely the cache could be removed, but
-//! the cache keeps hot paths (loopback URLs, mDNS, peer dial defaults)
-//! out of SQLite for the common case.
-
 use anyhow::{Context, Result};
 use contract::config::Ports;
 use rusqlite::Connection;
@@ -77,9 +54,6 @@ fn resolve_uncached_from_default_db() -> Result<Ports> {
     resolve_uncached(&conn)
 }
 
-/// Read the persisted PortsRow if present. Missing row ⇒ `None` (caller
-/// uses defaults). Malformed JSON ⇒ Err (caller must decide whether to
-/// crash or fall back).
 pub fn read_row(conn: &Connection) -> Result<Option<PortsRow>> {
     let row = crate::config_store::get(conn, PORTS_NOUN, PORTS_NAME)?;
     let Some(row) = row else { return Ok(None) };
@@ -88,12 +62,6 @@ pub fn read_row(conn: &Connection) -> Result<Option<PortsRow>> {
     Ok(Some(parsed))
 }
 
-/// Persist a port override to `config_rows` and invalidate the cache.
-/// `local_host` must own the row (cross-host writes route via mesh per
-/// the existing config_store rules).
-///
-/// Partial writes are supported: pass `None` on any field to leave the
-/// persisted value alone. Pass `Some(_)` to overwrite.
 pub fn write_row(conn: &Connection, local_host: &str, ports: PortsRow) -> Result<()> {
     let merged = read_row(conn)?.map_or(ports, |existing| PortsRow {
         http: ports.http.or(existing.http),
@@ -114,10 +82,6 @@ pub fn write_row(conn: &Connection, local_host: &str, ports: PortsRow) -> Result
     Ok(())
 }
 
-/// Drop the cached `Ports` so the next `current()` call re-reads the DB.
-/// Writers must call this after every persist; tests use it between
-/// fixtures. The cache is process-wide so this is a no-op across
-/// processes (a daemon restart picks up new values anyway).
 pub const fn invalidate_cache() {
     // OnceLock doesn't expose a public reset, so we cheat with a take
     // when available. On stable Rust there's no `OnceLock::take`, so

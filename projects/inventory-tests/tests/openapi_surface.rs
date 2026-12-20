@@ -1,10 +1,3 @@
-//! Shape guards on the generated OpenAPI surface.
-//!
-//! These live here rather than in `dispatch` because `dispatch`'s own test
-//! binary links no buckets: `inventory::iter::<OpenApiToolRegistration>` is
-//! EMPTY there and every assertion over it passes vacuously. This crate links
-//! every bucket, so the walks below see the real tool surface.
-
 #![allow(clippy::disallowed_types)] // walks the emitter's own dynamic JSON output
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,9 +68,6 @@ fn walk_properties(v: &Value, f: &mut impl FnMut(&str)) {
     }
 }
 
-/// Schemas (`"<tool> args"` / `"<tool> output"`) whose wire form stays
-/// snake_case for one release, each with its reason. Drop an entry once the
-/// fleet and plugins are past the camelCase rename.
 const SNAKE_CASE_ORIGINS: &[(&str, &str)] = &[
     (
         "system.update args",
@@ -206,8 +196,6 @@ fn no_snake_case_property_names_on_the_tool_surface() {
     );
 }
 
-/// The surface must be non-empty, or the guard above passes vacuously — the
-/// exact failure mode that let the snake_case drift accumulate unnoticed.
 #[test]
 fn the_openapi_surface_is_not_empty() {
     let names: Vec<&str> = inventory::iter::<OpenApiToolRegistration>
@@ -236,9 +224,6 @@ fn no_duplicate_schema_names_in_the_spec() {
     );
 }
 
-/// Swift's OpenAPI generator rejects boolean JSON Schemas, so no schema
-/// position in the spec may hold `true` / `false` (`additionalProperties`
-/// excepted: OpenAPI defines a boolean there).
 #[test]
 fn the_spec_has_no_boolean_schemas() {
     use dispatch::openapi::{SCHEMA_KEYS, SCHEMA_LIST_KEYS, SCHEMA_MAP_KEYS, is_data_key};
@@ -323,9 +308,6 @@ fn snake_case(name: &str) -> String {
     out
 }
 
-/// Property names, per tool, of the rc.11 tool surface: `side` is `"args"` or
-/// `"outputs"`. rc.11 is the last release whose daemons read and write
-/// snake_case only.
 fn rc11_properties(side: &str) -> BTreeMap<String, BTreeSet<String>> {
     let all: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> =
         serde_json::from_str(include_str!("fixtures/rc11_properties.json"))
@@ -349,10 +331,6 @@ fn camel_case(name: &str) -> String {
     out
 }
 
-/// Every property whose rc.11 spelling (snake_case or camelCase) this build no
-/// longer emits, per tool, under its current name. Tools absent from rc.11 are
-/// skipped: an rc.11 daemon refuses them as unknown, so nothing is silently
-/// dropped.
 fn renamed_since_rc11(
     side: &str,
     schema: fn(&OpenApiToolRegistration) -> Value,

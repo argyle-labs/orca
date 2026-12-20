@@ -275,18 +275,6 @@ pub async fn serve(config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Dispatch one JSON-RPC request. Shared by both transports: the stdio
-/// `mcp-serve` child (`in_daemon = false`) and the daemon's `/api/mcp` HTTP
-/// endpoint (`in_daemon = true`). Returns `None` for a notification (no `id`) —
-/// callers reply with nothing (stdio: skip write; HTTP: 202).
-///
-/// `in_daemon` breaks the self-federation loop: inside the daemon, tools/list
-/// and tools/call use the IN-PROCESS core paths (`core_tool_catalog` / direct
-/// `dispatch`) instead of the loopback-HTTP forwarders (`fetch_daemon_catalog`
-/// / `call_core_tool_via_daemon`), which would otherwise call the daemon back.
-/// `caller_role`/`can_mutate` carry the resolved HTTP identity so the in-daemon
-/// tools/call path re-applies the same per-tool RBAC that `require_tool_role`
-/// enforces off the URL path (which a single `/api/mcp` route can't express).
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_jsonrpc(
     req: &Value,

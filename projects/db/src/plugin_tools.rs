@@ -15,17 +15,12 @@ pub struct PluginToolRow {
     /// "general" | "sensitive"
     pub sensitivity: String,
     pub declared_at: String,
-    /// Committed UUIDv7 the plugin declared; `None` until it adopts tool ids.
     pub tool_id: Option<String>,
 }
 
 /// `(fq_name, description, input_schema, sensitivity, tool_id)` as declared by a plugin manifest.
 pub type PluginToolDecl = (String, String, String, String, Option<String>);
 
-/// Returned by `replace` when a tool's fq_name (`<namespace>.<name>`) is
-/// already declared by a *different* `plugin_id`. The reject-on-collision
-/// policy means two plugins sharing a namespace cannot declare the same
-/// tool — ops must rename or pick distinct namespaces.
 #[must_use]
 pub fn is_namespace_collision(err: &anyhow::Error) -> Option<(String, String)> {
     err.downcast_ref::<NamespaceCollision>()
@@ -50,9 +45,6 @@ impl std::fmt::Display for NamespaceCollision {
 
 impl std::error::Error for NamespaceCollision {}
 
-/// Upsert a plugin-declared tool. Fully-qualified name is `<plugin_namespace>.<name>`
-/// and is unique across all plugins. Re-declaring the same `(plugin_id, name)`
-/// updates the description / schema / sensitivity in place.
 pub fn upsert(
     conn: &Connection,
     plugin_id: &str,
@@ -96,20 +88,6 @@ pub fn upsert(
     Ok(())
 }
 
-/// Replace the entire tool set for a plugin. The loader invokes this on
-/// every install/load, with the plugin's manifest as the source of truth —
-/// declarations are idempotent and replace the previously-known set, so any
-/// tool the plugin no longer declares is removed from the registry. An empty
-/// `tools` slice clears the plugin's rows (used on unload).
-///
-/// Each tool is named by its fully-qualified `<namespace>.<name>` — a single
-/// plugin can span multiple namespaces (e.g. a multi-domain backend), so the
-/// namespace is per-tool rather than a single value for the whole batch.
-///
-/// If any incoming tool's fq_name is already owned by a *different*
-/// plugin_id, the whole batch is rejected with a `NamespaceCollision` error
-/// (see [`is_namespace_collision`]). The reject happens inside the
-/// transaction so the plugin's existing rows are preserved on failure.
 pub fn replace(conn: &mut Connection, plugin_id: &str, tools: &[PluginToolDecl]) -> Result<()> {
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM plugin_tools WHERE plugin_id = ?1", [plugin_id])?;

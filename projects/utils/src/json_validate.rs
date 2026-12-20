@@ -2,14 +2,6 @@
 
 use serde_json::Value;
 
-/// Validate `value` against `schema`, resolving `$ref` against `defs`
-/// (`#/components/schemas/*` and `#/$defs/*`). Returns every violation found,
-/// or `Ok(())`. Covers the OpenAPI-emitted subset: `type` (incl. unions and
-/// `nullable`), `required`, `properties`, `additionalProperties`, `items`,
-/// `enum`, `const`, and the `allOf`/`anyOf`/`oneOf` combinators. Unknown
-/// keywords are ignored (lenient by construction), so undocumented extra
-/// response fields never fail a call unless `additionalProperties: false` is
-/// explicitly set.
 pub fn validate(value: &Value, schema: &Value, defs: &Value) -> Result<(), Vec<String>> {
     let mut errs = Vec::new();
     check(value, schema, defs, "$", &mut errs, 0);

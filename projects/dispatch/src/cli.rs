@@ -39,19 +39,6 @@ pub fn ops() -> impl Iterator<Item = &'static CliOp> {
     inventory::iter::<CliOp>()
 }
 
-/// Build the top-level `orca` clap command from every registered op.
-/// Domains become subcommands; verbs become sub-subcommands. A dotted domain
-/// (`"system.mesh"`) nests further: `orca system mesh list` rather than the
-/// literal `orca system.mesh list`. The dotted form remains the canonical tool
-/// NAME on REST/MCP/WASM (`system.mesh.list`); only the CLI splits on the dots.
-/// CLI-ONLY top-level aliases: `(alias, target domain, target verb)`. An alias
-/// is pure CLI ergonomics — it mints NO tool, endpoint, or OpenAPI tag, it just
-/// re-renders an existing op's command at the root with a different default.
-///
-/// `orca update` is the aggregate "update all the things": the same
-/// `system.update` tool. It needs no overridden default any more — updating
-/// every system IS the default when no `--id` is given (#647) — so the alias is
-/// pure spelling, exactly like `system update`.
 const CLI_ALIASES: &[(&str, &str, &str)] = &[("update", "system", "update")];
 
 /// Clap arg defaults an alias overrides, as `(alias, arg id, default value)`.
@@ -476,10 +463,6 @@ pub async fn fetch_unit_ops() -> Vec<crate::unit_surface::UnitOp> {
     )
 }
 
-/// Dispatch an `orca <kind> <op> [--json '{…}' | key=value …]` invocation, where
-/// `<kind>` is a top-level command owned by the live unit surface (`vm`, `lxc`,
-/// `container`, …). Returns `None` unless `<kind>.<op>` is one of `routes`
-/// (caller falls through to the static op tree).
 #[allow(clippy::disallowed_types)]
 pub async fn dispatch_unit(
     matches: &ArgMatches,
@@ -500,9 +483,6 @@ pub async fn dispatch_unit(
     Some(run_unit(&name, args, &ctx).await)
 }
 
-/// Dispatch an `orca diagnostics <diagnose|repair> [flags]` invocation. Static
-/// top-level command (unlike the dynamic unit kinds). Returns `None` if the top
-/// subcommand isn't `diagnostics` (caller falls through to the static op tree).
 #[allow(clippy::disallowed_types)]
 pub async fn dispatch_diagnostics(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
     use serde_json::{Map, Value};
@@ -662,14 +642,6 @@ pub struct PluginVerbOp {
     pub execute_gated: bool,
 }
 
-/// Fetch loaded-plugin verbs from the running daemon's `GET /api/mcp/catalog`.
-/// Keeps any dotted tool name and splits it at the LAST dot: everything before
-/// is the (possibly multi-segment, dotted) domain, the final segment is the
-/// verb — so `systems.backups.schedules.runs.list` nests to arbitrary depth on
-/// the CLI (`orca systems backups schedules runs list`) while the dotted form
-/// stays the canonical NAME on REST/MCP. Bare names (no dot) are skipped.
-/// Returns empty on any failure or when the daemon isn't reachable: plugin
-/// verbs live in the daemon, so without it there is nothing to project.
 #[allow(clippy::disallowed_types)]
 pub async fn fetch_plugin_verb_ops() -> Vec<PluginVerbOp> {
     if !local_daemon_reachable() {
@@ -720,14 +692,6 @@ pub async fn fetch_plugin_verb_ops() -> Vec<PluginVerbOp> {
     ops
 }
 
-/// True if `domain` is a live dynamic top-level command — a loaded-plugin verb
-/// domain (`agents`, `dockge`, …) or a managed-unit kind (`vm`, `lxc`, …). The
-/// pre-clap short-circuit uses this so `orca <domain> <verb>` routes to the
-/// dynamic op tree before the derive `Cli`'s `project` positional swallows the
-/// domain name. Callers must exclude built-in command names first (this returns
-/// `true` for any catalog domain, including static-core ones, which dispatch_op
-/// then resolves through the static tree). Returns `false` when the daemon isn't
-/// reachable — nothing dynamic to route to.
 pub async fn is_dynamic_domain(domain: &str) -> bool {
     // A dotted domain (`systems.backups.schedules`) is projected as a top-level
     // `orca systems …` command, so the routable top-level token is its FIRST
@@ -759,11 +723,6 @@ pub fn plugin_verb_domains_from(ops: &[PluginVerbOp]) -> Vec<String> {
     domains
 }
 
-/// Build `orca <domain…> <verb>` clap commands from live plugin verbs. A dotted
-/// domain nests to arbitrary depth: `systems.backups.schedules` projects as
-/// `orca systems backups schedules <verb>`, mirroring the static [`build_root`]
-/// dot-trie. Each verb leaf accepts the same generic args as the unit surface
-/// (`--json '{…}'` or trailing `key=value` pairs), consumed by [`build_unit_args`].
 #[must_use]
 pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<Command> {
     use std::collections::BTreeMap;
@@ -875,11 +834,6 @@ fn plugin_verb_args(
     Ok(args)
 }
 
-/// Dispatch an `orca <domain> <verb> [--json '{…}' | key=value …]` invocation,
-/// where `<domain>` is a live plugin domain. Mirrors [`dispatch_unit`]; the
-/// `<domain>.<verb>` call round-trips through the daemon's REST path. Returns
-/// `None` if the top subcommand isn't a plugin domain (caller falls through to the
-/// static op tree).
 #[allow(clippy::disallowed_types)]
 pub async fn dispatch_plugin_verb(
     matches: &ArgMatches,

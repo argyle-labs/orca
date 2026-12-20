@@ -45,9 +45,6 @@ use crate::capability::{self, CAPABILITIES};
 /// `plugin_toolkit::serve::SOCKET_ENV`.
 pub const SOCKET_ENV: &str = "ORCA_PLUGIN_SOCKET";
 
-/// Env var naming the orca binary that launched the plugin. Lets toolkit helpers
-/// invoke a privileged admin round-trip (`sudo -n <orca> admin …`) without the
-/// plugin guessing the daemon's path. Mirrors `plugin_toolkit::process::ORCA_BIN_ENV`.
 pub const ORCA_BIN_ENV: &str = "ORCA_BIN";
 
 /// Daemon env vars a plugin inherits; everything else (API keys, tokens, OAuth
@@ -193,10 +190,6 @@ impl std::error::Error for ToolFailed {
     }
 }
 
-/// Drive one tool invocation to completion over `stream`. Writes `Invoke{id}`,
-/// then services `Cap`/`Log` frames until the `Result` with the matching `id`.
-/// A `Cap` is executed via [`capability::handle_cap`] and answered with a
-/// `CapResult`; a tool error becomes an `Err`.
 pub fn invoke_on<S: Read + Write>(
     stream: &mut S,
     id: u64,
@@ -834,11 +827,6 @@ fn start(
     Ok((child, stream, hs, principal))
 }
 
-/// Read a plugin binary's declared id + version WITHOUT granting it anything:
-/// the `Welcome` advertises no capabilities, no tool is ever invoked (so no
-/// `Cap` request is serviced), neither `ORCA_BIN` nor instrumentation env is
-/// passed, and the child is killed as soon as `Hello` is read. The binary still
-/// runs as the daemon user for the duration of the handshake.
 pub fn probe(exe: &Path) -> Result<Handshake> {
     let (mut child, mut stream) = launch(exe, |_| {})?;
     let hs = handshake(&mut stream, &[]);

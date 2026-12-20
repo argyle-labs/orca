@@ -104,9 +104,6 @@ impl OwnedIndex {
     }
 }
 
-/// Pure gap computation: the expected identities NOT satisfied by any owned
-/// identity, preserving expected order. This is the decision core #496 exists
-/// for — deterministic and I/O-free so it is fully unit-testable.
 #[must_use]
 pub fn compute_gaps(expected: &[MediaIdentity], owned: &[MediaIdentity]) -> Vec<MediaIdentity> {
     let idx = OwnedIndex::build(owned);
@@ -183,13 +180,6 @@ pub struct ReconcileOutcome {
     pub dry_run: bool,
 }
 
-/// Reconcile one canonical/series expected set against a library server +
-/// requester: read owned state for `scope`, diff, and (unless `dry_run`) emit a
-/// want-request for each gap under `quality`, within `budget`.
-///
-/// Add failures are captured per-gap in the outcome rather than aborting, so one
-/// bad volume never blocks the rest of the series. Reading owned state is the
-/// only hard-failure path (nothing to diff against).
 pub async fn reconcile_series(
     expected: &[MediaIdentity],
     server: &dyn LibraryServer,

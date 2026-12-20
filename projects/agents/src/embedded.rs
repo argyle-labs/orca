@@ -46,10 +46,6 @@ pub const fn embedded_agent_raw(name: &str) -> Option<&'static str> {
     embedded_agent(name)
 }
 
-/// Load an agent's raw markdown (frontmatter intact) searching the same
-/// directories as [`load_agent_prompt_from_dirs`], falling back to the embedded
-/// copy. Callers that need a frontmatter field (emoji, description, …) read it
-/// off the result with [`frontmatter_field_from_str`] — core stays name-agnostic.
 #[must_use]
 pub fn load_agent_raw_from_dirs(name: &str, dirs: &[&Path]) -> Option<String> {
     for dir in dirs {

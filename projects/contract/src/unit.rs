@@ -270,10 +270,6 @@ pub struct UnitSource {
     pub locality: Option<String>,
 }
 
-/// Locality tier of a source's reach path — the network-distance component of
-/// routing cost. Lower is cheaper: a unix/local socket beats a same-subnet LAN
-/// hop, which beats a routed/DNS or overlay path. Unknown labels sort last so a
-/// tagged path is always preferred over an untagged one.
 #[must_use]
 pub fn locality_tier(locality: Option<&str>) -> u8 {
     match locality {
@@ -284,21 +280,11 @@ pub fn locality_tier(locality: Option<&str>) -> u8 {
     }
 }
 
-/// Total routing cost for reaching a unit through one source:
-/// `locality_tier + peer_hops`. `peer_hops` is 0 when the source's manager runs
-/// on *this* orca and +1 per mesh hop to reach a peer that owns it (the caller
-/// supplies it from mesh state). Lower is cheaper; ties are broken on latency by
-/// [`cheapest_source`].
 #[must_use]
 pub fn source_cost(src: &UnitSource, peer_hops: u8) -> u32 {
     u32::from(locality_tier(src.locality.as_deref())) + u32::from(peer_hops)
 }
 
-/// Pick the cheapest source to route a Detail/Update/Delete over. `is_local`
-/// answers whether this orca owns a manager (→ `peer_hops` 0 vs 1); `latency_ms`
-/// breaks cost ties (lower wins; `None` sorts last). Returns `None` only for an
-/// empty slice. The caller iterates the remaining sources in cost order on
-/// failure, which is why nothing is ever dropped from `sources`.
 pub fn cheapest_source(
     sources: &[UnitSource],
     is_local: impl Fn(&str) -> bool,
@@ -386,15 +372,6 @@ impl ItemOutcome {
     }
 }
 
-/// Collapse items that share a [`ItemOutcome::canonical_key`] into one, unioning
-/// their [`UnitSource`]s. First occurrence wins for the representative id +
-/// payload; every contributing manager is preserved as a source (an item with
-/// none is given its own manager as an implicit source), so no provenance is
-/// lost. Registered order is preserved.
-///
-/// Each merged item's [`ItemOutcome::canonical_id`] is resolved from its dedup
-/// key via the registered [`resolve_canonical`] (a uuidv7 minted once per real
-/// unit), so references can point at a pure, stable identity.
 #[must_use]
 pub fn merge_by_canonical(items: Vec<ItemOutcome>) -> Vec<ItemOutcome> {
     use std::collections::HashMap;
@@ -478,10 +455,6 @@ pub fn resolve_canonical(key: &str) -> Option<String> {
         .and_then(|f| f(key))
 }
 
-/// Group units by [`ItemOutcome::datacenter`], preserving first-seen order both
-/// of the datacenters and of the units within each. `None` is the ungrouped
-/// bucket. Lets `unit.list` consumers render a datacenter → units tree without
-/// re-deriving the grouping.
 #[must_use]
 pub fn group_by_datacenter(items: Vec<ItemOutcome>) -> Vec<(Option<String>, Vec<ItemOutcome>)> {
     let mut order: Vec<Option<String>> = Vec::new();
@@ -568,11 +541,6 @@ pub struct VerbDecl {
     pub actions: Vec<ActionDecl>,
 }
 
-/// Canonical [`Verb::Update`] action name for resizing a unit's compute
-/// resources (`Update { action: "set_resources" }`, carrying a
-/// [`SetResourcesPayload`]). Runtime providers (hypervisor, container runtime, …)
-/// advertise it via [`ActionDecl::set_resources`] so a caller resizes any unit
-/// the same way, without knowing which runtime backs it.
 pub const ACTION_SET_RESOURCES: &str = "set_resources";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -871,9 +839,6 @@ pub fn providers_for_kind(kind: &str) -> Vec<Arc<dyn UnitProvider>> {
         .collect()
 }
 
-/// The provider that owns a unit id. A provider `p` owns `id` when the id's
-/// `manager` is exactly `p.name()` or is `"{p.name()}@…"` (per-endpoint managers
-/// like `proxmox@cluster-a` all belong to the `proxmox` provider).
 #[must_use]
 pub fn owner_of(id: &UnitId) -> Option<Arc<dyn UnitProvider>> {
     let base = id.manager_base();
@@ -975,9 +940,6 @@ async fn invoke_targeted(provider: &dyn UnitProvider, args: VerbArgs) -> Result<
     provider.invoke(args).await
 }
 
-/// Route a verb to a named provider explicitly. Used for [`Verb::Create`] (which
-/// has no existing id to derive an owner from) and for callers that already know
-/// the provider. Errors when no provider by that name is registered.
 pub async fn dispatch_to(provider: &str, args: VerbArgs) -> Result<VerbOutcome> {
     let p = providers()
         .into_iter()
@@ -1016,10 +978,6 @@ const UNGUARDED_ACTIONS: &[&str] = &[
     ACTION_RESTORE,
 ];
 
-/// Whether `args` mutates persistent state such that a pre-mutation backup is
-/// warranted. Only verbs that target an existing unit are guarded (`Update` /
-/// `Upsert` / `Delete`); `Create` has no prior state to protect, and read verbs
-/// (`List` / `Detail`) and no-data lifecycle transitions never are.
 #[must_use]
 pub fn action_is_guarded(args: &VerbArgs) -> bool {
     match args {

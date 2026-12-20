@@ -20,22 +20,14 @@ use thiserror::Error;
 
 pub mod export_policy;
 
-/// Cross-platform kernel-mount-table primitive shared by every network-share
-/// backend (nfs, smb, …). Plugins read the live table and classify health
-/// through this rather than each parsing `/proc/mounts` themselves.
 pub mod mount_table;
 
-/// Generic mount-option mechanics (tokenize / safety-floor / build) shared by
-/// every network-share backend. Zero fstype grammar — the plugin supplies the
-/// values.
 pub mod options;
 
 /// Typed per-mount remount policy (aggression / failover / drain) shared by the
 /// convergence engine and the backend plugins.
 pub mod remount_policy;
 
-/// Observed replication health — the read side of a replication relationship,
-/// plus the provider seam that yields it (mirrors the `StorageBackend` registry).
 pub mod replication_status;
 
 pub use export_policy::ExportPolicy;
@@ -82,34 +74,10 @@ pub enum MountStyle {
 
 pub use utils::secret::SecretRef;
 
-/// Directory holding root-owned `0600` secret files a backend needs materialized
-/// on the host before a mount (an SMB `credentials=` file, a Kerberos keytab, …).
-/// One file per mount that declares such a secret; the mount references it by path
-/// so the secret never sits inline in the world-readable autofs map. Under
-/// `/etc/orca` (orca-owned config root) so the privileged applier's allowlist can
-/// scope writes to exactly this subtree. Generic core primitive: core knows the
-/// directory + path convention, never the file's grammar (which the owning plugin
-/// renders). Backend-agnostic — not SMB-specific.
 pub const SECRET_FILE_DIR: &str = "/etc/orca/secret-files";
 
-/// Legacy secret-file directory (the SMB-named `/etc/orca/smb-creds`) used before
-/// the seam was genericized. The privileged applier removes it wholesale once, as
-/// a one-time filesystem migration, so no root-owned secret files are orphaned on
-/// disk. Safe to delete this const (and its cleanup) once the fleet has converged
-/// onto [`SECRET_FILE_DIR`].
 pub const LEGACY_SECRET_FILE_DIR: &str = "/etc/orca/smb-creds";
 
-/// The canonical, collision-free, traversal-proof secret-file path for a mount
-/// `target`. The filename is a slug of the absolute target: every non
-/// `[A-Za-z0-9]` byte becomes `_`, leading `_` trimmed, so `/mnt/media` →
-/// `mnt_media.secret`. Because the slug contains no `/` or `.` runs, the result
-/// can never escape [`SECRET_FILE_DIR`] — the property the privileged allowlist
-/// relies on to reject a traversal or out-of-subtree path.
-///
-/// Deterministic: the same target always yields the same path, so re-applying a
-/// mount overwrites its own secret-file and teardown can compute exactly which
-/// file to remove. Shared by the daemon-side writer and the root-side allowlist
-/// so the two never disagree on where a mount's secret-file lives.
 #[must_use]
 pub fn secret_file_path(target: &str) -> String {
     let slug: String = target
@@ -127,12 +95,6 @@ pub fn secret_file_path(target: &str) -> String {
     format!("{SECRET_FILE_DIR}/{slug}.secret")
 }
 
-/// Is `path` a legal secret-file path — inside [`SECRET_FILE_DIR`], a single
-/// `<slug>.secret` component, with no traversal? The privileged allowlist calls
-/// this to admit a secret-file write without opening the door to arbitrary paths.
-/// A path is legal iff it round-trips: recomputing [`secret_file_path`] from the
-/// slug it carries reproduces the path exactly, which forecloses `..`, nested
-/// components, and any name a target could not have produced.
 #[must_use]
 pub fn is_valid_secret_file_path(path: &str) -> bool {
     let Some(name) = path.strip_prefix(&format!("{SECRET_FILE_DIR}/")) else {
@@ -626,11 +588,6 @@ pub trait StorageBackend: Send + Sync {
     }
 }
 
-/// Render an [`OptionSet`] into the comma-joined mount-option string. Core holds
-/// only the opaque [`OptionSet::Raw`] form, so this reproduces the declared string
-/// verbatim — byte-identical to what a backend rendered (or, for an un-migrated
-/// backend, the declared string). The canonical renderer the default
-/// [`StorageBackend::render_options`] delegates to.
 #[must_use]
 pub fn render_option_set(set: &OptionSet) -> String {
     match set {
@@ -643,10 +600,6 @@ pub fn render_option_set(set: &OptionSet) -> String {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn StorageBackend>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a storage backend with the process-global registry. Each adapter
-/// (nfs, smb, proxmox, …) calls this from its bootstrap once per configured
-/// provider. Re-registering the same name replaces the existing entry so a
-/// dev rebuild / reconnect doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn StorageBackend>) {
     let mut g = GLOBAL.write().expect("storage registry poisoned");
     let name = backend.name().to_owned();
@@ -663,11 +616,6 @@ pub fn backends() -> Vec<Arc<dyn StorageBackend>> {
     GLOBAL.read().expect("storage registry poisoned").clone()
 }
 
-/// Deregister the backend named `name`, if present. The removal path the
-/// reload/unload flow needs: a plugin's domain-registration must be reversible
-/// so unloading a plugin drops its providers from the registry rather than
-/// leaving stale rows pointing at an invoke thunk whose plugin is gone.
-/// Returns `true` if a backend was removed.
 pub fn deregister_backend(name: &str) -> bool {
     let mut g = GLOBAL.write().expect("storage registry poisoned");
     let before = g.len();
@@ -845,27 +793,11 @@ impl GuestMountApplier for GuestApplierProxy {
     }
 }
 
-/// Build and register a [`GuestMountApplier`] from a loaded plugin's `guest_mount`
-/// `BackendDef` plus an [`InvokeThunk`]. The loader calls this from its domain
-/// dispatch table; the applier is driven over the subprocess wire, replacing any
-/// existing applier of the same `name` (idempotent reload), matching
-/// [`register_guest_applier`]'s semantics.
 #[cfg(feature = "in-process")]
 pub fn register_guest_applier_from_def(name: String, invoke: InvokeThunk) {
     register_guest_applier(Arc::new(GuestApplierProxy { name, invoke }));
 }
 
-/// The synchronous invoke thunk a loaded plugin's domain backend is driven
-/// through: `(op, args_json) -> Result<result_json, error_string>`. The loader
-/// supplies a closure that marshals `op` into a `"{invoke_prefix}.{op}"` tool
-/// call over the subprocess wire. Kept as a plain `Fn` of strings so
-/// the `storage` crate stays free of any dependency on the loader crates
-/// (no cycle): the loader owns the transport, storage owns the domain shape.
-///
-/// Host-side (in-process) only: the thunk drives a *loaded plugin* over the
-/// subprocess wire — a daemon/host concern. A thin subprocess plugin links no loader
-/// path and no tokio, so the whole proxy surface is gated out on thin,
-/// consistent with `http`/`db` being capabilities rather than always-linked.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -878,15 +810,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Build and register a [`StorageBackend`] from a plugin's backend descriptor
-/// plus an [`InvokeThunk`]. The loader calls this from its domain dispatch
-/// table (storage being the first entry); it parses `kind`/`capabilities` into
-/// the domain enums and wires every advertised operation back through `invoke`.
-///
-/// `kind` / `capabilities` are the raw strings from the plugin's `BackendDef`;
-/// unknown values are rejected so a typo surfaces at load, not at first use.
-/// Registration replaces any existing backend of the same name (idempotent
-/// reload), matching [`register_backend`]'s semantics.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(
     name: String,
@@ -1288,13 +1211,6 @@ pub fn providers() -> Vec<StorageProvider> {
     backends().iter().map(|b| b.provider()).collect()
 }
 
-/// The TCP port to probe for a source of filesystem type `fstype`, resolved from
-/// the registered backend that owns it. Core holds no port literal: it finds the
-/// backend whose [`StorageBackend::net_fstypes`] contains `fstype` and returns
-/// that backend's [`StorageBackend::default_source_port`] (nfs → `2049`, smb →
-/// `445`). `None` when no registered backend owns the fstype or the owner
-/// declares no probe port — the source is then not TCP-probed. The seam that
-/// keeps the port number in the owning plugin, not in [`source_endpoint`].
 #[must_use]
 pub fn source_port_for_fstype(fstype: &str) -> Option<u16> {
     backends()

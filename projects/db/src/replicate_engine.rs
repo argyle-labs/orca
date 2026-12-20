@@ -1,10 +1,3 @@
-//! Replication engine — drives push-on-write + pull-tick + (later) anti-entropy
-//! over a `ReplicationTransport` provided at boot. The engine owns the *what*
-//! and *when*; the transport owns the *how* (sign, mTLS dial, wire format).
-//!
-//! db never knows about envelopes, mTLS, or PKI — it just builds bundles from
-//! the local registry and hands them to the transport.
-
 // The replication bundle is intentionally heterogeneous JSON: each registered
 // entity has its own typed row schema, and the engine treats the per-entity
 // rows opaquely (typing happens inside the derive-generated merge fn). Mirrors
@@ -84,11 +77,6 @@ pub struct PeerSyncReport {
     pub duration_ms: u64,
 }
 
-/// Pull tick interval. Push-on-write is the primary path; the pull tick is a
-/// backstop for missed pushes (peer was offline, transient errors, etc).
-/// Roots are memoized (`replicate::roots`) so an in-sync tick is a cheap
-/// HashMap read + one `fetch_roots` round-trip per peer; 30s is plenty for a
-/// backstop when push-on-write already covers the live path.
 const PULL_INTERVAL: Duration = Duration::from_secs(30);
 const INITIAL_DELAY: Duration = Duration::from_secs(3);
 const PUSH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
@@ -248,8 +236,6 @@ async fn push_loop() {
     }
 }
 
-/// Run one pull tick now. Optional peer filter (hostname / peer_id / addr).
-/// Used by `orca system mesh update --action sync` and by the background pull loop.
 pub async fn sync_now(peer_filter: Option<&str>) -> Result<Vec<PeerSyncReport>> {
     let Some(t) = transport() else {
         anyhow::bail!("no replication transport registered — pair this host first");
@@ -536,9 +522,6 @@ pub async fn push_now() -> Result<()> {
     Ok(())
 }
 
-/// Helper for receiver-side handlers: given an already-verified bundle, merge
-/// it into the local DB and return rows merged. The signature/fp check stays
-/// in the transport — engine just owns the persistence step.
 pub fn merge_into_local(peer: &str, bundle: BTreeMap<String, Value>) -> Result<usize> {
     crate::pool::with_pooled_or_open(|conn| {
         ::replicate::replicate_table::with_merge_peer(peer, || {

@@ -1,10 +1,3 @@
-//! Mesh-mesh DB helpers. Schema lives in db::apply_schema (mesh_discovery,
-//! mesh_pending_offers, mesh_peers, mesh_self).
-//!
-//! Code-hash storage: pairing codes are `sha256(raw_code)` only — the raw
-//! 6-char code is shown to the user on both screens but never persisted in
-//! plaintext on the joiner side.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -88,10 +81,6 @@ pub fn upsert_discovery(
     Ok(())
 }
 
-/// Delete mesh_discovery rows whose hostname matches ours but whose pubkey_fp
-/// differs — those are previous identities of THIS host (key rotation,
-/// daemon reinstall, factory reset) that would otherwise show up as
-/// "STALE SELF IDENTITY" in the UI on every deploy.
 pub fn evict_stale_self(conn: &Connection, hostname: &str, pubkey_fp: &str) -> Result<()> {
     conn.execute(
         "DELETE FROM mesh_discovery WHERE hostname = ? AND pubkey_fp <> ?",
@@ -246,13 +235,6 @@ pub fn list_pending_offers(conn: &Connection, direction: &str) -> Result<Vec<Pen
         .map_err(Into::into)
 }
 
-/// Find an inbound pending offer by code (joiner side). Returns None if no
-/// non-expired offer matches.
-/// Look up an inbound pending offer by raw pairing code, regardless of
-/// expiry. Returns `None` only when the code doesn't match any offer at all,
-/// so callers can distinguish "wrong code" from "expired offer" and surface
-/// the right CLI message (silent-on-failure is
-/// the symptom we're fixing).
 pub fn find_pending_offer_by_code_any_expiry(
     conn: &Connection,
     code: &str,
@@ -380,10 +362,6 @@ pub fn delete_pending_offer(conn: &Connection, offer_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Delete every outbound pending offer pinned to `addr`, regardless of
-/// expiry. Returns the number of rows removed. Used by the user-driven
-/// re-invite path (idempotent +Add in the UI) and the explicit
-/// `mesh.cancel_offer` tool.
 pub fn delete_outbound_offers_by_addr(conn: &Connection, addr: &str) -> Result<u32> {
     let n = conn.execute(
         "DELETE FROM mesh_pending_offers WHERE direction = 'out' AND peer_addr = ?",
@@ -438,11 +416,6 @@ pub fn consume_join_token(conn: &Connection, raw: &str) -> Result<bool> {
 
 // ── mesh_peers ────────────────────────────────────────────────────────────────
 
-/// Correlated subquery yielding one `(peer_id, value)` row per peer: the
-/// primary reachability route from `mesh_peer_addresses`, chosen by channel
-/// priority (lan_v4 > lan_v6 > tailscale_v4 > tailscale_v6 > other) then value.
-/// This replaces the dropped `mesh_peers.peer_addr` scalar — every reader that
-/// used to select `p.peer_addr` LEFT JOINs this as `pa` and reads `pa.value`.
 pub(crate) const PRIMARY_ROUTE: &str = "\
     SELECT peer_id, value FROM (\
         SELECT peer_id, value, ROW_NUMBER() OVER (\
@@ -530,14 +503,6 @@ pub(crate) fn addr_route_kind(addr: &str) -> &'static str {
     }
 }
 
-/// Delete any legacy `mesh_peers` row keyed by `"unknown"` that points at the
-/// same `peer_addr` as a freshly-paired real peer. Pre-rc.25 mTLS clients
-/// landed CN=`"unknown"` rows, and the
-/// `host_status` puller still polls them forever even though they have no
-/// usable identity. Call right after a successful pairing so the legacy row
-/// doesn't linger as a parallel sibling next to the real one.
-///
-/// Best-effort: no error if nothing matched.
 pub fn cleanup_unknown_stub_at(conn: &Connection, peer_addr: &str) -> Result<()> {
     let matches_addr =
         "EXISTS (SELECT 1 FROM mesh_peer_addresses a WHERE a.peer_id = 'unknown' AND a.value = ?)";
@@ -586,20 +551,6 @@ fn merge_peer_rows(conn: &Connection, canonical_id: &str, stale_ids: &[String]) 
     Ok(())
 }
 
-/// Write-path identity convergence — the continuous, self-healing counterpart
-/// to the boot ([`dedup_same_identity_rows`]) pass. Call it right after a peer row is
-/// written (e.g. a roster-sync ingest): it folds every OTHER non-departed row
-/// that belongs to the SAME physical host into one canonical row, matched by
-/// EITHER the machine key (a legacy `peer.<id>` beside the bare id — same
-/// machine, different id form) OR the dial address **paired with an identical
-/// pinned pubkey_fp** (same key = same host). Address ALONE is never enough:
-/// two distinct hosts can transiently share an address and must not be fused
-/// (a re-keyed host — same address, new key — is intentionally left for the
-/// authoritative re-pair, since address can't prove it's the same machine).
-/// Canonical = freshest, then lexically-stable id, so no address record is
-/// lost. Doing this on the write path stops
-/// roster-sync from re-creating the split every cycle (which a periodic cleanup
-/// can never win against). Returns the number of sibling rows retired.
 pub fn converge_peer_identity(conn: &Connection, peer_id: &str, peer_addr: &str) -> Result<u32> {
     // The pinned key of the row we just wrote. Address-based folding is ONLY
     // safe when a sibling shares this key — two DISTINCT hosts can transiently
@@ -670,15 +621,6 @@ pub fn converge_peer_identity(conn: &Connection, peer_id: &str, peer_addr: &str)
     Ok(n)
 }
 
-/// Boot / upgrade reconcile pass: collapse `mesh_peers` rows that are provably
-/// the SAME identity — same dial address AND same pinned bootstrap `pubkey_fp`
-/// — into one canonical row. This is the automatic cleanup that runs when a
-/// host restarts onto a new build (the rollout migration path): it clears the
-/// unambiguous duplicates (e.g. a legacy `peer.<id>` row beside the bare id,
-/// both pinned to the same key) without needing a live handshake. Rows for the
-/// same host under a DIFFERENT key (a re-keyed identity) are intentionally left
-/// alone, since only the live cert CN can say which key is current. Returns
-/// the number of rows retired.
 pub fn dedup_same_identity_rows(conn: &Connection) -> Result<u32> {
     struct R {
         id: String,
@@ -724,10 +666,6 @@ pub fn dedup_same_identity_rows(conn: &Connection) -> Result<u32> {
     Ok(retired)
 }
 
-/// The pinned bootstrap-pubkey fingerprint for a non-departed paired peer, if
-/// recorded. Used by `mesh/exec` authorization to bind a caller token's signer
-/// to the peer authenticated on the mTLS wire. Returns `None` when the peer is
-/// unknown, departed, or has no pinned fp (→ caller is unverifiable, refuse).
 pub fn pinned_pubkey_fp(conn: &Connection, peer_id: &str) -> Result<Option<String>> {
     let fp = conn
         .query_row(
@@ -755,11 +693,6 @@ pub fn peer_exists(conn: &Connection, peer_id: &str) -> Result<bool> {
     Ok(exists)
 }
 
-/// Existence + raw `pubkey_fp` for a `mesh_peers` row, regardless of
-/// `departed_at`. Returns `None` when no row exists; `Some(None)` when the row
-/// exists but has no pinned fp; `Some(Some(fp))` when pinned. Used by
-/// roster-sync to distinguish "learn", "backfill", and "no-op" transitions
-/// without spamming logs on every cycle.
 pub fn peer_pubkey_fp_raw(conn: &Connection, peer_id: &str) -> Result<Option<Option<String>>> {
     let row = conn
         .query_row(
@@ -831,8 +764,6 @@ pub fn list_peers(conn: &Connection) -> Result<Vec<PeerRow>> {
         .map_err(Into::into)
 }
 
-/// Mark a peer as departed (received mesh/peer-leaving). Row is kept for
-/// audit; re-pairing clears departed_at.
 pub fn mark_peer_departed(conn: &Connection, peer_id: &str) -> Result<()> {
     let now = now_secs();
     let updated = conn.execute(
@@ -845,9 +776,6 @@ pub fn mark_peer_departed(conn: &Connection, peer_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Clear a stale `departed_at` flag for a peer that's actually still reachable.
-/// Used by `orca system mesh update --action recover` after a misfired kick or a remote-driven false depart
-/// (the 2026-05-28 kick/peer-leaving bug).
 pub fn unmark_peer_departed(conn: &Connection, peer_id: &str) -> Result<bool> {
     let now = now_secs();
     let updated = conn.execute(
@@ -860,13 +788,6 @@ pub fn unmark_peer_departed(conn: &Connection, peer_id: &str) -> Result<bool> {
     Ok(updated > 0)
 }
 
-/// Hard-delete every local trace of a peer_id: mesh_peers, mesh_discovery,
-/// and any outbound offers tied to it. Unlike
-/// [`mark_peer_departed`] this leaves no audit row — it's the purge path for
-/// `orca system mesh delete --action forget`, used to evict stale/orphan identities (machine_id churn,
-/// decommissioned hosts) so they stop showing up in the roster. Releases the
-/// id: a host may join under it again afterwards. Returns the total number of
-/// rows removed across all three tables.
 pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
     let tx = conn.unchecked_transaction()?;
     let peer_rows = tx.execute("DELETE FROM mesh_peers WHERE peer_id = ?", params![peer_id])?;
@@ -906,17 +827,6 @@ pub fn write_forget_tombstone(conn: &Connection, peer_id: &str) -> Result<()> {
     )
 }
 
-/// Supersede any active forget-tombstone for `peer_id` with a fresh `upsert`
-/// op (LWW). Called on BOTH sides of an explicit, mTLS-authenticated join: the
-/// inviter clears the joiner in `mesh/join-confirm` (it just signed the joiner's
-/// CSR), and the joiner clears the inviter in `accept` (it just authenticated
-/// and re-admitted the inviter). Either is a strictly stronger, operator-driven
-/// signal than a stale forget. Because it rides the replicated command-log, the clear propagates so
-/// the joiner is not re-reaped on this host or on any peer that still holds the
-/// tombstone. No-op when no tombstone is present (see [`note_write`]). Without
-/// this a host re-joining under its stable machine_id (the join path reuses it,
-/// contra the "rejoin uses a new identity" assumption in [`forget_peer`]) stays
-/// suppressed by [`is_peer_forgotten`] for the full TTL.
 pub fn clear_forget_tombstone(conn: &Connection, peer_id: &str) -> Result<()> {
     crate::replication_ops::note_write(
         conn,
@@ -927,11 +837,6 @@ pub fn clear_forget_tombstone(conn: &Connection, peer_id: &str) -> Result<()> {
     )
 }
 
-/// True iff `peer_id` carries an *active* forget-tombstone: it was forgotten
-/// within the TTL window and must NOT be re-ingested from a peer's roster. The
-/// TTL bounds suppression so a legitimately re-pairing host (which uses a NEW
-/// uuidv7 identity anyway) is never blocked forever, and matches the command-log
-/// reap horizon so the tombstone and its suppression expire together.
 pub fn is_active_member(conn: &Connection, peer_id: &str) -> Result<bool> {
     Ok(peer_exists(conn, peer_id)?
         && !is_peer_departed(conn, peer_id)?
@@ -1095,9 +1000,6 @@ pub fn is_peer_departed(conn: &Connection, peer_id: &str) -> Result<bool> {
     Ok(v.is_some())
 }
 
-/// Wipe all mesh-membership state. Used by `orca mesh leave`. Peer rows are
-/// dropped; mesh_self is reset; the secrets table is NOT touched here (caller
-/// decides via --wipe-secrets / --wipe-all flags).
 pub fn wipe_mesh_membership(conn: &Connection) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM mesh_peers", [])?;

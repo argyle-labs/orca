@@ -1,14 +1,3 @@
-//! Runtime tunnel surface (firewall side) — projects the [`contract::tunnel`]
-//! provider registry onto MCP, HTTP (OpenAPI), and CLI as three fixed ops:
-//!
-//! - `tunnel.list`           → fan `list` across all providers.
-//! - `tunnel.apply`          → apply settings via the named provider (admin).
-//! - `tunnel.port_alias_set` → set a port alias via the named provider (admin).
-//!
-//! Both mutations honour `dryRun`: the named provider is resolved, nothing is
-//! applied or diffed, and the reply echoes the request as `would_apply` with
-//! `changed: null`.
-
 // MCP/CLI wire schemas are assembled from schemars output as untyped JSON, so
 // `serde_json::Value` is unavoidable here.
 #![allow(clippy::disallowed_types)]

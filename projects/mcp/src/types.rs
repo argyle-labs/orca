@@ -1,9 +1,3 @@
-//! Wire types for the `system.mcp.*` and `system.mcp.federation.*` tools.
-//!
-//! `serde_json::Value` appears here only inside [`mcp_fed`] for MCP
-//! protocol-level opaque blobs (input_schema, args, resource,
-//! structured_content) whose shapes are defined by upstream MCP servers,
-//! not by orca.
 #![allow(clippy::disallowed_types)]
 
 use schemars::JsonSchema;

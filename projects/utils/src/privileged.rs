@@ -71,9 +71,6 @@ privileged_timeouts! {
 /// How long a timed-out helper gets after SIGTERM (which sudo relays) before SIGKILL.
 pub const TERM_GRACE: Duration = Duration::from_secs(10);
 
-/// Cancels the root-side watchdog ([`arm_root_deadline`]) when dropped, so a
-/// helper that finishes within its own limit is never force-exited afterward
-/// by a watchdog thread that doesn't know the work already succeeded.
 #[derive(Debug)]
 pub struct RootDeadlineGuard {
     _cancel: std::sync::mpsc::Sender<()>,
@@ -476,10 +473,6 @@ fn finish(
     }
 }
 
-/// SIGTERMs `child` (sudo relays it to the real helper) and waits up to
-/// `grace` for it to exit on its own before SIGKILLing it. Always reaps the
-/// child and returns its real exit status — the caller decides what that
-/// status means (e.g. by checking [`DONE_MARKER`]).
 pub async fn terminate(
     child: &mut tokio::process::Child,
     grace: Duration,

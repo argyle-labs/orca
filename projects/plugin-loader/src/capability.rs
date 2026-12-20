@@ -25,10 +25,6 @@ use plugin_toolkit::serde_json::{self, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::Instrument;
 
-/// Capability names the daemon serves. Advertised in the handshake `Welcome`.
-/// `http.stream` is the streaming sibling of `http.request`: same request shape,
-/// but the response body is relayed chunk-by-chunk instead of buffered.
-/// `ws.*` broker a WebSocket session (see [`crate::ws`]).
 pub const CAPABILITIES: &[&str] = &[
     "db.op",
     "secret.op",
@@ -242,12 +238,6 @@ async fn reserve_plugin_body_budget(
     Ok((own, all))
 }
 
-/// Execute one capability request on behalf of `principal` — the authoritative
-/// plugin id bound to this session's socket (see
-/// [`supervisor::PluginProcess`](crate::supervisor::PluginProcess)). `args` is
-/// the op payload the plugin sent (a serialized [`DbOp`] / [`SecretOp`] /
-/// [`HttpRequest`]); the returned `Value` is the reply the supervisor wraps into
-/// a `CapResult`. `db.op` / `secret.op` are confined to `principal`'s namespace.
 pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
     match cap {
         "db.op" => {
@@ -374,15 +364,6 @@ pub fn handle_cap(cap: &str, args: Value, principal: &str) -> Result<Value> {
     }
 }
 
-/// Execute one STREAMING capability request, invoking `on_chunk` for each chunk
-/// as it is produced. `on_chunk(seq, data)` is the supervisor's frame-writer: it
-/// emits a `CapStreamChunk{ id, seq, data }`. `seq` starts at 0 (the stream
-/// head) and increments per body chunk. Returns `Ok(())` on a clean end (the
-/// supervisor then writes `CapStreamEnd{ ok: true }`) or `Err` on a mid-stream
-/// failure (the supervisor writes `CapStreamEnd{ ok: false, error }`).
-///
-/// If `on_chunk` returns `Err` (the plugin aborted / the socket write failed),
-/// consumption stops immediately and that error propagates.
 pub fn handle_cap_stream(
     cap: &str,
     args: Value,

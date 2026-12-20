@@ -1,19 +1,3 @@
-//! Free-function dispatchers over the `#[orca_tool]` inventory slice.
-//!
-//! One inventory walk drives:
-//!   - MCP:  `mcp_definitions()` → tools/list, `dispatch()` → tools/call
-//!   - HTTP: `axum_router(ctx)` → one POST route per tool (caller mounts)
-//!   - CLI:  `clap_command()` + `cli_dispatch()` → `orca exec <name> [flags]`
-//!
-//! Each entry's `make_erased` closure is invoked once and the resulting
-//! `Box<dyn ErasedTool>` cached in a process-global `OnceLock`. Subsequent
-//! lookups hit a `HashMap<&'static str, usize>` rather than a linear scan.
-//!
-//! `serde_json::Value` is the tool dispatch protocol — args and outputs
-//! cross the type-erased ErasedTool boundary as Value. This is deliberate:
-//! dispatch is a multiplexer over many typed tools and cannot know
-//! concrete types at compile time. Callers downcast via serde immediately
-//! after dispatch.
 #![allow(clippy::disallowed_types)]
 
 use anyhow::Result;
@@ -25,12 +9,6 @@ use axum::{
     routing::post,
 };
 
-/// Per-request header that routes a `/api/v1/<name>` call to a remote
-/// peer over the mesh. Mirrors the CLI `--peer <h>` flag — same
-/// universal opt-out (local_only tools reject), same `ToolCtx::peer_target`
-/// pathway. The web UI sets this header on per-peer actions like
-/// "update this system" so the same REST surface that does local work also
-/// drives the fleet.
 #[cfg(feature = "server")]
 pub const PEER_HEADER: &str = "x-orca-peer";
 
@@ -140,10 +118,6 @@ type DynamicDefs = dyn Fn() -> Vec<Value> + Send + Sync;
 static DYNAMIC_INVOKER: OnceLock<Box<DynamicInvoker>> = OnceLock::new();
 static DYNAMIC_DEFS: OnceLock<Box<DynamicDefs>> = OnceLock::new();
 
-/// Install the loaded-plugin fallback. Called once by the host at startup after
-/// the plugin install-dir scan. `invoke` routes a tool call into the loaded
-/// plugin registry; `defs` reports loaded-plugin tool defs for list surfaces.
-/// Idempotent: a second call is ignored (the `OnceLock` keeps the first).
 pub fn set_dynamic_dispatch(invoke: Box<DynamicInvoker>, defs: Box<DynamicDefs>) {
     if DYNAMIC_INVOKER.set(invoke).is_err() {
         tracing::warn!("dynamic dispatch fallback already installed; ignoring second install");
@@ -320,10 +294,6 @@ fn invalid_peer(why: &str) -> contract::OrcaError {
     contract::OrcaError::invalid(format!("{AMBIENT_PEER_KEY}: {why}")).with_code("args.invalid")
 }
 
-/// Split ambient inputs out of a JSON args object for a JSON-RPC (MCP) tool
-/// call, returning `(cleaned_args, peer, correlation_id)`. The reserved keys
-/// are removed so they never reach the tool's typed `Args`. Non-object args
-/// (rare) pass through untouched with no ambient values.
 pub fn take_ambient(
     mut args: Value,
 ) -> std::result::Result<(Value, Option<String>, Option<String>), contract::OrcaError> {
@@ -443,9 +413,6 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
     }
 }
 
-/// True when [`dispatch`] can run or route `name` on this host: a static tool,
-/// a loaded plugin, unit/diagnostics/UPS op, or any call carrying a
-/// [`SYSTEM_ID_KEY`] target (the op may be loaded only on that system).
 #[must_use]
 pub fn dispatchable(name: &str, args: &Value) -> bool {
     find(name).is_some()
@@ -503,15 +470,6 @@ pub fn mcp_definitions() -> Vec<Value> {
     defs
 }
 
-/// Build a plugin's tool manifest as a JSON string: an array of objects
-/// `{ id, name, description, input_schema, output_schema, role, execute_gated,
-/// data_mutation }`. The daemon installs the last three into [`crate::tool_roles`]
-/// at plugin load so plugin tools are gated like core ones. This is the exact
-/// shape `plugin_toolkit::abi::ToolDef` deserializes, so a plugin builds its
-/// handshake manifest from `tool_manifest_json()` directly — reusing its own
-/// internally-linked inventory registry rather than reimplementing schema
-/// emission. Returned as a `String` (not a typed Vec)
-/// so dispatch carries no dependency on the toolkit's abi types.
 #[must_use]
 pub fn tool_manifest_json() -> String {
     tool_registry::registered_manifest_json()
@@ -867,15 +825,6 @@ pub async fn dispatch_text(name: &str, args: Value, ctx: &ToolCtx) -> Result<Str
 
 // ── HTTP / REST ──────────────────────────────────────────────────────────────
 
-/// Build an axum router that exposes every registered tool as
-/// `POST /<name>` with a JSON body matching `input_schema()` and a JSON
-/// response matching `output_schema()`. The caller decides where to mount
-/// it (typically `.nest("/api/v1", axum_router(ctx))`).
-///
-/// Gated behind the `server` feature: only the orca daemon binary mounts the
-/// REST surface, so a plugin (which links `dispatch` for `register_op!` /
-/// `OrcaTool` only) never pulls axum/tower. Plugin tools still reach REST — via
-/// the daemon, which loads them over the UDS capability channel.
 #[cfg(feature = "server")]
 pub fn axum_router(ctx: Arc<ToolCtx>) -> Router {
     // Single wildcard route — the path segment is the tool name.
@@ -1075,10 +1024,6 @@ pub fn remote_ok_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// The `local_only` tools — those that opted OUT of cross-host dispatch
-/// (`#[orca_tool(local_only = true)]` / `remote_ok = false`). This is the
-/// DENYLIST: everything is REMOTE_OK by default, and only these names are
-/// refused at the mesh-exec gate. Mirror of [`remote_ok_names`], inverted.
 #[must_use]
 pub fn local_only_names() -> Vec<&'static str> {
     cache()
@@ -1115,10 +1060,6 @@ pub(crate) fn remote_admin(name: &str) -> bool {
     find(name).is_some_and(ErasedTool::remote_admin)
 }
 
-/// Names of every registered tool that is a data mutation (write against an
-/// external managed system). Used to install the process-global mutation
-/// lookup the REST middleware consults so a `can_mutate` opt-in identity may
-/// invoke these despite their `admin` required-role.
 #[must_use]
 pub fn data_mutation_names() -> Vec<&'static str> {
     cache()
@@ -1189,11 +1130,6 @@ pub fn tool_exists(name: &str) -> bool {
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
-/// Mirror of `ToolRegistry::clap_command` — returns the clap command tree
-/// built from `register_op!` ops. `cli::build_root` is the real entry
-/// point used by `orca`'s main binary; this helper exists so embedders
-/// outside the binary can construct the same tree without depending on
-/// the `cli` module directly.
 #[must_use]
 pub fn clap_command() -> clap::Command {
     crate::cli::build_root(clap::Command::new("orca"))

@@ -1,8 +1,3 @@
-//! Golden check against the full vendored specs (run after any spec bump):
-//! `ORCA_GOLDEN_PROXMOX_SPECS=../proxmox/specs ORCA_GOLDEN_GITEA_SPECS=../gitea/specs
-//! cargo test -p orca-plugin-toolkit-build --lib full_specs -- --ignored`
-//! and `ORCA_GOLDEN_UNRAID=../unraid cargo test -p orca-plugin-toolkit-build --lib full_unraid -- --ignored`.
-
 pub mod graphql;
 pub mod openapi;
 

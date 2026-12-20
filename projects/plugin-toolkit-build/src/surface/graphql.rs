@@ -1,36 +1,3 @@
-//! GraphQL → orca tool-surface generator.
-//!
-//! Runs in a plugin `build.rs` *after* [`crate::graphql::generate`] has written
-//! `<out_dir>/modules.rs`. Rather than hand-write one `#[orca_tool]` per GraphQL
-//! operation, this walks the codegen'd query modules and emits one tool per
-//! operation.
-//!
-//! It writes `<plugin>_surface.rs` — an `#[orca_tool]` wrapper per operation.
-//! Operation kind comes from the parsed GraphQL document; a document that fails
-//! to parse or classify aborts generation. Query operations surface as read
-//! tools; mutations surface as `role = "admin"` control-plane tools. The args struct carries the operation's
-//! `Variables` as typed fields plus the endpoint/override selection; the return
-//! is the operation's typed `ResponseData`. It also anchors JsonSchema (and the
-//! missing serde direction) onto every type in each surfaced operation module,
-//! so the full request/response shape is runtime-introspectable via the tool's
-//! arg/output schema.
-//!
-//! Every type in a `graphql_client` operation module belongs to either the
-//! request tree (`Variables` + input objects, `Serialize`-only) or the response
-//! tree (`ResponseData` + nested structs, `Deserialize`). So anchoring the whole
-//! module is exactly the transitive closure — no graph walk needed.
-//!
-//! Per-file marker comments in the `.graphql` source adjust the emitted tool:
-//! - `# @orca:admin` — force `role = "admin"` (for sensitive queries).
-//! - `# @orca:no-tool` — bind the operation for codegen but emit no tool.
-//! - `# @orca:data-mutation` / `# @orca:user-callable` — a mutation gains
-//!   `data_mutation = true`, opening it to non-admin `can_mutate` callers. It
-//!   stays `role = "admin"`; `# @orca:admin` suppresses the opt-in.
-//!
-//! Mutations are never emitted below `role = "admin"`. A marked file must hold
-//! exactly one named operation, and an operation name may appear in only one
-//! file; markers are read only from comment lines outside block strings.
-
 #![allow(clippy::disallowed_types)]
 
 use std::collections::HashMap;
@@ -78,12 +45,6 @@ struct Op {
     var_fields: Vec<(String, String)>,
 }
 
-/// Generate `<plugin>_surface.rs` from the codegen'd `<out_dir>/modules.rs`.
-///
-/// - `out_dir`: the codegen output dir (`OUT_DIR`). Reads (and rewrites, to
-///   anchor JsonSchema) `<out_dir>/modules.rs`; writes `<plugin>_surface.rs`.
-/// - `queries_dir`: the `.graphql` sources — scanned for `# @orca:*` markers.
-/// - `plugin_name`: the tool domain + emitted-file prefix (`"unraid"`).
 pub fn generate(out_dir: &Path, queries_dir: &Path, plugin_name: &str) -> Result<()> {
     let modules_path = out_dir.join("modules.rs");
     let src = std::fs::read_to_string(&modules_path)

@@ -534,19 +534,6 @@ async fn auth_login(args: LoginArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     })
 }
 
-/// Manual CLI block for `orca auth login`. The default `register_op!` would
-/// dispatch every invocation through the daemon's REST surface — but the
-/// no-arg form opens the browser-driven flow, which is a purely client-side
-/// affordance the daemon must not know about. So we hand-roll the CliOp:
-///
-/// - `--peer <host>` set → remote dispatch as usual.
-/// - both `username` and `password` provided → local daemon dispatch (same
-///   as the auto-generated path).
-/// - neither provided → open `/signin` in the default browser and poll
-///   `$ORCA_HOME/session` for the freshly-mirrored sid. The signin handler
-///   in `server/src/serve/auth_routes.rs` writes the file when the request
-///   came in over loopback, so a successful sign-in flips us to authed
-///   without a second round trip.
 const _: () = {
     use ::clap::ArgMatches;
     use ::contract::ToolCtx;

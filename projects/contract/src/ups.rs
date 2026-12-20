@@ -245,11 +245,6 @@ pub async fn config_set(args: UpsConfigSetArgs) -> Result<UpsConfigOutcome> {
 
 // ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
 
-/// The synchronous invoke thunk a loaded plugin's provider is driven through:
-/// `(op, args) -> Result<result, error>`, all as `serde_json::Value`. Plain `Fn`
-/// of `Value`s so `contract` stays free of any ABI/loader dependency (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -268,9 +263,6 @@ pub const STATE_OP: &str = "state";
 pub const CONFIG_GET_OP: &str = "config_get";
 pub const CONFIG_SET_OP: &str = "config_set";
 
-/// Plugin-side dispatch: answer a proxied UPS op by calling the typed
-/// [`UpsProvider`]. `state`/`config_get` decode [`UpsQueryArgs`]; `config_set`
-/// decodes [`UpsConfig`]. Symmetric with the host-side proxy.
 pub async fn dispatch_op(
     provider: &dyn UpsProvider,
     op: &str,

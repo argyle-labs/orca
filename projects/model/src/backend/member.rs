@@ -1,8 +1,3 @@
-//! A model server hosted on a mesh member, named by the member's system id as
-//! `member://<system-id>:<port>/<path>`. Each request opens the member through
-//! the registered [`MemberOpener`], which wakes it when its policy allows and
-//! holds it awake until the request, streaming included, has ended.
-
 use super::{BoxFuture, LMStudioBackend, ModelBackend, OllamaBackend, OutputSink};
 use crate::types::{BackendResponse, Message};
 use anyhow::{Context, Result};

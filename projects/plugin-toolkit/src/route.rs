@@ -17,9 +17,6 @@ pub use ::utils::route::{Route, Routes};
 #[cfg(any(feature = "http", feature = "delegated-http"))]
 use anyhow::Result;
 
-/// clap `value_parser` for the repeatable `--route` flag. Accepts either a full
-/// JSON object (`{"kind":"lan_v4","scheme":"http","value":"10.0.0.5","port":8989}`)
-/// or the shorthand `kind=scheme://value[:port]` (enabled defaults to true).
 pub fn parse_route(s: &str) -> Result<Route, String> {
     let s = s.trim();
     if s.starts_with('{') {

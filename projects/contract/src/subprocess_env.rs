@@ -69,10 +69,6 @@ pub fn deregister_provider(name: &str) -> bool {
     false
 }
 
-/// Collect env from every registered provider, best-effort. A provider that
-/// errors is logged and skipped. Later providers override earlier keys; the
-/// caller (e.g. the mcp client) applies operator-supplied config *after* this,
-/// so explicit per-server env always wins over a provider default.
 pub fn collect() -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for p in providers() {
@@ -110,9 +106,6 @@ type InvokeThunk = Arc<
 /// `"{invoke_prefix}.{ENV_OP}"` returning a JSON `Vec<EnvVar>`.
 pub const ENV_OP: &str = "env";
 
-/// Plugin-side dispatch: answer the proxied `env` op by calling the typed
-/// [`EnvProvider`]. Symmetric with the host-side proxy — a plugin's
-/// `subprocess_env` facet delegates here instead of hand-matching the op.
 pub async fn dispatch_op(
     provider: &dyn EnvProvider,
     op: &str,

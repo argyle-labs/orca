@@ -1,31 +1,3 @@
-//! Unified logging primitives — scrubbing writer, redaction newtype, and
-//! a single subscriber init.
-//!
-//! ## What this guarantees
-//!
-//! - **Defense in depth**. Two layers stand between plugin code and the
-//!   on-disk log:
-//!   1. **Source**: wrap secret values in [`Redacted`] so `Debug`/`Display`
-//!      never reveal them (`tracing::info!(token = ?Redacted::new(...))`).
-//!      Memory is zeroed on drop.
-//!   2. **Sink**: every serialised log line passes through [`scrub`],
-//!      which rewrites well-known sensitive patterns (PVE API tokens,
-//!      `Authorization: Bearer …`, `X-Api-Key: …`, and quoted JSON fields
-//!      whose name is secret-shaped) to `***` *before* it reaches stderr or
-//!      the on-disk log. The patterns and the sensitive-keyword list live in
-//!      [`utils::scrub`], shared with `contract::plan`'s structured redactor.
-//!
-//! - **Single setup**. Binaries call [`init`] once. EnvFilter + JSON +
-//!   scrubbing writer + tee-to-file are all wired here so the recipe
-//!   stays consistent across `orca`, future per-host daemons, and tests.
-//!
-//! ## What this does not catch
-//!
-//! Field names not on the keyword list (custom `x-foo-secret` headers,
-//! plaintext credentials in URL path segments). Add patterns in
-//! [`utils::scrub`] — not here — so every surface tightens at once; the tests
-//! below pin the coverage this module depends on.
-
 use anyhow::{Context, Result};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -178,19 +150,6 @@ static THROTTLE_STATE: LazyLock<Mutex<HashMap<String, ThrottleEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ONCE_STATE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
-/// Returns `true` at most once per `interval` for a given `key`, and always
-/// the first time the key is seen. Intended to gate a repeating `warn!` on a
-/// persistent condition: `if should_warn_throttled(key, dur) { warn!(...) }`.
-/// Keys are caller-namespaced (e.g. `"reconcile:docker:list"`).
-///
-/// SELF-BOUNDING: every call first drops entries whose interval has elapsed.
-/// An expired entry would return `true` and be re-inserted on its next hit
-/// anyway, so retaining it is pointless — and retaining it is exactly how this
-/// map leaked. A caller that (mis)keys by a *varying* string — e.g. one that
-/// embeds a changing error message — used to mint a new permanent entry on
-/// every ~2s tick, growing the map without bound for the life of the daemon
-/// (the fleet RSS leak). Pruning caps the map at the keys seen within one
-/// interval window regardless of key cardinality, so no call site can leak it.
 pub fn should_warn_throttled(key: &str, interval: Duration) -> bool {
     let now = Instant::now();
     let mut map = THROTTLE_STATE
@@ -212,10 +171,6 @@ pub fn should_warn_throttled(key: &str, interval: Duration) -> bool {
     }
 }
 
-/// Current number of live throttle keys. Exposed for the leak-watch monitor /
-/// diagnostics so a runaway key cardinality is observable at runtime. With the
-/// self-pruning sweep this stays bounded; a large value flags a caller keying
-/// by a high-cardinality (varying) string.
 pub fn throttle_key_count() -> usize {
     THROTTLE_STATE
         .lock()
@@ -332,10 +287,6 @@ pub const fn stderr_wanted(tee_active: bool, stderr_is_terminal: bool) -> bool {
     !tee_active || stderr_is_terminal
 }
 
-/// Install the global tracing subscriber: JSON-line output, EnvFilter,
-/// scrubbing writer wrapping `stderr` (+ tee file when set).
-///
-/// Idempotent across repeated calls — second call is a no-op.
 pub fn init(opts: LogInit<'_>) -> Result<()> {
     use tracing_subscriber::EnvFilter;
 

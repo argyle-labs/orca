@@ -80,9 +80,6 @@ pub fn backends() -> Vec<Arc<dyn ClusterRoster>> {
         .clone()
 }
 
-/// Deregister the provider named `name`, if present. The reversal path a
-/// plugin unload needs so a dropped plugin leaves no roster pointing at a dead
-/// invoke thunk. Returns `true` if a provider was removed.
 pub fn deregister_backend(name: &str) -> bool {
     let mut g = GLOBAL.write().expect("cluster_roster registry poisoned");
     let before = g.len();
@@ -90,14 +87,6 @@ pub fn deregister_backend(name: &str) -> bool {
     before != g.len()
 }
 
-/// The synchronous invoke thunk a loaded plugin's roster backend is driven
-/// through: `(op, args) -> Result<result, error>`, all as `serde_json::Value`.
-/// The loader supplies a closure that marshals `op` into a
-/// `"{invoke_prefix}.{op}"` tool call across the FFI `invoke` boundary. Plain
-/// `Fn` of `Value`s so `contract` stays free of any dependency on the
-/// ABI/loader crates (no cycle).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -115,12 +104,6 @@ pub type InvokeThunk = Arc<
 /// `Vec<ClusterEntry>`.
 pub const ROSTER_OP: &str = "list_clusters";
 
-/// Build and register a [`ClusterRoster`] from a plugin backend descriptor
-/// plus an [`InvokeThunk`]. The plugin-loader calls this from its domain
-/// dispatch table for `domain = "cluster_roster"`. Registration replaces any
-/// existing provider of the same name (idempotent reload).
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_backend(Arc::new(ClusterRosterProxy { name, invoke }));

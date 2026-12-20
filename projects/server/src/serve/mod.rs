@@ -176,10 +176,6 @@ pub async fn run(dev: bool, port: u16, db_path: std::path::PathBuf) -> Result<()
     Ok(())
 }
 
-/// Route panics through tracing so a crashed task lands in the daemon log.
-/// Until a global subscriber is installed, the default hook prints instead, so
-/// a panic is reported exactly once. The backtrace is always captured, since
-/// panics are rare and the daemon rarely runs with `RUST_BACKTRACE` set.
 pub fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -565,14 +561,6 @@ async fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
         .context("build rustls config from core server cert + key")
 }
 
-/// Serve the Scalar API reference viewer.
-/// The SvelteKit `routes/scalar/+server.ts` is SSR-only and doesn't survive
-/// the prerendered static build embedded in the orca binary. This handler
-/// replaces it, serving the same Scalar HTML with the spec URL from ?url=.
-/// Open probe used by the browser TokenGate to decide between the
-/// one-click "create admin token" flow (loopback + zero tokens) and the
-/// "paste an existing token" flow. Identity is the connection peer IP —
-/// remote browsers always get `available=false`.
 #[derive(serde::Serialize)]
 struct BootstrapStatus {
     available: bool,
@@ -884,10 +872,6 @@ fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
         .expect("hardcoded headers are valid")
 }
 
-/// Single source of truth for all background runtime tasks. Called from
-/// every serve path (run, run_daemon dev_spawn, run_daemon production) so
-/// dev/stable can never silently diverge — adding a new background task
-/// here arms it everywhere.
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Convert the on-disk db out of WAL to a rollback journal FIRST — before
     // the pool or any background task opens a connection. SQLCipher + WAL +
@@ -1281,10 +1265,6 @@ fn pid_alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Returns the path to the orca binary suitable for respawning after a redeploy.
-/// Prefers `which orca` (the symlink on PATH) over `current_exe()` (the canonical
-/// resolved path). After a redeploy, the symlink is updated to the new binary;
-/// the canonical path from current_exe() points to the old binary on disk.
 fn resolve_daemon_binary() -> String {
     if let Some(path) = utils::path::which("orca") {
         return path;
@@ -1801,6 +1781,70 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
     drop(socket.close().await);
 }
 
+const ROSTER_PUSH_TICK: Duration = Duration::from_secs(2);
+
+async fn systems_ws_handler(
+    ws: axum::extract::ws::WebSocketUpgrade,
+    caller: Option<axum::Extension<contract::CallerIdentity>>,
+    unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
+) -> axum::response::Response {
+    let cfg = match db::startup::shared_config() {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("config load failed: {e}"),
+            )
+                .into_response();
+        }
+    };
+    let mut ctx = crate::mcp::build_tool_ctx(cfg);
+    ctx.set_local_transport(false);
+    ctx.set_second_factor(false);
+    if unbound.is_some() {
+        ctx.set_caller(None);
+        ctx.set_unbound(true);
+    }
+    if let Some(axum::Extension(c)) = caller {
+        ctx.set_verified_caller(Some(c.clone()));
+        ctx = ctx.with_auth(c);
+    }
+    ws.on_upgrade(move |socket| systems_ws(socket, ctx))
+}
+
+async fn systems_ws(mut socket: axum::extract::ws::WebSocket, ctx: contract::ToolCtx) {
+    use axum::extract::ws::Message;
+    use futures_util::SinkExt;
+
+    let mut tick = tokio::time::interval(ROSTER_PUSH_TICK);
+    let mut last = String::new();
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            incoming = socket.recv() => match incoming {
+                None | Some(Err(_) | Ok(Message::Close(_))) => break,
+                _ => continue,
+            },
+        }
+        let frame = match mesh::systems_roster(&ctx).await {
+            Ok(roster) => serde_json::to_string(&roster).unwrap_or_default(),
+            Err(e) => serde_json::json!({"error": format!("{e:#}")}).to_string(),
+        };
+        if frame.is_empty() || frame == last {
+            continue;
+        }
+        if socket
+            .send(Message::Text(frame.clone().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+        last = frame;
+    }
+    drop(socket.close().await);
+}
+
 /// Build the axum `Router` — exposed so integration tests can call it directly.
 pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
     use std::sync::Arc;
@@ -1865,6 +1909,7 @@ pub fn build_router(dev: bool, db_path: std::path::PathBuf) -> Router {
         // the same data as `system.update.status`, so `require_tool_role` gates
         // it to `admin` via `EXTRA_PATH_ROLES`, not just `require_auth`.
         .route("/api/subscribe/fleet-update", get(fleet_update_ws_handler))
+        .route("/api/subscribe/systems", get(systems_ws_handler))
         .route("/docs", get(docs_handler))
         .route("/docs/auth.js", get(docs_auth_js_handler))
         // Open probe: lets the browser TokenGate decide which UI to show
@@ -1952,8 +1997,6 @@ fn open_router_db(path: &std::path::Path) -> Result<db::Conn> {
     db::open(path)
 }
 
-/// Write orca's generated OpenAPI spec to ~/.orca/specs/orca.json so it
-/// lives alongside scanner-generated specs and can be compared to them.
 fn write_orca_spec_to_disk() {
     let dir = db::openapi_specs_registry::specs_dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -2592,7 +2635,6 @@ mod tests {
         /// 200 whose body is `v{n}` for the n-th render call — proves whether a
         /// second request re-rendered (v2) or was served from cache (v1).
         Counter,
-        /// render() returns Err → handler must surface a 502.
         Err,
         /// Bare 404 for any path except `/index.html`, which returns 200 "INDEX".
         /// Drives the SPA-fallback re-render branch.

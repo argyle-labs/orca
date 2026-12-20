@@ -7,7 +7,6 @@ pub const APP_MCP_SERVER_LEGACY: &str = "orca-local";
 pub const APP_DB_FILE: &str = "orca.db";
 pub use utils::home::APP_STATE_DIR;
 pub const APP_PLIST_LABEL: &str = "com.orca.daemon";
-/// Subdirectory inside APP_STATE_DIR for file-backed daemon logs.
 pub const APP_LOGS_SUBDIR: &str = "logs";
 
 /// The STRUCTURED log: one JSON object per line, written by the subscriber's
@@ -34,7 +33,6 @@ pub const APP_REPO_API_URL: &str = "https://api.github.com/repos/argyle-labs/orc
 pub const APP_SYSTEMD_SERVICE: &str = "orca-daemon";
 pub const APP_SYSTEMD_SERVICE_LEGACY: &str = "orca";
 pub const APP_KEYRING_SERVICE: &str = "orca";
-/// Subdirectory inside APP_STATE_DIR where PKI material (CA, certs) is stored.
 pub const APP_PKI_DIR: &str = "pki";
 /// Default TCP port the plugin RPC host listens on (mesh mTLS).
 pub const APP_PLUGIN_PORT: u16 = 12002;
@@ -49,12 +47,6 @@ pub const APP_REST_HTTP_PORT: u16 = 12000;
 /// Caddy on an edge peer. Overridable via orca.toml.
 pub const APP_REST_HTTPS_PORT: u16 = 12443;
 
-/// Subdirectory inside APP_STATE_DIR that holds per-profile content
-/// (`~/.orca/profiles/<profile-id>/`). Profile metadata + ACLs live in `orca.db`.
 pub const APP_PROFILES_DIR: &str = "profiles";
 
-/// Implicit local user identity used until multi-user auth is wired up.
-/// All single-user installs operate as if this user is signed in. The schema
-/// already accepts arbitrary user_ids, so multi-user just adds real identities
-/// alongside this one without migration.
 pub const LOCAL_USER: &str = "local";

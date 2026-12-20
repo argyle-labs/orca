@@ -36,14 +36,11 @@ pub use ollama::OllamaBackend;
 /// Foreground sessions pass stdout; background jobs pass a `Vec<u8>` buffer.
 pub type OutputSink = Arc<Mutex<Box<dyn Write + Send>>>;
 
-/// Create an OutputSink that writes to stdout.
 #[must_use]
 pub fn stdout_sink() -> OutputSink {
     Arc::new(Mutex::new(Box::new(std::io::stdout())))
 }
 
-/// Create an OutputSink that writes to an in-memory buffer.
-/// Returns (sink, buffer) — read the buffer after the job completes.
 #[must_use]
 pub fn buffer_sink() -> (OutputSink, Arc<Mutex<Vec<u8>>>) {
     let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));

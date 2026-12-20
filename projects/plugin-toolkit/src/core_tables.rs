@@ -45,8 +45,6 @@ fn opt_text(row: &DbRow, col: &str) -> Option<String> {
     }
 }
 
-/// Read a boolean column. SQLite stores bools as INTEGER, so accept both:
-/// `Bool(b)` → `b`, `Int(n)` → `n != 0`, anything else → `false`.
 fn bool_col(row: &DbRow, col: &str) -> bool {
     match row.get(col) {
         Some(DbValue::Bool(b)) => *b,
@@ -275,7 +273,6 @@ pub mod tool_mappings {
 
 // ── openapi_specs ──────────────────────────────────────────────────────────────
 
-/// Cached OpenAPI specs keyed on `name`.
 pub mod openapi_specs {
     use super::{
         BTreeMap, DbRow, DbValue, Result, bool_col, db_op, get_op, list_op, opt_text, text,

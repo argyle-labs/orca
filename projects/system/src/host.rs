@@ -71,6 +71,49 @@ pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Disk pressure tone: `ok` below warn, `warn` at or above warn, `critical` at or above crit."
+)]
+pub enum DiskTone {
+    Ok,
+    Warn,
+    Critical,
+}
+
+#[derive::camel_aliases]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[schemars(description = "The fullest volume on a system.")]
+pub struct DiskPressure {
+    #[schemars(description = "Mount point of the fullest volume.")]
+    pub path: String,
+    pub used_pct: u8,
+    pub tone: DiskTone,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReportedHealth {
+    pub disk: Option<DiskPressure>,
+    pub alerts: u32,
+    pub running: bool,
+    pub uptime_seconds: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LocalHealthSource(pub fn() -> contract::BoxFuture<'static, Option<ReportedHealth>>);
+
+inventory::collect!(LocalHealthSource);
+
+pub async fn local_health() -> Option<ReportedHealth> {
+    for source in inventory::iter::<LocalHealthSource> {
+        if let Some(health) = (source.0)().await {
+            return Some(health);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

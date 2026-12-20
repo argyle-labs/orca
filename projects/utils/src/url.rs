@@ -17,12 +17,6 @@ pub fn decode(s: &str) -> Result<String, std::string::FromUtf8Error> {
     urlencoding::decode(s).map(std::borrow::Cow::into_owned)
 }
 
-/// Join a base URL with a path, collapsing the boundary to exactly one `/`.
-/// `base`'s trailing slashes and `path`'s leading slashes are trimmed, so
-/// `join("http://h:1/", "/v1/models")` and `join("http://h:1", "v1/models")`
-/// both yield `http://h:1/v1/models`. This is the one place that knows how orca
-/// concatenates a base and a path — every `base.trim_end_matches('/')` +
-/// `format!` site should call through here.
 #[must_use]
 pub fn join(base: &str, path: &str) -> String {
     format!(

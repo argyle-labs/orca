@@ -140,7 +140,6 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    /// Build a minimal valid DaemonState for use in tests.
     fn sample_state() -> DaemonState {
         DaemonState {
             daemon_pid: 1234,

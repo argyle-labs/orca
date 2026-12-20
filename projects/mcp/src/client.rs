@@ -99,10 +99,7 @@ pub struct McpServerConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
-    /// Bearer token for HTTP/SSE transport (resolved from token_env at config load time).
     pub token: Option<String>,
-    /// Additional SSE URLs tried in order if `command` is an http URL that fails.
-    /// Priority: command (index 0) → fallback_urls[0] → fallback_urls[1] → ...
     #[serde(default)]
     pub fallback_urls: Vec<String>,
 }
@@ -1713,14 +1710,6 @@ for line in sys.stdin:
 
     // ── read_configs DB branch (mcp_servers rows) ─────────────────────────────
 
-    /// DB `mcp_servers` rows are surfaced by `read_configs` and take precedence
-    /// over `~/.claude.json` entries of the same name. Exercises the DB-open +
-    /// `servers::list` merge branch that the seeded-pool tests bypass.
-    /// RAII pin of `HOME` + `ORCA_HOME`, restored on drop (even across a panic
-    /// or `.await`). `ORCA_HOME` must stay pinned across both the DB creation and
-    /// the read so the SQLCipher key (stored under the orca state dir) resolves
-    /// identically; `HOME` points at the temp dir holding `.claude.json`. Callers
-    /// hold `HOME_LOCK`, which serializes all `HOME`/`ORCA_HOME` mutation.
     struct HomeEnvGuard(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
 
     impl HomeEnvGuard {
@@ -1939,10 +1928,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    /// A fake stdio MCP server that advertises three tools whose names let the
-    /// federation renamer exercise all three branches: an explicit command_map
-    /// override (`echo`), an auto-stripped plugin-id prefix (`fedp_run`), and a
-    /// pass-through name with no match (`plain`).
     #[cfg(unix)]
     fn write_prefixed_tools_server() -> std::path::PathBuf {
         write_script(

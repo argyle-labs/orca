@@ -1,20 +1,6 @@
-//! Profile-aware agent prompt resolution.
-//!
-//! Search order:
-//!   1. Active profile's `agents/` dir (per-user, mesh-syncable override)
-//!   2. Embedded baseline (compiled into the binary)
-//!
-//! Agents are served to Claude Code via the orca-local MCP server
-//! (list_agents / get_agent / run_agent) — there is no `~/.claude/agents`
-//! filesystem fallback. Profile lookup failures (DB unavailable, no active
-//! profile) degrade gracefully to the embedded baseline.
-
 use contract::config::{Config, LOCAL_USER};
 use std::path::PathBuf;
 
-/// Compute the prioritized list of agent search dirs for the current user.
-/// Returns the active profile's override dir if present; otherwise empty
-/// (callers always append the embedded baseline as last resort).
 #[must_use]
 pub fn agent_search_dirs(config: &Config) -> Vec<PathBuf> {
     let mut dirs = Vec::with_capacity(1);
@@ -32,11 +18,6 @@ pub fn load_agent_prompt(name: &str, config: &Config) -> Option<String> {
     crate::embedded::load_agent_prompt_from_dirs(name, &refs)
 }
 
-/// Resolve a single frontmatter field for an agent using the profile-aware
-/// search path. Presentation metadata (`emoji`, `tagline`, …) lives in each
-/// agent's own frontmatter — supplied by the roster plugin, not hardcoded in
-/// core — so callers ask for it by field name and get a generic `None` when the
-/// agent (or field) is absent.
 #[must_use]
 pub fn load_agent_field(name: &str, config: &Config, field: &str) -> Option<String> {
     let dirs = agent_search_dirs(config);

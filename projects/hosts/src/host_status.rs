@@ -12,10 +12,6 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
-/// Hard row-count cap. Safety guard independent of the age-based retention
-/// policy. 2880 rows ≈ 24 h at one snapshot every 30 s (the idle
-/// SLOW_CADENCE); the FAST_CADENCE (~2 s, only while a UI is subscribed)
-/// trades age for count but the byte cap below is the real backstop.
 pub const MAX_ROWS: usize = 2880;
 
 /// Default retention when no explicit config entry exists: 24 hours.
@@ -323,9 +319,6 @@ pub fn latest(conn: &Connection) -> Result<Option<HostStatusRow>> {
     Ok(opt)
 }
 
-/// This host's rows, optionally filtered by `since_unix` (exclusive). Used by
-/// the UI history scrolling. Results are newest-first; cap with `limit` so a
-/// misbehaving caller can't pull the entire history if it doesn't need to.
 pub fn rows_since(
     conn: &Connection,
     since_unix: Option<i64>,

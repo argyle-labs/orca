@@ -1,21 +1,3 @@
-//! Plugin DATA surface — the DB-backed plugin registry + per-plugin KV store,
-//! exposed as standard REST verbs (`plugin.data.{list, detail, create, update,
-//! delete}`) per [[feedback-rest-verbs-for-tool-surfaces]]. Distinct from the
-//! `plugin.*` MANAGEMENT surface (catalog/install/load/invoke) in
-//! `system::plugin_manager` — this owns the stored plugin records + their data.
-//!
-//! - `create` installs a plugin from a manifest; errors if the id already
-//!   exists.
-//! - `update` modifies an existing plugin's enabled flag, credentials, or
-//!   data; errors if the id is unknown. Never installs.
-//! - `delete` removes the plugin, or a single credential/data key.
-//!
-//! Credentials and data keys are nested sub-resources mutated through
-//! `update` / `delete` arg combinations rather than separate tool
-//! surfaces (the surface is small enough that splitting buys nothing).
-//!
-//! Free-form JSON is intentional for the plugin KV store — per-key shape
-//! is plugin-defined.
 #![allow(clippy::disallowed_types)]
 
 use schemars::JsonSchema;

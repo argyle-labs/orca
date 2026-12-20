@@ -245,14 +245,6 @@ pub fn disarm_external_restore(conn: &Connection, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Multi-instance secret convention. Keys follow `<provider>.<instance>.<field>`
-/// (e.g. `proxmox.delta.api_url`, `proxmox.delta.api_token`). Returns one
-/// entry per `instance_id` with all its `field -> value` pairs resolved
-/// (inline backend only — external backends are skipped with a warn).
-///
-/// Used by colocated API collectors (proxmox, unraid, plex, sonarr, ...) to
-/// enumerate every instance configured locally. N instances per provider —
-/// the helper assumes nothing about cardinality.
 pub fn list_provider_instances(
     conn: &Connection,
     provider: &str,

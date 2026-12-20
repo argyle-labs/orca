@@ -1,21 +1,3 @@
-//! Generic media domain. One model, one adapter trait, one registry — many
-//! backends across many media types.
-//!
-//! Media is NOT a single plugin. It is a generic capability domain: every media
-//! app is, per media *type* (movies / tv / music / podcasts / audiobooks /
-//! ebooks / comics), either an **acquirer** (`downloaded_by` — sonarr, radarr,
-//! lidarr, lazylibrarian, kapowarr) or a **server/player-backend** (`served_by`
-//! — jellyfin, plex, navidrome, audiobookshelf, calibre, komga), or both. A
-//! plugin registers what it downloads/serves and orca abstracts the two
-//! capability shapes generically, so devices/users/controls are configured from
-//! ONE place instead of per-app.
-//!
-//! Follows the same plug-in shape as `storage` / `containers`: a [`MediaBackend`]
-//! trait + a process-global registry each adapter registers against at bootstrap.
-//! A plugin declares one [`plugin_abi::BackendDef`] per (media_type) it handles
-//! with `domain = "media"`, `kind` = the media type, and `capabilities` carrying
-//! role markers (`downloaded_by` / `served_by`) plus the verbs it supports.
-
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -542,14 +524,6 @@ pub struct MediaUnit {
     pub served_by: Vec<String>,
 }
 
-/// Merge a flat list of partial units (each backend contributes its own view) into
-/// canonical units. Two partials merge when they share ANY `(source, id)` external
-/// id; variants, sources and the `downloaded_by` / `served_by` contributors union
-/// (multi-provider per role is normal — one audiobook can sit on ABS *and* plex).
-/// Falls back to `(media_type, title,
-/// year)` when a partial carries no external id, so an un-matched item still forms
-/// its own unit rather than vanishing. This is the aggregation seam the
-/// `media.unit.*` tools and the topology view build on.
 #[must_use]
 pub fn merge_units(partials: Vec<MediaUnit>) -> Vec<MediaUnit> {
     // Union-find over partials keyed by shared external ids, with a title/year
@@ -960,9 +934,6 @@ pub async fn notify_path_invalidated(
 
 // ── Host-side loaded-plugin proxy + FFI seam (in-process only) ────────────────
 
-/// The synchronous `(op, args_json) -> result_json` closure the loader supplies,
-/// bridging to the subprocess wire. A thin subprocess plugin links no loader path
-/// and no tokio, so the whole proxy surface is gated out on thin builds.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(&str, String, Option<utils::invocation_scope::BackendCall>) -> Result<String, MediaError>
@@ -971,11 +942,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Build and register a [`MediaBackend`] from a plugin's backend descriptor plus
-/// an [`InvokeThunk`]. The loader calls this from its domain dispatch table; it
-/// parses `kind`/`capabilities` into the domain enums and wires every advertised
-/// operation back through `invoke`. Unknown values are rejected at load so a typo
-/// surfaces then, not at first use.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(
     name: String,
@@ -1185,12 +1151,6 @@ struct RescanArgs {
     target: RescanTarget,
 }
 
-/// Plugin-side inverse of [`MediaProxy`]: decode a proxied op's JSON args and
-/// route it to an in-process [`MediaBackend`], returning the op's JSON result (or
-/// an error string). Both halves of the FFI boundary live here so the wire
-/// contract has a single source of truth — a backend plugin's `invoke` is one
-/// call to this function. `op` is the bare operation name (the loader's thunk
-/// strips the invoke prefix first). Always compiled (a thin plugin needs it).
 #[allow(clippy::disallowed_types)] // erased-invoke dispatch seam — Value in/out.
 pub async fn dispatch_op(
     backend: &dyn MediaBackend,

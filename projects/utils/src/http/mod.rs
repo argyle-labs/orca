@@ -155,15 +155,6 @@ fn cause_chain(e: &reqwest::Error) -> String {
     parts.join(": ")
 }
 
-/// HTTP client with a composable base configuration. Internally pools two
-/// `reqwest::Client`s — one that verifies TLS and one that does not — built
-/// lazily from the config on first use of each. Cheap to clone (`Arc` inside).
-///
-/// [`Client::new`] uses the shared defaults; [`Client::builder`] composes a
-/// client that supports the same client-level knobs a hand-rolled
-/// `reqwest::Client` would (notably a short probe `connect_timeout`), so
-/// callers never need to drop down to raw reqwest. Per-request knobs (total
-/// timeout, insecure, headers, body) compose on top via [`RequestBuilder`].
 #[derive(Clone, Default)]
 pub struct Client {
     inner: Arc<Inner>,
@@ -310,15 +301,6 @@ impl ClientBuilder {
     }
 }
 
-/// Install the process-global rustls **ring** crypto provider, idempotently.
-///
-/// reqwest's `rustls-no-provider` feature needs a default provider set before
-/// the first client is built, or TLS panics with "no process-level
-/// CryptoProvider". This is the one shared home for that install — call it
-/// from any entrypoint that might reach HTTPS first (a model backend, a test,
-/// an early probe) instead of re-implementing the `install_default` dance.
-/// `Client::new` calls it for you; standalone callers that build their own
-/// `reqwest::Client` (e.g. for streaming specifics) can call it directly.
 pub fn ensure_crypto_provider() {
     rustls::crypto::ring::default_provider()
         .install_default()
@@ -1191,11 +1173,6 @@ pub struct BytesResponse {
     pub body: Vec<u8>,
 }
 
-/// Response from [`RequestBuilder::send_stream`] — status + headers available
-/// immediately, body consumed lazily as a chunk stream. Unlike the buffered
-/// responses this does **not** error on a non-2xx status: a streaming caller
-/// inspects [`status`](Self::status) itself and, on failure, drains
-/// [`text`](Self::text) for the error body before deciding what to do.
 pub struct StreamResponse {
     pub status: u16,
     pub headers: HashMap<String, String>,
