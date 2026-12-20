@@ -1807,7 +1807,7 @@
       "clippy::disallowed_methods": {
         "projects/dev/src/mode.rs#09e6997cd41bdc92": 1,
         "projects/dev/src/mode.rs#23acc7e9da66b7b9": 3,
-        "projects/dev/src/mode.rs#31fcb575638c4450": 20,
+        "projects/dev/src/mode.rs#31fcb575638c4450": 21,
         "projects/dev/src/mode.rs#6a488d6cc451b7a1": 12,
         "projects/dev/src/sweep.rs#31fcb575638c4450": 2,
         "projects/dev/src/sweep.rs#ec55633db85a8ee2": 2
@@ -2385,7 +2385,6 @@
         "clippy.toml#0081927d6e7591ed": 1,
         "clippy.toml#021b565ee5d87634": 1,
         "clippy.toml#106561dedfb904b1": 1,
-        "clippy.toml#267f26315c0cdce7": 1,
         "clippy.toml#2760dbb900645dc2": 1,
         "clippy.toml#27eaf5c58e2fa346": 1,
         "clippy.toml#29810afa2c8a1672": 1,
@@ -2394,14 +2393,11 @@
         "clippy.toml#44bb006fd35829f7": 1,
         "clippy.toml#52f7c32609cdece9": 1,
         "clippy.toml#547ca6a4c92a0bd5": 1,
-        "clippy.toml#55cfc7a6ec806082": 1,
         "clippy.toml#581388f7fd0b9e9d": 1,
         "clippy.toml#5869dd49427debca": 1,
         "clippy.toml#59f6d518c93b2ebe": 1,
         "clippy.toml#5d35acf192288ea7": 1,
         "clippy.toml#669dfc3f5f2c775b": 1,
-        "clippy.toml#678102af1544471b": 1,
-        "clippy.toml#6cc148338bd5a349": 1,
         "clippy.toml#76153fe0d75b346e": 1,
         "clippy.toml#7b3fca5540ba22e5": 1,
         "clippy.toml#7f59ca835e81632a": 1,
@@ -2417,7 +2413,6 @@
         "clippy.toml#c626c48d12756d6f": 1,
         "clippy.toml#ca3969ac10f7251c": 1,
         "clippy.toml#ce2be41429090e72": 1,
-        "clippy.toml#d4d446c5af80d94b": 1,
         "clippy.toml#d84cebadb4a512c2": 1,
         "clippy.toml#dc7bf321dbb30e69": 1,
         "clippy.toml#e279297891ec8da7": 1,
@@ -2955,7 +2950,7 @@
       "clippy::disallowed_methods": {
         "projects/mesh/src/bootstrap.rs#09e6997cd41bdc92": 2,
         "projects/mesh/src/cli.rs#09e6997cd41bdc92": 1,
-        "projects/mesh/src/lib.rs#09e6997cd41bdc92": 3,
+        "projects/mesh/src/lib.rs#09e6997cd41bdc92": 1,
         "projects/mesh/src/mdns.rs#23acc7e9da66b7b9": 1
       },
       "clippy::doc_markdown": {
@@ -6264,13 +6259,6 @@
         "projects/system/src/system_info/labels.rs#6fb475ab6e94210e": 1,
         "projects/system/src/system_info/system_type.rs#4698de54ad017606": 1,
         "projects/system/src/topology/mod.rs#ca4ef54ceb569388": 1,
-        "projects/system/src/update.rs#0425e320739fa5b7": 1,
-        "projects/system/src/update.rs#5ff5d36874c2bc1f": 1,
-        "projects/system/src/update.rs#9940740e6b8d585d": 1,
-        "projects/system/src/update.rs#9b6f1f2253728748": 1,
-        "projects/system/src/update.rs#a254dfc3a919c879": 1,
-        "projects/system/src/update.rs#e5bd0618e8cf25ad": 1,
-        "projects/system/src/update.rs#edd7a55d3757d62d": 1,
         "projects/system/src/update_state.rs#34033fa68f05f175": 1
       },
       "clippy::too_many_arguments": {
