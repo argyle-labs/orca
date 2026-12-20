@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_types)]
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;

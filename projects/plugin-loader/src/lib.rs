@@ -430,13 +430,15 @@ fn register_storage_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
         }
     });
     storage::register_from_def_styled(
-        def.name.clone(),
-        &def.kind,
-        def.endpoint.clone(),
-        &def.capabilities,
-        &def.mount_style,
-        &def.net_fstypes,
-        def.default_source_port,
+        storage::StyledBackendDef {
+            name: def.name.clone(),
+            kind: &def.kind,
+            endpoint: def.endpoint.clone(),
+            capabilities: &def.capabilities,
+            mount_style: &def.mount_style,
+            net_fstypes: &def.net_fstypes,
+            default_source_port: def.default_source_port,
+        },
         thunk,
     )
     .map_err(|e| anyhow!("register storage backend '{}': {e}", def.name))

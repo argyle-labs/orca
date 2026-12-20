@@ -16,7 +16,7 @@ use derive_tool::orca_tool;
 // ── Shared types ────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretEntry {
     pub name: String,
@@ -37,6 +37,7 @@ pub struct SecretEntry {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct SecretListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -49,7 +50,7 @@ pub struct SecretListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretListReport {
     pub secrets: Vec<SecretEntry>,
@@ -63,12 +64,12 @@ pub struct SecretListReport {
 
 // ── secret.get ──────────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretGetArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretGetReport {
     pub name: String,
     pub backend: String,
@@ -78,7 +79,7 @@ pub struct SecretGetReport {
 // ── secret write args (shared by create / update / upsert) ─────────────────────
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretWriteArgs {
     pub name: String,
@@ -121,7 +122,7 @@ fn default_inline() -> String {
     "inline".into()
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretMutationReport {
     pub name: String,
     pub backend: String,
@@ -129,7 +130,7 @@ pub struct SecretMutationReport {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretPutArgs {
     pub name: String,
@@ -143,45 +144,46 @@ pub struct SecretPutArgs {
     pub value_stdin: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretRestoreArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretValueChangeReport {
     pub name: String,
     pub backend: String,
 }
 
 #[derive::orca_struct(args)]
+#[derive(Debug, Clone, Copy)]
 pub struct SecretBackendListArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretBackendEntry {
     pub backend: String,
     pub capabilities: contract::secrets_backend::BackendCapabilities,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretBackendListReport {
     pub backends: Vec<SecretBackendEntry>,
 }
 
 // ── secret.delete ───────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretDeleteArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretDeleteReport {
     pub name: String,
     pub removed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretGrantArgs {
     #[schemars(description = "Plugin id that may read the secret.")]
     #[arg(help = "Plugin id that may read the secret")]
@@ -191,7 +193,7 @@ pub struct SecretGrantArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretGrantReport {
     pub holder: String,
     pub name: String,
@@ -200,13 +202,14 @@ pub struct SecretGrantReport {
 
 #[derive::orca_struct(args)]
 #[serde(default)]
+#[derive(Debug)]
 pub struct SecretGrantListArgs {
     #[arg(long)]
     pub holder: Option<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretGrantEntry {
     pub holder: String,
@@ -215,7 +218,7 @@ pub struct SecretGrantEntry {
     pub created_at: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretGrantListReport {
     pub grants: Vec<SecretGrantEntry>,
 }

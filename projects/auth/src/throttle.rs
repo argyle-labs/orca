@@ -48,7 +48,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 /// Outcome of a pre-check. `Allowed` means the caller may attempt signin;
 /// `Throttled` carries the seconds to wait before retrying.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum CheckOutcome {
     Allowed,
     Throttled { retry_after_secs: u64 },

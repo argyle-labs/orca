@@ -5,14 +5,14 @@ use derive_tool::orca_tool;
 
 // ── Typed entities ──────────────────────────────────────────────────────────
 
-#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema, Debug, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum FsNodeKind {
     File,
     Dir,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsEntry {
     pub name: String,
     pub path: String,
@@ -22,7 +22,7 @@ pub struct FsEntry {
     pub size: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsTreeNode {
     pub name: String,
     pub path: String,
@@ -34,13 +34,13 @@ pub struct FsTreeNode {
     pub children: Option<Vec<Self>>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsSearchMatch {
     pub line: u32,
     pub text: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsSearchHit {
     pub root: String,
     pub path: String,
@@ -48,7 +48,7 @@ pub struct FsSearchHit {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FsRootEntry {
     pub name: String,
@@ -62,7 +62,7 @@ pub struct FsRootEntry {
 
 // ── Args / Outputs ──────────────────────────────────────────────────────────
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsListArgs {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,7 +87,7 @@ pub struct FsListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FsListOutput {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -109,7 +109,7 @@ pub struct FsListOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsTreeArgs {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,12 +130,12 @@ pub struct FsTreeArgs {
     pub raw: Option<bool>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsTreeOutput {
     pub nodes: Vec<FsTreeNode>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsReadArgs {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,14 +156,14 @@ pub struct FsReadArgs {
     pub format: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsReadOutput {
     pub root: Option<String>,
     pub path: String,
     pub content: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsSearchArgs {
     #[schemars(description = "Case-insensitive search term.")]
     #[arg(help = "Case-insensitive search term")]
@@ -178,14 +178,14 @@ pub struct FsSearchArgs {
     pub root: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FsSearchOutput {
     pub query: String,
     pub hits: Vec<FsSearchHit>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsStatArgs {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,7 +193,7 @@ pub struct FsStatArgs {
     pub path: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct FsStatOutput {
     pub name: String,
     pub path: String,
@@ -205,6 +205,7 @@ pub struct FsStatOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct FsUpdateArgs {
     #[arg(long)]
     #[orca(description = "Write a file: provide `path` (absolute or `~/`-prefixed) + `content`.")]
@@ -234,7 +235,7 @@ pub struct FsUpdateArgs {
     pub allow_unparseable: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FsUpdateOutput {
     pub applied: Vec<String>,
@@ -242,6 +243,7 @@ pub struct FsUpdateOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct FsDeleteArgs {
     #[arg(long)]
     #[orca(description = "Delete a file at `path` (absolute or `~/`-prefixed).")]
@@ -256,7 +258,7 @@ pub struct FsDeleteArgs {
     pub remove_ignore_pattern: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FsDeleteOutput {
     pub applied: Vec<String>,
@@ -638,7 +640,7 @@ mod tests {
             &ctx(),
         )
         .await;
-        assert_forbidden(&read.err().expect("read"));
+        assert_forbidden(&read.expect_err("read"));
         let stat = fs_stat(
             FsStatArgs {
                 root: None,
@@ -647,7 +649,7 @@ mod tests {
             &ctx(),
         )
         .await;
-        assert_forbidden(&stat.err().expect("stat"));
+        assert_forbidden(&stat.expect_err("stat"));
         let dir = key.parent().unwrap().to_string_lossy().into_owned();
         let list = fs_list(
             FsListArgs {
@@ -659,7 +661,7 @@ mod tests {
             &ctx(),
         )
         .await;
-        assert_forbidden(&list.err().expect("list"));
+        assert_forbidden(&list.expect_err("list"));
         let tree = fs_tree(
             FsTreeArgs {
                 root: None,
@@ -669,7 +671,7 @@ mod tests {
             &ctx(),
         )
         .await;
-        assert_forbidden(&tree.err().expect("tree"));
+        assert_forbidden(&tree.expect_err("tree"));
         let update = fs_update(
             FsUpdateArgs {
                 path: Some(path.clone()),
@@ -679,7 +681,7 @@ mod tests {
             &ctx(),
         )
         .await;
-        assert_forbidden(&update.err().expect("update"));
+        assert_forbidden(&update.expect_err("update"));
         let delete = fs_delete(
             FsDeleteArgs {
                 path: Some(path),
@@ -688,7 +690,7 @@ mod tests {
             &ctx(),
         )
         .await;
-        assert_forbidden(&delete.err().expect("delete"));
+        assert_forbidden(&delete.expect_err("delete"));
         assert_ne!(std::fs::read_to_string(&key).unwrap(), "overwritten");
     }
 
@@ -726,7 +728,7 @@ mod tests {
             &ctx(),
         )
         .await;
-        assert_forbidden(&refused.err().expect("~/.ssh write"));
+        assert_forbidden(&refused.expect_err("~/.ssh write"));
     }
 
     #[cfg(unix)]

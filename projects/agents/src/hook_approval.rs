@@ -94,7 +94,7 @@ fn write_private_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result
 
 // ── Tools ───────────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct HookEntry {
     pub origin: String,
@@ -107,14 +107,15 @@ pub struct HookEntry {
 
 #[derive::orca_struct(args)]
 #[serde(default)]
+#[derive(Debug, Clone, Copy)]
 pub struct ListHooksArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ListHooksOutput {
     pub hooks: Vec<HookEntry>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ApproveHookArgs {
     #[arg(long)]
     #[schemars(description = "Registering plugin (the hook's `origin`).")]
@@ -126,7 +127,7 @@ pub struct ApproveHookArgs {
     pub hash: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ApproveHookOutput {
     pub origin: String,
     pub hash: String,

@@ -6,6 +6,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug)]
 pub struct SessionLog {
     path: PathBuf,
     session_id: String,
@@ -188,6 +189,7 @@ pub fn recall_session(logs_dir: &Path, session_id: &str) -> Result<Vec<serde_jso
     Ok(read_records(&target))
 }
 
+#[derive(Debug)]
 pub struct SessionSummary {
     pub session_id: String,
     pub messages: usize,

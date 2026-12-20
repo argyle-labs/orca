@@ -64,7 +64,6 @@ where
         return Err(crate::mesh_relay::RelayedFanOut.into());
     }
     let svc = ctx.service::<Arc<dyn crate::RemoteExec>>()?;
-    #[allow(clippy::disallowed_types)]
     let payload = serde_json::to_value(args)?;
     let outgoing = ctx.outgoing();
     let value = svc
@@ -76,7 +75,6 @@ where
             outgoing.correlation_id,
         )
         .await?;
-    #[allow(clippy::disallowed_types)]
     Ok(serde_json::from_value(value)?)
 }
 

@@ -2,7 +2,6 @@
 //! schemars) instead of `clap::Args`, so a plugin's arg enums stop hand-writing
 //! the verbose 8-line derive. Pins that an `args` enum is CLI-parseable,
 //! serde-round-trips, and nests inside an `args` struct.
-#![allow(clippy::disallowed_types)]
 
 use plugin_toolkit::clap::ValueEnum;
 use plugin_toolkit::prelude::*;

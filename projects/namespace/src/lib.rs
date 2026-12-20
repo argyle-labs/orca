@@ -12,7 +12,7 @@ pub use manager::{Access, Namespace, NamespaceManager, Role};
 // ── Shared rows ─────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NamespaceSummary {
     pub id: String,
@@ -22,7 +22,7 @@ pub struct NamespaceSummary {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NamespaceDetail {
     pub id: String,
@@ -36,7 +36,7 @@ pub struct NamespaceDetail {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NamespaceListReport {
     pub namespaces: Vec<NamespaceSummary>,
@@ -48,7 +48,7 @@ pub struct NamespaceListReport {
     pub total: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct NamespaceMutationResult {
     pub id: String,
     pub name: String,
@@ -56,7 +56,7 @@ pub struct NamespaceMutationResult {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NamespaceShareEntry {
     pub user_id: String,
@@ -65,7 +65,7 @@ pub struct NamespaceShareEntry {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NamespaceSharesReport {
     pub namespace_id: String,
@@ -82,6 +82,7 @@ pub struct NamespaceSharesReport {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct NamespaceListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -93,7 +94,7 @@ pub struct NamespaceListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct NamespaceShowArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Namespace id or name. Omit to show the active namespace.")]
@@ -101,14 +102,14 @@ pub struct NamespaceShowArgs {
     pub spec: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct NamespaceCreateArgs {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct NamespaceSpecArgs {
     #[schemars(description = "Namespace id or name.")]
     #[arg(help = "Namespace id or name")]
@@ -117,6 +118,7 @@ pub struct NamespaceSpecArgs {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct NamespaceAccessListArgs {
     #[orca(description = "Namespace id or name.")]
     pub spec: String,
@@ -130,7 +132,7 @@ pub struct NamespaceAccessListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct NamespaceShareArgs {
     pub spec: String,
     pub user: String,
@@ -139,7 +141,7 @@ pub struct NamespaceShareArgs {
     pub role: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct NamespaceUnshareArgs {
     pub spec: String,
     pub user: String,

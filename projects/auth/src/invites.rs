@@ -238,6 +238,7 @@ fn rfc3339_from_millis(ms: i64) -> String {
 
 // ── Store ───────────────────────────────────────────────────────────────────
 
+#[derive(Debug)]
 pub struct NewInvite<'a> {
     pub id: &'a str,
     pub token_hash: &'a str,
@@ -525,7 +526,7 @@ pub fn redeem(
 // ── Verbs ───────────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteCreateArgs {
     #[arg(long = "grant", required = true, action = clap::ArgAction::Append)]
@@ -577,7 +578,7 @@ pub struct InviteCreateArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteCreateOutput {
     pub id: String,
@@ -597,6 +598,7 @@ pub struct InviteCreateOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct InviteListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -609,7 +611,7 @@ pub struct InviteListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteSummary {
     pub id: String,
@@ -632,7 +634,7 @@ pub struct InviteSummary {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteListOutput {
     pub invites: Vec<InviteSummary>,
@@ -642,12 +644,12 @@ pub struct InviteListOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct InviteDeleteArgs {
     pub id: utils::id::Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct InviteDeleteOutput {
     pub revoked: bool,
 }

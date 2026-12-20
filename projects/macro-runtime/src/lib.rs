@@ -33,6 +33,7 @@ pub use tracing;
 /// `endpoint_resource!` and applied by `db::apply_fragments`. Dependency-light
 /// (name + SQL only) so a plugin that declares tables via `endpoint_resource!`
 /// links no rusqlite — the daemon applies the fragment against its connection.
+#[derive(Debug, Clone, Copy)]
 pub struct SchemaFragment {
     pub name: &'static str,
     pub sql: &'static str,
@@ -40,6 +41,7 @@ pub struct SchemaFragment {
 
 ::inventory::collect!(SchemaFragment);
 
+#[derive(Debug, Clone, Copy)]
 pub struct SharedEndpointProvider {
     pub plugin: &'static str,
 }

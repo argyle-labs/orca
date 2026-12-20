@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use utils::time::Deadline;
 
 /// Central pacing policy — owned by orca, not hand-managed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub struct SearchPolicy {
     /// Minimum seconds between search bursts (global pacing between runs).
     pub min_interval_secs: u64,
@@ -42,7 +42,7 @@ fn request_pace(policy: &SearchPolicy) -> std::time::Duration {
 
 /// Per-run request budget: caps how many requests one run issues and paces
 /// consecutive requests. One budget spans every series a run reconciles.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Copy)]
 pub struct Budget {
     limit: usize,
     pace: std::time::Duration,
@@ -124,7 +124,7 @@ impl Budget {
 
 /// Persisted pacing state for one requester/provider. Epoch seconds; the caller
 /// stamps `now` and stores this between runs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub struct RateState {
     /// When the last search burst fired.
     #[serde(default)]

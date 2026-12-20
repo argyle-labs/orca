@@ -10,7 +10,7 @@ pub struct Outgoing {
     pub correlation_id: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ToolCtx {
     pub config: Arc<crate::config::Config>,
     /// Ambient operator identity for this ctx. Set at `build_tool_ctx` to the

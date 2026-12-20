@@ -12,7 +12,7 @@ const ANTHROPIC_KEY: &str = "anthropic_api_key";
 
 // ── Shared rows ─────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct AuthProviderStatus {
     #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
@@ -25,28 +25,28 @@ pub struct AuthProviderStatus {
     pub identity: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct AuthStatusReport {
     pub providers: Vec<AuthProviderStatus>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct AuthStatusArgs {}
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AuthLogoutArgs {
     #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AuthLogoutOutput {
     pub provider: String,
     pub removed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AuthLoginArgs {
     #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
@@ -59,7 +59,7 @@ pub struct AuthLoginArgs {
     pub key: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AuthLoginOutput {
     pub provider: String,
     pub stored: bool,
@@ -180,7 +180,7 @@ async fn auth_session_create(
 // ── API tokens (REST/MCP bearer auth, local-host scope) ─────────────────────
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiTokenSummary {
     pub id: String,
@@ -198,7 +198,7 @@ pub struct ApiTokenSummary {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenCreateArgs {
     #[schemars(
@@ -225,7 +225,7 @@ pub struct TokenCreateArgs {
     pub can_mutate: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct TokenCreateOutput {
     pub id: String,
     pub name: String,
@@ -237,6 +237,7 @@ pub struct TokenCreateOutput {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct TokenListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -249,7 +250,7 @@ pub struct TokenListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenListOutput {
     pub tokens: Vec<ApiTokenSummary>,
@@ -261,12 +262,12 @@ pub struct TokenListOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct TokenRevokeArgs {
     pub id: utils::id::Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct TokenRevokeOutput {
     pub revoked: bool,
 }
@@ -343,14 +344,16 @@ async fn auth_token_create(
     let conn = db::open_default()?;
     crate::api_tokens::insert(
         &conn,
-        &id,
-        &args.name,
-        &token_hash,
-        &args.role,
-        &now,
-        expires_at.as_deref(),
-        caller_user_id.as_deref(),
-        args.can_mutate,
+        &crate::api_tokens::NewApiToken {
+            id: &id,
+            name: &args.name,
+            token_hash: &token_hash,
+            role: &args.role,
+            created_at: &now,
+            expires_at: expires_at.as_deref(),
+            user_id: caller_user_id.as_deref(),
+            can_mutate: args.can_mutate,
+        },
     )?;
     Ok(TokenCreateOutput {
         id,
@@ -422,7 +425,7 @@ async fn auth_token_delete(
 // `server/src/mcp/mod.rs`, which slides on each authenticated call.
 pub const CLI_SESSION_TTL_SECS: i64 = 24 * 60 * 60;
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct LoginArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
@@ -675,10 +678,10 @@ async fn browser_login_flow() -> anyhow::Result<()> {
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct LogoutArgs {}
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone, Copy)]
 pub struct LogoutOutput {
     pub revoked: bool,
 }

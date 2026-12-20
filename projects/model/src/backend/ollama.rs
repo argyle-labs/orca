@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 use utils::http::{Client, StreamResponse};
 
+#[derive(Debug)]
 pub struct OllamaBackend {
     client: Client,
     base_url: String,

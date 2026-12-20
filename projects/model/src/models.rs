@@ -3,7 +3,7 @@ use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRow {
     pub id: String,
@@ -72,6 +72,7 @@ fn validate_provider(provider: &str, endpoint: Option<&str>) -> anyhow::Result<(
 #[derive::orca_struct(args)]
 #[serde(default)]
 #[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct ModelListArgs {
     #[arg(long)]
     #[orca(description = "Filter by provider.")]
@@ -90,7 +91,7 @@ pub struct ModelListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelListOutput {
     pub models: Vec<ModelRow>,
@@ -142,7 +143,7 @@ async fn model_list(
 // model.detail
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ModelDetailArgs {
     pub id: String,
 }
@@ -163,7 +164,7 @@ async fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow
 // model.create — install a new model
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCreateArgs {
     #[schemars(
@@ -205,7 +206,7 @@ pub struct ModelCreateArgs {
     pub api_key: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ModelCreateOutput {
     pub id: String,
 }
@@ -250,7 +251,7 @@ async fn model_create(
 // model.update — modify an existing model
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelUpdateArgs {
     pub id: String,
@@ -319,12 +320,12 @@ async fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow
 // model.delete
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ModelDeleteArgs {
     pub id: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ModelDeleteOutput {
     pub id: String,
     pub deleted: bool,
@@ -355,7 +356,7 @@ async fn model_delete(
 // model.backends_check — live reachability probe
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[schemars(description = "One probed backend and the models it currently serves.")]
 pub struct BackendStatus {
     #[schemars(description = "Backend kind: \"anthropic\" / \"lmstudio\" / \"ollama\".")]
@@ -372,7 +373,7 @@ pub struct BackendStatus {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct BackendsCheckOutput {
     #[schemars(description = "One entry per distinct backend endpoint discovered.")]
@@ -383,6 +384,7 @@ pub struct BackendsCheckOutput {
 
 #[derive::orca_struct(args)]
 #[serde(default)]
+#[derive(Debug, Clone, Copy)]
 pub struct BackendsCheckArgs {}
 
 // `role = "read"`: the result names every configured backend endpoint.

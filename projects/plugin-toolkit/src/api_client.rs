@@ -228,7 +228,6 @@ fn ensure_crypto_provider() {
 /// that actually carries `key` is unwrapped. Errors, non-JSON, arrays, and
 /// bodies missing the key pass through byte-for-byte, so error extraction still
 /// sees the upstream envelope.
-#[allow(clippy::disallowed_types)] // transport-layer body rewrite: the wrapper is arbitrary JSON
 pub async fn exec_with_unwrapper<F>(
     client: &Client,
     request: reqwest::Request,
@@ -284,7 +283,6 @@ where
 ///     ::plugin_toolkit::api_client::exec_unwrap_envelope(client, request, "data").await
 /// }
 /// ```
-#[allow(clippy::disallowed_types)] // transport-layer body rewrite: the wrapper is arbitrary JSON
 pub async fn exec_unwrap_envelope(
     client: &Client,
     request: reqwest::Request,
@@ -419,7 +417,6 @@ pub async fn multipart_form_login(
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_types)] // tests build arbitrary JSON envelopes with serde_json::Value
 mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path};

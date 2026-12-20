@@ -323,12 +323,13 @@ where
 /// A single-flight guard: at most one holder at a time. `PollDriver` uses it so
 /// a slow poll never overlaps the next tick (the leak-prone re-entrancy the
 /// throttle-map fix addressed, generalized here).
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct SingleFlight {
     busy: AtomicBool,
 }
 
 /// RAII guard from [`SingleFlight::try_enter`]; releases on drop.
+#[derive(Debug)]
 pub struct FlightGuard<'a>(&'a AtomicBool);
 
 impl Drop for FlightGuard<'_> {
@@ -355,6 +356,7 @@ impl SingleFlight {
     }
 }
 
+#[derive(Debug)]
 pub struct PollDriver {
     interval: Duration,
     flight: SingleFlight,

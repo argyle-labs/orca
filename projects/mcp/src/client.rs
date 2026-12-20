@@ -93,7 +93,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, Debug)]
 pub struct McpServerConfig {
     pub command: String,
     pub args: Vec<String>,
@@ -163,7 +163,7 @@ pub struct McpClient {
     pub tools: Vec<McpTool>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct McpTool {
     pub name: String,
     pub description: String,

@@ -5,7 +5,7 @@ use crate::{RemoteExec, ToolCtx};
 #[derive(Clone, Debug)]
 pub struct RelayingPeer(pub String);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Copy)]
 pub struct CaProven;
 
 #[derive(Clone)]

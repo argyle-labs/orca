@@ -65,7 +65,6 @@ pub struct ExecutionPlan {
         description = "Whether `changes` is a real enumeration. False = the generic gate response; the verb refused nothing, it simply cannot yet describe itself."
     )]
     pub detailed: bool,
-    #[allow(clippy::disallowed_types)]
     #[schemars(
         description = "The arguments as received, echoed so an operator can confirm the inputs before opting in, with every secret-shaped field redacted (the key is kept, the value replaced — see [`ExecutionPlan::generic`]). Free-form by nature — it is whatever this verb's Args are — which is what `JsonAny` is for."
     )]
@@ -132,7 +131,6 @@ mod tests {
     /// The measured defect: `printf 'CANARY-VALUE-12345' | orca secrets upsert
     /// … --value-stdin` printed the literal secret in the dry-run output.
     #[test]
-    #[allow(clippy::disallowed_types)]
     fn plan_never_echoes_a_secret_but_keeps_the_key() {
         let inputs = serde_json::json!({
             "name": "canary.probe",
@@ -154,7 +152,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::disallowed_types)]
     fn plan_redacts_secrets_nested_in_objects_and_arrays() {
         let inputs = serde_json::json!({
             "host": "ct/107",
@@ -177,7 +174,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::disallowed_types)]
     fn redaction_survives_attaching_change_detail() {
         // `detailed()` must not reconstruct `inputs` from the raw args.
         let inputs = serde_json::json!({ "token": "CANARY-VALUE-12345" });

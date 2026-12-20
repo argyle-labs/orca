@@ -72,7 +72,7 @@ impl Default for SparsePolicy {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub struct GapPolicy {
     pub min_entries: usize,
     pub below: Option<i64>,

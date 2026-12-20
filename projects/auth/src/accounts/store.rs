@@ -60,7 +60,7 @@ pub struct AccountHolder {
     pub created_at: i64,
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct AccountFilter<'a> {
     pub unit_id: Option<&'a Id>,
     pub kind: Option<AccountKind>,

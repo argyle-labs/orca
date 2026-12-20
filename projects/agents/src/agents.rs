@@ -5,7 +5,7 @@ use derive_tool::orca_tool;
 
 // ── Typed entities ──────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AgentEntry {
     pub name: String,
     pub description: String,
@@ -15,6 +15,7 @@ pub struct AgentEntry {
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct ListAgentsArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -26,7 +27,7 @@ pub struct ListAgentsArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ListAgentsOutput {
     pub agents: Vec<AgentEntry>,
@@ -38,12 +39,12 @@ pub struct ListAgentsOutput {
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct GetAgentArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct GetAgentOutput {
     pub name: String,
     pub prompt: String,

@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 /// Permissions granted for this session (commands that bypass the prompt).
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct BashPermissions {
     always_allow: HashSet<String>,
     /// When true, all commands are auto-approved (TUI mode).

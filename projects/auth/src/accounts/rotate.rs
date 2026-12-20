@@ -122,6 +122,7 @@ pub fn provider_named(name: &str) -> Result<Arc<dyn AccountProvider>> {
         .ok_or_else(|| anyhow!("no account provider '{name}' is registered on this host"))
 }
 
+#[derive(Debug)]
 pub struct Scrub(Vec<String>);
 
 impl Scrub {
@@ -462,13 +463,15 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
             });
             roll_back(
                 &mut report,
-                &rotation.id,
-                &targets[..=i],
-                account,
-                &owner,
-                &previous,
-                &scrub,
-                true,
+                RollBack {
+                    rotation: &rotation.id,
+                    touched: &targets[..=i],
+                    account,
+                    owner: &owner,
+                    previous: &previous,
+                    scrub: &scrub,
+                    restore_vault: true,
+                },
             )
             .await;
             return Ok(report);
@@ -496,13 +499,15 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
             });
             roll_back(
                 &mut report,
-                &rotation.id,
-                &targets,
-                account,
-                &owner,
-                &previous,
-                &scrub,
-                true,
+                RollBack {
+                    rotation: &rotation.id,
+                    touched: &targets,
+                    account,
+                    owner: &owner,
+                    previous: &previous,
+                    scrub: &scrub,
+                    restore_vault: true,
+                },
             )
             .await;
             return Ok(report);
@@ -520,17 +525,27 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
     Ok(report)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn roll_back(
-    report: &mut AccountRotateReport,
-    rotation: &Id,
-    touched: &[RotationTarget],
-    account: &Account,
-    owner: &AccountRef,
-    previous: &Secret<String>,
-    scrub: &Scrub,
+#[derive(Clone, Copy)]
+struct RollBack<'a> {
+    rotation: &'a Id,
+    touched: &'a [RotationTarget],
+    account: &'a Account,
+    owner: &'a AccountRef,
+    previous: &'a Secret<String>,
+    scrub: &'a Scrub,
     restore_vault: bool,
-) {
+}
+
+async fn roll_back(report: &mut AccountRotateReport, roll_back: RollBack<'_>) {
+    let RollBack {
+        rotation,
+        touched,
+        account,
+        owner,
+        previous,
+        scrub,
+        restore_vault,
+    } = roll_back;
     let failure = report.failure.as_ref().map(|f| f.error.clone());
     journal(
         rotation,
@@ -654,13 +669,15 @@ pub async fn recover(account: &Account) -> Result<AccountRotateReport> {
     }
     roll_back(
         &mut report,
-        &rotation.id,
-        &targets,
-        account,
-        &owner,
-        &previous,
-        &scrub,
-        false,
+        RollBack {
+            rotation: &rotation.id,
+            touched: &targets,
+            account,
+            owner: &owner,
+            previous: &previous,
+            scrub: &scrub,
+            restore_vault: false,
+        },
     )
     .await;
     report.vault_restored = Some(vault_restored);

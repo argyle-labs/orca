@@ -87,7 +87,7 @@ pub struct PortAliasSet {
     pub ports: Vec<u16>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default, Copy)]
 #[schemars(description = "Result of a [`TunnelProvider::port_alias_set`].")]
 pub struct PortAliasOutcome {
     pub changed: bool,
@@ -248,21 +248,21 @@ pub async fn dispatch_op(
                 .list(dec(op, args)?)
                 .await
                 .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            serde_json::to_value(out).map_err(|e| err(e.to_string()))
         }
         APPLY_OP => {
             let out = provider
                 .apply(dec(op, args)?)
                 .await
                 .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            serde_json::to_value(out).map_err(|e| err(e.to_string()))
         }
         PORT_ALIAS_SET_OP => {
             let out = provider
                 .port_alias_set(dec(op, args)?)
                 .await
                 .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            serde_json::to_value(out).map_err(|e| err(e.to_string()))
         }
         other => Err(err(format!("unknown tunnel op: {other}"))),
     }

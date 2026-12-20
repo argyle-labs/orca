@@ -153,7 +153,7 @@ pub struct ServiceStatus {
     pub info: ServiceInfo,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Copy)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[schemars(
     description = "Typed, plugin-specific `service.status` detail.\n\nHARD RULE: no opaque JSON anywhere — every plugin's rich data is modeled as a concrete typed variant here, owned centrally, so the full schema is always known. A variant is added as each rich plugin (jellyfin/plex media, homeassistant entities, arr indexers, …) is converted to the single surface. `None` is the default for backends that report only health."
@@ -804,6 +804,7 @@ const IN_GUEST_TARBALL: &str = "/tmp/orca-backup.tar.gz";
 
 /// Everything a [`BackupMethod`] needs about the instance being backed up.
 #[cfg(feature = "in-process")]
+#[derive(Debug)]
 pub struct BackupContext<'a> {
     pub runtime: Runtime,
     /// The instance HANDLE: the container name for docker/podman, the `vmid`
@@ -1966,7 +1967,7 @@ mod tests {
         let st = ServiceStatus::default();
         assert!(!st.healthy);
         assert_eq!(st.detail, "");
-        let v = serde_json::to_value(&st.info).unwrap();
+        let v = serde_json::to_value(st.info).unwrap();
         assert_eq!(v, serde_json::json!({"kind":"none"}));
         assert!(matches!(ServiceInfo::default(), ServiceInfo::None));
     }

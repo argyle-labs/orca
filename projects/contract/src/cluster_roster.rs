@@ -154,6 +154,7 @@ impl ClusterRoster for ClusterRosterProxy {
 /// concatenates, so a consumer (`system.list --snapshot`, inventory) sees one roster
 /// regardless of how many plugins contribute. A provider that errors is logged
 /// and skipped — one broken plugin must not blank out the whole roster.
+#[derive(Debug, Clone, Copy)]
 pub struct AggregateClusterRoster;
 
 #[async_trait::async_trait]

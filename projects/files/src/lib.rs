@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 const EMBEDDED_ROOT: &str = "docs";
 
-const fn to_kind(t: &NodeType) -> FsNodeKind {
+const fn to_kind(t: NodeType) -> FsNodeKind {
     match t {
         NodeType::File => FsNodeKind::File,
         NodeType::Dir => FsNodeKind::Dir,
@@ -40,7 +40,7 @@ fn tree_node_to_fs(n: &TreeNode) -> FsTreeNode {
     FsTreeNode {
         name: n.name.clone(),
         path: n.path.clone(),
-        kind: to_kind(&n.node_type),
+        kind: to_kind(n.node_type),
         order: n.order,
         children: n
             .children
@@ -147,7 +147,7 @@ pub async fn list(config: &Config, root: Option<&str>, path: &str) -> Result<Vec
             .map(|n| FsEntry {
                 name: n.name,
                 path: n.path,
-                kind: to_kind(&n.node_type),
+                kind: to_kind(n.node_type),
                 size: None,
             })
             .collect());
@@ -414,8 +414,8 @@ mod tests {
 
     #[test]
     fn to_kind_maps_both_variants() {
-        assert!(matches!(to_kind(&NodeType::File), FsNodeKind::File));
-        assert!(matches!(to_kind(&NodeType::Dir), FsNodeKind::Dir));
+        assert!(matches!(to_kind(NodeType::File), FsNodeKind::File));
+        assert!(matches!(to_kind(NodeType::Dir), FsNodeKind::Dir));
     }
 
     #[test]

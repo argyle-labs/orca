@@ -18,6 +18,7 @@ use crate::{Backend, BackendError, Event, MessageRef, Severity};
 
 /// Resolved SMTP backend config. Built once at startup from settings; recipients
 /// come from a configured list because the identity directory has no email field.
+#[derive(Debug)]
 pub struct SmtpBackend {
     host: String,
     port: u16,

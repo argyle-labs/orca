@@ -543,7 +543,7 @@ pub struct VerbDecl {
 
 pub const ACTION_SET_RESOURCES: &str = "set_resources";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
 #[schemars(
     description = "Typed payload for [`ACTION_SET_RESOURCES`] — grow or adjust a managed unit's compute resources. Every field is optional; only the present ones are applied. The runtime provider validates each against host capacity before applying and may clamp rather than fail (see [`SetResourcesResult::clamped`])."
 )]
@@ -565,7 +565,7 @@ pub struct SetResourcesPayload {
     pub disk_gib: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
 #[schemars(
     description = "Typed response for [`ACTION_SET_RESOURCES`]: the values in effect after applying, so a caller can confirm what actually changed — a provider may clamp a request down to host limits rather than fail it."
 )]

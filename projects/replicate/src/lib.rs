@@ -1,5 +1,6 @@
 #![allow(clippy::disallowed_types)]
 
+#[derive(Debug, Clone, Copy)]
 pub struct ReplicatedRegistration {
     pub name: &'static str,
     pub export: fn(&::rusqlite::Connection) -> ::anyhow::Result<::serde_json::Value>,

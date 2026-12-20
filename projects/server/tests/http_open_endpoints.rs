@@ -1,7 +1,3 @@
-// Free-form JSON assertions against real HTTP responses — `serde_json::Value`
-// is intentional here (see common/mod.rs).
-#![allow(clippy::disallowed_types)]
-
 //! Integration tier: OPEN (unauthenticated) daemon HTTP endpoints.
 //!
 //! Drives the real axum router in-process and asserts status + body shape for

@@ -86,9 +86,6 @@ pub use risk::Risk;
 pub mod approval;
 /// Step-up policy and providers.
 pub mod step_up;
-// The re-export itself triggers the disallowed-type lint workspace-wide;
-// defining + exposing the type is exactly what this crate exists to do.
-#[allow(clippy::disallowed_types)]
 pub use json_any::JsonAny;
 
 mod types;

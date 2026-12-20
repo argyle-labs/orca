@@ -818,7 +818,29 @@ pub fn register_from_def(
     capabilities: &[String],
     invoke: InvokeThunk,
 ) -> Result<(), StorageError> {
-    register_from_def_styled(name, kind, endpoint, capabilities, "", &[], None, invoke)
+    register_from_def_styled(
+        StyledBackendDef {
+            name,
+            kind,
+            endpoint,
+            capabilities,
+            mount_style: "",
+            net_fstypes: &[],
+            default_source_port: None,
+        },
+        invoke,
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct StyledBackendDef<'a> {
+    pub name: String,
+    pub kind: &'a str,
+    pub endpoint: String,
+    pub capabilities: &'a [String],
+    pub mount_style: &'a str,
+    pub net_fstypes: &'a [String],
+    pub default_source_port: Option<u16>,
 }
 
 /// [`register_from_def`] carrying the backend's mount-style axis from its
@@ -826,21 +848,20 @@ pub fn register_from_def(
 /// kernel, `"userspace_process"` = helper); an unknown value is rejected at load.
 /// The zero-axis [`register_from_def`] defaults it to kernel so a caller that
 /// doesn't pass the axis keeps its exact prior behavior.
-// A wire-shaped constructor: each parameter is a distinct axis parsed off the
-// plugin's `BackendDef`, so grouping them into a struct would just re-flatten at
-// both call sites for no clarity gain.
-#[allow(clippy::too_many_arguments)]
 #[cfg(feature = "in-process")]
 pub fn register_from_def_styled(
-    name: String,
-    kind: &str,
-    endpoint: String,
-    capabilities: &[String],
-    mount_style: &str,
-    net_fstypes: &[String],
-    default_source_port: Option<u16>,
+    def: StyledBackendDef<'_>,
     invoke: InvokeThunk,
 ) -> Result<(), StorageError> {
+    let StyledBackendDef {
+        name,
+        kind,
+        endpoint,
+        capabilities,
+        mount_style,
+        net_fstypes,
+        default_source_port,
+    } = def;
     let kind = parse_kind(kind)?;
     let mount_style = parse_mount_style(mount_style)?;
     let capabilities = capabilities
@@ -1651,13 +1672,15 @@ mod tests {
         let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("null".into()));
         assert!(
             register_from_def_styled(
-                "m".into(),
-                "network_share",
-                "e".into(),
-                &[],
-                "weird",
-                &[],
-                None,
+                StyledBackendDef {
+                    name: "m".into(),
+                    kind: "network_share",
+                    endpoint: "e".into(),
+                    capabilities: &[],
+                    mount_style: "weird",
+                    net_fstypes: &[],
+                    default_source_port: None,
+                },
                 thunk
             )
             .is_err()
@@ -1670,13 +1693,15 @@ mod tests {
         // fstype→port grammar lives on the backend, not in core.
         let thunk: InvokeThunk = Arc::new(|_, _, _call| Ok("null".into()));
         register_from_def_styled(
-            "port-nfs".into(),
-            "network_share",
-            "nfs://x".into(),
-            &[],
-            "kernel_mount",
-            &["nfs4".into(), "nfs".into()],
-            Some(2049),
+            StyledBackendDef {
+                name: "port-nfs".into(),
+                kind: "network_share",
+                endpoint: "nfs://x".into(),
+                capabilities: &[],
+                mount_style: "kernel_mount",
+                net_fstypes: &["nfs4".into(), "nfs".into()],
+                default_source_port: Some(2049),
+            },
             thunk,
         )
         .expect("registers");

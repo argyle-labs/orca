@@ -569,31 +569,31 @@ pub const CAP_DANGLING_IMAGE_PRUNE: &str = "dangling_image_prune";
 
 // ── Wire arg shapes (the designated FFI dispatch seam) ───────────────────────
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct IdArg {
     pub id: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct LogsArg {
     pub id: String,
     pub tail: LogTail,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct ExecArg {
     pub id: String,
     pub cmd: Vec<String>,
     pub stdin: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub struct PruneBuildCacheArg {
     pub keep_bytes: u64,
     pub dry_run: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub struct PruneDanglingImagesArg {
     pub dry_run: bool,
 }

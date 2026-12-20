@@ -18,7 +18,7 @@ pub struct LocalLlm {
     pub kind: LocalLlmKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Copy)]
 pub enum LocalLlmKind {
     LmStudio,
     Ollama,

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Serialize, Deserialize, Clone, ToSchema)]
+#[derive(Serialize, Deserialize, Clone, ToSchema, Debug)]
 pub struct TreeNode {
     pub name: String,
     pub path: String,
@@ -17,7 +17,7 @@ pub struct TreeNode {
     pub children: Option<Vec<Self>>,
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ToSchema)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ToSchema, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeType {
     File,

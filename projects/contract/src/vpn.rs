@@ -59,7 +59,7 @@ pub struct PortForwardReq {
     pub server_vip: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Copy)]
 #[schemars(description = "A forwarded port and how often it must be refreshed to stay open.")]
 pub struct PortForward {
     pub port: u16,
@@ -182,14 +182,14 @@ pub async fn dispatch_op(
                 .session(dec(op, args)?)
                 .await
                 .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            serde_json::to_value(out).map_err(|e| err(e.to_string()))
         }
         PORT_FORWARD_OP => {
             let out = provider
                 .port_forward(dec(op, args)?)
                 .await
                 .map_err(|e| err(format!("{e:#}")))?;
-            serde_json::to_value(&out).map_err(|e| err(e.to_string()))
+            serde_json::to_value(out).map_err(|e| err(e.to_string()))
         }
         other => Err(err(format!("unknown vpn op: {other}"))),
     }

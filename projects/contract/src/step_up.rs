@@ -186,6 +186,7 @@ pub fn verify(
 
 /// The default provider: an approval click is enough, so it can satisfy no
 /// step-up.
+#[derive(Debug, Clone, Copy)]
 pub struct NoneProvider;
 
 impl StepUp for NoneProvider {

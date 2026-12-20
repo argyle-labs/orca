@@ -35,7 +35,7 @@ pub struct AccountDecl {
     pub capabilities: Vec<KindCapabilities>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq, Copy)]
 pub struct KindCapabilities {
     pub kind: AccountKind,
     #[serde(default)]
@@ -102,7 +102,7 @@ impl AccountDecl {
             .iter()
             .filter(|_| kind != AccountKind::Unknown)
             .find(|c| c.kind == kind)
-            .cloned()
+            .copied()
             .unwrap_or_else(|| KindCapabilities::none(kind))
     }
 
