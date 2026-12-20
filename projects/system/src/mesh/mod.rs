@@ -764,15 +764,29 @@ fn match_clusters(
 // utilities and the ~60-line bucketing block in `peers.svelte.ts`.
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 pub struct MeshInstanceAddress {
     pub kind: String,
     pub kind_label: String,
     pub value: String,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+#[schemars(
+    description = "Liveness of a roster row as orca sees it. `up`: answering. `asleep`: announced it is suspending, so nothing dials it. `busy`: a wake is in flight. `unreachable`: the last probe failed. `stale`: no fresh observation; `last_seen_at` says when it was last seen."
+)]
+pub enum SystemState {
+    #[default]
+    Up,
+    Asleep,
+    Busy,
+    Unreachable,
+    Stale,
+}
+
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 #[schemars(
     description = "Fully-shaped instance row the frontend systems UI renders directly, in the same camelCase wire form as the rest of the surface so the typed SDK from regen flows through unchanged."
 )]
@@ -833,6 +847,33 @@ pub struct MeshInstance {
         description = "Full version list from a `system.update {}` probe. Always empty on this endpoint — the page-level probe overlay populates it client-side."
     )]
     pub available_versions: Vec<crate::update::VersionEntry>,
+
+    #[serde(default)]
+    pub state: SystemState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Unix seconds this system was last seen. Set when `state` is `stale`."
+    )]
+    pub last_seen_at: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Address orca dials this system on: the last route that answered, else the first reachable address, else `origin`."
+    )]
+    pub route: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<crate::system::DiskPressure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Active user-audience notifications on this system. Absent when the caller cannot read notifications or the system has not reported."
+    )]
+    pub alerts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Whether the orca daemon is running, from the system's cached report."
+    )]
+    pub running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_secs: Option<u64>,
 }
 
 #[derive::camel_aliases]
@@ -912,9 +953,71 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         },
         addresses,
         system: p.system.clone(),
+        route: String::new(),
         reachable_addrs,
         available_versions: Vec::new(),
+        state: system_state(p, is_local),
+        last_seen_at: None,
+        disk: None,
+        alerts: None,
+        running: None,
+        uptime_secs: None,
     }
+}
+
+fn system_state(p: &MeshPeerDto, is_local: bool) -> SystemState {
+    if is_local {
+        return SystemState::Up;
+    }
+    if p.asleep {
+        return SystemState::Asleep;
+    }
+    let waking = utils::reachability::reachability(&p.peer_id)
+        .is_some_and(|r| r.state == utils::reachability::ReachState::Waking);
+    if waking {
+        return SystemState::Busy;
+    }
+    match p.reachable {
+        Some(true) => SystemState::Up,
+        Some(false) => SystemState::Unreachable,
+        None => SystemState::Stale,
+    }
+}
+
+fn resolve_route(inst: &mut MeshInstance, last_reached: Option<String>) {
+    inst.route = last_reached
+        .or_else(|| inst.reachable_addrs.first().cloned())
+        .unwrap_or_else(|| inst.origin.clone());
+}
+
+fn apply_report(inst: &mut MeshInstance, report: Option<&crate::system::SystemStatusReport>) {
+    let Some(r) = report else {
+        return;
+    };
+    inst.disk.clone_from(&r.disk);
+    inst.alerts = Some(r.alerts);
+    inst.running = Some(r.daemon.running);
+    inst.uptime_secs = r
+        .daemon
+        .uptime_seconds
+        .and_then(|secs| u64::try_from(secs).ok());
+}
+
+fn newest_stale_per_id(stale: Vec<MeshStaleRow>, members: &[MeshInstance]) -> Vec<MeshStaleRow> {
+    let member_ids: std::collections::HashSet<&str> =
+        members.iter().map(|m| m.id.as_str()).collect();
+    let mut kept: Vec<MeshStaleRow> = Vec::new();
+    for row in stale {
+        if member_ids.contains(row.id.as_str()) {
+            continue;
+        }
+        match kept.iter_mut().find(|k| k.id == row.id) {
+            Some(k) if row.last_seen_at.unwrap_or(0) > k.last_seen_at.unwrap_or(0) => *k = row,
+            Some(_) => {}
+            None => kept.push(row),
+        }
+    }
+    kept
 }
 
 /// Port of the JS `reachableAddrs()` helper. Returns the addresses the browser
@@ -1746,16 +1849,9 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> anyhow::Resul
     // as query flags — one roster verb, richer shapes on demand.
     let sees_update_state = may_see_update_state(ctx);
     if args.instances {
-        let mut out = collect_mesh_instances().await?;
-        for member in &mut out.members {
-            if let Some(facts) = member.system.as_mut() {
-                facts.claims = None;
-            }
-            if !sees_update_state {
-                member.hide_update_state();
-            }
-        }
-        return Ok(MeshListResult::Instances(Box::new(out)));
+        return Ok(MeshListResult::Instances(Box::new(
+            systems_roster(ctx).await?,
+        )));
     }
     if args.snapshot {
         let mut out = collect_mesh_snapshot(ctx).await?;
@@ -1797,6 +1893,24 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> anyhow::Resul
     }))
 }
 
+pub async fn systems_roster(ctx: &contract::ToolCtx) -> Result<MeshInstancesOutput> {
+    let sees_update_state = may_see_update_state(ctx);
+    let reads_alerts = may_read_alerts(ctx);
+    let mut out = collect_mesh_instances().await?;
+    for member in &mut out.members {
+        if let Some(facts) = member.system.as_mut() {
+            facts.claims = None;
+        }
+        if !sees_update_state {
+            member.hide_update_state();
+        }
+        if !reads_alerts {
+            member.hide_alerts();
+        }
+    }
+    Ok(out)
+}
+
 fn may_see_update_state(ctx: &contract::ToolCtx) -> bool {
     let required =
         dispatch::required_role(<crate::commands::SystemUpdate as contract::OrcaToolDef>::NAME)
@@ -1818,6 +1932,17 @@ impl MeshInstance {
         self.update_available = false;
         self.update_checked_secs = None;
     }
+
+    const fn hide_alerts(&mut self) {
+        self.alerts = None;
+    }
+}
+
+fn may_read_alerts(ctx: &contract::ToolCtx) -> bool {
+    let required =
+        dispatch::required_role(<crate::notify_tools::NotifyList as contract::OrcaToolDef>::NAME)
+            .unwrap_or("super-admin");
+    ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies(required))
 }
 
 fn with_trust_wire(mut peers: Vec<MeshPeerDto>, legacy: bool) -> Vec<MeshPeerDto> {
@@ -1933,9 +2058,20 @@ pub async fn collect_mesh_instances() -> anyhow::Result<MeshInstancesOutput> {
             && !p.local
             && p.status == "active"
         {
-            instances.push(build_instance(p, false, now_secs));
+            let mut inst = build_instance(p, false, now_secs);
+            if inst.state == SystemState::Stale && p.last_seen_at > 0 {
+                inst.last_seen_at = Some(p.last_seen_at);
+            }
+            apply_report(&mut inst, peer_info::cached_detail(&p.peer_id).as_ref());
+            resolve_route(&mut inst, route_health::last_reached(&p.peer_id));
+            instances.push(inst);
         }
     }
+    if let Some(local) = instances.first_mut() {
+        apply_report(local, crate::system::local_status().await.as_ref());
+        resolve_route(local, None);
+    }
+    let stale = newest_stale_per_id(stale, &instances);
 
     Ok(MeshInstancesOutput {
         members: instances,
@@ -4363,6 +4499,83 @@ mod added_coverage {
             system: None,
             pubkey_fp: None,
         }
+    }
+
+    fn stale_row(id: &str, last_seen_at: Option<i64>) -> MeshStaleRow {
+        MeshStaleRow {
+            id: id.into(),
+            peer_id: id.into(),
+            hostname: "h".into(),
+            addr: "192.0.2.1".into(),
+            port: 7777,
+            reason: "departed".into(),
+            last_seen_at,
+        }
+    }
+
+    #[test]
+    fn local_row_is_up() {
+        let p = peer("019e7105-0000-7000-8000-0000000000a1", "me", "active", true);
+        assert_eq!(build_instance(&p, true, 0).state, SystemState::Up);
+    }
+
+    #[test]
+    fn asleep_is_distinct_from_unreachable() {
+        let mut p = peer("019e7105-0000-7000-8000-0000000000a2", "h", "active", false);
+        p.asleep = true;
+        p.reachable = Some(false);
+        assert_eq!(build_instance(&p, false, 0).state, SystemState::Asleep);
+        p.asleep = false;
+        assert_eq!(build_instance(&p, false, 0).state, SystemState::Unreachable);
+    }
+
+    #[test]
+    fn reachability_maps_to_up_or_stale() {
+        let mut p = peer("019e7105-0000-7000-8000-0000000000a3", "h", "active", false);
+        p.reachable = Some(true);
+        assert_eq!(build_instance(&p, false, 0).state, SystemState::Up);
+        p.reachable = None;
+        assert_eq!(build_instance(&p, false, 0).state, SystemState::Stale);
+    }
+
+    #[test]
+    fn state_serializes_lowercase() {
+        let wire = serde_json::to_string(&SystemState::Unreachable).unwrap();
+        assert_eq!(wire, "\"unreachable\"");
+    }
+
+    #[test]
+    fn route_prefers_last_reached_then_reachable_then_origin() {
+        let mut p = peer("019e7105-0000-7000-8000-0000000000a4", "h", "active", false);
+        p.routes
+            .push(labeled(Route::learned("lan_v4", "192.0.2.7", "mdns", 0)));
+        let mut inst = build_instance(&p, false, 0);
+        resolve_route(&mut inst, Some("192.0.2.9:7777".into()));
+        assert_eq!(inst.route, "192.0.2.9:7777");
+        resolve_route(&mut inst, None);
+        assert_eq!(inst.route, "192.0.2.7:7777");
+        inst.reachable_addrs.clear();
+        resolve_route(&mut inst, None);
+        assert_eq!(inst.route, inst.origin);
+    }
+
+    #[test]
+    fn stale_rows_drop_members_and_keep_the_newest_copy() {
+        let member = build_instance(
+            &peer("019e7105-0000-7000-8000-0000000000b1", "m", "active", false),
+            false,
+            0,
+        );
+        let rows = vec![
+            stale_row("019e7105-0000-7000-8000-0000000000b1", Some(9)),
+            stale_row("019e7105-0000-7000-8000-0000000000b2", Some(5)),
+            stale_row("019e7105-0000-7000-8000-0000000000b2", Some(8)),
+            stale_row("019e7105-0000-7000-8000-0000000000b2", None),
+        ];
+        let kept = newest_stale_per_id(rows, &[member]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "019e7105-0000-7000-8000-0000000000b2");
+        assert_eq!(kept[0].last_seen_at, Some(8));
     }
 
     // ── labeled() over more kinds ────────────────────────────────────────────
