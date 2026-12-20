@@ -1803,7 +1803,7 @@ async fn fleet_update_ws(mut socket: axum::extract::ws::WebSocket) {
     drop(socket.close().await);
 }
 
-const ROSTER_PUSH_TICK: std::time::Duration = std::time::Duration::from_secs(2);
+const ROSTER_PUSH_TICK: Duration = Duration::from_secs(2);
 
 async fn systems_ws_handler(
     ws: axum::extract::ws::WebSocketUpgrade,
@@ -1844,7 +1844,7 @@ async fn systems_ws(mut socket: axum::extract::ws::WebSocket, ctx: contract::Too
         tokio::select! {
             _ = tick.tick() => {}
             incoming = socket.recv() => match incoming {
-                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                None | Some(Err(_) | Ok(Message::Close(_))) => break,
                 _ => continue,
             },
         }

@@ -764,7 +764,7 @@ fn match_clusters(
 // utilities and the ~60-line bucketing block in `peers.svelte.ts`.
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 pub struct MeshInstanceAddress {
     pub kind: String,
     pub kind_label: String,
@@ -786,7 +786,7 @@ pub enum SystemState {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 #[schemars(
     description = "Fully-shaped instance row the frontend systems UI renders directly, in the same camelCase wire form as the rest of the surface so the typed SDK from regen flows through unchanged."
 )]
@@ -1893,7 +1893,7 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> anyhow::Resul
     }))
 }
 
-pub async fn systems_roster(ctx: &contract::ToolCtx) -> anyhow::Result<MeshInstancesOutput> {
+pub async fn systems_roster(ctx: &contract::ToolCtx) -> Result<MeshInstancesOutput> {
     let sees_update_state = may_see_update_state(ctx);
     let reads_alerts = may_read_alerts(ctx);
     let mut out = collect_mesh_instances().await?;
@@ -1933,7 +1933,7 @@ impl MeshInstance {
         self.update_checked_secs = None;
     }
 
-    fn hide_alerts(&mut self) {
+    const fn hide_alerts(&mut self) {
         self.alerts = None;
     }
 }
@@ -2062,14 +2062,8 @@ pub async fn collect_mesh_instances() -> anyhow::Result<MeshInstancesOutput> {
             if inst.state == SystemState::Stale && p.last_seen_at > 0 {
                 inst.last_seen_at = Some(p.last_seen_at);
             }
-            apply_report(
-                &mut inst,
-                crate::mesh::peer_info::cached_detail(&p.peer_id).as_ref(),
-            );
-            resolve_route(
-                &mut inst,
-                crate::mesh::route_health::last_reached(&p.peer_id),
-            );
+            apply_report(&mut inst, peer_info::cached_detail(&p.peer_id).as_ref());
+            resolve_route(&mut inst, route_health::last_reached(&p.peer_id));
             instances.push(inst);
         }
     }

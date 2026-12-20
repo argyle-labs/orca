@@ -801,8 +801,7 @@ fn active_user_alerts() -> u32 {
         audience: Some(notifications::dismissable::Audience::User),
     };
     notifications::dismissable::list(&filter)
-        .map(|rows| u32::try_from(rows.len()).unwrap_or(u32::MAX))
-        .unwrap_or(0)
+        .map_or(0, |rows| u32::try_from(rows.len()).unwrap_or(u32::MAX))
 }
 
 pub(crate) async fn local_status() -> Option<SystemStatusReport> {

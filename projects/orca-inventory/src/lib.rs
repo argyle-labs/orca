@@ -1036,7 +1036,7 @@ mod tests {
             system: Some(sys),
             reachable_addrs: vec![],
             available_versions: vec![],
-            state: Default::default(),
+            state: system::mesh::SystemState::default(),
             last_seen_at: None,
             route: String::new(),
             disk: None,
