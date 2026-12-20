@@ -41,6 +41,7 @@ pub trait CapabilityProbe: Send + Sync {
 /// All known built-in capability probes. Order is the order they're
 /// probed at startup (cheap probes first so a slow probe can't delay
 /// faster ones).
+#[must_use]
 pub fn builtin_probes() -> Vec<Box<dyn CapabilityProbe>> {
     vec![Box::new(ProxmoxProbe), Box::new(DockerProbe)]
 }
@@ -106,6 +107,7 @@ pub async fn enable(provider: &str) -> Result<HostCapability> {
 /// collector gates. Returns `false` on db error or unknown provider so
 /// "no info" defaults to "don't try", matching the spirit of "only
 /// surface what delta has".
+#[must_use]
 pub fn is_available(provider: &str) -> bool {
     let Ok(conn) = db::open_default() else {
         return false;
@@ -132,8 +134,7 @@ fn now_unix() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 async fn probe_and_store(probe: &dyn CapabilityProbe) -> Result<HostCapability> {
@@ -294,7 +295,7 @@ mod tests {
                 assert!(
                     reason.contains("refusing to run host-mutating `docker`"),
                     "{reason}"
-                )
+                );
             }
             other => panic!("expected Absent, got {other:?}"),
         }

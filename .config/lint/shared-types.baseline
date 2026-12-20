@@ -1,10 +1,10 @@
-Action: orca-notifications orca-system
-App: orca-dev orca-system
-ApplyOutcome: orca-contract orca-system
+Action: orca-notifications orca-system-storage
+App: orca-dev orca-system-ops
+ApplyOutcome: orca-contract orca-system-plugins orca-system-storage
 Auth: orca-openapi orca-plugin-toolkit-build
 BoxFuture: orca-model orca-utils
 Capability: orca-contract orca-media orca-storage orca-utils
-CatalogEntry: orca-contract orca-system
+CatalogEntry: orca-contract orca-system-plugins
 Client: orca-graphql orca-plugin-toolkit orca-utils
 ClientBuilder: orca-plugin-toolkit orca-utils
 Command: orca-plugin-toolkit orca-server
@@ -15,16 +15,16 @@ EnvVar: orca-contract orca-deploy-target
 Event: orca-notifications orca-plugin-toolkit
 ExecOutput: orca-container-runtime orca-contract
 Field: orca-notifications orca-plugin-toolkit-build
-Finding: orca-contract orca-system
-Frame: orca-plugin-proto orca-system
+Finding: orca-contract orca-system-ops
+Frame: orca-plugin-proto orca-system-storage
 Health: orca-contract orca-server orca-storage
 IdArg: orca-container-runtime orca-storage
 Incoming: orca-dev orca-plugin-toolkit
 Inner: orca-plugin-toolkit orca-utils
 InvokeThunk: orca-agents orca-containers orca-contract orca-deploy-target orca-media orca-notifications orca-service orca-storage
 ListFilter: orca-container-runtime orca-notifications
-LxcExecResult: orca-plugin-toolkit orca-system
-LxcPushResult: orca-plugin-toolkit orca-system
+LxcExecResult: orca-plugin-toolkit orca-system-lifecycle
+LxcPushResult: orca-plugin-toolkit orca-system-lifecycle
 MappingRow: orca-db orca-plugin-toolkit
 Message: orca-model orca-utils
 Model: orca-contract orca-db
@@ -34,38 +34,38 @@ Notification: orca-notifications orca-utils
 OpenApiSpecRow: orca-db orca-plugin-toolkit
 Page: orca-contract orca-db
 Param: orca-openapi orca-plugin-toolkit-build
-Pending: orca-media orca-replicate orca-system
-Plan: orca-spec orca-system
-PluginCreateArgs: orca-plugins orca-system
-PluginCreateOutput: orca-plugins orca-system
-PluginDetailArgs: orca-plugins orca-system
-PluginDetailOutput: orca-plugins orca-system
-PluginListArgs: orca-plugins orca-system
-PluginListOutput: orca-plugins orca-system
+Pending: orca-media orca-replicate orca-system-storage
+Plan: orca-spec orca-system-storage
+PluginCreateArgs: orca-plugins orca-system-plugins
+PluginCreateOutput: orca-plugins orca-system-plugins
+PluginDetailArgs: orca-plugins orca-system-plugins
+PluginDetailOutput: orca-plugins orca-system-plugins
+PluginListArgs: orca-plugins orca-system-plugins
+PluginListOutput: orca-plugins orca-system-plugins
 PluginRow: orca-db orca-plugin-toolkit orca-plugins
-PluginUpdateArgs: orca-plugins orca-system
-PluginUpdateOutput: orca-plugins orca-system
+PluginUpdateArgs: orca-plugins orca-system-plugins
+PluginUpdateOutput: orca-plugins orca-system-plugins
 Provider: orca-media orca-model orca-storage
-PruneReport: orca-container-runtime orca-system
-RecoverOutcome: orca-storage orca-system
+PruneReport: orca-backup orca-container-runtime
+RecoverOutcome: orca-storage orca-system-storage
 Registry: orca-plugin-loader orca-spec
 Request: orca-plugin-toolkit orca-utils orca-wol
 RequestBuilder: orca-plugin-toolkit orca-utils
 Response: orca-plugin-toolkit orca-utils
-Retention: orca-contract orca-system
+Retention: orca-contract orca-system-ops
 Risk: orca-contract orca-utils
-Route: orca-db orca-notifications orca-system orca-utils
+Route: orca-db orca-mesh orca-notifications orca-utils
 Sample: orca-db orca-utils
 Scope: orca-media orca-system orca-utils
-SecretFile: orca-storage orca-system
+SecretFile: orca-storage orca-system-storage
 ServerRow: orca-mcp orca-plugin-toolkit
 Session: orca-auth orca-contract orca-conversation orca-plugin-loader
 Severity: orca-contract orca-notifications
-Share: orca-storage orca-system
-ShareRow: orca-namespace orca-system
+Share: orca-storage orca-system-storage
+ShareRow: orca-namespace orca-system-storage
 State: orca-auth orca-notifications
 StatusArgs: orca-config-source orca-storage
-Target: orca-deploy-target orca-dispatch orca-plugin-loader orca-system
+Target: orca-deploy-target orca-dispatch orca-mesh orca-plugin-loader
 ToolCall: orca-contract orca-plugin-proto
 ToolDef: orca-contract orca-plugin-abi orca-plugin-proto
 Verdict: orca-media orca-replicate

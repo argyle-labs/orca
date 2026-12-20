@@ -18,7 +18,7 @@ There is no server package and client package. The same `orca` executable is
 the daemon, the CLI, the mesh peer, and the embeddable library. Which of those
 it acts as depends on how it was invoked, not on which build you installed.
 
-Why it matters to you as a learner: when you read `projects/system/src/install.rs`
+Why it matters to you as a learner: when you read `projects/system-lifecycle/src/install.rs`
 you are reading code that runs on the machine being installed *and* on the
 machine driving the install. There is no "agent side" to go look for.
 

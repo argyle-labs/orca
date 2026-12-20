@@ -1,0 +1,68 @@
+[package]
+name = "orca-system-lifecycle"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "system_lifecycle"
+path = "src/lib.rs"
+
+[dependencies]
+mesh = { workspace = true }
+system-plugins = { workspace = true }
+system-storage = { workspace = true }
+backup = { workspace = true }
+system = { workspace = true }
+plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
+dispatch = { workspace = true, default-features = true, features = ["core"] }
+plugin-loader = { workspace = true }
+contract = { workspace = true }
+derive = { workspace = true }
+derive-tool = { workspace = true }
+inventory = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+utils = { workspace = true, default-features = true }
+files = { workspace = true }
+agents = { workspace = true }
+db = { workspace = true, default-features = true }
+identities = { workspace = true }
+notifications = { workspace = true, default-features = true }
+futures = { workspace = true }
+rusqlite = { workspace = true }
+uuid = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+clap = { workspace = true }
+sysinfo = { workspace = true }
+sha2 = { workspace = true }
+md-5 = { workspace = true }
+colored = { workspace = true }
+regex = { workspace = true }
+orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+system = { workspace = true, features = ["test-util"] }
+spec = { workspace = true }
+plugin-loader = { workspace = true, features = ["testing"] }
+utils = { workspace = true, features = ["test-scope"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+serial_test = { workspace = true }
+db = { workspace = true, default-features = true, features = ["test-util"] }
+libc = { workspace = true }
+
+[lints]
+workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["md-5"]

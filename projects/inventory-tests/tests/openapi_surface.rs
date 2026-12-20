@@ -21,12 +21,19 @@ use model as _;
 use namespace as _;
 use notifications as _;
 // The server crate's lib target is named `orca`.
+use backup as _;
+use mesh as _;
 use orca as _;
 use orca_inventory as _;
 use plugin_toolkit as _;
 use plugins as _;
 use spec as _;
 use system as _;
+use system_lifecycle as _;
+use system_ops as _;
+use system_plugins as _;
+use system_services as _;
+use system_storage as _;
 
 /// Every schema in the surface, paired with a human-readable origin so a
 /// failure names the tool and side (args/output) that carries the offender.
@@ -357,7 +364,7 @@ fn renamed_since_rc11(
 #[test]
 fn wire_compat_renamed_args_match_the_rc11_schema() {
     let expected = renamed_since_rc11("args", |e| (e.args_schema)());
-    let actual: BTreeMap<String, BTreeSet<String>> = system::mesh::wire_compat::RENAMED_ARGS
+    let actual: BTreeMap<String, BTreeSet<String>> = mesh::wire_compat::RENAMED_ARGS
         .iter()
         .map(|(tool, keys)| {
             (

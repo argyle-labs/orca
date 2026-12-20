@@ -135,3 +135,65 @@ pub trait ProvideFleetUpdate {
 pub fn register_fleet_update(ctx: &mut contract::ToolCtx, p: &impl ProvideFleetUpdate) {
     ctx.register_service(p.fleet_update());
 }
+
+#[derive::camel_aliases]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Default)]
+#[serde(default)]
+#[schemars(
+    description = "Result of a `system.update` call.\n\nEvery field carries `#[serde(default)]` so a controller running rc.N can decode a response from a peer running rc.N-1 even when the older peer omits a field that was added later. Without this, a single missing field would fail the entire decode and the controller would report failure for a call that actually applied successfully on the peer. See [[project-update-path-fix-plan-2026-06-01]] fix #1."
+)]
+pub struct SystemUpdateOutput {
+    pub current_version: String,
+    pub channel: String,
+    #[schemars(
+        description = "Every selectable update channel (stable, beta). Lets callers render a channel picker without hard-coding the set."
+    )]
+    pub channels: Vec<String>,
+    pub pinned_to: Option<String>,
+    #[schemars(
+        description = "One page of the channel-scoped version list, ordered most-recent-first. The page is selected by `versions_page`/`versions_per_page`; the entries no longer carry `is_current` (compare `tag` to `current_version`)."
+    )]
+    pub available_versions: Vec<crate::update::VersionEntry>,
+    #[schemars(
+        description = "Total number of releases visible on this channel (the full list length, not the returned page) — drives a pager alongside `available_versions`."
+    )]
+    pub versions_total: usize,
+    #[schemars(description = "Zero-based page index echoed back (defaults resolved server-side).")]
+    pub versions_page: usize,
+    #[schemars(description = "Page size echoed back (defaults resolved server-side).")]
+    pub versions_per_page: usize,
+    pub latest: Option<String>,
+    pub applied: Option<String>,
+    pub hostname: Option<String>,
+    pub fqdn: Option<String>,
+    pub addressing_set: Vec<String>,
+    pub os_package_result: Option<String>,
+    pub notes: Vec<String>,
+    pub errors: Vec<String>,
+    #[schemars(
+        description = "Present when a binary swap landed but the daemon has not yet been observed running the new version. Cleared on daemon startup once `current_version` matches `target`. Lets remote callers distinguish \"apply succeeded and restarted\" from \"apply succeeded but supervisor never restarted us\" — the latter previously returned identical success."
+    )]
+    pub pending_restart: Option<PendingRestart>,
+    #[schemars(
+        description = "True when `latest` is strictly newer than `current_version` under semver, ignoring dev-build suffixes (`-dev+g<sha>`, `-dev+local`, and the trailing `.dirty` older peers still report). Computed server-side so REST/MCP/CLI callers and the web UI all agree without re-implementing the comparator. `None` when either side is missing or unparseable."
+    )]
+    pub update_available: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "True when this host structurally cannot obtain a release asset: it holds no local `github_token` and has no paired member to delegate the fetch to (#652). Reported on a DRY RUN preview so an operator sees \"this host cannot update\" before committing to a real run, instead of discovering it per-host mid-fan-out.\n\n`None` from a peer too old to compute it — absence is \"unknown\", never \"not blocked\"."
+    )]
+    pub fetch_blocked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Why [`Self::fetch_blocked`] is true, naming the same two remedies the runtime delegate failure names. `None` when not blocked or unknown."
+    )]
+    pub fetch_blocked_reason: Option<String>,
+}
+
+#[derive::camel_aliases]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone)]
+#[serde(default)]
+pub struct PendingRestart {
+    pub target: String,
+    pub age_secs: u64,
+}

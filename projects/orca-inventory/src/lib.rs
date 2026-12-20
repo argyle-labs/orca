@@ -23,10 +23,10 @@
 
 use anyhow::Result;
 use derive_tool::orca_tool;
+use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use system::mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 
 // ── Output shapes ───────────────────────────────────────────────────────────
 
@@ -973,7 +973,7 @@ fn index_tree(
 mod tests {
     use super::*;
     use contract::TopologyClaim;
-    use system::system::TopologyFacts;
+    use system::system_info_types::TopologyFacts;
 
     fn empty_sys() -> TopologyFacts {
         TopologyFacts::default()
@@ -1024,7 +1024,7 @@ mod tests {
             system: Some(sys),
             reachable_addrs: vec![],
             available_versions: vec![],
-            state: system::mesh::SystemState::default(),
+            state: mesh::SystemState::default(),
             last_seen_at: None,
             route: String::new(),
             disk: None,

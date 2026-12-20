@@ -1,7 +1,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) fn ctx_as(dir: &Path, role: &str) -> contract::ToolCtx {
+#[must_use]
+pub fn ctx_as(dir: &Path, role: &str) -> contract::ToolCtx {
     contract::ToolCtx::new(Arc::new(contract::config::Config {
         anthropic_api_key: None,
         lmstudio_url: String::new(),

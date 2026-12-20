@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use contract::{CallerIdentity, PeerRef, RemoteExec};
+use system_lifecycle as _;
 
 const NEXT_HOP: &str = "019f0000-0000-7000-8000-0000000000c3";
 const AUDIT: &str = "service.instance.audit";
@@ -9,7 +10,7 @@ const RELAY: &str = "019f0000-0000-7000-8000-0000000000b2";
 fn relayed_ctx(transport: Arc<dyn RemoteExec>) -> anyhow::Result<contract::ToolCtx> {
     let mut ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::load()?));
     ctx.register_service(transport);
-    ctx.register_service(system::mesh::RelayingPeer(RELAY.into()));
+    ctx.register_service(mesh::RelayingPeer(RELAY.into()));
     ctx.set_peer(Some(NEXT_HOP.into()));
     Ok(ctx)
 }
@@ -32,7 +33,7 @@ fn assert_opaque(text: &str, leaks: &[&str]) {
 
 #[tokio::test]
 async fn a_relay_transport_refuses_any_caller_it_did_not_authenticate() -> anyhow::Result<()> {
-    let Err(err) = system::mesh::RelayedMeshRemoteExec
+    let Err(err) = mesh::RelayedMeshRemoteExec
         .exec(
             NEXT_HOP,
             "config.list",
@@ -51,7 +52,7 @@ async fn a_relay_transport_refuses_any_caller_it_did_not_authenticate() -> anyho
 
 struct CallerSpy {
     seen: tokio::sync::Mutex<Vec<Option<CallerIdentity>>>,
-    relay: Option<system::mesh::RelayedMeshRemoteExec>,
+    relay: Option<mesh::RelayedMeshRemoteExec>,
 }
 
 impl CallerSpy {
@@ -65,7 +66,7 @@ impl CallerSpy {
     fn around_relay() -> Arc<Self> {
         Arc::new(Self {
             seen: tokio::sync::Mutex::new(Vec::new()),
-            relay: Some(system::mesh::RelayedMeshRemoteExec),
+            relay: Some(mesh::RelayedMeshRemoteExec),
         })
     }
 
@@ -174,11 +175,11 @@ async fn a_relayed_ctx_cannot_sign_a_caller_through_a_direct_exec() -> anyhow::R
     let mut ctx = relayed_ctx(CallerSpy::answering())?;
     ctx.set_verified_caller(Some(identity("admin", "admin")));
 
-    let Err(err) = system::mesh::exec::exec_with(
+    let Err(err) = mesh::exec::exec_with(
         "not-a-member",
         "system.mesh.update",
         serde_json::json!({}),
-        system::mesh::CallOrigin::of(&ctx),
+        mesh::CallOrigin::of(&ctx),
         None,
         true,
     )
@@ -199,9 +200,9 @@ async fn a_relayed_fan_out_says_it_cannot_fan_out_further() -> anyhow::Result<()
     ctx.set_verified_caller(Some(identity("admin", "admin")));
 
     let gathered = contract::fanout::gather(&ctx, Vec::new(), |id, ctx| async move {
-        contract::fanout::exec_at::<system::service_instance::ServiceInstanceAudit>(
+        contract::fanout::exec_at::<system_services::service_instance::ServiceInstanceAudit>(
             &id,
-            &system::service_instance::ServiceInstanceAuditArgs {},
+            &system_services::service_instance::ServiceInstanceAuditArgs {},
             &ctx,
         )
         .await

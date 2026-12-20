@@ -27,11 +27,18 @@ use files as _;
 use namespace as _;
 // ntfy extracted to ~/code/ntfy (argyle-labs/ntfy) — loads via the cdylib
 // plugin-loader, like jellyfin/plex/nfs; no static force-link needed.
+use backup as _;
 use config_source as _;
+use mesh as _;
 use orca_inventory as _;
 use plugins as _;
 use spec as _;
 use system as _;
+use system_lifecycle as _;
+use system_ops as _;
+use system_plugins as _;
+use system_services as _;
+use system_storage as _;
 
 pub mod daemon_client;
 pub mod mcp;

@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use contract::{CallerIdentity, PeerRef, RemoteExec};
+use system_plugins as _;
 
 const OWNER: &str = "019f0000-0000-7000-8000-0000000000d4";
 const RELAY: &str = "019f0000-0000-7000-8000-0000000000b2";
@@ -52,7 +53,7 @@ fn host_ctx(relayed: bool) -> anyhow::Result<contract::ToolCtx> {
     ctx.register_service::<Arc<dyn RemoteExec>>(Arc::new(OwnerLogs));
     ctx.set_caller(Some(identity("host_admin", "admin")));
     if relayed {
-        ctx.register_service(system::mesh::RelayingPeer(RELAY.into()));
+        ctx.register_service(mesh::RelayingPeer(RELAY.into()));
     }
     Ok(ctx)
 }

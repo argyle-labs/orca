@@ -19,9 +19,7 @@ pub use utils::shutdown::{shutdown, token as shutdown_token};
 /// A periodic job's logic. Returned errors are logged at `debug` and
 /// recorded in `scheduler_runs`; the loop keeps running.
 pub type TickFn = Box<
-    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send>>
-        + Send
-        + Sync,
+    dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> + Send + Sync,
 >;
 
 /// Configure a periodic job.
@@ -61,6 +59,7 @@ pub(crate) fn daemon_key() -> Option<&'static contract::invocation_scope::Daemon
 /// Spawn the loop. Returns immediately; the task runs until the process
 /// exits. Callers should drop the handle to "leak it" — that's the
 /// daemon-task convention.
+#[must_use]
 pub fn spawn(spec: PeriodicSpec, tick: TickFn) -> JoinHandle<()> {
     let Some(key) = daemon_key() else {
         return tokio::spawn(async {});
@@ -69,15 +68,15 @@ pub fn spawn(spec: PeriodicSpec, tick: TickFn) -> JoinHandle<()> {
         let shutdown = shutdown_token();
         if !spec.initial_delay.is_zero() {
             tokio::select! {
-                _ = tokio::time::sleep(spec.initial_delay) => {}
-                _ = shutdown.cancelled() => return,
+                () = tokio::time::sleep(spec.initial_delay) => {}
+                () = shutdown.cancelled() => return,
             }
         }
         loop {
             run_one(spec.name, &tick).await;
             tokio::select! {
-                _ = tokio::time::sleep(spec.interval) => {}
-                _ = shutdown.cancelled() => return,
+                () = tokio::time::sleep(spec.interval) => {}
+                () = shutdown.cancelled() => return,
             }
         }
     }))
@@ -140,7 +139,7 @@ fn record_run(
 pub fn boxed<F, Fut>(f: F) -> TickFn
 where
     F: Fn() -> Fut + Send + Sync + 'static,
-    Fut: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+    Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     Box::new(move || Box::pin(f()))
 }
@@ -157,7 +156,7 @@ mod tests {
             PeriodicSpec {
                 name: "daemon-scope-test",
                 initial_delay: Duration::ZERO,
-                interval: Duration::from_secs(3600),
+                interval: Duration::from_hours(1),
             },
             boxed(move || {
                 let tx = tx.clone();

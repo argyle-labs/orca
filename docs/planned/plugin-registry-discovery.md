@@ -27,7 +27,7 @@ manifests) remains.
 
 ## Today
 
-- `projects/system/src/plugin_discovery.rs` lists the `argyle-labs` org on the
+- `projects/system-plugins/src/plugin_discovery.rs` lists the `argyle-labs` org on the
   active release source (`release_source_api`: Gitea, else GitHub) and keeps
   non-archived repos carrying the `plugin` topic.
 - Each plugin repo's recent releases name its plugins: an asset

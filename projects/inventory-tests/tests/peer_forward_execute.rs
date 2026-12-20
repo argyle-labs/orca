@@ -7,7 +7,14 @@ use std::sync::{Arc, Mutex};
 
 use contract::{CallerIdentity, RemoteExec};
 
+use backup as _;
+use mesh as _;
 use system as _;
+use system_lifecycle as _;
+use system_ops as _;
+use system_plugins as _;
+use system_services as _;
+use system_storage as _;
 
 /// Records every forwarded call and answers with a fixed body.
 #[allow(clippy::disallowed_types)]

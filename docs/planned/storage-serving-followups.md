@@ -48,7 +48,7 @@ progress. Confirm convergence recovers on its own once the sources return
 healthy. Separately, a fresh `storage mount update --action apply` on node-16
 rendered nothing (`changed: []`) for a placement that was enabled with a correct
 host id and an enabled share + routes — investigate whether the render gap is
-independent of source health (`projects/system/src/mount_converge.rs`).
+independent of source health (`projects/system-storage/src/mount_converge.rs`).
 
 ### 4. unRAID `plugin install` does not restart the daemon  ·  §1.2
 

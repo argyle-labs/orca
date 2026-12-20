@@ -34,11 +34,15 @@ Transport-specific domain logic lives in the domain crates;
 
 ```
 projects/
+  acquisition/     generic acquisition domain (search/grab drivers, blocklist, matching)
   agents/          core agents domain: agent/hook/skill/command/fragment registry (the base roster is registered by the external argyle-labs/agents plugin)
   auth/            credentials, sessions/tokens, PKI (CA + cert mint/rotate)
+  backup/          backup runs, stores, restore and retention tools (orca-backup)
+  config-source/   config rows and their sources
+  container-runtime/  container runtime SDK seam
+  containers/      runtime-agnostic container model + adapter trait
   contract/        stable contract types + metadata traits (cache-friendly leaf)
   conversation/    agent session state + background agent jobs
-  containers/      runtime-agnostic container model + adapter trait
   db/              encrypted SQLite: config rows, migrations, registries, manifest parser
   deploy-target/   generic deploy-target domain (one model, one adapter trait, one registry)
   derive/          stable proc-macros (orca_struct/orca_error/orca_async, aliases)
@@ -47,11 +51,17 @@ projects/
   derive-tool/     #[orca_tool] + #[endpoint_tool] proc-macros
   dev/             developer-only tooling (cargo-watch supervisor, dist helpers)
   dispatch/        tool dispatcher (routing + manifest emit); exports DISPATCHER
+  eslint-config/   shared ESLint config for TypeScript surfaces
   files/           generic fs primitives (list/read/search/tree/stat) + vault
   graphql/         generic stateless GraphQL client
+  hosts/           host status: which hosts exist and whether they are up
+  identities/      principals: users, groups, hosts, systems
   inventory-tests/ test-only crate linking every domain (inventory population)
+  lint-ratchet/    clippy warning ratchet against .config/lint-baseline.json
   macro-runtime/   registration types/paths the derive macros expand into
   mcp/             MCP serving core: the long-lived McpPool JSON-RPC client
+  media/           generic media domain: media types, units, served_by/downloaded_by
+  mesh/            mesh: mTLS, mDNS discovery, pairing, peer exec, cert rotation, power and wake (orca-mesh)
   model/           LLM engine + backends (Claude / LMStudio / Ollama) — core
   namespace/       resource grouping — shareable per-user workspaces
   notifications/   backend-agnostic event/notification dispatcher
@@ -64,15 +74,25 @@ projects/
   plugin-runtime/  plugin binary entry point: serve(plugin) on tool-registry's INVENTORY_DISPATCHER
   plugin-toolkit-build/  build.rs codegen for typed OpenAPI/GraphQL clients
   replicate/       mesh table replication: LWW export/merge (package orca-replicate, depends on utils only)
-  system/mesh/     mesh: mTLS, mDNS discovery, pairing, dispatch, cert rotation
+  route/           route model and route invocation
   runtime/         plugin host (package name `plugins`): registry + KV + install
+  secrets/         secret storage and references
   server/          thin HTTP+MCP transport layer (binary `orca`)
   service/         generic service domain (deployable services, location-agnostic)
   spec/            OpenAPI/GraphQL spec registry tools
   storage/         generic storage adapter trait + registry
-  system/          install/update/scheduler/daemon/host/topology — lifecycle core
+  system/          system base: host identity, system id/info, release + self-update, periodic jobs, policy scope, capability, fleet types (orca-system)
+  system-lifecycle/  install, daemon, scheduler, cron, packages, lxc exec, config tools, the system.* tools and the fleet update fan-out (orca-system-lifecycle)
+  system-ops/      logs + log TUI, notifications, telemetry, security, certs, dns/disk/config/capacity diagnostics (orca-system-ops)
+  system-plugins/  plugin manager, fetch, discovery, apply, signature checks, release targets (orca-system-plugins)
+  system-services/ service endpoints/instances/tools and the container reconciler (orca-system-services)
+  system-storage/  quotas, mounts, shares, autofs, replication, source election, CI runner (orca-system-storage)
+  thin-plugin-fixture/  minimal plugin used to test the plugin toolkit surface
   tool-registry/   what #[orca_tool] expands into: registrations, ErasedTool, CliOp, register_op!
   utils/           shared helpers (config, hashing, path, http, pki, jsonrpc)
+  verb-shape/      canonical verb names and shapes
+  wol/             Wake-on-LAN magic packets
+  workspace-hack/  cargo-hakari feature-unification crate
 ```
 
 The SvelteKit web UI ships as an out-of-process plugin, **peacock** (repo
@@ -83,10 +103,33 @@ peacock's `peacock.render` tool in prod, or to peacock's Vite dev server (the
 web provider's declared `dev_upstream`) in dev. The `ui.enabled` DB setting
 gates the `/` owner at runtime. See [`OUT-OF-PROCESS-PLUGINS.md`](OUT-OF-PROCESS-PLUGINS.md).
 
-System lifecycle lives in `projects/system/`. The major modules
-(`install.rs`, `update.rs`, `scheduler.rs`, `daemon.rs`, `host.rs`,
-`system_info*`, `topology/`, plus the convergence drivers
-`container_reconcile.rs` and `mount_converge.rs`) are the surface the initiatives
+The system domain is a base crate plus leaves, so an edit rebuilds one leaf
+and `server` rather than the whole domain:
+
+```
+orca-system (base)
+  ├─ orca-mesh ─────────────┐
+  ├─ orca-system-plugins    │
+  ├─ orca-system-storage ───┤
+  ├─ orca-system-ops        │
+  │                          ├─ orca-system-services ── orca-backup
+  │                          └─ orca-inventory
+  └─ orca-system-lifecycle (depends on every leaf above)
+```
+
+Leaves depend on the base and on lower leaves only. Where the base must reach
+code that lives in a leaf, the leaf registers an `inventory` hook the base
+iterates: `host::LocalSummaryWarmer` (mesh warms the `system.detail` summary
+owned by lifecycle), `update::PostApplyHook` (lifecycle refreshes the
+privileged copy after a self-update) and `policy_scope::MemberClassProbe`
+(storage reports `ci-runner`, mesh reports `workstation`). The fleet fan-out
+behind `system.update` lives in lifecycle and reaches mesh's
+`fleet_targets`. `server` links every leaf with `use <leaf> as _;` so each
+leaf's `#[orca_tool]` registrations reach the binary;
+`inventory-tests/tests/server_tool_set.rs` pins the linked tool set.
+
+The convergence drivers `container_reconcile.rs` (orca-system-services) and
+`mount_converge.rs` (orca-system-storage) are the surface the initiatives
 tracked in [`planned/`](planned/) extend.
 
 **Self-heal / remediation.** `container_reconcile.rs` is a periodic per-host

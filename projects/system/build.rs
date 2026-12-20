@@ -27,22 +27,19 @@ fn resolve_build_target() -> String {
     {
         return t;
     }
-    match reconstruct_target_triple() {
-        Some(t) => {
-            println!(
-                "cargo:warning=TARGET env var missing; reconstructed build target triple as {t} \
-                 from CARGO_CFG_TARGET_* — verify the build toolchain"
-            );
-            t
-        }
-        None => {
-            println!(
-                "cargo:warning=cannot determine build target triple (TARGET and \
-                 CARGO_CFG_TARGET_* all unset); baking unknown-target — self-update and \
-                 plugin-asset resolution by triple will NOT work for this binary"
-            );
-            "unknown-target".to_owned()
-        }
+    if let Some(t) = reconstruct_target_triple() {
+        println!(
+            "cargo:warning=TARGET env var missing; reconstructed build target triple as {t} \
+             from CARGO_CFG_TARGET_* — verify the build toolchain"
+        );
+        t
+    } else {
+        println!(
+            "cargo:warning=cannot determine build target triple (TARGET and \
+             CARGO_CFG_TARGET_* all unset); baking unknown-target — self-update and \
+             plugin-asset resolution by triple will NOT work for this binary"
+        );
+        "unknown-target".to_owned()
     }
 }
 

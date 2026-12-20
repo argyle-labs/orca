@@ -37,6 +37,13 @@ agents = { workspace = true, default-features = true }
 auth = { workspace = true }
 plugins = { workspace = true }
 system = { workspace = true }
+mesh = { workspace = true }
+system-plugins = { workspace = true }
+system-storage = { workspace = true }
+system-ops = { workspace = true }
+system-services = { workspace = true }
+backup = { workspace = true }
+system-lifecycle = { workspace = true }
 notifications = { workspace = true, default-features = true }
 files = { workspace = true }
 orca-inventory = { workspace = true }

@@ -112,9 +112,9 @@ run `orca --help` for the build-current list.
 | Install / delete / self-update (`system.{install,delete,update,serve_release,build,kill}`); channels stable/beta (dev is a state, not a channel), mesh-relay, pinned versions | `projects/system/src/{install.rs,update.rs,commands.rs}` |
 | In-process scheduler (cron tick, periodic primitive, runs table; `schedule.{list,run,status}`) | `projects/system/src/{scheduler.rs,periodic.rs}` |
 | Host identity / status / system_info collectors (`host.info`, `system.detail`) | `projects/system/src/{host.rs,host_identity.rs,host_status.rs}` |
-| Daemon (HTTP 12000 / HTTPS 12443 / mesh 12002, dual-bind, runtime log levels) | `projects/system/src/daemon.rs` |
+| Daemon (HTTP 12000 / HTTPS 12443 / mesh 12002, dual-bind, runtime log levels) | `projects/system-lifecycle/src/daemon.rs` |
 | Config store (SQLite, history, schemas, owner-routing; `config.*`, `schema.*`) | `projects/db/src/config_store.rs` + `projects/db/migrations/` |
-| Mesh: mTLS, mDNS discovery, peer pairing, dispatch, cert rotation (`system.mesh.*`) | `projects/system/src/mesh` |
+| Mesh: mTLS, mDNS discovery, peer pairing, dispatch, cert rotation (`system.mesh.*`) | `projects/mesh/src` |
 | Secrets store (encrypted SQLite; `secrets.*`) + auth (`auth.*`) + PKI (`pki.*`) | `projects/auth/src/{secrets.rs,pki.rs}` |
 | Namespaces — per-user shareable workspaces (`namespace.*`) | `projects/namespace` |
 | Files surface (`files.{list,read,update,delete,stat,search,tree}`) | `projects/files` |
@@ -123,8 +123,8 @@ run `orca --help` for the build-current list.
 | Inventory / topology view (`inventory.*`, `network.topology_view`) — drift-detecting, never applies | `projects/orca-inventory` + `projects/system/src/topology/` |
 | Generic model layer — `ModelBackend` trait + `build_backend()` factory + `model.*` registry surface (concrete backends move to plugins) | `projects/model` |
 | Container reconciler (Docker/LXC via CLI — **auto-start only**, not config reconcile) | `projects/containers/src/reconciler.rs` |
-| Storage client (`storage.{list,shares,mount,unmount,recover}`) — NFS/SMB **client** side | `projects/system/src/storage_tools.rs` |
-| Service backup/restore/deploy/status (`service.*`) | `projects/system/src/service_tools.rs` + `projects/service` |
+| Storage client (`storage.{list,shares,mount,unmount,recover}`) — NFS/SMB **client** side | `projects/system-storage/src/storage_tools.rs` |
+| Service backup/restore/deploy/status (`service.*`) | `projects/system-services/src/service_tools.rs` + `projects/service` |
 | Interactive TUI / REPL + background agent jobs + session logs | `projects/conversation` |
 
 ### Plugin system — shipped
