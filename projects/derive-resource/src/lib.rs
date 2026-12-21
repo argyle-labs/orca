@@ -225,7 +225,7 @@ fn locally_owned_fields(cfg: &ReplicateAttr, field_names: &[String]) -> Vec<Stri
 }
 
 #[cfg(not(test))]
-struct Replication<'a> {
+struct ReplicationAttr<'a> {
     cfg: ReplicateAttr,
     ty: &'a Ident,
     named: &'a Punctuated<Field, Token![,]>,
@@ -236,7 +236,7 @@ struct Replication<'a> {
 }
 
 #[cfg(not(test))]
-impl<'a> Replication<'a> {
+impl<'a> ReplicationAttr<'a> {
     fn new(input: &'a DeriveInput) -> syn::Result<Self> {
         let mut cfg = parse_replicate_attr(&input.attrs)?;
         let ty = &input.ident;
@@ -578,7 +578,7 @@ impl<'a> Replication<'a> {
 
 #[cfg(not(test))]
 fn expand_replicated(input: &DeriveInput) -> syn::Result<TokenStream2> {
-    let replication = Replication::new(input)?;
+    let replication = ReplicationAttr::new(input)?;
     let crate_path = &replication.cfg.crate_path;
     let ty = replication.ty;
     let table = &replication.cfg.table;

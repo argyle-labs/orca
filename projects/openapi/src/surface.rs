@@ -498,7 +498,7 @@ impl ApiSurface {
             op,
             base_url,
             args,
-            Credentials {
+            RequestCredentials {
                 secret,
                 columns: &columns,
             },
@@ -510,7 +510,7 @@ impl ApiSurface {
         op: &ApiOp,
         base_url: &str,
         args: &Map<String, Value>,
-        credentials: Credentials<'_>,
+        credentials: RequestCredentials<'_>,
     ) -> Result<BuiltRequest> {
         let root = if self.base.api_root.is_empty() {
             base_url.trim_end_matches('/').to_owned()
@@ -551,7 +551,7 @@ impl ApiSurface {
         &self,
         op: &ApiOp,
         auth: &Auth,
-        credentials: Credentials<'_>,
+        credentials: RequestCredentials<'_>,
         parts: &mut RequestParts,
     ) -> Result<()> {
         let secret = credentials
@@ -636,12 +636,12 @@ impl ApiSurface {
 }
 
 #[derive(Clone, Copy)]
-pub struct Credentials<'a> {
+pub struct RequestCredentials<'a> {
     pub secret: Option<&'a str>,
     pub columns: &'a BTreeMap<String, String>,
 }
 
-impl std::fmt::Debug for Credentials<'_> {
+impl std::fmt::Debug for RequestCredentials<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Credentials")
             .field("secret", &self.secret.map(|_| "<redacted>"))
@@ -725,7 +725,7 @@ fn graphql_variables(
     Ok(())
 }
 
-fn column_value<'a>(op: &ApiOp, credentials: Credentials<'a>, col: &str) -> Result<&'a str> {
+fn column_value<'a>(op: &ApiOp, credentials: RequestCredentials<'a>, col: &str) -> Result<&'a str> {
     let v = credentials
         .columns
         .get(col)
@@ -1064,7 +1064,7 @@ mod tests {
             op,
             "https://h",
             &Map::new(),
-            Credentials {
+            RequestCredentials {
                 secret: Some(secret),
                 columns,
             },
@@ -1136,7 +1136,7 @@ mod tests {
                 op,
                 "https://h",
                 &Map::new(),
-                Credentials {
+                RequestCredentials {
                     secret: Some("k"),
                     columns: &cols,
                 },

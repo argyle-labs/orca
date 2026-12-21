@@ -181,7 +181,7 @@ pub struct ReconcileOutcome {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ReconcilePlan<'a> {
+pub struct MediaReconcilePlan<'a> {
     pub expected: &'a [MediaIdentity],
     pub quality: &'a QualityPolicy,
     pub scope: &'a Scope,
@@ -189,12 +189,12 @@ pub struct ReconcilePlan<'a> {
 }
 
 pub async fn reconcile_series(
-    plan: ReconcilePlan<'_>,
+    plan: MediaReconcilePlan<'_>,
     server: &dyn LibraryServer,
     requester: &dyn Requester,
     budget: &mut Budget,
 ) -> Result<ReconcileOutcome, MediaError> {
-    let ReconcilePlan {
+    let MediaReconcilePlan {
         expected,
         quality,
         scope,
@@ -511,7 +511,7 @@ mod tests {
         };
         let req = req();
         let out = reconcile_series(
-            ReconcilePlan {
+            MediaReconcilePlan {
                 expected: &expected,
                 quality: &QualityPolicy::default(),
                 scope: &Scope::All,
@@ -539,7 +539,7 @@ mod tests {
         let srv = Srv { owned: vec![] };
         let req = req();
         let out = reconcile_series(
-            ReconcilePlan {
+            MediaReconcilePlan {
                 expected: &expected,
                 quality: &QualityPolicy::default(),
                 scope: &Scope::All,
@@ -571,7 +571,7 @@ mod tests {
         dry_run: bool,
     ) -> ReconcileOutcome {
         reconcile_series(
-            ReconcilePlan {
+            MediaReconcilePlan {
                 expected,
                 quality: &QualityPolicy::default(),
                 scope: &Scope::All,

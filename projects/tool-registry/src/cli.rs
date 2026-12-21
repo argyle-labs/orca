@@ -91,7 +91,7 @@ pub async fn exec_remote<T: OrcaToolDef>(
             peer,
             T::NAME,
             args_value,
-            contract::CallOrigin {
+            contract::RemoteCallOrigin {
                 caller: outgoing.caller,
                 correlation_id: outgoing.correlation_id,
             },
@@ -142,7 +142,7 @@ pub async fn exec_gated<T: OrcaToolDef>(
                 peer,
                 T::NAME,
                 body,
-                contract::CallOrigin {
+                contract::RemoteCallOrigin {
                     caller: ctx.relay_caller(),
                     correlation_id: ctx.correlation_id().map(str::to_owned),
                 },

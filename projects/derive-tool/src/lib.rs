@@ -693,7 +693,7 @@ fn peer_dispatch_stanza(
                     &__peer_id,
                     #tool_name,
                     __args_value,
-                    #crate_path::contract::CallOrigin {
+                    #crate_path::contract::RemoteCallOrigin {
                         caller: #ctx.relay_caller(),
                         correlation_id: #ctx.correlation_id().map(::std::string::ToString::to_string),
                     },

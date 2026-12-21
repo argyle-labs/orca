@@ -328,7 +328,7 @@ fn serve_session<S: Read + Write + 'static>(
     }));
     let heartbeat = heartbeat.map(|(writer, every)| Heartbeat::start(writer, write_lock, every));
     handshake(&mut *stream.borrow_mut(), &spec)?;
-    Session {
+    DaemonLink {
         stream,
         spec,
         heartbeat,
@@ -373,7 +373,7 @@ fn handshake(stream: &mut (impl Read + Write), spec: &PluginSpec) -> Result<()> 
     }
 }
 
-struct Session<S> {
+struct DaemonLink<S> {
     stream: Rc<RefCell<FrameWriter<S>>>,
     spec: PluginSpec,
     heartbeat: Option<Heartbeat>,
@@ -382,7 +382,7 @@ struct Session<S> {
     desync: Rc<Cell<bool>>,
 }
 
-impl<S: Read + Write + 'static> Session<S> {
+impl<S: Read + Write + 'static> DaemonLink<S> {
     fn serve(&self) -> Result<()> {
         loop {
             if self.desync.get() {

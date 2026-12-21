@@ -1613,9 +1613,9 @@ impl contract::RemoteExec for MeshRemoteExec {
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        origin: contract::CallOrigin,
+        origin: contract::RemoteCallOrigin,
     ) -> Result<serde_json::Value> {
-        let contract::CallOrigin {
+        let contract::RemoteCallOrigin {
             caller,
             correlation_id,
         } = origin;
@@ -1725,9 +1725,9 @@ impl contract::RemoteExec for RelayedMeshRemoteExec {
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        origin: contract::CallOrigin,
+        origin: contract::RemoteCallOrigin,
     ) -> Result<serde_json::Value> {
-        let contract::CallOrigin {
+        let contract::RemoteCallOrigin {
             caller,
             correlation_id,
         } = origin;
@@ -3183,7 +3183,7 @@ pub async fn exec_as_with(
             &pki,
             &id,
             caller_token::ExecCall { tool, args: &args },
-            caller_token::Hop {
+            caller_token::TokenHop {
                 sender: system::host_identity::machine_id(),
                 receiver: &receiver,
             },
@@ -5884,7 +5884,7 @@ mod handler_dispatch_tests {
         let consume = |nonce: &str, issued: i64, now: i64| {
             db::mesh::consume_promotion_grant(
                 &conn,
-                db::mesh::PromotionGrant {
+                db::mesh::NewPromotionGrant {
                     issuer: "relay",
                     nonce,
                     issued_at: issued,

@@ -802,7 +802,7 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
         check_tool_role(
             &path,
             peer_named,
-            CallerGrant {
+            GrantedCaller {
                 role: caller_role.as_deref(),
                 can_mutate: can_mutate.unwrap_or(false),
             },
@@ -902,7 +902,7 @@ const EXTRA_PATH_ROLES: &[(&str, &str)] = &[("/api/subscribe/fleet-update", "adm
 /// rather than falling open to "any", unless the request names a peer (header
 /// or body `peer`) that gates it itself.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct CallerGrant<'a> {
+pub(crate) struct GrantedCaller<'a> {
     pub role: Option<&'a str>,
     pub can_mutate: bool,
 }
@@ -910,9 +910,9 @@ pub(crate) struct CallerGrant<'a> {
 pub(crate) fn check_tool_role(
     path: &str,
     peer_named: bool,
-    caller: CallerGrant<'_>,
+    caller: GrantedCaller<'_>,
 ) -> ToolRoleCheck {
-    let CallerGrant {
+    let GrantedCaller {
         role: caller_role,
         can_mutate,
     } = caller;
@@ -1240,7 +1240,7 @@ mod tests {
             check_tool_role(
                 "/api/health",
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("member"),
                     can_mutate: false
                 }
@@ -1251,7 +1251,7 @@ mod tests {
             check_tool_role(
                 "/",
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: None,
                     can_mutate: false
                 }
@@ -1264,7 +1264,7 @@ mod tests {
             check_tool_role(
                 "/api/v1/",
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: None,
                     can_mutate: false
                 }
@@ -1282,7 +1282,7 @@ mod tests {
             check_tool_role(
                 "/api/v1/__no_such_tool__",
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("admin"),
                     can_mutate: false
                 }
@@ -1293,7 +1293,7 @@ mod tests {
             check_tool_role(
                 "/api/v1/__no_such_tool__",
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: None,
                     can_mutate: false
                 }
@@ -1305,7 +1305,7 @@ mod tests {
             check_tool_role(
                 "/api/v1/__no_such_tool__",
                 true,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("member"),
                     can_mutate: false
                 }
@@ -1322,7 +1322,7 @@ mod tests {
                 check_tool_role(
                     &format!("{TOOLS_PREFIX}{name}"),
                     false,
-                    CallerGrant {
+                    GrantedCaller {
                         role: Some("admin"),
                         can_mutate: false
                     }
@@ -1352,7 +1352,7 @@ mod tests {
                 check_tool_role(
                     path,
                     false,
-                    CallerGrant {
+                    GrantedCaller {
                         role: Some("read"),
                         can_mutate: false
                     }
@@ -1364,7 +1364,7 @@ mod tests {
                 check_tool_role(
                     path,
                     true,
-                    CallerGrant {
+                    GrantedCaller {
                         role: Some("read"),
                         can_mutate: false
                     }
@@ -1376,7 +1376,7 @@ mod tests {
                 check_tool_role(
                     path,
                     false,
-                    CallerGrant {
+                    GrantedCaller {
                         role: Some("admin"),
                         can_mutate: false
                     }
@@ -1390,7 +1390,7 @@ mod tests {
             check_tool_role(
                 "/api/v1/check_tool_role_test%252Eadmin_only",
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("admin"),
                     can_mutate: false
                 }
@@ -1403,7 +1403,7 @@ mod tests {
             check_tool_role(
                 "/api/v1/%ff",
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("admin"),
                     can_mutate: false
                 }
@@ -1796,7 +1796,7 @@ mod tests {
             check_tool_role(
                 &format!("/api/v1/{gated}"),
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some(&ident.role),
                     can_mutate: false
                 }
@@ -2414,7 +2414,7 @@ mod tests {
             check_tool_role(
                 path,
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("admin"),
                     can_mutate: false
                 }
@@ -2425,7 +2425,7 @@ mod tests {
             check_tool_role(
                 path,
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("member"),
                     can_mutate: false
                 }
@@ -2439,7 +2439,7 @@ mod tests {
             check_tool_role(
                 path,
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: None,
                     can_mutate: false
                 }
@@ -2457,7 +2457,7 @@ mod tests {
             check_tool_role(
                 path,
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("member"),
                     can_mutate: true
                 }
@@ -2475,7 +2475,7 @@ mod tests {
                 check_tool_role(
                     path,
                     false,
-                    CallerGrant {
+                    GrantedCaller {
                         role: Some(role),
                         can_mutate: false
                     }
@@ -2492,7 +2492,7 @@ mod tests {
             check_tool_role(
                 path,
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("admin"),
                     can_mutate: false
                 }
@@ -2567,7 +2567,7 @@ mod tests {
             check_tool_role(
                 &format!("{TOOLS_PREFIX}ctr_stack.list"),
                 false,
-                CallerGrant {
+                GrantedCaller {
                     role: Some("member"),
                     can_mutate: false
                 }

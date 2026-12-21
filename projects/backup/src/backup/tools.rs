@@ -3358,7 +3358,7 @@ mod tests {
             peer: &str,
             tool: &str,
             _args: serde_json::Value,
-            _origin: contract::CallOrigin,
+            _origin: contract::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             self.0.lock().unwrap().push(format!("{peer}:{tool}"));
             serde_json::to_value(BackupRunOutput::default()).map_err(Into::into)

@@ -651,7 +651,7 @@ pub enum ReleaseTagging {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Container {
+pub enum ArchiveContainer {
     Loose,
     Archive,
 }
@@ -661,7 +661,7 @@ pub struct SourceRank {
     pub full: SourceCut,
     pub release: ReleaseTagging,
     pub digital: u8,
-    pub archive: Container,
+    pub archive: ArchiveContainer,
     pub size: i64,
     pub file: String,
 }
@@ -682,9 +682,9 @@ impl SourceRank {
             },
             digital: digital_tier(&name.tags),
             archive: if matches!(name.ext.as_str(), "cbz" | "cbr") {
-                Container::Archive
+                ArchiveContainer::Archive
             } else {
-                Container::Loose
+                ArchiveContainer::Loose
             },
             size,
             file: file.to_owned(),

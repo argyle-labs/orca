@@ -12,7 +12,7 @@ pub use identity::{
 
 pub mod reconcile;
 pub use reconcile::{
-    GapAction, ReconcileOutcome, ReconcilePlan, SkipReason, compute_gaps, reconcile_series,
+    GapAction, MediaReconcilePlan, ReconcileOutcome, SkipReason, compute_gaps, reconcile_series,
 };
 
 pub mod seam;
@@ -50,9 +50,10 @@ pub use series_add::{
 };
 pub mod filename;
 pub use filename::{
-    ComicFilename, ComicKey, Container, NumberEdge, NumberKind, ParsedNumber, ReleaseTagging,
-    SourceCut, SourceRank, comic_key, digital_tier, is_generic, is_mobile, is_release_tag,
-    name_numbers, normalize_series, prefix_key, same_comic, similarity, split_year, tag_year,
+    ArchiveContainer, ComicFilename, ComicKey, NumberEdge, NumberKind, ParsedNumber,
+    ReleaseTagging, SourceCut, SourceRank, comic_key, digital_tier, is_generic, is_mobile,
+    is_release_tag, name_numbers, normalize_series, prefix_key, same_comic, similarity, split_year,
+    tag_year,
 };
 pub mod sequence;
 pub use sequence::{

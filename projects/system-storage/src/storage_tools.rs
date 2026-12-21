@@ -903,7 +903,7 @@ async fn share_coord(
                 peer,
                 reboot_tool,
                 serde_json::json!({}),
-                contract::CallOrigin {
+                contract::RemoteCallOrigin {
                     caller: None,
                     correlation_id: None,
                 },
@@ -2145,7 +2145,7 @@ async fn authoritative_foreign_views(
                     &host,
                     "storage.mount.list",
                     args,
-                    contract::CallOrigin {
+                    contract::RemoteCallOrigin {
                         caller,
                         correlation_id: corr,
                     },
@@ -5330,7 +5330,7 @@ mod tests {
                 _peer: &str,
                 tool: &str,
                 args: serde_json::Value,
-                _origin: contract::CallOrigin,
+                _origin: contract::RemoteCallOrigin,
             ) -> anyhow::Result<serde_json::Value> {
                 *self.0.lock().unwrap() = Some((tool.to_owned(), args));
                 Ok(serde_json::Value::Null)

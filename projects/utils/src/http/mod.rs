@@ -689,7 +689,7 @@ impl Inner {
     }
 }
 
-struct Hop {
+struct RedirectHop {
     method: reqwest::Method,
     url: url::Url,
     headers: HashMap<String, String>,
@@ -697,7 +697,7 @@ struct Hop {
     with_body: bool,
 }
 
-impl Hop {
+impl RedirectHop {
     fn apply_redirect_method(&mut self, status: u16) {
         if status == 303 && self.method != reqwest::Method::HEAD
             || matches!(status, 301 | 302) && self.method == reqwest::Method::POST
@@ -962,10 +962,10 @@ impl RequestBuilder {
 
     async fn build_request(
         &self,
-        hop: &Hop,
+        hop: &RedirectHop,
         timeout: Option<Duration>,
     ) -> Result<reqwest::RequestBuilder, HttpError> {
-        let Hop {
+        let RedirectHop {
             method,
             url,
             headers,
@@ -1073,7 +1073,7 @@ impl RequestBuilder {
         )))
     }
 
-    fn first_hop(&self, extra_headers: &[(&str, &str)]) -> Result<Hop, HttpError> {
+    fn first_hop(&self, extra_headers: &[(&str, &str)]) -> Result<RedirectHop, HttpError> {
         let mut url =
             url::Url::parse(&self.url).map_err(|e| HttpError::InvalidUrl(e.to_string()))?;
         if !self.query.is_empty() {
@@ -1083,7 +1083,7 @@ impl RequestBuilder {
         for (k, v) in extra_headers {
             headers.insert((*k).to_owned(), (*v).to_owned());
         }
-        Ok(Hop {
+        Ok(RedirectHop {
             method: self.method.clone(),
             url,
             headers,

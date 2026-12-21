@@ -1043,7 +1043,7 @@ pub fn set_secure(conn: &Connection, secure: bool) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct PromotionGrant<'a> {
+pub struct NewPromotionGrant<'a> {
     pub issuer: &'a str,
     pub nonce: &'a str,
     pub issued_at: i64,
@@ -1052,10 +1052,10 @@ pub struct PromotionGrant<'a> {
 
 pub fn consume_promotion_grant(
     conn: &Connection,
-    grant: PromotionGrant<'_>,
+    grant: NewPromotionGrant<'_>,
     now: i64,
 ) -> Result<()> {
-    let PromotionGrant {
+    let NewPromotionGrant {
         issuer,
         nonce,
         issued_at,
@@ -2056,7 +2056,7 @@ mod tests {
         let (_d, c) = test_conn();
         consume_promotion_grant(
             &c,
-            PromotionGrant {
+            NewPromotionGrant {
                 issuer: "issuer",
                 nonce: &n(1),
                 issued_at: 100,
@@ -2069,7 +2069,7 @@ mod tests {
         assert!(!consumed_promotion_from(&c, "other", &n(1)).unwrap());
         let err = consume_promotion_grant(
             &c,
-            PromotionGrant {
+            NewPromotionGrant {
                 issuer: "issuer",
                 nonce: &n(1),
                 issued_at: 100,

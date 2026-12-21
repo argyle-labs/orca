@@ -441,7 +441,7 @@ fn read_appended(path: &std::path::Path, from: u64) -> Result<(Vec<Record>, u64)
 }
 
 #[derive(Clone, Copy)]
-enum Command {
+enum KeyAction {
     Quit,
     Move(isize),
     Start,
@@ -455,30 +455,30 @@ enum Command {
     CopyView,
 }
 
-const MAIN_KEYS: &[(KeyCode, Command)] = &[
-    (KeyCode::Char('q'), Command::Quit),
-    (KeyCode::Esc, Command::Quit),
-    (KeyCode::Char('j'), Command::Move(1)),
-    (KeyCode::Down, Command::Move(1)),
-    (KeyCode::Char('k'), Command::Move(-1)),
-    (KeyCode::Up, Command::Move(-1)),
-    (KeyCode::PageDown, Command::Move(20)),
-    (KeyCode::PageUp, Command::Move(-20)),
-    (KeyCode::Char('g'), Command::Start),
-    (KeyCode::Char('G'), Command::End),
-    (KeyCode::Char('f'), Command::ToggleFollow),
-    (KeyCode::Char('r'), Command::Reset),
-    (KeyCode::Char('t'), Command::Open(Overlay::Targets)),
-    (KeyCode::Char('?'), Command::Open(Overlay::Help)),
-    (KeyCode::Enter, Command::Open(Overlay::Detail)),
-    (KeyCode::Char('/'), Command::Search),
-    (KeyCode::Char('1'), Command::Level(0)),
-    (KeyCode::Char('2'), Command::Level(1)),
-    (KeyCode::Char('3'), Command::Level(2)),
-    (KeyCode::Char('4'), Command::Level(3)),
-    (KeyCode::Char('5'), Command::Level(4)),
-    (KeyCode::Char('y'), Command::CopyLine),
-    (KeyCode::Char('Y'), Command::CopyView),
+const MAIN_KEYS: &[(KeyCode, KeyAction)] = &[
+    (KeyCode::Char('q'), KeyAction::Quit),
+    (KeyCode::Esc, KeyAction::Quit),
+    (KeyCode::Char('j'), KeyAction::Move(1)),
+    (KeyCode::Down, KeyAction::Move(1)),
+    (KeyCode::Char('k'), KeyAction::Move(-1)),
+    (KeyCode::Up, KeyAction::Move(-1)),
+    (KeyCode::PageDown, KeyAction::Move(20)),
+    (KeyCode::PageUp, KeyAction::Move(-20)),
+    (KeyCode::Char('g'), KeyAction::Start),
+    (KeyCode::Char('G'), KeyAction::End),
+    (KeyCode::Char('f'), KeyAction::ToggleFollow),
+    (KeyCode::Char('r'), KeyAction::Reset),
+    (KeyCode::Char('t'), KeyAction::Open(Overlay::Targets)),
+    (KeyCode::Char('?'), KeyAction::Open(Overlay::Help)),
+    (KeyCode::Enter, KeyAction::Open(Overlay::Detail)),
+    (KeyCode::Char('/'), KeyAction::Search),
+    (KeyCode::Char('1'), KeyAction::Level(0)),
+    (KeyCode::Char('2'), KeyAction::Level(1)),
+    (KeyCode::Char('3'), KeyAction::Level(2)),
+    (KeyCode::Char('4'), KeyAction::Level(3)),
+    (KeyCode::Char('5'), KeyAction::Level(4)),
+    (KeyCode::Char('y'), KeyAction::CopyLine),
+    (KeyCode::Char('Y'), KeyAction::CopyView),
 ];
 
 #[derive(Clone, Copy)]
@@ -575,7 +575,7 @@ fn handle_main_key(app: &mut App, key: KeyEvent) {
     app.flash = None;
     let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
     let command = if ctrl_c {
-        Some(Command::Quit)
+        Some(KeyAction::Quit)
     } else {
         lookup(MAIN_KEYS, key.code)
     };
@@ -583,27 +583,27 @@ fn handle_main_key(app: &mut App, key: KeyEvent) {
         return;
     };
     match command {
-        Command::Quit => app.should_quit = true,
-        Command::Move(delta) => app.move_by(delta),
-        Command::Start => app.jump_to_start(),
-        Command::End => app.jump_to_end(),
-        Command::ToggleFollow => app.follow = !app.follow,
-        Command::Reset => {
+        KeyAction::Quit => app.should_quit = true,
+        KeyAction::Move(delta) => app.move_by(delta),
+        KeyAction::Start => app.jump_to_start(),
+        KeyAction::End => app.jump_to_end(),
+        KeyAction::ToggleFollow => app.follow = !app.follow,
+        KeyAction::Reset => {
             app.filters.reset();
             app.flash = Some("filters reset".into());
         }
-        Command::Open(overlay) => app.overlay = overlay,
-        Command::Search => {
+        KeyAction::Open(overlay) => app.overlay = overlay,
+        KeyAction::Search => {
             app.overlay = Overlay::Search;
             app.filters.search.clear();
         }
-        Command::Level(idx) => {
+        KeyAction::Level(idx) => {
             if let Some(level) = LEVELS.get(idx) {
                 app.filters.toggle_level(level);
             }
         }
-        Command::CopyLine => copy_focused(app),
-        Command::CopyView => copy_view(app),
+        KeyAction::CopyLine => copy_focused(app),
+        KeyAction::CopyView => copy_view(app),
     }
 }
 

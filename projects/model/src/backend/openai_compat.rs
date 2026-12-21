@@ -78,12 +78,12 @@ pub(super) struct ChatChunk {
     #[serde(deserialize_with = "lenient")]
     pub choices: Option<Vec<Choice>>,
     #[serde(deserialize_with = "lenient")]
-    pub usage: Option<Usage>,
+    pub usage: Option<TokenUsage>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-pub(super) struct Usage {
+pub(super) struct TokenUsage {
     #[serde(deserialize_with = "lenient")]
     pub prompt_tokens: Option<u64>,
     #[serde(deserialize_with = "lenient")]
@@ -156,7 +156,7 @@ pub(super) fn saturating_u32(n: u64) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-pub(super) fn apply_usage(result: &mut BackendResponse, usage: &Usage) {
+pub(super) fn apply_usage(result: &mut BackendResponse, usage: &TokenUsage) {
     if let Some(n) = usage.prompt_tokens {
         result.input_tokens = saturating_u32(n);
     }

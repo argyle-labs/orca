@@ -739,7 +739,7 @@ mod tests {
             peer: &str,
             tool: &str,
             args: serde_json::Value,
-            _origin: contract::CallOrigin,
+            _origin: contract::RemoteCallOrigin,
         ) -> Result<serde_json::Value> {
             if self.unreachable || self.down == Some(peer) {
                 bail!("no route to {peer}");

@@ -665,9 +665,9 @@ async fn system_update(
                     execute: !ctx.dry_run(),
                     prerelease: args.prerelease,
                     lock: if args.break_lock {
-                        system::fleet::FleetLock::Break
+                        system::fleet::FleetLockPolicy::Break
                     } else {
-                        system::fleet::FleetLock::Respect
+                        system::fleet::FleetLockPolicy::Respect
                     },
                     scope: if args.daemons_only {
                         system::fleet::FleetUpdateScope::DaemonsOnly

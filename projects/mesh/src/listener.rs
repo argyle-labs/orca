@@ -634,7 +634,7 @@ fn authorize_role_gated(
     let verified = crate::caller_token::verify(
         env,
         crate::caller_token::ExecCall { tool, args },
-        crate::caller_token::Hop {
+        crate::caller_token::TokenHop {
             sender: peer_cn,
             receiver: system::host_identity::machine_id(),
         },
@@ -1945,7 +1945,7 @@ mod tests {
                         tool,
                         args: &serde_json::json!({}),
                     },
-                    crate::caller_token::Hop {
+                    crate::caller_token::TokenHop {
                         sender: ROLE_PEER,
                         receiver: system::host_identity::machine_id(),
                     },
@@ -2231,7 +2231,7 @@ mod tests {
                     tool: "plugin.create",
                     args: &args,
                 },
-                crate::caller_token::Hop {
+                crate::caller_token::TokenHop {
                     sender: ROLE_PEER,
                     receiver: system::host_identity::machine_id(),
                 },
@@ -2359,7 +2359,7 @@ mod tests {
                         tool: custody,
                         args: &args,
                     },
-                    crate::caller_token::Hop {
+                    crate::caller_token::TokenHop {
                         sender: me,
                         receiver: me,
                     },

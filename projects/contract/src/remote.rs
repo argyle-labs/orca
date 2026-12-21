@@ -52,7 +52,7 @@ pub struct PeerRef {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct CallOrigin {
+pub struct RemoteCallOrigin {
     pub caller: Option<CallerIdentity>,
     pub correlation_id: Option<String>,
 }
@@ -87,7 +87,7 @@ pub trait RemoteExec: Send + Sync {
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        origin: CallOrigin,
+        origin: RemoteCallOrigin,
     ) -> Result<serde_json::Value>;
 
     /// Best-effort: force-refresh the runtime snapshot (version / channel /
@@ -131,9 +131,9 @@ mod tests {
             peer: &str,
             tool: &str,
             args: serde_json::Value,
-            origin: CallOrigin,
+            origin: RemoteCallOrigin,
         ) -> Result<serde_json::Value> {
-            let CallOrigin {
+            let RemoteCallOrigin {
                 caller,
                 correlation_id: _correlation_id,
             } = origin;
@@ -188,7 +188,7 @@ mod tests {
                 "peerA",
                 "system.detail",
                 json!({"x": 1}),
-                CallOrigin {
+                RemoteCallOrigin {
                     caller: Some(CallerIdentity {
                         user_id: "u1".into(),
                         username: "scott".into(),

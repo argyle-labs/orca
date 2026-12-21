@@ -100,7 +100,7 @@ pub struct FleetUpdateOutput {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum FleetLock {
+pub enum FleetLockPolicy {
     #[default]
     Respect,
     Break,
@@ -117,7 +117,7 @@ pub enum FleetUpdateScope {
 pub struct FleetUpdateRequest {
     pub execute: bool,
     pub prerelease: bool,
-    pub lock: FleetLock,
+    pub lock: FleetLockPolicy,
     pub scope: FleetUpdateScope,
 }
 

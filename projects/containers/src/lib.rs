@@ -1009,7 +1009,7 @@ async fn exec_detail_at(
             peer,
             <ContainerDetail as contract::OrcaToolDef>::NAME,
             payload,
-            contract::CallOrigin {
+            contract::RemoteCallOrigin {
                 caller: ctx.relay_caller(),
                 correlation_id: ctx.correlation_id().map(str::to_owned),
             },
@@ -1198,7 +1198,7 @@ pub(crate) mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            _origin: contract::CallOrigin,
+            _origin: contract::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             std::future::pending().await
         }
@@ -1283,9 +1283,9 @@ pub(crate) mod tests {
             _peer: &str,
             _tool: &str,
             args: serde_json::Value,
-            origin: contract::CallOrigin,
+            origin: contract::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
-            let contract::CallOrigin {
+            let contract::RemoteCallOrigin {
                 caller,
                 correlation_id: _correlation_id,
             } = origin;
@@ -1368,7 +1368,7 @@ pub(crate) mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            _origin: contract::CallOrigin,
+            _origin: contract::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             use std::sync::atomic::Ordering::SeqCst;
             let now = self.in_flight.fetch_add(1, SeqCst) + 1;
@@ -1430,9 +1430,9 @@ pub(crate) mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            origin: contract::CallOrigin,
+            origin: contract::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
-            let contract::CallOrigin {
+            let contract::RemoteCallOrigin {
                 caller,
                 correlation_id: _correlation_id,
             } = origin;
@@ -1822,7 +1822,7 @@ pub(crate) mod tests {
             peer: &str,
             tool: &str,
             _args: serde_json::Value,
-            _origin: contract::CallOrigin,
+            _origin: contract::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             self.calls
                 .lock()

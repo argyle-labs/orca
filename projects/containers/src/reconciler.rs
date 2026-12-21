@@ -1437,7 +1437,7 @@ pub(crate) async fn tell_owner_update(
     }
     let payload = serde_json::to_value(args)?;
     let value = svc
-        .exec(peer, <ContainerUpdate as contract::OrcaToolDef>::NAME, payload, contract::CallOrigin { caller: ctx.relay_caller(), correlation_id: ctx.correlation_id().map(str::to_owned) })
+        .exec(peer, <ContainerUpdate as contract::OrcaToolDef>::NAME, payload, contract::RemoteCallOrigin { caller: ctx.relay_caller(), correlation_id: ctx.correlation_id().map(str::to_owned) })
         .await
         .map_err(|e| {
             anyhow::anyhow!(

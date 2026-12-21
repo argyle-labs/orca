@@ -862,7 +862,7 @@ async fn run_diag(name: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<
                 peer,
                 name,
                 args,
-                contract::CallOrigin {
+                contract::RemoteCallOrigin {
                     caller: ctx.relay_caller(),
                     correlation_id: ctx.correlation_id().map(str::to_owned),
                 },
@@ -1206,7 +1206,7 @@ mod tests {
                 peer: &str,
                 tool: &str,
                 args: serde_json::Value,
-                _origin: contract::CallOrigin,
+                _origin: contract::RemoteCallOrigin,
             ) -> Result<serde_json::Value> {
                 assert_eq!(peer, "host-x");
                 assert_eq!(tool, "example.echo");
@@ -1256,7 +1256,7 @@ mod tests {
                 _peer: &str,
                 _tool: &str,
                 args: serde_json::Value,
-                _origin: contract::CallOrigin,
+                _origin: contract::RemoteCallOrigin,
             ) -> Result<serde_json::Value> {
                 self.0.lock().unwrap().push(args);
                 Ok(serde_json::Value::Null)
@@ -2089,7 +2089,7 @@ mod tests {
             peer: &str,
             tool: &str,
             _args: serde_json::Value,
-            _origin: contract::CallOrigin,
+            _origin: contract::RemoteCallOrigin,
         ) -> Result<serde_json::Value> {
             self.0
                 .lock()
@@ -2109,9 +2109,9 @@ mod tests {
             peer: &str,
             tool: &str,
             args: serde_json::Value,
-            origin: contract::CallOrigin,
+            origin: contract::RemoteCallOrigin,
         ) -> Result<serde_json::Value> {
-            let contract::CallOrigin {
+            let contract::RemoteCallOrigin {
                 caller,
                 correlation_id,
             } = origin;

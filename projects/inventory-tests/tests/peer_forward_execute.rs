@@ -30,7 +30,7 @@ impl RemoteExec for SpyExec {
         _peer: &str,
         tool: &str,
         args: serde_json::Value,
-        _origin: contract::CallOrigin,
+        _origin: contract::RemoteCallOrigin,
     ) -> anyhow::Result<serde_json::Value> {
         self.calls
             .lock()

@@ -682,7 +682,7 @@ async fn recover_finishes_an_interrupted_rotation() {
                 store::record_rotation(
                     c,
                     &rotation.id,
-                    store::JournalEntry {
+                    store::RotationJournalEntry {
                         step: store::JournalStep::Applied,
                         status: JournalStatus::Running,
                         error: None,

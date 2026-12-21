@@ -981,7 +981,7 @@ pub fn accept_promotion(
     db::pool::with_pooled_or_open(|conn| {
         pdb::consume_promotion_grant(
             conn,
-            pdb::PromotionGrant {
+            pdb::NewPromotionGrant {
                 issuer: relaying_peer.unwrap_or_default(),
                 nonce: &grant.nonce,
                 issued_at: grant.issued_at,

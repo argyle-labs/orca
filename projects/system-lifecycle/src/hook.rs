@@ -164,12 +164,12 @@ struct TranscriptEntry {
 struct TranscriptMessage {
     #[serde(deserialize_with = "string_or_none")]
     role: Option<String>,
-    content: Option<Vec<ContentBlock>>,
+    content: Option<Vec<TranscriptBlock>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct ContentBlock {
+struct TranscriptBlock {
     #[serde(rename = "type", deserialize_with = "string_or_none")]
     kind: Option<String>,
     #[serde(deserialize_with = "string_or_none")]
@@ -203,23 +203,23 @@ fn append_jsonl(path: &Path, record: &impl Serialize) -> Result<()> {
 }
 
 #[derive(Debug)]
-pub struct Blocked(pub String);
+pub struct HookBlocked(pub String);
 
-impl std::fmt::Display for Blocked {
+impl std::fmt::Display for HookBlocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for Blocked {}
+impl std::error::Error for HookBlocked {}
 
 fn block(message: String) -> anyhow::Error {
-    Blocked(message).into()
+    HookBlocked(message).into()
 }
 
 #[must_use]
 pub fn blocked_message(err: &anyhow::Error) -> Option<&str> {
-    err.downcast_ref::<Blocked>().map(|b| b.0.as_str())
+    err.downcast_ref::<HookBlocked>().map(|b| b.0.as_str())
 }
 
 // ── BashGuard ─────────────────────────────────────────────────────────────────

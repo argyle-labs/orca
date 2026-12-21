@@ -187,7 +187,7 @@ pub fn execute(
     unwrap: Option<Unwrapper>,
 ) -> Result<Value> {
     let defs = table.defs_value();
-    validate_against(desc, Direction::Request, args, defs)?;
+    validate_against(desc, SchemaSide::Request, args, defs)?;
     let obj = args
         .as_object()
         .ok_or_else(|| anyhow!("{}: args must be a JSON object", desc.name))?;
@@ -212,17 +212,17 @@ pub fn execute(
         Some(f) => f(parsed.clone()).unwrap_or(parsed),
         None => parsed,
     };
-    validate_against(desc, Direction::Response, &out, defs)?;
+    validate_against(desc, SchemaSide::Response, &out, defs)?;
     Ok(out)
 }
 
 #[derive(Clone, Copy)]
-enum Direction {
+enum SchemaSide {
     Request,
     Response,
 }
 
-impl Direction {
+impl SchemaSide {
     const fn schema(self, desc: &EndpointDescriptor) -> &'static str {
         match self {
             Self::Request => desc.input_schema,
@@ -247,7 +247,7 @@ impl Direction {
 
 fn validate_against(
     desc: &EndpointDescriptor,
-    direction: Direction,
+    direction: SchemaSide,
     value: &Value,
     defs: &Value,
 ) -> Result<()> {

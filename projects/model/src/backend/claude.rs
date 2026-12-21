@@ -31,7 +31,7 @@ enum StreamEvent {
         #[serde(default)]
         index: usize,
         #[serde(default)]
-        content_block: ContentBlock,
+        content_block: ClaudeContentBlock,
     },
     ContentBlockDelta {
         #[serde(default)]
@@ -79,7 +79,7 @@ struct MessageDeltaBody {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct ContentBlock {
+struct ClaudeContentBlock {
     #[serde(rename = "type")]
     kind: String,
     id: Option<String>,
@@ -227,7 +227,7 @@ impl ClaudeStream {
         }
     }
 
-    fn start_block(&mut self, index: usize, block: ContentBlock, output: &OutputSink) {
+    fn start_block(&mut self, index: usize, block: ClaudeContentBlock, output: &OutputSink) {
         match block.kind.as_str() {
             "tool_use" => {
                 let name = block.name.unwrap_or_default();

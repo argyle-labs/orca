@@ -150,7 +150,7 @@ async fn page_on(
             peer,
             <crate::ContainersList as contract::OrcaToolDef>::NAME,
             args,
-            contract::CallOrigin {
+            contract::RemoteCallOrigin {
                 caller: ctx.relay_caller(),
                 correlation_id: ctx.correlation_id().map(str::to_owned),
             },

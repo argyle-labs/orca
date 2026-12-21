@@ -592,7 +592,7 @@ pub async fn fleet_update(
         lock,
         scope,
     } = req;
-    let break_lock = lock == system::fleet::FleetLock::Break;
+    let break_lock = lock == system::fleet::FleetLockPolicy::Break;
     let daemons_only = scope == system::fleet::FleetUpdateScope::DaemonsOnly;
     let execute = execute && !ctx.dry_run();
     let started = utils::time::now();

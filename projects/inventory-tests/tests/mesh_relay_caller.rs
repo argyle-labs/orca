@@ -38,7 +38,7 @@ async fn a_relay_transport_refuses_any_caller_it_did_not_authenticate() -> anyho
             NEXT_HOP,
             "config.list",
             serde_json::json!({}),
-            contract::CallOrigin {
+            contract::RemoteCallOrigin {
                 caller: Some(identity("forged", "super-admin")),
                 correlation_id: None,
             },
@@ -93,9 +93,9 @@ impl RemoteExec for CallerSpy {
         peer: &str,
         tool: &str,
         args: serde_json::Value,
-        origin: contract::CallOrigin,
+        origin: contract::RemoteCallOrigin,
     ) -> anyhow::Result<serde_json::Value> {
-        let contract::CallOrigin {
+        let contract::RemoteCallOrigin {
             caller,
             correlation_id: cid,
         } = origin;
@@ -107,7 +107,7 @@ impl RemoteExec for CallerSpy {
                         peer,
                         tool,
                         args,
-                        contract::CallOrigin {
+                        contract::RemoteCallOrigin {
                             caller,
                             correlation_id: cid,
                         },

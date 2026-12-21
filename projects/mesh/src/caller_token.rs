@@ -98,7 +98,7 @@ pub struct ExecCall<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Hop<'a> {
+pub struct TokenHop<'a> {
     pub sender: &'a str,
     pub receiver: &'a str,
 }
@@ -113,11 +113,11 @@ pub fn mint(
     pki_dir: &std::path::Path,
     identity: &CallerIdentity,
     call: ExecCall<'_>,
-    hop: Hop<'_>,
+    hop: TokenHop<'_>,
     lifetime: Lifetime,
 ) -> Result<utils::pki::SignedEnvelope> {
     let ExecCall { tool, args } = call;
-    let Hop { sender, receiver } = hop;
+    let TokenHop { sender, receiver } = hop;
     let Lifetime { now, ttl_secs } = lifetime;
     let signing =
         utils::pki::load_or_init_bootstrap_key(pki_dir).context("load bootstrap key for token")?;
@@ -158,12 +158,12 @@ pub struct Verified {
 pub fn verify(
     env: &utils::pki::SignedEnvelope,
     call: ExecCall<'_>,
-    hop: Hop<'_>,
+    hop: TokenHop<'_>,
     now: i64,
     allow_unbound: bool,
 ) -> Result<Verified> {
     let ExecCall { tool, args } = call;
-    let Hop { sender, receiver } = hop;
+    let TokenHop { sender, receiver } = hop;
     let (claims, nonce, expires_at, verifying) = if env.binding.is_some() {
         let (claims, verifying, binding) =
             utils::pki::verify_bound_envelope::<CallerClaims>(env, METHOD, sender, receiver, now)
@@ -279,7 +279,7 @@ mod tests {
             dir,
             &ident(),
             ExecCall { tool, args },
-            Hop {
+            TokenHop {
                 sender: SENDER,
                 receiver: RECEIVER,
             },
@@ -301,7 +301,7 @@ mod tests {
         verify(
             env,
             ExecCall { tool, args },
-            Hop {
+            TokenHop {
                 sender: SENDER,
                 receiver,
             },
@@ -394,7 +394,7 @@ mod tests {
                 tool: "t",
                 args: &json!({}),
             },
-            Hop {
+            TokenHop {
                 sender: SENDER,
                 receiver: RECEIVER,
             },

@@ -29,7 +29,7 @@ impl RemoteExec for OwnerLogs {
         _peer: &str,
         _tool: &str,
         args: serde_json::Value,
-        _origin: contract::CallOrigin,
+        _origin: contract::RemoteCallOrigin,
     ) -> anyhow::Result<serde_json::Value> {
         Ok(serde_json::json!({
             "id": args.get("id"),

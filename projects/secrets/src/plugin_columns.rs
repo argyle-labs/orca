@@ -38,7 +38,7 @@ pub fn migrate_secret_columns(
         );
     }
     let tx = conn.unchecked_transaction()?;
-    let mut migration = Migration {
+    let mut migration = ColumnMigration {
         tx: &tx,
         namespace: &decl.namespace,
         dry_run,
@@ -53,7 +53,7 @@ pub fn migrate_secret_columns(
     Ok(report)
 }
 
-struct Migration<'a> {
+struct ColumnMigration<'a> {
     tx: &'a rusqlite::Transaction<'a>,
     namespace: &'a str,
     dry_run: bool,
@@ -61,7 +61,7 @@ struct Migration<'a> {
     report: SecretColumnMigration,
 }
 
-impl Migration<'_> {
+impl ColumnMigration<'_> {
     fn migrate_table(&mut self, table: &plugin_abi::TableDef) -> Result<()> {
         let secret_cols: Vec<_> = table.columns.iter().filter(|c| c.secret).collect();
         if secret_cols.is_empty() {

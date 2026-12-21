@@ -442,7 +442,7 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: Value,
-            _origin: contract::CallOrigin,
+            _origin: contract::RemoteCallOrigin,
         ) -> Result<Value> {
             Ok(Value::Null)
         }

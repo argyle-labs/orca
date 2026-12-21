@@ -355,7 +355,7 @@ pub fn begin_rotation(conn: &Connection, account: &Account, now: i64) -> Result<
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct JournalEntry<'a> {
+pub struct RotationJournalEntry<'a> {
     pub step: JournalStep,
     pub status: JournalStatus,
     pub error: Option<&'a str>,
@@ -364,10 +364,10 @@ pub struct JournalEntry<'a> {
 pub fn record_rotation(
     conn: &Connection,
     id: &Id,
-    entry: JournalEntry<'_>,
+    entry: RotationJournalEntry<'_>,
     now: i64,
 ) -> Result<()> {
-    let JournalEntry {
+    let RotationJournalEntry {
         step,
         status,
         error,

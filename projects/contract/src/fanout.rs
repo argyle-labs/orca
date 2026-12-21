@@ -71,7 +71,7 @@ where
             peer,
             D::NAME,
             payload,
-            crate::CallOrigin {
+            crate::RemoteCallOrigin {
                 caller: outgoing.caller,
                 correlation_id: outgoing.correlation_id,
             },
@@ -220,7 +220,7 @@ mod tests {
             peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            _origin: crate::CallOrigin,
+            _origin: crate::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             self.dialed.lock().unwrap().push(peer.to_owned());
             if self.fail.as_deref() == Some(peer) {
@@ -301,7 +301,7 @@ mod tests {
                 &id,
                 "t",
                 serde_json::Value::Null,
-                crate::CallOrigin {
+                crate::RemoteCallOrigin {
                     caller: None,
                     correlation_id: None,
                 },
@@ -334,7 +334,7 @@ mod tests {
                 &id,
                 "t",
                 serde_json::Value::Null,
-                crate::CallOrigin {
+                crate::RemoteCallOrigin {
                     caller: None,
                     correlation_id: None,
                 },
@@ -362,9 +362,9 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            origin: crate::CallOrigin,
+            origin: crate::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
-            let crate::CallOrigin {
+            let crate::RemoteCallOrigin {
                 caller,
                 correlation_id: _correlation_id,
             } = origin;
@@ -454,7 +454,7 @@ mod tests {
             _peer: &str,
             _tool: &str,
             _args: serde_json::Value,
-            _origin: crate::CallOrigin,
+            _origin: crate::RemoteCallOrigin,
         ) -> anyhow::Result<serde_json::Value> {
             Ok(serde_json::Value::Null)
         }

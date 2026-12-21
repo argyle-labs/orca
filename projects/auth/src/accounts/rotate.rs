@@ -363,7 +363,7 @@ fn now() -> i64 {
 
 fn journal(rotation: &Id, step: JournalStep, status: JournalStatus, error: Option<&str>) {
     if let Err(e) = db::pool::Db::process().write(|c| {
-        let entry = store::JournalEntry {
+        let entry = store::RotationJournalEntry {
             step,
             status,
             error,

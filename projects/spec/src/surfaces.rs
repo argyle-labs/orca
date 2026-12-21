@@ -610,7 +610,7 @@ impl ResolvedCall<'_> {
             self.op,
             &base,
             &self.args,
-            openapi::surface::Credentials {
+            openapi::surface::RequestCredentials {
                 secret,
                 columns: &shown,
             },
@@ -639,7 +639,7 @@ impl ResolvedCall<'_> {
             self.op,
             &base,
             &self.args,
-            openapi::surface::Credentials {
+            openapi::surface::RequestCredentials {
                 secret: secret.as_deref(),
                 columns: &target.columns,
             },

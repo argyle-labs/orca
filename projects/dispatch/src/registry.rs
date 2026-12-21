@@ -804,7 +804,7 @@ pub(crate) async fn forward_to_peer(
             peer,
             name,
             args,
-            contract::CallOrigin {
+            contract::RemoteCallOrigin {
                 caller: ctx.relay_caller(),
                 correlation_id: ctx.correlation_id().map(str::to_owned),
             },
@@ -1485,7 +1485,7 @@ mod tests {
                 peer: &str,
                 tool: &str,
                 args: Value,
-                _origin: contract::CallOrigin,
+                _origin: contract::RemoteCallOrigin,
             ) -> Result<Value> {
                 // Echo back what would go on the wire so the test can assert
                 // the peer key was stripped before forwarding.
@@ -1539,7 +1539,7 @@ mod tests {
             peer: &str,
             tool: &str,
             args: Value,
-            _origin: contract::CallOrigin,
+            _origin: contract::RemoteCallOrigin,
         ) -> Result<Value> {
             let dry_run = args.get("dryRun").cloned().unwrap_or(Value::Bool(false));
             Ok(serde_json::json!({ "peer": peer, "tool": tool, "args": args, "dryRun": dry_run }))
@@ -1641,7 +1641,7 @@ mod tests {
                 _peer: &str,
                 _tool: &str,
                 _args: Value,
-                _origin: contract::CallOrigin,
+                _origin: contract::RemoteCallOrigin,
             ) -> Result<Value> {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Ok(Value::Null)
@@ -2769,7 +2769,7 @@ mod tests {
             peer: &str,
             tool: &str,
             args: Value,
-            _origin: contract::CallOrigin,
+            _origin: contract::RemoteCallOrigin,
         ) -> Result<Value> {
             self.0
                 .lock()
@@ -3223,9 +3223,9 @@ mod tests {
                 _peer: &str,
                 _tool: &str,
                 _args: Value,
-                origin: contract::CallOrigin,
+                origin: contract::RemoteCallOrigin,
             ) -> Result<Value> {
-                let contract::CallOrigin {
+                let contract::RemoteCallOrigin {
                     caller,
                     correlation_id: _cid,
                 } = origin;
